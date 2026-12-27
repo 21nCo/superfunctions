@@ -82,13 +82,15 @@ export type DatafnRecordEnvelope = DatafnSyncRecord & {
 export function negotiatePartialRecordVersion(
   offered: unknown,
 ): DatafnPartialRecordVersion | undefined {
-  // Array.from turns holes into undefined, which every() would skip.
-  if (!Array.isArray(offered) || !Array.from(offered).every((entry) => typeof entry === "string")) {
-    return undefined;
-  }
+  if (!Array.isArray(offered)) return undefined;
+  // The copy refuses holes, which every() skips or reads from a prototype.
+  const copied = copyJson(offered, "$");
+  if (!copied.ok) return undefined;
+  const versions = copied.result as unknown[];
+  if (!versions.every((entry) => typeof entry === "string")) return undefined;
   return [...DATAFN_PARTIAL_RECORD_VERSIONS]
     .reverse()
-    .find((version) => offered.includes(version));
+    .find((version) => versions.includes(version));
 }
 
 const ENVELOPE_KEYS = ["partialRecordVersion", "kind", "resource", "id", "rev", "fields"];
@@ -127,7 +129,7 @@ function copyJson(
   path: string,
   ancestors: Set<object> = new Set(),
 ): DatafnEnvelope<unknown> {
-  const refuse = (at: string) => invalidRecord("field values must be JSON values", at);
+  const refuse = (at: string) => invalidRecord("only JSON values are allowed", at);
   if (value === null || typeof value === "string" || typeof value === "boolean") return ok(value);
   if (typeof value === "number") {
     return Number.isFinite(value) && !Object.is(value, -0) ? ok(value) : refuse(path);
@@ -174,9 +176,13 @@ function readRemoved(
   fields: Record<string, unknown>,
 ): DatafnEnvelope<string[]> {
   if (!Array.isArray(value)) return invalidRecord("removed must be an array", "removed");
+  // Own entries only: a hole must not turn an inherited name into a removal.
+  const copied = copyJson(value, "removed");
+  if (!copied.ok) return copied;
+  const names = copied.result as unknown[];
   const removed = new Set<string>();
-  for (let i = 0; i < value.length; i++) {
-    const name: unknown = value[i];
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
     if (!isFieldName(name)) return invalidRecord("field name is not allowed", `removed[${i}]`);
     if (removed.has(name) || Object.prototype.hasOwnProperty.call(fields, name)) {
       return invalidRecord("field is listed twice", `removed[${i}]`);

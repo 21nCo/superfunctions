@@ -30,6 +30,11 @@ const partial: DatafnPartialRecord = {
   removed: ["salary"],
 };
 
+/** A list of one hole, whose index 0 answers with the inherited `entry`. */
+function holeInheriting(entry: string): unknown[] {
+  return Object.setPrototypeOf(new Array(1), Object.assign(Object.create(Array.prototype), { 0: entry }));
+}
+
 /** Encodes, sends as JSON and decodes. */
 function roundTrip(record: DatafnSyncRecord): DatafnSyncRecord {
   const wire = JSON.stringify(unwrapEnvelope(encodeRecordEnvelope(record)));
@@ -140,6 +145,10 @@ describe("partial-record envelope validation", () => {
     ["a removed revision", { removed: ["$rev"] }, "removed[0]"],
     ["a non-string removal", { removed: ["salary", null] }, "removed[1]"],
     ["a repeated removal", { removed: ["salary", "salary"] }, "removed[1]"],
+    // record-envelope-materializes-inherited-removal
+    ["a removal list with a hole", { removed: Object.assign(new Array(2), { 0: "salary" }) }, "removed"],
+    ["a removal behind a getter", { removed: Object.defineProperty([1], 0, { get: () => "salary", enumerable: true }) }, "removed[0]"],
+    ["a removal that is only inherited", { removed: holeInheriting("salary") }, "removed"],
     ["a field both set and removed", { removed: ["nickname"] }, "removed[0]"],
   ])("refuses %s, sent or received", (_name, change, path) => {
     const refused = { ok: false, error: { code: "DFQL_INVALID", details: { path } } };
@@ -236,6 +245,7 @@ describe("partial-record negotiation", () => {
     [["1", null], undefined],
     [["1", 2], undefined],
     [Object.assign(new Array(2), { 0: "1" }), undefined],
+    [holeInheriting("1"), undefined],
     [[], undefined],
     ["1", undefined],
     [undefined, undefined],
