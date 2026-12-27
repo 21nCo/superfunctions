@@ -3,7 +3,7 @@ import { verifyChangeDetail, type ChangeDetailVerification } from "../change.js"
 import { globGrammarIssue } from "../context/glob.js";
 import { ReviewFnError } from "../errors.js";
 import { harnessOutputSchema } from "../schema.js";
-import type { ArtifactStore, CodeAnchor, ContextManifest, Evidence, ReviewPolicy, ReviewReport, SourceControlAdapter, SourceReference, Verdict } from "../types.js";
+import type { ArtifactStore, CodeAnchor, ContextManifest, Evidence, ReviewPolicy, ReviewReport, SourceControlAdapter, SourceReference, TestReceipt, Verdict } from "../types.js";
 import { anchorCommitChecker, deriveVerdict, reproductionVerified, sinceAncestryError, sourceReferenceChecker, validateReport, verifiedDeltaOf, waiverReferenceValid } from "../validator.js";
 import { duplicatePanelGateIssues, panelGateStructureIssues } from "./gate-policy.js";
 import { PANEL_CREDENTIAL_FINGERPRINT_PATTERN, PANEL_DIGEST_PATTERN, PANEL_ENV_NAME_PATTERN, PANEL_MODEL_REPORT_PATTERN, PANEL_NONBLANK_PATTERN, PANEL_PROFILE_NAME_PATTERN, PANEL_SLOT_ID_PATTERN, PANEL_TIMESTAMP_PATTERN, panelSchemaDefs } from "./schema.js";
@@ -523,14 +523,33 @@ function slotRunIssues(report: PanelReport, slots: Map<string, PanelSlot>, issue
   });
 }
 
+/**
+ * The gate receipts evidence may rest on: the only one with its ID, at the reviewed head. Copies that share an ID, here or
+ * in the requirements report, must agree in every field; when they conflict, none of them is eligible.
+ */
+function eligibleGateReceipts(report: PanelReport, issues: Issues): TestReceipt[] {
+  const contents = new Map<string, Set<string>>();
+  for (const receipt of [...report.gateReceipts, ...(report.requirementsReport?.tests ?? [])]) {
+    const copies = contents.get(receipt.id) ?? new Set<string>();
+    contents.set(receipt.id, copies.add(stableStringify(receipt)));
+  }
+  const repeated = new Set(duplicates(report.gateReceipts, receipt => receipt.id).map(({ key }) => key));
+  return report.gateReceipts.filter((receipt, index) => {
+    const conflicting = contents.get(receipt.id)!.size > 1;
+    if (conflicting) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `/gateReceipts/${index}/id`, `Gate receipt ${receipt.id} has conflicting copies.`);
+    return !conflicting && !repeated.has(receipt.id) && receipt.commit === report.change.headCommit;
+  });
+}
+
 interface EvidenceContext {
   report: PanelReport;
+  gateReceipts: readonly TestReceipt[];
   options: PanelReportValidationOptions;
   referenceValid: (ref: SourceReference) => boolean;
   detail: ChangeDetailVerification;
 }
 
-async function evidenceIssues({ report, options, referenceValid, detail }: EvidenceContext, issues: Issues): Promise<Map<string, Evidence>> {
+async function evidenceIssues({ report, gateReceipts, options, referenceValid, detail }: EvidenceContext, issues: Issues): Promise<Map<string, Evidence>> {
   const { artifacts } = options;
   const verifiedDelta = verifiedDeltaOf(report as unknown as ReviewReport, detail);
   const changedPaths = new Set([...report.change.changedPaths, ...(verifiedDelta?.files.map(file => file.path) ?? [])]);
@@ -541,7 +560,7 @@ async function evidenceIssues({ report, options, referenceValid, detail }: Evide
     if (item.kind === "source" && (!item.source || !referenceValid(item.source))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/source`, `Evidence ${item.id} has no source verifiable against the frozen context.`);
     if ((item.kind === "code" || item.kind === "diff") && !item.code) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/code`, `Evidence ${item.id} has no code anchor.`);
     if (item.kind === "diff" && item.code && !changedPaths.has(item.code.path)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/code`, `Diff evidence ${item.id} is outside the changed paths.`);
-    if (item.kind === "test" && report.gateReceipts.filter(receipt => receipt.id === item.receiptId && receipt.commit === report.change.headCommit).length !== 1) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/receiptId`, `Evidence ${item.id} references no single gate receipt at the reviewed head.`);
+    if (item.kind === "test" && !gateReceipts.some(receipt => receipt.id === item.receiptId)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/receiptId`, `Evidence ${item.id} references no single gate receipt at the reviewed head.`);
     if (item.kind === "artifact") {
       // Panel artifact evidence cites a retained slot output by digest.
       const run = report.slotRuns.find(candidate => candidate.outputArtifact !== undefined && candidate.outputDigest !== undefined && candidate.outputDigest === item.artifactDigest);
@@ -566,7 +585,7 @@ function originProblem(origin: PanelFindingOrigin, slot: PanelSlot | undefined, 
 }
 
 async function findingIssues(context: EvidenceContext, policy: ReviewPolicy, slots: Map<string, PanelSlot>, evidence: Map<string, Evidence>, issues: Issues): Promise<void> {
-  const { report, options, referenceValid } = context;
+  const { report, gateReceipts, options, referenceValid } = context;
   const runs = new Map(report.slotRuns.map(run => [run.slotId, run]));
   const requirementIds = new Set(report.requirementsReport?.requirements.map(requirement => requirement.id) ?? []);
   // The 0.1 bound applies to every recorded finding: dropped and suppressed findings stay in the report.
@@ -579,7 +598,7 @@ async function findingIssues(context: EvidenceContext, policy: ReviewPolicy, slo
     if (!finding.evidenceIds.length) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/evidenceIds`, "A finding requires evidence.");
     for (const id of finding.evidenceIds) if (!evidence.has(id)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/evidenceIds`, `Finding references unknown evidence ${id}.`);
     if (finding.evidenceIds.length && !finding.evidenceIds.some(id => ["code", "diff", "test"].includes(evidence.get(id)?.kind ?? ""))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/evidenceIds`, "A finding requires code, diff or test evidence.");
-    if (finding.basis === "reproduced" && !(await reproductionVerified(finding.evidenceIds, evidence, report.gateReceipts, report.change.headCommit, options.artifacts))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/basis`, "A reproduced finding requires a completed gate receipt at the reviewed head with verified retained logs.");
+    if (finding.basis === "reproduced" && !(await reproductionVerified(finding.evidenceIds, evidence, gateReceipts, report.change.headCommit, options.artifacts))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/basis`, "A reproduced finding requires a completed gate receipt at the reviewed head with verified retained logs.");
     for (const id of finding.requirementIds) if (!requirementIds.has(id)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/requirementIds`, `Finding references unknown requirement ${id}.`);
     finding.origins.forEach((origin, position) => {
       const reason = originProblem(origin, slots.get(origin.slotId), runs);
@@ -663,7 +682,7 @@ export async function validatePanelReport(value: unknown, policy: ReviewPolicy, 
   // Source references are verifiable only against the frozen context the report records.
   const contextDigest = report.contextManifestDigest ?? requirements?.contextManifestDigest;
   const context = options.context && contextDigest !== undefined && options.context.digest === contextDigest ? options.context : undefined;
-  const evidenceContext: EvidenceContext = { report, options, referenceValid: sourceReferenceChecker(context, policy), detail: await verifyChangeDetail(report as unknown as ReviewReport, options.artifacts) };
+  const evidenceContext: EvidenceContext = { report, gateReceipts: eligibleGateReceipts(report, issues), options, referenceValid: sourceReferenceChecker(context, policy), detail: await verifyChangeDetail(report as unknown as ReviewReport, options.artifacts) };
 
   const bound = boundPanelPolicy(report, options.panelPolicy, issues);
   slotRunIssues(report, slots, issues, bound?.profiles);

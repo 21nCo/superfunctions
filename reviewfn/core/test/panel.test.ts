@@ -5,7 +5,7 @@ import {
   DEFAULT_POLICY, PANEL_PRIORITY_SEVERITY, PANEL_VALIDATION_CODES, credentialFingerprint, derivePanelVerdict, harnessOutputSchema, lensOutputSchema, panelFindingSchema, stableStringify, strictProviderSchema, unsupportedOutputSchema, validateStructuredOutput,
   harnessProfileIssues, validateHarnessProfile, panelPolicyDigest, panelPolicySchema, panelReportSchema, panelStructureIssues, sameSlotIdentity, serializeChangeHunks, sha256, slotCollapseTargets, slotIdentityKey, slotIdentitySchema, slotRunSchema,
   validatePanelFinding, validatePanelPolicy, validatePanelReport as validateWithOptions, validateReport, validateSlotIdentity, validateSlotRun,
-  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter,
+  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter, type TestReceipt,
 } from "../src/index.js";
 import { trusted as trustedGates } from "./fixtures/rev37-gates.mjs";
 
@@ -506,6 +506,35 @@ describe("panel claims are verified like 0.1 claims", () => {
     expect((await validatePanelReport(tampered, policy, { ...options, artifacts: store })).issues).toEqual([expect.objectContaining({ code: "REVIEWFN_PANEL_FINDING_INVALID", path: "/findings/0/basis" })]);
     const stale = reproduced(report => { report.gateReceipts[0].commit = mergeBase; });
     expect(codes((await validatePanelReport(stale, policy, { ...options, artifacts: store })).issues)).toEqual(["REVIEWFN_PANEL_FINDING_INVALID"]);
+  });
+
+  it("rests evidence only on gate receipts whose copies agree", async () => {
+    const store = new MemoryStore();
+    const stdout = await store.put("test-stdout", "FAIL empty input");
+    const stderr = await store.put("test-stderr", "");
+    const receipt = (extra: Partial<TestReceipt> = {}): TestReceipt => ({ id: "T1", command: ["npm", "test"], cwd: ".", commit: head, startedAt: "s", finishedAt: "f", runtimeMs: 1, exitCode: 1, signal: null, timedOut: false, canceled: false, stdoutArtifact: stdout.id, stderrArtifact: stderr.id, stdoutDigest: stdout.digest, stderrDigest: stderr.digest, limitations: [], ...extra });
+    const check = async (gateReceipts: TestReceipt[], tests: TestReceipt[], receiptId = "T1") => {
+      const value = mutate(panelReport(), report => {
+        report.gateReceipts = gateReceipts;
+        report.requirementsReport!.tests = tests;
+        report.evidence.push({ id: "T-E1", kind: "test", description: "the failing gate", receiptId });
+        Object.assign(report.findings[0], { basis: "reproduced", evidenceIds: ["E1", "T-E1"] });
+      });
+      return (await validatePanelReport(value, policy, { ...options, artifacts: store })).issues.map(issue => `${issue.code} ${issue.path}`).sort();
+    };
+    const unsupported = ["REVIEWFN_PANEL_FINDING_INVALID /evidence/3/receiptId", "REVIEWFN_PANEL_FINDING_INVALID /findings/0/basis"];
+    const conflict = (index: number) => `REVIEWFN_PANEL_FINDING_INVALID /gateReceipts/${index}/id`;
+
+    expect(await check([receipt(), receipt({ id: "T2", exitCode: 0 })], [receipt()])).toEqual([]);
+    // The commands match in every case; another outcome, or a copy from another commit, still conflicts.
+    expect(await check([receipt()], [receipt({ exitCode: 0 })])).toEqual([...unsupported, conflict(0)]);
+    expect(await check([receipt(), receipt({ exitCode: 0 })], [])).toEqual([...unsupported, conflict(0), conflict(1)]);
+    expect(await check([receipt(), receipt({ commit: mergeBase })], [])).toEqual([...unsupported, conflict(0), conflict(1)]);
+    // An identical second entry contradicts nothing, but it leaves no single receipt to cite.
+    expect(await check([receipt(), receipt()], [])).toEqual(unsupported);
+    // A conflict fails the report even when no finding cites the receipt, and evidence never falls back to another gate.
+    expect(await check([receipt(), receipt({ id: "T2" })], [receipt({ id: "T2", exitCode: 0 })])).toEqual([conflict(1)]);
+    expect(await check([receipt({ id: "T2" })], [receipt()])).toEqual(unsupported);
   });
 
   it("fails closed on code anchors without source control, and still checks their commit", async () => {

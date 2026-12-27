@@ -5,10 +5,10 @@ import { stableStringify } from "../canonical.js";
 import { redactArgv, redactDisplayText } from "../redaction.js";
 import type { ArtifactStore } from "../types.js";
 import { panelGateStructureIssues } from "./gate-policy.js";
-import { verifyLiveGateReceipt, type GateLogReference } from "./gate-proof.js";
+import { verifyLiveGateReceipt, type CompletedReceipt, type GateLogReference } from "./gate-proof.js";
 import type { PanelGate } from "./types.js";
 
-interface GateReceiptContext {
+export interface GateReceiptContext {
   readonly gate: PanelGate;
   readonly runId: string;
   readonly attemptId: string;
@@ -39,6 +39,31 @@ function receiptBinding(key: KeyObject, domain: "policy" | "record", value: unkn
   return createHmac("sha256", key).update(stableStringify(["reviewfn-gate-receipt-v1", domain, value])).digest("hex");
 }
 
+/**
+ * The display receipt of `live` under the selected policy, bound with the verifier's key. This proves nothing by itself:
+ * the caller has verified `live`, or compares the result with a stored receipt that only the key holder could have bound.
+ */
+export function bindDisplayGateReceipt(
+  { receiptBindingKey, policyDigest, secrets: declaredSecrets }: Pick<GateReceiptContext, "receiptBindingKey" | "policyDigest" | "secrets">,
+  live: CompletedReceipt,
+): DisplayGateReceipt {
+  const secrets = Array.isArray(declaredSecrets) ? declaredSecrets : [];
+  return {
+    kind: "display-gate-receipt",
+    gateId: redactDisplayText(live.gateId, secrets),
+    runId: redactDisplayText(live.runId, secrets),
+    attemptId: redactDisplayText(live.attemptId, secrets),
+    policyDigest: receiptBinding(receiptBindingKey, "policy", policyDigest),
+    commit: live.commit,
+    command: redactArgv(live.argv, secrets),
+    // Match the representation JSON uses for a negative zero exit code.
+    terminal: { status: "completed", exitCode: Math.abs(live.terminal.exitCode) },
+    stdout: live.stdout,
+    stderr: live.stderr,
+    recordDigest: receiptBinding(receiptBindingKey, "record", { live, policyDigest }),
+  };
+}
+
 /** The expected context comes from the selected policy and current attempt. Only live proof can produce a display receipt. */
 export async function verifyAndDeriveGateReceipt(
   expected: GateReceiptContext,
@@ -55,22 +80,7 @@ export async function verifyAndDeriveGateReceipt(
   const verified = await verifyLiveGateReceipt(expected, liveReceipt, artifacts);
   if (verified.status === "failed") return verified;
 
-  const live = verified.proof.receipt;
-  const secrets = Array.isArray(expected.secrets) ? expected.secrets : [];
-  const receipt: DisplayGateReceipt = {
-    kind: "display-gate-receipt",
-    gateId: redactDisplayText(live.gateId, secrets),
-    runId: redactDisplayText(live.runId, secrets),
-    attemptId: redactDisplayText(live.attemptId, secrets),
-    policyDigest: receiptBinding(receiptBindingKey, "policy", policyDigest),
-    commit: live.commit,
-    command: redactArgv(live.argv, secrets),
-    // Match the representation JSON uses for a negative zero exit code.
-    terminal: { status: "completed", exitCode: Math.abs(live.terminal.exitCode) },
-    stdout: live.stdout,
-    stderr: live.stderr,
-    recordDigest: receiptBinding(receiptBindingKey, "record", { live, policyDigest }),
-  };
+  const receipt = bindDisplayGateReceipt(expected, verified.proof.receipt);
   return { status: "verified", receipt } as const;
 }
 
