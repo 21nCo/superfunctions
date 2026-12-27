@@ -8,6 +8,7 @@ import {
 } from 'authfn/core/credential-placement-lifecycle';
 import { assertRegisteredScopes } from 'authfn/core/scopes';
 import { isBearerCredential, OAuthError } from './http.js';
+import { isMetadataDocumentClientId } from './registration/document.js';
 import type {
   OAuthProviderClient,
   OAuthProviderPluginRuntimeConfig,
@@ -234,11 +235,26 @@ export function isAbsoluteUriWithoutFragment(value: unknown): value is string {
   }
 }
 
+/**
+ * `http://localhost`, an optional decimal port, then the end or a path or
+ * query, as written: so no userinfo, trailing dot, other case or encoding.
+ */
+export const LOCALHOST_ORIGIN = /^http:\/\/localhost(?::\d{1,5})?(?=[/?]|$)/;
+
+/** Whether both are `http://localhost` URIs whose text differs at most in the port. */
+function matchesLocalhostOnAnyPort(registered: string, requested: string): boolean {
+  return LOCALHOST_ORIGIN.test(registered) && LOCALHOST_ORIGIN.test(requested) &&
+    isAbsoluteUriWithoutFragment(requested) &&
+    registered.replace(LOCALHOST_ORIGIN, '') === requested.replace(LOCALHOST_ORIGIN, '');
+}
 
 /**
  * Exact redirect URI matching (OAuth 2.1), except that an `http` loopback IP
  * redirect URI matches on any port (RFC 8252 7.3): everything but the port,
- * the path and query included, must then be byte-identical.
+ * the path and query included, must then be byte-identical. The same holds
+ * for an `http://localhost` URI of a metadata document client, which
+ * `resolveClient` keeps only while `documentRedirectPolicy` allows it; a
+ * dynamically registered one matches exactly.
  */
 export function matchesRedirectUri(client: OAuthProviderClient, redirectUri: string): boolean {
   // The URL parser drops tabs and newlines, so check the raw value first.
@@ -246,6 +262,10 @@ export function matchesRedirectUri(client: OAuthProviderClient, redirectUri: str
     return false;
   }
   if (client.redirectUris.includes(redirectUri)) {
+    return true;
+  }
+  if (isMetadataDocumentClientId(client.clientId) &&
+    client.redirectUris.some((registered) => matchesLocalhostOnAnyPort(registered, redirectUri))) {
     return true;
   }
   const requested = parseLoopback(redirectUri);

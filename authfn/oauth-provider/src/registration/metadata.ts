@@ -1,6 +1,7 @@
 import { OAuthError } from '../http.js';
-import { hasRedirectUriShape, isAllowedRedirectUri } from '../runtime.js';
-import type { OAuthDynamicRedirectPolicy } from '../types.js';
+import { hasRedirectUriShape, isAllowedRedirectUri, LOCALHOST_ORIGIN } from '../runtime.js';
+import type { OAuthClientRegistrationConfig, OAuthDynamicRedirectPolicy } from '../types.js';
+import { REGISTERED_CLIENT_ID_PREFIX } from './store.js';
 
 /** The most redirect URIs one registered client may list. */
 export const MAX_REGISTERED_REDIRECT_URIS = 10;
@@ -19,8 +20,8 @@ export interface PublicClientMetadata {
  * A redirect URI a self-registered client may use: one the configuration
  * would accept (visible ASCII, no fragment, no response parameter in the
  * query, origin written out) that is `https`, or `http` to `127.0.0.1` on any
- * port. With a `policy` (dynamic registration only), also the forms it
- * allows: `http://localhost` and allowlisted native app schemes.
+ * port. With a `policy`, also the forms it allows: `http://localhost` and,
+ * for dynamic registration only, allowlisted native app schemes.
  */
 export function isRegistrableRedirectUri(value: unknown, policy?: OAuthDynamicRedirectPolicy): value is string {
   if (typeof value !== 'string' || value.length > MAX_REDIRECT_URI_LENGTH) {
@@ -37,12 +38,6 @@ export function isRegistrableRedirectUri(value: unknown, policy?: OAuthDynamicRe
     isAllowlistedNativeUri(value, policy.allowedNativeSchemes)
   );
 }
-
-/**
- * `http://localhost`, an optional decimal port, then the end or a path or
- * query, as written: so no userinfo, trailing dot, other case or encoding.
- */
-const LOCALHOST_ORIGIN = /^http:\/\/localhost(?::\d{1,5})?(?:[/?]|$)/;
 
 function isLocalhostLoopbackUri(value: string): boolean {
   return hasOptInUriSyntax(value) && LOCALHOST_ORIGIN.test(value) && new URL(value).hostname === 'localhost';
@@ -143,7 +138,7 @@ function isAllowlistedNativeUri(value: string, schemes: string[] | undefined): b
 }
 
 /**
- * Whether a stored redirect URI of a dynamically registered client is one
+ * Whether a stored redirect URI of a self-registered client is one
  * of the opt-in forms, usable only while the redirect policy allows it: an
  * `http://localhost` URI or any scheme other than `https` and `http`.
  */
@@ -161,7 +156,21 @@ export function isOptInRedirectForm(value: string): boolean {
 }
 
 /**
- * Whether a dynamically registered client may still use a stored redirect
+ * The redirect policy of a self-registered (not configured) client:
+ * `redirectPolicy` for a dynamically registered one, otherwise
+ * `documentRedirectPolicy` for the metadata document its `client_id` names.
+ */
+export function redirectPolicyOf(
+  registration: OAuthClientRegistrationConfig | undefined,
+  clientId: string
+): OAuthDynamicRedirectPolicy | undefined {
+  return clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`)
+    ? registration?.redirectPolicy
+    : registration?.documentRedirectPolicy;
+}
+
+/**
+ * Whether a self-registered client may still use a stored redirect
  * URI: any form registration accepts by default, or an opt-in form the
  * current `policy` allows.
  */
@@ -201,12 +210,19 @@ function describeRegistrableForms(policy: OAuthDynamicRedirectPolicy | undefined
  * Validates client metadata (RFC 7591 2) for a public client: from a dynamic
  * registration request or a Client ID Metadata Document. Only
  * `token_endpoint_auth_method: none` is accepted, and nothing that carries a
- * secret. `grant_types` and `response_types` may only name what this server
- * supports. Other metadata is ignored. `policy` is passed only for a dynamic
- * registration request. Throws `invalid_redirect_uri` or
+ * secret. `grant_types` must include `authorization_code`; a registration
+ * request may add only what this server supports, while a document, which
+ * describes the client to every authorization server, may list other grants:
+ * they are ignored and give the client nothing. `response_types` may only
+ * name what this server supports. Other metadata is ignored. `policy` is the
+ * redirect policy of that `source`. Throws `invalid_redirect_uri` or
  * `invalid_client_metadata`.
  */
-export function readPublicClientMetadata(body: unknown, policy?: OAuthDynamicRedirectPolicy): PublicClientMetadata {
+export function readPublicClientMetadata(
+  body: unknown,
+  source: 'registration' | 'document',
+  policy: OAuthDynamicRedirectPolicy | undefined
+): PublicClientMetadata {
   if (!isPlainObject(body)) {
     throw invalidMetadata('Client metadata must be a JSON object');
   }
@@ -227,7 +243,7 @@ export function readPublicClientMetadata(body: unknown, policy?: OAuthDynamicRed
 
   const grantTypes = body.grant_types;
   if (grantTypes !== undefined && (!isStringArray(grantTypes) || !grantTypes.includes('authorization_code') ||
-    !grantTypes.every((grant) => SUPPORTED_GRANT_TYPES.includes(grant)))) {
+    (source === 'registration' && !grantTypes.every((grant) => SUPPORTED_GRANT_TYPES.includes(grant))))) {
     throw invalidMetadata('grant_types must include authorization_code and may add only refresh_token');
   }
   const responseTypes = body.response_types;

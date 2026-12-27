@@ -1,7 +1,6 @@
 import { OAuthError, requireParam } from '../http.js';
 import { verifyS256 } from '../pkce.js';
-import { allowsStoredRedirectUri } from '../registration/metadata.js';
-import { REGISTERED_CLIENT_ID_PREFIX } from '../registration/store.js';
+import { allowsStoredRedirectUri, redirectPolicyOf } from '../registration/metadata.js';
 import type { OAuthProviderRuntime } from '../runtime.js';
 import {
   claimCode,
@@ -53,13 +52,13 @@ export async function exchangeAuthorizationCode(
     await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
   }
-  // A dynamically registered client keeps an opt-in redirect form only while
-  // the redirect policy allows it, also for a code issued before the change.
+  // A self-registered client keeps an opt-in redirect form only while its
+  // redirect policy allows it, also for a code issued before the change.
   // Checked after replay revocation, which a spent code still triggers.
-  // A configured client wins over a registered one of the same ID (see
-  // `withClientRegistration`), so the prefix alone does not make it dynamic.
-  if (client.clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`) && !runtime.findClient(client.clientId) &&
-    !allowsStoredRedirectUri(record.redirectUri, runtime.config.registration?.redirectPolicy)) {
+  // A configured client wins over a self-registered one of the same ID (see
+  // `withClientRegistration`), so the ID alone does not make it one.
+  if (!runtime.findClient(client.clientId) &&
+    !allowsStoredRedirectUri(record.redirectUri, redirectPolicyOf(runtime.config.registration, client.clientId))) {
     throw invalidGrant('redirect_uri is no longer allowed for this client');
   }
   if (record.expiresAt.getTime() <= now.getTime()) {
