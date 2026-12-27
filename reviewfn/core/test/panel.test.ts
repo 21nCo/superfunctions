@@ -597,6 +597,28 @@ describe("panel claims are verified like 0.1 claims", () => {
     expect(issues.map(issue => `${issue.code} ${issue.path}`)).toEqual(["REVIEWFN_PANEL_SCHEMA /gateReceipts/0"]);
   });
 
+  it("reports a list with replaced array methods instead of throwing", async () => {
+    for (const member of ["entries", "map", "forEach", Symbol.iterator]) {
+      for (const field of ["gateReceipts", "evidence", "findings", "slots"] as const) {
+        const report = panelReport();
+        Object.defineProperty(report[field], member, { value: null });
+        const { valid, issues } = await validatePanelReport(report, policy, options);
+        expect(valid).toBe(false);
+        expect(issues.map(issue => `${issue.code} ${issue.path}`)).toEqual([`REVIEWFN_PANEL_SCHEMA /${field}`]);
+      }
+    }
+  });
+
+  it("finds duplicate items without calling the list's own methods", () => {
+    class Unusable<T> extends Array<T> {
+      override entries(): never { throw new Error("unexpected call"); }
+      override map(): never { throw new Error("unexpected call"); }
+    }
+    const voided = (voidReasons: unknown) => validateSlotRun({ ...panelReport().slotRuns[2], voidReasons }).issues.filter(issue => issue.path.startsWith("/voidReasons"));
+    expect(voided(Unusable.from(["model_mismatch"]))).toEqual([]);
+    expect(voided(Unusable.from(["model_mismatch", "model_mismatch"])).map(issue => issue.message)).toEqual(["must not contain duplicate items."]);
+  });
+
   it("fails closed on code anchors without source control, and still checks their commit", async () => {
     const result = await validatePanelReport(panelReport(), policy, { context });
     expect(codes(result.issues)).toEqual(["REVIEWFN_PANEL_FINDING_INVALID", "REVIEWFN_REPORT_INVALID"]);

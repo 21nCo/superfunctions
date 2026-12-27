@@ -54,11 +54,24 @@ export type GateReplayResult =
 
 const failed = (reason: GateReplayFailure): GateReplayResult => ({ status: "failed", reason });
 
-/** The context's fields, read once each through ordinary property access, so every check and binding uses the same values. */
+/** A copy of the declared gates and their arguments. It copies malformed declarations too: the copy is what gets checked. */
+function copyGates(declared: readonly PanelGate[]): PanelGate[] {
+  return Array.from(declared, declaration => {
+    const gate = { ...declaration };
+    return Array.isArray(gate.argv) ? { ...gate, argv: [...gate.argv] } : gate;
+  });
+}
+
+/**
+ * The context's fields, read once each through ordinary property access, so every check and binding uses the same values.
+ * The gates and secrets are copies, so nothing that runs while the stored results are read can change them.
+ */
 function trustedContext(expected: GateReplayContext, artifacts: Pick<ArtifactStore, "get">): Required<GateReplayContext> | undefined {
   if (!expected || typeof artifacts?.get !== "function") return undefined;
-  const { gates, runId, attemptId, commit, policyDigest, receiptBindingKey, maxOutputBytes, secrets } = expected;
-  const valid = Array.isArray(gates) && panelGateStructureIssues(gates).length === 0 && duplicatePanelGateIssues(gates).length === 0 &&
+  const { gates: declared, runId, attemptId, commit, policyDigest, receiptBindingKey, maxOutputBytes, secrets } = expected;
+  if (!Array.isArray(declared)) return undefined;
+  const gates = copyGates(declared);
+  const valid = panelGateStructureIssues(gates).length === 0 && duplicatePanelGateIssues(gates).length === 0 &&
     typeof runId === "string" && runId !== "" && typeof attemptId === "string" && attemptId !== "" &&
     isValidCommitHash(commit) && isValidSha256Hex(policyDigest) &&
     isValidReceiptBindingKey(receiptBindingKey) && isPositiveSafeInt(maxOutputBytes);
@@ -69,22 +82,10 @@ function trustedContext(expected: GateReplayContext, artifacts: Pick<ArtifactSto
   };
 }
 
-/**
- * The results as plain JSON data, so later changes to the caller's objects and accessors on them have no effect. Every
- * read of `stored` is inside the `try`, so an accessor that throws gives no results instead of an exception. A gate gives
- * at most one entry per list, so a list with more than `limit` entries fails before anything is copied.
- */
-function snapshot(stored: unknown, limit: number): Record<keyof StoredGateResults, unknown[]> | GateReplayFailure {
-  try {
-    const { receipts, evidence, findings } = record(stored) ?? {};
-    if (!Array.isArray(receipts) || !Array.isArray(evidence) || !Array.isArray(findings)) return "invalid-results";
-    if (receipts.length > limit) return "unbound-receipt";
-    if (evidence.length > limit || findings.length > limit) return "unbound-evidence";
-    const copy = JSON.parse(JSON.stringify({ receipts, evidence, findings }));
-    return [copy.receipts, copy.evidence, copy.findings].every(Array.isArray) ? copy : "invalid-results";
-  } catch {
-    return "invalid-results";
-  }
+/** The entries of an untrusted list, or nothing when it has more than `limit`. The entries themselves are not looked at. */
+function boundedEntries(list: readonly unknown[], limit: number): unknown[] | undefined {
+  const { length } = list;
+  return length > limit ? undefined : Array.from({ length }, (_, index) => list[index]);
 }
 
 /**
@@ -92,7 +93,7 @@ function snapshot(stored: unknown, limit: number): Record<keyof StoredGateResult
  * receipt. The record digest is keyed and covers the literal argv, so gates that look alike once redacted stay apart, and
  * no claimed field can be changed without the verifier's key.
  */
-function boundReceipt(gate: PanelGate, stored: unknown, expected: GateReplayContext): DisplayGateReceipt | undefined {
+function boundReceipt(gate: PanelGate, stored: unknown, expected: Omit<GateReplayContext, "gates">): DisplayGateReceipt | undefined {
   const claimed = record(stored);
   const terminal = completedExecution(claimed?.terminal);
   const stdout = logReference(claimed?.stdout, "test-stdout");
@@ -101,6 +102,44 @@ function boundReceipt(gate: PanelGate, stored: unknown, expected: GateReplayCont
   const { commit, runId, attemptId } = expected;
   const receipt = bindDisplayGateReceipt(expected, { kind: "live-gate-receipt", gateId: gate.id, argv: gate.argv, commit, runId, attemptId, terminal, stdout, stderr });
   return isDeepStrictEqual(stored, receipt) ? receipt : undefined;
+}
+
+type BoundResults = Pick<Extract<GateReplayResult, { status: "replayed" }>, "outcomes" | "missing">;
+
+/**
+ * Bind every stored receipt, evidence item and finding to the run, without reading a log. Stored values are only compared
+ * with the expected ones, never copied or walked by themselves: a comparison stops at the first difference, so the work is
+ * bounded by the gate list and not by what an entry holds.
+ */
+function bindResults({ gates, ...context }: Required<GateReplayContext>, stored: unknown): BoundResults | GateReplayFailure {
+  const { receipts: storedReceipts, evidence: storedEvidence, findings: storedFindings } = record(stored) ?? {};
+  if (!Array.isArray(storedReceipts) || !Array.isArray(storedEvidence) || !Array.isArray(storedFindings)) return "invalid-results";
+  // A gate gives at most one entry per list.
+  const receipts = boundedEntries(storedReceipts, gates.length);
+  if (!receipts) return "unbound-receipt";
+  const evidence = boundedEntries(storedEvidence, gates.length);
+  const findings = boundedEntries(storedFindings, gates.length);
+  if (!evidence || !findings) return "unbound-evidence";
+
+  const outcomes: (GatePassedOutcome | GateFailedOutcome)[] = [];
+  const missing: number[] = [];
+  // The stage stores at most one receipt per gate, in policy order.
+  let position = 0;
+  for (const [index, gate] of gates.entries()) {
+    const receipt = boundReceipt(gate, receipts[position], context);
+    if (receipt) {
+      outcomes.push(deriveVerifiedExitCodeOutcome(gate, receipt, index, context.secrets));
+      position += 1;
+    } else {
+      missing.push(index);
+    }
+  }
+  if (position !== receipts.length) return "unbound-receipt";
+
+  const failures = outcomes.filter((outcome): outcome is GateFailedOutcome => outcome.status === "failed");
+  const matches = isDeepStrictEqual(evidence, failures.map(outcome => outcome.evidence)) &&
+    isDeepStrictEqual(findings, failures.map(outcome => outcome.finding));
+  return matches ? { outcomes, missing } : "unbound-evidence";
 }
 
 /**
@@ -115,38 +154,22 @@ export async function replayPanelGates(
 ): Promise<GateReplayResult> {
   const context = trustedContext(expected, artifacts);
   if (!context) return failed("invalid-context");
-  const { gates, maxOutputBytes, secrets } = context;
-  const results = snapshot(stored, gates.length);
-  if (typeof results === "string") return failed(results);
-
-  const outcomes: (GatePassedOutcome | GateFailedOutcome)[] = [];
-  const missing: number[] = [];
-  // The stage stores at most one receipt per gate, in policy order.
-  let position = 0;
-  for (const [index, gate] of gates.entries()) {
-    const receipt = boundReceipt(gate, results.receipts[position], context);
-    if (receipt) {
-      outcomes.push(deriveVerifiedExitCodeOutcome(gate, receipt, index, secrets));
-      position += 1;
-    } else {
-      missing.push(index);
-    }
+  let bound: BoundResults | GateReplayFailure;
+  try {
+    bound = bindResults(context, stored);
+  } catch {
+    // An accessor on the stored results threw.
+    return failed("invalid-results");
   }
-  if (position !== results.receipts.length) return failed("unbound-receipt");
-
-  const failures = outcomes.filter((outcome): outcome is GateFailedOutcome => outcome.status === "failed");
-  if (!isDeepStrictEqual(results.evidence, failures.map(({ evidence }) => evidence)) ||
-      !isDeepStrictEqual(results.findings, failures.map(({ finding }) => finding))) {
-    return failed("unbound-evidence");
-  }
+  if (typeof bound === "string") return failed(bound);
 
   try {
-    for (const { receipt } of outcomes) {
-      const logs = meterGateLogs(artifacts, maxOutputBytes);
+    for (const { receipt } of bound.outcomes) {
+      const logs = meterGateLogs(artifacts, context.maxOutputBytes);
       if (!(await logMatches(logs, receipt.stdout)) || !(await logMatches(logs, receipt.stderr))) return failed("unverified-logs");
     }
   } catch {
     return failed("unverified-logs");
   }
-  return { status: "replayed", outcomes, missing };
+  return { status: "replayed", ...bound };
 }

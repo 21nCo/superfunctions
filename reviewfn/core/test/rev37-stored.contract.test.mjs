@@ -255,10 +255,45 @@ test("lists longer than the gate list fail before their entries are read", async
   assert.deepEqual(run.reads, []);
 });
 
+test("a large or deeply nested extra value is rejected without being walked", async () => {
+  const run = await storedRun();
+  let entriesRead = 0;
+  const wide = Array(100_000).fill(Object.defineProperty({}, "value", { enumerable: true, get: () => { entriesRead += 1; } }));
+  let deep = [];
+  for (let depth = 0; depth < 100_000; depth += 1) deep = [deep];
+  for (const extra of [wide, deep]) {
+    for (const [field, index, reason] of [["receipts", 1, "unbound-receipt"], ["evidence", 0, "unbound-evidence"], ["findings", 0, "unbound-evidence"]]) {
+      const entry = run.stored[field][index];
+      for (const changed of [{ ...entry, extra }, ...Object.keys(entry).map(key => ({ ...entry, [key]: extra }))]) {
+        const stored = { ...run.stored, [field]: run.stored[field].with(index, changed) };
+        assert.deepEqual(await replayPanelGates(run.expected, stored, run.store), failure(reason), field);
+      }
+    }
+  }
+  assert.equal(entriesRead, 0);
+  assert.deepEqual(run.reads, []);
+});
+
+test("reading the stored results cannot change the gates they are checked against", async () => {
+  const run = await storedRun();
+  for (const change of [
+    gates => { gates.length = 0; },
+    gates => { gates[1].argv.length = 0; },
+    gates => { gates[1].id = "other"; },
+  ]) {
+    const gates = clone(run.expected.gates);
+    const empty = { evidence: [], findings: [], get receipts() { change(gates); return []; } };
+    assert.deepEqual(await replayPanelGates({ ...run.expected, gates }, empty, run.store), { status: "replayed", outcomes: [], missing: [0, 1, 2] }, String(change));
+    const changing = { ...run.stored, get receipts() { change(gates); return run.stored.receipts; } };
+    const restored = { ...run.expected, gates: Object.assign(gates, clone(run.expected.gates)) };
+    assert.deepEqual(await replayPanelGates(restored, changing, run.store), { status: "replayed", outcomes: run.stage.outcomes, missing: [] }, String(change));
+  }
+});
+
 test("an invalid context or malformed results fail closed", async () => {
   const run = await storedRun();
   for (const change of [
-    { gates: undefined }, { gates: [types, types] }, { gates: [{ ...audit, argv: [] }] }, { runId: "" }, { attemptId: undefined }, { commit: "abc123" },
+    { gates: undefined }, { gates: [null] }, { gates: [{ ...audit, argv: undefined }] }, { gates: [types, types] }, { gates: [{ ...audit, argv: [] }] }, { runId: "" }, { attemptId: undefined }, { commit: "abc123" },
     { policyDigest: "policy" }, { receiptBindingKey: "fixture-key" }, { receiptBindingKey: generateKeySync("hmac", { length: 128 }) }, { maxOutputBytes: 0 },
   ]) await assertRejected(run, () => change, "invalid-context");
   assert.deepEqual(await replayPanelGates(undefined, run.stored, run.store), failure("invalid-context"));
@@ -266,9 +301,10 @@ test("an invalid context or malformed results fail closed", async () => {
 
   const cyclic = [];
   cyclic.push(cyclic);
-  for (const stored of [undefined, null, [], {}, { ...run.stored, receipts: {} }, { ...run.stored, evidence: undefined }, { ...run.stored, findings: "[]" }, { ...run.stored, receipts: cyclic }]) {
+  for (const stored of [undefined, null, [], {}, { ...run.stored, receipts: {} }, { ...run.stored, evidence: undefined }, { ...run.stored, findings: "[]" }]) {
     assert.deepEqual(await replayPanelGates(run.expected, stored, run.store), failure("invalid-results"));
   }
+  assert.deepEqual(await replayPanelGates(run.expected, { ...run.stored, receipts: cyclic }, run.store), failure("unbound-receipt"));
   assert.deepEqual(run.reads, []);
 });
 
@@ -279,7 +315,8 @@ test("stored results that cannot be read fail closed instead of throwing", async
   revoke();
   for (const stored of [
     ...["receipts", "evidence", "findings"].map(field => Object.defineProperty({ ...run.stored }, field, { get: unreadable })),
-    { ...run.stored, receipts: [Object.defineProperty({}, "gateId", { enumerable: true, get: unreadable })] },
+    { ...run.stored, receipts: [Object.defineProperty({}, "terminal", { enumerable: true, get: unreadable })] },
+    { ...run.stored, findings: [Object.defineProperty({ ...run.stored.findings[0] }, "fingerprint", { enumerable: true, get: unreadable })] },
     proxy,
   ]) assert.deepEqual(await replayPanelGates(run.expected, stored, run.store), failure("invalid-results"));
   assert.deepEqual(run.reads, []);

@@ -73,19 +73,27 @@ function record(keyPattern: string, item: Check): Check {
 function nullable(check: Check): Check {
   return (value, path, issues) => { if (value !== null) check(value, path, issues); };
 }
+/** `forEach`, `map` and every other member that an own property of an array can hide. */
+const arrayMembers = Reflect.ownKeys(Array.prototype).filter(key => key !== "length");
 function array(item: Check, options: { min?: number; max?: number; unique?: boolean } = {}): Check {
   return (value, path, issues) => {
     if (!Array.isArray(value)) return add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must be an array.");
+    // The checks after this one call these methods, so a list that hides one is reported here instead of throwing there.
+    if (arrayMembers.some(key => Object.hasOwn(value, key))) return add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must not replace array methods.");
     if (options.min !== undefined && value.length < options.min) add(issues, "REVIEWFN_PANEL_SCHEMA", path, `must have at least ${options.min} item(s).`);
     if (options.max !== undefined && value.length > options.max) add(issues, "REVIEWFN_PANEL_SCHEMA", path, `must have at most ${options.max} item(s).`);
     // Items are checked first: only valid items are canonicalized, so invalid input yields issues, never a throw.
+    // Read by index, without calling a method of the untrusted array.
     const before = issues.length;
-    for (const [index, entry] of value.entries()) {
+    const entries: unknown[] = [];
+    for (let index = 0; index < value.length; index += 1) {
       // One issue for the first empty position, not one per position: a sparse array can have billions of them.
       if (!Object.hasOwn(value, index)) return add(issues, "REVIEWFN_PANEL_SCHEMA", pointer(path, index), "must not be an empty position.");
+      const entry: unknown = value[index];
       item(entry, pointer(path, index), issues);
+      if (options.unique) entries.push(entry);
     }
-    if (options.unique && issues.length === before && new Set(value.map(entry => stableStringify(entry))).size !== value.length) add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must not contain duplicate items.");
+    if (options.unique && issues.length === before && new Set(entries.map(entry => stableStringify(entry))).size !== entries.length) add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must not contain duplicate items.");
   };
 }
 function object(properties: Record<string, Check>, required: readonly string[], rule?: (value: Record<string, unknown>, path: string, issues: Issues) => void): Check {
