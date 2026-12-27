@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -187,7 +188,7 @@ async def test_expired_completed_legacy_key_is_cleared_and_publication_is_kept(u
         await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": row["fileId"]})
     current, *legacy = db.tables["uploadSessions"]
     new_hash = current["idempotencyPayloadHash"]
-    versions = db.tables["fileVersions"].copy()
+    versions = deepcopy(db.tables["fileVersions"])
 
     for case, row in zip(CASES[1:], legacy, strict=True):
         request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
@@ -232,6 +233,53 @@ async def test_expired_unfinished_raw_key_still_replays_until_sweep(uploads):
     assert (await service.garbage_collect_expired_sessions())["deletedSessions"] == 1
     fresh = await service.create_session(request, ctx)
     assert fresh["uploadSessionId"] != created["uploadSessionId"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version_owner", ["matching file", "another file", "missing"])
+async def test_expired_transitional_key_replays_only_a_published_upload(uploads, version_owner):
+    db, service = uploads
+    case = CASES[1]
+    row = _fixture_row(case)
+    row.update(status="in_progress", expiresAt=EXPIRED_AT)
+    await db.create("uploadSessions", row)
+    if version_owner != "missing":
+        file_id = row["fileId"] if version_owner == "matching file" else "test-other-file"
+        await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": file_id})
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+
+    replay = await service.create_session(request, ctx)
+    if version_owner == "matching file":
+        assert replay["uploadSessionId"] == row["uploadSessionId"]
+        assert (replay["status"], replay["completionStarted"]) == ("in_progress", True)
+        assert await service.complete_session(replay["uploadSessionId"], ctx) == {
+            "fileId": row["fileId"], "versionId": row["completionVersionId"]
+        }
+        assert len(db.tables["uploadSessions"]) == 1
+        assert len(db.tables["fileVersions"]) == 1
+    else:
+        assert replay["uploadSessionId"] != row["uploadSessionId"]
+        assert len(db.tables["uploadSessions"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("publication", [{"fileDeleted": True}, {"fileDeletedAt": EXPIRED_AT}])
+async def test_retry_refuses_completed_session_marked_by_file_deletion(uploads, publication):
+    db, service = uploads
+    case = CASES[0]
+    row = _fixture_row(case)
+    row["completionPublication"] = publication
+    await db.create("uploadSessions", row)
+    # TypeScript can mark the session before removing its version.
+    await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": row["fileId"]})
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+
+    with pytest.raises(errors.FileFnError) as deleted:
+        await service.create_session(request, ctx)
+    assert (deleted.value.status_code, deleted.value.code) == (409, "FILEFN_UPLOAD_ALREADY_COMPLETED")
+    assert len(db.tables["uploadSessions"]) == 1
 
 
 @pytest.mark.asyncio

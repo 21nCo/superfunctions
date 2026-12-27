@@ -364,9 +364,24 @@ class UploadSessionService:
             )
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
+    async def _has_published_version(self, version_id: Optional[str], file_id: Optional[str]) -> bool:
+        if not version_id:
+            return False
+        published = await self.db.find_one(
+            model="fileVersions",
+            where=[{"field": "versionId", "operator": "eq", "value": version_id}],
+            namespace=self.namespace,
+        )
+        return bool(
+            published
+            and published.get("versionId") == version_id
+            and published.get("fileId")
+            and (not file_id or published["fileId"] == file_id)
+        )
+
     async def _find_idempotent_session(
         self, scoped_key: str, request_key: str, ctx: FileProviderContext
-    ) -> tuple[Optional[Dict[str, Any]], bool]:
+    ) -> tuple[Optional[Dict[str, Any]], bool, bool]:
         tenant = getattr(ctx, "tenantId", None) or None
         for field, key in (
             ("scopedIdempotencyKey", scoped_key),
@@ -388,22 +403,27 @@ class UploadSessionService:
                 if not legacy:
                     raise errors.idempotency_conflict()
                 continue
-            # Only the transitional scoped lookup skips expired, unfinished rows.
             # Raw keys and completed legacy keys still belong to their rows until the sweep.
+            # An expired transitional key also keeps a publication awaiting completion.
+            completion_started = False
             if (
                 legacy
                 and key != request_key
                 and row.get("status") != "completed"
                 and self._is_expired(row["expiresAt"])
             ):
-                continue
+                completion_started = row.get("status") in (
+                    "pending", "in_progress", "completing", "publishing"
+                ) and await self._has_published_version(row.get("completionVersionId"), row.get("fileId"))
+                if not completion_started:
+                    continue
             if row.get("admission") == "pending":
                 if legacy and key == request_key:
                     # A pending admission from TypeScript holds a scoped value, never a raw key.
                     continue
                 row = await self._recover_admission(row, scoped_key)
-            return row, legacy
-        return None, False
+            return row, legacy, completion_started
+        return None, False, False
 
     async def _recover_admission(self, row: Dict[str, Any], scoped_key: str) -> Dict[str, Any]:
         """Admit the session of an interrupted TypeScript init, as that server's retry does (recoverKey)."""
@@ -566,7 +586,7 @@ class UploadSessionService:
             _scope_idempotency_key(input.idempotencyKey, ctx) if input.idempotencyKey and not anonymous else None
         )
         if scoped_idempotency_key and input.idempotencyKey:
-            existing_data, legacy = await self._find_idempotent_session(
+            existing_data, legacy, completion_started = await self._find_idempotent_session(
                 scoped_idempotency_key, input.idempotencyKey, ctx
             )
             if existing_data:
@@ -604,10 +624,17 @@ class UploadSessionService:
                     "warnings": [],
                 }
                 if existing.status == "completed":
+                    publication = existing_data.get("completionPublication")
+                    if isinstance(publication, dict) and (
+                        publication.get("fileDeleted") or publication.get("fileDeletedAt")
+                    ):
+                        raise errors.upload_already_completed()
                     replay["status"] = "completed"
                     version_id = existing.completionVersionId or existing_data.get("versionId")
                     if version_id:
                         replay["versionId"] = version_id
+                elif completion_started:
+                    replay.update(status="in_progress", completionStarted=True)
                 return replay
 
         policy = self.policies.get(input.policy)
@@ -1486,14 +1513,10 @@ class UploadSessionService:
             # `completed` is left for the client's retry, which finishes it
             # through the normal path (quota, upload event, processing): the
             # file is live, so the session must not be swept.
-            if session.status in ("pending", "in_progress") and session.completionVersionId:
-                published = await self.db.find_one(
-                    model="fileVersions",
-                    where=[{"field": "versionId", "operator": "eq", "value": session.completionVersionId}],
-                    namespace=self.namespace,
-                )
-                if published and published.get("fileId") and (not session.fileId or published.get("fileId") == session.fileId):
-                    continue
+            if session.status in ("pending", "in_progress") and await self._has_published_version(
+                session.completionVersionId, session.fileId
+            ):
+                continue
 
             policy = self.policies.get(session.policy)
             storage_target = resolve_storage_target(policy)
