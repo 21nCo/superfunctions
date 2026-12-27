@@ -72,6 +72,7 @@ export async function runScriptWorker(
   receiveAssertions?: ReceiveAssertions,
 ): Promise<ScriptWorkerResult | TestWorkerResult> {
   const { deadline, timeoutMs } = input;
+  const isTest = Boolean(input.tests);
   const signal = cookies && new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const worker = new workerThreads.Worker(entry, {
     workerData: { ...input, cookieSignal: signal } satisfies ScriptWorkerInput,
@@ -85,8 +86,9 @@ export async function runScriptWorker(
       let completed: ScriptWorkerResult | TestWorkerResult | undefined;
       let endedByRefusal = false;
       const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
-      // A result received in time is kept even while the worker is still flushing output.
-      const reachDeadline = () => (completed ? resolve(completed) : timeOut());
+      // Pre-request edits can be kept while output drains. Test assertions need a clean exit
+      // within the deadline so a detached failure cannot arrive after they have been accepted.
+      const reachDeadline = () => (completed && !isTest ? resolve(completed) : timeOut());
       timer = setTimeout(reachDeadline, Math.max(0, deadline - performance.now()));
       const checkFeedActive = () => {
         if (settled) throw new Error("Script worker stopped");
@@ -129,7 +131,7 @@ export async function runScriptWorker(
         } else if (performance.now() >= deadline) {
           reachDeadline();
         } else if (message.kind === "result" || message.kind === "test-result") {
-          if ((message.kind === "test-result") === Boolean(input.tests)) completed = message;
+          if ((message.kind === "test-result") === isTest) completed = message;
           else reject(new Error("Unexpected collection script result"));
         } else if (message.kind === "assertions" && receiveAssertions && !completed) {
           try {
@@ -166,12 +168,13 @@ export async function runScriptWorker(
       worker.once("error", (error: NodeJS.ErrnoException) => {
         // Unawaited work can leave the refusal unhandled, which ends the worker. Any other error is a script failure.
         // Errors travel on their own port, so this one can arrive before the result; exit follows both.
-        if (error?.code === LATE_COOKIE_CALL.code) endedByRefusal = true;
+        if (!isTest && error?.code === LATE_COOKIE_CALL.code) endedByRefusal = true;
         else reject(error);
       });
       worker.once("exit", (exitCode) => {
         // A natural exit lets Node deliver the worker's standard output.
-        if (completed && (exitCode === 0 || endedByRefusal)) resolve(completed);
+        if (isTest && performance.now() >= deadline) timeOut();
+        else if (completed && (exitCode === 0 || endedByRefusal)) resolve(completed);
         else if (performance.now() >= deadline) timeOut();
         else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
       });
@@ -254,7 +257,7 @@ export async function executeCollectionTestScript(
       assertionsBudget.spend(frame.byteLength);
       assertionChunks.push(decodeAssertionFrame(frame));
     });
-    // Only publish assertions after the worker delivered its terminal result in time.
+    // Only publish assertions after the result and a clean worker exit within the deadline.
     for (const chunk of assertionChunks) assertionResults.push(...chunk);
     return result.error ? { error: result.error } : {};
   } catch (error) {

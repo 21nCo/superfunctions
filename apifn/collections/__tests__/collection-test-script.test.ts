@@ -132,6 +132,28 @@ it("sends a detached rejection as a bounded protocol error and discards staged a
   expect(options.assertionResults).toEqual([{ name: "script execution", passed: false, error: message }]);
 });
 
+it.each([
+  ["reports a detached failure", 'void Promise.reject(new Error("detached failure"));', "error"],
+  ["exits cleanly", "", "exit"],
+])("discards staged assertions when the worker %s after the deadline", async (_scenario, tail, lateEvent) => {
+  const timeoutMs = 60_000;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { emit } = Worker.prototype;
+  let resultArrivedInTime = false;
+  vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event, ...args) {
+    if (event === "message" && args[0]?.kind === "test-result") resultArrivedInTime = now < timeoutMs;
+    if ((event === "message" && args[0]?.kind === lateEvent) || event === lateEvent) now = timeoutMs;
+    return Reflect.apply(emit, this, [event, ...args]);
+  });
+  const options = { ...scriptOptions(`expect(1).to.equal(1); ${tail}`), timeoutMs };
+  const message = `Test script failed: Script execution timed out after ${timeoutMs}ms`;
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({ error: { message } });
+  expect(resultArrivedInTime).toBe(true);
+  expect(options.assertionResults).toEqual([{ name: "script execution", passed: false, error: message }]);
+});
+
 it("terminates a script that keeps running after it yields", async () => {
   const terminate = vi.spyOn(Worker.prototype, "terminate");
   const options = scriptOptions("await null; while (true) {}");
