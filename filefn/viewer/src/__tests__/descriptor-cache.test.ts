@@ -34,8 +34,22 @@ async function load(input: ScopedRequest): Promise<LoaderResponse> {
 function createTestCache(policy: CachePolicy, loader: typeof load) {
   const entries = new Map<string, RenderDescriptor>();
   const wrapped = policy.wrapLoader(loader);
+  type Scope = { principalId: string; sessionGeneration: number };
+  let scope: Scope | null = { principalId: 'principal_test', sessionGeneration: 1 };
+  let polledScope: Scope | null = scope;
+  let generation = 0;
   return {
     get size() { return entries.size; },
+    get generation() { return generation; },
+    setScope(next: Scope | null) { scope = next; },
+    getActiveScope() {
+      if (polledScope !== scope) {
+        polledScope = scope;
+        generation += 1;
+        entries.clear();
+      }
+      return polledScope;
+    },
     resolve: vi.fn(async (input: ScopedRequest) => {
       const key = JSON.stringify([input.fileId, input.versionId, input.intent]);
       const hit = entries.get(key);
@@ -143,6 +157,19 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
+  it('validates and stores the same snapshot of the source URL', async () => {
+    const { resolve, resolver } = setup();
+    const url = '/files/example.png';
+    const readUrl = vi.fn(() => url);
+    const source = { mode: 'original' as const, get url() { return readUrl(); } };
+    resolve.mockResolvedValueOnce({ descriptor: { ...render(request), source } });
+
+    expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
+    expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
+    expect(readUrl).toHaveBeenCalledOnce();
+    resolver.dispose();
+  });
+
   it('propagates cache errors without falling back to the unscoped client', async () => {
     const { cache, client, resolver } = setup();
     const failure = new Error('Cache rejected the response binding');
@@ -191,5 +218,36 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
     finish(render(request));
     await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED' });
+  });
+
+  it.each([
+    { name: 'sign-out', scope: null },
+    { name: 'account switch', scope: { principalId: 'principal_other', sessionGeneration: 1 } },
+    { name: 'reauthentication', scope: { principalId: 'principal_test', sessionGeneration: 2 } },
+  ])('refuses to deliver a fulfilled cache hit after $name', async ({ scope }) => {
+    const { cache, client, resolve, resolver } = setup();
+    await resolver.resolve(request);
+    const pending = resolver.resolve(request);
+
+    cache.setScope(scope);
+    await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(client.resolveRenderable).not.toHaveBeenCalled();
+    resolver.dispose();
+  });
+
+  it.each([
+    { code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED', change: ({ resolver }: ReturnType<typeof setup>) => resolver.dispose() },
+    { code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', change: ({ cache }: ReturnType<typeof setup>) => cache.setScope(null) },
+  ])('checks for $code between descriptor and source delivery', async ({ code, change }) => {
+    const fixture = setup();
+    const { cache, resolver } = fixture;
+    await resolver.resolve(request);
+    const pending = resolveViewerSource({ resolver, ...request });
+
+    queueMicrotask(() => change(fixture));
+    await expect(pending).rejects.toMatchObject({ code });
+    expect(cache.resolve).toHaveBeenCalledTimes(2);
+    resolver.dispose();
   });
 });
