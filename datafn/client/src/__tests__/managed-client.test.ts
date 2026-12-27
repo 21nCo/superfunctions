@@ -138,10 +138,17 @@ describe("managed DataFn client lifecycle", () => {
     await manager.dispose();
   });
 
-  it.each([false, true])("reports subscriber failures without interrupting notification (async: %s)", async (asyncFailure) => {
+  it.each([
+    { asyncFailure: false, loggerThrows: false },
+    { asyncFailure: true, loggerThrows: false },
+    { asyncFailure: false, loggerThrows: true },
+    { asyncFailure: true, loggerThrows: true },
+  ])("reports subscriber failures without interrupting notification (async: $asyncFailure, logger throws: $loggerThrows)", async ({ asyncFailure, loggerThrows }) => {
     const manager = createManagedDatafnClient({ create: (context: string) => adapter(context) });
     const error = new Error("test subscriber failure");
-    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {
+      if (loggerThrows) throw new Error("test logger failure");
+    });
     const fail = () => { throw error; };
     const unsubscribe = manager.subscribe(asyncFailure ? async () => fail() : fail);
     const observe = vi.fn(() => manager.getCurrent()?.client);

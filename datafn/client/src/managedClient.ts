@@ -88,7 +88,11 @@ export function createManagedDatafnClient<Context, Client>(
   }
 
   function reportListenerError(error: unknown) {
-    console.error("[datafn] Managed client listener failed:", error);
+    try {
+      console.error("[datafn] Managed client listener failed:", error);
+    } catch {
+      // A failing logger must not interrupt notification or reject the error handler.
+    }
   }
 
   function notify() {
