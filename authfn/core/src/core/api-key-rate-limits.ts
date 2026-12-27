@@ -6,6 +6,21 @@ export interface ApiKeyRateLimit {
   windowSeconds: number;
 }
 
+/** Where a key stands with its limit in force. */
+export interface ApiKeyRateLimitStatus extends ApiKeyRateLimit {
+  /** What is left of `limit` in the running window. */
+  remaining: number;
+  /** When the running window ends, as `toISOString` writes it; null when none runs, so that the next request starts one. */
+  resetAt: string | null;
+}
+
+/** What a `rate_limited` refusal can say about the key's limit. A value that could not be worked out is left out. */
+export interface ApiKeyRateLimitRefusal {
+  /** Whole seconds, at least 1, until the key can be used again. Left out when waiting does not help. */
+  retryAfterSeconds?: number;
+  rateLimit?: ApiKeyRateLimitStatus;
+}
+
 type MaybeRateLimit = ApiKeyRateLimit | null | undefined;
 
 export interface ApiKeyRateLimitConfig {
@@ -76,6 +91,37 @@ export function readStoredApiKeyRateLimit(
   { rateLimit: limit, rateLimitWindowSeconds: windowSeconds }: { rateLimit?: number | null; rateLimitWindowSeconds?: number | null }
 ): ApiKeyRateLimit | null {
   return isCount(limit) && isCount(windowSeconds) ? { limit, windowSeconds } : null;
+}
+
+/** Copies the well-formed fields of a refusal and nothing else, because an admission step can be the host's own. */
+export function readApiKeyRateLimitRefusal(answer: ApiKeyRateLimitRefusal): ApiKeyRateLimitRefusal {
+  try {
+    const { retryAfterSeconds, rateLimit } = answer;
+    const status = rateLimit && readApiKeyRateLimitStatus(rateLimit);
+    // A usable window bounds the wait, also when another field of the status is malformed.
+    const { windowSeconds } = Object(rateLimit) as Partial<ApiKeyRateLimitStatus>;
+    const isRetry = isCount(retryAfterSeconds) && !(isCount(windowSeconds) && retryAfterSeconds > windowSeconds);
+    return { ...(isRetry ? { retryAfterSeconds } : {}), ...(status ? { rateLimit: status } : {}) };
+  } catch {
+    // It stays a refusal, without the details.
+    return {};
+  }
+}
+
+/** Copies the four fields of a status; null when one is malformed. */
+export function readApiKeyRateLimitStatus(status: ApiKeyRateLimitStatus): ApiKeyRateLimitStatus | null {
+  const { limit, windowSeconds, remaining, resetAt } = Object(status) as ApiKeyRateLimitStatus;
+  const isValid = isCount(limit) && isCount(windowSeconds)
+    && Number.isInteger(remaining) && remaining >= 0 && remaining <= limit
+    && (resetAt === null || isIsoTime(resetAt));
+  return isValid ? { limit, windowSeconds, remaining, resetAt } : null;
+}
+
+/** As `toISOString` writes it, so that a day that does not exist is not taken for the next one. */
+function isIsoTime(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) && time.toISOString() === value;
 }
 
 function isCount(value: unknown): value is number {
