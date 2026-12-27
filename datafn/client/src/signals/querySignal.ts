@@ -670,8 +670,11 @@ function createQuerySignal<T>(
     const waits = !hasLocalDates && !!timezones?.waitsForChanges(query);
     return timezones?.keyOf([query], !waits, !waits);
   });
-  const readTimezonesSettled = () =>
-    datedQueries.length > 0 && timezones?.keyOf([datedQueries[datedQueries.length - 1]], hasLocalDates, false) !== undefined;
+  // Not while storage, which gives the key of such a query, lacks a change of the server.
+  const readTimezonesSettled = () => {
+    const key = timezones?.keyOf(datedQueries.slice(-1), hasLocalDates, false);
+    return key !== undefined && key === readTimezoneKeys()[datedQueries.length - 1];
+  };
   let outdated = false;
   // One controller per running read; aborting it cancels a rate-limit wait.
   // The value is the query the plugins produced, once they have.

@@ -1383,6 +1383,72 @@ describe("a mounted live query whose new timezone is not known yet", () => {
     expect(second.sent()).toEqual([time.groupByDay("due", { alias: "day", timezone: "user" })]);
   });
 
+  describe("with a timezone table that still loads and is empty in the storage of both contexts", () => {
+    const groups = { temporal: time.groupByDay("due", { alias: "day", timezone: "user" }), aggregations: { total: { count: "id" } } } as any;
+    const loadingStorage = async (stored: Row[] = []) => {
+      const storage = await storageWith(stored, "ready");
+      await storage.setHydrationState(TIMEZONE_CHANGE_RESOURCE_NAME, "hydrating");
+      return storage;
+    };
+    const mountGroups = (client: ReturnType<typeof setup>) => {
+      const signal: any = client.table("task").signal(groups);
+      const values: any[] = [];
+      signal.subscribe((value: any) => { values.push(value); });
+      return { signal, values };
+    };
+
+    it("does not give groups of the server again when the new server is in another timezone", async () => {
+      const cutIn = (key: string) => ({ groups: [{ key, total: 1 }], nextCursor: null });
+      const serverIn = (zone: string, answer: Promise<any>) => {
+        const server = fakeServer([], always(zone));
+        server.query.mockImplementation(async (input: any) =>
+          input.temporal.groupBy ? answer : { ok: true, result: { data: [], nextCursor: null } });
+        return server;
+      };
+      const first = serverIn("Europe/London", Promise.resolve({ ok: true, result: cutIn("London") }));
+      const client = setup(first, inZone("Europe/Berlin"), {
+        schema: { resources: [{ ...schema.resources[0]!, isRemoteOnly: true }] }, storage: await loadingStorage(),
+      });
+      await client.query(tasks(time.day("due")));
+      const { signal, values } = mountGroups(client);
+      await vi.waitFor(() => expect(signal.get()).toEqual(cutIn("London")));
+
+      const read = heldAnswer();
+      const second = serverIn("Asia/Kolkata", read.promise);
+      await client.switchContext({ sync: second.sync, storage: await loadingStorage() });
+      // Loads the timezone of the new server while its groups are on their way.
+      await client.query(tasks(time.day("due")));
+      expect(second.load).toHaveBeenCalledOnce();
+      expect(signal.get()).toBeUndefined();
+      expect(values).toEqual([cutIn("London"), undefined]);
+
+      read.resolve({ ok: true, result: cutIn("Kolkata") });
+      await vi.waitFor(() => expect(signal.get()).toEqual(cutIn("Kolkata")));
+      expect(values).toEqual([cutIn("London"), undefined, cutIn("Kolkata")]);
+    });
+
+    it("gives the groups of a local table once, cut in the timezone of the device", async () => {
+      const client = setup(fakeServer([], always("Europe/London")), inZone("Europe/Berlin"), {
+        storage: await loadingStorage(rows.slice(0, 30)),
+      });
+      const { signal, values } = mountGroups(client);
+      await vi.waitFor(() => expect(signal.get()).toBeDefined());
+
+      const second = fakeServer([], always("Asia/Kolkata"));
+      await client.switchContext({ sync: second.sync, storage: await loadingStorage(rows.slice(30)) });
+      await client.temporal.listTimezoneChanges();
+      await vi.waitFor(() => expect(signal.get()).toBeDefined());
+      await vi.waitFor(() => expect(signal.loading).toBe(false));
+      const daysOf = (value: any) => value?.groups.map(({ day: start }: any) => start);
+      expect(values.map(daysOf)).toEqual([
+        ["2026-05-15T22:00:00.000Z", "2026-05-16T22:00:00.000Z", "2026-05-17T22:00:00.000Z"],
+        undefined,
+        ["2026-05-17T22:00:00.000Z", "2026-05-18T22:00:00.000Z"],
+      ]);
+      expect(second.query).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(["answers", "fails"])("lets go of rows when a plugin names another timezone and the read %s", async (outcome) => {
     let zone = "Europe/London";
     const plugin: any = {
