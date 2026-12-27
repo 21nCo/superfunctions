@@ -4,7 +4,8 @@ import type { FileProvider, FileProviderContext } from '@superfunctions/files';
 import { type RateLimiter, createRateLimiter } from '@superfunctions/middleware';
 import { applyObservationHeaders } from '@superfunctions/http';
 import type { ObservabilityInput, ObservationLogger } from '@superfunctions/observability';
-import { getSchema } from './schema.js';
+import type { getSchema } from './schema.js';
+import { declareFileFn, type FileFnApp, type FileFnAppConfig, type FileFnServerConfig } from './app.js';
 import { createPolicyRegistry, type Policy, type PolicyRegistryWithDefine } from './policies.js';
 import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEvent } from './events.js';
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
@@ -87,7 +88,7 @@ export interface FileFnConfig {
   /**
    * Secret of at least 32 bytes (UTF-8 for strings) that seals list cursors
    * with AES-256-GCM, bound to the caller's principal and tenant. Required
-   * with an `authorizer`: `createFileFn` throws without it, and every list
+   * with an `authorizer`: server setup throws without it, and every list
    * cursor is sealed. Optional with the built-in rules, where it lets a page
    * resume after a rejected row; without it, such a page can resume only from
    * its last listed file. Rotating the key makes outstanding sealed cursors
@@ -201,9 +202,30 @@ function hasConfiguredRouteRateLimits(limits?: FileFnRouteRateLimits): boolean {
   );
 }
 
+/** Declares FileFn's schema for code generation and server setup. */
+export function filefn(options: FileFnAppConfig = {}): FileFnApp {
+  return declareFileFn(options, (server, declaration) => startFileFn(server, server.database, declaration));
+}
+
+/** @deprecated Use `filefn({ namespace }).createServer({ database, storage, ... })`. */
 export function createFileFn(config: FileFnConfig): FileFn {
+  const { database, db, namespace } = config;
+  if (database != null && db != null && database !== db) {
+    throw new Error('FILEFN_DATABASE_CONFLICT: database and db must reference the same adapter when both are provided');
+  }
+  return startFileFn(config, database ?? db, filefn({ namespace }));
+}
+
+function startFileFn(
+  config: Omit<FileFnServerConfig, 'database'>,
+  inputDatabase: Adapter | undefined,
+  declaration: Pick<FileFnApp, 'config' | 'getSchema'>,
+): FileFn {
+  if (!inputDatabase) {
+    throw new Error('FILEFN_DATABASE_REQUIRED: database is required');
+  }
+  const { config: { namespace = 'filefn' }, getSchema } = declaration;
   const {
-    database,
     storage,
     stores,
     policies: initialPolicies = [],
@@ -215,7 +237,6 @@ export function createFileFn(config: FileFnConfig): FileFn {
     authorizer,
     listScanLimit,
     listCursorKey,
-    namespace = 'filefn',
     basePath,
     runtime,
     defaultChunkSizeBytes,
@@ -229,17 +250,13 @@ export function createFileFn(config: FileFnConfig): FileFn {
   // provider's unset principal, as anonymous uploads have always been checked
   // and charged, so existing anonymous usage keeps counting.
   const quota = hostQuota && anonymousAsUnsetPrincipal(hostQuota);
-  const inputDatabase = database ?? config.db;
-  if (!inputDatabase) {
-    throw new Error('FILEFN_DATABASE_REQUIRED: database is required');
-  }
   const { scope: observabilityScope, domainMetrics } = createFileFnObservability(
     observability,
     (work) => background.track(work),
   );
   const logger = fileFnLoggerFromObservability(observabilityScope?.logger);
   const background = createBackgroundScheduler(runtime, logger);
-  const db = wrapWithSchema(inputDatabase, getSchema({ namespace }));
+  const db = wrapWithSchema(inputDatabase, getSchema());
   const observedDb = instrumentAdapter(db, {
     observability: observabilityScope?.child({ component: 'filefn.db' }),
     kind: 'db',
@@ -555,9 +572,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
       policyRegistry.define(name, policy);
     },
 
-    getSchema() {
-      return getSchema({ namespace });
-    },
+    getSchema,
 
     cleanupExpiredSessions() {
       return uploadService.cleanupExpiredSessions();
@@ -615,6 +630,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
 
 // Re-exports
 export { getSchema, getSchemaMap } from './schema.js';
+export type { FileFnApp, FileFnAppConfig, FileFnServerConfig } from './app.js';
 export {
   DEFAULT_STORAGE_TARGET,
   NUCLEUS_ALLOWED_CONTENT_TYPES,
