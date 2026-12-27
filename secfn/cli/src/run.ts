@@ -158,10 +158,15 @@ async function stagedDiffBase(): Promise<string> {
 async function runEnvPull(parsed: ParsedArgs): Promise<void> {
   const runtime = runtimeFromArgs(parsed);
   const setName = required(parsed.values.set, "--set");
-  const output = parsed.values.output ? fromWorkingDirectory(String(parsed.values.output)) : undefined;
+  const windows = process.platform === "win32";
+  const output = parsed.values.output && !windows ? fromWorkingDirectory(String(parsed.values.output)) : undefined;
   const dotenv = await runtime.toDotEnv(setName);
   if (output) {
     await writeSecretFile(output, dotenv);
+  } else if (parsed.values.output) {
+    // Windows ignores the mode: a new file gets the access rules of its folder
+    // and an existing one keeps its own. A failed save can damage the old file.
+    await writeFile(String(parsed.values.output), dotenv, { mode: 0o600 });
   } else {
     console.log(dotenv);
   }
@@ -170,21 +175,18 @@ async function runEnvPull(parsed: ParsedArgs): Promise<void> {
 /**
  * Fixes a relative path to the current working directory, which a host program
  * can change while the pull runs. Unlike `resolve` it does not normalise the
- * path: that could name another file when a parent folder is a symlink. Windows
- * normalises every path itself, and there a path such as `C:.env` is relative to
- * the working directory of its own drive, which only `resolve` knows.
+ * path: that could name another file when a parent folder is a symlink.
  */
 function fromWorkingDirectory(path: string): string {
-  // `resolve` drops a trailing separator, which `assertReplaceable` must refuse.
-  if (process.platform === "win32") return resolve(path) + (/[\\/]$/.test(path) ? "/" : "");
   return isAbsolute(path) ? path : `${process.cwd()}/${path}`;
 }
 
 /**
- * Writes `contents` so that other local users can never read them: into a new
- * owner-only file beside `output`, which then replaces it in one step. Writing
- * into an existing file would keep its mode, and changing the mode afterwards
- * would leave the contents readable for a moment. `output` must be absolute.
+ * For Linux and macOS only. Writes `contents` so that other local users can
+ * never read them: into a new owner-only file beside `output`, which then
+ * replaces it in one step. Writing into an existing file would keep its mode,
+ * and changing the mode afterwards would leave the contents readable for a
+ * moment. `output` must be absolute.
  */
 async function writeSecretFile(output: string, contents: string): Promise<void> {
   await assertReplaceable(output);
@@ -283,11 +285,6 @@ async function assertReplaceable(path: string): Promise<void> {
   });
   if (path.endsWith("/") || (existing && !existing.isFile())) {
     throw new Error(`Refusing to write secrets to ${path}: it is not a regular file`);
-  }
-  // On Windows the new file gets the access rules of its folder, so replacing a
-  // file with stricter rules would let more users read the secrets.
-  if (existing && process.platform === "win32") {
-    throw new Error(`Refusing to replace ${path}: on Windows its own access rules would be lost. Delete it or choose a new file`);
   }
 }
 

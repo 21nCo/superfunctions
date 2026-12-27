@@ -3,20 +3,15 @@ import { execFile, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, renameSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSecFnCli } from "./run.js";
 
-// Real file operations, wrapped so a test can make one of them fail.
+// Real file operations, wrapped so a test can observe them or make one fail.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, lstat: vi.fn(actual.lstat), open: vi.fn(actual.open) };
-});
-
-vi.mock("node:path", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:path")>();
-  return { ...actual, resolve: vi.fn(actual.resolve) };
+  return { ...actual, lstat: vi.fn(actual.lstat), open: vi.fn(actual.open), writeFile: vi.fn(actual.writeFile) };
 });
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -261,39 +256,20 @@ describe("env pull --output", () => {
     expect(await readdir(join(dir, "second"))).toEqual([]);
   });
 
-  it("lets Windows resolve a path that is relative to a drive", async () => {
-    vi.mocked(resolve).mockClear().mockReturnValueOnce(output);
+  it("writes straight into the destination on Windows", async () => {
+    await writeFile(output, "OLD=1");
+    vi.mocked(writeFile).mockClear();
+    vi.mocked(open).mockClear();
+    vi.mocked(renameSync).mockClear();
+    // The path has to reach `writeFile` as it was given.
+    const given = `${dir}/./.env`;
 
-    await onPlatform("win32", () => pull("--output", "C:.env"));
+    await onPlatform("win32", () => pull("--output", given));
 
-    expect(resolve).toHaveBeenCalledWith("C:.env");
+    expect(vi.mocked(writeFile).mock.calls).toEqual([[given, PULLED, { mode: 0o600 }]]);
+    expect(open).not.toHaveBeenCalled();
+    expect(renameSync).not.toHaveBeenCalled();
     expect(await readFile(output, "utf8")).toBe(PULLED);
-  });
-
-  it.each(["/", "\\"])("refuses a Windows path that ends with %s", async (separator) => {
-    vi.mocked(resolve).mockReturnValueOnce(output);
-
-    await onPlatform("win32", () => expect(pull("--output", `.env${separator}`)).rejects.toThrow(/ENOTDIR|not a regular file/));
-
-    expect(await readdir(dir)).toEqual([]);
-  });
-
-  it.each(["before the pull", "during the write"])("keeps a file on Windows that exists %s", async (when) => {
-    vi.mocked(resolve).mockReturnValueOnce(output);
-    if (when === "before the pull") await writeFile(output, "OLD=1");
-
-    await onPlatform("win32", async () => {
-      if (when === "before the pull") {
-        await expect(pull("--output", output)).rejects.toThrow(/access rules would be lost/);
-        return;
-      }
-      const { finish, result } = await pullPausedMidWrite();
-      await writeFile(output, "OLD=1");
-      finish();
-      expect(await result).toMatchObject({ message: expect.stringContaining("access rules would be lost") });
-    });
-
-    expect(await readFile(output, "utf8")).toBe("OLD=1");
     expect(await readdir(dir)).toEqual([".env"]);
   });
 
@@ -545,11 +521,11 @@ describe("env pull --output", () => {
     expect(readme).toMatch(/Known limit: .*between the last check and the replacement is replaced/);
   });
 
-  it("says in the README that the mode does not protect the file on Windows", async () => {
+  it("says in the README what holds on Windows", async () => {
     const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 
-    expect(readme).toMatch(/On Windows the mode `0600` does not limit who can read the file/);
-    expect(readme).toMatch(/refuses to replace an existing file there/);
+    expect(readme).toMatch(/On Windows .* a new file gets the access rules of its folder, and an existing file keeps its own/);
+    expect(readme).toMatch(/A failed save can damage the old file\. Save only to a folder that other users cannot read/);
   });
 
   it("names the signals that remove the temporary file in the README", async () => {
