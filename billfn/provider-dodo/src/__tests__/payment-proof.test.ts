@@ -57,19 +57,24 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
     if (!created.ok) throw new Error('checkout failed');
     return created.data.checkoutSession.checkoutSessionId;
   }
+  /** Verifies a checkout and returns the account's purchases. */
+  async function read(checkoutSessionId: string, payload?: Patch) {
+    await billfn.verifyCheckout({ subject, checkoutSessionId, ...(payload ? { payload } : {}) });
+    return list();
+  }
   return {
     checkout,
     list,
+    read,
     /** Verifies a new checkout for the first time and returns the account's purchases. */
     async verify(interval?: 'month' | 'lifetime', payload?: Patch) {
-      const checkoutSessionId = await checkout(interval);
-      await billfn.verifyCheckout({ subject, checkoutSessionId, ...(payload ? { payload } : {}) });
-      return list();
+      return read(await checkout(interval), payload);
     },
     /** Delivers a signed event about the purchase and returns the account's purchases. */
     async webhook(type: 'subscription.active' | 'payment.succeeded', patch: Patch = {}, occurredAt = firstVerifiedAt) {
+      const { paymentSucceededForSubscription, paymentSucceededOneTime } = recorded.webhooks;
       const record = type === 'payment.succeeded'
-        ? recorded.webhooks.paymentSucceededForSubscription.data
+        ? (metadata.billfn_product_id === 'pdt_nucleus_lifetime' ? paymentSucceededOneTime : paymentSucceededForSubscription).data
         : { ...recorded.getSubscription.response, payload_type: 'Subscription' };
       const rawBody = JSON.stringify({ type, timestamp: occurredAt, data: { ...record, metadata, ...patch } });
       const id = `event-${type}`;
@@ -104,6 +109,9 @@ describe('Dodo payment proof', () => {
     ['a failed payment', { status: 'failed' }],
     ['a pending payment', { status: 'processing' }],
     ['a payment of another customer', { customer: { customer_id: 'cus_other' } }],
+    ['a payment that names no customer', { customer: null }],
+    ['a subscription that names no customer', {}, { customer: null }],
+    ['a payment and a subscription that name no customer', { customer: null }, { customer: null }],
     ['a payment that also charges another subscription', { subscription_ids: [subscriptionId, 'sub_other'] }],
     ['a payment for several subscriptions', { is_multi_subscription: true }]
   ])('leaves the time unknown for %s', async (_name, payment, subscription) => {
@@ -166,11 +174,34 @@ describe('Dodo payment proof', () => {
       expect(await webhook(type)).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
     });
 
-    it.each([
-      ['without a trial is dated at once at checkout', {}, free],
+    it.each<[string, Patch, Patch]>([
+      ['without a trial is dated at once at checkout', {}, {}],
+      ['without a trial is dated at checkout when its payment is no proof for another reason', {}, { is_multi_subscription: true }],
       ['with a trial is dated by its proven payment', trial, {}]
     ])('%s', async (_name, subscription, payment) => {
       expect(await store({ subscription, payment }).verify()).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
+    });
+  });
+
+  describe.each(['month', 'lifetime'] as const)('an active %s purchase', (interval) => {
+    const free = { total_amount: 0 };
+
+    it.each(['checkout', 'webhook'] as const)('has no paid time after a payment of zero, seen through the %s first', async (first) => {
+      const { checkout, read, webhook } = store({ payment: free });
+      const checkoutSessionId = await checkout(interval);
+      const readings = [() => read(checkoutSessionId), () => webhook('payment.succeeded', free)];
+      for (const reading of first === 'checkout' ? readings : readings.reverse()) {
+        const purchases = await reading();
+        expect(purchases).toMatchObject([{ status: 'active' }]);
+        expect(purchases[0]).not.toHaveProperty('purchasedAt');
+      }
+    });
+
+    it.each(['checkout', 'webhook'] as const)('is dated by a payment above zero, seen through the %s first', async (first) => {
+      const { checkout, read, webhook } = store({});
+      const checkoutSessionId = await checkout(interval);
+      const purchases = await (first === 'checkout' ? read(checkoutSessionId) : webhook('payment.succeeded'));
+      expect(purchases).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
     });
   });
 });

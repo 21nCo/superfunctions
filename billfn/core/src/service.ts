@@ -1773,7 +1773,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         }
         const providerChargeId = requestedChargeId ?? subscription.providerChargeId;
         const { price, targetPrice } = await describeChargePrice(deps, subscription);
-        const currency = price?.currency ?? requirePriceById(requirePlan(deps.catalog, subscription.planKey), subscription.priceId).currency;
+        // The state a refund returns is applied with the subscription's own price, so it must be there before anything is sent.
+        const ownPrice = requirePriceById(requirePlan(deps.catalog, subscription.planKey), subscription.priceId);
+        const currency = price?.currency ?? ownPrice.currency;
         let liveStateObservedAt = toIsoString(deps.now());
         if (options.authorize) {
           // The router's host check sees the exact account, subscription and charge this call refunds.
@@ -4636,7 +4638,7 @@ async function applyVerificationState(
       : undefined;
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
     const previousPurchaseTime = await readPurchaseTime(deps, baseSubscription);
-    const purchasedAt = purchaseTimeForWrite(input, baseSubscription, previousPurchaseTime, observing, writeTime);
+    const purchasedAt = purchaseTimeForWrite(provider, input, baseSubscription, previousPurchaseTime, observing, writeTime);
     const providerChargeId = (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId;
     const chargePrice = await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
     const metadata = {
@@ -4882,15 +4884,17 @@ type PaymentState = Pick<VerifiedBillingState, 'providerSubscriptionId' | 'provi
 
 /**
  * An active purchase counts as paid unless the adapter says it is not, as in a trial. A later state needs the
- * adapter's proof: a charge id says nothing about its outcome.
+ * adapter's proof: a charge id says nothing about its outcome. So does every Apple state: the Apple package reports
+ * a free trial as active.
  */
-function provesPayment({ subscriptionStatus, providerChargeId, paymentConfirmed }: PaymentState) {
+function provesPayment(provider: BillingProviderName, { subscriptionStatus, providerChargeId, paymentConfirmed }: PaymentState) {
   if (subscriptionStatus === 'pending' || subscriptionStatus === 'failed' || subscriptionStatus === 'trialing') return false;
-  if (subscriptionStatus === 'active') return paymentConfirmed !== false;
+  if (subscriptionStatus === 'active' && provider !== 'apple') return paymentConfirmed !== false;
   return Boolean(providerChargeId && paymentConfirmed === true);
 }
 
 function purchaseTimeForWrite(
+  provider: BillingProviderName,
   input: ApplyVerificationStateInput | RetiredPriceStateInput,
   subscription: BillFnSubscription | null,
   purchasedAt: string | null | undefined,
@@ -4903,7 +4907,7 @@ function purchaseTimeForWrite(
   if (input.importReference || subscription?.status === 'active' || (subscription && purchasedAt === undefined)) {
     return undefined;
   }
-  return !observing && provesPayment(input.state) ? toIsoString(now) : null;
+  return !observing && provesPayment(provider, input.state) ? toIsoString(now) : null;
 }
 
 /** Whether the state is about this purchase: every provider reference both of them name is the same, and at least one is. */
@@ -4917,7 +4921,7 @@ function describesPurchase(subscription: BillFnSubscription, state: PaymentState
  * `subscription` is the row as the caller writes it, with any reference that write adds.
  */
 async function metadataWithLatePurchaseTime(deps: ServiceDeps, subscription: BillFnSubscription, state: PaymentState, now: Date) {
-  if (subscription.status === 'active' || !describesPurchase(subscription, state) || !provesPayment(state) ||
+  if (subscription.status === 'active' || !describesPurchase(subscription, state) || !provesPayment(subscription.provider, state) ||
     await readPurchaseTime(deps, subscription) !== null) return undefined;
   const purchasedAt = toIsoString(now);
   await attestPurchaseTime(deps, subscription, purchasedAt, now);
@@ -4974,18 +4978,18 @@ async function linkLiveReadReferences(
   const addsMetadata = Object.keys(input.metadataDefaults ?? {}).some((key) => subscription.metadata?.[key] === undefined);
   const stopsTrackingPayment = input.importReference && await readPurchaseTime(deps, subscription) === null;
   const paymentMetadata = input.importReference ? undefined : await metadataWithLatePurchaseTime(deps, linked, input.state, now);
-  if (
+  const onlyAddsTime =
     linked.providerSubscriptionId === subscription.providerSubscriptionId &&
     linked.providerCheckoutId === subscription.providerCheckoutId &&
     linked.providerChargeId === subscription.providerChargeId &&
-    !addsMetadata && !stopsTrackingPayment && !paymentMetadata
-  ) {
+    !addsMetadata && !stopsTrackingPayment;
+  if (onlyAddsTime && !paymentMetadata) {
     return null;
   }
   const metadata = addsMetadata || stopsTrackingPayment
     ? { ...input.metadataDefaults, ...(paymentMetadata ?? subscription.metadata), ...(stopsTrackingPayment ? { [PURCHASED_AT_METADATA_KEY]: undefined } : {}) }
     : paymentMetadata ?? subscription.metadata;
-  return { ...linked, metadata, updatedAt: timestamp };
+  return { ...linked, metadata, updatedAt: onlyAddsTime ? nextSubscriptionVersion(subscription) : timestamp };
 }
 
 /**
@@ -5039,7 +5043,7 @@ async function linkSkippedEventReferences(
       ...current,
       ...data,
       ...(metadata ? { metadata } : {}),
-      updatedAt: nextSubscriptionUpdatedAt(now, current.updatedAt)
+      updatedAt: addsReferences ? nextSubscriptionUpdatedAt(now, current.updatedAt) : nextSubscriptionVersion(current)
     };
     if (await writeOrderedSubscription(deps, current, linked)) {
       if (addsReferences) {
@@ -9095,6 +9099,14 @@ function nextSubscriptionUpdatedAt(now: Date, previous?: string) {
   const currentTime = now.getTime();
   const previousTime = previous ? Date.parse(previous) : Number.NaN;
   return toIsoString(new Date(Number.isFinite(previousTime) && currentTime <= previousTime ? previousTime + 1 : currentTime));
+}
+
+/**
+ * The smallest later `updatedAt`, for a write that only records a late paid time: it still orders the write, and an
+ * expiry keeps the time it was recorded at, which entitlement selection reads.
+ */
+function nextSubscriptionVersion(current: BillFnSubscription) {
+  return nextSubscriptionUpdatedAt(new Date(0), current.updatedAt);
 }
 
 function parseProviderEventTime(value: string): number | null {

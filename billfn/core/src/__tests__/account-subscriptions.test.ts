@@ -146,6 +146,17 @@ function setup(providerName: 'dodo' | 'apple' = 'dodo') {
   return { db, config, billfn, month, year, checkout, verify, event, refund, list, setTime, changeStatus, changePlan, sellPlus, authorize, refundCharge };
 }
 
+/** Holds the first write that stores a subscription in this status while the test lets another one win. */
+function pauseSubscriptionWrite(db: ReturnType<typeof setup>['db'], status: BillFnSubscription['status']) {
+  const pause = pauseStoreCall(({ model, data }) => model === 'subscriptions' && data?.status === status);
+  const updateMany = db.updateMany.bind(db);
+  vi.spyOn(db, 'updateMany').mockImplementation(async (args) => {
+    await pause.hook(args);
+    return updateMany(args);
+  });
+  return pause;
+}
+
 describe('account subscriptions', () => {
   it('lists every accepted purchase by most recent change and exposes only the summary fields', async () => {
     const { checkout, verify, list, setTime, billfn, config, month } = setup();
@@ -316,6 +327,23 @@ describe('account subscriptions', () => {
     expect(stored.providerChargeId ?? undefined).toBe(charge);
   });
 
+  it('keeps the access of another purchase when a late payment dates an expired one', async () => {
+    const { billfn, checkout, verify, event, list, setTime, changeStatus } = setup();
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'pending', checkoutStatus: 'pending', providerSubscriptionId: 'sub-expired', providerChargeId: 'charge-expired'
+    });
+    const expired = await verify(await checkout());
+    await event(expired, 'event-expired', second, { subscriptionStatus: 'expired' });
+    const running = await verify(await checkout());
+    const ending = { autoRenew: false, currentPeriodStart: first, currentPeriodEnd: second };
+    await event(running, 'event-not-renewing', second, ending);
+    setTime(third);
+    await event(expired, 'event-paid', first, {});
+    expect((await list()).find(({ id }) => id === expired.id)).toMatchObject({ status: 'expired', purchasedAt: third });
+    await event(running, 'event-repeated', third, ending);
+    expect(await billfn.getEntitlements(subject)).toMatchObject({ data: { entitlements: { status: 'active' } } });
+  });
+
   it('dates the purchase from a live read that a newer cancellation overtook', async () => {
     const { checkout, verify, event, list, setTime, changeStatus } = setup();
     const input = await checkout();
@@ -383,6 +411,40 @@ describe('account subscriptions', () => {
     expect((await list()).find(({ id }) => id === paid.id)).toMatchObject({ status: 'active', purchasedAt: second });
   });
 
+  it.each([
+    ['apple', undefined, undefined],
+    ['apple', true, first],
+    ['dodo', undefined, first]
+  ] as const)('dates an active %s purchase with paymentConfirmed %s as %s', async (provider, paymentConfirmed, purchasedAt) => {
+    const { checkout, verify, list, changeStatus } = setup(provider);
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true, providerSubscriptionId: 'original-transaction',
+      providerChargeId: 'first-transaction', providerProductId: 'product-monthly', paymentConfirmed
+    });
+    const purchase = await verify(await checkout());
+    const [entry] = await list();
+    expect(entry).toMatchObject({ id: purchase.id, provider, status: 'active' });
+    expect(entry.purchasedAt).toBe(purchasedAt);
+  });
+
+  it.each([true, false])('gives an ended Apple purchase no late time from an active state without proof, price still sold: %s', async (sold) => {
+    const { checkout, verify, event, list, setTime, changeStatus, config } = setup('apple');
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'pending', checkoutStatus: 'pending', providerSubscriptionId: 'original-transaction',
+      providerChargeId: 'first-transaction', providerProductId: 'product-monthly'
+    });
+    const waiting = await verify(await checkout());
+    setTime(third);
+    await event(waiting, 'event-expired', third, { subscriptionStatus: 'expired' });
+    if (!sold) config.catalog.plans[0].prices.shift();
+    setTime(fourth);
+    await event(waiting, 'event-active', second, {});
+    expect((await list())[0]).toMatchObject({ status: 'expired' });
+    expect((await list())[0]).not.toHaveProperty('purchasedAt');
+    await event(waiting, 'event-proven', second, { paymentConfirmed: true });
+    expect((await list())[0]).toMatchObject({ status: 'expired', purchasedAt: fourth });
+  });
+
   it('keeps the winning paid time when two instances race to record the same payment', async () => {
     const { db, config, billfn, checkout, verify, list, setTime, changeStatus } = setup();
     const input = await checkout();
@@ -393,18 +455,32 @@ describe('account subscriptions', () => {
     changeStatus.mockResolvedValueOnce({ ...paidState, subscriptionStatus: 'pending', checkoutStatus: 'pending' });
     const pending = await verify(input);
     changeStatus.mockResolvedValue(paidState);
-    const pause = pauseStoreCall(({ model, data }) => model === 'subscriptions' && data?.status === 'active');
-    const updateMany = db.updateMany.bind(db);
-    vi.spyOn(db, 'updateMany').mockImplementation(async (args) => {
-      await pause.hook(args);
-      return updateMany(args);
-    });
+    const pause = pauseSubscriptionWrite(db, 'active');
     const secondProcess = createBillFn({ ...config, now: () => new Date(third) });
     setTime(second);
     await pause.around(() => verify(input, billfn), async () => {
       expect((await verify(input, secondProcess)).id).toBe(pending.id);
     });
     expect(await list()).toMatchObject([{ id: pending.id, status: 'active', purchasedAt: third }]);
+  });
+
+  it('keeps the winning late time when two processes date the same ended purchase, and barely moves its version', async () => {
+    const { db, checkout, verify, event, list, setTime, changeStatus } = setup();
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'pending', checkoutStatus: 'pending', providerSubscriptionId: 'sub-late', providerChargeId: 'charge-late'
+    });
+    const late = await verify(await checkout());
+    setTime(second);
+    await event(late, 'event-expired', second, { subscriptionStatus: 'expired' });
+    const pause = pauseSubscriptionWrite(db, 'expired');
+    setTime(third);
+    await pause.around(() => event(late, 'event-paid', first, {}), async () => {
+      setTime(fourth);
+      await event(late, 'event-paid-again', first, {});
+    });
+    expect(await list()).toMatchObject([{ id: late.id, status: 'expired', purchasedAt: fourth }]);
+    const [stored] = await db.findMany<BillFnSubscription>({ model: 'subscriptions', where: [], namespace: 'billfn' });
+    expect(stored.updatedAt).toBe('2026-11-02T00:00:00.001Z');
   });
 
   it('leaves imported and forged legacy payment times unknown even after later verified updates', async () => {
@@ -491,6 +567,17 @@ describe('account subscriptions', () => {
     expect(response.status).toBe(200);
     expect(authorize.mock.lastCall?.[0]).toMatchObject({ priceId: month.priceId, priceKind: 'subscription', currency: 'USD' });
     expect(authorize.mock.lastCall?.[0]).not.toHaveProperty('interval');
+  });
+
+  it('sends no refund when the price the purchase has now is gone, although its charge paid one still sold', async () => {
+    const { config, checkout, verify, refund, sellPlus, refundCharge } = setup();
+    const changeToPlus = sellPlus();
+    const subscription = await verify(await checkout());
+    await changeToPlus(subscription);
+    config.catalog.plans.pop();
+    const response = await refund({ providerChargeId: subscription.providerChargeId });
+    expect(response.ok).toBe(false);
+    expect(refundCharge).not.toHaveBeenCalled();
   });
 
   it('keeps the original paid time through a plan change and reauthorizes a stored refund with its original price', async () => {

@@ -513,7 +513,9 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
             providerChargeId: chargeId,
             ...(startingPayment && provesDodoSubscriptionPayment(startingPayment, response, providerCheckoutId)
               ? { paymentConfirmed: true }
-              : {})
+              : startingPayment && isDodoPaymentFree(startingPayment)
+                ? { paymentConfirmed: false }
+                : {})
           }
         : state;
     },
@@ -1313,6 +1315,11 @@ function isDodoPaymentPaid(payment: Record<string, unknown>): boolean {
   return readString(payment, ['status']) === 'succeeded' && readDodoChargeAmount(payment) !== undefined;
 }
 
+/** Whether Dodo names the payment succeeded without an amount above zero, so an active purchase it started is not paid. */
+function isDodoPaymentFree(payment: Record<string, unknown>): boolean {
+  return readString(payment, ['status']) === 'succeeded' && !isDodoPaymentPaid(payment);
+}
+
 /**
  * Whether the payment a checkout started its subscription with, whose BillFn ownership is already checked, proves
  * that this subscription was paid: a paid one of the same customer, through this checkout session (a payment link of
@@ -1325,13 +1332,15 @@ function provesDodoSubscriptionPayment(
 ): boolean {
   const subscriptionId = readString(subscription, ['subscription_id']);
   const customerOf = (record: Record<string, unknown>) => readString(asPlainRecord(record.customer) ?? {}, ['customer_id']);
+  const customerId = customerOf(payment);
   const charged = Array.isArray(payment.subscription_ids) ? payment.subscription_ids : [];
   return (
     isDodoPaymentPaid(payment) &&
     readDodoPaymentSubscriptionId(payment) === subscriptionId &&
     charged.every((id) => id === subscriptionId) &&
     payment.is_multi_subscription !== true &&
-    customerOf(payment) === customerOf(subscription) &&
+    customerId !== undefined &&
+    customerId === customerOf(subscription) &&
     (!sessionCheckoutId || readString(payment, ['checkout_session_id']) === sessionCheckoutId)
   );
 }
@@ -1429,7 +1438,7 @@ function mapDodoWebhookState(kind: DodoRecordKind, data: Record<string, unknown>
     providerSubscriptionId: subscriptionId,
     providerChargeId: readString(data, ['payment_id']),
     // A trial starts with a payment of zero.
-    ...(isDodoPaymentPaid(data) ? {} : { paymentConfirmed: false }),
+    ...(isDodoPaymentFree(data) ? { paymentConfirmed: false } : {}),
     autoRenew: true,
     raw: data
   };
@@ -1532,7 +1541,7 @@ function mapDodoPaymentState(
     checkoutStatus: paid === 'active' ? 'succeeded' : paid,
     providerSubscriptionId: readDodoPaymentSubscriptionId(payload),
     providerChargeId: readString(payload, ['payment_id']),
-    ...(isDodoPaymentPaid(payload) ? { paymentConfirmed: true } : {}),
+    ...(paid === 'active' ? { paymentConfirmed: isDodoPaymentPaid(payload) } : {}),
     autoRenew: false,
     raw: payload
   };
