@@ -381,6 +381,10 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
     /** MySQL cannot return the changed row, so keep it locked from finding it until it is read back. */
     const updateOneMysqlRow = async ({ model, where, data, select }: UpdateParams): Promise<any> => {
+      const primary = db.$primary ?? db;
+      if (drizzleOps.is(primary.session, MySqlRemoteSession)) {
+        throw new OperationNotSupportedError('update with where groups requires a transaction', 'drizzle');
+      }
       const table = resolveTable(model);
       const key = keyColumns(table);
       if (!key) throw withoutKey('update');
@@ -392,7 +396,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       const scope = where.slice(where.reduce((end, node, index) => isWhereGroup(node) || node.connector === 'OR' ? index + 1 : end, 0))
         .filter((node) => !isWhereGroup(node) && /^eq(_exact)?$/.test(node.operator) && !Object.hasOwn(written, node.field));
 
-      const change = async (connection: any, holdsLocks: boolean) => {
+      return primary.transaction(async (connection: any) => {
         // Every read locks: a plain read in a transaction can return an older version than the one the update changes.
         const find = async (condition: drizzleOrm.SQL | undefined, selection?: Record<string, any>) =>
           (await connection.select(selection).from(table).where(condition).limit(1).for('update').execute())[0];
@@ -403,13 +407,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const isKeyTaken = Object.keys(key).some((field) => written[field] != null)
           && Boolean(await find(drizzleOps.and(hasChangedKey, drizzleOps.not(isPicked)), key));
 
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const result = await connection.update(table).set(data)
-            .where(holdsLocks ? isPicked : drizzleOps.and(isPicked, matching)).execute();
-          if (holdsLocks || normalizeInternalResultCount(result) > 0) break;
-          // Another writer took the row out of the filter, or the driver does not count a row that kept its values.
-          if (!await find(drizzleOps.and(isPicked, matching), key)) throw new NotFoundError(model, where);
-        }
+        await connection.update(table).set(data).where(isPicked).execute();
         if (isKeyTaken) {
           // MySQL would have refused the key, so a trigger gave the row another one, and the key leads to a different row.
           throw new QueryFailedError('The database changed the key of the updated row, so the row cannot be read back');
@@ -418,12 +416,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           select?.length ? Object.fromEntries(select.map((field) => [field, table[field]])) : undefined);
         if (!row) throw new NotFoundError(model, where);
         return row;
-      };
-
-      const primary = db.$primary ?? db;
-      // The proxy driver has no transactions, so there each statement checks the filter itself.
-      if (drizzleOps.is(primary.session, MySqlRemoteSession)) return change(primary, false);
-      return primary.transaction((trx: any) => change(trx, true));
+      });
     };
 
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {

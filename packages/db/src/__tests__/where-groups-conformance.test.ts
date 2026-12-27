@@ -4,7 +4,6 @@ import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { int, mysqlTable, unique as mysqlUnique, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
-import { drizzle as drizzleMysql2 } from 'drizzle-orm/mysql2';
 import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, text as pgText, uniqueIndex as pgUniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
@@ -533,13 +532,29 @@ describe('single writes with groups on MySQL', () => {
       return { affectedRows: countAffected(sqlite.prepare(query).run(...params).changes) };
     };
     const schema = { items, coded, loose };
-    const client = { query: async ({ sql }: { sql: string }, params: unknown[]) => [run(sql, params)] };
+    const connection = drizzleMysqlProxy(async (query, params) => ({ rows: [run(query, params)].flat() }),
+      { schema, mode: 'default' });
+    proxyAdapter = drizzleAdapter({ db: connection, dialect: 'mysql' });
+    // Use the proxy to compile SQL and run it in one SQLite transaction for the transactional-driver fixture.
     adapter = drizzleAdapter({
-      db: drizzleMysql2(client as unknown as Parameters<typeof drizzleMysql2>[0], { schema, mode: 'default' }), dialect: 'mysql',
-    });
-    // This driver has no transactions.
-    proxyAdapter = drizzleAdapter({
-      db: drizzleMysqlProxy(async (query, params) => ({ rows: [run(query, params)].flat() }), { schema, mode: 'default' }), dialect: 'mysql',
+      dialect: 'mysql',
+      db: {
+        _: connection._,
+        select: connection.select.bind(connection),
+        update: connection.update.bind(connection),
+        delete: connection.delete.bind(connection),
+        async transaction<T>(callback: (trx: typeof connection) => Promise<T>): Promise<T> {
+          run('begin');
+          try {
+            const result = await callback(connection);
+            run('commit');
+            return result;
+          } catch (error) {
+            run('rollback');
+            throw error;
+          }
+        },
+      },
     });
     const insert = sqlite.prepare('INSERT INTO items (id, a, b, c) VALUES (@id, @a, @b, @c)');
     for (const row of rows) insert.run(row);
@@ -563,6 +578,7 @@ describe('single writes with groups on MySQL', () => {
   it('accepts an update without new values from a driver that counts changed rows only', async () => {
     countAffected = () => 0;
     expect(await adapter.update({ ...statusChange, data: { a: 1 } })).toMatchObject({ id: 'r1', a: 1 });
+    expect(statements.filter((statement) => statement.startsWith('update'))).toHaveLength(1);
   });
 
   it('locks the row in a transaction from finding it until reading it back', async () => {
@@ -591,48 +607,40 @@ describe('single writes with groups on MySQL', () => {
     });
   });
 
-  it('updates one row on the proxy driver, which has no transactions', async () => {
-    expect(await proxyAdapter.update(statusChange)).toEqual({ id: 'r1', __ns: null, a: 4, b: 1, c: 0 });
-    const updated = await proxyAdapter.update<{ id: string }>({ model, where: [or(eq('a', 1), eq('b', 1))], data: { c: 9 } });
-    expect(sqlite.prepare('SELECT id FROM items WHERE c = 9').all()).toEqual([{ id: updated.id }]);
-    expect(await proxyAdapter.update({ model, where: [or(eq('a', 4))], data: { id: 'r9' }, select: ['id'] })).toEqual({ id: 'r9' });
-    await expect(proxyAdapter.update(statusChange)).rejects.toMatchObject({ name: 'NotFoundError' });
-    expect(statements).not.toContain('begin');
+  it.each([
+    ['would change the row', { a: 4 }],
+    ['would keep its values', { a: 1 }],
+  ])('refuses a grouped proxy update that %s before it reaches the database', async (_case, data) => {
+    await expect(proxyAdapter.update({ ...statusChange, data })).rejects.toMatchObject({
+      name: 'OperationNotSupportedError',
+      message: expect.stringContaining('requires a transaction'),
+    });
+    expect(statements).toEqual([]);
   });
 
-  it('does not report another writer\'s change as its own on the proxy driver', async () => {
-    beforeUpdate = () => { sqlite.exec("UPDATE items SET a = 4, c = 7 WHERE id = 'r1'"); };
-    await expect(proxyAdapter.update(statusChange)).rejects.toMatchObject({ name: 'NotFoundError' });
-    expect(sqlite.prepare("SELECT a, c FROM items WHERE id = 'r1'").get()).toEqual({ a: 4, c: 7 });
-    // An update that keeps every value is no such miss, also when the driver does not count the row.
-    beforeUpdate = () => {};
-    countAffected = () => 0;
-    expect(await proxyAdapter.update({ ...statusChange, where: [or(eq('id', 'r2'))], data: { a: 1 } })).toMatchObject({ id: 'r2', a: 1 });
-  });
-
-  describe.each([['a driver with transactions', () => adapter], ['the proxy driver', () => proxyAdapter]])('on %s', (name, driver) => {
+  describe('with transactions', () => {
     const rekey = { model, where: [or(eq('id', 'r1'))], data: { id: 'r2' }, namespace: 'tenant-a' };
 
     it.each(['tenant-a', 'tenant-b'])('never returns a row of %s when a trigger rewrites the new key', async (other) => {
       sqlite.exec(`UPDATE items SET __ns = CASE id WHEN 'r1' THEN 'tenant-a' ELSE '${other}' END`);
       // Stands in for a BEFORE UPDATE trigger that turns the requested key r2 into r8.
       beforeUpdate = (params) => { params[0] = 'r8'; };
-      const scoped = wrapWithRowLevelNamespace(driver(), { enabled: true });
+      const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true });
       await expect(scoped.update(rekey)).rejects.toMatchObject({ name: 'QueryFailedError', message: expect.stringContaining('changed the key') });
       // A transaction takes the write back.
-      expect(sqlite.prepare("SELECT count(*) FROM items WHERE id = 'r1'").pluck().get()).toBe(name === 'the proxy driver' ? 0 : 1);
+      expect(sqlite.prepare("SELECT count(*) FROM items WHERE id = 'r1'").pluck().get()).toBe(1);
     });
 
     it('keeps the namespace when it reads the row back', async () => {
       sqlite.exec("UPDATE items SET __ns = 'tenant-a'");
-      const scoped = wrapWithRowLevelNamespace(driver(), { enabled: true });
+      const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true });
       expect(await scoped.update({ ...rekey, data: { a: 4 } })).toMatchObject({ id: 'r1', a: 4 });
       expect(statements.filter((statement) => statement.startsWith('select')).at(-1))
         .toBe('select `id`, `__ns`, `a`, `b`, `c` from `items` where (`items`.`id` = ? and `items`.`__ns` = ?) limit ? for update');
     });
 
     it('still reports a key that is taken', async () => {
-      await expect(driver().update({ model, where: rekey.where, data: rekey.data })).rejects.toThrow('UNIQUE constraint failed');
+      await expect(adapter.update({ model, where: rekey.where, data: rekey.data })).rejects.toThrow('UNIQUE constraint failed');
     });
   });
 });
