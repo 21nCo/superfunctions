@@ -125,6 +125,28 @@ test("a tracked .depot/workflows/next-*.yml fails on public and passes on next (
   assert.deepEqual(verifyOwners({ root, repo: "next" }), []);
 });
 
+test("a tracked path cannot put a runner command into the log (SFNS-522)", (t) => {
+  const owners = manifest();
+  owners.paths[".depot"] = "public";
+  const files = {
+    ".depot/workflows/next-a\n::error::forged.yml": "name: Next\n",
+    ".depot/workflows/next-b\r##[error]forged.yml": "name: Next\n",
+    "::error::forged.txt": "x\n",
+  };
+  const result = run(fixture(t, { owners, files }), "--repo", "public");
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.stderr.trimEnd().split("\n"), [
+    "Ownership manifest and tree disagree (3):",
+    "  .depot/workflows/next-a\\u000a::error::forged.yml: next-*.yml Depot workflows are next-owned and must not be tracked in the public repository",
+    "  .depot/workflows/next-b\\u000d#\\u0023[error]forged.yml: next-*.yml Depot workflows are next-owned and must not be tracked in the public repository",
+    "  \\u003a:error::forged.txt: root file is not listed in superfunctions.owners.json rootFiles",
+  ]);
+
+  const missingRoot = run("/nope\n::error::forged");
+  assert.equal(missingRoot.status, 1);
+  assert.match(missingRoot.stderr, /^error \(manifest-not-found\): [^\n]*\/nope\\u000a::error::forged[^\n]*\n$/);
+});
+
 test("a release whose path belongs to another owner fails", (t) => {
   const owners = manifest();
   owners.releases["docs-site"] = "public";

@@ -485,7 +485,7 @@ function hasControlCharacter(value) {
 }
 
 /** Replaces each character hasControlCharacter matches with its `\uXXXX` escape, so `value` stays on one line. */
-function escapeControlCharacters(value) {
+export function escapeControlCharacters(value) {
   let escaped = "";
   for (const char of value) {
     escaped += hasControlCharacter(char) ? `\\u${char.codePointAt(0).toString(16).padStart(4, "0")}` : char;

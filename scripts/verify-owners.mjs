@@ -17,7 +17,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST, REPO_ROOT, REPOS, canonicalPythonName, isNextWorkflow, loadOwners } from "./owners.mjs";
+import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST, REPO_ROOT, REPOS, canonicalPythonName, escapeControlCharacters, isNextWorkflow, loadOwners } from "./owners.mjs";
 import { gitBinary } from "./verify-package-lockfiles.mjs";
 
 export const RELEASE_FILES = Object.freeze({ public: "release-packages.json", next: "release-packages.next.json" });
@@ -967,6 +967,14 @@ function parseArgs(argv) {
   return options;
 }
 
+/**
+ * One diagnostic as one CI log line. A tracked path may hold a line break or runner command syntax, and the runner
+ * reads `::command::` at the start of a line (after spaces) and `##[command]` anywhere in it, so both are escaped.
+ */
+function logLine(message) {
+  return escapeControlCharacters(message).replace(/^(\s*):(?=:)/, "$1\\u003a").replaceAll("##[", "#\\u0023[");
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let errors;
   try {
@@ -974,12 +982,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     options.repo ??= repoFromEnv();
     errors = verifyOwners(options);
   } catch (error) {
-    console.error(error instanceof OwnersError ? `error (${error.code}): ${error.message}` : `error: ${error.message}`);
+    console.error(logLine(error instanceof OwnersError ? `error (${error.code}): ${error.message}` : `error: ${error.message}`));
     process.exit(1);
   }
   if (errors.length > 0) {
     console.error(`Ownership manifest and tree disagree (${errors.length}):`);
-    for (const message of errors) console.error(`  ${message}`);
+    for (const message of errors) console.error(logLine(`  ${message}`));
     process.exit(1);
   }
   console.log("Ownership manifests match the tree.");
