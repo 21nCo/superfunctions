@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { AtomicKVStoreAdapter } from '@superfunctions/db';
 import { createRateLimiter } from '@superfunctions/middleware/rate-limit';
@@ -49,10 +50,15 @@ export function createApiKeyRateLimitAdmission(
   // window made longer later would then start from nothing. The count holds its
   // own start, so it is kept without an expiry: one small entry per key.
   const { incrIfAtMost } = atomicStore as { incrIfAtMost?: unknown };
+  /** When the running check began. One that has already failed for its time must not count, under a limit that may have changed. */
+  const startOfCheck = new AsyncLocalStorage<number>();
+  const isOver = (since: number) => Date.now() - since >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS;
   const store = {
     get: (key: string) => atomicStore.get(key),
-    compareAndSet: ({ key, expected, value }: Parameters<typeof atomicStore.compareAndSet>[0]) =>
-      atomicStore.compareAndSet({ key, expected, value }),
+    compareAndSet: async ({ key, expected, value }: Parameters<typeof atomicStore.compareAndSet>[0]) => {
+      if (isOver(startOfCheck.getStore()!)) throw new Error('The check took too long');
+      return atomicStore.compareAndSet({ key, expected, value });
+    },
     // Never called with these windows; without it the limiter refuses a cost above 1.
     incrIfAtMost
   } as unknown as AtomicKVStoreAdapter;
@@ -68,12 +74,13 @@ export function createApiKeyRateLimitAdmission(
       strict: true,
       atomicStore: store
     }),
-    /** When each unfinished check began, the oldest first. */
+    /** When each unfinished check began, about the oldest first. */
     pending: new Set<{ since: number }>()
   });
   let current = createLimiter();
 
   return async (check) => {
+    const since = Date.now();
     const rateLimit = await getEffectiveApiKeyRateLimit(config, check);
     if (!rateLimit) throw new AuthFnConfigError('apiKeyRateLimit was removed', { option: 'apiKeyRateLimit' });
     // The limiter takes a missing cost as 1; a function that returns none is a mistake.
@@ -82,14 +89,14 @@ export function createApiKeyRateLimitAdmission(
     // ends would hold up all later ones. A new limiter goes on from the stored
     // counts. No timer: on Workers it would end with the request that set it.
     const [oldest] = current.pending;
-    if (oldest && Date.now() - oldest.since >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) current = createLimiter();
+    if (oldest && isOver(oldest.since)) current = createLimiter();
     const { limiter, pending } = current;
-    const started = { since: Date.now() };
+    const started = { since };
     pending.add(started);
     try {
-      const { allowed } = await limiter.check({
+      const { allowed } = await startOfCheck.run(since, () => limiter.check({
         key: check.key.keyId, namespace: bucketNamespace(config, check.key), cost: units, ...rateLimit
-      });
+      }));
       return { code: allowed ? 'admitted' : 'rate_limited' };
     } finally {
       pending.delete(started);

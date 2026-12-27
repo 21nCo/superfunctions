@@ -272,6 +272,32 @@ describe('failures', () => {
     expect(await verify(secret)).toBe('rate_limited');
   });
 
+  it('does not count a check that has already failed, also after its window was made longer', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: NOW });
+    const store = sqlStore();
+    const { issue, codes, limit, verify } = await start(false, { atomicStore: store });
+    const { keyId, secret } = await issue();
+    await limit(keyId, 2, 10);
+    expect(await codes(secret, 2)).toEqual(['allowed', 'allowed']);
+    vi.setSystemTime(NOW.getTime() + 11_000);
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => { release = resolve; });
+    const get = store.get;
+    const [read, write] = [vi.spyOn(store, 'get'), vi.spyOn(store, 'compareAndSet')];
+    read.mockImplementationOnce(async (key) => { await stalled; return get(key); });
+    const late = verify(secret).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(read).toHaveBeenCalled(), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
+    expect(await late).toMatchObject(SERVICE_ERROR);
+    await limit(keyId, 2, 60);
+    expect(await verify(secret)).toBe('rate_limited');
+    write.mockClear();
+    release();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(write).not.toHaveBeenCalled();
+    expect(await verify(secret)).toBe('rate_limited');
+  });
+
   it.each([
     ['no apiKeyRateLimit', undefined, () => ({ atomicStore: sqlStore() })],
     ['malformed bounds', { maxLimit: 0, minWindowSeconds: 1 }, () => ({ atomicStore: sqlStore() })],
