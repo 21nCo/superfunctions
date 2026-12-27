@@ -2,7 +2,7 @@
 
 Every rendered headless part in React, Svelte and Solid carries `data-scope` and `data-part`. The last column lists its other data attributes. One written with `="…"` has a value. Any other is there, without a value, only while it is true. An attribute whose value is not set is left out.
 
-`data-side`, `data-align`, `data-reference-hidden` and `data-escaped` appear once an open popup is placed. They are on the positioner, or on the content when an overlay is rendered without one.
+`data-side`, `data-align`, `data-reference-hidden` and `data-escaped` apply once an open popup is placed.
 
 | Primitive | `data-scope` | `data-part` | Other attributes |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Autocomplete | `autocomplete` | `input` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
 | Autocomplete | `autocomplete` | `clear` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
 | Autocomplete | `autocomplete` | `positioner` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| Autocomplete | `autocomplete` | `content` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
+| Autocomplete | `autocomplete` | `content` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | Autocomplete | `autocomplete` | `item` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-value="…"`, `data-highlighted` |
 | Autocomplete | `autocomplete` | `empty` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
 | Avatar | `avatar` | `root` | `data-state="…"` |
@@ -74,8 +74,8 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | ColorPicker | `color-picker` | `label` | none |
 | ColorPicker | `color-picker` | `control` | none |
 | ColorPicker | `color-picker` | `trigger` | none |
-| ColorPicker | `color-picker` | `positioner` | none |
-| ColorPicker | `color-picker` | `content` | `data-state="…"` |
+| ColorPicker | `color-picker` | `positioner` | `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
+| ColorPicker | `color-picker` | `content` | `data-state="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | ColorPicker | `color-picker` | `area` | `data-color-space="…"` |
 | ColorPicker | `color-picker` | `area-thumb` | none |
 | ColorPicker | `color-picker` | `channel-slider` | `data-channel="…"` |
@@ -89,7 +89,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Combobox | `combobox` | `trigger` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
 | Combobox | `combobox` | `clear` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
 | Combobox | `combobox` | `positioner` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| Combobox | `combobox` | `content` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
+| Combobox | `combobox` | `content` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | Combobox | `combobox` | `item` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-value="…"`, `data-highlighted` |
 | Combobox | `combobox` | `item-indicator` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-value="…"` |
 | Combobox | `combobox` | `empty` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
@@ -97,7 +97,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | ContextMenu | `context-menu` | `root` | `data-state="…"`, `data-dir="…"` |
 | ContextMenu | `context-menu` | `trigger` | `data-state="…"` |
 | ContextMenu | `context-menu` | `positioner` | `data-state="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| ContextMenu | `context-menu` | `content` | `data-state="…"`, `data-active-item="…"` |
+| ContextMenu | `context-menu` | `content` | `data-state="…"`, `data-active-item="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | ContextMenu | `context-menu` | `item` | `data-highlighted`, `data-disabled`, `data-value="…"` |
 | ContextMenu | `context-menu` | `item-indicator` | `data-selected` |
 | ContextMenu | `context-menu` | `separator` | none |
@@ -116,7 +116,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | DatePicker | `date-picker` | `segment` | none |
 | DatePicker | `date-picker` | `trigger` | none |
 | DatePicker | `date-picker` | `positioner` | `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| DatePicker | `date-picker` | `content` | none |
+| DatePicker | `date-picker` | `content` | `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | DatePicker | `date-picker` | `header` | `data-month="…"` |
 | DatePicker | `date-picker` | `previous` | none |
 | DatePicker | `date-picker` | `next` | none |
@@ -179,7 +179,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | FloatingPanel | `floating-panel` | `root` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"` |
 | FloatingPanel | `floating-panel` | `trigger` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"` |
 | FloatingPanel | `floating-panel` | `positioner` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| FloatingPanel | `floating-panel` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"` |
+| FloatingPanel | `floating-panel` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | FloatingPanel | `floating-panel` | `header` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"` |
 | FloatingPanel | `floating-panel` | `title` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"` |
 | FloatingPanel | `floating-panel` | `description` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-interaction="…"` |
@@ -192,7 +192,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | HoverCard | `hover-card` | `root` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | HoverCard | `hover-card` | `trigger` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | HoverCard | `hover-card` | `positioner` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| HoverCard | `hover-card` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
+| HoverCard | `hover-card` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | HoverCard | `hover-card` | `arrow` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | ImageCropper | `image-cropper` | `root` | `data-state="…"`, `data-disabled` |
 | ImageCropper | `image-cropper` | `viewport` | `data-state="…"` |
@@ -217,7 +217,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Menu | `menu` | `root` | `data-state="…"`, `data-dir="…"` |
 | Menu | `menu` | `trigger` | `data-state="…"` |
 | Menu | `menu` | `positioner` | `data-state="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| Menu | `menu` | `content` | `data-state="…"`, `data-active-item="…"` |
+| Menu | `menu` | `content` | `data-state="…"`, `data-active-item="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | Menu | `menu` | `item` | `data-highlighted`, `data-disabled`, `data-value="…"` |
 | Menu | `menu` | `item-indicator` | `data-selected` |
 | Menu | `menu` | `separator` | none |
@@ -277,7 +277,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Popover | `popover` | `anchor` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | Popover | `popover` | `trigger` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | Popover | `popover` | `positioner` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| Popover | `popover` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
+| Popover | `popover` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | Popover | `popover` | `title` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | Popover | `popover` | `description` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | Popover | `popover` | `arrow` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
@@ -324,7 +324,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Select | `select` | `value-text` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
 | Select | `select` | `clear` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
 | Select | `select` | `positioner` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| Select | `select` | `content` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid` |
+| Select | `select` | `content` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | Select | `select` | `item` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-value="…"` |
 | Select | `select` | `item-text` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-value="…"` |
 | Select | `select` | `item-indicator` | `data-state="…"`, `data-disabled`, `data-readonly`, `data-invalid`, `data-value="…"` |
@@ -403,14 +403,14 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Tooltip | `tooltip` | `root` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | Tooltip | `tooltip` | `trigger` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-disabled` |
 | Tooltip | `tooltip` | `positioner` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| Tooltip | `tooltip` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
+| Tooltip | `tooltip` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | Tooltip | `tooltip` | `arrow` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"` |
 | Tour | `tour` | `root` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |
 | Tour | `tour` | `portal` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |
 | Tour | `tour` | `backdrop` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |
 | Tour | `tour` | `spotlight` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |
 | Tour | `tour` | `positioner` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` |
-| Tour | `tour` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |
+| Tour | `tour` | `content` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when no positioner is rendered) |
 | Tour | `tour` | `title` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |
 | Tour | `tour` | `description` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |
 | Tour | `tour` | `previous` | `data-state="…"`, `data-open`, `data-modal`, `data-placement="…"`, `data-step="…"`, `data-phase="…"` |

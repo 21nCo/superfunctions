@@ -177,6 +177,12 @@ export function toReactPartProps<TProps extends object>(
     },
   };
 
+  // Slot forwards the outer part's identity as flat DOM props. Preserve it
+  // when the recipient is itself a primitive that generates its own hooks.
+  for (const name of ['data-scope', 'data-part']) {
+    if (typeof user[name] === 'string') merged[name] = user[name];
+  }
+
   // `htmlFor` is React's DOM alias for the core `for` attribute. It does not
   // enter `mergePartProps` under the same key, so preserve an explicit label
   // target here just as the Svelte and Solid adapters preserve `for`.

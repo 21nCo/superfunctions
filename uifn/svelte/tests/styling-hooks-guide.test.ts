@@ -6,7 +6,7 @@ import { compile } from 'svelte/compiler';
 import { tick } from 'svelte';
 import { afterEach, expect, it } from 'vitest';
 import catalog from '../../catalog/generated/catalog.json';
-import { stylingHooksMarkdown } from '../../catalog/src/styling-hooks.mjs';
+import { createStylingHooks, stylingHooksMarkdown } from '../../catalog/src/styling-hooks.mjs';
 import StylingHooksExample from './fixtures/StylingHooksExample.svelte';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +26,31 @@ it('keeps the checked-in styling hooks reference in sync with the catalog', () =
   const reference = readFileSync(path.join(here, '../../docs/reference/styling-hooks.md'));
   expect(reference.equals(Buffer.from(stylingHooksMarkdown(catalog))),
     'Run node uifn/catalog/write-styling-hooks.mjs to regenerate the reference').toBe(true);
+});
+
+it.each([
+  '../../react/README.md',
+  '../../solid/README.md',
+  '../README.md',
+])('links %s to the generated reference', (file) => {
+  const readme = readFileSync(path.join(here, file), 'utf8');
+  expect(readme).toContain('https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/reference/styling-hooks.md');
+});
+
+it.each([
+  'autocomplete', 'color-picker', 'combobox', 'context-menu', 'date-picker', 'floating-panel',
+  'hover-card', 'menu', 'popover', 'select', 'tooltip', 'tour',
+])('lists %s placement hooks on the positioner and its content fallback', (scope) => {
+  const primitive = createStylingHooks(catalog).find(({ id }) => id === scope)!;
+  for (const id of ['positioner', 'content']) {
+    const part = primitive.parts.find((candidate) => candidate.id === id)!;
+    expect(part.attributes.filter(({ source }) => source === 'dom').map(({ name }) => name)).toEqual([
+      'data-side', 'data-align', 'data-reference-hidden', 'data-escaped',
+    ]);
+  }
+  const contentRow = stylingHooksMarkdown(catalog).split('\n')
+    .find((row) => row.includes(`| \`${scope}\` | \`content\` |`));
+  expect(contentRow).toContain('when no positioner is rendered');
 });
 
 it('styles a Tabs trigger and a Menu item through their attributes', async () => {

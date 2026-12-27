@@ -29,7 +29,9 @@
         "$TURBO_ROOT$/uifn/docs/content/docs/theming.md",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts",
-        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md"
+        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md",
+        "$TURBO_ROOT$/uifn/react/README.md",
+        "$TURBO_ROOT$/uifn/solid/README.md"
       ]
     },
     "typecheck": {
@@ -48,7 +50,9 @@
         "$TURBO_ROOT$/uifn/docs/content/docs/theming.md",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts",
-        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md"
+        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md",
+        "$TURBO_ROOT$/uifn/react/README.md",
+        "$TURBO_ROOT$/uifn/solid/README.md"
       ]
     },
     "test": {
@@ -70,7 +74,9 @@
         "$TURBO_ROOT$/uifn/docs/content/docs/theming.md",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts",
-        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md"
+        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md",
+        "$TURBO_ROOT$/uifn/react/README.md",
+        "$TURBO_ROOT$/uifn/solid/README.md"
       ]
     },
     "lint": {
@@ -89,7 +95,9 @@
         "$TURBO_ROOT$/uifn/docs/content/docs/theming.md",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
         "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts",
-        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md"
+        "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md",
+        "$TURBO_ROOT$/uifn/react/README.md",
+        "$TURBO_ROOT$/uifn/solid/README.md"
       ]
     }
   }

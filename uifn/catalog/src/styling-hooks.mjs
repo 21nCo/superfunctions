@@ -34,8 +34,8 @@ export const STYLING_HOOKS_SOURCE = {
     ['valueText', 'value='],
   ],
   autocomplete: [
-    ['root label control input clear content empty', 'state= disabled readonly invalid'],
-    ['positioner', `state= disabled readonly invalid ${POSITIONED}`],
+    ['root label control input clear empty', 'state= disabled readonly invalid'],
+    ['positioner content', `state= disabled readonly invalid ${POSITIONED}`],
     ['item', 'state= disabled readonly invalid value= highlighted'],
   ],
   avatar: [
@@ -72,15 +72,16 @@ export const STYLING_HOOKS_SOURCE = {
   ],
   'color-picker': [
     ['root', 'state= color-space='],
-    ['label control trigger positioner areaThumb hiddenInput', ''],
-    ['content', 'state='],
+    ['label control trigger areaThumb hiddenInput', ''],
+    ['positioner', POSITIONED],
+    ['content', `state= ${POSITIONED}`],
     ['area', 'color-space='],
     ['channelSlider channelInput', 'channel='],
     ['swatch', 'value='],
   ],
   combobox: [
-    ['root label control input trigger clear content empty hiddenInput', 'state= disabled readonly invalid'],
-    ['positioner', `state= disabled readonly invalid ${POSITIONED}`],
+    ['root label control input trigger clear empty hiddenInput', 'state= disabled readonly invalid'],
+    ['positioner content', `state= disabled readonly invalid ${POSITIONED}`],
     ['item', 'state= disabled readonly invalid value= highlighted'],
     ['itemIndicator', 'state= disabled readonly invalid value='],
   ],
@@ -88,7 +89,7 @@ export const STYLING_HOOKS_SOURCE = {
     ['root', 'state= dir='],
     ['trigger submenuContent', 'state='],
     ['positioner', `state= ${POSITIONED}`],
-    ['content', 'state= active-item='],
+    ['content', `state= active-item= ${POSITIONED}`],
     ['item', 'highlighted disabled value='],
     ['itemIndicator', 'selected'],
     ['separator group groupLabel', ''],
@@ -102,8 +103,8 @@ export const STYLING_HOOKS_SOURCE = {
   ],
   'date-picker': [
     ['root', 'state= locale= calendar='],
-    ['label input segment trigger content previous next grid cellTrigger hiddenInput', ''],
-    ['positioner', POSITIONED],
+    ['label input segment trigger previous next grid cellTrigger hiddenInput', ''],
+    ['positioner content', POSITIONED],
     ['header', 'month='],
     ['gridLabel', 'value='],
     ['cell', 'outside'],
@@ -133,8 +134,8 @@ export const STYLING_HOOKS_SOURCE = {
     ['status', 'state= count='],
   ],
   'floating-panel': [
-    ['root trigger content header title description dragHandle close', 'state= open modal placement= interaction='],
-    ['positioner', `state= open modal placement= interaction= ${POSITIONED}`],
+    ['root trigger header title description dragHandle close', 'state= open modal placement= interaction='],
+    ['positioner content', `state= open modal placement= interaction= ${POSITIONED}`],
     ['resizeHandle', 'state= open modal placement= interaction= edge='],
   ],
   form: [
@@ -143,8 +144,8 @@ export const STYLING_HOOKS_SOURCE = {
     ['actions', 'disabled'],
   ],
   'hover-card': [
-    ['root trigger content arrow', 'state= open modal placement='],
-    ['positioner', `state= open modal placement= ${POSITIONED}`],
+    ['root trigger arrow', 'state= open modal placement='],
+    ['positioner content', `state= open modal placement= ${POSITIONED}`],
   ],
   'image-cropper': [
     ['root', 'state= disabled'],
@@ -168,7 +169,7 @@ export const STYLING_HOOKS_SOURCE = {
     ['root', 'state= dir='],
     ['trigger submenuContent', 'state='],
     ['positioner', `state= ${POSITIONED}`],
-    ['content', 'state= active-item='],
+    ['content', `state= active-item= ${POSITIONED}`],
     ['item', 'highlighted disabled value='],
     ['itemIndicator', 'selected'],
     ['separator group groupLabel', ''],
@@ -211,8 +212,8 @@ export const STYLING_HOOKS_SOURCE = {
     ['root label control input hiddenInput error', 'state= disabled readonly composing'],
   ],
   popover: [
-    ['root anchor trigger content title description arrow close', 'state= open modal placement='],
-    ['positioner', `state= open modal placement= ${POSITIONED}`],
+    ['root anchor trigger title description arrow close', 'state= open modal placement='],
+    ['positioner content', `state= open modal placement= ${POSITIONED}`],
   ],
   progress: [
     ['root range circle', 'state='],
@@ -244,8 +245,8 @@ export const STYLING_HOOKS_SOURCE = {
     ['item itemText', 'state= disabled readonly invalid value='],
   ],
   select: [
-    ['root label control trigger valueText clear content', 'state= disabled readonly invalid'],
-    ['positioner', `state= disabled readonly invalid ${POSITIONED}`],
+    ['root label control trigger valueText clear', 'state= disabled readonly invalid'],
+    ['positioner content', `state= disabled readonly invalid ${POSITIONED}`],
     ['item itemText itemIndicator group groupLabel hiddenInput', 'state= disabled readonly invalid value='],
     ['native', 'disabled readonly invalid'],
   ],
@@ -317,13 +318,13 @@ export const STYLING_HOOKS_SOURCE = {
     ['toggleGroup', 'value='],
   ],
   tooltip: [
-    ['root content arrow', 'state= open modal placement='],
-    ['positioner', `state= open modal placement= ${POSITIONED}`],
+    ['root arrow', 'state= open modal placement='],
+    ['positioner content', `state= open modal placement= ${POSITIONED}`],
     ['trigger', 'state= open modal placement= disabled'],
   ],
   tour: [
-    ['root portal backdrop spotlight content title description previous skip close progress', 'state= open modal placement= step= phase='],
-    ['positioner', `state= open modal placement= step= phase= ${POSITIONED}`],
+    ['root portal backdrop spotlight title description previous skip close progress', 'state= open modal placement= step= phase='],
+    ['positioner content', `state= open modal placement= step= phase= ${POSITIONED}`],
     ['next', 'state= open modal placement= step= phase= autofocus='],
   ],
   'tree-view': [
@@ -402,13 +403,15 @@ export function createStylingHooks(catalog, source = STYLING_HOOKS_SOURCE) {
 export function stylingHooksMarkdown(catalog) {
   const rows = createStylingHooks(catalog).flatMap((primitive) => primitive.parts.map((part) => {
     const attributes = part.attributes.map(({ name, kind }) => `\`${name}${kind === 'value' ? '="…"' : ''}\``).join(', ');
-    return `| ${primitive.name} | \`${part.scope}\` | \`${part.part}\` | ${attributes || 'none'} |`;
+    const condition = part.id === 'content' && part.attributes.some(({ source }) => source === 'dom')
+      ? ' (placement hooks apply when no positioner is rendered)' : '';
+    return `| ${primitive.name} | \`${part.scope}\` | \`${part.part}\` | ${attributes || 'none'}${condition} |`;
   }));
   return `# Styling hooks
 
 Every rendered headless part in React, Svelte and Solid carries \`data-scope\` and \`data-part\`. The last column lists its other data attributes. One written with \`="…"\` has a value. Any other is there, without a value, only while it is true. An attribute whose value is not set is left out.
 
-\`data-side\`, \`data-align\`, \`data-reference-hidden\` and \`data-escaped\` appear once an open popup is placed. They are on the positioner, or on the content when an overlay is rendered without one.
+\`data-side\`, \`data-align\`, \`data-reference-hidden\` and \`data-escaped\` apply once an open popup is placed.
 
 | Primitive | \`data-scope\` | \`data-part\` | Other attributes |
 | --- | --- | --- | --- |
