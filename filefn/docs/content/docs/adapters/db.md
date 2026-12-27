@@ -64,6 +64,19 @@ out of your runtime imports.
 npx superfunctions generate-migration filefn --config superfunctions.migration.config.mjs
 ```
 
+The generated SQL also omits the composite unique constraint on `(uploadSessionId, partNumber)`. Before applying
+the migration, add a unique index on both columns if the database does not already enforce the pair. This prevents
+concurrent retries from recording the same upload part twice. For SQLite with the `filefn` namespace, add this
+after the table is created:
+
+```sql
+CREATE UNIQUE INDEX "filefn_parts_unique"
+  ON "filefn_upload_parts" ("uploadSessionId", "partNumber");
+```
+
+Use the actual table and column names and your database's SQL syntax. If duplicate pairs already exist, resolve
+them before applying the index.
+
 To opt into [related paging](../core-concepts/visibility#listing), put `relatedPaging: true` in `filefn()` and
 supply `adapterSchema: fileApp.getSchema()` to a supported adapter (memory or Drizzle on PostgreSQL). Use
 `fileApp.createServer({ database, storage })` to start FileFn with the same schema. For PostgreSQL, keep the
