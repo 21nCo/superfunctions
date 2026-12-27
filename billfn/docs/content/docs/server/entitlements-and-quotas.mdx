@@ -163,9 +163,12 @@ Handle all three cases of `period`:
 
 The answer is `null` when there is no quota to use: no billing account, no active entitlement, or a plan without this limit. `reserveUsage` answers `granted: false` in these cases. A resource that no plan lists throws `BILLFN_VALIDATION_ERROR` (400), and a failed database read throws too, so `null` never stands for an error. If the plan keeps changing during the call, it throws `BILLFN_CONFLICT` (409); try again.
 
-The answer is a reading, not a promise. It describes one moment during the call, and other callers can use the room before you act on it. Only `reserveUsage` admits work.
+The answer is a reading, not a promise: other callers can use the room before you act on it. Only `reserveUsage` admits work. When the plan changes or the month ends during the call, BillFn reads again. Two changes during the call can still go unnoticed:
 
-The call never creates a billing account and never refills a meter: after a month ends, it shows zero and the new period until the next use is counted. Like every meter read, it can complete an interrupted write, such as a pending reservation, and release expired holds.
+- A plan that changes and changes back: `used` and `reserved` can be from the moment in between.
+- A hold that expires: it can still be in `reserved`. The next read leaves it out.
+
+The call never creates a billing account and never starts a refill: after a month ends, it shows zero and the new period without changing the meter. Like every meter read, it releases expired holds and completes a write that was interrupted. When that write is a reservation, completing it can store its refill.
 
 Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 

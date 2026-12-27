@@ -2304,9 +2304,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         return null;
       }
       const billingAccountId = billingAccount.id;
-      // The answer holds at the moment the meter is read: limit and rule are the
-      // same before and after it, and the month does not end in between. Comparing
-      // the plan and not the meter lets a busy meter answer at the first attempt.
+      // Limit and rule are the same before and after the meter is read, and the
+      // month does not end in between. Comparing the plan and not the meter lets a
+      // busy meter answer at the first attempt. A plan that changes and changes back
+      // in between goes unnoticed, and so does a hold that expires (see the docs).
       let before = await readUsageLimit(billingAccountId, resource, resource);
       for (let attempt = 0; attempt < MAX_QUOTA_READ_ATTEMPTS; attempt += 1) {
         const since = now();

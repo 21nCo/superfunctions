@@ -280,7 +280,7 @@ export interface BillFnUsageReservationResult {
   granted: boolean;
 }
 
-/** A usage limit as it stood at one moment during the call. Only `reserveUsage` admits work. */
+/** A reading of one usage limit, not a promise. Only `reserveUsage` admits work. */
 export interface BillFnUsageQuota {
   billingAccountId: string;
   /** The name the caller asked for. */
@@ -1504,7 +1504,8 @@ export interface BillFnInstance {
   /**
    * Limit, use, holds and current period of one usage limit. Null when there is no
    * quota to use: no billing account, no active entitlement, or a plan without this
-   * limit. Never creates an account or refills a meter. A failed read throws.
+   * limit. A failed read throws. Never creates an account or starts a refill, but like
+   * every meter read it completes an interrupted reservation, which can refill the meter.
    */
   getUsageQuota(input: Pick<BillFnRecordUsageInput, 'subject' | 'resource'>): Promise<BillFnUsageQuota | null>;
   /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
