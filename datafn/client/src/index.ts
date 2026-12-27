@@ -117,7 +117,10 @@ export {
 
 // Storage Adapters
 export { MemoryStorageAdapter } from "./adapters/memoryStorage.js";
-export { IndexedDbStorageAdapter } from "./adapters/indexedDbStorage.js";
+export {
+  IndexedDbStorageAdapter,
+  type DatafnStoragePresence,
+} from "./adapters/indexedDbStorage.js";
 
 // KV API
 export type { DatafnKvApi } from "./kv.js";
