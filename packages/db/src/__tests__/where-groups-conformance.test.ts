@@ -7,11 +7,12 @@ import { int, mysqlTable, timestamp, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, text, withReplicas } from 'drizzle-orm/sqlite-core';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Adapter,
+  OperationNotSupportedError,
   type OrderBy,
   type WhereClause,
   type WhereGroup,
@@ -29,6 +30,7 @@ const orElse = (node: WhereClause): WhereClause => ({ ...node, connector: 'OR' }
 const and = (...clauses: WhereNode[]): WhereGroup => ({ group: 'and', clauses });
 const or = (...clauses: WhereNode[]): WhereGroup => ({ group: 'or', clauses });
 const not = (...clauses: WhereNode[]): WhereGroup => ({ group: 'not', clauses });
+const mixedWhere = [eq('a', 1), or(eq('b', 1), eq('c', 1))];
 /** `depth` groups around b = 1, alternating between a = 1 AND (...) and c = 1 OR (...). */
 const nest = (depth: number): WhereNode => {
   if (depth === 0) return eq('b', 1);
@@ -48,7 +50,7 @@ const all = rows.map(({ id }) => id);
 const byAThenIdDescending: OrderBy[] = [{ field: 'a', direction: 'asc' }, { field: 'id', direction: 'desc' }];
 
 const vectors: Array<[name: string, where: WhereNode[], ids: string[], orderBy?: OrderBy[]]> = [
-  ['a AND (b OR c)', [eq('a', 1), or(eq('b', 1), eq('c', 1))], ['r1', 'r2']],
+  ['a AND (b OR c)', mixedWhere, ['r1', 'r2']],
   ['NOT (a OR b)', [not(or(eq('a', 1), eq('b', 1))), clause('b', 'ne', null)], ['r5']],
   ['NOT (a AND b)', [not(eq('a', 1), eq('b', 1)), clause('b', 'ne', null)], ['r2', 'r3', 'r4', 'r5']],
   ['a double negation', [not(not(eq('a', 1)))], ['r1', 'r2', 'r3']],
@@ -193,6 +195,14 @@ describe.each(drizzleFixtures)('SQL-only behaviour on %s', (_name, open) => {
     expect(statements).toEqual([]);
   });
 
+  it.each(['update', 'delete', 'upsert'] as const)('refuses a single-row %s with a group after a plain clause before any SQL', async (operation) => {
+    statements.length = 0;
+    await expect(fixture.adapter[operation]({
+      model, where: mixedWhere, data: { a: 9 }, conflictTarget: 'id', create: { id: 'r1' }, update: { a: 9 },
+    })).rejects.toBeInstanceOf(OperationNotSupportedError);
+    expect(statements).toEqual([]);
+  });
+
   it('leaves NULL rows out of a negated comparison, as SQL does', async () => {
     // The memory adapter has no unknown value, so callers name the NULL case themselves.
     expect(await findIds(fixture.adapter, [not(eq('b', 1))])).toEqual(['r2', 'r3', 'r5']);
@@ -208,82 +218,38 @@ describe.each(drizzleFixtures)('SQL-only behaviour on %s', (_name, open) => {
   });
 });
 
-it('runs long groups on D1, which limits how deep a condition can be', async () => {
+it.each([false, true])('refuses groups before any D1 statement (with replicas: %s)', async (replicated) => {
   const mf = new Miniflare({
     cf: false, compatibilityDate: '2025-11-13', modules: true, script: 'export default {}', d1Databases: { DB: 'where-groups' },
   });
   try {
     const binding = await mf.getD1Database('DB');
-    await binding.prepare('CREATE TABLE items (id TEXT PRIMARY KEY, a INTEGER)').run();
-    const items = sqliteTable(model, { id: text('id').primaryKey(), a: integer('a') });
-    const db = drizzleAdapter({ db: drizzleD1(binding as Parameters<typeof drizzleD1>[0], { schema: { items } }), dialect: 'sqlite' });
-    await db.createMany({ model, data: [{ id: 'r1', a: 99 }, { id: 'r2', a: 100 }, { id: 'r3', a: null }] });
-    const values = Array.from({ length: 100 }, (_, index) => index);
-    expect(await findIds(db, [or(...values.map((value) => eq('a', value)))])).toEqual(['r1']);
-    expect(await findIds(db, [and(...values.map((value) => clause('a', 'ne', value)))])).toEqual(['r2']);
-    expect(await findIds(db, [or(...Array.from({ length: 256 }, () => eq('a', null)))])).toEqual(['r3']);
-    // The deepest trees allowed, with the clauses spread over the levels and the nested group last, first or in the middle.
-    for (const position of [32, 0, 16]) {
-      for (const [join, field, ids] of [[or, 'a', ['r3']], [and, 'a', ['r3']], [not, 'id', all.slice(0, 3)]] as const) {
-        const deep = (level: number, width = 32): WhereGroup => {
-          const members: WhereNode[] = Array.from({ length: width }, () => eq(field, null));
-          if (level > 1) members.splice(position, 0, deep(level - 1, width));
-          return (level % 2 ? join : join === not ? not : or)(...members);
-        };
-        expect(await findIds(db, [deep(8)]), `${field} at ${position}`).toEqual(ids);
-        expect(await db.updateMany({ model, where: [deep(8, 31), eq('id', 'r3')], data: { a: null } })).toBe(1);
-        expect(await db.deleteMany({ model, where: [deep(8, 31), eq('id', 'none')] })).toBe(0);
+    await binding.prepare(createTable).run();
+    const items = sqliteTable(model, {
+      id: text('id').primaryKey(), a: integer('a'), b: integer('b'), c: integer('c'),
+    });
+    const prepare = vi.fn((query: string) => binding.prepare(query));
+    const connect = () => drizzleD1({ prepare } as Parameters<typeof drizzleD1>[0], { schema: { items } });
+    const primary = connect();
+    const db = drizzleAdapter({ db: replicated ? withReplicas(primary, [connect()]) : primary, dialect: 'sqlite' });
+    await db.createMany({ model, data: rows });
+    prepare.mockClear();
+
+    for (const operation of ['findOne', 'findMany', 'count', 'update', 'updateMany', 'delete', 'deleteMany', 'upsert'] as const) {
+      for (const where of [mixedWhere, [nest(9)]]) {
+        await expect(db[operation]({ model, where, data: { a: 9 }, create: { id: 'r1' }, update: { a: 9 } }), operation)
+          .rejects.toBeInstanceOf(OperationNotSupportedError);
       }
     }
-    expect(await db.updateMany({ model, where: [or(eq('a', 99), eq('a', 100))], data: { a: 5 } })).toBe(2);
-    expect(await db.deleteMany({ model, where: [or(eq('a', 5))] })).toBe(2);
-    expect(await findIds(db, [])).toEqual(['r3']);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(db.capabilities.operations.whereGroups).toBe(false);
+
+    expect(await findIds(db, [eq('a', 1), orElse(eq('b', 1)), eq('c', 1)])).toEqual(['r2', 'r4']);
+    expect(prepare).toHaveBeenCalledTimes(1);
   } finally {
     await mf.dispose();
   }
 }, 30_000);
-
-it('refuses a grouped statement that binds more values than D1 allows, before it runs', async () => {
-  const items = sqliteTable(model, { id: text('id').primaryKey(), a: integer('a') });
-  const bound: unknown[][] = [];
-  const statement = { raw: async () => [[1]], run: async () => ({ meta: { changes: 0 } }), all: async () => ({ results: [] }) };
-  const prepare = vi.fn(() => ({ bind: (...params: unknown[]) => { bound.push(params); return statement; } }));
-  const binding = { prepare };
-  const db = drizzleAdapter({
-    db: drizzleD1(binding as unknown as Parameters<typeof drizzleD1>[0], { schema: { items } }), dialect: 'sqlite',
-  });
-  const values = (length: number) => Array.from({ length }, (_, index) => index);
-  const separate = (length: number) => [or(...values(length).map((value) => eq('a', value)))];
-  const listed = (length: number) => [or(clause('a', 'in', values(length)))];
-  // The last column is how many values the statement binds besides the filter.
-  const operations: Array<[name: string, run: (where: WhereNode[]) => Promise<unknown>, extra: number]> = [
-    ['findMany', (where) => db.findMany({ model, where }), 0],
-    ['findMany with a limit and offset', (where) => db.findMany({ model, where, limit: 5, offset: 5 }), 2],
-    ['findOne', (where) => db.findOne({ model, where }), 1],
-    ['count', (where) => db.count({ model, where }), 0],
-    ['updateMany', (where) => db.updateMany({ model, where, data: { a: 1 } }), 1],
-    ['deleteMany', (where) => db.deleteMany({ model, where }), 0],
-  ];
-  for (const [name, run, extra] of operations) {
-    for (const filter of [separate, listed]) {
-      await expect(run(filter(101 - extra)), name).rejects.toMatchObject({
-        name: 'SchemaValidationError', message: expect.stringContaining('binds 101 values, but D1 allows at most 100'),
-      });
-      expect(bound, name).toEqual([]);
-      await run(filter(100 - extra));
-      expect(bound.splice(0).map(({ length }) => length), name).toEqual([100]);
-    }
-  }
-  prepare.mockClear();
-  for (const where of [separate(2), separate(101), [nest(9)]]) {
-    await expect(db.update({ model, where, data: { a: 1 } })).rejects.toMatchObject({ name: 'OperationNotSupportedError' });
-    await expect(db.delete({ model, where })).rejects.toMatchObject({ name: 'OperationNotSupportedError' });
-  }
-  expect(prepare).not.toHaveBeenCalled();
-  // A flat list has no limit of its own.
-  await db.findMany({ model, where: [clause('a', 'in', values(101))] });
-  expect(bound).toHaveLength(1);
-});
 
 it('evaluates groups inside a Drizzle PostgreSQL transaction', async () => {
   const { adapter, close } = await drizzleFixtures[1][1]();
@@ -317,8 +283,10 @@ it('compiles groups to parenthesised SQL on MySQL', async () => {
   expect(await compiled([not(or(eq('a', 1), eq('b', 2)))])).toEqual(['not ((`items`.`a` = ? or `items`.`b` = ?))', [1, 2]]);
   expect(await compiled([not(eq('a', 1))])).toEqual(['not (`items`.`a` = ?)', [1]]);
   expect(await compiled([or(and(), or())])).toEqual(['(1 = 1 or 1 = 0)', []]);
-  await adapter.delete({ model, where: [or(eq('a', 1), eq('b', 1))] });
-  expect(queries).toEqual([{ sql: 'delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?', params: [1, 1, 1] }]);
+  await adapter.delete({ model, where: mixedWhere });
+  expect(queries).toEqual([{
+    sql: 'delete from `items` where (`items`.`a` = ? and (`items`.`b` = ? or `items`.`c` = ?)) limit ?', params: [1, 1, 1, 1],
+  }]);
 });
 
 describe('single writes with groups on MySQL', () => {
@@ -340,6 +308,7 @@ describe('single writes with groups on MySQL', () => {
 
   it.each([
     ['a proxy connection', false, model, where],
+    ['a proxy connection with a group after a plain clause', false, model, mixedWhere],
     ['a transaction-capable connection with a declared key', true, model, where],
     ['a transaction-capable connection with a microsecond timestamp key', true, 'timed', [or(eq('a', 1))]],
     ['a transaction-capable connection with an oversized group', true, model, [nest(9)]],

@@ -39,7 +39,7 @@ import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../ic
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
-import { NotFoundError, OperationNotSupportedError, SchemaValidationError } from '../../adapter/errors.js';
+import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -73,9 +73,6 @@ export interface DrizzleAdapterConfig {
   debug?: boolean;
 }
 
-/** Cloudflare D1 refuses a statement that binds more values than this. */
-const D1_MAX_BOUND_VALUES = 100;
-
 function loadDrizzleOps(): typeof import('drizzle-orm') {
   return drizzleOrm;
 }
@@ -100,27 +97,6 @@ function unwrapQueryError(error: unknown): unknown {
  */
 function holdsText(column: { dataType?: string }): boolean {
   return /^string\b/.test(column.dataType ?? 'string');
-}
-
-/** A condition and how many clauses it holds. */
-interface Compiled { condition: drizzleOrm.SQL; size: number }
-
-/**
- * Join conditions in halves of about the same number of clauses, in their order. SQLite nests a chain once per
- * member, and D1 allows a depth of 100. This keeps the largest tree of groups below that limit.
- */
-function joinEvenly(join: typeof drizzleOrm.and, members: Compiled[]): Compiled {
-  if (members.length === 1) return members[0];
-  const total = members.reduce((sum, { size }) => sum + size, 0);
-  let split = 1;
-  let before = members[0].size;
-  // Move the split on while that brings the two sides closer together.
-  while (split < members.length - 1 && Math.abs(total - 2 * (before + members[split].size)) < Math.abs(total - 2 * before)) {
-    before += members[split].size;
-    split += 1;
-  }
-  const halves = [members.slice(0, split), members.slice(split)].map((half) => joinEvenly(join, half).condition);
-  return { condition: join(...halves)!, size: total };
 }
 
 function buildWhere(
@@ -201,15 +177,15 @@ function buildWhere(
     }
   };
   // The factory has already checked group shapes and limits.
-  const compile = (node: WhereNode): Compiled => {
-    if (!isWhereGroup(node)) return { condition: compileClause(node), size: 1 };
+  const compile = (node: WhereNode): drizzleOrm.SQL => {
+    if (!isWhereGroup(node)) return compileClause(node);
     const members = node.clauses.map(compile);
-    const empty = { condition: node.group === 'or' ? sql`1 = 0` : sql`1 = 1`, size: 1 };
-    const joined = members.length > 0 ? joinEvenly(node.group === 'or' ? or : and, members) : empty;
+    if (node.group === 'or') return or(...members) ?? sql`1 = 0`;
+    const joined = and(...members) ?? sql`1 = 1`;
     // Drizzle's `not` adds no parentheses of its own.
-    return node.group === 'not' ? { ...joined, condition: not(sql`(${joined.condition})`) } : joined;
+    return node.group === 'not' ? not(sql`(${joined})`) : joined;
   };
-  const parts = where.map((node) => compile(node).condition);
+  const parts = where.map(compile);
 
   // Combine using connectors (default AND)
   if (parts.length === 0) return undefined;
@@ -239,15 +215,15 @@ function buildOrder(
 
 export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
   if (!config?.db) throw new Error('drizzleAdapter: config.db is required');
+  const { db, dialect, schemaVersionsTable } = config;
   const drizzleOps = loadDrizzleOps();
-  const rawSql = createDrizzleRawSql(config.db, config.dialect, drizzleOps.sql);
+  const rawSql = createDrizzleRawSql(db, dialect, drizzleOps.sql);
+  // A withReplicas connection is a plain object; its primary keeps the driver's class.
+  const sqlitePlatform = dialect === 'sqlite' && drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite';
 
   const createImpl = (ctx: AdapterContext): AdapterImplementation => {
-    const { db, dialect, schemaVersionsTable } = config;
     // withReplicas routes reads and writes to different SQLite connections.
     const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
-    // A withReplicas connection is a plain object; its primary keeps the driver's class.
-    const sqlitePlatform = dialect === 'sqlite' && drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite';
     const platform = sqlitePlatform === 'd1' ? 'd1' : dialect;
 
     const resolveTable = (model: string, connection = db) => {
@@ -276,22 +252,10 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       return tbl;
     };
 
-    /** Report a grouped statement that D1 would refuse, before it runs. A flat list keeps D1's own error. */
-    const checkBinds = <Q extends { toSQL(): { params: unknown[] } }>(query: Q, where: WhereNode[] | undefined): Q => {
-      if (platform === 'd1' && where?.some(isWhereGroup)) {
-        const { length } = query.toSQL().params;
-        if (length > D1_MAX_BOUND_VALUES) {
-          const problem = `A statement with where groups binds ${length} values, but D1 allows at most ${D1_MAX_BOUND_VALUES}`;
-          throw new SchemaValidationError(problem, [problem]);
-        }
-      }
-      return query;
-    };
-
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
       const table = resolveTable(model, connection);
       const condition = buildWhere(drizzleOps, table, where, platform);
-      return checkBinds(connection.delete(table).where(condition), where);
+      return connection.delete(table).where(condition);
     };
 
     const pageDialect = config.relatedPageDialect ?? dialect;
@@ -392,7 +356,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         const q = db.select(selection as any).from(tbl);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
-        const rows = await checkBinds(q.where(cond).limit(1), where).execute();
+        const rows = await q.where(cond).limit(1).execute();
         return rows?.[0] ?? null;
       },
 
@@ -406,7 +370,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (order && order.length > 0) q = q.orderBy(...order) as any;
         if (typeof limit === 'number') q = q.limit(limit) as any;
         if (typeof offset === 'number') q = q.offset(offset) as any;
-        const rows = await checkBinds(q, where).execute();
+        const rows = await q.execute();
         return rows as T[];
       },
 
@@ -435,7 +399,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
         const q = db.update(tbl).set(data as any).where(cond);
-        const result = await checkBinds(q, where).execute();
+        const result = await q.execute();
         // drizzle returns driver-dependent result; for better-sqlite3 it's { changes: N, lastInsertRowid: X }
         return normalizeInternalResultCount(result);
       },
@@ -534,11 +498,11 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const { sql } = drizzleOps;
         const cond = buildWhere(drizzleOps, tbl, where, platform);
-        const query = db
+        const rows = await db
           .select({ value: sql<number>`count(*)`.as('value') })
           .from(tbl)
-          .where(cond);
-        const rows = await checkBinds(query, where).execute();
+          .where(cond)
+          .execute();
         const v = rows?.[0]?.value;
         return typeof v === 'number' ? v : Number(v ?? 0);
       },
@@ -671,7 +635,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, whereGroups: true },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, whereGroups: sqlitePlatform !== 'd1' },
         transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },

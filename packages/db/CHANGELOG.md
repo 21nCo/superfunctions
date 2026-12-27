@@ -16,15 +16,16 @@ before any query runs. On D1, a value is limited to 48 bytes, less one for each
 LIKE wildcard in it. `contains` is unchanged.
 
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,
-SQLite/D1 and MySQL, reported by `operations.whereGroups`. `upsert` and
+SQLite and MySQL, reported by `operations.whereGroups`. `upsert` and
 `deleteManyReturning` still throw `OperationNotSupportedError` for groups. In
 SQL, `not` around a comparison with a value leaves out rows where the compared
 field is `NULL`. Reads, counts, `updateMany` and `deleteMany` support groups on
-all four databases. A grouped single-row `update` throws
+all three databases. A grouped single-row `update` throws
 `OperationNotSupportedError` before any SQL runs. A grouped single-row `delete`
 uses one statement on MySQL and throws the same error before SQL runs on
-PostgreSQL, SQLite and D1. On D1, a statement with groups that binds more than
-100 values throws `SchemaValidationError` before it runs.
+PostgreSQL and SQLite. On Cloudflare D1, `operations.whereGroups` is `false`,
+and any filter containing a group throws `OperationNotSupportedError` before
+a query is sent. Flat filters work as before.
 
 ## 0.4.5
 
