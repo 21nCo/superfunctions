@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.44
+## 0.0.45
 
 - Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.
-- Input and Textarea: typed text stays when another prop changes, a value the app takes away empties the field, and a form reset goes back to the `defaultValue`; see `@uifn/svelte` 0.0.45.
+- Input and Textarea: typed text stays when another prop changes, a value the app takes away empties the field, and a form reset goes back to the `defaultValue`; see `@uifn/svelte` 0.0.46.
+
+## 0.0.44
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
 
 ## 0.0.43
 

@@ -15,6 +15,7 @@ import type {
   ProfileTunnelSpec,
   ResourceKind,
   ResourceNamespaceSpec,
+  ResourceScope,
   ResourceSpec,
   ResourceTargetSpec,
   RuntimePrerequisite,
@@ -475,7 +476,14 @@ function resourceTarget(value: unknown, kind: ResourceKind, field: string): Reso
     for (const key of Object.keys(input)) if (!["url", "secrets"].includes(key)) fail(`${field}.${key} is not a remote target field.`, `${field}.${key}`);
     return { url: remoteResourceUrl(input.url, kind, `${field}.url`), ...(secrets ? { secrets } : {}) };
   }
-  for (const key of Object.keys(input)) if (!["node", "port", "scheme", "path", "secrets"].includes(key)) fail(`${field}.${key} is not a local target field.`, `${field}.${key}`);
+  for (const key of Object.keys(input)) if (!["node", "port", "scheme", "path", "secrets", "scope", "retention"].includes(key)) fail(`${field}.${key} is not a local target field.`, `${field}.${key}`);
+  const { scope, retention } = input;
+  if (scope !== undefined && scope !== "runtime" && scope !== "project" && scope !== "machine") {
+    fail(`${field}.scope must be runtime, project, or machine.`, `${field}.scope`);
+  }
+  if (retention !== undefined && (retention !== "keep" || (scope !== "project" && scope !== "machine"))) {
+    fail(`${field}.retention must be keep on a project or machine target.`, `${field}.retention`);
+  }
   const scheme = optionalString(input.scheme, `${field}.scheme`);
   if (scheme && !/^[a-z][a-z0-9+.-]{0,31}$/.test(scheme)) fail(`${field}.scheme must be a URL scheme without "://".`, `${field}.scheme`);
   const targetPath = optionalString(input.path, `${field}.path`);
@@ -484,7 +492,8 @@ function resourceTarget(value: unknown, kind: ResourceKind, field: string): Reso
   }
   if (targetPath && kind === "database") fail(`${field}.path cannot name a database; the database comes from the resource namespace.`, `${field}.path`);
   return { node: string(input.node, `${field}.node`), port: string(input.port, `${field}.port`),
-    ...(scheme ? { scheme } : {}), ...(targetPath ? { path: targetPath } : {}), ...(secrets ? { secrets } : {}) };
+    ...(scheme ? { scheme } : {}), ...(targetPath ? { path: targetPath } : {}), ...(secrets ? { secrets } : {}),
+    ...(scope ? { scope } : {}), ...(retention ? { retention } : {}) };
 }
 
 function resourceNamespace(value: unknown, kind: ResourceKind, field: string): ResourceNamespaceSpec | undefined {
@@ -512,7 +521,9 @@ function resourceSpec(value: unknown, field: string): ResourceSpec {
   const allowed = new Set(["kind", "targets", "defaultTarget", "namespace",
     ...(kind === "broker" ? ["topics", "consumerGroup"] : []), ...(kind === "browser" ? ["cookies", "storageKeys"] : [])]);
   for (const key of Object.keys(input)) if (!allowed.has(key)) fail(`${field}.${key} is not a field of ${kind} resources.`, `${field}.${key}`);
-  if (kind === "browser" && (input.targets !== undefined || input.defaultTarget !== undefined)) fail(`${field} browser metadata has no targets.`, field);
+  if (kind === "browser" && (input.targets !== undefined || input.defaultTarget !== undefined)) {
+    fail(`${field} browser metadata has no targets.`, `${field}.${input.targets !== undefined ? "targets" : "defaultTarget"}`);
+  }
   const targets = input.targets === undefined ? undefined : named(input.targets, `${field}.targets`, (item, itemField) => resourceTarget(item, kind, itemField));
   if (kind !== "browser" && (!targets || !Object.keys(targets).length)) fail(`${field}.targets must declare at least one target.`, `${field}.targets`);
   for (const name of Object.keys(targets ?? {})) if (!RESOURCE_NAME.test(name)) fail(`${field}.targets.${name} must be a lowercase target name.`, `${field}.targets.${name}`);
@@ -550,6 +561,7 @@ function validateResourceReferences(config: DevFnConfig): void {
   const resources = config.resources ?? {};
   const tokens = new Map<string, string>();
   const keys = new Map<string, string>();
+  const providers = new Map<string, { scope: ResourceScope; field: string }>();
   for (const [name, spec] of Object.entries(resources)) {
     if (!RESOURCE_NAME.test(name)) fail(`resources.${name} must be a lowercase resource name.`, `resources.${name}`);
     const prior = tokens.get(resourceToken(name));
@@ -561,7 +573,15 @@ function validateResourceReferences(config: DevFnConfig): void {
       keys.set(key, name);
     }
     for (const [targetName, target] of Object.entries(spec.targets ?? {})) {
-      if ("node" in target) validateLocalResourceTarget(config, target, `resources.${name}.targets.${targetName}`);
+      if (!("node" in target)) continue;
+      const field = `resources.${name}.targets.${targetName}`;
+      validateLocalResourceTarget(config, target, field);
+      const scope = target.scope ?? "runtime";
+      const previous = providers.get(target.node);
+      if (previous && previous.scope !== scope) {
+        fail(`${field}.scope is ${scope}, but ${previous.field}.scope is ${previous.scope} for the same provider node ${target.node}.`, `${field}.scope`);
+      }
+      if (!previous) providers.set(target.node, { scope, field });
     }
   }
   const consumers = [...Object.entries(config.processes ?? {}).map(([name, spec]) => [`processes.${name}`, spec.resources] as const),

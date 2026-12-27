@@ -2,7 +2,7 @@
 
 ## 0.0.44
 
-- Keep the UIfn front door, Core and Registry aligned for the Svelte text field fixes.
+- Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.
 
 ## 0.0.43
 

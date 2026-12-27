@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.1.0-experimental.8
+
+- Update the Svelte adapter and component pins for the text field fixes.
+
 ## 0.1.0-experimental.7
 
-- Update exact UIfn pins for the Svelte text field fixes.
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
 
 ## 0.1.0-experimental.6
 

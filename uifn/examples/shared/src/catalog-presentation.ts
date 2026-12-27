@@ -10,7 +10,7 @@ import {
 } from './catalog-routing.js';
 import { workbenchComponents, type ComponentSlug } from './component-inventory.js';
 import type { WorkbenchRoute } from './routes.js';
-import { catalogThemeStyle } from './catalog-theme.js';
+import { catalogThemeStyle, saveCatalogMode, savedCatalogTheme } from './catalog-theme.js';
 import { catalogAccessibilityJson } from './catalog-accessibility.generated.js';
 import {
   catalogDemoChildren,
@@ -1598,9 +1598,7 @@ export function activateCatalogUi(
     };
     applyTheme(resolveCatalogTheme(window.location.search));
     themeButton.addEventListener('click', () => {
-      const next = shell.dataset.uifnTheme === 'dark' ? 'light' : 'dark';
-      safeLocalStorageSet('uifn-catalog-theme', next);
-      applyTheme(next);
+      applyTheme(saveCatalogMode(shell.dataset.uifnTheme?.endsWith('dark') ? 'light' : 'dark'));
     });
   }
 
@@ -1804,23 +1802,17 @@ function safeLocalStorageGet(key: string): string | null {
   }
 }
 
-function safeLocalStorageSet(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Theme persistence is optional when storage is unavailable.
-  }
-}
-
 function normalizeCatalogTheme(theme: string): string {
   return ['light', 'dark', 'high-contrast-light', 'high-contrast-dark'].includes(theme) ? theme : 'light';
 }
 
 export function resolveCatalogTheme(search: string): string {
   const requested = new URLSearchParams(search).get('theme');
-  const stored = safeLocalStorageGet('uifn-catalog-theme');
+  if (requested) return normalizeCatalogTheme(requested);
+  // The catalog wrote `uifn-catalog-theme` before it shared the appearance store with the settings page.
+  const stored = savedCatalogTheme() ?? safeLocalStorageGet('uifn-catalog-theme');
   const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  return normalizeCatalogTheme(requested || stored || preferred);
+  return normalizeCatalogTheme(stored || preferred);
 }
 
 export function applyCatalogTheme(shell: HTMLElement, theme: string): void {
@@ -1830,11 +1822,12 @@ export function applyCatalogTheme(shell: HTMLElement, theme: string): void {
     shell.style.setProperty(name, value);
   }
   document.documentElement.dataset.uifnTheme = next;
+  const dark = next.endsWith('dark');
   const button = shell.querySelector<HTMLButtonElement>('[data-catalog-theme-toggle]');
   const icon = button?.querySelector<HTMLElement>('[data-catalog-theme-icon]');
-  if (button) button.setAttribute('aria-label', `Switch to ${next === 'dark' ? 'light' : 'dark'} theme`);
-  if (icon) icon.textContent = next === 'dark' ? '☀' : '☾';
-  const themeColor = next.includes('dark') ? '#111827' : '#f7f8fb';
+  if (button) button.setAttribute('aria-label', `Switch to ${dark ? 'light' : 'dark'} theme`);
+  if (icon) icon.textContent = dark ? '☀' : '☾';
+  const themeColor = dark ? '#111827' : '#f7f8fb';
   let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (!meta) {
     meta = document.createElement('meta');

@@ -10,7 +10,7 @@
   ],
   "artifactCount": 69,
   "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-  "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+  "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
   "sourcePolicy": "clean-room",
   "licensePolicy": [
     "MIT"
@@ -33,7 +33,7 @@
       "lockKey": "component:accordion",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -163,7 +163,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -220,7 +220,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -240,7 +240,7 @@
       "lockKey": "component:alert-dialog",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -415,7 +415,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -472,7 +472,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -492,7 +492,7 @@
       "lockKey": "component:angle-slider",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -613,7 +613,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -670,7 +670,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -690,7 +690,7 @@
       "lockKey": "component:autocomplete",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -847,7 +847,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -904,7 +904,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -924,7 +924,7 @@
       "lockKey": "component:avatar",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1027,7 +1027,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -1084,7 +1084,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -1104,7 +1104,7 @@
       "lockKey": "component:button",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1216,7 +1216,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -1273,7 +1273,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -1293,7 +1293,7 @@
       "lockKey": "component:carousel",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1441,7 +1441,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -1498,7 +1498,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -1518,7 +1518,7 @@
       "lockKey": "component:checkbox",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1639,7 +1639,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -1696,7 +1696,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -1716,7 +1716,7 @@
       "lockKey": "component:checkbox-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1855,7 +1855,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -1912,7 +1912,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -1932,7 +1932,7 @@
       "lockKey": "component:clipboard",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2035,7 +2035,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -2092,7 +2092,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -2112,7 +2112,7 @@
       "lockKey": "component:collapsible",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2215,7 +2215,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -2272,7 +2272,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -2292,7 +2292,7 @@
       "lockKey": "component:color-picker",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2476,7 +2476,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -2533,7 +2533,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -2553,7 +2553,7 @@
       "lockKey": "component:combobox",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2737,7 +2737,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -2794,7 +2794,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -2814,7 +2814,7 @@
       "lockKey": "component:context-menu",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2989,7 +2989,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -3046,7 +3046,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -3066,7 +3066,7 @@
       "lockKey": "component:date-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3187,7 +3187,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -3244,7 +3244,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -3264,7 +3264,7 @@
       "lockKey": "component:date-picker",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3475,7 +3475,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -3532,7 +3532,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -3552,7 +3552,7 @@
       "lockKey": "component:dialog",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3709,7 +3709,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -3766,7 +3766,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -3786,7 +3786,7 @@
       "lockKey": "component:drawer",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3952,7 +3952,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -4009,7 +4009,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -4029,7 +4029,7 @@
       "lockKey": "component:editable",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4186,7 +4186,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -4243,7 +4243,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -4263,7 +4263,7 @@
       "lockKey": "component:field",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4393,7 +4393,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -4450,7 +4450,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -4470,7 +4470,7 @@
       "lockKey": "component:fieldset",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4591,7 +4591,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -4648,7 +4648,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -4668,7 +4668,7 @@
       "lockKey": "component:file-upload",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4852,7 +4852,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -4909,7 +4909,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -4929,7 +4929,7 @@
       "lockKey": "component:floating-panel",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5095,7 +5095,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -5152,7 +5152,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -5172,7 +5172,7 @@
       "lockKey": "component:form",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5275,7 +5275,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -5332,7 +5332,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -5352,7 +5352,7 @@
       "lockKey": "component:hover-card",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5473,7 +5473,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -5530,7 +5530,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -5550,7 +5550,7 @@
       "lockKey": "component:image-cropper",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5689,7 +5689,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -5746,7 +5746,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -5766,7 +5766,7 @@
       "lockKey": "component:input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5851,7 +5851,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -5908,7 +5908,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -5928,7 +5928,7 @@
       "lockKey": "component:listbox",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6076,7 +6076,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -6133,7 +6133,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -6153,7 +6153,7 @@
       "lockKey": "component:marquee",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6265,7 +6265,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -6322,7 +6322,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -6342,7 +6342,7 @@
       "lockKey": "component:menu",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6517,7 +6517,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -6574,7 +6574,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -6594,7 +6594,7 @@
       "lockKey": "component:menubar",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6733,7 +6733,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -6790,7 +6790,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -6810,7 +6810,7 @@
       "lockKey": "component:meter",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6931,7 +6931,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -6988,7 +6988,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -7008,7 +7008,7 @@
       "lockKey": "component:navigation-menu",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7156,7 +7156,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -7213,7 +7213,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -7233,7 +7233,7 @@
       "lockKey": "component:number-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7390,7 +7390,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -7447,7 +7447,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -7467,7 +7467,7 @@
       "lockKey": "component:pagination",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7606,7 +7606,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -7663,7 +7663,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -7683,7 +7683,7 @@
       "lockKey": "component:password-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7813,7 +7813,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -7870,7 +7870,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -7890,7 +7890,7 @@
       "lockKey": "component:pin-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8020,7 +8020,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -8077,7 +8077,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -8097,7 +8097,7 @@
       "lockKey": "component:popover",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8254,7 +8254,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -8311,7 +8311,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -8331,7 +8331,7 @@
       "lockKey": "component:progress",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8461,7 +8461,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -8518,7 +8518,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -8538,7 +8538,7 @@
       "lockKey": "component:qr-code",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8641,7 +8641,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -8698,7 +8698,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -8718,7 +8718,7 @@
       "lockKey": "component:radio-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8857,7 +8857,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -8914,7 +8914,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -8934,7 +8934,7 @@
       "lockKey": "component:rating-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9073,7 +9073,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -9130,7 +9130,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -9150,7 +9150,7 @@
       "lockKey": "component:scroll-area",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9280,7 +9280,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -9337,7 +9337,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -9357,7 +9357,7 @@
       "lockKey": "component:segment-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9487,7 +9487,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -9544,7 +9544,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -9564,7 +9564,7 @@
       "lockKey": "component:select",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9775,7 +9775,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -9832,7 +9832,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -9852,7 +9852,7 @@
       "lockKey": "component:separator",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9937,7 +9937,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -9994,7 +9994,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -10014,7 +10014,7 @@
       "lockKey": "component:signature-pad",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10153,7 +10153,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -10210,7 +10210,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -10230,7 +10230,7 @@
       "lockKey": "component:slider",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10378,7 +10378,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -10435,7 +10435,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -10455,7 +10455,7 @@
       "lockKey": "component:splitter",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10567,7 +10567,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -10624,7 +10624,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -10644,7 +10644,7 @@
       "lockKey": "component:steps",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10792,7 +10792,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -10849,7 +10849,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -10869,7 +10869,7 @@
       "lockKey": "component:switch",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10990,7 +10990,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -11047,7 +11047,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -11067,7 +11067,7 @@
       "lockKey": "component:tabs",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11188,7 +11188,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -11245,7 +11245,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -11265,7 +11265,7 @@
       "lockKey": "component:tags-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11431,7 +11431,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -11488,7 +11488,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -11508,7 +11508,7 @@
       "lockKey": "component:timer",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11638,7 +11638,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -11695,7 +11695,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -11715,7 +11715,7 @@
       "lockKey": "component:toast",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11845,7 +11845,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -11902,7 +11902,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -11922,7 +11922,7 @@
       "lockKey": "component:toggle",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12007,7 +12007,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -12064,7 +12064,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -12084,7 +12084,7 @@
       "lockKey": "component:toggle-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12178,7 +12178,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -12235,7 +12235,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -12255,7 +12255,7 @@
       "lockKey": "component:toolbar",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12376,7 +12376,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -12433,7 +12433,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -12453,7 +12453,7 @@
       "lockKey": "component:tooltip",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12574,7 +12574,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -12631,7 +12631,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -12651,7 +12651,7 @@
       "lockKey": "component:tour",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12844,7 +12844,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -12901,7 +12901,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -12921,7 +12921,7 @@
       "lockKey": "component:tree-view",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13069,7 +13069,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -13126,7 +13126,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -13146,7 +13146,7 @@
       "lockKey": "component:badge",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13231,7 +13231,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -13288,7 +13288,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -13308,7 +13308,7 @@
       "lockKey": "component:breadcrumb",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13447,7 +13447,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -13504,7 +13504,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -13524,7 +13524,7 @@
       "lockKey": "component:card",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13663,7 +13663,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -13720,7 +13720,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -13740,7 +13740,7 @@
       "lockKey": "component:command",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13933,7 +13933,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -13990,7 +13990,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -14010,7 +14010,7 @@
       "lockKey": "component:input-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14149,7 +14149,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -14206,7 +14206,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -14226,7 +14226,7 @@
       "lockKey": "component:skeleton",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14311,7 +14311,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -14368,7 +14368,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -14388,7 +14388,7 @@
       "lockKey": "component:table",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14545,7 +14545,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -14602,7 +14602,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     },
     {
@@ -14622,7 +14622,7 @@
       "lockKey": "component:textarea",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba",
+      "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14707,7 +14707,7 @@
             },
             {
               "name": "@uifn/svelte",
-              "version": "0.0.45",
+              "version": "0.0.46",
               "relationship": "runtime"
             },
             {
@@ -14764,9 +14764,9 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "c0affc3a21e8c3db97f87923dba50610ad62df649d5d34b8d833e7eeb54705ba"
+        "generatorSha256": "3ba229b7f77f72ca97f00546aa67a2e52b0ba0bf03c2ecaba490f1ee2d0e6310"
       }
     }
   ],
-  "catalogSha256": "ae54070acc374a4b8b6e8415ca66c4ecf21617bd362d70295e25ea9bed788311"
+  "catalogSha256": "4b477f4685f8c167ff40ff1ba86e0c37677acc3ee3abf8240e01ffdb6318e851"
 }
