@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import random
 import re
 import secrets
@@ -20,15 +19,26 @@ from .sinks import SinkConsole, SinkHttp
 from .types import LogCorrelation, LogEvent, Sink
 
 _request_logger: ContextVar[Logger | None] = ContextVar("logfn_request_logger", default=None)
+# The request being handled and its ids, so nested middleware logs the ids that the response carries.
+_request_ids_of: ContextVar[tuple[Request, LogCorrelation] | None] = ContextVar("logfn_request_ids", default=None)
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-# A later traceparent version may append fields after the four of version 00; ff is invalid.
-_LATER_TRACEPARENT = re.compile(r"(?!00|ff)[0-9a-f]{2}(-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2})(?:-.*)?")
-# Credential headers of Superfunctions servers whose names the shared key rules do not recognise.
-_SECRET_HEADERS = frozenset(
-    {"x-authfn-csrf", "x-authfn-handoff-verifier", "x-authfn-routing-assertion", "x-datafn-routing-assertion"}
+# A later traceparent version may append fields after the four of version 00; ff is invalid. The extension is
+# visible ASCII without a comma, which would join two header values.
+_LATER_TRACEPARENT = re.compile(r"(?!00|ff)[0-9a-f]{2}(-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2})(?:-[!-+\--~]*)?")
+# Header names say more than the shared key rules know: a name with one of these words, or one that ends in
+# "key", carries a credential (X-JWT-Assertion, X-DataFn-Route-Ticket, X-Hub-Signature-256, X-Upstream-Key).
+_SECRET_WORDS = frozenset(
+    {"assertion", "auth", "csrf", "dpop", "hmac", "jwt", "oidc", "signature", "ticket", "token", "verifier", "xsrf"}
 )
+# DataFn sends its route ticket as a WebSocket subprotocol.
+_SECRET_HEADERS = frozenset({"sec-websocket-protocol"})
 # Not the tab: it starts no new record, and redact() accepts it before a bearer token.
 _CONTROL = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _is_secret_header(name: str) -> bool:
+    words = re.split(r"[^a-z0-9]+", name)
+    return words[-1] == "key" or not _SECRET_WORDS.isdisjoint(words) or is_sensitive_key(name)
 
 
 def get_request_logger() -> Logger | None:
@@ -49,7 +59,7 @@ def _one_line_metadata(event: LogEvent) -> LogEvent:
     ctx = event.get("ctx")
     if not isinstance(ctx, dict):
         return event
-    escaped = {key: _one_line(ctx[key]) for key in ("method", "path", "headers") if key in ctx}
+    escaped = {key: _one_line(ctx[key]) for key in ("method", "path", "headers", "contentLength") if key in ctx}
     return cast(LogEvent, {**event, "ctx": {**ctx, **escaped}})
 
 
@@ -94,15 +104,15 @@ def request_logger(
     with the host; Flask runs each request on its own event loop, so use
     synchronous sinks there.
     """
-    if isinstance(sample, bool) or not isinstance(sample, (int, float)) or not math.isfinite(sample):
-        raise ValueError("sample must be a finite number between 0 and 1")
-    if not 0 <= sample <= 1:
+    if isinstance(sample, bool) or not isinstance(sample, (int, float)) or not 0 <= sample <= 1:
         raise ValueError("sample must be a finite number between 0 and 1")
     if not isinstance(header, str) or not _HEADER_NAME.fullmatch(header):
         raise ValueError("header must be a valid HTTP header name")
     extra_headers = () if isinstance(redact_headers, (str, bytes)) else tuple(redact_headers)
-    if isinstance(redact_headers, (str, bytes)) or any(not isinstance(name, str) for name in extra_headers):
-        raise ValueError("redact_headers must be a sequence of header names")
+    if isinstance(redact_headers, (str, bytes)) or any(
+        not isinstance(name, str) or not _HEADER_NAME.fullmatch(name) for name in extra_headers
+    ):
+        raise ValueError("redact_headers must be a sequence of valid header names")
     trace_header = header.lower()
     secret_headers = _SECRET_HEADERS.union(name.lower() for name in extra_headers)
     # JSON output: the pretty console format leaves out the correlation ids.
@@ -117,7 +127,8 @@ def request_logger(
         started = time.monotonic()
         sampled = random.random() < sample  # random() is below 1, so 0 is never and 1 is always.
         headers = {name.lower(): value for name, value in request.headers.items()}
-        ids = _request_ids(headers.get(trace_header, ""))
+        active = _request_ids_of.get()
+        ids = active[1] if active and active[0] is request else _request_ids(headers.get(trace_header, ""))
         correlation = ids.copy()
         # The callback supplies identity only; it never replaces the request's ids.
         identity = (capture_user(request) if capture_user is not None else None) or {}
@@ -138,14 +149,14 @@ def request_logger(
             return (time.monotonic() - started) * 1000
 
         token = _request_logger.set(request_log)
+        ids_token = _request_ids_of.set((request, ids))
         try:
-            log(
-                "Request started",
-                headers={
-                    name: REDACTED if name in secret_headers or is_sensitive_key(name) else value
+            if sampled:
+                shown_headers = {
+                    name: REDACTED if name in secret_headers or _is_secret_header(name) else value
                     for name, value in headers.items()
-                },
-            )
+                }
+                log("Request started", headers=shown_headers)
             try:
                 response = await next_handler(request, context)
             except BaseException:
@@ -166,6 +177,7 @@ def request_logger(
             )
             return response.model_copy(update={"headers": {**kept, **id_headers}})
         finally:
+            _request_ids_of.reset(ids_token)
             _request_logger.reset(token)
 
     return middleware

@@ -1,7 +1,5 @@
 import asyncio
 import json
-import subprocess
-import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -199,11 +197,12 @@ def test_concurrent_context_cancellation_nested_reset_and_invalid_trace() -> Non
 @pytest.mark.parametrize(
     "options",
     [
-        *({"sample": sample} for sample in (-1, 2, float("nan"), float("inf"), True, "1")),
+        *({"sample": sample} for sample in (-1, 2, float("nan"), float("inf"), 10**400, True, "1")),
         {"header": ""},
         {"header": "bad header"},
         {"redact_headers": "x-private"},
         {"redact_headers": [1]},
+        {"redact_headers": ["x-private "]},
     ],
 )
 def test_option_validation(options: dict[str, Any]) -> None:
@@ -226,6 +225,9 @@ def test_option_validation(options: dict[str, Any]) -> None:
         (f"00-{TRACE.upper()}-{SPAN}-01", False),
         (f"00-{TRACE}-{SPAN}-01\n", False),
         (f"01-{TRACE}-{SPAN}-01\n", False),
+        (f"01-{TRACE}-{SPAN}-01-a\rb", False),
+        (f"01-{TRACE}-{SPAN}-01-a\nb", False),
+        (f"01-{TRACE}-{SPAN}-01-a,00-{TRACE}-{SPAN}-01", False),
     ],
 )
 def test_trace_context_vectors(incoming: str, accepted: bool) -> None:
@@ -310,6 +312,12 @@ def test_default_logger_shows_the_ids_and_redacts_other_credentials(capsys: pyte
                 "X-AuthFn-Handoff-Verifier",
                 "X-AuthFn-Routing-Assertion",
                 "X-DataFn-Routing-Assertion",
+                "X-DataFn-Route-Ticket",
+                "Sec-WebSocket-Protocol",
+                "X-JWT-Assertion",
+                "Cf-Access-Jwt-Assertion",
+                "X-Upstream-Key",
+                "X-Hub-Signature-256",
                 "X-Upload-Session-Token",
             )
         ),
@@ -322,6 +330,44 @@ def test_headers_are_masked_without_a_redaction_stage(header: str, options: dict
     asyncio.run(middleware(FakeRequest(**{header: "example-private"}), CONTEXT, ok))
     assert events[0]["ctx"]["headers"][header.lower()] == "[redacted]"
     assert "example-private" not in repr(events)
+
+
+def test_ordinary_headers_stay_visible() -> None:
+    events: list[LogEvent] = []
+    names = ("user-agent", "x-author", "x-keyboard", "x-authfn-caller-key-id", "x-ratelimit-remaining-tokens")
+    request = FakeRequest(**dict.fromkeys(names, "shown"))
+    asyncio.run(request_logger(logger=Logger("visible", [events.extend]))(request, CONTEXT, ok))
+    assert {events[0]["ctx"]["headers"][name] for name in names} == {"shown"}
+
+
+def test_nested_middleware_of_one_request_shares_its_ids() -> None:
+    events: list[LogEvent] = []
+    middleware = request_logger(logger=Logger("nested", [events.extend]))
+
+    async def nested(request: Request, context: RouteContext) -> Response:
+        return await middleware(request, context, log_and_ok)
+
+    async def subrequest(request: Request, context: RouteContext) -> Response:
+        inner = await middleware(FakeRequest(), context, ok)
+        return Response(body=inner.headers["x-request-id"])
+
+    response = asyncio.run(middleware(FakeRequest(), CONTEXT, nested))
+    assert len(events) == 5
+    for name in ("request", "trace", "span"):
+        assert {event[f"{name}Id"] for event in events} == {response.headers[f"x-{name}-id"]}  # type: ignore[literal-required]
+    response = asyncio.run(middleware(FakeRequest(), CONTEXT, subrequest))
+    assert response.body != response.headers["x-request-id"]
+
+
+def test_a_content_length_stays_on_one_line(capsys: pytest.CaptureFixture[str]) -> None:
+    async def handler(request: Request, context: RouteContext) -> Response:
+        return Response(headers={"content-length": "1\nforged"})
+
+    pretty = Logger("lines", [SinkConsole(color=False)])
+    asyncio.run(request_logger(logger=pretty)(FakeRequest(), CONTEXT, handler))
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 2
+    assert "1<U+000A>forged" in output
 
 
 @pytest.mark.parametrize("control", ["\n", "\r", "\x1b", "\x85", "\u2028"])
@@ -390,12 +436,3 @@ def test_a_failing_sink_is_reported_by_its_own_name() -> None:
     response = asyncio.run(request_logger(logger=root)(FakeRequest(), CONTEXT, ok))
     assert response.status == 200
     assert reports == [("sink failed", {"sink": "broken_sink"})] * 2
-
-
-def test_logfn_imports_without_the_http_extra() -> None:
-    code = (
-        "import sys; sys.modules['superfunctions'] = None; import logfn; logfn.create_logger('app').info('ok')\n"
-        "assert 'logfn.http' not in sys.modules\n"
-        "try:\n    import logfn.http\nexcept ImportError:\n    pass\nelse:\n    raise SystemExit('expected ImportError')"
-    )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

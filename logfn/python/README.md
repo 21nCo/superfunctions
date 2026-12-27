@@ -244,6 +244,7 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
   in a request inherit it.
 - A valid W3C `traceparent` (or the header named by `header`) supplies the trace
   and span ids; otherwise they are generated. The request id is always generated.
+- Nested `request_logger` middleware of one request shares one set of ids.
 - Returned responses get `x-request-id`, `x-trace-id` and `x-span-id`, replacing
   earlier values. Exceptions propagate unchanged, so a response the adapter makes
   from one has no ids.
@@ -252,10 +253,12 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
   affects the request's logger or the response ids.
 - Bodies are never read. With any logger, these header values are logged as
   `[redacted]`: names that `redact()` treats as credentials (such as
-  `authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`
-  and other names ending in `token` or `signature`), `x-authfn-csrf`,
-  `x-authfn-handoff-verifier`, `x-authfn-routing-assertion`,
-  `x-datafn-routing-assertion` and the names in `redact_headers`. Add your own
+  `authorization`, `cookie` and `proxy-authorization`), names that end in the
+  word `key` (such as `x-api-key`, `x-upstream-key` and `idempotency-key`), names
+  that contain the word `assertion`, `auth`, `csrf`, `dpop`, `hmac`, `jwt`,
+  `oidc`, `signature`, `ticket`, `token`, `verifier` or `xsrf` (such as
+  `x-jwt-assertion`, `x-datafn-route-ticket` and `x-hub-signature-256`),
+  `sec-websocket-protocol` and the names in `redact_headers`. Add your own
   credential headers with other names there. Other headers and the path are
   logged with only control characters except the tab escaped (a line break as
   `<U+000A>`), after the logger's own stages, so use a logger with the `redact()`
