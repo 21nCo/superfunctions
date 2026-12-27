@@ -339,12 +339,19 @@ const tasks = await adapter.findMany({
   `delete` bind one more value for their own limit.
 - `update` and `delete` refuse a tree without clauses that selects every row, as
   they refuse an empty list. When a tree with groups matches several rows, they
-  change one of them. Drizzle finds that row by the table's primary key and throws
-  `OperationNotSupportedError` for a table without one, except for `delete` on
-  MySQL, which needs no key.
-- In SQL a comparison with a `NULL` field is neither true nor false, so `not`
+  change one of them.
+- With Drizzle on PostgreSQL, such an `update` or `delete` finds its row by the
+  table's primary key or a unique key of non-null columns, so declare one in the
+  Drizzle schema. Without one, and for `delete`, it looks up to three times when
+  other writers keep changing the row it chose. After that, `update` throws
+  `NotFoundError` and `delete` removes nothing. Both need a real table, not a view.
+- With Drizzle on MySQL, an `update` with groups needs such a key too, and throws
+  `OperationNotSupportedError` without one. It locks the row and runs in a
+  transaction, so it does not work with the MySQL proxy driver, which has none.
+- In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
-  `not` around `eq` returns the row, and `not` around `ne` leaves it out. Name the
+  `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.
+  Comparing with `null` itself (`eq` or `ne`) works the same everywhere. Name the
   `NULL` case yourself when it matters. `icontains` on PostgreSQL and SQLite, and
   `eq_exact` on SQLite, are false for `NULL`, so `not` around them returns the row.
   On MySQL, `not` around `icontains` leaves it out.

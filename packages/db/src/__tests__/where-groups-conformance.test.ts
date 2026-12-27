@@ -2,11 +2,12 @@ import { PGlite } from '@electric-sql/pglite';
 import Database from 'better-sqlite3';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
-import { int, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
+import { int, mysqlTable, unique as mysqlUnique, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysql } from 'drizzle-orm/mysql-proxy';
-import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, text as pgText } from 'drizzle-orm/pg-core';
+import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, text as pgText, uniqueIndex as pgUniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { Miniflare } from 'miniflare';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   type Adapter,
@@ -226,48 +227,138 @@ describe.each(drizzleFixtures)('SQL-only behaviour on %s', (_name, open) => {
   });
 });
 
-describe('single writes and the primary key', () => {
-  const pairs = 'CREATE TABLE pairs (x INTEGER, y INTEGER, v INTEGER, PRIMARY KEY (x, y)); CREATE TABLE loose (x INTEGER, v INTEGER)';
+describe('which row a single write changes', () => {
+  const tables = `CREATE TABLE pairs (x INTEGER, y INTEGER, v INTEGER, PRIMARY KEY (x, y));
+    CREATE TABLE loose (x INTEGER, v INTEGER); CREATE TABLE coded (code INTEGER NOT NULL UNIQUE, x INTEGER, v INTEGER)`;
 
   it.each<[string, () => Promise<Fixture>]>([
     ['SQLite', async () => {
       const sqlite = new Database(':memory:');
-      sqlite.exec(pairs);
+      sqlite.exec(tables);
       const schema = {
         pairs: sqliteTable('pairs', { x: integer('x'), y: integer('y'), v: integer('v') }, (t) => ({ pk: primaryKey({ columns: [t.x, t.y] }) })),
         loose: sqliteTable('loose', { x: integer('x'), v: integer('v') }),
+        coded: sqliteTable('coded', { code: integer('code').notNull().unique(), x: integer('x'), v: integer('v') }),
       };
       return { adapter: drizzleAdapter({ db: drizzleSqlite(sqlite, { schema }), dialect: 'sqlite' }), close: async () => sqlite.close() };
     }],
     ['PostgreSQL', async () => {
       const client = new PGlite();
-      await client.exec(pairs);
+      await client.exec(tables);
       const schema = {
         pairs: pgTable('pairs', { x: pgInteger('x'), y: pgInteger('y'), v: pgInteger('v') }, (t) => ({ pk: pgPrimaryKey({ columns: [t.x, t.y] }) })),
         loose: pgTable('loose', { x: pgInteger('x'), v: pgInteger('v') }),
+        coded: pgTable('coded', { code: pgInteger('code').notNull(), x: pgInteger('x'), v: pgInteger('v') }, (t) => ({ code: pgUniqueIndex('code').on(t.code) })),
       };
       return { adapter: drizzleAdapter({ db: drizzlePglite(client, { schema }), dialect: 'postgres' }), close: () => client.close() };
     }],
-  ])('uses a whole composite key and refuses a table without a key on %s', async (_name, open) => {
+  ])('changes one row with a composite key, a unique key or no key on %s', async (_name, open) => {
     const { adapter, close } = await open();
     try {
-      await adapter.createMany({ model: 'pairs', data: [{ x: 1, y: 1, v: 0 }, { x: 1, y: 2, v: 0 }, { x: 2, y: 1, v: 0 }] });
-      const where = [or(eq('x', 1), eq('y', 1))];
-      await adapter.update({ model: 'pairs', where, data: { v: 1 } });
-      expect(await adapter.count({ model: 'pairs', where: [eq('v', 1)] })).toBe(1);
-      await adapter.delete({ model: 'pairs', where });
-      expect(await adapter.count({ model: 'pairs', where: [] })).toBe(2);
-
-      await adapter.createMany({ model: 'loose', data: [{ x: 1, v: 0 }, { x: 1, v: 0 }] });
-      const refused = { name: 'OperationNotSupportedError', message: expect.stringContaining('without a primary key') };
-      await expect(adapter.update({ model: 'loose', where: [or(eq('x', 1))], data: { v: 1 } })).rejects.toMatchObject(refused);
-      await expect(adapter.delete({ model: 'loose', where: [or(eq('x', 1))] })).rejects.toMatchObject(refused);
-      expect(await adapter.count({ model: 'loose', where: [eq('v', 0)] })).toBe(2);
+      for (const [table, data] of [
+        ['pairs', [{ x: 1, y: 1, v: 0 }, { x: 1, y: 2, v: 0 }, { x: 2, y: 1, v: 0 }]],
+        ['loose', [{ x: 1, v: 0 }, { x: 1, v: 0 }, { x: 2, v: 0 }]],
+        ['coded', [{ code: 1, x: 1, v: 0 }, { code: 2, x: 1, v: 0 }, { code: 3, x: 2, v: 0 }]],
+      ] as const) {
+        await adapter.createMany({ model: table, data: [...data] });
+        const where = [or(eq('x', 1), eq('x', 9))];
+        expect(await adapter.update({ model: table, where, data: { v: 1 } }), table).toMatchObject({ x: 1, v: 1 });
+        expect(await adapter.count({ model: table, where: [eq('v', 1)] }), table).toBe(1);
+        await adapter.delete({ model: table, where });
+        expect(await adapter.count({ model: table, where: [] }), table).toBe(2);
+      }
     } finally {
       await close();
     }
   }, 30_000);
+
+  it('finds SQLite rows with a NULL key, and rows of a table without row IDs', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`CREATE TABLE nullable (id TEXT PRIMARY KEY, v INTEGER);
+        CREATE TABLE compact (id TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID;
+        CREATE TABLE shadowed (id TEXT PRIMARY KEY, v INTEGER, _rowid_ INTEGER)`);
+      const columns = () => ({ id: text('id').primaryKey(), v: integer('v') });
+      const schema = {
+        nullable: sqliteTable('nullable', columns()),
+        compact: sqliteTable('compact', columns()),
+        shadowed: sqliteTable('shadowed', { ...columns(), hidden: integer('_rowid_') }),
+      };
+      const adapter = drizzleAdapter({ db: drizzleSqlite(sqlite, { schema }), dialect: 'sqlite' });
+      sqlite.exec(`INSERT INTO nullable VALUES (NULL, 0), (NULL, 0);
+        INSERT INTO compact VALUES ('a', 0), ('b', 0); INSERT INTO shadowed VALUES ('a', 0, 5), ('b', 0, 5)`);
+      for (const table of Object.keys(schema)) {
+        const where = [or(eq('v', 0), eq('v', 1))];
+        expect(await adapter.update({ model: table, where, data: { v: 1 } }), table).toMatchObject({ v: 1 });
+        expect(await adapter.count({ model: table, where: [eq('v', 1)] }), table).toBe(1);
+        await adapter.delete({ model: table, where });
+        expect(await adapter.count({ model: table, where: [] }), table).toBe(1);
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps to one physical table when PostgreSQL tables inherit and repeat a key', async () => {
+    const client = new PGlite();
+    try {
+      await client.exec(`CREATE TABLE parent (id TEXT PRIMARY KEY, __ns TEXT, a INTEGER);
+        CREATE TABLE child (PRIMARY KEY (id)) INHERITS (parent);
+        INSERT INTO parent VALUES ('same', 'tenant-a', 1); INSERT INTO child VALUES ('same', 'tenant-b', 1)`);
+      const parent = pgTable('parent', { id: pgText('id').primaryKey(), __ns: pgText('__ns'), a: pgInteger('a') });
+      const scoped = wrapWithRowLevelNamespace(
+        drizzleAdapter({ db: drizzlePglite(client, { schema: { parent } }), dialect: 'postgres' }), { enabled: true });
+      const stored = async () => (await client.query('SELECT __ns, a FROM parent ORDER BY __ns')).rows;
+      const where = [or(eq('id', 'same'))];
+      await scoped.update({ model: 'parent', where, data: { a: 2 }, namespace: 'tenant-b' });
+      expect(await stored()).toEqual([{ __ns: 'tenant-a', a: 1 }, { __ns: 'tenant-b', a: 2 }]);
+      await scoped.delete({ model: 'parent', where, namespace: 'tenant-a' });
+      expect(await stored()).toEqual([{ __ns: 'tenant-b', a: 2 }]);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
+  it('deletes on PostgreSQL without the UPDATE privilege', async () => {
+    const client = new PGlite();
+    try {
+      await client.exec(`${createTable}; INSERT INTO items (id, a) VALUES ('r1', 1), ('r2', 1);
+        CREATE ROLE cleaner; GRANT SELECT, DELETE ON items TO cleaner; SET ROLE cleaner`);
+      const items = pgTable(model, { id: pgText('id').primaryKey(), a: pgInteger('a') });
+      const adapter = drizzleAdapter({ db: drizzlePglite(client, { schema: { items } }), dialect: 'postgres' });
+      await adapter.delete({ model, where: [or(eq('a', 1))] });
+      expect(await adapter.count({ model, where: [] })).toBe(1);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
 });
+
+it('runs long groups on D1, which limits how deep a condition can be', async () => {
+  const mf = new Miniflare({
+    cf: false, compatibilityDate: '2025-11-13', modules: true, script: 'export default {}', d1Databases: { DB: 'where-groups' },
+  });
+  try {
+    const binding = await mf.getD1Database('DB');
+    await binding.prepare('CREATE TABLE items (id TEXT PRIMARY KEY, a INTEGER)').run();
+    const items = sqliteTable(model, { id: text('id').primaryKey(), a: integer('a') });
+    const db = drizzleAdapter({ db: drizzleD1(binding as Parameters<typeof drizzleD1>[0], { schema: { items } }), dialect: 'sqlite' });
+    await db.createMany({ model, data: [{ id: 'r1', a: 99 }, { id: 'r2', a: 100 }, { id: 'r3', a: null }] });
+    const values = Array.from({ length: 100 }, (_, index) => index);
+    expect(await findIds(db, [or(...values.map((value) => eq('a', value)))])).toEqual(['r1']);
+    expect(await findIds(db, [and(...values.map((value) => clause('a', 'ne', value)))])).toEqual(['r2']);
+    expect(await findIds(db, [or(...Array.from({ length: 256 }, () => eq('a', null)))])).toEqual(['r3']);
+    // The deepest tree allowed, with the clauses spread over its levels.
+    const deep = (level: number): WhereGroup => or(...Array.from({ length: 32 }, () => eq('a', null)), ...(level > 1 ? [deep(level - 1)] : []));
+    expect(await findIds(db, [deep(8)])).toEqual(['r3']);
+    await db.update({ model, where: [or(eq('a', 99), eq('a', 100))], data: { a: 5 } });
+    await db.delete({ model, where: [or(eq('a', 99), eq('a', 100))] });
+    expect(await db.count({ model, where: [or(eq('a', 5))] })).toBe(1);
+    expect(await db.count({ model, where: [] })).toBe(2);
+  } finally {
+    await mf.dispose();
+  }
+}, 30_000);
 
 it('refuses a grouped statement that binds more values than D1 allows, before it runs', async () => {
   const items = sqliteTable(model, { id: text('id').primaryKey(), a: integer('a') });
@@ -341,27 +432,33 @@ it('compiles groups to parenthesised SQL on MySQL', async () => {
 
 describe('single writes with groups on MySQL', () => {
   const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b'), c: int('c') });
+  const coded = mysqlTable('coded', { code: int('code').notNull(), a: int('a') }, (t) => ({ code: mysqlUnique().on(t.code) }));
+  const loose = mysqlTable('loose', { code: int('code').unique(), a: int('a') });
   let sqlite: InstanceType<typeof Database>;
-  let writes: string[];
-  let beforeWrite: () => void;
+  let statements: string[];
   let countAffected: (changes: number) => number;
   let adapter: Adapter;
 
-  // SQLite runs the statements that MySQL would get; no MySQL server takes part.
+  // SQLite runs the statements that MySQL would get, without the row locks; no MySQL server takes part.
   beforeEach(async () => {
     sqlite = new Database(':memory:');
     sqlite.exec(createTable);
-    writes = [];
-    beforeWrite = () => {};
+    statements = [];
     countAffected = (changes) => changes;
     const db = drizzleMysql(async (query, params, method) => {
-      if (method === 'all') return { rows: sqlite.prepare(query).raw().all(...params) };
-      writes.push(query);
+      statements.push(query);
+      if (method === 'all') return { rows: sqlite.prepare(query.replace(/ for update$/, '')).raw().all(...params) };
       if (query.startsWith('delete')) return { rows: [{ affectedRows: 0 }] };
-      beforeWrite();
       return { rows: [{ affectedRows: countAffected(sqlite.prepare(query).run(...params).changes) }] };
-    }, { schema: { items }, mode: 'default' });
-    adapter = drizzleAdapter({ db, dialect: 'mysql' });
+    }, { schema: { items, coded, loose }, mode: 'default' });
+    // The proxy driver has no transactions of its own.
+    const transaction = async (run: (trx: unknown) => Promise<unknown>) => {
+      statements.push('begin');
+      const result = await run(db);
+      statements.push('commit');
+      return result;
+    };
+    adapter = drizzleAdapter({ db: Object.assign(db, { transaction }), dialect: 'mysql' });
     const insert = sqlite.prepare('INSERT INTO items (id, a, b, c) VALUES (@id, @a, @b, @c)');
     for (const row of rows) insert.run(row);
   });
@@ -378,7 +475,7 @@ describe('single writes with groups on MySQL', () => {
     const updated = await adapter.update<{ id: string }>({ model, where: [or(eq('a', 1), eq('b', 1))], data: { c: 9 } });
     expect(sqlite.prepare('SELECT id FROM items WHERE c = 9').all()).toEqual([{ id: updated.id }]);
     await adapter.delete({ model, where: [or(eq('a', 1), eq('b', 1))] });
-    expect(writes.at(-1)).toBe('delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?');
+    expect(statements.at(-1)).toBe('delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?');
   });
 
   it('accepts an update without new values from a driver that counts changed rows only', async () => {
@@ -386,11 +483,29 @@ describe('single writes with groups on MySQL', () => {
     expect(await adapter.update({ ...statusChange, data: { a: 1 } })).toMatchObject({ id: 'r1', a: 1 });
   });
 
-  it('reports a row that is missing or that another writer changed first', async () => {
+  it('locks the row in a transaction from finding it until reading it back', async () => {
+    await adapter.update(statusChange);
+    // Without the locks, another writer could replace the row, or a read could return an older version of it.
+    expect(statements).toEqual([
+      'begin',
+      'select `id` from `items` where (`items`.`id` = ? and (`items`.`a` = ? or `items`.`a` = ?)) limit ? for update',
+      'update `items` set `a` = ? where `items`.`id` = ?',
+      'select `id`, `a`, `b`, `c` from `items` where `items`.`id` = ? limit ? for update',
+      'commit',
+    ]);
+  });
+
+  it('reports a missing row without writing', async () => {
     await expect(adapter.update({ ...statusChange, where: [or(eq('id', 'none'))] })).rejects.toMatchObject({ name: 'NotFoundError' });
-    expect(writes).toEqual([]);
-    beforeWrite = () => { sqlite.exec("UPDATE items SET a = 7 WHERE id = 'r1'"); };
-    await expect(adapter.update(statusChange)).rejects.toMatchObject({ name: 'NotFoundError' });
-    expect(sqlite.prepare("SELECT a FROM items WHERE id = 'r1'").get()).toEqual({ a: 7 });
+    expect(statements.filter((statement) => statement.startsWith('update'))).toEqual([]);
+  });
+
+  it('uses a unique key when there is no primary key, and refuses a nullable one', async () => {
+    sqlite.exec('CREATE TABLE coded (code INTEGER, a INTEGER); INSERT INTO coded VALUES (1, 1), (2, 1)');
+    const updated = await adapter.update<{ code: number }>({ model: 'coded', where: [or(eq('a', 1))], data: { a: 2 } });
+    expect(sqlite.prepare('SELECT code FROM coded WHERE a = 2').all()).toEqual([{ code: updated.code }]);
+    await expect(adapter.update({ model: 'loose', where: [or(eq('a', 1))], data: { a: 2 } })).rejects.toMatchObject({
+      name: 'OperationNotSupportedError', message: expect.stringContaining('unique key of non-null columns'),
+    });
   });
 });
