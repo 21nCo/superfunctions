@@ -19,7 +19,8 @@ const WORKFLOW_LOCK_LINK_RE = /[^\s()<>[\]"'`]+\.github\/apifn-cli-install\/pack
 const WORKFLOW_DOCS = ["apifn/README.md", "apifn/docs/content/docs/reference/overview.md"];
 
 // A byte-exact copy of the workflow files at the commit the documentation pins, so these tests need no Git history.
-// To pin another commit, write it to commit.txt and save each file again with `git show <commit>:<path>`.
+// To pin another commit, write it to commit.txt and save each file again with `git show <commit>:<path>`. Then renew
+// STORED_WORKFLOW_BLOB, the Git blob ID of the stored workflow file, in the repository check under scripts/.
 const STORED_WORKFLOW_DIR = path.join(import.meta.dirname, "fixtures/pinned-workflow");
 const STORED_COMMIT = readUtf8(STORED_WORKFLOW_DIR, "commit.txt").trim();
 const STORED_WORKFLOW_FILES = new Map(
