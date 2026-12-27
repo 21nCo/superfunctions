@@ -3515,12 +3515,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const fallback = legacyStitchTarget(session);
         const ended = await updateSessionIf(
           uploadSessionId,
-          { status: session.status, completionClaim: session.completionClaim ?? null },
+          { status: session.status },
           { status: 'aborted' },
           (row) => row.status === 'aborted',
         );
         if (ended.applied) {
-          await discardSessionUpload(session, fallback);
+          // A completion may have taken and released a claim since the abort
+          // read the session. Clean up the claim that the abort actually fenced.
+          const aborted = await readSession(uploadSessionId);
+          if (aborted?.status === 'aborted') await discardSessionUpload(aborted, fallback);
           return;
         }
         // Deleted meanwhile by the expiry sweep, which also cleaned it up.
