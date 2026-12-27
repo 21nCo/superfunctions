@@ -29,8 +29,12 @@ const UNDECIDED_CODE = /^(?:23000|P2002|ER_DUP_\w+)$/;
 /** SQLSTATE and Prisma codes (five characters with a digit), MySQL codes, and SQLite's other constraints. */
 const DATABASE_CODE =
   /^(?:(?=\D*\d)[0-9A-Z]{5}|ER_\w+|SQLITE_CONSTRAINT_(?:CHECK|COMMITHOOK|DATATYPE|FOREIGNKEY|FUNCTION|NOTNULL|TRIGGER|VTAB))$/;
-/** SQLite's message for another constraint. D1 and libSQL give no code that tells them apart. */
-const OTHER_CONSTRAINT = /\b(?:not null|foreign key|check) constraint failed\b/;
+/**
+ * SQLite's message names the constraint that failed; D1 and libSQL give no code
+ * that tells them apart. Only the first one named before any quote counts: what
+ * follows can be the caller's id, as in `UNIQUE constraint failed: record with id "..."`.
+ */
+const FAILED_CONSTRAINT = /^[^"'`]*?\b(unique|not null|foreign key|check) constraint failed\b/;
 
 /**
  * Whether a write failed because the record already exists. A duplicate code
@@ -43,7 +47,9 @@ export function isConflictError(error: unknown): boolean {
   const { codes, innermost } = readErrorChain(error);
   if (codes.some((code) => DUPLICATE_CODES.has(code))) return true;
   if (codes.some((code) => DATABASE_CODE.test(code) && !UNDECIDED_CODE.test(code))) return false;
-  if (!innermost || OTHER_CONSTRAINT.test(innermost.message)) return false;
+  if (!innermost) return false;
+  const failed = FAILED_CONSTRAINT.exec(innermost.message)?.[1];
+  if (failed) return failed === "unique";
   return DUPLICATE_WORDS.some((word) => innermost.message.includes(word));
 }
 

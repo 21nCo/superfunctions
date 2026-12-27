@@ -149,6 +149,19 @@ describe("a duplicate id on Drizzle and PostgreSQL", () => {
   });
 });
 
+describe("a duplicate id on the in-memory database", () => {
+  it.each(["check", "not null", "foreign key"])("answers CONFLICT when the id itself says \"%s constraint failed\"", async (kind) => {
+    const db = memoryAdapter();
+    const app = await serveCleanup(db, [], { schema });
+    const taken = `note:${kind} constraint failed`;
+    const insert = (title: string) =>
+      app.send("mutation", app.mutation({ resource: "note", operation: "insert", id: taken, record: { title } }));
+    expect(await insert("first")).toMatchObject(saved);
+    expect(await insert("second")).toMatchObject(conflict);
+    expect(await db.findMany({ model: "note", where: [], namespace: "datafn" })).toMatchObject([{ id: taken, title: "first" }]);
+  });
+});
+
 describe("a merge that loses the race to create without transactions", () => {
   const kv = { resource: "kv", operation: "merge", id: "kv:prefs" };
   const note = { resource: "note", operation: "merge", id };
@@ -230,6 +243,7 @@ describe("isConflictError", () => {
     ["SQLITE_CONSTRAINT_NOTNULL", "NOT NULL constraint failed: note.duplicate_of"],
     ["SQLITE_CONSTRAINT", "SQLITE_CONSTRAINT: SQLite error: CHECK constraint failed: unique_title"],
     [undefined, "D1_ERROR: NOT NULL constraint failed: note.duplicate_of: SQLITE_CONSTRAINT"],
+    [undefined, "CHECK constraint failed: unique constraint failed"],
   ])("does not read words when code %s or the message names another failure", (code, message) => {
     const failure = Object.assign(new Error(message), { code });
     expect(isConflictError(failure)).toBe(false);
@@ -242,6 +256,7 @@ describe("isConflictError", () => {
     ["ERR_SQLITE_ERROR", "UNIQUE constraint failed: note.id"],
     ["P2002", "Unique constraint failed on the fields: (`id`)"],
     ["23000", "Duplicate entry 'note:taken' for key 'PRIMARY'"],
+    ["23000", "Duplicate entry 'note:check constraint failed' for key 'PRIMARY'"],
     ["ADAPTER_CONSTRAINT_VIOLATION", "UNIQUE constraint failed: record already exists"],
     [undefined, "D1_ERROR: UNIQUE constraint failed: note.id: SQLITE_CONSTRAINT"],
   ])("reads words when code %s leaves the failure open", (code, message) => {

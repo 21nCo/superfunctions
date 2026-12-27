@@ -237,7 +237,7 @@ export function stripReadonlyCapabilityFields(
   return stripped;
 }
 
-export function injectCapabilityFieldsOnInsert(
+function injectCapabilityFieldsOnInsert(
   record: Record<string, unknown>,
   resolvedCapabilities: unknown[],
   actorId?: string,
@@ -257,7 +257,7 @@ export function injectCapabilityFieldsOnInsert(
   return next;
 }
 
-export function injectCapabilityFieldsOnUpdate(
+function injectCapabilityFieldsOnUpdate(
   record: Record<string, unknown>,
   resolvedCapabilities: unknown[],
   actorId?: string,
