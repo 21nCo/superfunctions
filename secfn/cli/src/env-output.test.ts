@@ -3,7 +3,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, renameSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSecFnCli } from "./run.js";
@@ -12,6 +12,11 @@ import { runSecFnCli } from "./run.js";
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, lstat: vi.fn(actual.lstat), open: vi.fn(actual.open) };
+});
+
+vi.mock("node:path", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:path")>();
+  return { ...actual, resolve: vi.fn(actual.resolve) };
 });
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -39,6 +44,17 @@ const pull = (...args: string[]) => runSecFnCli(["env", "pull", "--set", "prod",
 /** The pull's own listeners for `signal`: the test runner may have others, given in `before`. */
 const addedListeners = (signal: NodeJS.Signals, before: NodeJS.SignalsListener[]) =>
   process.listeners(signal).filter((listener) => !before.includes(listener));
+
+/** Runs `action` while the process reports `platform` as its own. */
+async function onPlatform(platform: NodeJS.Platform, action: () => Promise<void>): Promise<void> {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...real, value: platform });
+  try {
+    await action();
+  } finally {
+    Object.defineProperty(process, "platform", real);
+  }
+}
 
 /** Calls `action` once the last check of the destination has read it, just before the pull goes on. */
 async function atLastCheck(action: () => void): Promise<void> {
@@ -225,6 +241,42 @@ describe("env pull --output", () => {
     expect(await readFile(output, "utf8")).toBe("OLD=1");
   });
 
+  it.each(["succeeds", "fails"])("stays in the first folder when a parent symlink changes during a write that %s", async (outcome) => {
+    await mkdir(join(dir, "first"));
+    await mkdir(join(dir, "second"));
+    await symlink("first", join(dir, "current"));
+    output = join(dir, "current", ".env");
+    await writeFile(output, "OLD=1");
+    if (outcome === "fails") vi.mocked(renameSync).mockImplementationOnce(() => { throw new Error("rename failed"); });
+    const { finish, result } = await pullPausedMidWrite();
+    await rm(join(dir, "current"));
+    await symlink("second", join(dir, "current"));
+    finish();
+
+    if (outcome === "fails") expect(await result).toMatchObject({ message: "rename failed" });
+    else expect(await result).toBeUndefined();
+    expect(await readFile(join(dir, "first", ".env"), "utf8")).toBe(outcome === "fails" ? "OLD=1" : PULLED);
+    expect(await readdir(join(dir, "first"))).toEqual([".env"]);
+    expect(await readdir(join(dir, "second"))).toEqual([]);
+  });
+
+  it("lets Windows resolve a path that is relative to a drive", async () => {
+    vi.mocked(resolve).mockClear().mockReturnValueOnce(output);
+
+    await onPlatform("win32", () => pull("--output", "C:.env"));
+
+    expect(resolve).toHaveBeenCalledWith("C:.env");
+    expect(await readFile(output, "utf8")).toBe(PULLED);
+  });
+
+  it.each(["/", "\\"])("refuses a Windows path that ends with %s", async (separator) => {
+    vi.mocked(resolve).mockReturnValueOnce(output);
+
+    await onPlatform("win32", () => expect(pull("--output", `.env${separator}`)).rejects.toThrow(/ENOTDIR|not a regular file/));
+
+    expect(await readdir(dir)).toEqual([]);
+  });
+
   describe("with a relative path, when the host program changes the working directory", () => {
     const start = process.cwd();
     let elsewhere: string;
@@ -298,13 +350,7 @@ describe("env pull --output", () => {
     inspect.mockClear();
     inspect.mockResolvedValueOnce({ stdout: "-rw-------  1 user  group  0 Jan  1 00:00 file\n", stderr: "" });
 
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
-    try {
-      await pull("--output", output);
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
+    await onPlatform("darwin", () => pull("--output", output));
 
     expect(inspect).toHaveBeenCalledOnce();
     // Without `env` the child would inherit the whole environment.
@@ -477,6 +523,12 @@ describe("env pull --output", () => {
     const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 
     expect(readme).toMatch(/Known limit: .*between the last check and the replacement is replaced/);
+  });
+
+  it("says in the README that the mode does not protect the file on Windows", async () => {
+    const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+
+    expect(readme).toMatch(/On Windows the mode `0600` does not limit who can read the file/);
   });
 
   it("names the signals that remove the temporary file in the README", async () => {

@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { renameSync, rmSync } from "node:fs";
-import { lstat, open, rm, writeFile } from "node:fs/promises";
+import { lstat, open, realpath, rm, writeFile } from "node:fs/promises";
 import { Agent, request as httpRequest, validateHeaderValue, type IncomingMessage } from "node:http";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { debuglog, promisify } from "node:util";
 import {
@@ -170,22 +170,29 @@ async function runEnvPull(parsed: ParsedArgs): Promise<void> {
 /**
  * Fixes a relative path to the current working directory, which a host program
  * can change while the pull runs. Unlike `resolve` it does not normalise the
- * path: that could name another file when a parent folder is a symlink.
+ * path: that could name another file when a parent folder is a symlink. Windows
+ * normalises every path itself, and there a path such as `C:.env` is relative to
+ * the working directory of its own drive, which only `resolve` knows.
  */
 function fromWorkingDirectory(path: string): string {
+  // `resolve` drops a trailing separator, which `assertReplaceable` must refuse.
+  if (process.platform === "win32") return resolve(path) + (/[\\/]$/.test(path) ? "/" : "");
   return isAbsolute(path) ? path : `${process.cwd()}/${path}`;
 }
 
 /**
  * Writes `contents` so that other local users can never read them: into a new
- * owner-only file beside `path`, which then replaces `path` in one step. Writing
+ * owner-only file beside `output`, which then replaces it in one step. Writing
  * into an existing file would keep its mode, and changing the mode afterwards
- * would leave the contents readable for a moment. `path` must be absolute.
+ * would leave the contents readable for a moment. `output` must be absolute.
  */
-async function writeSecretFile(path: string, contents: string): Promise<void> {
-  await assertReplaceable(path);
+async function writeSecretFile(output: string, contents: string): Promise<void> {
+  await assertReplaceable(output);
 
-  const directory = dirname(path);
+  // The real folder, so that a parent symlink that changes during the write
+  // cannot send the clean-up or the replacement to another folder.
+  const directory = await realpath(dirname(output));
+  const path = `${directory}/${basename(output)}`;
   const name = `.secfn-${randomUUID()}.tmp`;
   const temporary = `${directory}/${name}`;
   const interruption = watchForInterruption(temporary);
