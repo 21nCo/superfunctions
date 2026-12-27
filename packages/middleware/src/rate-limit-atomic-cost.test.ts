@@ -184,7 +184,9 @@ describe('store failures', () => {
     ['fixed-window', '{"count":-1,"windowStart":0}'],
     ['fixed-window', '{"count":1}'],
     ['sliding-window', '{"count":1,"windowStart":0}'],
+    ['fixed-window', '{"count":0,"windowStart":1e20}'],
     ['sliding-window', '{"timestamps":[null]}'],
+    ['sliding-window', '{"timestamps":[1e20]}'],
     ['token-bucket', '{"tokens":null,"lastRefill":0}'],
     ['token-bucket', '{"tokens":5}'],
   ])('refuses state that does not fit a %s in strict mode: %s', async (algorithm, value) => {

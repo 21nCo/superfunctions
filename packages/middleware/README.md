@@ -110,7 +110,7 @@ const result = await limiter.check({ key: 'account-123', cost: 10 });
 ```
 
 The request is allowed when its whole cost still fits in the window. Otherwise
-it is denied and a cost above 1 charges nothing. The exception is a fractional
+it is denied, and a cost above 1 that does not fit charges nothing. The exception is a fractional
 limit: a request at cost 1 is allowed while the count is below it, so 2.5 admits
 three such requests. Use integer limits for an exact cap.
 
@@ -140,7 +140,7 @@ exceed the limit together, with either window alignment. First-hit windows retry
 when another instance changes the count, and reject with
 `RATE_LIMIT_ATOMIC_CONTENTION` after 16 attempts without charging. Epoch-aligned
 windows do not retry. In them, a denied request at cost 1 still adds to the
-count, as it always has, while a denied higher cost adds nothing.
+count, as it always has, while a higher cost that does not fit adds nothing.
 
 One limiter instance checks a key's requests one at a time, so concurrent
 requests through it cannot exceed the limit while it is the only writer of its

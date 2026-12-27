@@ -467,10 +467,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   } {
     validateWindow(effectiveWindowMs);
     validateLimit(effectiveLimit);
+    // A stored start must also give a reset time that is a real date.
+    const isStart = (value: unknown) =>
+      typeof value === 'number' && Number.isFinite(new Date(value + effectiveWindowMs).getTime());
 
     if (algorithm === 'sliding-window') {
       const state = parseState<SlidingWindowState>(rawState, ({ timestamps }) =>
-        Array.isArray(timestamps) && timestamps.every(Number.isFinite)) ?? { timestamps: [] };
+        Array.isArray(timestamps) && timestamps.every(isStart)) ?? { timestamps: [] };
       const floor = currentTime - effectiveWindowMs;
       const timestamps = state.timestamps.filter((timestamp) => timestamp > floor);
       const allowed = timestamps.length < effectiveLimit;
@@ -545,7 +548,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
     if (cost > 1) validateWeightedLimit(effectiveLimit);
     const state = parseState<FixedWindowState>(rawState, ({ count, windowStart }) =>
-      Number.isSafeInteger(count) && count >= 0 && Number.isFinite(windowStart)) ?? {
+      Number.isSafeInteger(count) && count >= 0 && isStart(windowStart)) ?? {
       count: 0,
       windowStart: currentTime,
     };
