@@ -40,7 +40,7 @@ import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
-import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
+import { assertNoWhereGroups, isScopeClause, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError, QueryFailedError, SchemaValidationError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
@@ -412,9 +412,8 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       const hasKey = (values: Record<string, unknown>) =>
         drizzleOps.and(...Object.entries(key).map(([field, column]) => drizzleOps.eq(column, values[field])))!;
       const matching = buildWhere(drizzleOps, table, where, platform)!;
-      // The clauses at the end of the list, where wrappers put the namespace, that still hold after the update.
-      const scope = where.slice(where.reduce((end, node, index) => isWhereGroup(node) || node.connector === 'OR' ? index + 1 : end, 0))
-        .filter((node) => !isWhereGroup(node) && /^eq(_exact)?$/.test(node.operator) && !Object.hasOwn(written, node.field));
+      // Caller filters determine which row to change. Only wrapper scope also applies to the changed row.
+      const scope = buildWhere(drizzleOps, table, where.filter(isScopeClause), platform);
 
       return primary.transaction(async (connection: any) => {
         // Every read locks: a plain read in a transaction can return an older version than the one the update changes.
@@ -435,7 +434,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           // MySQL would have refused the key, so a trigger gave the row another one, and the key leads to a different row.
           throw new QueryFailedError('The database changed the key of the updated row, so the row cannot be read back');
         }
-        const row = await find(drizzleOps.and(hasChangedKey, buildWhere(drizzleOps, table, scope, platform)),
+        const row = await find(drizzleOps.and(hasChangedKey, scope),
           select?.length ? Object.fromEntries(select.map((field) => [field, table[field]])) : undefined);
         if (!row) throw new NotFoundError(model, where);
         return row;

@@ -507,6 +507,10 @@ describe('single writes with groups on MySQL', () => {
   const items = mysqlTable(model, {
     id: varchar('id', { length: 20 }).primaryKey(), __ns: varchar('__ns', { length: 20 }), a: int('a'), b: int('b'), c: int('c'),
   });
+  const scopedItems = mysqlTable('scoped_items', {
+    id: varchar('id', { length: 20 }).primaryKey(), account: varchar('account_id', { length: 20 }),
+    a: int('a'), revision: int('revision'),
+  });
   const coded = mysqlTable('coded', { code: int('code').notNull(), a: int('a') }, (t) => ({ code: mysqlUnique().on(t.code) }));
   const loose = mysqlTable('loose', { code: int('code').unique(), a: int('a') });
   let sqlite: InstanceType<typeof Database>;
@@ -534,7 +538,7 @@ describe('single writes with groups on MySQL', () => {
       if (query.startsWith('update')) beforeUpdate(params);
       return { affectedRows: countAffected(sqlite.prepare(query).run(...params).changes) };
     };
-    const schema = { items, coded, loose };
+    const schema = { items, coded, loose, scopedItems };
     const connection = drizzleMysqlProxy(async (query, params) => ({ rows: [run(query, params)].flat() }),
       { schema, mode: 'default' });
     proxyAdapter = drizzleAdapter({ db: connection, dialect: 'mysql' });
@@ -650,6 +654,23 @@ describe('single writes with groups on MySQL', () => {
       expect(await scoped.update({ ...rekey, data: { a: 4 } })).toMatchObject({ id: 'r1', a: 4 });
       expect(statements.filter((statement) => statement.startsWith('select')).at(-1))
         .toBe('select `id`, `__ns`, `a`, `b`, `c` from `items` where (`items`.`id` = ? and `items`.`__ns` = ?) limit ? for update');
+    });
+
+    it('reads back a new revision while keeping the configured namespace', async () => {
+      sqlite.exec(`
+        CREATE TABLE scoped_items (id TEXT PRIMARY KEY, account_id TEXT, a INTEGER, revision INTEGER);
+        INSERT INTO scoped_items VALUES ('r1', 'tenant-a', 1, 0), ('r2', 'tenant-b', 1, 0);
+        CREATE TRIGGER advance_revision AFTER UPDATE OF a ON scoped_items BEGIN
+          UPDATE scoped_items SET revision = OLD.revision + 1 WHERE id = NEW.id;
+        END;
+      `);
+      const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true, columnName: 'account' });
+      const where = [or(eq('a', 1)), eq('revision', 0)];
+      expect(await scoped.update({ model: 'scopedItems', where, data: { a: 4 }, namespace: 'tenant-a' }))
+        .toEqual({ id: 'r1', a: 4, revision: 1 });
+      expect(statements.find((statement) => statement.startsWith('update'))).toContain('`scoped_items`.`revision` = ?');
+      expect(statements.filter((statement) => statement.startsWith('select')).at(-1))
+        .toBe('select `id`, `account_id`, `a`, `revision` from `scoped_items` where (`scoped_items`.`id` = ? and `scoped_items`.`account_id` = ?) limit ? for update');
     });
 
     it('still reports a key that is taken', async () => {

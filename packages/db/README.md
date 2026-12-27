@@ -352,12 +352,14 @@ const tasks = await adapter.findMany({
 - With Drizzle on SQLite and D1, they find the row by its row ID, or by such a key.
   They throw `OperationNotSupportedError` when a row matches but neither tells it
   apart from the other rows.
-- With Drizzle on MySQL, an `update` with groups needs such a key too, and throws
-  `OperationNotSupportedError` without one. It locks the row and runs in a
-  transaction. The MySQL proxy driver has none, so there it throws `NotFoundError`
-  when another writer takes the chosen row out of the filter first, also when other
-  rows still match. If a trigger gives the row another key than the one you set, the
-  row cannot be read back and the `update` throws; only a transaction undoes the write.
+- With Drizzle on MySQL, an `update` with groups needs a transaction-capable
+  driver and a declared key enforced by a unique index on the InnoDB table.
+  The MySQL proxy driver and tables without an enforced key are unsupported.
+  The adapter locks the row through the update and read-back. It reads the row
+  by its updated key and keeps the built-in row-level namespace filter.
+  Ordinary filters, including filters supplied by custom wrappers, apply only
+  to row selection and the write. If the adapter cannot read the updated row
+  back, it throws and rolls back the update.
 - In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
   `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.
