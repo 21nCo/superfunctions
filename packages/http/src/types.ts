@@ -118,7 +118,8 @@ export interface RouterOptions<TContext = any> {
   /**
    * Maximum request body size in bytes accepted by `ctx.json()`/`ctx.text()`/
    * `ctx.formData()`. Bodies exceeding this (by Content-Length or by streamed
-   * size) are rejected with a 413 PayloadTooLargeError. Unset means no limit.
+   * size) are rejected with a 413 PayloadTooLargeError. Defaults to 1 MiB
+   * (1,048,576 bytes). Set a non-negative safe integer to override it.
    */
   maxBodyBytes?: number;
 }

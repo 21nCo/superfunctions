@@ -31,10 +31,11 @@
 | authFn | beta | Drop-in authentication and user management. Social logins, magic links, session handling, AI agent authentication and more.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@authfn/client) · [PyPI](https://pypi.org/project/authfn/) |
 | billFn | beta | Complete billing infrastructure. Subscriptions, one-time payments, usage-based billing, analytics, store integrations and invoicing.<br><br>**Packages:** [npm](https://www.npmjs.com/package/billfn) |
 | [mcpFn](./mcpfn/README.md) | beta | Build and regression-test MCP servers with protocol contracts, OAuth/API-key testkits, Playwright auth fixtures, host profiles, official conformance, and safe DataFn exposure.<br><br>**Packages:** `@mcpfn/core` · `@mcpfn/auth` · `@mcpfn/testing` · `@mcpfn/datafn` · `@mcpfn/cli` |
-| [reviewFn](./reviewfn/README.md) | alpha | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
+| [reviewFn](./reviewfn/README.md) | beta | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
 | plugFn | alpha | Universal API integration SDK. Connect to third-party services with a standardized interface and automatic auth handling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/plugfn) |
 | sendFn | stable | Email, WhatsApp and push messages from your own backend through the providers you choose, with delivery events and a suppression list.<br><br>**Packages:** [npm](https://www.npmjs.com/package/sendfn) · [PyPI](https://pypi.org/project/sendfn/) |
 | [mailFn](./mailfn/README.md) | beta | Programmable inboxes for apps, agents and tests: receive real email, keep the original message, and read codes and links from it.<br><br>**Packages:** [npm](https://www.npmjs.com/package/mailfn) |
+| [botFn](./botfn/README.md) | alpha | Discord and Slack bots that run on Cloudflare Workers.<br><br>**Packages:** npm: [Discord core](https://www.npmjs.com/package/@superfunctions/botfn-discord-core) · [Slack core](https://www.npmjs.com/package/@superfunctions/botfn-slack-core) |
 
 ## User Interface
 
@@ -51,6 +52,7 @@
 | extFn | alpha | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
 | [apiFn](./apifn) | beta | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
 | [devFn](./devfn/README.md) | stable | Runs each worktree's local stack on its own ports and URLs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@devfn/cli) |
+| [probeFn](./probefn/README.md) | beta | Browser evidence for coding agents and people: drive local web apps, inspect what happens at runtime, and detect visual regressions.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@probefn/cli) |
 | logFn | beta | Structured logs for browser and server, with redaction and sampling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@logfn/core) · [PyPI](https://pypi.org/project/logfn/) |
 
 

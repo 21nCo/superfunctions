@@ -15,8 +15,8 @@ permissions:
 jobs:
   api-check:
     # Same-repo callers can use: uses: ./.github/workflows/apifn-api-check.yml
-    # Pin a commit or release tag instead of @dev for an immutable workflow.
-    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    # Pinned to a full commit SHA on 21nCo/superfunctions; update the SHA when adopting a newer workflow revision.
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf # dev
     with:
       # apifn check from the router: fails on spec drift, an invalid spec or a breaking change without a major bump.
       router_path: src/router.ts

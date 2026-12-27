@@ -47,11 +47,17 @@ async function readBodyBufferWithLimit(
   request: Request,
   maxBodyBytes: number
 ): Promise<Uint8Array> {
+  const body = request.body;
+  if (body && (request.bodyUsed || body.locked)) {
+    // Let Request reject an unusable body as its native parsers would.
+    return new Uint8Array(await request.arrayBuffer());
+  }
+
   const contentLength = request.headers.get('content-length');
   if (contentLength !== null) {
     const declared = Number(contentLength);
     if (Number.isFinite(declared) && declared > maxBodyBytes) {
-      await cancelBodyWithDeadline(request.body);
+      await cancelBodyWithDeadline(body);
       throw new PayloadTooLargeError(
         `Request body exceeds the maximum allowed size of ${maxBodyBytes} bytes`,
         'PAYLOAD_TOO_LARGE'
@@ -59,7 +65,6 @@ async function readBodyBufferWithLimit(
     }
   }
 
-  const body = request.body;
   // No stream available (e.g. an already-buffered mock): fall back to
   // arrayBuffer() so multipart and other binary payloads are not corrupted.
   if (!body) {
