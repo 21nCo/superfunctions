@@ -44,7 +44,7 @@ empty pipeline, so its console output isn't redacted until you add a stage such 
 before sending it whatever the pipeline holds. It has no runtime
 dependencies.
 
-**Status:** beta. The API on these pages is `@logfn/core` 0.1.2,
+**Status: not published yet.** The API on these pages is `@logfn/core` 0.1.2,
 which is not on npm yet. npm has 0.1.1, an older API without the `/browser` and
 `/server` entry points, so the examples here won't run against it. Use the
 scoped name `@logfn/core`: the unscoped `logfn` package on npm belongs to

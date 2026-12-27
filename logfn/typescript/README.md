@@ -10,8 +10,6 @@ and flush operations to a configured logger and scope under the WatchFn module.
 The HTTP framework middleware (`http/express`, `http/fastify`, `http/hono`,
 `http/watch`) is tracked in SFNS-154.
 
-**Status:** beta. The package is 0.x, so a minor release can change the API.
-
 ## Entry points
 
 | Import | Contents |
