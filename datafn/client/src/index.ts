@@ -28,6 +28,14 @@ export type {
   DatafnTemporalChangeSource,
 } from "./temporal.js";
 
+export {
+  createManagedDatafnClient,
+  type ManagedDatafnClient,
+  type ManagedDatafnClientAdapter,
+  type ManagedDatafnClientGeneration,
+  type ManagedDatafnClientOptions,
+} from "./managedClient.js";
+
 export { EventBus, type EventHandler } from "./events/bus.js";
 export { matchesFilter, type EventFilter } from "./events/filter.js";
 export {
