@@ -58,10 +58,8 @@ export type ProcessingContainerDispatcherOptions = ProcessingRequestBuilderOptio
 };
 
 function range(name: string, value: number, min: number, max: number): number {
-  if (!Number.isSafeInteger(value) || value < min || value > max) {
-    throw new TypeError(`${name} must be an integer from ${min} to ${max}`);
-  }
-  return value;
+  if (Number.isSafeInteger(value) && value >= min && value <= max) return value;
+  throw new TypeError(`${name} must be an integer from ${min} to ${max}`);
 }
 
 function retryDelay(header: string | null, fallback: number, cap: number): number {
@@ -116,7 +114,7 @@ function record(value: unknown): value is Record<string, unknown> {
 function isOutcome(value: unknown): value is ContainerJobOutcome {
   if (!record(value) || (value.truncated !== undefined && value.truncated !== true)) return false;
   switch (value.status) {
-    case 'duplicate': return true;
+    case 'duplicate': return !('reason' in value);
     case 'dropped': return value.reason === 'invalid-job' || value.reason === 'version-deleted';
     case 'retry':
     case 'failed': return Array.isArray(value.errors) && value.errors.every((error) => typeof error === 'string');
@@ -153,6 +151,7 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
     envelope: unknown,
     { attempts, signal: caller }: { attempts?: number; signal?: AbortSignal } = {},
   ): Promise<ProcessingDispatchResult> {
+    const deadline = performance.now() + timeoutMs;
     const controller = new AbortController();
     const { signal } = controller;
     let identity: ProcessingJobIdentity | undefined;
@@ -163,6 +162,7 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
 
     async function run(): Promise<ProcessingDispatchResult> {
       const request = await buildRequest(envelope, { attempts });
+      if (request.status === 'authorized' && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, 0));
       signal.throwIfAborted();
       if (request.status === 'refused') {
         return request.retryable ? retry(request.reason) : { status: 'terminal', reason: request.reason };
@@ -170,6 +170,7 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
       identity = request.identity;
       const headers = new Headers({ 'content-type': 'application/json' });
       if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
+      if (performance.now() >= deadline) return retry('timeout');
       const response = await container.fetch(endpoint, { method: 'POST', headers, body: request.body, signal, redirect: 'manual' });
       if (signal.aborted) {
         discard(response.body ?? response);
@@ -198,9 +199,8 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
         }
         const error = record(body) && !('outcome' in body) && body.error;
         const rejection = httpStatus === 400 ? 'FILEFN_CONTAINER_REQUEST_INVALID' : httpStatus === 413 ? 'FILEFN_CONTAINER_BODY_TOO_LARGE' : undefined;
-        if (!record(error) || typeof error.code !== 'string' || typeof error.message !== 'string' || (rejection && error.code !== rejection)) {
-          return retry('invalid-response', httpStatus, delay);
-        }
+        if (!record(error) || typeof error.code !== 'string' || typeof error.message !== 'string' ||
+            (rejection && error.code !== rejection)) return retry('invalid-response', httpStatus, delay);
         if (!rejection) return retry('http-error', httpStatus, delay);
         return { status: 'terminal', reason: httpStatus === 400 ? 'invalid-request' : 'payload-too-large', identity, httpStatus };
       } catch {

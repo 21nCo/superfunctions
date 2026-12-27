@@ -84,6 +84,7 @@ describe('processing container dispatch', () => {
     [200, { outcome: { status: 'completed', artifactsCreated: 1, skippedProcessors: [{ processor: 'test', instance: 0 }] } }, 'retryable', 'invalid-response'],
     [200, { outcome: { status: 'retry', errors: [42] } }, 'retryable', 'invalid-response'],
     [200, { outcome: { status: 'duplicate', truncated: 'true' } }, 'retryable', 'invalid-response'],
+    [200, { outcome: { status: 'duplicate', reason: 'version-deleted' } }, 'retryable', 'invalid-response'],
   ])('classifies HTTP %s with body %j as %s (%s)', async (httpStatus, body, status, reason) => {
     const { dispatch } = setup(async () => Response.json(body, { status: httpStatus }));
     expect(await dispatch(job)).toMatchObject({ status, reason, httpStatus, identity: { ...job, attempts: 1 } });
@@ -135,10 +136,13 @@ describe('processing container dispatch', () => {
     expect(await dispatch(job)).toMatchObject({ retryAfterSeconds: cap });
   });
 
-  it.each([['4', 4], ['999', 10], ['Wed, 31 Dec 2099 23:59:59 GMT', 10], ['-4', 10]])(
+  it.each([['4', 4], ['999', 10], ['Wed, 31 Dec 2099 23:59:59 GMT', 10], ['-4', 2]])(
     'honors Retry-After %s within the retry cap',
     async (header, retryAfterSeconds) => {
-      const { dispatch } = setup(async () => Response.json(containerError, { status: 503, headers: { 'retry-after': header } }), { maxRetryDelaySeconds: 10 });
+      const { dispatch } = setup(async () => Response.json(containerError, { status: 503, headers: { 'retry-after': header } }), {
+        maxRetryDelaySeconds: 10,
+        defaultRetryDelaySeconds: 2,
+      });
       expect(await dispatch(job)).toMatchObject({ retryAfterSeconds });
     },
   );
@@ -202,19 +206,51 @@ describe('processing container dispatch', () => {
   it.each(['binding', 'stream', 'bounded reader', 'authorizer'] as const)(
     'dispatch-deadline-depends-on-binding settles a stalled %s',
     async (stage) => {
+      const stall = vi.fn(never);
       const fetch = vi.fn(async (): Promise<ContainerFetchResponse> => {
-        if (stage === 'binding') return never();
-        if (stage === 'bounded reader') return boundedText(never);
-        return streaming(new ReadableStream({}));
+        if (stage === 'binding') return stall();
+        if (stage === 'bounded reader') return boundedText(stall);
+        return streaming(new ReadableStream({ pull: stall }, { highWaterMark: 0 }));
       });
       const options: Partial<ProcessingContainerDispatcherOptions> = stage === 'authorizer'
-        ? { trustProducer: false, authorizeJob: never }
+        ? { trustProducer: false, authorizeJob: stall }
         : {};
       const { dispatch } = setup(fetch, { ...options, timeoutMs: 15 });
-      expect(await dispatch(job)).toMatchObject({ status: 'retryable', reason: 'timeout' });
-      if (stage === 'authorizer') expect(fetch).not.toHaveBeenCalled();
+      vi.useFakeTimers();
+      try {
+        const result = dispatch(job);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(stall).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(14);
+        expect(await result).toMatchObject({ status: 'retryable', reason: 'timeout' });
+        if (stage === 'authorizer') expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
+
+  it('does not send a request when synchronous authorization exhausts the deadline', async () => {
+    const timeoutMs = 15;
+    let elapsed = 0;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    try {
+      const authorizeJob = () => {
+        elapsed = timeoutMs;
+        return { authorized: true as const, idempotencyKey: 'test-run' };
+      };
+      const fetch = vi.fn(async () => Response.json(duplicate));
+      const { dispatch } = setup(fetch, { trustProducer: false, authorizeJob, timeoutMs });
+      const result = dispatch(job);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await result).toMatchObject({ status: 'retryable', reason: 'timeout' });
+    } finally {
+      now.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['before authorization', 'during authorization'])(
     'dispatch-starts-fetch-after-caller-abort never sends a request when aborted %s',
@@ -307,7 +343,7 @@ describe('processing container dispatch', () => {
     expect(body.locked).toBe(false);
   });
 
-  it.each([[1, 'timeout'], [undefined, 'invalid-response']] as const)(
+  it.each([[3, 'timeout'], [undefined, 'invalid-response']] as const)(
     'dispatch-empty-stream-chunks-prevent-timeout settles endless empty chunks with timeout %s',
     async (timeoutMs, reason) => {
       const cancel = vi.fn();
@@ -317,7 +353,7 @@ describe('processing container dispatch', () => {
         },
         cancel,
       })), { timeoutMs });
-      // The stream yields after each batch, so a 1 ms deadline can run before the no-progress guard.
+      // The stream yields after each batch, so the deadline can run before the no-progress guard.
       if (timeoutMs !== undefined) vi.useFakeTimers();
       try {
         const result = dispatch(job);
