@@ -213,6 +213,67 @@ describe('checkpoint redaction', () => {
     }
   });
 
+  const escapeHtml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  const attributePosition = (name: string) => (text: string) => `<i ${name}="${escapeHtml(text)}">Public</i>`;
+  const positions: Array<[string, (text: string, split: number) => string]> = [
+    ['paragraph', text => `<p>${escapeHtml(text)}</p>`],
+    ['script text', text => `<script>${text}</script>`],
+    ['text split over nodes', (text, split) => `<p>${escapeHtml(text.slice(0, split))}<b>${escapeHtml(text.slice(split))}</b></p>`],
+    ['comment', text => `<!-- ${text} -->`],
+    ['ordinary attribute', attributePosition('title')],
+    ['onclick', attributePosition('onclick')],
+    ['href', text => `<a href="${escapeHtml(text)}">Public</a>`],
+    ['key-named attribute', attributePosition('data-access-key')],
+  ];
+  // Capture a page that also shows the value on its own, and list the files that still hold it.
+  const filesWithCopy = async (markup: string, value: string) => {
+    const elements = [{ name: value, text: `Copy ${value}` }, { text: 'Public' }];
+    await capture({
+      domSnapshot: async () => `${markup}<p title="${value}">Copy ${value}</p><!-- ${value} --><p>Public</p>`,
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(`- paragraph: Copy ${value}\n- paragraph: Public`, [], 0),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements }, 0),
+      stylesSnapshot: async () => recordCheckpointMetadataRedactions({ elements }, 0),
+    }, { includeStyles: true });
+    const { domPath, axPath, layoutPath, stylesPath } = store.getCheckpointPaths('run_example', 'form');
+    const files = await Promise.all(Object.entries({ dom: domPath, ax: axPath, layout: layoutPath, styles: stylesPath })
+      .map(async ([kind, file]) => ({ kind, text: await readFile(path.join(root, file), 'utf8') })));
+    for (const { text } of files) expect(text).toContain('Public');
+    return files.filter(({ text }) => text.includes(value)).map(({ kind }) => kind);
+  };
+
+  it.each<[string, string, (value: string) => string]>([
+    ['double quotes and a semicolon', 'test-matrix-credential', value => `API_TOKEN="${value}";`],
+    ['single quotes and code', 'test-matrix-credential', value => `API_TOKEN='${value}';run()`],
+    ['back quotes', 'test-matrix-credential', value => `API_TOKEN=\`${value}\`;`],
+    ['escaped quotes', 'test-matrix-credential', value => `API_TOKEN=\\"${value}\\",`],
+    ['encoded quotes', 'test-matrix-credential', value => `API_TOKEN=&quot;${value}&quot;;`],
+    ['quotes around separators', 'test;matrix,credential', value => `API_TOKEN="${value}";`],
+    ['the end of a sentence', 'test-matrix-credential', value => `Set API_TOKEN=${value}.`],
+    ['a following URL parameter', 'test-matrix-credential', value => `/next?token=${value}&view=public`],
+    ['an earlier sensitive URL parameter', 'test-matrix-credential', value => `/next?session=1&token=${value}#top`],
+    ['percent encoding', 'test/matrix+credential', value => `/next?token=${encodeURIComponent(value)}&view=public`],
+    ['a Bearer header inside quotes', 'test-matrix-credential', value => `API_TOKEN="Bearer ${value}"`],
+    ['a Basic header inside quotes', 'test-matrix-credential', value => `API_TOKEN="Authorization: Basic ${value}";`],
+  ])('masks bare copies of a credential assigned with %s in every DOM position', async (_, value, assign) => {
+    const text = assign(value);
+    const readable: string[] = [];
+    for (const [position, markup] of positions) {
+      const files = await filesWithCopy(markup(text, text.indexOf('test') + 7), value);
+      if (files.length) readable.push(`${position}: ${files.join(', ')}`);
+    }
+    expect(readable).toEqual([]);
+  });
+
+  it.each<[string, (value: string) => string]>([
+    ['the whole value', value => `<i data-access-key="${value}">Public</i>`],
+    ['a header', value => `<i data-private-key="Basic ${value}">Public</i>`],
+    ['an encoded value', value => `<i data-access-key="${value.replaceAll('-', '%2D')}">Public</i>`],
+    ['a value in a cut-off control', value => `<style><input data-access-key="${value.replaceAll('-', '&#45;')}"</style>`],
+  ])('masks bare copies of %s in an attribute whose name only contains key', async (_, markup) => {
+    const value = 'test-attribute-credential';
+    expect(await filesWithCopy(markup(value), value)).toEqual([]);
+  });
+
   it('masks a decoded copy of a percent-encoded URL credential', async () => {
     const value = 'test/markup+credential';
     await capture({

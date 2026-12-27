@@ -1,6 +1,6 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, isSensitiveDataKey, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, isSensitiveAttributeName, snapshotAttributeRedactions, snapshotTextRedactions,
   type RedactionRange, type SnapshotCredentialSpan,
 } from '@probefn/storage';
 
@@ -39,8 +39,10 @@ const MAX_SHORT_COPY_LENGTH = 64;
 const DISTINCTIVE_ATTRIBUTE_LENGTH = 8;
 // Shorter assigned values in markup are mostly counts and flags.
 const ASSIGNED_COPY_LENGTH = 4;
-// An assignment match runs to the next whitespace. These end its value in a URL, script or tag.
-const ASSIGNED_VALUE_END = /[&#;,<>)}]/g;
+// An assignment match runs to the next whitespace. Any of these can end its value in a URL, script or tag.
+const ASSIGNED_VALUE_ENDS = [/["'`\\]/, /[&#]/, /;/, /,/, /[<>()[\]{}|]/];
+const ASSIGNED_VALUE_OPENING = /^(?:&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[\\"'`<([{])+/i;
+const NEXT_ASSIGNMENTS = [/[&#;]/g, /[&#;,<>()[\]{}|]/g];
 
 /** Find a short value that makes up the whole text, leaving the whitespace around it. */
 function shortCopyRanges(text: string, ranges: FormValueRanges): RedactionRange[] | undefined {
@@ -271,35 +273,97 @@ function rememberCredential(
   textCredentials.push({ prefix, payload, fragments: fragments ?? [] });
 }
 
+/** The text inside the quotes that open a value, without the closing quote and what follows it. */
+function unquote(value: string): string | undefined {
+  const quote = /^["'`]/.exec(value)?.[0];
+  if (!quote) return undefined;
+  let end = 1;
+  while (end < value.length && value[end] !== quote) end += value[end] === '\\' ? 2 : 1;
+  return end < value.length ? value.slice(1, end) : undefined;
+}
+
+function decodePercent(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, run => {
+    try { return decodeURIComponent(run); } catch { return run; }
+  });
+}
+
 /**
- * Find the credentials in one decoded attribute, comment or other markup span, and record
- * them so that copies without their prefix are masked too. Joined text has its own scan.
+ * Every form in which a page can repeat the value of an assignment or, with `delimited`, of an
+ * attribute. Where the value ends is not certain in an assignment, so each possible end counts.
  */
+function credentialForms(match: string, delimited = false): string[] {
+  const forms = new Set([match]);
+  const bases = /^[\w.~/-]*\w$/.test(match) ? [] : [match];
+  if (bases.length && !delimited && unquote(match) === undefined) {
+    const value = match.replace(ASSIGNED_VALUE_OPENING, '');
+    for (const end of ASSIGNED_VALUE_ENDS) {
+      const index = value.search(end);
+      bases.push(index < 0 ? value : value.slice(0, index));
+    }
+    for (const base of [...bases]) {
+      let end = base.length;
+      while (end > 0 && /[!-/:-@[-`{-~]/.test(base[end - 1]!)) end--;
+      bases.push(base.slice(0, end));
+    }
+  }
+  for (const base of new Set(bases)) {
+    for (const text of [base, unquote(base)]) {
+      if (!text) continue;
+      const spaced = text.includes('+') ? decodePercent(text.replaceAll('+', ' ')) : text;
+      for (const decoded of [text, text.replace(/\\(.)/g, '$1'), decodePercent(text), spaced]) {
+        for (const form of [decoded, unquote(decoded)]) {
+          if (!form) continue;
+          forms.add(form);
+          const header = /(?:^|[\s:])(?:Basic|Bearer)\s+(([^\s,;]+)[^]*)$/i.exec(form);
+          if (header) forms.add(header[1]!).add(header[2]!);
+        }
+      }
+    }
+  }
+  // Part of a mask is not a credential.
+  return [...forms].filter(form => !REDACTED.includes(form));
+}
+
+/**
+ * Record one recognized credential, so that copies without its prefix are masked too. Every scan
+ * records through this function. Joined text also keeps a short match, and the fragments of a split one.
+ */
+function recordCredential(
+  text: string, { prefixStart, start, end }: SnapshotCredentialSpan, context: HtmlRedactionContext,
+  joined?: { fragments?: CheckpointTextCredential['fragments'] | undefined },
+) {
+  const prefix = text.slice(prefixStart, start).trimEnd();
+  const match = text.slice(start, end);
+  const assigned = prefix.includes('=');
+  if (joined || !assigned) rememberCredential(context, prefix, match, joined?.fragments);
+  if (!assigned) return;
+  const rememberForms = (name: string, value: string, before: string) => {
+    // A short URL parameter is usually a page, tab or count that the page also shows as a label.
+    const shortest = /[?&#;]/.test(before) ? DISTINCTIVE_ATTRIBUTE_LENGTH : ASSIGNED_COPY_LENGTH;
+    for (const form of credentialForms(value)) {
+      if (normalizeLabel(form).length >= shortest) rememberCredential(context, name, form);
+    }
+  };
+  rememberForms(prefix, match, text.charAt(prefixStart - 1));
+  if (!match.includes('=')) return;
+  // The match can run on into other assignments, such as the following URL parameters.
+  for (const separators of NEXT_ASSIGNMENTS) {
+    const next: SnapshotCredentialSpan[] = [];
+    snapshotTextRedactions(match.replace(separators, ' '), [], undefined, { ranges: next });
+    for (const span of next) {
+      const name = match.slice(span.prefixStart, span.start).trimEnd();
+      if (name.includes('=')) rememberForms(name, match.slice(span.start, span.end), match.charAt(span.prefixStart - 1));
+    }
+  }
+}
+
+/** Find and record the credentials in one decoded attribute, comment or other markup span. */
 function scanMarkupCredentials(value: string, context: HtmlRedactionContext): RedactionRange[] {
   if (!context.textCredentials) return snapshotTextRedactions(value);
-  const remember = ({ prefixStart, start }: SnapshotCredentialSpan, payload: string) => {
-    const prefix = value.slice(prefixStart, start).trimEnd();
-    if (prefix.includes('=')) {
-      // A short URL parameter is usually a page, tab or count that the page also shows as a label.
-      const parameter = /[?&#;]/.test(value.charAt(prefixStart - 1));
-      if (normalizeLabel(payload).length < (parameter ? DISTINCTIVE_ATTRIBUTE_LENGTH : ASSIGNED_COPY_LENGTH)) return false;
-    }
-    rememberCredential(context, prefix, payload);
-    return true;
-  };
   const credentials: SnapshotCredentialSpan[] = [];
   const ranges = snapshotTextRedactions(value, [], undefined, { ranges: credentials });
-  for (const credential of credentials) remember(credential, value.slice(credential.start, credential.end));
-  if (!credentials.some(({ prefixStart, start }) => value.slice(prefixStart, start).includes('='))) return ranges;
-  // Record each value on its own as well, without the parameters or markup that its match ran into.
-  const separate: SnapshotCredentialSpan[] = [];
-  snapshotTextRedactions(value.replace(ASSIGNED_VALUE_END, ' '), [], undefined, { ranges: separate });
-  for (const credential of separate) {
-    const payload = /^["'`]?([^"'`]*)/.exec(value.slice(credential.start, credential.end))![1]!;
-    if (!remember(credential, payload) || !payload.includes('%')) continue;
-    try { remember(credential, decodeURIComponent(payload)); }
-    catch { /* Not percent-encoded text, so the payload itself is the only form. */ }
-  }
+  for (const credential of credentials) recordCredential(value, credential, context);
   return ranges;
 }
 
@@ -474,10 +538,10 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   }
 
   // The whole attribute is masked, so text that repeats it has no prefix to recognize.
-  function rememberAttribute(value: string) {
-    const credential = /^\s*(?:Basic|Bearer)\s+([^]+)$/i.exec(value)?.[1];
-    for (const copy of [value, credential]) {
-      if (copy && copy !== REDACTED && normalizeLabel(copy).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) context.unrenderedValues.add(copy);
+  function rememberAttribute(name: string, value: string) {
+    if (!isSensitiveAttributeName(name)) return;
+    for (const form of credentialForms(value, true)) {
+      if (normalizeLabel(form).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) context.unrenderedValues.add(form);
     }
   }
 
@@ -531,8 +595,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           }
         }
       }
-      const { prefixStart, start, end } = credential;
-      rememberCredential(context, joinedText.slice(prefixStart, start).trimEnd(), joinedText.slice(start, end), fragments);
+      recordCredential(joinedText, credential, context, { fragments });
     }
     const addTextEdits = (span: JoinedTextSpan, spanRanges: readonly RedactionRange[]) => {
       const { value, sensitive } = span;
@@ -564,9 +627,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         while (joined[joinedIndex] && joined[joinedIndex]!.end <= credential.start) joinedIndex++;
         const covering = joined[joinedIndex];
         if (!covering || covering.start > credential.start || covering.end < credential.end) {
-          rememberCredential(
-            context, value.slice(credential.prefixStart, credential.start).trimEnd(), value.slice(credential.start, credential.end),
-          );
+          recordCredential(value, credential, context, {});
         }
       }
       addTextEdits(span, spanMatches);
@@ -658,7 +719,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           }
           const propagate = context.formValueRanges;
           if (propagate) return (readableAttributes.has(attr.name) && shortCopyRanges(value, propagate)) || propagate(value, false);
-          if (isSensitiveDataKey(attr.name, false)) rememberAttribute(value);
+          rememberAttribute(attr.name, value);
           // A sensitive name masks the whole value, which can still contain a recognized credential.
           return snapshotAttributeRedactions(attr.name, value, scanMarkupCredentials(value, context));
         });
@@ -893,7 +954,10 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       if (controlsOnly ? pending.location!.startOffset !== 0 : fragment && !field) return;
       truncatedFieldStart = pending.location!.startOffset + 1 + pending.tagName.length;
       if (field) context.sensitiveFields.present = true;
-      for (const { value } of pending.attrs) scanMarkupCredentials(value, context);
+      for (const { name, value } of pending.attrs) {
+        rememberAttribute(name, value);
+        scanMarkupCredentials(value, context);
+      }
     },
   });
   tokenizer.write(html, true);

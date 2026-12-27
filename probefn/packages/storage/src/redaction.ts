@@ -113,12 +113,16 @@ interface SnapshotCredentialCollector {
   ranges: SnapshotCredentialSpan[] | undefined;
 }
 
+/** Whether an attribute with this name has its whole value masked. */
+export function isSensitiveAttributeName(name: string): boolean {
+  return SENSITIVE_ASSIGNMENT_KEY.test(name) || SENSITIVE_KEY_PATTERN.test(name);
+}
+
 /** Mask the whole value under a sensitive name. Otherwise mask its credentials, which a caller may have found already. */
 export function snapshotAttributeRedactions(
   name: string, value: string, credentials?: RedactionRange[],
 ): RedactionRange[] {
-  const sensitive = SENSITIVE_ASSIGNMENT_KEY.test(name) || SENSITIVE_KEY_PATTERN.test(name);
-  if (sensitive) return value && value !== REDACTED ? [{ start: 0, end: value.length }] : [];
+  if (isSensitiveAttributeName(name)) return value && value !== REDACTED ? [{ start: 0, end: value.length }] : [];
   return credentials ?? snapshotTextRedactions(value);
 }
 
@@ -267,8 +271,9 @@ export function snapshotTextRedactions(
       appendRedaction(merged, { start, end });
       if (prefixStart !== undefined && collector?.ranges
         && (end - start !== REDACTED.length || !value.startsWith(REDACTED, start))) {
-        // Coalesce overlaps before projecting source spans or copying payloads.
-        appendRedaction(collector.ranges, { start, end, prefixStart });
+        // Source edits are merged, but a copy can repeat any one of the overlapping matches.
+        const last = collector.ranges.at(-1);
+        if (last?.start !== start || last.end !== end) collector.ranges.push({ start, end, prefixStart });
       }
     }
     next[index] = ranges[index]!.next().value;
