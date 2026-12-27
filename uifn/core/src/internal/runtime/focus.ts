@@ -51,8 +51,13 @@ export function getUIFnNativeDisabledItems(event: UIFnPartEvent | undefined) {
   const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
   const ownerDocument = currentTarget?.ownerDocument;
   const root = currentTarget?.getRootNode?.() ?? ownerDocument;
-  const items = Array.from(root?.querySelectorAll?.('[data-value]') ?? []);
-  return (id: string, key: string) => resolveItem(root, ownerDocument, items, id, key)?.matches?.(':disabled') === true;
+  const byId = new Map<string | undefined, UIFnFocusableItem[]>();
+  for (const item of Array.from(root?.querySelectorAll?.('[data-value]') ?? [])) {
+    const entries = byId.get(item.id);
+    if (entries) entries.push(item);
+    else byId.set(item.id, [item]);
+  }
+  return (id: string, key: string) => resolveItem(root, ownerDocument, byId.get(id) ?? [], id, key)?.matches?.(':disabled') === true;
 }
 
 function resolveItem(root: UIFnFocusableRoot | undefined, ownerDocument: UIFnFocusableRoot | undefined, items: UIFnFocusableItem[], id: string, key: string) {
