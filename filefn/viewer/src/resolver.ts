@@ -45,23 +45,30 @@ export interface ViewerResolver {
   resolve(input: RenderRequest): Promise<RenderDescriptor>;
 }
 
+type ScopedViewerRequest = Pick<RenderRequest, 'fileId' | 'versionId'> & {
+  intent: 'preview' | 'download';
+};
+
 export interface ViewerDescriptorCache {
-  resolve(input: Pick<RenderRequest, 'fileId' | 'versionId'> & {
-    intent: 'preview' | 'download';
-  }): Promise<RenderDescriptor>;
+  resolve(input: ScopedViewerRequest): Promise<RenderDescriptor>;
   dispose(): void;
 }
 
 export interface ViewerResolverOptions {
   /**
-   * Opts into a dedicated FileFn descriptor cache for this resolver. Pass the supplied policy
-   * to `createDownloadDescriptorCache` with a host-selected authenticated scope and a remote
-   * loader that verifies the response's scope for the request. The resolver owns disposal.
+   * Opts into a dedicated FileFn descriptor cache for this resolver. Pass the supplied
+   * `validate` and `shouldCache` callbacks to `createDownloadDescriptorCache`. Use
+   * `resolve: wrapLoader(load)` so the cache checks file, pinned version and intent before
+   * storing the result. The host selects the authenticated scope and verifies the response's
+   * scope in `load`. Call the resolver's `dispose()` when the viewer is torn down.
    * Omit the factory in viewers without an authenticated scope.
    */
   createDescriptorCache?: (policy: {
     validate(descriptor: unknown): RenderDescriptor;
     shouldCache(descriptor: RenderDescriptor): boolean;
+    wrapLoader<Request extends ScopedViewerRequest, Response extends { descriptor: RenderDescriptor }>(
+      load: (request: Request) => Response | Promise<Response>,
+    ): (request: Request) => Promise<Response>;
   }) => ViewerDescriptorCache;
 }
 
@@ -113,6 +120,13 @@ function validateRemoteDescriptor(value: unknown): RenderDescriptor {
   return descriptor;
 }
 
+function checkDescriptorRequest(descriptor: RenderDescriptor, request: ScopedViewerRequest): void {
+  if (descriptor.fileId !== request.fileId || descriptor.intent !== request.intent ||
+      (request.versionId !== undefined && descriptor.versionId !== request.versionId)) {
+    throw new TypeError('Scoped viewer descriptor does not match the requested file, version or intent');
+  }
+}
+
 export function createViewerResolver(
   client: FileFnClientLike,
   options: ViewerResolverOptions = {},
@@ -120,7 +134,20 @@ export function createViewerResolver(
   const cache = options.createDescriptorCache?.({
     validate: validateRemoteDescriptor,
     shouldCache: (descriptor) => descriptor.state === 'ready' && descriptor.source.mode !== 'placeholder',
+    wrapLoader: (load) => async (request) => {
+      const response = await load(request);
+      checkDescriptorRequest(response.descriptor, request);
+      return response;
+    },
   });
+  let disposed = false;
+  function assertActive(): void {
+    if (disposed) {
+      throw Object.assign(new Error('Scoped viewer resolver is disposed'), {
+        code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED',
+      });
+    }
+  }
   return {
     async resolve(input) {
       if (!cache) return client.resolveRenderable(input);
@@ -129,14 +156,16 @@ export function createViewerResolver(
         return client.resolveRenderable(input);
       }
 
-      const descriptor = await cache.resolve({ fileId, versionId, intent });
-      if (descriptor.fileId !== fileId || descriptor.intent !== intent ||
-          (versionId !== undefined && descriptor.versionId !== versionId)) {
-        throw new TypeError('Scoped viewer descriptor does not match the requested file, version or intent');
-      }
+      assertActive();
+      const request = { fileId, versionId, intent };
+      const descriptor = await cache.resolve(request);
+      assertActive();
+      checkDescriptorRequest(descriptor, request);
       return descriptor;
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       cache?.dispose();
     },
   };

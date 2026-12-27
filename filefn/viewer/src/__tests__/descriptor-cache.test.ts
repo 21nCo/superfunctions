@@ -7,25 +7,11 @@ import {
   type ViewerResolverOptions,
 } from '../index.js';
 
-const scope = {
-  authority: 'https://files.example.test',
-  principalId: 'test-principal',
-  tenantId: 'test-tenant',
-  sessionGeneration: 1,
-};
 const request = { fileId: 'file_test', versionId: 'ver_first', intent: 'preview' } as const;
 
 type CachePolicy = Parameters<NonNullable<ViewerResolverOptions['createDescriptorCache']>>[0];
-type ScopedRequest = Parameters<ViewerDescriptorCache['resolve']>[0] & { signal: AbortSignal };
-type BoundResponse = { descriptor: RenderDescriptor; authenticatedScope?: typeof scope; ttlMs: number };
-
-// Exercise the real client cache without making the viewer package depend on the client.
-const { createDownloadDescriptorCache } = await vi.importActual<{
-  createDownloadDescriptorCache(options: CachePolicy & {
-    scope: typeof scope;
-    resolve(input: ScopedRequest): Promise<BoundResponse>;
-  }): ViewerDescriptorCache & { readonly size: number };
-}>('../../../client/src/downloads/descriptor-cache.ts');
+type ScopedRequest = Parameters<ViewerDescriptorCache['resolve']>[0];
+type LoaderResponse = { descriptor: RenderDescriptor };
 
 function render(input: Parameters<ViewerDescriptorCache['resolve']>[0]): RenderDescriptor {
   const { fileId, versionId = 'ver_current', intent } = input;
@@ -41,17 +27,33 @@ function render(input: Parameters<ViewerDescriptorCache['resolve']>[0]): RenderD
   };
 }
 
-async function load(input: ScopedRequest): Promise<BoundResponse> {
-  return { descriptor: render(input), authenticatedScope: scope, ttlMs: 60_000 };
+async function load(input: ScopedRequest): Promise<LoaderResponse> {
+  return { descriptor: render(input) };
+}
+
+function createTestCache(policy: CachePolicy, loader: typeof load) {
+  const entries = new Map<string, RenderDescriptor>();
+  const wrapped = policy.wrapLoader(loader);
+  return {
+    get size() { return entries.size; },
+    resolve: vi.fn(async (input: ScopedRequest) => {
+      const key = JSON.stringify([input.fileId, input.versionId, input.intent]);
+      const hit = entries.get(key);
+      if (hit) return hit;
+      const { descriptor } = await wrapped(input);
+      const validated = policy.validate(descriptor);
+      if (input.versionId !== undefined && policy.shouldCache(validated)) {
+        entries.set(key, validated);
+      }
+      return validated;
+    }),
+    dispose: vi.fn(() => entries.clear()),
+  };
 }
 
 function setup(resolve = vi.fn(load)) {
   const client = { resolveRenderable: vi.fn().mockResolvedValue(render(request)) };
-  const createDescriptorCache = vi.fn((policy: CachePolicy) => createDownloadDescriptorCache({
-    ...policy,
-    scope,
-    resolve,
-  }));
+  const createDescriptorCache = vi.fn((policy: CachePolicy) => createTestCache(policy, resolve));
   const resolver = createViewerResolver(client, { createDescriptorCache });
   const cache = createDescriptorCache.mock.results[0].value;
   return { cache, client, resolve, resolver };
@@ -76,7 +78,7 @@ describe('scoped viewer descriptor resolution', () => {
   it('loads the current version each time', async () => {
     const { cache, resolve, resolver } = setup();
     const current = { fileId: request.fileId, intent: request.intent };
-    resolve.mockResolvedValueOnce({ descriptor: render(request), authenticatedScope: scope, ttlMs: 60_000 });
+    resolve.mockResolvedValueOnce({ descriptor: render(request) });
 
     expect((await resolver.resolve(current)).versionId).toBe('ver_first');
     expect((await resolver.resolve(current)).versionId).toBe('ver_current');
@@ -119,7 +121,7 @@ describe('scoped viewer descriptor resolution', () => {
     { state: 'ready', source: { mode: 'original', url: 'data:image/png,example-local' } },
   ])('refuses a scoped loader response with state $state and source $source.mode', async (fields) => {
     const { cache, client, resolve, resolver } = setup();
-    resolve.mockResolvedValueOnce({ descriptor: { ...render(request), ...fields }, authenticatedScope: scope, ttlMs: 60_000 });
+    resolve.mockResolvedValueOnce({ descriptor: { ...render(request), ...fields } });
 
     await expect(resolver.resolve(request)).rejects.toBeInstanceOf(TypeError);
     expect(cache.size).toBe(0);
@@ -131,7 +133,7 @@ describe('scoped viewer descriptor resolution', () => {
     const { cache, resolve, resolver } = setup();
     const placeholder = { mode: 'placeholder', placeholderKind: 'pdf-processing' } as const;
     resolve.mockResolvedValueOnce({
-      descriptor: { ...render(request), state: 'processing', source: placeholder }, authenticatedScope: scope, ttlMs: 60_000,
+      descriptor: { ...render(request), state: 'processing', source: placeholder },
     });
 
     expect((await resolveViewerSource({ resolver, ...request })).placeholderKind).toBe('pdf-processing');
@@ -141,52 +143,53 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
-  it('refuses an unbound response without falling back to the unscoped client', async () => {
-    const { cache, client, resolve, resolver } = setup();
-    resolve.mockResolvedValueOnce({ descriptor: render(request), ttlMs: 60_000 });
+  it('propagates cache errors without falling back to the unscoped client', async () => {
+    const { cache, client, resolver } = setup();
+    const failure = new Error('Cache rejected the response binding');
+    cache.resolve.mockRejectedValueOnce(failure);
 
-    await expect(resolver.resolve(request)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED' });
-    expect(cache.size).toBe(0);
+    await expect(resolver.resolve(request)).rejects.toBe(failure);
     expect(client.resolveRenderable).not.toHaveBeenCalled();
     resolver.dispose();
   });
 
-  it('refuses a response for another file version even when its scope matches', async () => {
-    const { resolve, resolver } = setup();
-    resolve.mockResolvedValueOnce({
-      descriptor: render({ ...request, versionId: 'ver_second' }), authenticatedScope: scope, ttlMs: 60_000,
-    });
+  it.each<Partial<ScopedRequest>>([
+    { fileId: 'file_other' }, { versionId: 'ver_second' }, { intent: 'download' },
+  ])('rejects and does not store a mismatched response (%j)', async (fields) => {
+    const { cache, resolve, resolver } = setup();
+    resolve.mockResolvedValueOnce({ descriptor: render({ ...request, ...fields }) });
 
     await expect(resolver.resolve(request)).rejects.toThrow('does not match the requested file, version or intent');
+    expect(cache.size).toBe(0);
+    expect(await resolver.resolve(request)).toEqual(render(request));
+    expect(resolve).toHaveBeenCalledTimes(2);
     resolver.dispose();
   });
 
-  it('disposes cached entries, fences a pending load, and refuses subsequent scoped calls', async () => {
+  it('rejects an already fulfilled cache hit if disposal happens before delivery', async () => {
     const { cache, client, resolve, resolver } = setup();
-    const loaded = await resolver.resolve(request);
+    await resolver.resolve(request);
     expect(cache.size).toBe(1);
-    let finish!: (answer: BoundResponse) => void;
-    const result = new Promise<BoundResponse>((done) => { finish = done; });
-    let started!: (input: ScopedRequest) => void;
-    const start = new Promise<ScopedRequest>((done) => { started = done; });
-    resolve.mockImplementationOnce((input) => {
-      started(input);
-      return result;
-    });
-    const pending = resolver.resolve({ ...request, versionId: 'ver_second' });
-    const input = await start;
+    const pending = resolveViewerSource({ resolver, ...request });
 
     resolver.dispose();
-    expect(input.signal.aborted).toBe(true);
     await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED' });
-    finish(await load(input));
+    expect(cache.dispose).toHaveBeenCalledOnce();
     expect(cache.size).toBe(0);
+    expect(resolve).toHaveBeenCalledOnce();
     await expect(resolver.resolve(request)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED' });
+    expect(cache.resolve).toHaveBeenCalledTimes(2);
     expect(client.resolveRenderable).not.toHaveBeenCalled();
+  });
 
-    const next = setup();
-    expect(await next.resolver.resolve(request)).toEqual(loaded);
-    expect(next.resolve).toHaveBeenCalledOnce();
-    next.resolver.dispose();
+  it('refuses a pending cache result delivered after disposal', async () => {
+    const { cache, resolver } = setup();
+    let finish!: (descriptor: RenderDescriptor) => void;
+    cache.resolve.mockReturnValueOnce(new Promise((done) => { finish = done; }));
+    const pending = resolver.resolve(request);
+
+    resolver.dispose();
+    finish(render(request));
+    await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED' });
   });
 });
