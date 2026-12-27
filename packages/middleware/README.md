@@ -36,11 +36,12 @@ can leave a key without a TTL, so cover those keys in your expiry maintenance.
 Epoch-aligned windows start at multiples of the window duration since the Unix
 epoch. Durations round to the nearest millisecond, with ties rounded up and a
 minimum of 1 ms.
-Use synchronized clocks across limiter instances. Each `check` increments
-the counter for its arrival window once, including attempts over quota. The
+Use synchronized clocks across limiter instances. Each `check` at cost 1
+increments the counter for its arrival window once, including attempts over
+quota; a higher cost is added only when it fits. The
 counter is retained for at least one window or one second after that window
 ends, whichever is longer. Checks that finish beyond that retention period
-are denied.
+are denied, even if the store had already counted them in the ended window.
 
 Epoch-aligned keys default to `ratelimit-epoch:`. First-hit and other modes
 default to `ratelimit:`. If you supply custom prefixes for different modes
@@ -109,7 +110,7 @@ const result = await limiter.check({ key: 'account-123', cost: 10 });
 ```
 
 The request is allowed when its whole cost still fits in the window. Otherwise
-it is denied and nothing is charged. The exception is a fractional
+it is denied and a cost above 1 charges nothing. The exception is a fractional
 limit: a request at cost 1 is allowed while the count is below it, so 2.5 admits
 three such requests. Use integer limits for an exact cap.
 
@@ -172,7 +173,9 @@ try {
 ```
 
 In strict mode the same error covers a counter that is not valid, contention
-that outlasts the retries, and stored window state that is not a JSON object.
-Without it, state that is not readable JSON counts as an empty window. Errors
+that outlasts the retries, and stored window state that is not valid for the
+limiter's algorithm. That state stays until its TTL ends or you `reset` the key,
+so do not change `algorithm` over stored counters without changing `keyPrefix`.
+Without strict mode, state that is not readable JSON counts as an empty window. Errors
 about the call itself, such as `RATE_LIMIT_COST_INVALID`, stay as they are. The
 cause can hold details of your database, so do not send it to clients.

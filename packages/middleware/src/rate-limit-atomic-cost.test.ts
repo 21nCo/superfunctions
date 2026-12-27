@@ -176,6 +176,39 @@ describe('store failures', () => {
     if (value !== '7') expect((await create({ persistence }).check({ key: 'user' })).allowed).toBe(true);
   });
 
+  it.each<[RateLimitConfig['algorithm'], string]>([
+    ['fixed-window', '{}'],
+    ['fixed-window', '[]'],
+    ['fixed-window', '{"count":null,"windowStart":0}'],
+    ['fixed-window', '{"count":"5","windowStart":0}'],
+    ['fixed-window', '{"count":-1,"windowStart":0}'],
+    ['fixed-window', '{"count":1}'],
+    ['sliding-window', '{"count":1,"windowStart":0}'],
+    ['sliding-window', '{"timestamps":[null]}'],
+    ['token-bucket', '{"tokens":null,"lastRefill":0}'],
+    ['token-bucket', '{"tokens":5}'],
+  ])('refuses state that does not fit a %s in strict mode: %s', async (algorithm, value) => {
+    for (const store of ['persistence', 'atomicStore'] as const) {
+      const memory = weightedStore().store;
+      for (const prefix of ['ratelimit:', '@ns:4:acme:ratelimit:']) await memory.set({ key: `${prefix}user`, value });
+      const limiter = create({ algorithm, [store]: memory, strict: true });
+      for (const namespace of [undefined, 'acme']) {
+        await expect(limiter.check({ key: 'user', namespace })).rejects.toMatchObject({
+          code: 'RATE_LIMIT_STORE_FAILED', cause: { message: 'RATE_LIMIT_STATE_INVALID' },
+        });
+      }
+      await limiter.reset('user');
+      expect((await limiter.check({ key: 'user' })).allowed).toBe(true);
+    }
+  });
+
+  it.each(['fixed-window', 'sliding-window', 'token-bucket'] as const)('reads its own %s state in strict mode', async (algorithm) => {
+    const limiter = create({ algorithm, strict: true, maxRequests: 2 });
+    const allowed = [];
+    for (let index = 0; index < 3; index += 1) allowed.push((await limiter.check({ key: 'user' })).allowed);
+    expect(allowed).toEqual([true, true, false]);
+  });
+
   it('keeps results and errors about the call itself in strict mode', async () => {
     const limiter = create({ strict: true, maxRequests: 1 });
     expect((await limiter.check({ key: 'user' })).allowed).toBe(true);

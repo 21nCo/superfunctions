@@ -303,11 +303,12 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     }
   }
 
-  function parseState<T>(data: string | null): T | null {
+  /** Only strict mode looks at `isValid`; otherwise unreadable JSON is an empty window. */
+  function parseState<T>(data: string | null, isValid: (state: T) => boolean): T | null {
     if (strict ? data == null : !data) return null;
     try {
       const state = JSON.parse(data!) as T;
-      if (strict && (typeof state !== 'object' || state === null)) throw new Error('RATE_LIMIT_STATE_INVALID');
+      if (strict && (state === null || !isValid(state))) throw new Error('RATE_LIMIT_STATE_INVALID');
       return state;
     } catch (error) {
       if (strict) throw storeFailure(error);
@@ -468,7 +469,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     validateLimit(effectiveLimit);
 
     if (algorithm === 'sliding-window') {
-      const state = parseState<SlidingWindowState>(rawState) ?? { timestamps: [] };
+      const state = parseState<SlidingWindowState>(rawState, ({ timestamps }) =>
+        Array.isArray(timestamps) && timestamps.every(Number.isFinite)) ?? { timestamps: [] };
       const floor = currentTime - effectiveWindowMs;
       const timestamps = state.timestamps.filter((timestamp) => timestamp > floor);
       const allowed = timestamps.length < effectiveLimit;
@@ -507,7 +509,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       }
 
       const refillRatePerMs = effectiveLimit / effectiveWindowMs;
-      const state = parseState<TokenBucketState>(rawState) ?? {
+      const state = parseState<TokenBucketState>(rawState, ({ tokens, lastRefill }) =>
+        Number.isFinite(tokens) && tokens >= 0 && Number.isFinite(lastRefill)) ?? {
         tokens: effectiveLimit,
         lastRefill: currentTime,
       };
@@ -541,7 +544,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     }
 
     if (cost > 1) validateWeightedLimit(effectiveLimit);
-    const state = parseState<FixedWindowState>(rawState) ?? {
+    const state = parseState<FixedWindowState>(rawState, ({ count, windowStart }) =>
+      Number.isSafeInteger(count) && count >= 0 && Number.isFinite(windowStart)) ?? {
       count: 0,
       windowStart: currentTime,
     };
