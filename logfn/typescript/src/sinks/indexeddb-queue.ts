@@ -15,6 +15,10 @@ const DATABASE = "logfn-http-queue";
 const STORE = "events";
 const INDEX = "queue";
 
+// An open that waits behind another tab's deletion of the database gets no
+// event, so it is given up after this time.
+const OPEN_TIMEOUT_MS = 10_000;
+
 /**
  * The events stored under one queue name, oldest first. Every tab and sink
  * that uses the same name shares them. Each method is one transaction and
@@ -39,9 +43,24 @@ export class IndexedDbQueue {
       request.onupgradeneeded = () => {
         request.result.createObjectStore(STORE, { keyPath: "id", autoIncrement: true }).createIndex(INDEX, "queue");
       };
-      request.onerror = () => reject(request.error ?? new Error("LogFn IndexedDB queue could not be opened"));
+      request.onerror = () => {
+        clearTimeout(timer);
+        reject(request.error ?? new Error("LogFn IndexedDB queue could not be opened"));
+      };
+      let givenUp = false;
+      const giveUp = () => {
+        givenUp = true;
+        reject(new Error("LogFn IndexedDB queue is blocked by another tab"));
+      };
+      const timer = setTimeout(giveUp, OPEN_TIMEOUT_MS);
+      request.onblocked = giveUp;
       request.onsuccess = () => {
+        clearTimeout(timer);
         const database = request.result;
+        if (givenUp) {
+          database.close();
+          return;
+        }
         // Lets another tab upgrade or delete the database; the next call reopens it.
         database.onversionchange = () => {
           database.close();

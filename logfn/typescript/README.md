@@ -420,21 +420,33 @@ const http = sinkHttp({
   removal.
 - When delivery fails after all attempts, the events stay stored, `onError` is
   called, and the sink tries again after 30 seconds (or `flushIntervalMs` when
-  that is longer), on `flush()`, or on the next page load. `flush()` and
-  `close()` still resolve.
-- A collector that answers 400, 413 or 422 refuses the content. The batch is
-  split until the refused events are alone; those are dropped as
-  `delivery_failed`, and the others are delivered.
+  that is longer), on `flush()`, or on the next page load.
+- `flush()` and `close()` reject when events could not be stored, sent or
+  removed after sending. After a failed `close()` the sink accepts no new
+  events, but `close()` can be called again.
+- A collector that answers 400, 413 or 422 may refuse the content of an event.
+  The batch is split until the refused events are alone, and the others are
+  delivered. A refused event is dropped as `delivery_failed` only when the
+  collector then accepts another event and refuses this one again. While it
+  refuses everything, all events stay stored.
 - The queue keeps the newest `maxQueue` events, counted over all tabs that share
   it. The sink whose write exceeds the limit counts the drop (`queue_full`), and
   `stats().queued` includes the stored events as of its last access.
-- A queue belongs to the origin and path of `url` plus `offlineKey`. A sink with
-  `auth`, `headers` or a url with a query or fragment must set `offlineKey`; use
-  one per account, so that no event is sent with another account's credentials.
-  The path is stored too, so do not use this mode with a secret in the path.
+- A queue belongs to `url` plus `offlineKey`. A sink with `auth`, `headers` or
+  a url with a query or fragment must set `offlineKey`; use one per account, and
+  per destination when headers or a secret select it, so that no event is sent
+  with another account's credentials or to another project. The path is stored
+  too, so do not use this mode with a secret in the path. The query is stored
+  only as a hash, without the values of parameters named like a credential
+  (`token`, or a name in `redact.keys`). When another query value changes, the
+  sink uses a new queue.
+- Requests are made with `credentials: "omit"`: the browser's cookies can belong
+  to another account by the time stored events are sent. Authenticate with
+  `auth` or `headers`. A custom `fetch` must keep this setting.
 - `sinkHttp` throws when IndexedDB is not available, as in server-side
   rendering. Events that cannot be stored later (for example on a full disk)
-  are sent from memory and the storage error goes to `onError`.
+  are not sent: they count as dropped (`delivery_failed`), the storage error
+  goes to `onError`, and the promise returned by the sink call rejects.
 - An event logged just before the page closes can be lost while its write is
   still running. Events that `onDrop`, `onError` or `fetch` log synchronously
   to the same sink are kept in memory only.
