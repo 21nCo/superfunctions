@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
+import { WITHHELD } from "../../../../apifn/core/src/redact.js";
 import { allCases } from "./cases/index.js";
 import { apifnFamilyCases } from "./cases/apifn-families.js";
 import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
@@ -111,6 +112,22 @@ describe("ApiFn corpus cases", () => {
     )).value;
     expect(await parsed({ "return?custom-count": 1234 })).toEqual({ "return?custom-count": "[REDACTED]" });
     expect(await parsed(["custom-count", value])).toEqual(["custom-count", "[REDACTED]"]);
+  });
+
+  it("withholds present report fields, preserves missing fields, and accepts a withheld body for a within check", async () => {
+    const redirects = [{ status: 302, location: "/next" }];
+    const input = { request: {}, response: { body: '{"value":"test-body-value"}', redirects } };
+    const testCase = apifnFamilyCases.find((entry) => entry.id === "apifn/families/0463-relative-hop-base")!;
+    const run = await apifnDriver.run({
+      ...testCase,
+      context: { options: { report: true, member: ["within"], withheld: ["request.body"] } },
+    }, input);
+
+    expect(run.value).toMatchObject([{
+      request: { url: undefined, body: undefined },
+      response: { url: undefined, body: WITHHELD, redirects: [{ url: undefined, location: WITHHELD }] },
+    }]);
+    expect(run.details).toEqual({ member: true, withheld: false });
   });
 
   it.skipIf(RECORD)("hides every intended span on dev and shows the provenance and stability its source test asserts", () => {

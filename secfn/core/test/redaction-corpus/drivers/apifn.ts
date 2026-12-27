@@ -153,16 +153,17 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
     || (response?.redirects ?? []).some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string"));
   const ctx = contextOf({ registry, redactHeaders: names });
   const link = (ref: string | undefined, base?: string) => {
-    if (withheld) return WITHHELD;
-    return ref === undefined ? undefined : urlIn(ref, ctx, base);
+    if (ref === undefined) return undefined;
+    return withheld ? WITHHELD : urlIn(ref, ctx, base);
   };
   const body = (value: unknown, headers: unknown) => {
+    if (value === undefined) return undefined;
     if (withheld) return WITHHELD;
     if (typeof value === "string") {
       const pairs = headers && !Array.isArray(headers) ? Object.entries(headers as Record<string, string>) : [];
       return redactBodyIn(value, ctx, headerValue(pairs, "content-type"));
     }
-    return value === undefined ? undefined : walkJson(value, ctx);
+    return walkJson(value, ctx);
   };
   const fields = (headers: unknown, base?: string) => {
     if (headers === undefined) return undefined;
@@ -176,7 +177,7 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
   return {
     complete,
     emitted: exchange.emit === undefined ? undefined : withheld ? WITHHELD : redactBodyIn(exchange.emit, ctx, "application/json"),
-    url: url === undefined ? undefined : link(url),
+    url: link(url),
     request: request && { url: link(requestUrl), headers: fields(request.headers, requestUrl), body: body(request.body, request.headers) },
     response: response && {
       url: link(response.url), headers: fields(response.headers, finalUrl(requestUrl, response.redirects ?? [])), body: body(response.body, response.headers),
@@ -220,9 +221,10 @@ function memberOf(out: unknown): unknown {
   return ((Array.isArray(parsed) ? parsed[0] : parsed) as { value?: unknown }).value;
 }
 
-/** `true` asks for the marker itself. `"within"` also takes a withheld body, or a marked member without the input's value. */
+/** `true` asks for the marker itself. `"within"` also takes a fully masked or withheld body, or a marked member without the input's value. */
 function maskedMember(input: unknown, out: unknown, rule: true | "within"): boolean {
-  if (rule === "within" && bodyOf(out) === REDACTED) return true;
+  const body = bodyOf(out);
+  if (rule === "within" && (body === REDACTED || body === WITHHELD)) return true;
   if (!parses(out)) return false;
   const value = memberOf(out);
   if (rule === true) return value === REDACTED;
