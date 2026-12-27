@@ -127,6 +127,26 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
+  it.each(['sign-in', 'sign-in and sign-out'])('rejects pending guest results after %s', async (transition) => {
+    const { cache, client, resolver } = setup();
+    cache.setScope(null);
+    const descriptor = resolver.resolve(request);
+    const source = resolveViewerSource({ resolver, ...request });
+
+    cache.setScope({ principalId: 'principal_test', sessionGeneration: 2 });
+    if (transition === 'sign-in and sign-out') {
+      cache.getActiveScope();
+      cache.setScope(null);
+    }
+
+    for (const result of [descriptor, source]) {
+      await expect(result).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+    }
+    expect(client.resolveRenderable).toHaveBeenCalledTimes(2);
+    expect(cache.resolve).not.toHaveBeenCalled();
+    resolver.dispose();
+  });
+
   it('keeps local-preferring requests and other render intents on the existing client path', async () => {
     const { cache, client, resolve, resolver } = setup();
     const local: RenderDescriptor = {
@@ -215,6 +235,31 @@ describe('scoped viewer descriptor resolution', () => {
     expect(await resolver.resolve(request)).toEqual(render(request));
     expect(resolve).toHaveBeenCalledTimes(2);
     resolver.dispose();
+  });
+
+  it.each([
+    { name: 'guest preview', input: request },
+    { name: 'local-preferring preview', input: { ...request, preferLocal: true } },
+    { name: 'thumbnail', input: { ...request, intent: 'thumbnail' } as const },
+    { name: 'full render', input: { ...request, intent: 'full' } as const },
+    { name: 'resolver without a cache', input: request },
+  ])('rejects direct dispatch and delivery after disposal for $name', async ({ name, input }) => {
+    const fixture = setup();
+    const { cache, client } = fixture;
+    const resolver = name === 'resolver without a cache' ? createViewerResolver(client) : fixture.resolver;
+    if (name === 'guest preview') cache.setScope(null);
+
+    const descriptor = resolver.resolve(input);
+    const source = resolveViewerSource({ resolver, ...input });
+    resolver.dispose();
+
+    const disposed = { code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED' };
+    await expect(descriptor).rejects.toMatchObject(disposed);
+    await expect(source).rejects.toMatchObject(disposed);
+    await expect(resolver.resolve(input)).rejects.toMatchObject(disposed);
+    await expect(resolveViewerSource({ resolver, ...input })).rejects.toMatchObject(disposed);
+    expect(client.resolveRenderable).toHaveBeenCalledTimes(2);
+    expect(cache.resolve).not.toHaveBeenCalled();
   });
 
   it('rejects an already fulfilled cache hit if disposal happens before delivery', async () => {

@@ -49,7 +49,7 @@ const startResolution = Symbol('startResolution');
 
 interface ViewerResolution {
   descriptor: Promise<RenderDescriptor>;
-  checkDelivery?(descriptor: RenderDescriptor): void;
+  checkDelivery(descriptor: RenderDescriptor): void;
 }
 
 /** A resolver created by createViewerResolver, with its source delivery check intact. */
@@ -177,28 +177,26 @@ export function createViewerResolver(
     }
   }
   function begin(input: RenderRequest): ViewerResolution {
+    assertActive();
     const activeCache = cache;
     if (!activeCache || !usesDescriptorCache(input)) {
-      return { descriptor: client.resolveRenderable(input) };
+      return { descriptor: client.resolveRenderable(input), checkDelivery: assertActive };
     }
 
-    assertActive();
     // The scope read can advance the generation, so sample it after polling.
-    const scope = activeCache.getActiveScope();
+    const hasScope = activeCache.getActiveScope() !== null;
     assertActive();
-    if (!scope) return { descriptor: client.resolveRenderable(input) };
-
     const generation = activeCache.generation;
     const { fileId, versionId, intent } = input;
-    const request = { fileId, versionId, intent };
+    const request = hasScope ? { fileId, versionId, intent } : null;
     return {
-      descriptor: activeCache.resolve(request),
+      descriptor: request ? activeCache.resolve(request) : client.resolveRenderable(input),
       checkDelivery(descriptor) {
-        checkDescriptorRequest(descriptor, request);
+        if (request) checkDescriptorRequest(descriptor, request);
         assertActive();
-        const activeScope = activeCache.getActiveScope();
+        const stillHasScope = activeCache.getActiveScope() !== null;
         assertActive();
-        if (!activeScope || activeCache.generation !== generation) {
+        if (stillHasScope !== hasScope || activeCache.generation !== generation) {
           throw Object.assign(new Error('Scoped viewer descriptor invalidated by scope change'), {
             code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE',
           });
@@ -209,7 +207,6 @@ export function createViewerResolver(
   return {
     async resolve(input) {
       const resolution = begin(input);
-      if (!resolution.checkDelivery) return resolution.descriptor;
       const descriptor = await resolution.descriptor;
       resolution.checkDelivery(descriptor);
       return descriptor;
@@ -241,7 +238,7 @@ export async function resolveViewerSource(input: RenderRequest & (
   const resolution = resolver[startResolution](request);
   const descriptor = await resolution.descriptor;
   const source = toViewerSource(descriptor);
-  resolution.checkDelivery?.(descriptor);
+  resolution.checkDelivery(descriptor);
   return source;
 }
 
