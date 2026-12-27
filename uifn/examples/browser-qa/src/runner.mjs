@@ -8,6 +8,7 @@ import { ensureWorkbenchServer } from "./server.mjs";
 import { assertA11y } from "./assertions/a11y.mjs";
 import { assertNoMajorClipping, visibleBox } from "./assertions/geometry.mjs";
 import { exerciseInteractions } from "./assertions/interaction.mjs";
+import { assertNoFlash } from "./assertions/no-flash.mjs";
 import { assertVisual, readChromeMask } from "./assertions/visual.mjs";
 
 const viewports = {
@@ -1636,6 +1637,69 @@ async function newFrameworkBrowserPage(options) {
   throw lastError;
 }
 
+/** Reloads the catalog home page and the app shell pages with a dark appearance saved; see assertNoFlash. */
+async function runNoFlash({ command, filters }) {
+  if (filters.framework && filters.framework !== "svelte") throw new Error("--no-flash-only requires --framework svelte");
+  const pages = [{ path: "/", family: "component", slug: "home", title: "Component gallery" }, ...shellRoutes];
+  const routes = pages.filter((route) => !filters.route || route.path === filters.route);
+  if (!routes.length) throw new Error(`--no-flash-only requires --route ${pages.map((route) => route.path).join(", ")}`);
+  buildShared();
+  const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
+  // The workbench store writes the value, so the check reads the form the pages save.
+  let stored;
+  shared.createWorkbenchAppearanceStore({
+    get: () => null,
+    set: (key, value) => { stored = [key, value]; },
+    remove: () => undefined,
+  }).save({ scheme: { mode: "dark" } });
+  const canvasColor = shared.catalogThemeStyle("dark")["--uifn-color-surface-canvas"];
+
+  const failures = [];
+  async function checkRoute(browser, baseUrl, route) {
+    progress({ phase: "route:start", framework: "svelte", route: route.path });
+    let evidence;
+    try {
+      const page = await browser.newPage({ viewport: viewports.desktop, colorScheme: "light", reducedMotion: "reduce" });
+      evidence = await assertNoFlash(page, `${baseUrl}${route.path}`, { slug: route.slug, stored, canvasColor });
+    } catch (error) {
+      evidence = { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    if (!evidence.ok) fail(failures, "UIFN_BROWSER_THEME_FLASH", "A reload with a saved dark appearance did not stay dark.", route, "svelte", evidence, "visual");
+    const status = evidence.ok ? "passed" : "failed";
+    progress({ phase: "route:end", framework: "svelte", route: route.path, status });
+    return { id: `svelte:${route.path}`, family: route.family, slug: route.slug, framework: "svelte", route: route.path, status, evidence: sanitizeEvidence(evidence) };
+  }
+
+  let checks;
+  const server = await ensureWorkbenchServer("svelte");
+  try {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      // Each page has its own context, storage and throttled connection, so they can load side by side.
+      checks = await Promise.all(routes.map((route) => checkRoute(browser, server.baseUrl, route)));
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await server.stop();
+  }
+  return finalizeBrowserResult(shared, {
+    ok: failures.length === 0,
+    command,
+    schemaVersion: 1,
+    mode: "no-flash",
+    frameworkCount: 1,
+    componentCount: shared.workbenchComponents.length,
+    patternCount: shared.workbenchPatterns.length,
+    sfPanelCount: shared.workbenchSfPanels.length,
+    routeCount: routes.length,
+    checks,
+    failures,
+    artifacts: [],
+    summary: summarizeChecks(checks, failures),
+  });
+}
+
 export async function runBrowserQa({ command, argv }) {
   const filters = parseFilters(argv);
   const matrixFlags = [
@@ -1645,8 +1709,10 @@ export async function runBrowserQa({ command, argv }) {
     filters.selectionOnly && "--selection-only",
     filters.dataDisplayOnly && "--data-display-only",
     filters.shellOnly && "--shell-only",
+    filters.noFlashOnly && "--no-flash-only",
   ].filter(Boolean);
   if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
+  if (filters.noFlashOnly) return await runNoFlash({ command, filters });
   if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly) {
     const flag = matrixFlags[0];
     for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
