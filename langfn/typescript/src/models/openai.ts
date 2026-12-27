@@ -34,7 +34,10 @@ export interface OpenAIConfig {
   secretProvider?: SecretProvider;
   /** Sampling temperature; the provider's default when left out. */
   temperature?: number;
-  /** Output token limit, sent as `max_tokens`. */
+  /**
+   * Output token limit, sent as `max_tokens`. OpenAI's reasoning models (o-series and GPT-5) refuse that field; for
+   * them use `ResponsesChatModel` with `maxOutputTokens`.
+   */
   maxTokens?: number;
   /** JSON output, in the same form as the Responses model's `responseFormat`. */
   responseFormat?: ResponsesTextFormat;

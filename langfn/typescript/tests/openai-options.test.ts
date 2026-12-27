@@ -129,6 +129,33 @@ describe("OpenAIEmbeddings options", () => {
     });
   });
 
+  it.each<[string, unknown[]]>([
+    ["no embedding", [{ index: 0 }]],
+    ["a null embedding", [{ index: 0, embedding: null }]],
+    ["an embedding that is not a list", [{ index: 0, embedding: "0,1" }]],
+    ["an order number that is an object", [{ index: 0, embedding: [0, 1] }, { index: { toString: null }, embedding: [1, 1] }]],
+    ["an empty entry", [null]]
+  ])("rejects an answer that has %s", async (_name, data) => {
+    const embeddings = new OpenAIEmbeddings({ apiKey: "test-api-key", fetchImpl: fakeFetch(JSON.stringify({ data })) });
+    await expect(embeddings.embedDocuments(data.map(String))).rejects.toMatchObject({
+      code: "PROVIDER_ERROR",
+      metadata: { expected: data.length, received: data.length }
+    });
+  });
+
+  it("rejects an entry without a vector when no text was sent", async () => {
+    const embeddings = new OpenAIEmbeddings({ apiKey: "test-api-key", fetchImpl: fakeFetch('{"data":[null]}') });
+    await expect(embeddings.embedDocuments([])).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+  });
+
+  it("compares the answer with the texts that were sent", async () => {
+    const { embeddings } = setup([0]);
+    const texts = ["a"];
+    const pending = embeddings.embedDocuments(texts);
+    texts.push("b");
+    expect(await pending).toEqual([[0, 1]]);
+  });
+
   it("rejects an answer without a list of vectors", async () => {
     const fetchImpl = fakeFetch("{}");
     const embeddings = new OpenAIEmbeddings({ apiKey: "test-api-key", fetchImpl });

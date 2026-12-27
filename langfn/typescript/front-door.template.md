@@ -66,6 +66,8 @@ const embeddings = new OpenAIEmbeddings({ apiKey, model: "text-embedding-3-large
 ```
 
 - `responseFormat: { type: "json_object" }` asks for any JSON object; the prompt must then mention JSON.
+- `maxTokens` is sent as `max_tokens`, which OpenAI's reasoning models (o-series and GPT-5) refuse. For those models use
+  `ResponsesChatModel` with `maxOutputTokens`.
 - `OpenAIEmbeddings` also takes `organization` and `project`, as `OpenAIChatModel` does.
 - `embedDocuments()` throws a `ProviderError` when the answer does not hold exactly one vector for each text.
 - Options you leave out are not sent.

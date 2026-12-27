@@ -44,6 +44,7 @@ export class OpenAIEmbeddings extends Embeddings {
   }
 
   async embedDocuments(texts: string[]): Promise<number[][]> {
+    const count = texts.length;
     const response = await this.transport().request("/embeddings", {
       method: "POST",
       body: JSON.stringify({
@@ -56,18 +57,24 @@ export class OpenAIEmbeddings extends Embeddings {
     await raiseForStatus("openai", response);
 
     const data = await response.json();
-    return orderedEmbeddings(data?.data, texts.length);
+    return orderedEmbeddings(data?.data, count);
   }
 }
 
 /** The vectors in the order of the texts; throws unless every text has exactly one. */
 function orderedEmbeddings(items: unknown, count: number): number[][] {
-  const ordered = Array.isArray(items) ? [...items].sort((left, right) => left?.index - right?.index) : [];
-  if (ordered.length !== count || ordered.some((item, position) => item?.index !== position)) {
+  const received: unknown[] = Array.isArray(items) ? items : [];
+  const ordered = received.filter(isIndexedEmbedding).sort((left, right) => left.index - right.index);
+  if (received.length !== count || ordered.length !== count || ordered.some((item, position) => item.index !== position)) {
     throw new ProviderError("OpenAI embeddings response does not match the input texts", {
       provider: "openai",
-      metadata: { expected: count, received: ordered.length }
+      metadata: { expected: count, received: received.length }
     });
   }
   return ordered.map((item) => item.embedding);
+}
+
+function isIndexedEmbedding(item: unknown): item is { index: number; embedding: number[] } {
+  const { index, embedding } = (item ?? {}) as Record<string, unknown>;
+  return Number.isInteger(index) && Array.isArray(embedding);
 }
