@@ -89,10 +89,11 @@ function copyPlain<T>(value: T): T {
 const invalidSink: Sink = () => {};
 const countable = (sink: Sink): Sink => (typeof sink === "function" ? sink : invalidSink);
 
-/** Loss counters: a fixed set of numbers per sink, so they hold nothing about the events. */
+/** Shared call sequence and per-sink counts, with no references to events. */
 interface Losses {
   dropped: number;
-  sinks: WeakMap<Sink, { calls: number; pending: number; failed: number; failedFlushes: number }>;
+  calls: number;
+  sinks: WeakMap<Sink, { lastCall: number; pending: number; failed: number; failedFlushes: number }>;
 }
 
 interface ResolvedOptions {
@@ -117,7 +118,7 @@ export class Logger {
   // of them waits for every call made through the shared sinks.
   private pending = new Set<Promise<void>>();
   // Shared with child loggers too, so stats() on any of them covers all.
-  private losses: Losses = { dropped: 0, sinks: new WeakMap() };
+  private losses: Losses = { dropped: 0, calls: 0, sinks: new WeakMap() };
   // One entry per addSink() call, so one sink may be there more than once. Shared with child loggers.
   private attached = new Map<object, Sink>();
   // Kept uncut for child loggers, which apply the size limit to their own merged facts; never put into an event.
@@ -163,12 +164,12 @@ export class Logger {
    */
   addSink(sink: Sink): () => void {
     if (typeof sink !== "function") throw new TypeError("A sink must be a function");
-    // The detach holds the key only, so keeping it does not keep the sink.
     const key = {};
-    const { attached } = this;
+    let attached: Map<object, Sink> | undefined = this.attached;
     attached.set(key, sink);
     return () => {
-      attached.delete(key);
+      attached?.delete(key);
+      attached = undefined;
     };
   }
 
@@ -325,7 +326,7 @@ export class Logger {
       const counts = this.countsOf(sink);
       try {
         const batch = [copyPlain(finalEvent)];
-        counts.calls += 1;
+        counts.lastCall = ++this.losses.calls;
         const result = sink(batch);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.
@@ -420,7 +421,7 @@ export class Logger {
   private countsOf(sink: Sink) {
     const key = countable(sink);
     let counts = this.losses.sinks.get(key);
-    if (!counts) this.losses.sinks.set(key, (counts = { calls: 0, pending: 0, failed: 0, failedFlushes: 0 }));
+    if (!counts) this.losses.sinks.set(key, (counts = { lastCall: 0, pending: 0, failed: 0, failedFlushes: 0 }));
     return counts;
   }
 
@@ -481,8 +482,9 @@ export class Logger {
         this.report(error, { sink: callableName(sink) }, provenance);
       }
     };
-    // Configured sinks flush as often as they are listed.
-    await Promise.all(this.options.sinks.map((sink) => flushSink(sink, this.countsOf(sink).calls)));
+    // Capture one cutoff for all sinks before flushing the live configured list.
+    const cutoff = this.losses.calls;
+    await Promise.all(this.options.sinks.map((sink) => flushSink(sink, cutoff)));
     for (const sink of lastFlushed.keys()) attached.delete(sink);
 
     // A flush can cause more deliveries. Let them settle and take every sink's
@@ -491,8 +493,8 @@ export class Logger {
       await this.drain();
       for (const sink of this.attached.values()) attached.add(sink);
       const dirty = [...attached]
-        .map((sink) => [sink, this.countsOf(sink).calls] as const)
-        .filter(([sink, calls]) => lastFlushed.get(sink) !== calls);
+        .map((sink) => [sink, this.countsOf(sink).lastCall] as const)
+        .filter(([sink, calls]) => calls > (lastFlushed.get(sink) ?? -1));
       attached.clear();
       if (dirty.length === 0) return;
       await Promise.all(dirty.map(([sink, calls]) => flushSink(sink, calls)));

@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { Logger, redactSecFn, type LogEvent, type Sink } from "../src/index.js";
 
@@ -12,6 +14,26 @@ function capture() {
 const quiet: Sink = () => undefined;
 
 describe("attached sinks", () => {
+  it("releases unrelated sinks when a completed detach is retained", async () => {
+    setFlagsFromString("--expose_gc");
+    const collect = runInNewContext("gc") as () => void;
+    setFlagsFromString("--no-expose_gc");
+    const [detach, reference] = (() => {
+      const logger = new Logger({ name: "app", sinks: [quiet] });
+      const detach = logger.addSink(() => undefined);
+      const sink: Sink = () => undefined;
+      logger.addSink(sink);
+      return [detach, new WeakRef(sink)] as const;
+    })();
+
+    detach();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    collect();
+
+    expect(reference.deref()).toBeUndefined();
+    detach();
+  });
+
   it("shares attachments with existing and later children and detaches idempotently", async () => {
     const { events, sink } = capture();
     const parent = new Logger({ name: "parent", sinks: [quiet] });
@@ -144,6 +166,39 @@ describe("attached sinks", () => {
 
     expect(flush).toHaveBeenCalledTimes(3);
     expect(written.map((event) => event.msg)).toEqual(["fallback event"]);
+  });
+
+  it.each([
+    { order: "logging first", useChild: false },
+    { order: "buffering first", useChild: false },
+    { order: "logging first", useChild: true },
+  ])("flushes async configured attachments ($order, child: $useChild)", async ({ order, useChild }) => {
+    const { events: buffered, sink: buffer } = capture();
+    const written: LogEvent[] = [];
+    const healthy = Object.assign(async (batch: LogEvent[]) => {
+      await Promise.resolve();
+      buffer(batch);
+    }, {
+      async flush() {
+        written.push(...buffered.splice(0));
+      },
+    });
+    const logging = Object.assign(() => undefined, {
+      async flush() {
+        source.info("from a configured flush");
+      },
+    });
+    const sinks = order === "logging first" ? [logging, healthy] : [healthy, logging];
+    const logger = new Logger({ name: "parent", sinks });
+    const source = useChild ? logger.child({ name: "child" }) : logger;
+    logger.addSink(healthy);
+
+    await logger.flush();
+
+    expect(written.map((event) => [event.name, event.msg])).toEqual([
+      [useChild ? "child" : "parent", "from a configured flush"],
+    ]);
+    expect(buffered).toEqual([]);
   });
 
   it("ends after 16 rounds when an attached sink logs on every flush", async () => {

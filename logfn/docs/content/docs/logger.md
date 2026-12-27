@@ -125,7 +125,7 @@ logger.info("import started");
 detach();
 ```
 
-- `addSink(sink)` attaches a sink to every logger that shares the same root,
+- In TypeScript, `addSink(sink)` attaches a sink to every logger that shares the same root,
   including siblings and children created later. It returns a detach function
   that may be called more than once.
 - A sink that is attached twice, or also listed in `sinks`, receives each event
@@ -138,5 +138,3 @@ detach();
 - When logging continues during `flush()`, an attached sink can flush in up
   to 16 rounds, each after pending calls settle.
 - `stats()` lists the attached sinks after the configured ones.
-
-In Python the method is `add_sink`.
