@@ -4,7 +4,6 @@ import type {
   NavigationMenuController,
   UIFnChangeMeta,
 } from '@uifn/core';
-import { canUIFnFlyoutLeave, createUIFnContextMenuViewport } from './context-menu-viewport';
 import type { UIFnDomPlatform } from './platform';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnFocusScopeHandle } from './focus-scope';
@@ -12,6 +11,7 @@ import { createUIFnPortal, type UIFnPortalHandle, type UIFnPortalTarget } from '
 import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import { createUIFnPresence, type UIFnPresence } from './presence';
 import { revealUIFnItemInScrollport } from './scrollport';
+import { canUIFnFlyoutLeave, createUIFnContextMenuViewport } from './context-menu-viewport';
 
 type ResolveElement = HTMLElement | (() => HTMLElement | null);
 
