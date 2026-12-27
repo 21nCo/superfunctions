@@ -1,12 +1,65 @@
-import type { StorageAdapter } from '../adapter';
-import { PostgresAdapter } from './adapter';
+import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import {
+  requireScope, requireSourceScope,
+  type MemoryDelete, type MemoryInsert, type MemoryRelationshipInsert, type MemoryScope, type MemoryUpdate, type StorageAdapter,
+} from '../adapter';
+import { openForSourceWrite, PostgresAdapter } from './adapter';
 import * as schema from './schema';
 
-/** A copy of the plain objects and arrays in `value`; anything else is kept by reference. */
-function snapshot<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(snapshot) as T;
-  if (typeof value !== 'object' || value === null || Object.getPrototypeOf(value) !== Object.prototype) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, snapshot(field)])) as T;
+function captureScope({ tenantId, containerTags }: MemoryScope): MemoryScope {
+  requireScope(tenantId, containerTags);
+  return { tenantId, containerTags: [...containerTags] };
+}
+
+/** Captures JSON without changing whether the adapter treats metadata as supplied. */
+function captureMetadata(metadata: MemoryInsert['metadata']): MemoryInsert['metadata'] {
+  if (!metadata) return metadata;
+  const json = JSON.stringify(metadata);
+  const given = json === undefined ? undefined : JSON.parse(json);
+  return { toJSON: () => given };
+}
+
+function captureFilters(filters: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(filters).map(([key, value]) => {
+    // The adapter binds one JSON object per entry, so toJSON sees the filter key.
+    const json = JSON.stringify({ [key]: value });
+    const given = json === undefined ? undefined : JSON.parse(json);
+    if (key === 'toJSON' && typeof value === 'function') return [key, () => given];
+    return [key, Object.hasOwn(given, key) ? given[key] : undefined];
+  }));
+}
+
+function captureInsert(input: MemoryInsert): MemoryInsert {
+  const scope = captureScope(input);
+  const { id, type, content, embedding, metadata, isLatest, createdAt, updatedAt } = input;
+  return { ...scope, id, type, content, embedding: embedding && [...embedding], metadata: captureMetadata(metadata), isLatest, createdAt, updatedAt };
+}
+
+function captureRelationship(input: MemoryRelationshipInsert): MemoryRelationshipInsert {
+  const scope = captureScope(input);
+  const { id, fromId, toId, type, confidence, reasoning, createdAt } = input;
+  return { ...scope, id, fromId, toId, type, confidence, reasoning, createdAt };
+}
+
+function captureSearch(input: Parameters<StorageAdapter['searchVectors']>[0]): Parameters<StorageAdapter['searchVectors']>[0] {
+  const scope = captureScope(input);
+  const { embedding, filters, topK, threshold, excludeSources } = input;
+  return {
+    ...scope, embedding: [...embedding], topK, threshold, excludeSources,
+    filters: filters && captureFilters(filters),
+  };
+}
+
+function captureUpdate(input: MemoryUpdate): MemoryUpdate {
+  const scope = captureScope(input);
+  const { id, expectedRevision, changes: { content, embedding, metadata, isLatest } } = input;
+  return { ...scope, id, expectedRevision, changes: { content, embedding: embedding && [...embedding], metadata: captureMetadata(metadata), isLatest } };
+}
+
+function captureDelete(input: MemoryDelete): MemoryDelete {
+  const scope = captureScope(input);
+  const { id, expectedRevision } = input;
+  return { ...scope, id, expectedRevision };
 }
 
 /**
@@ -16,19 +69,18 @@ function snapshot<T>(value: T): T {
  * never loads them. A URL that cannot be read fails that call.
  */
 export function ownedPostgresStorage(url: string): StorageAdapter {
-  let database: object | undefined;
+  let database: PostgresJsDatabase<typeof schema> | undefined;
   let end: (() => Promise<void>) | undefined;
   let opening: Promise<void> | undefined;
   let closed = false;
 
   // Built now, so what it declares is fixed now. It leaves its database untouched until the first query.
   const adapter = new PostgresAdapter(
-    new Proxy({} as any, { get: (_, key) => Reflect.get(database!, key) }),
+    new Proxy({} as PostgresJsDatabase<typeof schema>, { get: (_, key) => Reflect.get(database!, key) }),
     async () => { await end?.(); },
   );
 
   const open = async (): Promise<void> => {
-    if (closed) throw new Error('MEMORY_STORAGE_CLOSED');
     const [{ default: postgres }, { drizzle }] = await Promise.all([import('postgres'), import('drizzle-orm/postgres-js')]);
     const client = postgres(url);
     database = drizzle(client, { schema });
@@ -37,11 +89,18 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
   /** Opens the connection once for all callers. After a failure the next call tries again. */
   const ready = (): Promise<void> => opening ??= open().catch(error => { opening = undefined; throw error; });
 
-  /** The adapter's method behind `ready`. Until the connection is open it works on a copy, so a caller may reuse its input at once. */
-  const forward = <Input, Result>(method: (input: Input) => Promise<Result>) => (input: Input): Promise<Result> => {
+  // Source writes already validate and capture their inputs before taking a lock.
+  adapter[openForSourceWrite] = () => database ? undefined : ready();
+
+  const checkOpen = () => {
+    if (closed) throw new Error('MEMORY_STORAGE_CLOSED');
+  };
+  const forward = <Input, Result>(method: (input: Input) => Promise<Result>, capture: (input: Input) => Input) => async (input: Input) => {
+    checkOpen();
     if (database) return method.call(adapter, input);
-    const given = snapshot(input);
-    return ready().then(() => method.call(adapter, given));
+    const given = capture(input);
+    await ready();
+    return method.call(adapter, given);
   };
 
   return {
@@ -53,16 +112,35 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
       await opening?.catch(() => {});
       await adapter.close();
     },
-    transaction: operation => database ? adapter.transaction(operation) : ready().then(() => adapter.transaction(operation)),
-    insertMemories: forward(adapter.insertMemories),
-    insertRelationships: forward(adapter.insertRelationships),
-    searchVectors: forward(adapter.searchVectors),
-    getMemory: forward(adapter.getMemory),
-    updateMemory: forward(adapter.updateMemory),
-    deleteMemory: forward(adapter.deleteMemory),
-    getSourceState: forward(adapter.getSourceState),
-    replaceSource: forward(adapter.replaceSource),
-    replaceSourceIfChanged: forward(adapter.replaceSourceIfChanged),
-    deleteSource: forward(adapter.deleteSource),
+    async transaction(operation) {
+      checkOpen();
+      if (!database) await ready();
+      return adapter.transaction(operation);
+    },
+    insertMemories: forward(adapter.insertMemories, inputs => inputs.map(captureInsert)),
+    insertRelationships: forward(adapter.insertRelationships, inputs => inputs.map(captureRelationship)),
+    searchVectors: forward(adapter.searchVectors, captureSearch),
+    getMemory: forward(adapter.getMemory, input => ({ ...captureScope(input), id: input.id })),
+    updateMemory: forward(adapter.updateMemory, captureUpdate),
+    async deleteMemory(input) {
+      checkOpen();
+      // The adapter checks the revision and removes relationships after the row lock.
+      const given = captureDelete(input);
+      if (!database) await ready();
+      return adapter.deleteMemory(given);
+    },
+    getSourceState: forward(adapter.getSourceState, input => requireSourceScope(input).scope),
+    async replaceSource(input) {
+      checkOpen();
+      return adapter.replaceSource(input);
+    },
+    async replaceSourceIfChanged(input) {
+      checkOpen();
+      return adapter.replaceSourceIfChanged(input);
+    },
+    async deleteSource(input) {
+      checkOpen();
+      return adapter.deleteSource(input);
+    },
   };
 }

@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import type postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryFn, memoryfn, PostgresAdapter, type StorageAdapter } from '../src/index';
+import { MAX_SOURCE_CHUNKS } from '../src/storage/adapter';
 import * as schema from '../src/storage/pg/schema';
 import { migrations } from './database-contract';
 import { describeSourceContract } from './source-contract';
@@ -136,6 +137,79 @@ describe('storage.url', () => {
     input.containerTags.push('other');
     await deleted;
     expect((await server.query('SELECT content FROM memories WHERE deleted_at IS NULL')).rows).toEqual([{ content: 'memory 2' }]);
+  });
+
+  it('preserves a non-enumerable revision guard on the first forget', async () => {
+    const direct = new PostgresAdapter(drizzle(current.client as unknown as postgres.Sql, { schema }));
+    await direct.insertMemories([1, 2].map(n => ({ ...scope, id: id(n), content: `memory ${n}` })));
+    await direct.insertRelationships([{ ...scope, id: id(9), fromId: id(1), toId: id(2) }]);
+
+    const memory = memoryfn({ storage: { kind: 'pg', url } });
+    const input = Object.defineProperty({ ...scope, id: id(1) }, 'expectedRevision', { value: 0 });
+    try {
+      await expect(memory.forget(input)).rejects.toThrow('MEMORY_REVISION_CONFLICT');
+      expect(await direct.getMemory(input)).toMatchObject({ content: 'memory 1', revision: 1 });
+      expect((await server.query('SELECT id FROM memory_relationships')).rows).toEqual([{ id: id(9) }]);
+    } finally { await memory.close(); }
+  });
+
+  it('captures scope, ID and revision from class instances before opening', async () => {
+    const direct = new PostgresAdapter(drizzle(current.client as unknown as postgres.Sql, { schema }));
+    await direct.insertMemories([1, 2].map(n => ({ ...scope, id: id(n) })));
+    class DeleteInput {
+      id = id(1);
+      expectedRevision = 1;
+      get tenantId() { return scope.tenantId; }
+      get containerTags() { return scope.containerTags; }
+    }
+
+    const storage = urlStorage();
+    const input = new DeleteInput();
+    const deleting = storage.deleteMemory(input);
+    input.id = id(2);
+    input.expectedRevision = 0;
+    try {
+      await deleting;
+      expect(await direct.getMemory({ ...scope, id: id(1) })).toBeNull();
+      expect(await direct.getMemory({ ...scope, id: id(2) })).toMatchObject({ revision: 1 });
+    } finally { await storage.close(); }
+  });
+
+  it('captures the first write’s JSON metadata before opening', async () => {
+    class Metadata {
+      label = 'first';
+      toJSON() { return { label: this.label }; }
+    }
+    const metadata = new Metadata();
+    const storage = urlStorage();
+    const inserted = storage.insertMemories([{ ...scope, id: id(1), metadata }]);
+    metadata.label = 'later';
+    try {
+      await expect(inserted).resolves.toMatchObject([{ metadata: { label: 'first' } }]);
+    } finally { await storage.close(); }
+  });
+
+  it.each(['replaceSource', 'replaceSourceIfChanged'] as const)('checks the first %s chunk limit before reading entries', async method => {
+    const chunks = new Array(MAX_SOURCE_CHUNKS + 1);
+    Object.defineProperty(chunks, 0, { get() { throw new Error('chunk read'); } });
+    const storage = urlStorage();
+    await expect(storage[method]({ ...source, contentHash: 'hash-1', chunks }))
+      .rejects.toMatchObject({ code: 'MEMORY_SOURCE_LIMIT_EXCEEDED' });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('rejects both empty writes and transactions after closing an opened connection', async () => {
+    const storage = urlStorage();
+    await storage.getMemory({ ...scope, id: id(1) });
+    await storage.close();
+    const statementsBefore = current.statements.length;
+    const transaction = vi.fn(async () => {});
+
+    await expect(storage.insertMemories([])).rejects.toThrow('MEMORY_STORAGE_CLOSED');
+    await expect(storage.transaction(transaction)).rejects.toThrow('MEMORY_STORAGE_CLOSED');
+    expect(transaction).not.toHaveBeenCalled();
+    expect(current.statements).toHaveLength(statementsBefore);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('declares what PostgresAdapter declares when the memory is created', () => {
