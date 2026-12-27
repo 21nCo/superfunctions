@@ -125,7 +125,7 @@ Here `api_requests` allows 1,000 per month and `storage` never refills. `createB
 - A repeated idempotency key still counts once in a later month.
 - A server whose clock is a few seconds behind counts in the month the meter already has.
 
-Upgrade every process that records, reserves or reads usage, or checks quotas, before the catalog uses `limitRefills`. An older version adds to the total of an earlier month and checks quotas against it. See the [upgrade order](/docs/reference/schema#schema-9-to-10-limits-that-refill).
+Upgrade every process that runs BillFn on the database, including scheduled jobs, before the catalog uses `limitRefills`. An older version adds to the total of an earlier month and checks quotas against it. See the [upgrade order](/docs/reference/schema#schema-9-to-10-limits-that-refill).
 
 Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 

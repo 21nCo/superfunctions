@@ -124,7 +124,8 @@ function addUsage(total: number, amount: number) {
 }
 
 export function createUsageStorage({ db, namespace, now, isDuplicateRecordError, readUsageLimit, readLimitRefill }: UsageDeps) {
-  // One clock reading decides the period and dates the ledger entry.
+  // One clock reading decides the period and dates the ledger entry. Read it after
+  // the last query of a decision: the period can end while a query runs.
   function countNow(meter: StoredUsageMeter | null, refill?: BillFnLimitRefill) {
     const at = now();
     return { counted: countInPeriod(meter, refill, at), timestamp: at.toISOString() };
@@ -145,8 +146,8 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     }
   }
 
-  async function hasRoom(scope: UsageScope, current: number, reserved: number, amount: number, limit: number) {
-    if (usageFits(current, reserved, amount, limit)) {
+  async function hasRoom(scope: UsageScope, current: () => number, reserved: number, amount: number, limit: number) {
+    if (usageFits(current(), reserved, amount, limit)) {
       return true;
     }
     // A hold can expire while entitlements are read. It no longer takes up room.
@@ -155,7 +156,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       where: [...scopeWhere(scope), eq('status', 'active'), { field: 'expiresAt', operator: 'gt', value: now().toISOString() }],
       namespace
     });
-    return usageFits(current, holdTotal(holds), amount, limit);
+    return usageFits(current(), holdTotal(holds), amount, limit);
   }
 
   // D1 has no interactive transaction. The meter CAS publishes the new totals
@@ -175,11 +176,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const reservation = write.reservation;
       const { limit, refill } = reservation.expiresAt <= now().toISOString() ? { limit: null } :
         await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
-      // The write that decides the admission also refills.
-      const { counted } = countNow(meter, refill);
       const reserved = meter.reserved ?? 0;
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
-        await hasRoom(meter, counted.current, reserved, reservation.amount, limit);
+        await hasRoom(meter, () => countNow(meter, refill).counted.current, reserved, reservation.amount, limit);
+      // The write that decides the admission also refills.
+      const { counted } = countNow(meter, refill);
       const next: StoredUsageMeter = {
         ...meter,
         ...counted,
@@ -405,6 +406,9 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       if (committed > reservation.amount) {
         throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'amount exceeds the reserved amount' });
       }
+      // Usage counts in the period in which it is committed. A release counts nothing.
+      const refill = action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined;
+      addUsage(countNow(meter, refill).counted.current, committed);
       // Summing the remaining holds avoids carrying rounding error forward
       // when removing a large hold from a total that includes smaller ones.
       const remaining = await db.findMany<Reservation>({
@@ -412,10 +416,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         where: [...scopeWhere(scope), eq('status', 'active'), { field: 'id', operator: 'ne', value: id }],
         namespace
       });
-      // Usage counts in the period in which it is committed. A release counts nothing.
-      const refill = action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined;
-      // No query may follow: the period could end while it runs.
       const { counted, timestamp } = countNow(meter, refill);
+      if (refill && reservation.expiresAt <= timestamp) {
+        // The hold expired while its rule was read. It must not count in a new period.
+        throw reservationConflict('Usage reservation has expired');
+      }
       const nextCurrent = addUsage(counted.current, committed);
       const ledger = committed > 0 ? {
         ...scope, id: `ulg_${id}`, amount: committed, createdAt: timestamp
@@ -584,13 +589,14 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (limit === undefined) {
           throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'resource must resolve to a configured usage scope' });
         }
-        const { counted, timestamp } = countNow(meter, refill);
-        if (expiresAt <= timestamp) {
+        if (expiresAt <= now().toISOString()) {
           throw reservationConflict('Usage reservation expired before it could be admitted');
         }
-        if (limit !== null && await blockedByExpired(storedScope, counted.current, reserved, amount, limit)) {
+        if (limit !== null &&
+          await blockedByExpired(storedScope, countNow(meter, refill).counted.current, reserved, amount, limit)) {
           return undefined;
         }
+        const { counted } = countNow(meter, refill);
         const granted = limit !== null && usageFits(counted.current, reserved, amount, limit);
         if (granted) {
           addUsage(counted.current + reserved, amount);
@@ -635,12 +641,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (await recover()) {
           return { result: undefined };
         }
-        const { counted, timestamp } = countNow(
-          meter, await readLimitRefill(storedScope.billingAccountId, storedScope.resource)
-        );
-        if (await blockedByExpired(storedScope, counted.current, reserved, amount)) {
+        const refill = await readLimitRefill(storedScope.billingAccountId, storedScope.resource);
+        if (await blockedByExpired(storedScope, countNow(meter, refill).counted.current, reserved, amount)) {
           return undefined;
         }
+        const { counted, timestamp } = countNow(meter, refill);
         addUsage(counted.current + reserved, amount);
         const nextCurrent = addUsage(counted.current, amount);
         return {

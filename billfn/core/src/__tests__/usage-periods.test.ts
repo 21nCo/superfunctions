@@ -66,7 +66,7 @@ const withoutTransactions = (db: Adapter): Adapter =>
 
 /** Runs hooks around the calls for a model. */
 function hookCalls(base: Adapter, hooks: {
-  beforeFindMany?: (model: string) => void | Promise<void>;
+  beforeFindMany?: (model: string, params: Parameters<Adapter['findMany']>[0]) => void | Promise<void>;
   beforeCreate?: (model: string) => void | Promise<void>;
   beforeUpdate?: (model: string) => void | Promise<void>;
   afterUpdate?: (model: string, data: Record<string, any>) => void | Promise<void>;
@@ -74,7 +74,7 @@ function hookCalls(base: Adapter, hooks: {
   return {
     ...base,
     async findMany<T>(params: Parameters<Adapter['findMany']>[0]): Promise<T[]> {
-      await hooks.beforeFindMany?.(params.model);
+      await hooks.beforeFindMany?.(params.model, params);
       return base.findMany<T>(params);
     },
     async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
@@ -262,19 +262,58 @@ describe('limits that refill each calendar month', () => {
     expect((await env.ledger()).at(-1)).toMatchObject({ amount: 3, createdAt: DECEMBER });
   });
 
+  it('refuses a commit whose hold expires in the new month while its holds are read', async () => {
+    let reading: (() => void) | undefined;
+    const env = await setup({ start: LAST_OF_NOVEMBER, db: hookCalls(memoryAdapter() as Adapter, {
+      beforeFindMany(model) {
+        if (model === 'usageReservations') reading?.();
+      }
+    }) });
+    const { reservationId } = await env.reserve('test-commit-expired', 3, 1);
+    reading = () => env.to('2026-12-01T00:00:01.000Z');
+    await expect(env.billfn.commitUsage(reservationId)).rejects.toMatchObject({ status: 409 });
+    await expect(env.ledger()).resolves.toHaveLength(0);
+  });
+
+  it.each([
+    ['expired holds are looked up', 'lte', 'ten', 10],
+    ['open holds are summed behind the marker', 'gt', 'twenty', 8]
+  ])('admits in the new month when the old one ends while %s', async (_name, operator, planKey, used) => {
+    let armed = false;
+    let fenced: (() => Promise<void>) | undefined;
+    const env = await setup({ planKey, start: LAST_OF_NOVEMBER, db: hookCalls(memoryAdapter() as Adapter, {
+      beforeFindMany(model, { where }) {
+        if (armed && model === 'usageReservations' && where?.some((clause) => clause.field === 'expiresAt' && clause.operator === operator)) {
+          armed = false;
+          env.to(DECEMBER);
+        }
+      },
+      async afterUpdate(model, data) {
+        if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') await fenced?.();
+      }
+    }) });
+    await env.record(used);
+    armed = true;
+    // The smaller limit has no room for the request in November.
+    fenced = planKey === 'twenty' ? () => env.changePlan('ten') : undefined;
+    await expect(env.reserve('test-query-midnight', 3)).resolves.toMatchObject({ granted: true });
+    expect(armed).toBe(false);
+    await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 3, periodStart: DECEMBER });
+  });
+
   it('follows the stored spelling when a meter appears before the legacy transaction', async () => {
     const base = memoryAdapter() as Adapter;
     // Compares resources without case, as some databases do.
     const ignoringCase = (find: Adapter['findOne']): Adapter['findOne'] => async <T>(params: Parameters<Adapter['findOne']>[0]) =>
       await find<T>(params) ?? await find<T>({ ...params, where: params.where.map((clause) =>
         clause.field === 'resource' ? { ...clause, value: String(clause.value).toLowerCase() } : clause) });
-    let created = false;
+    let armed = false;
     const env = await setup({ db: {
       ...base,
       findOne: ignoringCase(base.findOne.bind(base)),
       transaction: (async (run: Parameters<Adapter['transaction']>[0]) => {
-        if (!created) {
-          created = true;
+        if (armed) {
+          armed = false;
           await base.create({ model: 'usageMeters', namespace, data: {
             id: 'test-other-spelling', billingAccountId, resource: 'storage', current: 7, updatedAt: NOVEMBER
           } });
@@ -283,7 +322,10 @@ describe('limits that refill each calendar month', () => {
       }) as Adapter['transaction']
     } });
     const catalog = { plans: [{ ...plan('ten', 10), limits: { storage: 100, STORAGE: 10 }, limitRefills: { STORAGE: 'calendar_month' as const } }] };
-    await env.server({ catalog }).billfn.quotaProvider.recordUsage({ ...subject, resource: 'STORAGE', bytes: 3 });
+    const writer = env.server({ catalog }).billfn.quotaProvider;
+    armed = true;
+    await writer.recordUsage({ ...subject, resource: 'STORAGE', bytes: 3 });
+    expect(armed).toBe(false);
     await expect(env.meter('storage')).resolves.toMatchObject({ current: 10 });
     expect((await env.meter('storage'))?.periodStart ?? null).toBeNull();
   });
@@ -404,8 +446,8 @@ describe('limits that never refill', () => {
 
   // The numbers are those of the version before limits could refill.
   it.each([
-    [true, { record: 6, reserve: 16, commit: 8, release: 7, legacy: 6, check: 6, quotaUsage: 6, usage: 6, list: 5, entitlements: 4 }],
-    [false, { record: 6, reserve: 18, commit: 8, release: 7, legacy: 4, check: 7, quotaUsage: 7, usage: 7, list: 6, entitlements: 5 }]
+    [true, { record: 6, reserve: 16, commit: 8, release: 7, legacy: 6, check: 6, quotaUsage: 6, usage: 6, list: 5, entitlements: 4, overflow: 3 }],
+    [false, { record: 6, reserve: 18, commit: 8, release: 7, legacy: 4, check: 7, quotaUsage: 7, usage: 7, list: 6, entitlements: 5, overflow: 3 }]
   ])('makes the same number of database queries as before (transactions: %s)', async (transactions, expected) => {
     let queries = 0;
     const count = <T extends object>(target: T): T => new Proxy(target, {
@@ -445,6 +487,9 @@ describe('limits that never refill', () => {
       await run('usage', () => billfn.getUsage(subject, 'storage'));
       await run('list', () => billfn.getUsage(subject));
       await run('entitlements', () => billfn.getEntitlements(subject));
+      const full = await billfn.reserveUsage({ ...scope, amount: 1, idempotencyKey: 'test-count-full' });
+      await billfn.quotaProvider.recordUsage({ ...quota, bytes: 2 ** 31 });
+      await run('overflow', () => expect(billfn.commitUsage(full.reservationId)).rejects.toMatchObject({ status: 400 }));
       return made;
     };
     expect(await measure(db)).toEqual(expected);
