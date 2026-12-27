@@ -375,6 +375,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       },
 
       async update<T = any>({ model, where, data, select }: UpdateParams): Promise<T> {
+        assertNoWhereGroups(where, 'drizzle');
         const tbl = resolveTable(model);
         if (!where || where.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');

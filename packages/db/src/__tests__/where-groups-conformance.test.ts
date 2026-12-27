@@ -203,6 +203,16 @@ describe.each(drizzleFixtures)('SQL-only behaviour on %s', (_name, open) => {
     expect(statements).toEqual([]);
   });
 
+  it('refuses a group added while a single-row update awaits input transformation', async () => {
+    statements.length = 0;
+    const where: WhereNode[] = [eq('id', 'missing')];
+    const pending = fixture.adapter.update({ model, where, data: { a: 9 } });
+    where.push(and(eq('a', 1)));
+
+    await expect(pending).rejects.toBeInstanceOf(OperationNotSupportedError);
+    expect(statements).toEqual([]);
+  });
+
   it('leaves NULL rows out of a negated comparison, as SQL does', async () => {
     // The memory adapter has no unknown value, so callers name the NULL case themselves.
     expect(await findIds(fixture.adapter, [not(eq('b', 1))])).toEqual(['r2', 'r3', 'r5']);
