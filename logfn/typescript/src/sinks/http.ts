@@ -755,8 +755,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   // Waits until every event accepted or stored before the call has left the
   // store or its delivery failed; a delivery that fails meanwhile counts.
   // Returns what failed. Later events can be sent meanwhile, but neither hold
-  // this up nor change its result, also when another tab stored them between
-  // the events covered here.
+  // this up nor change its result. What another tab stores before the newest id
+  // is read counts as stored before the call.
   async function flushStored(queueStore: IndexedDbQueue): Promise<Error | null> {
     const running: StoredFlush = { position: toStore, written: new Set(), failures: [] };
     const fromOnError = reportingError;
