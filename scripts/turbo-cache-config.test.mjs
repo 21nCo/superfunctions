@@ -90,16 +90,47 @@ function grepNames(names, pathspecs, options = [], cwd = repoRoot) {
 
 const standaloneNames = [...new Set(standaloneFiles.map((file) => path.posix.basename(file)))];
 
+// ApiFn's stored copy of a workflow names standalone scripts in comments, and no package runs it. It is left out, as the
+// workflow itself is, only while its content is this Git blob. Renew the ID together with the copy.
+const STORED_WORKFLOW = "apifn/cli/__tests__/fixtures/pinned-workflow/apifn-api-check.yml.txt";
+const STORED_WORKFLOW_BLOB = "9ab7a479c39381e20d00f5edb29839e19ad2493e";
+
+function referencesTo(names, cwd = repoRoot) {
+  const known = existsSync(path.join(cwd, STORED_WORKFLOW)) && STORED_WORKFLOW_BLOB ===
+    execFileSync("git", ["hash-object", "--no-filters", STORED_WORKFLOW], { cwd, encoding: "utf8" }).trim();
+  return grepNames(names, [
+    // turbo.json names them only to exclude them from its global inputs.
+    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude).depot/workflows/", ":(exclude)*.md",
+    ":(exclude,top)turbo.json", ...(known ? [`:(exclude,top)${STORED_WORKFLOW}`] : []),
+  ], ["-n"], cwd);
+}
+
 // A package that uses a standalone script would read a file Turbo does not hash, and its cached results would go stale.
 // CI workflows (GitHub's and Depot CI's) run scripts as CI steps, never as a package task.
 test("standalone list: no tracked file outside scripts/ and the CI workflows, Markdown aside, references a standalone script", () => {
-  const matches = grepNames(standaloneNames, [
-    // turbo.json names them only to exclude them from its global inputs.
-    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude).depot/workflows/", ":(exclude)*.md",
-    ":(exclude,top)turbo.json",
-  ], ["-n"]);
+  const matches = referencesTo(standaloneNames);
   assert.equal(matches, "", `these files reference a standalone script (${standaloneNames.join(", ")}):\n${matches}`);
 });
+
+for (const [label, file, added] of [
+  ["the stored workflow copy with one more line", STORED_WORKFLOW, "# one more line\n"],
+  ["another file beside the stored workflow copy", `${path.posix.dirname(STORED_WORKFLOW)}/other.txt`, ""],
+]) {
+  test(`standalone list: ${label} is checked like every other file`, (t) => {
+    const fixture = mkdtempSync(path.join(tmpdir(), "standalone-copy-"));
+    t.after(() => rmSync(fixture, { recursive: true, force: true }));
+    const copy = readFileSync(path.join(repoRoot, STORED_WORKFLOW), "utf8");
+    mkdirSync(path.dirname(path.join(fixture, STORED_WORKFLOW)), { recursive: true });
+    writeFileSync(path.join(fixture, STORED_WORKFLOW), copy);
+    execFileSync("git", ["init", "-q"], { cwd: fixture });
+    execFileSync("git", ["add", "."], { cwd: fixture });
+    assert.equal(referencesTo(["verify-owners.mjs"], fixture), "");
+
+    writeFileSync(path.join(fixture, file), copy + added);
+    execFileSync("git", ["add", "."], { cwd: fixture });
+    assert.ok(referencesTo(["verify-owners.mjs"], fixture).startsWith(`${file}:`));
+  });
+}
 
 // Files outside scripts/ that may name a script which, directly or through other scripts, names a standalone script:
 // the root package.json runs them as root scripts, never as a package task, and these data files only name them.
