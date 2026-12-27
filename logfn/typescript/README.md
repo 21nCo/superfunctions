@@ -397,6 +397,48 @@ Posts `{"events": [...]}` to `url` in batches.
   untruncated event (linear in its size; about 0.5-1.2 s for a 10 MiB
   message), so keep very large payloads out of log calls.
 
+#### Keep events across page loads (`offlineBuffer: "indexeddb"`)
+
+By default undelivered events wait in memory and are gone when the page closes.
+A browser app can store them in IndexedDB instead:
+
+```typescript
+const http = sinkHttp({
+  url: "https://collector.example.com/ingest",
+  auth: { token },
+  offlineBuffer: "indexeddb",
+  offlineKey: accountId, // stored as is: an id, never a secret
+});
+```
+
+- Events are stored before they are sent, already redacted, and only the exact
+  events the collector accepted are removed. A new sink for the same queue
+  sends what an earlier page left behind after `flushIntervalMs`, or on
+  `flush()`.
+- Delivery is at least once. The collector can receive an event twice: when
+  two tabs share a queue, or when the page closes between the response and the
+  removal.
+- When delivery fails after all attempts, the events stay stored, `onError` is
+  called, and the sink tries again after 30 seconds (or `flushIntervalMs` when
+  that is longer), on `flush()`, or on the next page load. `flush()` and
+  `close()` still resolve.
+- A collector that answers 400, 413 or 422 refuses the content. The batch is
+  split until the refused events are alone; those are dropped as
+  `delivery_failed`, and the others are delivered.
+- The queue keeps the newest `maxQueue` events, counted over all tabs that share
+  it. The sink whose write exceeds the limit counts the drop (`queue_full`), and
+  `stats().queued` includes the stored events as of its last access.
+- A queue belongs to the origin and path of `url` plus `offlineKey`. A sink with
+  `auth`, `headers` or a url with a query or fragment must set `offlineKey`; use
+  one per account, so that no event is sent with another account's credentials.
+  The path is stored too, so do not use this mode with a secret in the path.
+- `sinkHttp` throws when IndexedDB is not available, as in server-side
+  rendering. Events that cannot be stored later (for example on a full disk)
+  are sent from memory and the storage error goes to `onError`.
+- An event logged just before the page closes can be lost while its write is
+  still running. Events that `onDrop`, `onError` or `fetch` log synchronously
+  to the same sink are kept in memory only.
+
 ## Other stages
 
 - `enrichContext(static, dynamic?)`: adds fields; event context wins.

@@ -1,0 +1,131 @@
+/**
+ * Durable event queue of the HTTP sink, stored in the browser's IndexedDB
+ */
+
+import type { LogEvent } from "../types.js";
+
+/** A stored event; `id` grows with every write and is never reused */
+export interface StoredEvent {
+  id: number;
+  queue: string;
+  event: LogEvent;
+}
+
+const DATABASE = "logfn-http-queue";
+const STORE = "events";
+const INDEX = "queue";
+
+/**
+ * The events stored under one queue name, oldest first. Every tab and sink
+ * that uses the same name shares them. Each method is one transaction and
+ * settles once it has committed or rolled back.
+ */
+export class IndexedDbQueue {
+  private opening: Promise<IDBDatabase> | null = null;
+  private closed = false;
+
+  constructor(
+    private readonly name: string,
+    private readonly limit: number
+  ) {}
+
+  private open(): Promise<IDBDatabase> {
+    if (this.closed) return Promise.reject(new Error("LogFn IndexedDB queue is closed"));
+    const forget = () => {
+      this.opening = null;
+    };
+    this.opening ??= new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(DATABASE, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore(STORE, { keyPath: "id", autoIncrement: true }).createIndex(INDEX, "queue");
+      };
+      request.onerror = () => reject(request.error ?? new Error("LogFn IndexedDB queue could not be opened"));
+      request.onsuccess = () => {
+        const database = request.result;
+        // Lets another tab upgrade or delete the database; the next call reopens it.
+        database.onversionchange = () => {
+          database.close();
+          forget();
+        };
+        database.onclose = forget;
+        resolve(database);
+      };
+    }).catch((error: unknown) => {
+      forget();
+      throw error;
+    });
+    return this.opening;
+  }
+
+  private async run<T>(
+    mode: IDBTransactionMode,
+    body: (store: IDBObjectStore, decide: (value: T) => void) => void
+  ): Promise<T> {
+    const database = await this.open();
+    return new Promise<T>((resolve, reject) => {
+      const transaction = database.transaction(STORE, mode);
+      let decided: T;
+      transaction.oncomplete = () => resolve(decided);
+      transaction.onabort = () => reject(transaction.error ?? new Error("LogFn IndexedDB transaction aborted"));
+      try {
+        body(transaction.objectStore(STORE), (value) => {
+          decided = value;
+        });
+      } catch (error) {
+        reject(error);
+        transaction.abort();
+      }
+    });
+  }
+
+  /** Stores all events or none, then removes the oldest beyond the limit */
+  add(events: LogEvent[]): Promise<{ evicted: number; size: number }> {
+    return this.run("readwrite", (store, decide) => {
+      for (const event of events) store.add({ queue: this.name, event });
+      const index = store.index(INDEX);
+      const count = index.count(this.name);
+      count.onsuccess = () => {
+        const evicted = Math.max(0, count.result - this.limit);
+        decide({ evicted, size: count.result - evicted });
+        if (evicted === 0) return;
+        const oldest = index.getAllKeys(this.name, evicted);
+        oldest.onsuccess = () => {
+          for (const id of oldest.result) store.delete(id);
+        };
+      };
+    });
+  }
+
+  /** The number of stored events and the id of the newest (0 when empty) */
+  tail(): Promise<{ size: number; lastId: number }> {
+    return this.run("readonly", (store, decide) => {
+      const index = store.index(INDEX);
+      const count = index.count(this.name);
+      const newest = index.openKeyCursor(this.name, "prev");
+      newest.onsuccess = () => decide({ size: count.result, lastId: Number(newest.result?.primaryKey ?? 0) });
+    });
+  }
+
+  /** The oldest stored events, at most `limit` */
+  batch(limit: number): Promise<StoredEvent[]> {
+    return this.run("readonly", (store, decide) => {
+      const rows = store.index(INDEX).getAll(this.name, limit);
+      rows.onsuccess = () => decide(rows.result as StoredEvent[]);
+    });
+  }
+
+  /** Removes exactly these events; returns how many stay stored */
+  acknowledge(events: StoredEvent[]): Promise<number> {
+    return this.run("readwrite", (store, decide) => {
+      for (const { id } of events) store.delete(id);
+      const count = store.index(INDEX).count(this.name);
+      count.onsuccess = () => decide(count.result);
+    });
+  }
+
+  /** Closes the connection for good; stored events stay */
+  async close(): Promise<void> {
+    this.closed = true;
+    (await this.opening?.catch(() => undefined))?.close();
+  }
+}
