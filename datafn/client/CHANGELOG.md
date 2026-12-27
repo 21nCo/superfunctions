@@ -25,13 +25,16 @@
   `@datafn/svelte` as well.
 - An open live query with a day, week, month or year in the user's timezone now
   follows that timezone. When a change of timezone is recorded or synced, after a
-  `switchContext()`, or when a view opens after the device has moved, a live query
-  whose dates now count in another timezone lets go of its rows and reads again.
-  Its subscribers stay and are called with `undefined` until the new rows are
-  there. Groups from before the first recorded timezone change follow the device.
-  A week sent to the server names `weekStartsOn` from the `temporal` setting
-  unless the clause has its own (DATA-266). Four cases are not covered yet; in
-  each of them the right rows or groups follow with the next answer of the server:
+  `switchContext()`, or when a view opens after the device has moved, a live
+  query whose dates now count in another timezone lets go of its rows and reads
+  again. Its subscribers stay and are called with `undefined` until the new rows
+  are there. In a grouping cut from the local copy, groups from before the first
+  recorded timezone change follow the device. A grouping that the server cuts
+  uses UTC there, and it uses UTC throughout when its clause names no timezone
+  itself, even when the `temporal` setting says `"user"`. A week sent to the
+  server names `weekStartsOn` from the `temporal` setting unless the clause has
+  its own (DATA-266). Four cases are not covered yet; in each of them the right
+  rows or groups follow with the next answer of the server:
   - A grouping in the user's timezone that only the server answers keeps its old
     groups after a synced change of timezone, until it next reads from the server,
     when the client has not read the timezone changes before.

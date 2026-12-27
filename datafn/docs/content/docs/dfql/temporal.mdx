@@ -166,6 +166,7 @@ A client with a `temporal` setting names an IANA timezone on each `period` it se
 - A `period` with `"user"`, its own or from the setting, gets the timezone at `period.at`, or now without it: from the `timezoneResolver`, then the recorded timezone changes, then the detected device timezone, then a `timezone` from the setting, then UTC. The changes are those in offline storage: a client whose storage has them never loads them and never waits. Without storage, or while storage does not have them yet, the client loads them from the server once, before its first period in the user's timezone, and adds those it records itself; a query waits for them for 3 seconds at most. When the load fails, a later query tries again; when it is slow, its answer counts for later queries.
 - A text in `period.at` is sent as the instant the device reads in it, so `"2026-05-18T23:00:00"` is 23:00 on the device.
 - A `period` with an IANA timezone, a `range` and a `groupBy` clause are sent without another timezone or instant. Every clause is sent as it is by a client without a `temporal` setting.
+- The server cuts a `groupBy` without a `timezone` in UTC, whatever the setting says, and one with `"user"` by the recorded timezone changes, with UTC before the first of them.
 
 A week, also of a `groupBy`, is sent with `weekStartsOn` from the setting unless the clause names its own.
 
