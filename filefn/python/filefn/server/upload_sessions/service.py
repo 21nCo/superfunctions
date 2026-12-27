@@ -210,6 +210,14 @@ def _integral(value: Any) -> Any:
     return value
 
 
+def _has_large_whole_number(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_has_large_whole_number(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_large_whole_number(item) for item in value)
+    return isinstance(value, (int, float)) and abs(value) > 2**53
+
+
 def _utf16_length(value: str) -> int:
     # Lengths are counted in UTF-16 code units, as the TypeScript server does;
     # surrogatepass counts a lone surrogate (valid in JSON) as one unit.
@@ -561,6 +569,13 @@ class UploadSessionService:
                 expected_hash = self._hash_payload(input, ctx)
                 if existing.idempotencyPayloadHash != expected_hash and (
                     not legacy or existing.idempotencyPayloadHash != self._hash_payload(input, ctx, legacy=True)
+                ):
+                    raise errors.idempotency_conflict()
+                # An exact integer on either side can round to the same JavaScript number.
+                if (
+                    existing.idempotencyPayloadHash == expected_hash
+                    and input.metadata != existing.metadata
+                    and (_has_large_whole_number(input.metadata) or _has_large_whole_number(existing.metadata))
                 ):
                     raise errors.idempotency_conflict()
                 # An ended session can't take parts: a restart needs a new key.

@@ -213,16 +213,20 @@ async def test_expired_completed_legacy_key_is_cleared_and_publication_is_kept(u
 @pytest.mark.asyncio
 async def test_legacy_python_fingerprint_is_still_read(uploads):
     db, service = uploads
-    request = _request("test-earlier-python-key")
+    request = _request("test-earlier-python-key").model_copy(
+        update={"metadata": {"name": "example", "number": 2**53 + 1}}
+    )
     ctx = _ctx()
     first = await service.create_session(request, ctx)
     row, = db.tables["uploadSessions"]
     _use_legacy_column(row, row["scopedIdempotencyKey"])
     row["idempotencyPayloadHash"] = _sha256(
-        '{"fid": null, "fn": "a.png", "md": null, "mt": "image/png", '
+        '{"fid": null, "fn": "a.png", "md": {"name": "example", "number": 9007199254740993}, "mt": "image/png", '
         '"p": "user-avatar", "pr": "user_123", "s": 3, "tn": "org_123"}'
     )
     assert await service.create_session(request, ctx) == first
+    reordered = request.model_copy(update={"metadata": {"number": 2**53 + 1, "name": "example"}})
+    assert await service.create_session(reordered, ctx) == first
 
 
 @pytest.mark.asyncio
@@ -309,6 +313,44 @@ async def test_large_metadata_integers_use_the_typescript_fingerprint(uploads):
     )
     assert row["metadata"] == metadata
     assert await service.create_session(request, _ctx()) == created
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("original", "different"),
+    [(2**53, 2**53 + 1), (2**53 + 1, 2**53), (-(2**53 + 4), -(2**53 + 5))],
+)
+async def test_replay_checks_exact_stored_integers_when_the_shared_fingerprint_rounds(uploads, original, different):
+    db, service = uploads
+    ctx = _ctx()
+    metadata = {"entries": [{"number": original}]}
+    request = _request("test-rounded-integers").model_copy(update={"metadata": metadata})
+    created = await service.create_session(request, ctx)
+    other = request.model_copy(update={"metadata": {"entries": [{"number": different}]}})
+
+    with pytest.raises(errors.FileFnError) as conflict:
+        await service.create_session(other, ctx)
+    assert (conflict.value.status_code, conflict.value.code) == (409, "FILEFN_IDEMPOTENCY_CONFLICT")
+    assert await service.create_session(request, ctx) == created
+    row, = db.tables["uploadSessions"]
+    assert row["metadata"] == metadata
+
+
+@pytest.mark.asyncio
+async def test_new_fingerprint_refuses_reordered_metadata(uploads):
+    db, service = uploads
+    ctx = _ctx()
+    metadata = {"name": "example", "count": 1}
+    request = _request("test-ordered-metadata").model_copy(update={"metadata": metadata})
+    created = await service.create_session(request, ctx)
+    reordered = request.model_copy(update={"metadata": {"count": 1, "name": "example"}})
+
+    with pytest.raises(errors.FileFnError) as conflict:
+        await service.create_session(reordered, ctx)
+    assert (conflict.value.status_code, conflict.value.code) == (409, "FILEFN_IDEMPOTENCY_CONFLICT")
+    assert await service.create_session(request, ctx) == created
+    row, = db.tables["uploadSessions"]
+    assert list(row["metadata"].items()) == list(metadata.items())
 
 
 @pytest.mark.asyncio
