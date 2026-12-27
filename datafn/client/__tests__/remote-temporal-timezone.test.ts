@@ -752,6 +752,49 @@ describe("a mounted live query with dates", () => {
     expect(list.values).toEqual([dayOf("Europe/London"), undefined, dayOf("Asia/Kolkata")]);
   });
 
+  const wallTime = "2026-05-18T03:00:00";
+  it.each([
+    ["a day sent to the server", undefined, time.day("due", wallTime)],
+    ["a stored day in a named timezone", "ready", time.day("due", wallTime, { timezone: "UTC" })],
+    ["a stored range", "ready", time.between("due", wallTime, "2026-05-18T05:00:00")],
+  ] as const)("reads a date without an offset again after a move of the device: %s", async (_name, state, temporal) => {
+    const storage = state && await storageWith(rows, state);
+    const client = setup(fakeServer(rows), { timezone: "UTC" }, { storage });
+    /** Opens the view in a process of `zone` and gives all rows its reader got. */
+    const openIn = async (zone: string) => {
+      vi.stubEnv("TZ", zone);
+      const { filters } = normalizeTemporalQuery(tasks(temporal), { timezone: "UTC" });
+      const expected = rows.filter((row) => evaluateFilter(row, filters as any));
+      const values: unknown[] = [];
+      const view = client.table("task").signal({ temporal, sort: ["id:asc"] });
+      const close = view.subscribe((value) => { values.push(value); });
+      await vi.waitFor(() => expect(view.get()).toEqual(expected));
+      close();
+      return { expected, values };
+    };
+
+    const before = await openIn("Europe/London");
+    const after = await openIn("Asia/Kolkata");
+    expect(after.expected).not.toEqual(before.expected);
+    expect(after.values).toEqual([after.expected]);
+  });
+
+  it("keeps the rows of a day without a date when a second reader opens it later", async () => {
+    setNow("2026-05-17T10:00:00.000Z");
+    const server = fakeServer(rows);
+    const client = setup(server, { timezone: "UTC" });
+    const open = () => mount(client.table("task").signal({ temporal: time.day("due") }));
+    const first = open();
+    await vi.waitFor(() => expect(first.signal.get()).toHaveLength(24));
+
+    setNow("2026-05-17T11:00:00.000Z");
+    const second = open();
+    expect(second.values).toEqual([first.signal.get()]);
+    expect(first.values).toHaveLength(1);
+    expect(second.signal.refreshing).toBe(false);
+    expect(server.query).toHaveBeenCalledOnce();
+  });
+
   it("reports a timezone lookup that throws during a change of account, and recovers", async () => {
     let lookup = () => "Europe/London";
     const first = fakeServer(rows);
@@ -997,6 +1040,21 @@ describe("a mounted live query when the account stays and its server or storage 
     expect(count.values.at(-1)).toEqual({ task: 5 });
     second.release();
     await vi.waitFor(() => expect(list.signal.loading).toBe(false));
+  });
+
+  it("follows the switch on a runtime of ES2021, which has no Array.prototype.at", async () => {
+    const { client, list, count } = await mountInLondon();
+    const second = fakeServer(rows, always("Asia/Kolkata"));
+    const at = Object.getOwnPropertyDescriptor(Array.prototype, "at")!;
+    delete (Array.prototype as { at?: unknown }).at;
+    try {
+      await client.switchContext({ sync: second.sync });
+    } finally {
+      Object.defineProperty(Array.prototype, "at", at);
+    }
+    await vi.waitFor(() => expect(list.signal.get()).toEqual(shown["Asia/Kolkata"]));
+    await vi.waitFor(() => expect(count.signal.get()).toEqual({ task: 24 }));
+    expect(second.query).toHaveBeenCalledTimes(3);
   });
 
   it("compares with the rows it shows after two changes in a row", async () => {

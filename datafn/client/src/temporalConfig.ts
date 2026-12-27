@@ -38,7 +38,8 @@ export function createClientTemporalConfig(
 
 /**
  * The timezones the periods and groupings of a query, or of a batch, are read
- * in. Undefined when one is the user's and `changes` are not known yet.
+ * in, with the instants this device reads in its dates given as text. Undefined
+ * when a timezone is the user's and `changes` are not known yet.
  */
 export function queryTimezoneKey(
   query: unknown,
@@ -57,6 +58,9 @@ export function queryTimezoneKey(
     return JSON.stringify([
       nameQueryTimezones(queries, config).flatMap(getTemporalClauses).map(({ timezone }) => timezone),
       groups.map((clause) => periodTimezone(clause, temporal)),
+      // Only dates the caller gave: the current time would change the key on each read.
+      clauses.map(({ period, range }) =>
+        [period?.at, range?.start, range?.end].map((date) => instantOfText(date).at)),
       // Each group is cut in the timezone of its own time.
       isUserGroup && [
         changes!.map(({ effectiveFrom, timezone }) => [effectiveFrom, timezone]),

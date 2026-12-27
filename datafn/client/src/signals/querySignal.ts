@@ -1285,7 +1285,7 @@ function createQuerySignal<T>(
 
     /** See timezoneKeyOf() in derived.ts. */
     get timezoneKey(): string | undefined {
-      const effectiveKey = timezoneKeys.at(-1);
+      const effectiveKey = timezoneKeys[timezoneKeys.length - 1];
       if (timezoneKeys.length < 2 || effectiveKey === undefined) return effectiveKey;
       return timezoneKeys.some(Boolean) ? JSON.stringify(timezoneKeys) : "";
     },
