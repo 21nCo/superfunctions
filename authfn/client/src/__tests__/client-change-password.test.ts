@@ -216,15 +216,15 @@ describe('changePassword answers that repeat a password', () => {
   it('omits a handoff field from a password validation error', async () => {
     const client = answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details: { field: 'verifier' } }, 400));
 
-    expect(errorOf(await client.changePassword({ ...input, newPassword: 'verifier' })).details)
-      .toEqual({ status: 400 });
+    expect(await client.changePassword({ ...input, newPassword: 'verifier' }))
+      .toHaveProperty('error.details', { status: 400 });
   });
 
   it('omits a password field from a handoff validation error', async () => {
     const client = answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details: { field: 'newPassword' } }, 400));
 
-    expect(errorOf(await client.exchangeSocialHandoff({ code: 'newPassword', verifier: 'test-verifier' })).details)
-      .toEqual({ status: 400 });
+    expect(await client.exchangeSocialHandoff({ code: 'newPassword', verifier: 'test-verifier' }))
+      .toHaveProperty('error.details', { status: 400 });
   });
 
   it.each([
@@ -264,8 +264,8 @@ describe('changePassword answers that repeat a password', () => {
       code: 'AUTHFN_REGION_MISMATCH', details: { regionId: 'eu', authority, redirectTo }
     }, 409));
 
-    expect(errorOf(await client.changePassword({ currentPassword, newPassword })).details)
-      .toEqual({ status: 409, regionId: 'eu' });
+    expect(await client.changePassword({ currentPassword, newPassword }))
+      .toHaveProperty('error.details', { status: 409, regionId: 'eu' });
   });
 
   it('keeps a relative redirect whose query contains no password', async () => {
