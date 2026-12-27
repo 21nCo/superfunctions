@@ -76,8 +76,8 @@ function losesTheRace(db: Adapter, transactions: boolean): Adapter {
   };
 }
 
-/** No transactions, and another caller creates the KV record right before this one does. */
-function losesTheKvRace(base: Adapter): Adapter {
+/** No transactions, and another caller creates the record right before this one does. */
+function losesTheCreate(base: Adapter, winner: Record<string, unknown>, rethrow = (error: unknown) => error): Adapter {
   let lost = false;
   return {
     ...base,
@@ -89,11 +89,10 @@ function losesTheKvRace(base: Adapter): Adapter {
     findOne: base.findOne.bind(base),
     update: base.update.bind(base),
     create: async (params: Parameters<Adapter["create"]>[0]) => {
-      if (params.model === "kv" && !lost) {
-        lost = true;
-        await base.create({ ...params, data: { ...params.data, value: { winner: 1 } } });
-      }
-      return base.create(params);
+      if (lost || params.data.id !== winner.id) return base.create(params);
+      lost = true;
+      await base.create({ ...params, data: winner });
+      return base.create(params).catch((error) => { throw rethrow(error); });
     },
   } as Adapter;
 }
@@ -150,15 +149,60 @@ describe("a duplicate id on Drizzle and PostgreSQL", () => {
   });
 });
 
-it.each([
-  ["merges a partial save into", { mine: 2 }, { winner: 1, mine: 2 }],
-  ["replaces, as kv.set does,", "text", "text"],
-])("%s a KV record that another caller creates first", async (_name, value, stored) => {
-  const base = memoryAdapter();
-  const app = await serveCleanup(losesTheKvRace(base), [], { schema });
-  const target = { resource: "kv", operation: "merge", id: "kv:prefs", record: { value } };
-  expect(await app.send("mutation", app.mutation(target))).toMatchObject(saved);
-  expect(await base.findMany({ model: "kv", where: [], namespace: "datafn" })).toMatchObject([{ id: "kv:prefs", value: stored }]);
+describe("a merge that loses the race to create without transactions", () => {
+  const kv = { resource: "kv", operation: "merge", id: "kv:prefs" };
+  const note = { resource: "note", operation: "merge", id };
+  const stored = { id: kv.id, value: { winner: 1 } };
+  const first = { id, title: "first", body: "taken" };
+  /** Drizzle 0.45: the duplicate is on `cause`, and the message holds the record's own words. */
+  const onCauseOnly = (cause: unknown) => Object.assign(new Error(`Failed query: insert\nparams: ${WORDS}`), { cause });
+  /** D1 and libSQL: the error names the duplicate, and so does its cause. */
+  const onBoth = (cause: unknown) => Object.assign(new Error((cause as Error).message), { cause });
+  const lose = async (winner: Record<string, unknown>, rethrow?: (error: unknown) => unknown) => {
+    const base = memoryAdapter();
+    const app = await serveCleanup(losesTheCreate(base, winner, rethrow), [], { schema });
+    const rows = (model: string) => base.findMany({ model, where: [], namespace: "datafn" });
+    return { app, rows };
+  };
+
+  it.each([
+    ["merges a partial save into", { mine: 2 }, { winner: 1, mine: 2 }],
+    ["replaces, as kv.set does,", "text", "text"],
+  ])("%s the winner's KV record when the error names the duplicate", async (_name, value, expected) => {
+    const { app, rows } = await lose(stored);
+    expect(await app.send("mutation", app.mutation({ ...kv, record: { value } }))).toMatchObject(saved);
+    expect(await rows("kv")).toMatchObject([{ id: kv.id, value: expected }]);
+  });
+
+  it.each([
+    ["a partial KV save", kv, { value: { mine: 2 } }, stored],
+    ["kv.set", kv, { value: "text" }, stored],
+    ["a record merge", note, { title: "second" }, first],
+  ])("answers %s with CONFLICT and keeps the winner's data when only the cause names it", async (_name, target, record, winner) => {
+    const { app, rows } = await lose(winner, onCauseOnly);
+    expect(await app.send("mutation", app.mutation({ ...target, record }))).toMatchObject(conflict);
+    expect(await rows(target.resource)).toEqual([expect.objectContaining(winner)]);
+  });
+
+  it.each([
+    ["kv.set", kv, { value: "text" }, stored],
+    ["a record merge", note, { title: "second" }, first],
+  ])("refuses a push of %s and keeps the winner's data when only the cause names it", async (_name, target, record, winner) => {
+    const { app, rows } = await lose(winner, onCauseOnly);
+    const { body } = await app.push([{ ...target, record }]);
+    expect(body.result).toMatchObject({ applied: [], errors: [{ code: "INTERNAL" }] });
+    expect(await rows(target.resource)).toEqual([expect.objectContaining(winner)]);
+  });
+
+  it.each([
+    ["alone", undefined],
+    ["and has a cause", onBoth],
+  ])("still updates the record on push when the error names the duplicate %s", async (_name, rethrow) => {
+    const { app, rows } = await lose(first, rethrow);
+    const { body } = await app.push([{ ...note, record: { title: "second" } }]);
+    expect(body.result).toMatchObject({ errors: [] });
+    expect(await rows("note")).toMatchObject([{ id, title: "second", body: "taken" }]);
+  });
 });
 
 describe("isConflictError", () => {

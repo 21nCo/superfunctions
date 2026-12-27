@@ -1,5 +1,5 @@
 import type { DatafnSchema } from "../../core-types.js";
-import { isAbortedTransactionError, isConflictError } from "../conflict-error.js";
+import { isAbortedTransactionError, isConflictError, namesDuplicateItself } from "../conflict-error.js";
 
 export type MergeDecisionMode = "update" | "create" | "not_found";
 
@@ -95,7 +95,8 @@ export async function executeSchemaAwareMerge(params: {
   findOne?: () => Promise<unknown | null>;
   /**
    * What to do when another writer creates the record first: update that record
-   * (the default), or answer CONFLICT and leave it as it is.
+   * (the default), or answer CONFLICT and leave it as it is. A duplicate named
+   * only on `cause` always answers CONFLICT, so it never overwrites the winner.
    */
   retryLostCreate?: boolean;
 }): Promise<MergeExecutionResult> {
@@ -137,7 +138,7 @@ export async function executeSchemaAwareMerge(params: {
     if (!isConflictError(createError)) {
       return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: createError };
     }
-    if (!retryLostCreate) {
+    if (!retryLostCreate || !namesDuplicateItself(createError)) {
       return { ok: false, code: "CONFLICT", message: "Record already exists", path: "id", error: createError };
     }
   }

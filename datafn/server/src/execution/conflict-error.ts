@@ -47,6 +47,17 @@ export function isConflictError(error: unknown): boolean {
   return DUPLICATE_WORDS.some((word) => innermost.message.includes(word));
 }
 
+/**
+ * Whether the error itself names the duplicate, not only something it wraps.
+ * Drizzle's `Failed query: ...` never does: its words are the SQL and the values.
+ */
+export function namesDuplicateItself(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  if (DUPLICATE_CODES.has(String(code || ""))) return true;
+  const text = String(message || "").toLowerCase();
+  return !text.startsWith("failed query:") && DUPLICATE_WORDS.some((word) => text.includes(word));
+}
+
 /** PostgreSQL refuses every statement after a failed one until the transaction rolls back. */
 export function isAbortedTransactionError(error: unknown): boolean {
   return readErrorChain(error).codes.includes("25P02");
