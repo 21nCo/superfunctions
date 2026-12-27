@@ -32,15 +32,15 @@ function applyPropertyChanges(target: object, before: object, after: object): vo
 type WorkerThreads = typeof import("node:worker_threads");
 
 /**
- * Streams input to a running worker. `turn` yields to the event loop and throws once the call has
- * ended or its deadline has passed, so a feed that awaits it between messages stops there.
+ * Streams input to a running worker. `turn` yields to the event loop. Both `send` and `turn`
+ * throw once the call has ended or its deadline has passed.
  */
 type ScriptFeed = (send: (message: unknown) => void, turn: () => Promise<void>) => Promise<void>;
 
 /**
  * Runs one script worker until its result, a failure or the deadline in `input`, and always terminates it.
- * A `feed` that rejects ends the call with its error. The worker starts before this function first yields,
- * so state the caller captured together with `input` matches what the worker receives.
+ * A `feed` that fails before the deadline ends the call with its error. The worker starts before this
+ * function first yields, so state the caller captured together with `input` matches what the worker receives.
  */
 export async function runScriptWorker(
   workerThreads: WorkerThreads,
@@ -66,12 +66,29 @@ export async function runScriptWorker(
       // A result received in time is kept even while the worker is still flushing output.
       const reachDeadline = () => (completed ? resolve(completed) : timeOut());
       timer = setTimeout(reachDeadline, Math.max(0, deadline - performance.now()));
-      const turn = async () => {
-        await new Promise<void>((next) => { setImmediate(next); });
+      const checkFeedActive = () => {
         if (settled) throw new Error("Script worker stopped");
         if (performance.now() >= deadline) {
           reachDeadline();
           throw new Error("Script deadline elapsed");
+        }
+      };
+      const send = (message: unknown) => {
+        checkFeedActive();
+        worker.postMessage(message);
+      };
+      const turn = async () => {
+        await new Promise<void>((next) => { setImmediate(next); });
+        checkFeedActive();
+      };
+      const runFeed = async (stream: ScriptFeed) => {
+        try {
+          checkFeedActive();
+          await stream(send, turn);
+        } catch (error) {
+          if (settled) return;
+          if (performance.now() >= deadline) reachDeadline();
+          else reject(error);
         }
       };
       const wakeWorker = (cookieSignal: Int32Array) => {
@@ -127,7 +144,7 @@ export async function runScriptWorker(
         else if (performance.now() >= deadline) timeOut();
         else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
       });
-      feed?.((message) => worker.postMessage(message), turn).catch(reject);
+      if (feed) void runFeed(feed);
     });
   } finally {
     settled = true;

@@ -96,6 +96,27 @@ it("reports the timeout from the feed when the deadline timer has not fired yet"
   expect(resumed).toBe(false);
 });
 
+it.each([
+  ["sends a message", true],
+  ["throws a preparation error", false],
+])("times out when input preparation crosses the deadline and the feed %s", async (_case, sends) => {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const postMessage = vi.spyOn(Worker.prototype, "postMessage");
+
+  const call = run(async (send, turn) => {
+    send("on time");
+    await turn();
+    now = 60_000;
+    if (sends) send("late");
+    throw new RangeError("test input failure");
+  }, 60_000);
+
+  const outcome = await call.catch((error: unknown) => error);
+  expect(postMessage.mock.calls).toEqual([["on time"]]);
+  expect(outcome).toEqual(new Error("Script execution timed out after 60000ms"));
+});
+
 it("keeps a result received in time when the feed reaches the deadline", async () => {
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
