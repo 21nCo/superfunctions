@@ -2,6 +2,7 @@ import type { Adapter } from '@superfunctions/db';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
 import type { FileProviderContext } from '@superfunctions/files';
 import type { FileRecord, FileVersionRecord } from '../files/service.js';
+import { findFileVersion } from '../files/versions.js';
 import { resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import { createHash, randomBytes } from 'crypto';
 import { signedDownloadConstraints } from '../download-headers.js';
@@ -313,13 +314,9 @@ export function createSharesService(config: SharesServiceConfig) {
     }
 
     const versionId = share.versionId || file.currentVersionId;
-    const version = await db.findOne<FileVersionRecord>({
-      model: 'fileVersions',
-      where: [{ field: 'versionId', operator: 'eq', value: versionId }],
-      namespace,
-    });
+    const version = await findFileVersion<FileVersionRecord>(db, namespace, file, versionId);
 
-    if (!version || version.fileId !== file.fileId) {
+    if (!version) {
       throw errors.notFound('Version');
     }
 
@@ -343,12 +340,8 @@ export function createSharesService(config: SharesServiceConfig) {
 
       const limits = validateShareInput(input);
       if (input.versionId) {
-        const version = await db.findOne<FileVersionRecord>({
-          model: 'fileVersions',
-          where: [{ field: 'versionId', operator: 'eq', value: input.versionId }],
-          namespace,
-        });
-        if (!version || version.fileId !== file.fileId) {
+        const version = await findFileVersion<FileVersionRecord>(db, namespace, file, input.versionId);
+        if (!version) {
           throw errors.notFound('Version');
         }
       }
