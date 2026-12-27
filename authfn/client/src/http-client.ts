@@ -545,10 +545,10 @@ function absoluteUrl(url: string): string | undefined {
 }
 
 /**
- * Whether the URL as `new URL` rebuilds it shares text with `secrets`: its
- * href, its form-decoded query and fragment parameters, and its hostname
- * (lowercased and IDNA-mapped) against the lowercased secrets. A value that
- * does not parse counts as sharing.
+ * Whether a URL shares text with `secrets`: its original and rebuilt forms
+ * (which can carry nested form data), its query and fragment parameters,
+ * and its hostname (lowercased and IDNA-mapped) against the lowercased
+ * secrets. A value that does not parse counts as sharing.
  */
 function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean {
   let url: URL;
@@ -575,12 +575,13 @@ function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean
   if (parametersShareText) {
     return true;
   }
-  // Text the placeholder base adds is not the response's, so it is not compared.
-  if (relative && url.origin === PLACEHOLDER_ORIGIN) {
-    const rest = url.href.slice(url.origin.length);
-    return secrets.some((secret) => sharesText(rest, secret));
-  }
-  return secrets.some((secret) => sharesText(url.href, secret) || sharesText(url.hostname, secret.toLowerCase()));
+  const hasPlaceholderOrigin = relative && url.origin === PLACEHOLDER_ORIGIN;
+  const href = hasPlaceholderOrigin ? url.href.slice(url.origin.length) : url.href;
+  return secrets.some((secret) =>
+    sharesText(value, secret, true)
+    || (href !== value && sharesText(href, secret, true))
+    || (!hasPlaceholderOrigin && sharesText(url.hostname, secret.toLowerCase()))
+  );
 }
 
 /**

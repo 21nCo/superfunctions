@@ -75,9 +75,9 @@ export function sharesText(value: string, secret: string, formEncoded = false): 
 
 const DECODE_PASSES = 3;
 
-/** Leaves malformed escapes alone and replaces invalid UTF-8 with U+FFFD. */
+/** Leaves malformed escapes alone, replaces invalid UTF-8 with U+FFFD, and preserves U+FEFF. */
 function decodePercentEscapes(value: string): string {
-  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, (escapes) => new TextDecoder().decode(
+  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, (escapes) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(
     Uint8Array.from(escapes.slice(1).split('%'), (hex) => Number.parseInt(hex, 16))
   ));
 }

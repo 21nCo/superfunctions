@@ -284,11 +284,16 @@ describe('changePassword answers that repeat a password', () => {
       .toHaveProperty('error.details', { status: 409, regionId: 'eu' });
   });
 
+  const nestedPath = encodeURIComponent('/account?p=test+new+pass');
   it.each([
     ['a fragment key', '/continue#test+old+pass=next', 'test new pass'],
     ['a fragment value', '/continue#next=test+new+pass', 'test new pass'],
     ['a nested query value', `/continue?${new URLSearchParams({ next: '/account?p=test+new+pass' })}`, 'test new pass'],
-    ['a nested fragment value', `/continue#${new URLSearchParams({ next: '/account?p=test%2Bnew+pass' })}`, 'test+new pass']
+    ['a nested fragment value', `/continue#${new URLSearchParams({ next: '/account?p=test%2Bnew+pass' })}`, 'test+new pass'],
+    ['a nested query value with a BOM', `/continue?${new URLSearchParams({ next: '/account?p=test%EF%BB%BFpass' })}`, 'test\uFEFFpass'],
+    ['a nested URL in a relative path', `/continue/${nestedPath}`, 'test new pass'],
+    ['a nested URL in an absolute path', `https://account.example.test/${nestedPath}`, 'test new pass'],
+    ['a nested URL in a path removed by normalization', `/continue/${nestedPath}/../done`, 'test new pass']
   ])('redacts a redirect carrying a password in %s', async (_label, redirectTo, newPassword) => {
     const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
 
