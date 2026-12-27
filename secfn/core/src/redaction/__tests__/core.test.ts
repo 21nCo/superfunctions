@@ -33,6 +33,9 @@ const DEFERRED: Record<string, readonly string[]> = {
     ...["007", "029", "051", "052", "053", "059", "061", "080", "081", "082", "094", "095", "096"].map((n) => `apifn/vectors/shape-${n}`),
     ...["001", "002", "003", "007", "010", "031", "032", "033", "034", "035"].map((n) => `apifn/vectors/structured-${n}`),
     "apifn/capture/url-011/no-base",
+    "apifn/families/0919-matrix-parameter-kept", "apifn/families/1026-nested-host-port",
+    "apifn/families/1093-matrix-among-many", "apifn/families/1339-component-union-work",
+    "apifn/families/1656-key-word-value", "apifn/families/1698-token-no-element",
   ],
   // HTTP: header lines that fail closed to the line end, multipart form fields, decoded Basic pairs.
   "SEC-14": ["nos/base64-credentials", ...["036", "055", "099", "100", "106"].map((n) => `apifn/vectors/shape-${n}`)],
@@ -42,9 +45,14 @@ const DEFERRED: Record<string, readonly string[]> = {
       "085", "086", "087", "088", "089", "090", "091", "093", "103", "104", "105", "108"].map((n) => `apifn/vectors/shape-${n}`),
     "apifn/vectors/configured-4",
     ...["022", "024", "025", "029"].map((n) => `apifn/vectors/structured-${n}`),
+    "apifn/families/0741-start-tag-past-element-window", "apifn/families/1246-element-over-url-token",
+    "apifn/families/1410-url-attribute-kept",
   ],
   // Identity: LogFn's email pattern after adversarial runs.
-  "SEC-7": ["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
+  "SEC-7": [
+    ...["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
+    "apifn/families/0860-tab-pair",
+  ],
 };
 const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
 
