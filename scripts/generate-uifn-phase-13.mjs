@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { adapterDomBindingsSource } from './uifn-adapter-dom-bindings.mjs';
+import { adapterDomBindingsSource, hasItemSelect, itemSelectSource } from './uifn-adapter-dom-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,20 +54,22 @@ function primitiveModule(primitive) {
       const renderer = `${component}Element`;
       const element = intrinsic(part.element);
       const many = part.cardinality === 'many';
+      const itemSelect = hasItemSelect(primitive, part);
+      const partProps = `SolidPrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>`;
       return `function ${renderer}(props: JSX.IntrinsicElements['${element}']): JSX.Element {
   return <${element} {...props} />;
 }
 
-export type ${component}Props = SolidPrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>;
+export type ${component}Props = ${itemSelect ? `SolidItemSelectProps<${partProps}>` : partProps};
 export function ${component}(props: ${component}Props): JSX.Element {
-  return (
+${itemSelect ? `  const partProps = useSolidItemSelect(${name}Context, props);\n` : ''}  return (
     <SolidPrimitivePart
       definition={${name}Definition as never}
       part="${part.id}"
       element="${element}"
       renderElement={${renderer} as never}
       many={${many}}
-      props={props as never}
+      props={${itemSelect ? 'partProps' : 'props'} as never}
     />
   );
 }`;
@@ -90,8 +92,12 @@ export function ${component}(props: ${component}Props): JSX.Element {
     ...(primitive.name === 'AngleSlider' ? ['name'] : []),
   ];
   const domBindings = adapterDomBindingsSource(primitive);
+  const itemSelect = itemSelectSource(primitive);
+  const itemSelectImport = hasItemSelect(primitive)
+    ? "import { useSolidItemSelect, type SolidItemSelectProps } from '../internal/item-select.js';\n"
+    : '';
   return `import { createContext, type JSX } from 'solid-js';
-import { ${coreTypeImports} } from '@uifn/core/primitives/${primitive.id}';
+import { ${itemSelect.coreImport}${coreTypeImports} } from '@uifn/core/primitives/${primitive.id}';
 ${domBindings.importLine}import {
   createSolidPrimitiveInstanceId,
   SolidPrimitivePart,
@@ -101,7 +107,7 @@ ${domBindings.importLine}import {
   type SolidPrimitivePartProps,
   type SolidPrimitiveRootProps,
 } from '../internal/compound.jsx';
-
+${itemSelectImport}
 const ${name}Context = createContext<SolidPrimitiveContextValue<${input}>>();
 export const ${name}Definition: SolidPrimitiveDefinition<${input}> = {
   name: '${name}',
@@ -110,7 +116,7 @@ export const ${name}Definition: SolidPrimitiveDefinition<${input}> = {
   rootPart: '${host.id}',
   inputNames: ${JSON.stringify(inputNames)},
   context: ${name}Context,
-  ${runtimeField}${domBindings.field}
+  ${runtimeField}${itemSelect.field}${domBindings.field}
 };
 
 function ${hostName}Element(props: JSX.IntrinsicElements['${hostElement}']): JSX.Element {

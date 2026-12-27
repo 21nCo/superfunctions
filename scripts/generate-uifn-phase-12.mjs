@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { adapterDomBindingsSource } from './uifn-adapter-dom-bindings.mjs';
+import { adapterDomBindingsSource, hasItemSelect, itemSelectSource } from './uifn-adapter-dom-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,6 +81,7 @@ function definitionModule(primitive) {
     ? `createController: create${name}Controller as never,`
     : `contract: ${name}Contract as never,`;
   const domBindings = adapterDomBindingsSource(primitive);
+  const itemSelect = itemSelectSource(primitive);
   const svelteBinding = SVELTE_DOM_BINDINGS[name];
   const svelteBindingImport = svelteBinding ? `import { ${svelteBinding.name} } from '../../internal/${svelteBinding.module}';\n` : '';
   const svelteBindingField = svelteBinding ? `\n  domBindings: [${svelteBinding.name}],` : '';
@@ -90,7 +91,7 @@ function definitionModule(primitive) {
   const commitFocusField = commitFocus ? `\n  commitFocus: ${commitFocus.name},` : '';
   const fieldRole = SVELTE_FIELD_ROLES[name];
   const fieldRoleField = fieldRole ? `\n  fieldRole: '${fieldRole}',` : '';
-  return `import { ${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
+  return `import { ${itemSelect.coreImport}${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
 import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
 ${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
 export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
@@ -109,7 +110,7 @@ export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
     ...(primitive.name === 'Button' ? ['href', 'download'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
-  ${runtimeField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
+  ${runtimeField}${itemSelect.field}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
 };
 `;
 }
@@ -215,22 +216,26 @@ function partComponent(primitive, part) {
   // only that part imports, so other primitives don't bundle it.
   const nativeSelect = element === 'select';
   const earlyEdit = earlyEditSource(primitive, part);
+  const itemSelect = hasItemSelect(primitive, part);
   return `<script lang="ts">
-  import type { ${coreTypeImport} } from '@uifn/core/primitives/${primitive.id}';
+${itemSelect ? "  import { getContext } from 'svelte';\n" : ''}  import type { ${coreTypeImport} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
-  import type { SveltePrimitivePartProps } from '../../internal/compound.js';
+  import type { ${itemSelect ? 'SvelteItemSelectProps, SveltePrimitiveBridge, ' : ''}SveltePrimitivePartProps } from '../../internal/compound.js';
 ${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';\n" : ''}${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
 
-  type Props = SveltePrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>;
+  type Props = SveltePrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>${itemSelect ? ' & SvelteItemSelectProps' : ''};
   let {
-    value,
+    value,${itemSelect ? '\n    onSelect,' : ''}
     forceMount = false,
     container,
     children,
     render,
     ref = $bindable(null),
     ...rest
-  }: Props = $props();
+  }: Props = $props();${itemSelect ? `
+
+  const handlers = getContext<SveltePrimitiveBridge<any> | undefined>(${name}Definition.contextKey)?.itemSelect;
+  $effect(() => (onSelect ? handlers?.add(value, onSelect) : undefined));` : ''}
 </script>
 
 <PrimitivePart

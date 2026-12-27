@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Refresh the catalog for the menu items' `onSelect` in the adapters.
+
 ## 0.0.43
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.

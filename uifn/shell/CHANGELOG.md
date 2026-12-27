@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.13
+
+- Update the exact UIfn pins for the menu items' `onSelect`.
+
 ## 0.1.0-experimental.12
 
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.

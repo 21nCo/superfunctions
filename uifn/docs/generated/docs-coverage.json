@@ -5,9 +5,9 @@
   "registryVersion": "0.0.1",
   "primitiveCount": 69,
   "requiredSectionCount": 897,
-  "mappedFieldCount": 12415,
+  "mappedFieldCount": 12427,
   "sampleCount": 414,
-  "definitionSha256": "f28944b07ca9f11a22a82557608b483f8e568c6ef6db012ba738ded2568e83b5",
+  "definitionSha256": "1f91032b46946e9074fb65752f94bb92bbe9e0ee751328a93018b9228ee1bbc9",
   "generatorSha256": "90335f194aec7c30c6550ee026564b0d3dc70f7771c407b14c662155887f754e",
   "pages": [
     {
@@ -10538,6 +10538,22 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[4].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -10694,7 +10710,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 195,
+      "fieldCount": 199,
       "sampleIds": [
         "context-menu-react-package",
         "context-menu-react-source",
@@ -10703,8 +10719,8 @@
         "context-menu-solid-package",
         "context-menu-solid-source"
       ],
-      "markdownSha256": "7ad92d9468ad316ac5a37c2c69c29562beb2fe67f1d1e9e665e3ba30af42c957",
-      "htmlSha256": "3caa1d87945d57dc93f56049375052c9984ec1e3026f2635c476ae21eb40cc75"
+      "markdownSha256": "0accf2f5810bf52944a9e3980b5597e0e7c2aed6985586f3dd8a0458e017bf98",
+      "htmlSha256": "6e38d18750b3de7d851bf8f38f4390cdf6c14ebf2b6b26807a5538ec5e47c1b3"
     },
     {
       "primitive": "date-input",
@@ -23278,6 +23294,22 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[5].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -23434,7 +23466,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 199,
+      "fieldCount": 203,
       "sampleIds": [
         "menu-react-package",
         "menu-react-source",
@@ -23443,8 +23475,8 @@
         "menu-solid-package",
         "menu-solid-source"
       ],
-      "markdownSha256": "b71ac5d0441a866edbb505e865f0ffcfcd520af6c505ce370a6d87f3eef3a325",
-      "htmlSha256": "820ee5d99e632e44bee3120ca6626fe04b1bcd5b927cc98d6683ee563352a432"
+      "markdownSha256": "86c99151603073c03223beec75f20f81eec2cdc3313c87455f39ffd580ea296e",
+      "htmlSha256": "ac61eb04ecdc88674b700f13617215dfc76255fc914450e1d11fbeb471a8d8e2"
     },
     {
       "primitive": "menubar",
@@ -24058,6 +24090,22 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[4].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -24222,7 +24270,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 185,
+      "fieldCount": 189,
       "sampleIds": [
         "menubar-react-package",
         "menubar-react-source",
@@ -24231,8 +24279,8 @@
         "menubar-solid-package",
         "menubar-solid-source"
       ],
-      "markdownSha256": "7a9a1c470118030c7c51982ec9fabffe4cd4502d2907ce1812cf97a59872c11a",
-      "htmlSha256": "a6f0b234eb575496a7580484c143fdaf3a23fd0cec4f312297d40fefc7ee3a79"
+      "markdownSha256": "3b314df90cc8a17cbc107f8e566f9bbc51b7f079a369c6f9121d1c950157e805",
+      "htmlSha256": "f5ae8b3d3ddc77b895b1a84e85f5b872aeded6e6a787c859ca3b3b65460d7d2c"
     },
     {
       "primitive": "meter",

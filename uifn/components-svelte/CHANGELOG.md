@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Update the exact UIfn pins for the menu items' `onSelect`.
+
 ## 0.0.43
 
 - Update dependency pins for the controlled Toast list in @uifn/core.

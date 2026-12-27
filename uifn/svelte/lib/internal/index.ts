@@ -1,6 +1,7 @@
 export {
   SveltePrimitiveBridge,
   splitSvelteRootProps,
+  type SvelteItemSelectProps,
   type SveltePrimitiveCompositionProps,
   type SveltePrimitiveDefinition,
   type SveltePrimitivePartProps,

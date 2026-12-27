@@ -29,6 +29,43 @@ export function createMenuSelection(props: MenuSelectProps) {
   };
 }
 
+type ItemSelectHandler = (event: MenuItemSelectEvent) => void;
+
+export interface MenuItemSelectHandlers<TInputs extends MenuSelectProps = MenuSelectProps> {
+  /** The inputs to create the menu controller with. */
+  readonly inputs: TInputs;
+  /** Adds the handler of the item with this value and returns its removal. */
+  add(value: string, handler: ItemSelectHandler): () => void;
+}
+
+/**
+ * Gives each item its own select handler, for adapters whose item component takes one. An item's handler runs before
+ * `onItemSelect` and shares its event. When several items have one value, the handler added last runs.
+ */
+export function createMenuItemSelectHandlers<TInputs extends MenuSelectProps>(
+  inputs: TInputs,
+): MenuItemSelectHandlers<TInputs> {
+  const added: Array<{ readonly value: string; readonly handler: ItemSelectHandler }> = [];
+  const onItemSelect: ItemSelectHandler = (event) => {
+    added.filter((entry) => entry.value === event.value).at(-1)?.handler(event);
+    inputs.onItemSelect?.(event);
+  };
+  return {
+    // The inputs stay live, as an adapter passes them.
+    inputs: new Proxy(inputs, {
+      get: (target, key) => (key === 'onItemSelect' ? onItemSelect : Reflect.get(target, key)),
+    }),
+    add(value, handler) {
+      const entry = { value, handler };
+      added.push(entry);
+      return () => {
+        const index = added.indexOf(entry);
+        if (index >= 0) added.splice(index, 1);
+      };
+    },
+  };
+}
+
 interface FocusedElement {
   readonly tagName?: string;
   readonly id?: string;

@@ -3644,6 +3644,12 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "boolean",
         "defaultValue": "undefined → false"
+      },
+      {
+        "name": "closeOnSelect",
+        "required": false,
+        "type": "boolean",
+        "defaultValue": "undefined → true"
       }
     ],
     "callbacks": [
@@ -8081,6 +8087,12 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "string",
         "defaultValue": "undefined → \"ltr\""
+      },
+      {
+        "name": "closeOnSelect",
+        "required": false,
+        "type": "boolean",
+        "defaultValue": "undefined → true"
       }
     ],
     "callbacks": [
@@ -8530,6 +8542,12 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "string",
         "defaultValue": "undefined → \"ltr\""
+      },
+      {
+        "name": "closeOnSelect",
+        "required": false,
+        "type": "boolean",
+        "defaultValue": "undefined → true"
       }
     ],
     "callbacks": [

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.31
+
+- The component catalog lists `closeOnSelect` as an input of Menu, ContextMenu and Menubar.
+
 ## 0.0.30
 
 - A pressed card button keeps its selection marker and still lifts on hover and flattens on press.

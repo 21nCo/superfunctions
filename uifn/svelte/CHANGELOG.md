@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.45
+
+- `Menu.Item`, `ContextMenu.Item` and `Menubar.Item` accept `onSelect`. It receives the menu's select event once each time the item is chosen by click, Enter or Space, before the root's `onItemSelect`; `event.preventDefault()` keeps the menu open. It used to listen for the DOM `select` event, which reports selected text; `onselect` still does.
+- `closeOnSelect` is a declared input of the Menu, ContextMenu and Menubar roots.
+- Update the exact UIfn pins.
+
 ## 0.0.44
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
