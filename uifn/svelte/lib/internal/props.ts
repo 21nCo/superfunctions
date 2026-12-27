@@ -253,8 +253,8 @@ export function createSveltePartAction(
       if (textarea && textarea.defaultValue !== nextDefault) {
         // A reset made the textarea pristine again. Let it follow the new default when it owns the old text.
         const followsResetDefault = typedText?.wasReset && typedText.isOwn(nextValue);
-        // Otherwise preserve the live value and caret when the app gives a value.
-        if (nextValue !== null && !followsResetDefault && textarea.value === textarea.defaultValue) {
+        // An edit already made the textarea stop following its default, even if the strings match again.
+        if (nextValue !== null && !followsResetDefault && !typedText?.isEdited(textarea) && textarea.value === textarea.defaultValue) {
           textarea.value = textarea.defaultValue;
         }
         textarea.defaultValue = nextDefault;

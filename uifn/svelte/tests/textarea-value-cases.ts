@@ -125,6 +125,24 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
     );
 
     it.runIf(element === 'textarea').each(['bind', 'value'] as const)(
+      'changes the reset default without rewriting a live edit that matches the old default (%s)',
+      async (mode) => {
+        const { setField } = await show({ mode, field: { defaultValue: 'start' } });
+        const watched = watchWrites(field());
+        await watched.type('draft');
+        await watched.type('start', 2);
+        expect([shown(), appText()]).toEqual(['start', 'start']);
+
+        await setField({ defaultValue: 'updated' });
+        expect([shown(), appText(), field().selectionStart]).toEqual(['start', 'start', 2]);
+        expect(watched.writes).toEqual([]);
+
+        await reset();
+        expect([shown(), appText()]).toEqual(['updated', 'start']);
+      },
+    );
+
+    it.runIf(element === 'textarea').each(['bind', 'value'] as const)(
       'follows a new default without writing the live value after resetting its own text (%s)',
       async (mode) => {
         const { setField } = await show({ mode, field: { defaultValue: 'start' } });
