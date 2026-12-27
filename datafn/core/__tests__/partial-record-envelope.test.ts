@@ -74,6 +74,9 @@ describe("partial-record envelope round trip", () => {
     const encoded = unwrapEnvelope(encodeRecordEnvelope(partial));
     expect(encoded).toStrictEqual({ partialRecordVersion: "1", ...partial });
     expect(encoded.fields).not.toBe(partial.fields);
+    const nested = unwrapEnvelope(encodeRecordEnvelope(full)).fields;
+    expect(nested.tags).not.toBe(full.fields.tags);
+    expect(nested.address).not.toBe(full.fields.address);
   });
 });
 
@@ -124,6 +127,7 @@ describe("partial-record envelope validation", () => {
     ["a missing revision", { rev: undefined }, "rev"],
     ["a negative revision", { rev: -1 }, "rev"],
     ["a fractional revision", { rev: 1.5 }, "rev"],
+    ["a revision of -0", { rev: -0 }, "rev"],
     ["a text revision", { rev: "5" }, "rev"],
     ["missing fields", { fields: undefined }, "fields"],
     ["a list of fields", { fields: [] }, "fields"],
@@ -163,6 +167,17 @@ describe("partial-record envelope validation", () => {
     ["a symbol key", { [Symbol("test")]: 1 }, ""],
     ["a non-enumerable property", Object.defineProperty({}, "hidden", { value: 1 }), ""],
     ["a toJSON method", { toJSON: () => "other" }, ".toJSON"],
+    // record-envelope-loses-negative-zero-sign
+    ["-0", -0, ""],
+    ["a nested -0", { list: [0, -0] }, ".list[1]"],
+    // record-envelope-serializes-unvalidated-field-values
+    ["a list with an inherited toJSON method", new (class extends Array { toJSON() { return null; } })(), ".toJSON"],
+    ["a nested getter", { get city() { return "Example City"; } }, ".city"],
+    ["a list entry behind a getter", Object.defineProperty([1], 0, { get: () => 1, enumerable: true }), "[0]"],
+    // envelope-nested-prototype-pollution
+    ["a nested __proto__ key", JSON.parse('{"a":[{"__proto__":{"admin":true}}]}'), ".a[0].__proto__"],
+    ["a nested constructor key", { a: { constructor: { prototype: {} } } }, ".a.constructor"],
+    ["a nested prototype key", [{ prototype: {} }], "[0].prototype"],
   ])("refuses %s as a field value, sent or received", (_name, value, path) => {
     const refused = { ok: false, error: { code: "DFQL_INVALID", details: { path: `fields.value${path}` } } };
     for (const record of [full, partial]) {
@@ -170,6 +185,20 @@ describe("partial-record envelope validation", () => {
       expect(encodeRecordEnvelope(changed)).toMatchObject(refused);
       expect(decodeRecordEnvelope({ partialRecordVersion: "1", ...changed })).toMatchObject(refused);
     }
+  });
+
+  // record-envelope-serializes-unvalidated-field-values: the second read would drop the field.
+  it("refuses a field whose getter answers differently on each read", () => {
+    let reads = 0;
+    const fields = Object.defineProperty({}, "name", {
+      enumerable: true,
+      get: () => (reads++ === 0 ? "Example User" : undefined),
+    });
+    expect(encodeRecordEnvelope({ ...full, fields })).toMatchObject({
+      ok: false,
+      error: { code: "DFQL_INVALID", details: { path: "fields.name" } },
+    });
+    expect(reads).toBe(0);
   });
 
   it("refuses a number too large for JSON.parse to keep", () => {

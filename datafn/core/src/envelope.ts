@@ -116,47 +116,57 @@ function isFieldName(value: unknown): value is string {
 const MAX_VALUE_DEPTH = 1000;
 
 /**
- * The path of the first part of `value` that JSON would drop, change or refuse
- * (undefined, NaN, Infinity, a Date, an array hole, a cycle), or undefined when
- * all of it arrives as it is. -0 passes: it arrives as 0, which equals it.
+ * A plain copy of `value`, or an error at the first part that JSON would drop,
+ * change or refuse: undefined, NaN, Infinity, -0, a Date, an array hole, a
+ * cycle, a getter, a toJSON method. Each property is read once, so the copy
+ * holds exactly the values that were checked. Keys that could reach a prototype
+ * when a receiver merges the value are refused at any depth, as on writes.
  */
-function findNonJson(
+function copyJson(
   value: unknown,
   path: string,
   ancestors: Set<object> = new Set(),
-): string | undefined {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return undefined;
-  if (typeof value === "number") return Number.isFinite(value) ? undefined : path;
+): DatafnEnvelope<unknown> {
+  const refuse = (at: string) => invalidRecord("field values must be JSON values", at);
+  if (value === null || typeof value === "string" || typeof value === "boolean") return ok(value);
+  if (typeof value === "number") {
+    return Number.isFinite(value) && !Object.is(value, -0) ? ok(value) : refuse(path);
+  }
   const isArray = Array.isArray(value);
-  if (!isArray && !isPlainObject(value)) return path;
-  if (ancestors.has(value) || ancestors.size >= MAX_VALUE_DEPTH) return path;
+  if (!isArray && !isPlainObject(value)) return refuse(path);
+  if (ancestors.has(value) || ancestors.size >= MAX_VALUE_DEPTH) return refuse(path);
 
   // ownKeys also lists what JSON skips: symbols and non-enumerable properties.
   const keys = Reflect.ownKeys(value).filter((key) => !(isArray && key === "length"));
-  if (isArray && keys.length !== value.length) return path;
+  if (isArray && keys.length !== value.length) return refuse(path);
+  const entries: [string, unknown][] = [];
   ancestors.add(value);
   for (const [position, key] of keys.entries()) {
-    if (typeof key === "symbol" || !Object.prototype.propertyIsEnumerable.call(value, key) ||
-      (isArray && key !== String(position))) return path;
-    const found = findNonJson(
-      (value as Record<string, unknown>)[key],
-      isArray ? `${path}[${key}]` : `${path}.${key}`,
-      ancestors,
-    );
-    if (found !== undefined) return found;
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key === "symbol" || !property?.enumerable ||
+      (isArray && key !== String(position))) return refuse(path);
+    const keyPath = isArray ? `${path}[${key}]` : `${path}.${key}`;
+    if (DISALLOWED_KEYS.has(key)) return invalidRecord("field name is not allowed", keyPath);
+    if (property.get !== undefined) return refuse(keyPath);
+    const copied = copyJson(property.value, keyPath, ancestors);
+    if (!copied.ok) return copied;
+    entries.push([key, copied.result]);
   }
   ancestors.delete(value);
-  return undefined;
+  // An own method was refused above; this one is inherited.
+  if (typeof (value as { toJSON?: unknown }).toJSON === "function") return refuse(`${path}.toJSON`);
+  return ok(isArray ? entries.map(([, item]) => item) : Object.fromEntries(entries));
 }
 
 function readFields(value: unknown): DatafnEnvelope<Record<string, unknown>> {
   if (!isPlainObject(value)) return invalidRecord("fields must be an object", "fields");
-  for (const name of Object.keys(value)) {
+  const copied = copyJson(value, "fields");
+  if (!copied.ok) return copied;
+  const fields = copied.result as Record<string, unknown>;
+  for (const name of Object.keys(fields)) {
     if (!isFieldName(name)) return invalidRecord("field name is not allowed", `fields.${name}`);
   }
-  const nonJson = findNonJson(value, "fields");
-  if (nonJson !== undefined) return invalidRecord("field values must be JSON values", nonJson);
-  return ok({ ...value });
+  return ok(fields);
 }
 
 function readRemoved(
@@ -211,7 +221,8 @@ export function decodeRecordEnvelope(value: unknown): DatafnEnvelope<DatafnSyncR
   }
   if (!isNonBlank(resource)) return invalidRecord("resource must be a non-empty string", "resource");
   if (!isNonEmpty(id)) return invalidRecord("id must be a non-empty string", "id");
-  if (rev !== null && readRowRevision({ [DATAFN_REVISION_FIELD]: rev }) === undefined) {
+  if (rev !== null &&
+    (readRowRevision({ [DATAFN_REVISION_FIELD]: rev }) === undefined || Object.is(rev, -0))) {
     return invalidRecord("rev must be a revision or null", "rev");
   }
   const fields = readFields(input.fields);
