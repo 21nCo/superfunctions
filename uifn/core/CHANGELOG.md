@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls. No change to its code.
+
 ## 0.0.44
 
 - Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.44
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.0.43
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.

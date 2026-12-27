@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.8
+
+- Update the @uifn/components-svelte pin for the composed Checkbox, RadioGroup and FileUpload.
+
 ## 0.1.0-experimental.7
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
