@@ -202,12 +202,14 @@ function invalid(problem: string): AuthFnConfigError {
  * one trailing slash, so a spelling a lenient backend takes for the route is the route.
  * `ambiguous` marks a path backends split or resolve differently; `names` is null when it has
  * control characters or too many layers of encoding to read. `fewest` is the least number of
- * segments a backend can see in it: 0 when it has a `..`.
+ * segments a backend can see in it: 0 when a `..` or a
+ * parameter can take names out of it.
  */
 function readPath(pathname: string): { names: string[] | null; ambiguous: boolean; fewest: number } {
   const names: string[] = [];
   let ambiguous = false;
   let fewest = 0;
+  let droppable = false;
   for (const segment of pathname.replace(/\/$/, '').split('/').slice(1)) {
     const once = decodeAscii(segment);
     const decoded = decodeAscii(decodeAscii(decodeAscii(once)));
@@ -215,9 +217,11 @@ function readPath(pathname: string): { names: string[] | null; ambiguous: boolea
     const parts = decoded.split(/[/\\]/).map((part) => part.split(';')[0]!.toLowerCase());
     if (decoded !== once || parts.length > 1 || /^\.{0,2}$/.test(parts[0]!)) ambiguous = true;
     if (parts.some((part) => !/^\.{0,2}$/.test(part))) fewest += 1;
+    // What follows a `;` can be a parameter up to the end of the segment as it came.
+    if (parts.includes('..') || /;.*[/\\]/.test(decoded)) droppable = true;
     names.push(...parts);
   }
-  return { names, ambiguous, fewest: names.includes('..') ? 0 : fewest };
+  return { names, ambiguous, fewest: droppable ? 0 : fewest };
 }
 
 /** Declared segments are ASCII, so an encoded byte outside it can stay as it is. */
@@ -232,8 +236,8 @@ function matches({ open, fixed }: CompiledRoute, names: readonly string[]): bool
 
 /**
  * Whether some reading of the path fits the route. `states` holds how many of its segments the
- * names so far can fill. A name drops out of a reading only when it is empty or a dot, a `..` is
- * about, or it belongs to one longer segment that `*` or `**` took.
+ * names so far can fill. A name drops out of a reading only when it is empty or a dot, `fewest`
+ * is 0, or it belongs to one longer segment that `*` or `**` took.
  */
 function couldMean({ open, fixed }: CompiledRoute, names: readonly string[], fewest: number): boolean {
   let states = new Set([0]);
