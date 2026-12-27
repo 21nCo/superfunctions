@@ -75,7 +75,7 @@ export function assertLegacyQuotaResource(catalog: BillFnCatalog, resource: stri
     Object.keys(limitRefills ?? {}).some((name) => sameName(name.trimEnd(), resource.trimEnd())))) {
     throw createBillFnError({
       code: 'BILLFN_VALIDATION_ERROR',
-      message: `quotaProvider.checkQuota and quotaProvider.recordUsage do not support ${resource}, because a plan refills it; use billfn.reserveUsage and commitUsage, or billfn.recordUsage`
+      message: `quotaProvider.checkQuota and quotaProvider.recordUsage do not support ${resource}, because a plan refills it; use billfn.reserveUsage before the work and commitUsage after it, or billfn.recordUsage to count without a check`
     });
   }
 }

@@ -16,7 +16,8 @@
   `limitRefills`: an older version keeps using the total of an earlier month.
   `quotaProvider.checkQuota()` and `quotaProvider.recordUsage()` refuse a
   resource that any plan refills, because the signed adjustments belong to no
-  month. Use reserve and commit, or `billfn.recordUsage()`. Do not give a refill
+  month. Reserve and commit where the limit must
+  hold; `billfn.recordUsage()` only counts. Do not give a refill
   rule to a resource that FileFn charges: FileFn uses both calls.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
