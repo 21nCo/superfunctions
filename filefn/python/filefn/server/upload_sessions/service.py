@@ -632,6 +632,9 @@ class UploadSessionService:
                     replay["status"] = "completed"
                     version_id = existing.completionVersionId or existing_data.get("versionId")
                     if version_id:
+                        # TypeScript deletes Python publications without marking their sessions.
+                        if not await self._has_published_version(version_id, existing.fileId):
+                            raise errors.upload_already_completed()
                         replay["versionId"] = version_id
                 elif completion_started:
                     replay.update(status="in_progress", completionStarted=True)

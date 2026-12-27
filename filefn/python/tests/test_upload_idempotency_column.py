@@ -283,6 +283,31 @@ async def test_retry_refuses_completed_session_marked_by_file_deletion(uploads, 
 
 
 @pytest.mark.asyncio
+async def test_retry_refuses_python_publication_after_unmarked_file_deletion(uploads):
+    db, service = uploads
+    ctx = _ctx()
+    request = _request("test-deleted-publication")
+    created = await service.create_session(request, ctx)
+    session_id = created["uploadSessionId"]
+    await service.record_proxy_part(session_id, 1, b"abc", ctx)
+    completed = await service.complete_session(session_id, ctx)
+    replay = await service.create_session(request, ctx)
+    assert (replay["uploadSessionId"], replay["versionId"]) == (session_id, completed["versionId"])
+
+    # TypeScript removes the file and its versions but only marks sessions with a publication record.
+    row, = db.tables["uploadSessions"]
+    assert row.get("completionPublication") is None
+    where = [{"field": "fileId", "operator": "eq", "value": completed["fileId"]}]
+    assert await db.delete_many("fileVersions", where) == 1
+    assert await db.delete("files", where) is not None
+
+    with pytest.raises(errors.FileFnError) as deleted:
+        await service.create_session(request, ctx)
+    assert (deleted.value.status_code, deleted.value.code) == (409, "FILEFN_UPLOAD_ALREADY_COMPLETED")
+    assert db.tables["uploadSessions"] == [row]
+
+
+@pytest.mark.asyncio
 async def test_legacy_python_fingerprint_is_still_read(uploads):
     db, service = uploads
     request = _request("test-earlier-python-key").model_copy(
