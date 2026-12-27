@@ -18,6 +18,7 @@ const REDACT_PATTERNS = [
   /Bearer\s+[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+/gi,
   /upls_live_[A-Za-z0-9\-_]+/g,
   /shr_live_[A-Za-z0-9\-_]+/g,
+  /\bgen_(?:legacy_)?[0123456789abcdefghjkmnpqrstvwxyz]{20}\b/g,
   /[A-Za-z0-9\-_]{32,}/g,
 ];
 
