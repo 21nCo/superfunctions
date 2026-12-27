@@ -52,6 +52,51 @@ increments in that call remain charged. `reset(key)` clears the current counter
 for the default window duration. Pass `reset(key, windowSeconds)` to clear the
 counter for an overridden duration.
 
+## Namespaces
+
+Pass `namespace` to count a key apart from the same key elsewhere, for example
+per tenant or per API:
+
+```ts
+await limiter.check({ key: 'user-1', namespace: 'tenant-a' });
+await limiter.check({ key: 'user-1', namespace: 'tenant-b' }); // its own bucket
+await limiter.checkMany({ keys: ['user-1', 'user-2'], namespace: 'tenant-a' });
+
+await limiter.reset({ key: 'user-1', namespace: 'tenant-a' });
+```
+
+Namespaces work with every algorithm and store, and with `cost`. Without one,
+storage keys are what they were before: `keyPrefix` followed by the key.
+
+- A namespace is 1 to 128 printable ASCII characters without spaces. Anything
+  else, including an empty string, rejects with `RATE_LIMIT_NAMESPACE_INVALID`
+  before the store is read. `undefined` means no namespace, so check that a
+  tenant id is present before you pass it.
+- A namespaced storage key is `@ns:<length>:<namespace>:` followed by
+  `keyPrefix` and the key. In it a capital letter is written as `^` and the
+  small letter, and `^` as `^^`; the length counts the result. All of this and
+  the epoch ending count toward a store's key length limit, such as 512 bytes in
+  Cloudflare KV, so keep the namespace short or hash long keys.
+- The store must compare storage keys exactly, apart from case. No key, with or
+  without a namespace, can then be written so that it reaches another
+  namespace's bucket. Namespaces that differ only in case stay apart even in a
+  database column that ignores case; keys that differ only in case share a
+  bucket there, as they always have. Do not use a column collation that ignores
+  punctuation or other characters.
+- If you build a namespace from several values, join them so that different
+  values never give the same text.
+- A namespace needs a `keyPrefix` that is not empty and does not start with
+  `@`; otherwise the call rejects with `RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT`.
+  Other limiters that share the store must not use such a prefix either.
+
+`reset` clears exactly one bucket, and clearing an empty bucket does nothing.
+With epoch-aligned windows it clears the window that is current when you call it,
+for one duration; add `windowSeconds` for an overridden one. A repeat after that
+window has ended clears the next one. An `atomicStore` without a `delete`
+method rejects with `RATE_LIMIT_RESET_UNSUPPORTED`. With `persistence`, a check
+that another limiter instance has already started can still write its count back
+after the reset.
+
 ## Weighted requests
 
 By default every request takes 1 from the limit. Pass `cost` to `check` when a
@@ -76,7 +121,7 @@ three such requests. Use integer limits for an exact cap.
 - With a cost above 1, a limit over `Number.MAX_SAFE_INTEGER` rejects with
   `RATE_LIMIT_LIMIT_INVALID`, because such a count is not exact.
 - `cost` must be an integer from 1 to `maxCost`, which is 1000 unless you set
-  it. Anything else rejects with `RATE_LIMIT_COST_INVALID` before the store is
+  it, and at most 1,000,000. Anything else rejects with `RATE_LIMIT_COST_INVALID` before the store is
   read. Choose the cost on the server, never from the client's input.
 
 A cost above 1 works with first-hit fixed windows, in memory or with
