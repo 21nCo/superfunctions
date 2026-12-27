@@ -774,9 +774,6 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // Remember a plain Alt press only while the part that observed it has focus.
   let altHeld = false;
   const clearAlt = () => { altHeld = false; };
-  const releaseAlt = (event?: UIFnPartEvent) => {
-    if (event?.key === 'Alt' || event?.key === 'AltGraph' || !event?.altKey) clearAlt();
-  };
   // A keydown on the trigger or an item that searches the list. Handling it cancels it, so page shortcuts bound to the
   // same character do not run as well. Typed at an item (named by its part), focus moves to the match at once, so the
   // next key reaches it.
@@ -1248,7 +1245,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       },
       on: {
         click: () => actions.setOpen(!store.getState().open),
-        ...(config.typeahead ? { blur: clearAlt, keyup: releaseAlt } : {}),
+        blur: config.typeahead ? clearAlt : undefined,
         keydown: (event) => {
           const key = event?.key ?? '';
           const current = store.getState();
@@ -1324,7 +1321,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || (item?.disabled ?? false),
       },
       on: {
-        ...(config.typeahead ? { blur: clearAlt, keyup: releaseAlt } : {}),
+        blur: config.typeahead ? clearAlt : undefined,
         click: (event) => {
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input

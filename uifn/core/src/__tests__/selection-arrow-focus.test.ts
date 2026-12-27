@@ -289,11 +289,12 @@ describe('Control, Alt and punctuation reported as AltGr', () => {
     select.destroy();
   });
 
-  it.each(['keyup', 'blur'] as const)('forgets a plain Alt press after %s', (type) => {
+  it.each(['blur', 'unmodified keydown'] as const)('forgets a plain Alt press after %s', (boundary) => {
     const select = createSelectController({ items, defaultValue: 'home' }, { scopeId: 'altgr' });
     const { on } = select.parts.trigger.getProps();
     on?.keydown?.({ type: 'keydown', key: 'Alt', ...held });
-    on?.[type]?.({ type, key: 'Alt' });
+    if (boundary === 'blur') on?.blur?.({ type: 'blur' });
+    else on?.keydown?.({ type: 'keydown', key: 'Shift' });
     const preventDefault = vi.fn();
     on?.keydown?.({ type: 'keydown', key: '/', preventDefault, ...held });
     expect(preventDefault).toHaveBeenCalledOnce();
