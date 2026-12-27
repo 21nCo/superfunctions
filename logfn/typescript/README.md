@@ -442,9 +442,9 @@ const http = sinkHttp({
   `console.error`, and each `flush()` still rejects.
 - A collector that answers 400, 413 or 422 may refuse the content of an event.
   The batch is split until the refused events are alone, and the others are
-  delivered. After ten refused events with none accepted between them, the
-  delivery stops, and the next one goes on behind them. A refused event stays
-  stored and is tried again like after a failed delivery, because a proxy can
+  delivered. After ten refusals that leave events stored, with no acceptance
+  between them, delivery pauses. The next delivery resumes after those rows.
+  A refused event stays stored and is retried like a failed delivery. A proxy can
   give the same answer for a reason that passes. Until it is accepted or
   displaced by newer events, `flush()` and `close()` reject, and new events
   wait up to 30 seconds (or `flushIntervalMs` when that is longer) for the

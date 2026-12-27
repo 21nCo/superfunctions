@@ -45,11 +45,11 @@ export class IndexedDbQueue {
   private async open(): Promise<IDBDatabase> {
     if (this.closed) throw new Error("LogFn IndexedDB queue is closed");
     if (this.opening) return this.opening;
-    const forget = () => {
-      this.opening = null;
-    };
     const request = indexedDB.open(DATABASE, 1);
-    this.opening = new Promise<IDBDatabase>((resolve, reject) => {
+    let opening = new Promise<IDBDatabase>((resolve, reject) => {
+      const forget = () => {
+        if (this.opening === opening) this.opening = null;
+      };
       request.onupgradeneeded = () => {
         request.result.createObjectStore(STORE, { keyPath: "id", autoIncrement: true }).createIndex(INDEX, "queue");
       };
@@ -78,11 +78,16 @@ export class IndexedDbQueue {
           forget();
         };
         database.onclose = forget;
-        if (givenUp) this.opening = Promise.resolve(database);
-        else resolve(database);
+        if (givenUp) {
+          opening = Promise.resolve(database);
+          this.opening = opening;
+        } else {
+          resolve(database);
+        }
       };
     });
-    return this.opening;
+    this.opening = opening;
+    return opening;
   }
 
   private async run<T>(
@@ -127,13 +132,21 @@ export class IndexedDbQueue {
       count.onsuccess = () => {
         const evicted = Math.max(0, count.result - this.limit);
         const size = count.result - evicted;
-        decide({ evicted, evictedDiagnostics: 0, size, ids });
-        if (evicted === 0) return;
-        const oldest = index.getAll(this.name, evicted);
+        if (evicted === 0) {
+          decide({ evicted, evictedDiagnostics: 0, size, ids });
+          return;
+        }
+        // Read and delete one row at a time so a large eviction stays bounded.
+        const oldest = index.openCursor(this.name);
+        let removed = 0;
+        let evictedDiagnostics = 0;
         oldest.onsuccess = () => {
-          const rows = oldest.result as StoredEvent[];
-          for (const { id } of rows) store.delete(id);
-          decide({ evicted, evictedDiagnostics: rows.filter((row) => row.diagnostic).length, size, ids });
+          const cursor = oldest.result!;
+          if ((cursor.value as StoredEvent).diagnostic) evictedDiagnostics += 1;
+          cursor.delete();
+          removed += 1;
+          if (removed < evicted) cursor.continue();
+          else decide({ evicted, evictedDiagnostics, size, ids });
         };
       };
     });

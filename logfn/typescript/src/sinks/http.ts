@@ -315,11 +315,16 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   // A zero timeout would fail every attempt and drop every batch.
   const timeoutMs = positive(options.timeoutMs, 3000, "timeoutMs");
   const declared: number[] = options.permanentRejections ?? [];
-  if (!Array.isArray(declared) || !declared.every((status) => REFUSAL_STATUSES.includes(status))) {
-    throw new Error("sinkHttp: permanentRejections may only list 400, 413 and 422");
+  const invalidRejections = "sinkHttp: permanentRejections may only list 400, 413 and 422";
+  if (!Array.isArray(declared)) throw new Error(invalidRejections);
+  // Copy by index so validation and delivery use the same statuses even if the caller supplies a custom iterator.
+  const permanentRejections: number[] = [];
+  const rejectionCount = declared.length;
+  for (let index = 0; index < rejectionCount; index += 1) {
+    const status = declared[index];
+    if (!REFUSAL_STATUSES.includes(status)) throw new Error(invalidRejections);
+    permanentRejections.push(status);
   }
-  // A copy: a later change of the caller's array must not delete stored events.
-  const permanentRejections = [...declared];
   const stored = options.offlineBuffer === "indexeddb" ? openStoredQueue(options, maxQueue) : null;
   const redact: PipelineStage = redactSecFn(options.redact);
   // What is sent is exactly what was redacted: JSON-safe values first, so

@@ -1,4 +1,4 @@
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBIndex } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger, sinkHttp, type HttpSink, type HttpSinkOptions, type HttpSinkRequest, type LogEvent } from "../src/index.js";
 import { IndexedDbQueue, type StoredEvent } from "../src/sinks/indexeddb-queue.js";
@@ -102,6 +102,24 @@ describe("IndexedDbQueue", () => {
     expect(messages(await b.batch(10))).toEqual(["new"]);
   });
 
+  it("evicts rows one at a time and counts only the evicted diagnostics", async () => {
+    const bulkRead = vi.spyOn(IDBIndex.prototype, "getAll");
+    const queue = openQueue("bounded", 2);
+    const diagnostic = event("old diagnostic");
+    await queue.add([diagnostic, event("old ordinary")], new WeakSet([diagnostic]));
+    await openQueue("other").add([event("kept in another queue")]);
+    const retained = event("new diagnostic");
+
+    expect(await queue.add([retained, event("new ordinary")], new WeakSet([retained]))).toMatchObject({
+      evicted: 2,
+      evictedDiagnostics: 1,
+      size: 2,
+    });
+    expect(messages(await queue.batch(10))).toEqual(["new diagnostic", "new ordinary"]);
+    expect(messages(await openQueue("other").batch(10))).toEqual(["kept in another queue"]);
+    expect(bulkRead).not.toHaveBeenCalled();
+  });
+
   it("does not acknowledge another event that got the same id in a database created anew", async () => {
     const queue = openQueue("recreated");
     await queue.add([event("sent")]);
@@ -147,6 +165,21 @@ describe("IndexedDbQueue", () => {
     await expect(queue.acknowledge([])).rejects.toThrow("closed");
   });
 
+  it("keeps tracking the replacement when an old connection closes", async () => {
+    const open = vi.spyOn(indexedDB, "open");
+    const queue = openQueue("reopened");
+    await queue.add([event("one")]);
+    const previous: IDBDatabase = open.mock.results[0].value.result;
+    previous.onversionchange!(new Event("versionchange") as IDBVersionChangeEvent);
+    await queue.tail();
+    const replacement: IDBDatabase = open.mock.results[1].value.result;
+    const close = vi.spyOn(replacement, "close");
+
+    previous.onclose!(new Event("close"));
+    await queue.close();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   describe.each<[string, (request: IDBOpenDBRequest) => void]>([
     ["reports it is blocked", (request) => request.onblocked!({} as IDBVersionChangeEvent)],
     ["gets no answer in time", () => vi.advanceTimersByTime(10_000)],
@@ -180,6 +213,7 @@ describe("IndexedDbQueue", () => {
 
     it("is asked for again once it has failed", async () => {
       const { queue, request, open } = await givenUp();
+      request.result.close();
       request.onerror!({} as Event);
       await queue.add([event("two")]);
       expect(messages(await queue.batch(10))).toEqual(["two"]);
@@ -373,6 +407,16 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
 
   it("only accepts statuses about the events as permanent rejections", () => {
     expect(() => offlineSink({ permanentRejections: [503 as 400] })).toThrow("permanentRejections");
+  });
+
+  it("uses the indexed permanent rejections even when the array iterator differs", async () => {
+    const permanentRejections: Array<400 | 413 | 422> = [413];
+    permanentRejections[Symbol.iterator] = () => [422 as const].values();
+    const { sink } = offlineSink({ fetch: collector(() => 422).fetch, permanentRejections });
+
+    sink([event("kept")]);
+    await expect(sink.flush()).rejects.toThrow("HTTP 422");
+    expect(messages(await sinkQueue().batch(10))).toEqual(["kept"]);
   });
 
   it("does not send refused events again that another tab has displaced", async () => {
