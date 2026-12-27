@@ -39,8 +39,9 @@ describe("canonical bug report ingestion", () => {
   });
 
   it("keeps the client's report through authentication and storage failures until it is stored", async () => {
-    const { storage, control } = instrument(createMemoryStorage());
-    const setup = await setupWithoutDelivery(storage);
+    const memory = createMemoryStorage();
+    const { storage, control } = instrument(memory);
+    const setup = await setupWithoutDelivery({ ...storage, rejectsDuplicateIds: memory.rejectsDuplicateIds });
     let key = "Bearer wrong";
     const client = new BrowserClient({ endpoint: `${await serveWatch(setup)}/ingest`, projectId: "project", headers: () => ({ authorization: key }), autoTrack: false, retries: 0 });
     await expect(client.capture(report())).rejects.toMatchObject({ status: 401 });

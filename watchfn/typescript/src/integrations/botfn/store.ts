@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Adapter, WhereClause } from "@superfunctions/db";
+import { wrapWithSchema, type Adapter, type WhereClause } from "@superfunctions/db";
 import { canonicalJson, serializeReportJson, type BugReport } from "../../core/bug-report.js";
 import { createBotFnIssue, verifyBotFnIssue } from "./provider.js";
-import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE } from "./schema.js";
+import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getSchema } from "./schema.js";
 import {
   BugIssueConflictError,
   BugIssueValidationError,
@@ -64,7 +64,7 @@ export class BotFnBugIssues {
       throw new TypeError("Invalid BotFn issue timeout/lease");
     }
     for (const route of config.routes) this.addRoute(route);
-    this.database = database;
+    this.database = wrapWithSchema(database, getSchema());
   }
 
   private addRoute(route: BotFnIssueRoute): void {

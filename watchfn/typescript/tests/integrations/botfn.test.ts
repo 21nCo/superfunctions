@@ -85,7 +85,8 @@ describe("bug issue outbox", () => {
     expect(await setup.envelopes()).toEqual([{ ...report, integration: { target: "github", project: "acme/bugs", ...linkedIssue } }]);
     expect((await setup.ingest(report)).status).toBe(202);
     expect((await setup.ingest({ ...report, context: { changed: true } })).status).toBe(409);
-    expect(JSON.stringify(await setup.issues())).not.toMatch(/test-ingest-key|client/);
+    const rows = JSON.stringify(await setup.issues(), (_key, value) => (typeof value === "bigint" ? value.toString() : value));
+    expect(rows).not.toMatch(/test-ingest-key|client/);
   });
 
   it("rolls back the envelope when the outbox write fails", async () => {
