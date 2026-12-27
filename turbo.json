@@ -72,11 +72,6 @@
     "clean": {
       "cache": false
     },
-    "@datafn/cli#test": { "dependsOn": ["^build", "build"], "outputs": ["coverage/**"] },
-    "@mcpfn/auth#test": { "dependsOn": ["^build", "build"], "outputs": ["coverage/**"] },
-    "@searchfn/adapter-postgres#test": { "dependsOn": ["^build", "build"], "outputs": ["coverage/**"] },
-    "@searchfn/adapter-sqlite#test": { "dependsOn": ["^build", "build"], "outputs": ["coverage/**"] },
-    "@superfunctions/docs-theme#test": { "dependsOn": ["^build", "build"], "outputs": ["coverage/**"] },
     "@devfn/cli#build": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#typecheck": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#test": { "dependsOn": ["^build"], "cache": false },
