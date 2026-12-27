@@ -80,7 +80,8 @@ function array(item: Check, options: { min?: number; max?: number; unique?: bool
     if (options.max !== undefined && value.length > options.max) add(issues, "REVIEWFN_PANEL_SCHEMA", path, `must have at most ${options.max} item(s).`);
     // Items are checked first: only valid items are canonicalized, so invalid input yields issues, never a throw.
     const before = issues.length;
-    value.forEach((entry, index) => item(entry, pointer(path, index), issues));
+    // Unlike forEach, this visits the empty positions of a sparse array: they are missing items.
+    for (const [index, entry] of value.entries()) item(entry, pointer(path, index), issues);
     if (options.unique && issues.length === before && new Set(value.map(entry => stableStringify(entry))).size !== value.length) add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must not contain duplicate items.");
   };
 }

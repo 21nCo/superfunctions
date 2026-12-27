@@ -575,6 +575,19 @@ describe("panel claims are verified like 0.1 claims", () => {
     expect(crossed.map(issue => issue.message)).toContain("Evidence T-E1 references no reviewed test receipt.");
   });
 
+  it("reports an empty position in a receipt list instead of throwing", async () => {
+    const sparse = () => { const receipts: TestReceipt[] = []; receipts.length = 1; return receipts; };
+    const gates = panelReport();
+    gates.gateReceipts = sparse();
+    const embedded = panelReport();
+    embedded.requirementsReport!.tests = sparse();
+    for (const [value, path] of [[gates, "/gateReceipts/0"], [embedded, "/requirementsReport/tests/0"]] as const) {
+      const { valid, issues } = await validatePanelReport(value, policy, options);
+      expect(valid).toBe(false);
+      expect(issues.map(issue => `${issue.code} ${issue.path}`)).toEqual([`REVIEWFN_PANEL_SCHEMA ${path}`]);
+    }
+  });
+
   it("fails closed on code anchors without source control, and still checks their commit", async () => {
     const result = await validatePanelReport(panelReport(), policy, { context });
     expect(codes(result.issues)).toEqual(["REVIEWFN_PANEL_FINDING_INVALID", "REVIEWFN_REPORT_INVALID"]);
