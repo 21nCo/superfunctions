@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.21n.org/superfunctions/social/v1/github/banner-dark.png">
+  <img src="https://cdn.21n.org/superfunctions/social/v1/github/banner-light.png" alt="Superfunctions: The self-hosted super stack" width="100%">
+</picture>
+
 <div align="center">
   <h1>Super functions</h1>
   <p>Self deployed super stack for building modern software.</p>
