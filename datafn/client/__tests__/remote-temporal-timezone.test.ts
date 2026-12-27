@@ -7,6 +7,7 @@ import {
   TIMEZONE_CHANGE_RESOURCE_NAME,
   type DatafnSchema,
   type DatafnTemporalClause,
+  type DatafnTemporalConfig,
 } from "@datafn/core";
 import {
   createDatafnClient,
@@ -819,9 +820,16 @@ describe("a mounted live query with dates", () => {
     expect(list.signal.error).toBeNull();
   });
 
-  it("cuts its groups in the new timezone", async () => {
+  it.each<[string, DatafnTemporalConfig["timezoneResolver"]]>([
+    ["", undefined],
+    [" with an app function that leaves it to the changes", () => undefined],
+    [" with an app function that needs to know the table", ({ resource }) => {
+      if (!resource) throw new Error("Test function needs the table");
+      return resource === "task" ? undefined : "UTC";
+    }],
+  ])("cuts its groups in the new timezone%s", async (_name, timezoneResolver) => {
     const storage = await storageWith(rows, "ready", always("Europe/London"));
-    const client = setup(fakeServer(), inZone("Europe/Berlin"), { storage });
+    const client = setup(fakeServer(), { ...inZone("Europe/Berlin"), timezoneResolver }, { storage });
     const query = { temporal: time.groupByDay("due", { alias: "day" }), aggregations: { total: { count: "id" } } } as any;
     const groups = mount(client.table("task").signal(query));
     const days = () => JSON.stringify(groups.signal.get());
@@ -1161,6 +1169,92 @@ describe("a mounted live query whose new timezone is not known yet", () => {
     await vi.waitFor(() => expect(count.get()).toEqual({ task: size }));
     expect(list.get()).toEqual(rows.slice(0, size));
     for (const values of heard) expect(values.filter((value) => value === undefined)).toHaveLength(1);
+  });
+
+  /** A client of A in London, whose device is there too, with two tables; "memo" is ready in storage. */
+  async function setupTwoTables() {
+    const twoTables: DatafnSchema = { resources: ["task", "memo"].map((name) => ({ ...schema.resources[0]!, name })) };
+    const storageOf = async (memos: Row[]) => {
+      const storage = new MemoryStorageAdapter(["task", "memo"]);
+      for (const memo of memos) await storage.upsertRecord("memo", memo);
+      await storage.setHydrationState("memo", "hydrating");
+      await storage.setHydrationState("memo", "ready");
+      return storage;
+    };
+    const mine = (name: string) => rows.map((row) => ({ ...row, id: row.id.replace("task", name) }));
+    const client = setup(fakeServer(mine("a"), always("Europe/London")), inZone("Europe/London"), {
+      schema: twoTables, storage: await storageOf(mine("a")),
+    });
+    const second = fakeServer(mine("b"), always("Asia/Kolkata"));
+    const lookup = heldAnswer();
+    second.load.mockReturnValueOnce(lookup.promise);
+    const arrive = () => lookup.resolve({ ok: true, result: { data: always("Asia/Kolkata"), nextCursor: null } });
+    const given: any[] = [];
+    const mount = (table: string) => {
+      const list: any = client.table(table as any).signal({ temporal: day, sort: ["id:asc"] });
+      const count: any = client.resourceCountsSignal({ resources: [table], queriesByResource: { [table]: { temporal: day } } });
+      for (const signal of [list, count]) signal.subscribe((value: any) => { given.push(value); });
+      return { list, count };
+    };
+    return { client, second, arrive, storageOf, mine, mount, given };
+  }
+
+  it("shows no row or count of A to B while its lookup runs, also when a local table is read", async () => {
+    const { client, second, arrive, storageOf, mine, mount, given } = await setupTwoTables();
+    const { list, count } = mount("task");
+    await vi.waitFor(() => expect(list.get()).toEqual(mine("a").slice(0, 5)));
+    await vi.waitFor(() => expect(count.get()).toEqual({ task: 5 }));
+    given.length = 0;
+
+    await client.switchContext({ sync: second.sync, storage: await storageOf(mine("b")) });
+    const once = client.table("task").query({ temporal: day, sort: ["id:asc"] });
+    await vi.waitFor(() => expect(second.load).toHaveBeenCalled());
+    // The local reads find no timezone changes yet and take the device's timezone, which was that of A.
+    for (const timezone of ["Europe/London", "user"]) {
+      const local: any = await client.table("memo" as any).query({ temporal: { ...day, timezone }, sort: ["id:asc"] });
+      expect(local.data).toEqual(mine("b").slice(0, 5));
+    }
+    for (const signal of [list, count]) {
+      expect(signal.get()).toBeUndefined();
+      expect(signal.loading).toBe(true);
+    }
+    expect(second.query).not.toHaveBeenCalled();
+
+    arrive();
+    expect(((await once) as any).data).toEqual(mine("b").slice(0, 24));
+    await vi.waitFor(() => expect(list.get()).toEqual(mine("b").slice(0, 24)));
+    await vi.waitFor(() => expect(count.get()).toEqual({ task: 24 }));
+    expect(second.zones()).toEqual(["Asia/Kolkata", "Asia/Kolkata", "Asia/Kolkata"]);
+    expect(JSON.stringify(given)).not.toMatch(/"a:|"task":5/);
+  });
+
+  it("shows no row of A in a view of a local table, which follows the lookup when it ends", async () => {
+    const { client, second, arrive, storageOf, mine, mount, given } = await setupTwoTables();
+    const { list, count } = mount("memo");
+    await vi.waitFor(() => expect(list.get()).toEqual(mine("a").slice(0, 5)));
+    await vi.waitFor(() => expect(count.get()).toEqual({ memo: 5 }));
+    given.length = 0;
+
+    const storage = await storageOf(mine("b"));
+    const read = heldAnswer();
+    const listed = storage.listRecords.bind(storage);
+    vi.spyOn(storage, "listRecords").mockImplementation(async (resource) => {
+      if (resource === "memo") await read.promise;
+      return listed(resource);
+    });
+    await client.switchContext({ sync: second.sync, storage });
+    const once = client.table("task").query({ temporal: day });
+    await vi.waitFor(() => expect(second.load).toHaveBeenCalled());
+    await vi.waitFor(() => expect(storage.listRecords).toHaveBeenCalledWith("memo"));
+    expect([list.get(), count.get()]).toEqual([undefined, undefined]);
+
+    read.resolve(undefined);
+    await vi.waitFor(() => expect(list.get()).toEqual(mine("b").slice(0, 5)));
+    arrive();
+    await once;
+    await vi.waitFor(() => expect(list.get()).toEqual(mine("b").slice(0, 24)));
+    await vi.waitFor(() => expect(count.get()).toEqual({ memo: 24 }));
+    expect(JSON.stringify(given)).not.toContain('"a:');
   });
 
   it("lets go of groups the server cut in a timezone the client never read", async () => {

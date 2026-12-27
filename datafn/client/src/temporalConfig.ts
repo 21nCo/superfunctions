@@ -61,10 +61,13 @@ export function queryTimezoneKey(
       // Only dates the caller gave: the current time would change the key on each read.
       clauses.map(({ period, range }) =>
         [period?.at, range?.start, range?.end].map((date) => instantOfText(date).at)),
-      // Each group is cut in the timezone of its own time.
+      // Each group is cut in the timezone of its own time. The app's resolver is
+      // left out: it may need the record, which only the grouping itself has.
       isUserGroup && [
         changes!.map(({ effectiveFrom, timezone }) => [effectiveFrom, timezone]),
-        groups.map(({ field }) => config.timezoneResolver?.({ instant: Date.now(), field })),
+        createTimezoneResolver(changes!, {
+          defaultTimezone: () => resolveTemporalFallbackTimezone(temporal),
+        })({ instant: Date.now(), field: "" }),
       ],
     ]);
   } catch {

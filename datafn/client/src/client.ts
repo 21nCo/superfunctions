@@ -1686,6 +1686,7 @@ function _buildRawClient<S extends DatafnSchema>(
    * plugins transformed it. An abort of `signal` cancels a rate-limit wait;
    * `onWait` is called when one starts. `preparedQuery` is the query an earlier
    * try of this read observed; it runs without the plugins' hooks.
+   * `onLocalDates` is called before dates are read from storage.
    */
   const runQuery = async (
     q: unknown | unknown[],
@@ -1693,6 +1694,7 @@ function _buildRawClient<S extends DatafnSchema>(
     signal?: AbortSignal,
     onWait?: () => void,
     preparedQuery?: unknown,
+    onLocalDates?: () => void,
   ) => {
     guardDestroyed();
     await awaitNativeBridgeReady();
@@ -1712,8 +1714,11 @@ function _buildRawClient<S extends DatafnSchema>(
       observeQuery,
       (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal], onWait),
       preparedQuery,
-      (forRemote) =>
-        forRemote ? timezoneChangesForRemoteRead(signal) : temporalApi.timezoneChangesForLocalRead(),
+      (forRemote) => {
+        if (forRemote) return timezoneChangesForRemoteRead(signal);
+        onLocalDates?.();
+        return temporalApi.timezoneChangesForLocalRead();
+      },
     );
   };
 
@@ -2550,7 +2555,8 @@ function _buildRawClient<S extends DatafnSchema>(
     lifetime.signal,
     (query) => canQueryRunLocally(query, schema, resolvedStorage, nativeSyncConfig?.remoteMode),
     {
-      keyOf: (queries) => queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges()),
+      keyOf: (queries, alsoUnfinished) =>
+        queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges(alsoUnfinished)),
       follow: followTimezones,
     },
   );

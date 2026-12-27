@@ -85,8 +85,12 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   timezoneChangesForQuery(): Promise<readonly DatafnTimezoneChangeRecord[]>;
   /** The timezone changes for a read from storage: the same ones, without a load. */
   timezoneChangesForLocalRead(): Promise<readonly DatafnTimezoneChangeRecord[]>;
-  /** The timezone changes as last read; undefined before the first read. */
-  knownTimezoneChanges(): readonly DatafnTimezoneChangeRecord[] | undefined;
+  /**
+   * The timezone changes as last read; undefined before the first read. What a
+   * read from storage found while they are still loading comes only with
+   * `alsoUnfinished`: a query to the server may be read in another timezone.
+   */
+  knownTimezoneChanges(alsoUnfinished?: boolean): readonly DatafnTimezoneChangeRecord[] | undefined;
   /** Follows writes and syncs that can change the timezone changes. */
   handleEvent(event: DatafnEvent): void;
   /** Lets go of the changes this client wrote or loaded, after its storage was cleared. */
@@ -94,6 +98,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
 } {
   let cachedChanges: DatafnTimezoneChangeRecord[] = [];
   let hasReadChanges = false;
+  // Whether a query to the server is read with the changes as last read.
+  let areChangesSettled = false;
   // Counts what can change the outcome of a read that is under way.
   let changesVersion = 0;
   // What the kept load gave, without the changes deleted since.
@@ -208,6 +214,7 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
       } else if (version === changesVersion) {
         cachedChanges = mergeKnownChanges(stored);
         hasReadChanges = true;
+        areChangesSettled ||= forQuery || stored.isComplete || keptLoad > 0;
         deps.onChangesRead?.();
         return cachedChanges;
       }
@@ -334,7 +341,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
 
     timezoneChangesForLocalRead: () => readChanges(),
 
-    knownTimezoneChanges: () => (hasReadChanges ? cachedChanges : undefined),
+    knownTimezoneChanges: (alsoUnfinished = false) =>
+      areChangesSettled || (alsoUnfinished && hasReadChanges) ? cachedChanges : undefined,
 
     handleEvent,
 
