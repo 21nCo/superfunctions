@@ -5660,7 +5660,7 @@ if (answer.data.code === 'rate_limited') {
 }
 ```
 
-- **`retryAfterSeconds`** is a whole number from 1 to the length of the window. It is left out when waiting does not help, because the request costs more than the whole limit.
+- **`retryAfterSeconds`** is a whole number of at least 1, and not above the `windowSeconds` that comes with it. It is left out when waiting does not help, because the request costs more than the whole limit.
 - **`rateLimit`** is the limit in force, with what is left of it and when the window ends. `remaining` can be above 0 when the request costs more than 1.
 - **Both can be missing**, so treat them as optional: a step of your own may not return them.
 
@@ -5676,14 +5676,14 @@ GET /auth/api-keys/key_1/rate-limit/status
 GET /auth/api-keys/managed/key_1/rate-limit/status
 ```
 
-Both answer `{ "rateLimit": { limit, windowSeconds, remaining, resetAt } }`. `resetAt` is null when no window is running: the key was not used yet, or its last window ended. Trusted server code calls `getApiKeyRateLimitStatus(config, scope, keyId)` from `authfn/core/api-keys`, which returns the inner object. The `config` needs the server's `apiKeyRateLimit` and `apiKeyAdmission`.
+Both answer with `{ rateLimit: { limit, windowSeconds, remaining, resetAt } }` as `data`. `resetAt` is null when no window is running: the key was not used yet, or its last window ended. Trusted server code calls `getApiKeyRateLimitStatus(config, scope, keyId)` from `authfn/core/api-keys`, which returns the inner object. The `config` needs the server's `apiKeyRateLimit` and `apiKeyAdmission`.
 
 - **Who may** is the same as for [reading the limit](#reading-and-changing-it), with the same refusals.
 - **`remaining` counts units.** A request with a [cost](#enforcing-it) above it is refused. It is 0, not less, after you lower a limit below what was used.
 - **It is a snapshot.** Requests made at the same moment can use up what it reports, so let the verification decide.
 - **Without `apiKeyRateLimit`** the answer is null: no key has a limit.
 - **It needs the step.** With `apiKeyRateLimit` but no `apiKeyAdmission` that has `readStatus`, it fails with `AUTHFN_CONFIG_INVALID`. The step that `createApiKeyRateLimitAdmission` makes has it; a step of your own that calls that one needs a copy, as shown [above](#enforcing-it).
-- **It never guesses.** When the limit or the count cannot be read, or that takes longer than 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`. The time starts after AuthFn has found the key and checked who asks.
+- **It never guesses.** When the stored limit or the count cannot be read, or that takes longer than 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`; only a failing `ownerDefault` [falls back](#rate-limit-per-key). The time starts after AuthFn has found the key and checked who asks.
 
 ## Rotating a key
 
