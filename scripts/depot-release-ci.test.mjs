@@ -67,7 +67,7 @@ test('the Depot workflow runs only on release tag pushes, with every push job of
 test('generate refuses a ci.yml it cannot port faithfully', () => {
   const withJob = source.replace('\njobs:\n', '\njobs:\n  extra:\n    name: Extra\n    if: github.repository == \'21nCo/superfunctions\'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n');
   assert.throws(() => generate(withJob), /job extra has no Depot runner/);
-  const unguarded = source.replace("  public-boundary:\n    name: Public boundary\n    if: github.repository == '21nCo/superfunctions'\n", '  public-boundary:\n    name: Public boundary\n');
+  const unguarded = source.replace("  public-boundary:\n    name: Public boundary\n    if: github.repository == '21nCo/superfunctions' && (github.event_name != 'merge_group')\n", '  public-boundary:\n    name: Public boundary\n');
   assert.throws(() => generate(unguarded), /job public-boundary must have a one-line if:/);
   assert.throws(() => generate(source.replace('  uifn-version-bump:', '  uifn-bump:')), /job uifn-bump has no Depot runner|no uifn-version-bump job/);
   assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs|top-level line the Depot workflow does not reproduce: jobs :/);
@@ -160,9 +160,9 @@ const jobBlock = (text, id) => text.slice(text.indexOf('\njobs:\n')).split(new R
 const stepNames = block => [...block.matchAll(/^ {6}- name: (.+)$/gm)].map(match => match[1]);
 
 /** Evaluates the subset of GitHub expressions the scope conditions use; a missing property is null, as on GitHub. */
-function evaluate(expression, { github, vars = {}, env = {}, needs = {} }) {
-  const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs });
-  const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs)(?:\.[A-Za-z_-]+)+/g, token =>
+function evaluate(expression, { github, vars = {}, env = {}, needs = {}, steps = {} }) {
+  const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs, steps });
+  const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs|steps)(?:\.[A-Za-z_-]+)+/g, token =>
     token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`);
   return new Function('get', 'always', `return ${js}`)(get, () => true);
 }
@@ -256,6 +256,42 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
   assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Decide whether this push was already tested', 'Build CI plan']);
 });
 
+test('GitHub and Depot route required checks for pull requests and queue commits during the overlap', () => {
+  assert.match(source, /^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
+  const depot = generatePullRequest(source);
+  const plan = jobBlock(source, 'plan');
+  const mode = /CI_PLAN_MODE: \$\{\{ (.+) \}\}/.exec(plan)[1];
+  const events = [
+    [pullRequest().github, true, 'affected'],
+    [mergeGroup().github, true, 'affected'],
+    [pullRequest({ head: 'someone/superfunctions' }).github, false, 'affected'],
+    [{ repository: REPO, event_name: 'push', event: {} }, false, 'full'],
+    [{ repository: REPO, event_name: 'workflow_dispatch', event: {} }, false, 'full'],
+  ];
+  for (const depotValue of ['', 'false', 'true']) {
+    for (const githubValue of ['', 'false', 'true']) {
+      for (const [github, depotEligible, planMode] of events) {
+        const context = { github, vars: { CI_PR_CHECKS_ON_DEPOT: depotValue, CI_PR_CHECKS_ON_GITHUB: githubValue } };
+        const onDepot = depotEligible && depotValue === 'true';
+        const onGitHub = !onDepot || githubValue === 'true';
+        assert.equal(evaluate(mode, context), planMode);
+        for (const [id, name] of Object.entries(REQUIRED)) {
+          const own = jobBlock(source, id);
+          const didRun = evaluateField(own, 'if', context);
+          assert.equal(Boolean(didRun && evaluateField(own, 'name', context) === name), onGitHub, `${id}: ${github.event_name}`);
+          assert.equal(Boolean(evaluateField(jobBlock(depot, id), 'if', context)),
+            onDepot || github.event_name === 'workflow_dispatch');
+        }
+        if (github.event_name === 'merge_group') {
+          for (const id of ['devfn', 'mcpfn-node20', 'public-boundary', 'release-scripts', 'mcpfn', 'mcpfn-node18-cjs']) {
+            assert.equal(evaluateField(jobBlock(source, id), 'if', { ...context, needs: planned }), false, id);
+          }
+        }
+      }
+    }
+  }
+});
+
 test('a result job passes only when Plan passed and every check it selected did', () => {
   const text = generatePullRequest(source);
   const [block, python] = ['javascript-result', 'python-result'].map(id => jobBlock(text, id));
@@ -290,13 +326,13 @@ test('neither Depot workflow has the already tested dev push of ci.yml, and a ch
 });
 
 test('generate refuses a change to how ci.yml hands its checks to Depot CI that the port does not know', () => {
-  const changed = source.replace("vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev'", "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref != 'main'");
+  const changed = source.replace("(github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name", "(github.base_ref != 'main' && github.event.pull_request.head.repo.full_name");
   assert.notEqual(changed, source);
   for (const port of [generate, generatePullRequest]) {
     assert.throws(() => port(changed), /line about Depot CI pull requests the port does not know/);
     assert.throws(() => port(source.replace("env.SELECT_ONLY != 'true'", "env.SELECT_ONLY == 'false'")), /line about Depot CI pull requests the port does not know/);
   }
-  const otherMode = source.replace("(github.event_name == 'pull_request' || steps.scope.outputs.reduced == 'true') && 'affected'", "github.event_name != 'push' && 'affected'");
+  const otherMode = source.replace("(github.event_name == 'pull_request' || github.event_name == 'merge_group' || steps.scope.outputs.reduced == 'true') && 'affected'", "github.event_name != 'push' && 'affected'");
   assert.notEqual(otherMode, source);
   assert.throws(() => generatePullRequest(otherMode), /sets CI_PLAN_MODE to something the pull request checks do not know/);
   assert.throws(() => generatePullRequest(source.replace('  python:\n', '  python-packages:\n')), /has no python job for the pull request checks/);
