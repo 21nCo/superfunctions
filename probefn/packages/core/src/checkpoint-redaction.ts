@@ -92,12 +92,12 @@ function createMatcher() {
   return {
     add(pattern: string, length: number) {
       if (!patterns.has(pattern)) totalLength += pattern.length;
-      if (totalLength > MAX_MATCHER_LENGTH) throw new Error('Checkpoint values exceed the redaction matcher limit');
       patterns.set(pattern, Math.max(patterns.get(pattern) ?? 0, length));
     },
     compile() {
       if (!patterns.size) return undefined;
-      const capacity = totalLength + 1;
+      // Patterns share the states of a common beginning, so the limit applies to states.
+      const capacity = Math.min(totalLength, MAX_MATCHER_LENGTH) + 1;
 
       // The arrays reserve at most 22 bytes per code unit across distinct
       // patterns, including the build queue. A shared map indexes only
@@ -129,6 +129,7 @@ function createMatcher() {
           const code = pattern.charCodeAt(index);
           let next = child(state, code);
           if (!next) {
+            if (size > MAX_MATCHER_LENGTH) throw new Error('Checkpoint values exceed the redaction matcher limit');
             next = size++;
             edge[next] = code;
             const first = firstChild[state]!;

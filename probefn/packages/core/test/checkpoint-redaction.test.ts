@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { CheckpointManifest } from '@probefn/contracts';
-import { ArtifactStore } from '@probefn/storage';
+import { ArtifactStore, snapshotTextRedactions, type SnapshotCredentialSpan } from '@probefn/storage';
 
 import { expectCheckpointFilesAbsent, expectCpuTimeBelow, readCheckpointJson } from '../../../test/checkpoints.js';
 import { createCheckpointValueRedactor } from '../src/checkpoint-redaction.js';
@@ -272,6 +272,56 @@ describe('checkpoint redaction', () => {
   ])('masks bare copies of %s in an attribute whose name only contains key', async (_, markup) => {
     const value = 'test-attribute-credential';
     expect(await filesWithCopy(markup(value), value)).toEqual([]);
+  });
+
+  it.each<[string, (value: string) => string]>([
+    ['password in a style element', value => `<style><input type="password" value="${value}"</style>`],
+    ['password in a noscript element', value => `<noscript><input type="password" value="${value}"</noscript>`],
+    ['one-time code in a style element', value => `<style><input name="otp" value="${value}"</style>`],
+  ])('masks bare copies of a cut-off %s', async (_, markup) => {
+    const value = 'test-cut-off-value';
+    expect(await filesWithCopy(markup(value), value)).toEqual([]);
+  });
+
+  it('masks bare copies of a quoted value that contains an unescaped ampersand', async () => {
+    const value = 'test&credential';
+    expect(await filesWithCopy(`<p>TOKEN="${value}";</p>`, value)).toEqual([]);
+  });
+
+  const inlineState = (count: number, slash: string) => `<script>window.__SESSION__=${JSON.stringify(
+    Array.from({ length: count }, (_, id) => ({
+      id, slug: `item-${id}`, url: `https://cdn.example/p%2F${id}.png`, at: '2026-01-01T00:00:00+00:00',
+    })),
+  ).replaceAll('/', slash)}</script>`;
+  it.each<[string, number, () => string]>([
+    ['inline JSON with escaped slashes', 208, () => inlineState(2000, '\\/')],
+    ['inline JSON', 407, () => inlineState(4000, '/')],
+    ['2,000 image addresses', 1676, () => Array.from({ length: 2000 }, (_, index) => {
+      const query = [['X-Amz-Security-Token', 'test%2Fpage%2B'.repeat(55) + index], ['X-Amz-Signature', index]];
+      return `<img src="https://b.example/i${index}.png?${query.map(pair => pair.join('=')).join('&amp;')}">`;
+    }).join('')],
+  ])('captures a page with %s of %i KiB and masks its credentials', async (_, size, markup) => {
+    const html = markup();
+    expect(Math.round(html.length / 1024)).toBe(size);
+    const value = 'test-large-page-value';
+    expect(await filesWithCopy(`${html}<p>Bearer ${value}</p>`, value)).toEqual([]);
+    const { domPath } = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, domPath)).not.toMatch(/item-1|test%2Fpage/);
+  });
+
+  it.each([1000, 4000])('records a paragraph of %i joined Bearer prefixes in linear size', async count => {
+    const text = 'Bearerabc'.repeat(count);
+    const edges = new Set(Array.from({ length: count }, (_, index) => [index * 9, index * 9 + 6]).flat());
+    const spans: SnapshotCredentialSpan[] = [];
+    snapshotTextRedactions(text, [], edges, { ranges: spans });
+    expect(spans.reduce((sum, { start, end }) => sum + end - start, 0)).toBeLessThan(2 * text.length);
+
+    // The last value is split over nodes, and one in the middle is followed by another prefix.
+    const [middle, last] = ['test-mid', 'test-end'];
+    const split = (value: string) => `Bearer<!---->${value.slice(0, 5)}<b>${value.slice(5)}</b>`;
+    const markup = `<p>${'Bearer<!---->abc<!---->'.repeat(count)}${split(middle)}${split(last)}</p>`;
+    expect(await filesWithCopy(markup, middle)).toEqual([]);
+    expect(await filesWithCopy(markup, last)).toEqual([]);
   });
 
   it('masks a decoded copy of a percent-encoded URL credential', async () => {

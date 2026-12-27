@@ -252,6 +252,7 @@ export function snapshotTextRedactions(
   const ranges = sources.map(source => source[Symbol.iterator]());
   const next = ranges.map(range => range.next().value as CredentialRange | undefined);
   const merged: RedactionRange[] = [];
+  let bearer: { end: number; later?: SnapshotCredentialSpan } | undefined;
   while (true) {
     let index = -1;
     let earliest = Infinity;
@@ -273,7 +274,18 @@ export function snapshotTextRedactions(
         && (end - start !== REDACTED.length || !value.startsWith(REDACTED, start))) {
         // Source edits are merged, but a copy can repeat any one of the overlapping matches.
         const last = collector.ranges.at(-1);
-        if (last?.start !== start || last.end !== end) collector.ranges.push({ start, end, prefixStart });
+        if (last?.start !== start || last.end !== end) {
+          const span = { start, end, prefixStart };
+          if (/^bearer\s*$/i.test(value.slice(prefixStart, start))) {
+            // Only the first match keeps an end that several share. A later one ends at the next prefix.
+            if (bearer?.end !== end) bearer = { end };
+            else {
+              if (bearer.later) bearer.later.end = prefixStart;
+              bearer.later = span;
+            }
+          }
+          collector.ranges.push(span);
+        }
       }
     }
     next[index] = ranges[index]!.next().value;

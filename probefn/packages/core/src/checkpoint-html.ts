@@ -42,6 +42,8 @@ const ASSIGNED_COPY_LENGTH = 4;
 // An assignment match runs to the next whitespace. Any of these can end its value in a URL, script or tag.
 const ASSIGNED_VALUE_ENDS = [/["'`\\]/, /[&#]/, /;/, /,/, /[<>()[\]{}|]/];
 const ASSIGNED_VALUE_OPENING = /^(?:&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[\\"'`<([{])+/i;
+// Unquoted and decoded forms above this length would fill the matcher. A longer value is found only as it was written.
+const MAX_DERIVED_FORM_LENGTH = 16 * 1024;
 const NEXT_ASSIGNMENTS = [/[&#;]/g, /[&#;,<>()[\]{}|]/g];
 
 /** Find a short value that makes up the whole text, leaving the whitespace around it. */
@@ -112,8 +114,10 @@ class CheckpointTokenizer extends Tokenizer {
     const end = this.preprocessor.offset + 1;
     const decoded = String.fromCodePoint(codePoint);
     const previous = this.references.at(-1);
-    if (previous?.start === start) previous.decoded += decoded;
-    else this.references.push({ start, end, decoded });
+    if (previous?.start === start) {
+      previous.decoded += decoded;
+      previous.end = end;
+    } else this.references.push({ start, end, decoded });
     super._flushCodePointConsumedAsCharacterReference(codePoint);
   }
 }
@@ -322,7 +326,7 @@ function credentialForms(match: string, delimited = false): string[] {
     }
   }
   // Part of a mask is not a credential.
-  return [...forms].filter(form => !REDACTED.includes(form));
+  return [...forms].filter(form => !REDACTED.includes(form) && (form === match || form.length <= MAX_DERIVED_FORM_LENGTH));
 }
 
 /**
@@ -954,7 +958,9 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       if (controlsOnly ? pending.location!.startOffset !== 0 : fragment && !field) return;
       truncatedFieldStart = pending.location!.startOffset + 1 + pending.tagName.length;
       if (field) context.sensitiveFields.present = true;
+      const sensitive = isSensitiveFormField(pending, pending.attrs.find(attr => attr.name === 'type')?.value.toLowerCase() ?? '');
       for (const { name, value } of pending.attrs) {
+        if (sensitive && name === 'value' && value) context.formValues.add(value);
         rememberAttribute(name, value);
         scanMarkupCredentials(value, context);
       }
