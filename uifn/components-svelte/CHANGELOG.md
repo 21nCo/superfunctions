@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Update exact UIfn dependency pins for the styling hooks on headless parts.
+
 ## 0.0.43
 
 - Update dependency pins for the controlled Toast list in @uifn/core.

@@ -1,0 +1,58 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { compile } from 'svelte/compiler';
+import { tick } from 'svelte';
+import { afterEach, expect, it } from 'vitest';
+import catalog from '../../catalog/generated/catalog.json';
+import { stylingHooksMarkdown } from '../../catalog/src/styling-hooks.mjs';
+import StylingHooksExample from './fixtures/StylingHooksExample.svelte';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const source = readFileSync(path.join(here, 'fixtures/StylingHooksExample.svelte'), 'utf8');
+const guide = readFileSync(path.join(here, '../../docs/content/docs/theming.md'), 'utf8');
+
+afterEach(() => {
+  cleanup();
+  document.head.querySelector('style[data-example]')?.remove();
+});
+
+it('is the example the theming guide shows', () => {
+  expect(guide).toContain(`\`\`\`svelte\n${source.replace('../../lib/index.js', '@uifn/svelte')}\`\`\``);
+});
+
+it('keeps the checked-in styling hooks reference in sync with the catalog', () => {
+  const reference = readFileSync(path.join(here, '../../docs/reference/styling-hooks.md'));
+  expect(reference.equals(Buffer.from(stylingHooksMarkdown(catalog))),
+    'Run node uifn/catalog/write-styling-hooks.mjs to regenerate the reference').toBe(true);
+});
+
+it('styles a Tabs trigger and a Menu item through their attributes', async () => {
+  const { container } = render(StylingHooksExample);
+  const scope = [...container.querySelector('.settings')!.classList].find((name) => name.startsWith('svelte-'))!;
+  const { css, warnings } = compile(source, { filename: 'StylingHooksExample.svelte', cssHash: () => scope });
+  expect(warnings).toEqual([]);
+  const style = document.head.appendChild(document.createElement('style'));
+  style.dataset.example = '';
+  style.textContent = css!.code;
+
+  const profile = screen.getByRole('tab', { name: 'Profile' });
+  const billing = screen.getByRole('tab', { name: 'Billing' });
+  expect(getComputedStyle(profile).cursor).toBe('pointer');
+  expect(getComputedStyle(profile).boxShadow).not.toBe('');
+  expect(getComputedStyle(billing).boxShadow).toBe('');
+  await fireEvent.click(billing);
+  await tick();
+  expect(getComputedStyle(profile).boxShadow).toBe('');
+  expect(getComputedStyle(billing).boxShadow).not.toBe('');
+
+  const trigger = screen.getByRole('button', { name: 'Actions' });
+  expect(getComputedStyle(trigger).cursor).not.toBe('pointer');
+  await fireEvent.click(trigger);
+  await tick();
+  const [rename, remove] = screen.getAllByRole('menuitem', { hidden: true });
+  expect(getComputedStyle(rename!).paddingTop).toBe('0.375rem');
+  expect(rename!.hasAttribute('data-highlighted')).toBe(true);
+  expect(getComputedStyle(rename!).backgroundColor).not.toBe(getComputedStyle(remove!).backgroundColor);
+});

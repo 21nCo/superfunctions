@@ -41,6 +41,10 @@ export function Settings() {
 
 Every primitive supports a root import such as `@uifn/solid/accordion`; `@uifn/solid` exports the complete catalog. Prefer direct subpaths when bundle size is critical.
 
+## Styling
+
+Every rendered part carries `data-scope` (the primitive, such as `tabs`) and `data-part` (the part, such as `trigger`), and its state as `data-state` and flags such as `data-disabled` that are present only while true. Select on those from any CSS. The [theming guide](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md#style-headless-parts) has examples, and the [styling hooks reference](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/generated/styling-hooks.md) lists every part.
+
 ## Composition
 
 Root and part components accept native intrinsic props, `as`, `ref`, children, and a `render` callback. The callback receives reactive accessors for projected props, state, actions, lifecycle counters, and the internal bridge:

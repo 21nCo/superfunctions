@@ -101,6 +101,135 @@ than against class names:
 }
 ```
 
+## Style headless parts
+
+`@uifn/react`, `@uifn/svelte` and `@uifn/solid` ship no CSS. Every part they render carries two
+attributes to select it by:
+
+- `data-scope` names the component, for example `tabs` or `date-picker`;
+- `data-part` names the part, for example `trigger` or `hidden-input`.
+
+State has its own attributes. `data-state` always has a value, such as `active` or `closed`. The
+others that are on or off, such as `data-disabled` and `data-highlighted`, are there only while they
+are true, so select `[data-disabled]` and not `[data-disabled="true"]`. The
+[styling hooks reference](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/reference/styling-hooks.md)
+lists the attributes of every part.
+
+A few things to know:
+
+- Browsers give buttons and inputs their own font, so a part that renders one does not follow your
+  text. Set `font: inherit` on it, or start from `all: unset` and then add back a `:focus-visible`
+  outline.
+- A closed part has the `hidden` attribute. If you set `display` on such a part, add
+  `:not([hidden])` to the selector, or it shows while closed.
+- Popups can move to the end of `<body>` when they open. Give the content its own class instead of
+  selecting it through a wrapper on the page.
+- When one part renders another, such as a dialog trigger rendered as a `Button`, the element keeps
+  the outer part's `data-scope` and `data-part`.
+
+### Svelte
+
+Svelte scopes a component's styles to the elements in its own markup, and a part's element is in
+another component. Put the attribute selector in `:global()` behind a class of your own:
+
+```svelte
+<script lang="ts">
+  import { Menu, Tabs } from '@uifn/svelte';
+
+  const actions = [
+    { id: 'rename', textValue: 'Rename' },
+    { id: 'delete', textValue: 'Delete' },
+  ];
+</script>
+
+<div class="settings">
+  <Tabs.Root items={['profile', 'billing']} defaultValue="profile">
+    <Tabs.List aria-label="Settings">
+      <Tabs.Trigger value="profile">Profile</Tabs.Trigger>
+      <Tabs.Trigger value="billing">Billing</Tabs.Trigger>
+    </Tabs.List>
+    <Tabs.Content value="profile">Your profile</Tabs.Content>
+    <Tabs.Content value="billing">Your invoices</Tabs.Content>
+  </Tabs.Root>
+</div>
+
+<Menu.Root items={actions}>
+  <Menu.Trigger>Actions</Menu.Trigger>
+  <Menu.Positioner>
+    <Menu.Content class="settings-menu">
+      {#each actions as { id, textValue } (id)}
+        <Menu.Item value={id}>{textValue}</Menu.Item>
+      {/each}
+    </Menu.Content>
+  </Menu.Positioner>
+</Menu.Root>
+
+<style>
+  .settings :global([data-scope='tabs'][data-part='trigger']) {
+    all: unset;
+    font: inherit;
+    padding: 0.5rem 0.75rem;
+    cursor: pointer;
+  }
+
+  .settings :global([data-scope='tabs'][data-part='trigger'][data-state='active']) {
+    box-shadow: inset 0 -2px currentColor;
+  }
+
+  .settings :global([data-scope='tabs'][data-part='trigger']:focus-visible) {
+    outline: 2px solid;
+  }
+
+  /* The menu moves to the end of the body when it opens, so it has its own class. */
+  :global(.settings-menu [data-scope='menu'][data-part='item']) {
+    padding: 0.375rem 0.75rem;
+  }
+
+  :global(.settings-menu [data-scope='menu'][data-part='item'][data-highlighted]) {
+    background: #1d4ed8;
+    color: #fff;
+  }
+</style>
+```
+
+### React and Solid
+
+CSS Modules rename classes but leave attribute selectors alone, so a class on the root is enough:
+
+```css
+/* Settings.module.css */
+.tabs [data-scope="tabs"][data-part="trigger"] {
+  all: unset;
+  font: inherit;
+}
+.tabs [data-scope="tabs"][data-part="trigger"][data-state="active"] {
+  box-shadow: inset 0 -2px currentColor;
+}
+.tabs [data-scope="tabs"][data-part="trigger"]:focus-visible {
+  outline: 2px solid;
+}
+```
+
+```tsx
+import { Tabs } from "@uifn/react";
+import styles from "./Settings.module.css";
+
+export function Settings() {
+  return (
+    <Tabs.Root className={styles.tabs} items={["profile", "billing"]} defaultValue="profile">
+      <Tabs.List aria-label="Settings">
+        <Tabs.Trigger value="profile">Profile</Tabs.Trigger>
+        <Tabs.Trigger value="billing">Billing</Tabs.Trigger>
+      </Tabs.List>
+      <Tabs.Content value="profile">Your profile</Tabs.Content>
+      <Tabs.Content value="billing">Your invoices</Tabs.Content>
+    </Tabs.Root>
+  );
+}
+```
+
+In Solid, import from `@uifn/solid` and write `class` instead of `className`. The CSS stays the same.
+
 ## Built in
 
 The stylesheet also handles right-to-left layouts (`dir="rtl"`), `prefers-reduced-motion`

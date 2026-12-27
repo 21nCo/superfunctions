@@ -173,8 +173,8 @@ function applyPosition(
   }
   floating.dataset.side = result.placement.split('-')[0];
   floating.dataset.align = result.placement.split('-')[1] ?? 'center';
-  floating.dataset.referenceHidden = String(result.middleware.referenceHidden);
-  floating.dataset.escaped = String(result.middleware.escaped);
+  floating.toggleAttribute('data-reference-hidden', result.middleware.referenceHidden);
+  floating.toggleAttribute('data-escaped', result.middleware.escaped);
   floating.dataset.uifnPositioned = 'true';
   if (arrowElement && result.middleware.arrow) {
     arrowElement.style.left = result.middleware.arrow.x === undefined

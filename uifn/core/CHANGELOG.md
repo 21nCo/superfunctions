@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.44
+
+- Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
+- `@uifn/core/parts` exports `createUIFnStylingHooks` and `toUIFnStylingName`, which give these names.
+
 ## 0.0.43
 
 - Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and a toast added through `actions.add` is left alone when its id was never in the list. A removed toast that was still queued is dismissed the same way, without being shown.

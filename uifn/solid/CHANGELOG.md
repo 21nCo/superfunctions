@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.43
+
+- Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
+- Update exact UIfn dependency pins for the styling hooks on headless parts.
+
 ## 0.0.42
 
 - Update dependency pins for the controlled Toast list in @uifn/core.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.
+
 ## 0.0.43
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.
