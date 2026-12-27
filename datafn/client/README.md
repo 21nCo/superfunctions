@@ -726,7 +726,8 @@ const storage = IndexedDbStorageAdapter.createForUser(
 ```
 
 To find out whether a namespace already has a database, without creating one, use
-`probeNamespace` with the same arguments as `createForNamespace`:
+`probeNamespace` with the same first two arguments as `createForNamespace`,
+`baseDbName` and `namespace`:
 
 ```typescript
 const presence = await IndexedDbStorageAdapter.probeNamespace("my-app-db", "org-456:user-123");
