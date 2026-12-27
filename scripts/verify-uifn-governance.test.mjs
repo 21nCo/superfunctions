@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
@@ -303,17 +304,44 @@ test('a checkout without a built evidence package builds it, also for processes 
     symlinkSync(path.resolve('node_modules', installed), path.join(checkout, 'node_modules', installed), 'junction');
   }
   const script = path.join(checkout, 'scripts/verify-uifn-governance.mjs');
-  cpSync('scripts/verify-uifn-governance.mjs', script);
+  // Node 18.17 and 18.18 have no import.meta.resolve.
+  const [shebang, ...lines] = readFileSync('scripts/verify-uifn-governance.mjs', 'utf8').split('\n');
+  writeFileSync(script, [shebang, 'import.meta.resolve = undefined;', ...lines].join('\n'));
 
   const run = promisify(execFile);
   const reports = await Promise.all([1, 2].map(() => run(process.execPath, [script])));
   for (const { stdout } of reports) assert.equal(JSON.parse(stdout).ok, true, stdout);
   assert.deepEqual(readdirSync(packageDirectory).sort(), ['dist', 'package.json', 'src', 'tsconfig.json']);
+
+  const { validateEvidence: validateInCheckout } = await import(pathToFileURL(script).href);
+  assert.deepEqual(validateInCheckout(completeEvidence(), { now: evidenceNow, artifactRoot: checkout }).map((entry) => entry.code), ['UIFN_EVIDENCE_ARTIFACT_MISMATCH']);
 });
 
 test('an artifact hash listed twice stays valid', () => {
   const evidence = completeEvidence((record) => { record.source.artifactHashes.push({ ...record.source.artifactHashes[0] }); });
   assert.deepEqual(codesOf(evidence), []);
+});
+
+test('an artifact hash path keeps every relative spelling the uifn contract allows', () => {
+  for (const spelling of ['./reports/result.json', 'reports/./result.json', '././result.json', 'reports\\result.json']) {
+    assert.deepEqual(codesOf(completeEvidence((record) => { record.source.artifactHashes[0].path = spelling; })), [], spelling);
+  }
+  const outside = completeEvidence((record) => { record.source.artifactHashes[0].path = './../result.json'; });
+  assert.deepEqual(codesOf(outside), ['UIFN_EVIDENCE_MALFORMED']);
+});
+
+test('a class window across a leap second is counted in plain milliseconds', () => {
+  const policy = { evidenceExpiryHours: { governance: 1 } };
+  const now = '2016-12-31T23:00:00Z';
+  const expiringAt = (expiresAt) => completeEvidence((record) => {
+    record.timing = { ...record.timing, startedAt: now, completedAt: now };
+    record.expiresAt = expiresAt;
+  });
+  assert.deepEqual(codesOf(expiringAt('2017-01-01T00:00:00Z'), { now, policy }), []);
+  assert.deepEqual(validateEvidence(expiringAt('2017-01-01T00:00:01Z'), { now, policy }), [
+    { code: 'UIFN_EVIDENCE_STALE', expiresAt: '2017-01-01T00:00:01Z', reason: 'evidence-class-expiry-policy', maximumExpiresAt: '2017-01-01T00:00:00.000Z' },
+  ]);
+  assert.deepEqual(codesOf(expiringAt('2016-12-31T23:59:60Z'), { now, policy }), ['UIFN_EVIDENCE_MALFORMED']);
 });
 
 test('expiry is compared in whole milliseconds', () => {
@@ -400,6 +428,17 @@ test('expectedCommit binds evidence to one commit', () => {
   }
 });
 
+/** Links a file, or returns false on Windows accounts that may not create file symlinks. */
+function symlinkFile(target, link) {
+  try {
+    symlinkSync(target, link);
+    return true;
+  } catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') return false;
+    throw error;
+  }
+}
+
 test('artifactRoot re-hashes every artifact', (t) => {
   const artifactRoot = mkdtempSync(path.join(tmpdir(), 'uifn-evidence-artifacts-'));
   t.after(() => rmSync(artifactRoot, { recursive: true, force: true }));
@@ -419,8 +458,11 @@ test('artifactRoot re-hashes every artifact', (t) => {
   assert.deepEqual(codesOf(evidence, { artifactRoot, expectedCommit: 'b'.repeat(40) }), ['UIFN_EVIDENCE_COMMIT_MISMATCH', 'UIFN_EVIDENCE_ARTIFACT_MISMATCH']);
   rmSync(second);
   assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), mismatch('EVIDENCE_ARTIFACT_MISSING'));
-  symlinkSync(path.join(artifactRoot, names[0]), second);
-  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), mismatch('EVIDENCE_ARTIFACT_SYMLINK'));
+  if (symlinkFile(path.join(artifactRoot, names[0]), second)) {
+    assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), mismatch('EVIDENCE_ARTIFACT_SYMLINK'));
+  } else {
+    t.diagnostic('symlinked artifact not checked: this account may not create file symlinks');
+  }
 
   for (const invalid of ['relative', path.join(artifactRoot, 'absent'), null]) {
     assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot: invalid }), [

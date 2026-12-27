@@ -3,8 +3,12 @@
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// import.meta.resolve would need Node 18.19; the repository supports 18.17.
+const { resolve: resolvePackage } = createRequire(import.meta.url);
 
 /**
  * Builds the workspace package when it has no build yet: npm ci does not build it, and this file and its test also run
@@ -12,7 +16,7 @@ import { fileURLToPath } from 'node:url';
  * half of one.
  */
 function buildMissingEvidencePackage() {
-  const dist = path.dirname(fileURLToPath(import.meta.resolve('@superfunctions/evidence')));
+  const dist = path.join(path.dirname(resolvePackage('@superfunctions/evidence/package.json')), 'dist');
   if (existsSync(path.join(dist, 'index.js'))) return;
   const output = `${dist}-${process.pid}`;
   try {
@@ -37,7 +41,7 @@ try {
   buildMissingEvidencePackage();
   ({ validateEvidenceRecord } = await import('@superfunctions/evidence'));
 } catch (error) {
-  if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+  if (!['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(error?.code)) throw error;
   validateEvidenceRecord = () => {
     throw new Error('Build @superfunctions/evidence first: npm run build --workspace=@superfunctions/evidence', { cause: error });
   };
@@ -406,10 +410,16 @@ function toMilliseconds(dateTime) {
   return typeof dateTime === 'string' ? dateTime.replace(/(\.\d{3})\d+/, '$1') : dateTime;
 }
 
-/** Drops an artifact hash that repeats an earlier one exactly: uifn allows that, the package wants each path once. */
-function withoutRepeats(artifactHashes) {
+/**
+ * Spells artifact hash paths the one way the package accepts: uifn also allows "./", "/./" and backslashes. An entry
+ * that repeats an earlier one is dropped, because the package wants each path once.
+ */
+function toArtifactHashes(entries) {
+  const spelled = entries.map((entry) => (
+    isObject(entry) && typeof entry.path === 'string' ? { ...entry, path: path.posix.normalize(entry.path.replaceAll('\\', '/')) } : entry
+  ));
   const isSame = (left, right) => isObject(left) && isObject(right) && left.path === right.path && left.sha256 === right.sha256;
-  return artifactHashes.filter((entry, index) => artifactHashes.findIndex((other) => other === entry || isSame(other, entry)) === index);
+  return spelled.filter((entry, index) => spelled.findIndex((other) => other === entry || isSame(other, entry)) === index);
 }
 
 /** The generic @superfunctions/evidence record (format v1) inside a uifn record. */
@@ -418,7 +428,7 @@ function toEvidenceRecord(evidence) {
   if (isObject(source)) {
     source = { ...source };
     delete source.definitionSha256;
-    if (Array.isArray(source.artifactHashes)) source.artifactHashes = withoutRepeats(source.artifactHashes);
+    if (Array.isArray(source.artifactHashes)) source.artifactHashes = toArtifactHashes(source.artifactHashes);
   }
   if (isObject(environment)) {
     // Phase 19 records name their verifier here and list no tools, so only the members below are projected.
@@ -454,7 +464,8 @@ const verifyEvidenceSource = `
 `;
 
 function verifyEvidenceSync(record, options) {
-  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', verifyEvidenceSource, import.meta.resolve('@superfunctions/evidence/node')], {
+  const nodeEntry = pathToFileURL(resolvePackage('@superfunctions/evidence/node')).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', verifyEvidenceSource, nodeEntry], {
     input: JSON.stringify({ record, options }),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -479,13 +490,9 @@ function hasMalformedProfile(evidence) {
     || counts.total !== counts.passed + counts.failed + counts.blocked + counts.skipped + counts.notApplicable;
 }
 
-function staleByClassPolicy(evidence, maximumExpiresAt) {
-  return issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt, reason: 'evidence-class-expiry-policy', ...(maximumExpiresAt && { maximumExpiresAt }) });
-}
-
 /** Maps the package's failures to uifn codes, grouped so validateEvidence can report them in uifn's order. */
 function toUifnFailures(shared, evidence, options) {
-  const mapped = { missingMembers: [], malformed: false, expiryMalformed: false, optionsInvalid: false, stale: [], unmet: [], mismatches: [] };
+  const mapped = { missingMembers: [], malformed: false, expiryMalformed: false, optionsInvalid: false, exceedsPolicy: false, stale: [], unmet: [], mismatches: [] };
   for (const { code, path: member, detail } of shared) {
     if (code.startsWith('EVIDENCE_ARTIFACT_')) {
       mapped.mismatches.push(issue('UIFN_EVIDENCE_ARTIFACT_MISMATCH', { reason: code, artifact: detail.artifact }));
@@ -496,7 +503,7 @@ function toUifnFailures(shared, evidence, options) {
         mapped.stale.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
         break;
       case 'EVIDENCE_EXPIRY_EXCEEDS_POLICY':
-        mapped.stale.push(staleByClassPolicy(evidence, detail.maximumExpiresAt));
+        mapped.exceedsPolicy = true;
         break;
       case 'EVIDENCE_DIRTY':
         mapped.unmet.push(issue('UIFN_EVIDENCE_DIRTY'));
@@ -548,7 +555,6 @@ export function validateEvidence(evidence, options = {}) {
     // Without the option the record's own commit is expected; a malformed one is reported below, whatever is expected.
     expectedCommit: options.expectedCommit === undefined ? ownCommit : options.expectedCommit,
     now,
-    // The package takes only positive windows; the others are handled below.
     expiryPolicy: windowHours > 0 ? { [evidence.evidenceClass]: windowHours } : {},
   };
   const record = toEvidenceRecord(evidence);
@@ -556,13 +562,21 @@ export function validateEvidence(evidence, options = {}) {
     ? validateEvidenceRecord(record, sharedOptions)
     : verifyEvidenceSync(record, { ...sharedOptions, artifactRoot: options.artifactRoot })).failures;
 
-  const { missingMembers, malformed, expiryMalformed, optionsInvalid, stale, unmet, mismatches } = toUifnFailures(shared, evidence, options);
+  const { missingMembers, malformed, expiryMalformed, optionsInvalid, exceedsPolicy, stale, unmet, mismatches } = toUifnFailures(shared, evidence, options);
 
   const completedAt = new Date(evidence.timing?.completedAt).getTime();
   const expiresAt = new Date(evidence.expiresAt).getTime();
-  if (windowHours <= 0 && expiresAt > completedAt + windowHours * 60 * 60 * 1000) {
-    const maximumExpiry = new Date(completedAt + windowHours * 60 * 60 * 1000);
-    stale.push(staleByClassPolicy(evidence, Number.isFinite(maximumExpiry.getTime()) ? maximumExpiry.toISOString() : undefined));
+  // A Date has no leap second, so uifn cannot place a record that completes or expires in one.
+  const expiryUndecided = expiryMalformed || !Number.isFinite(completedAt) || !Number.isFinite(expiresAt);
+  // The package takes only positive windows and counts leap seconds in them; uifn's windows are plain milliseconds.
+  const maximumExpiry = completedAt + windowHours * 60 * 60 * 1000;
+  if ((exceedsPolicy || windowHours <= 0) && expiresAt > maximumExpiry) {
+    const maximumExpiryDate = new Date(maximumExpiry);
+    stale.push(issue('UIFN_EVIDENCE_STALE', {
+      expiresAt: evidence.expiresAt,
+      reason: 'evidence-class-expiry-policy',
+      ...(Number.isFinite(maximumExpiryDate.getTime()) && { maximumExpiresAt: maximumExpiryDate.toISOString() }),
+    }));
   }
   let malformedReason;
   if (!policyKeys) malformedReason = 'evidence-class-unknown';
@@ -574,8 +588,8 @@ export function validateEvidence(evidence, options = {}) {
   const failures = [...missingMembers];
   if (malformed || hasMalformedProfile(evidence)) failures.push(malformedFailure);
   if (!Array.isArray(evidence.signatures) || evidence.signatures.length === 0) failures.push(issue('UIFN_EVIDENCE_UNSIGNED'));
-  if (malformedReason || expiryMalformed) failures.push(malformedFailure);
-  if (hasClassWindow && !expiryMalformed) failures.push(...stale);
+  if (malformedReason || expiryUndecided) failures.push(malformedFailure);
+  if (hasClassWindow && !expiryUndecided) failures.push(...stale);
   failures.push(...unmet);
   const counts = evidence.counts ?? {};
   if (evidence.status === 'passed' && (counts.failed > 0 || counts.blocked > 0 || counts.skipped > 0 || counts.notApplicable > 0 || counts.passed !== counts.total)) {
