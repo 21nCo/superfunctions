@@ -1,8 +1,8 @@
 import { OAuthError, requireParam } from '../http.js';
 import { verifyS256 } from '../pkce.js';
-import { allowsStoredRedirectUri } from '../registration/metadata.js';
-import { REGISTERED_CLIENT_ID_PREFIX } from '../registration/store.js';
-import type { OAuthProviderRuntime } from '../runtime.js';
+import { isMetadataDocumentClientId } from '../registration/document.js';
+import { allowsStoredRedirectUri, redirectPolicyOf } from '../registration/metadata.js';
+import { LOCALHOST_ORIGIN, type OAuthProviderRuntime } from '../runtime.js';
 import {
   claimCode,
   findCode,
@@ -16,6 +16,30 @@ import type { OAuthProviderClient } from '../types.js';
 
 function invalidGrant(description: string): OAuthError {
   return new OAuthError('invalid_grant', description);
+}
+
+/**
+ * Revokes the grant of a spent code (RFC 6749 4.1.2) presented for a metadata
+ * document client that does not resolve now, with the redirect_uri and
+ * code_verifier the code is bound to. It never issues anything. A request
+ * with client credentials is not one of such a public client.
+ */
+export async function revokeSpentCodeOfUnresolvedClient(
+  runtime: OAuthProviderRuntime,
+  request: Request,
+  params: Map<string, string>
+): Promise<void> {
+  const [clientId, code, verifier] = ['client_id', 'code', 'code_verifier'].map((name) => params.get(name));
+  if (params.get('grant_type') !== 'authorization_code' || !clientId || !code || !verifier ||
+    !isMetadataDocumentClientId(clientId) || runtime.findClient(clientId) ||
+    request.headers.has('authorization') || params.has('client_secret')) {
+    return;
+  }
+  const record = await findCode(runtime.store, code);
+  if (record?.consumedAt && record.clientId === clientId && params.get('redirect_uri') === record.redirectUri &&
+    verifyS256(verifier, record.codeChallenge)) {
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', runtime.now());
+  }
 }
 
 /**
@@ -53,13 +77,15 @@ export async function exchangeAuthorizationCode(
     await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
   }
-  // A dynamically registered client keeps an opt-in redirect form only while
-  // the redirect policy allows it, also for a code issued before the change.
+  // A self-registered client keeps an opt-in redirect form only while its
+  // redirect policy allows it, also for a code issued before the change.
   // Checked after replay revocation, which a spent code still triggers.
-  // A configured client wins over a registered one of the same ID (see
-  // `withClientRegistration`), so the prefix alone does not make it dynamic.
-  if (client.clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`) && !runtime.findClient(client.clientId) &&
-    !allowsStoredRedirectUri(record.redirectUri, runtime.config.registration?.redirectPolicy)) {
+  // A configured client wins over a self-registered one of the same ID (see
+  // `withClientRegistration`), so the ID alone does not make it one. But no
+  // configured client can list an `http://localhost` URI: a code for one was
+  // issued to a self-registered client, whose policy still decides.
+  if ((!runtime.findClient(client.clientId) || LOCALHOST_ORIGIN.test(record.redirectUri)) &&
+    !allowsStoredRedirectUri(record.redirectUri, redirectPolicyOf(runtime.config.registration, client.clientId))) {
     throw invalidGrant('redirect_uri is no longer allowed for this client');
   }
   if (record.expiresAt.getTime() <= now.getTime()) {
