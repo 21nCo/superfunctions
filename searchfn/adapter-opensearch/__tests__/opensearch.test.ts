@@ -1,26 +1,18 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { runConformanceSuite } from "@searchfn/adapter-contracts/testing";
+import { engineAnswers, runFilteredScoreSuite } from "../../adapter-elasticsearch/__tests__/filtered-scores";
 import { OpenSearchAdapter } from "../src/index";
 
 const OPENSEARCH_URL = process.env.SEARCHFN_OS_URL ?? "http://localhost:9201";
 
 let testCounter = 0;
 
-async function canConnect(url: string): Promise<boolean> {
-  try {
-    const response = await fetch(url, { method: "GET" });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
 describe("OpenSearchAdapter integration", () => {
   let available = false;
   let adapter: OpenSearchAdapter;
 
   beforeAll(async () => {
-    available = await canConnect(OPENSEARCH_URL);
+    available = await engineAnswers(OPENSEARCH_URL);
     if (!available) {
       console.warn("OpenSearch not available, skipping integration tests");
     }
@@ -152,7 +144,7 @@ describe("OpenSearchAdapter integration conformance", () => {
   let prefixCounter = 0;
 
   beforeAll(async () => {
-    available = await canConnect(OPENSEARCH_URL);
+    available = await engineAnswers(OPENSEARCH_URL);
   });
 
   // Includes the versioned-write cases, which run the adapter's Painless scripts on the cluster.
@@ -173,6 +165,17 @@ describe("OpenSearchAdapter integration conformance", () => {
     },
   });
 });
+
+const openSearchAnswers = await engineAnswers(OPENSEARCH_URL);
+for (const versionedWrites of [true, false]) {
+  runFilteredScoreSuite({
+    name: `OpenSearchAdapter with versionedWrites ${versionedWrites}`,
+    url: OPENSEARCH_URL,
+    available: openSearchAnswers,
+    create: (indexPrefix) =>
+      new OpenSearchAdapter({ node: OPENSEARCH_URL, indexPrefix, versionedWrites, requestTimeoutMs: 10_000 }),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // OpenSearch adapter unit tests for prefix support (ADP-004 / TV-CAP-001)
