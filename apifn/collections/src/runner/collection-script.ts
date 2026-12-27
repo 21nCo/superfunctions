@@ -1,16 +1,23 @@
-import type { CookieJar } from "../types.js";
+import type { AssertionResult, CookieJar } from "../types.js";
+import { decodeAssertionFrame } from "./assertion-transport.js";
+import { createMeter, encodeGraph } from "./response-transport.js";
 import { executePreRequestScript, SCRIPT_TIMEOUT_MS } from "./script-sandbox.js";
-import type { ExecutePreRequestScriptOptions, ScriptExecutionError } from "./script-sandbox.js";
+import type { ExecutePreRequestScriptOptions, ExecuteTestScriptOptions, ScriptExecutionError } from "./script-sandbox.js";
 import {
   LATE_COOKIE_CALL,
+  boundedTestError,
   decodeScriptArgument,
   decodeScriptRequest,
   encodeScriptRequest,
   scriptErrorMessage,
   type CookieReply,
+  type PreRequestWorkerInput,
   type ScriptWorkerInput,
   type ScriptWorkerMessage,
   type ScriptWorkerResult,
+  type TestWorkerFeedMessage,
+  type TestWorkerInput,
+  type TestWorkerResult,
 } from "./script-worker-protocol.js";
 import { getScriptWorkerUrl } from "./script-worker-url.js";
 
@@ -36,19 +43,36 @@ type WorkerThreads = typeof import("node:worker_threads");
  * throw once the call has ended or its deadline has passed.
  */
 type ScriptFeed = (send: (message: unknown) => void, turn: () => Promise<void>) => Promise<void>;
+type ReceiveAssertions = (frame: Uint8Array) => void;
 
 /**
  * Runs one script worker until its result, a failure or the deadline in `input`, and always terminates it.
  * A `feed` that fails before the deadline ends the call with its error. The worker starts before this
  * function first yields, so state the caller captured together with `input` matches what the worker receives.
  */
+export function runScriptWorker(
+  workerThreads: WorkerThreads,
+  entry: URL,
+  input: TestWorkerInput,
+  cookies: undefined,
+  feed: ScriptFeed,
+  receiveAssertions: ReceiveAssertions,
+): Promise<TestWorkerResult>;
+export function runScriptWorker(
+  workerThreads: WorkerThreads,
+  entry: URL,
+  input: PreRequestWorkerInput,
+  cookies?: CookieJar,
+  feed?: ScriptFeed,
+): Promise<ScriptWorkerResult>;
 export async function runScriptWorker(
   workerThreads: WorkerThreads,
   entry: URL,
-  input: Omit<ScriptWorkerInput, "cookieSignal">,
+  input: PreRequestWorkerInput | TestWorkerInput,
   cookies?: CookieJar,
   feed?: ScriptFeed,
-): Promise<ScriptWorkerResult> {
+  receiveAssertions?: ReceiveAssertions,
+): Promise<ScriptWorkerResult | TestWorkerResult> {
   const { deadline, timeoutMs } = input;
   const signal = cookies && new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const worker = new workerThreads.Worker(entry, {
@@ -59,8 +83,8 @@ export async function runScriptWorker(
   let timer: NodeJS.Timeout | undefined;
   let settled = false;
   try {
-    return await new Promise<ScriptWorkerResult>((resolve, reject) => {
-      let completed: ScriptWorkerResult | undefined;
+    return await new Promise<ScriptWorkerResult | TestWorkerResult>((resolve, reject) => {
+      let completed: ScriptWorkerResult | TestWorkerResult | undefined;
       let endedByRefusal = false;
       const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
       // A result received in time is kept even while the worker is still flushing output.
@@ -106,8 +130,15 @@ export async function runScriptWorker(
           if (performance.now() >= deadline) reachDeadline();
         } else if (performance.now() >= deadline) {
           reachDeadline();
-        } else if (message.kind === "result") {
-          completed = message;
+        } else if (message.kind === "result" || message.kind === "test-result") {
+          if ((message.kind === "test-result") === Boolean(input.tests)) completed = message;
+          else reject(new Error("Unexpected collection script result"));
+        } else if (message.kind === "assertions" && receiveAssertions && !completed) {
+          try {
+            receiveAssertions(message.assertions);
+          } catch (error) {
+            reject(error);
+          }
         } else if (message.kind === "error") {
           reject(new Error(message.error));
         } else if (message.kind === "cookie" && cookies && signal) {
@@ -179,5 +210,51 @@ export async function executeCollectionPreRequestScript(
     return result.error ? { error: result.error } : {};
   } catch (error) {
     return { error: { message: `Pre-request script failed: ${scriptErrorMessage(error)}` } };
+  }
+}
+
+/** Runs tests with bounded input and assertions. Only the assertions and error are returned. */
+export async function executeCollectionTestScript(
+  options: ExecuteTestScriptOptions,
+): Promise<{ error?: ScriptExecutionError }> {
+  const { assertionResults } = options;
+  try {
+    // Read the source once, before any await, and launch that same string.
+    const { code, req, res, env, timeoutMs = SCRIPT_TIMEOUT_MS } = options;
+    if (typeof code !== "string") throw new TypeError("Test script source must be text");
+    const source = createMeter("Test script source");
+    source.reserve(code.length);
+    source.spend(Buffer.byteLength(code));
+
+    const { status, responseTime } = res;
+    if (typeof status !== "number" || typeof responseTime !== "number" || !Number.isFinite(timeoutMs)) {
+      throw new TypeError("Invalid test script response metadata or timeout");
+    }
+    const workerThreads = await import("node:worker_threads").catch(() => undefined);
+    if (typeof workerThreads?.Worker !== "function") throw new Error("Collection test scripts require worker threads");
+    const entry = new URL(await getScriptWorkerUrl());
+    const input = { code, tests: { status, responseTime }, timeoutMs, deadline: performance.now() + timeoutMs };
+    const feed: ScriptFeed = async (send, turn) => {
+      const { roots } = await encodeGraph(
+        [res.headers, res.body, req, env],
+        (ops) => send({ kind: "ops", ops } satisfies TestWorkerFeedMessage),
+        turn,
+      );
+      send({ kind: "end", roots } satisfies TestWorkerFeedMessage);
+    };
+    const assertionChunks: AssertionResult[][] = [];
+    const assertionsBudget = createMeter("Assertion results");
+    const result = await runScriptWorker(workerThreads, entry, input, undefined, feed, (frame) => {
+      if (!(frame instanceof Uint8Array)) throw new TypeError("Invalid collection script assertion frame");
+      assertionsBudget.spend(frame.byteLength);
+      assertionChunks.push(decodeAssertionFrame(frame));
+    });
+    // Only publish assertions after the worker delivered its terminal result in time.
+    for (const chunk of assertionChunks) assertionResults.push(...chunk);
+    return result.error ? { error: result.error } : {};
+  } catch (error) {
+    const message = boundedTestError(`Test script failed: ${scriptErrorMessage(error)}`);
+    assertionResults.push({ name: "script execution", passed: false, error: message });
+    return { error: { message } };
   }
 }

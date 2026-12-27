@@ -1,8 +1,11 @@
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
-import type { CookieJar } from "../types.js";
-import { executePreRequestScript } from "./script-sandbox.js";
+import type { AssertionResult, CookieJar } from "../types.js";
+import { assertionFrames } from "./assertion-transport.js";
+import { applyTransportOps, resolveTransportValue } from "./response-transport.js";
+import { executePreRequestScript, executeTestScript, type ScriptRequestContext, type ScriptResponseContext } from "./script-sandbox.js";
 import {
   LATE_COOKIE_CALL,
+  boundedTestError,
   decodeScriptRequest,
   encodeScriptArgument,
   encodeScriptRequest,
@@ -10,6 +13,8 @@ import {
   type CookieReply,
   type ScriptWorkerInput,
   type ScriptWorkerMessage,
+  type TestWorkerFeedMessage,
+  type TestWorkerInput,
 } from "./script-worker-protocol.js";
 
 if (!parentPort) throw new Error("Collection script workers require a parent port");
@@ -57,7 +62,7 @@ function createCookieProxy(signal: Int32Array, deadline: number): CookieJar {
 }
 
 async function run(): Promise<void> {
-  const input = workerData as ScriptWorkerInput;
+  if (input.tests) return runTests(input);
   const { code, env, cookieSignal, deadline, timeoutMs } = input;
   const req = decodeScriptRequest(input);
   const originalHeaders = req.headers;
@@ -66,8 +71,45 @@ async function run(): Promise<void> {
   finish({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error });
 }
 
+function receiveGraph(): Promise<unknown[]> {
+  const objects: object[] = [];
+  const texts: string[][] = [];
+  return new Promise((resolve, reject) => {
+    function receive(message: TestWorkerFeedMessage) {
+      try {
+        if (message.kind === "ops") {
+          applyTransportOps(objects, message.ops, texts);
+          return;
+        }
+        if (message.kind !== "end" || message.roots.length !== 4) throw new TypeError("Invalid test script input");
+        port.off("message", receive);
+        resolve(message.roots.map((root) => resolveTransportValue(objects, root, texts)));
+      } catch (error) {
+        port.off("message", receive);
+        reject(error);
+      }
+    }
+    port.on("message", receive);
+  });
+}
+
+async function runTests({ code, timeoutMs, tests }: TestWorkerInput): Promise<void> {
+  const [headers, body, req, env] = await receiveGraph();
+  const assertionResults: AssertionResult[] = [];
+  const res: ScriptResponseContext = { ...tests, headers: headers as ScriptResponseContext["headers"], body };
+  const { error } = await executeTestScript({
+    code, timeoutMs, res, req: req as ScriptRequestContext, env: env as Record<string, string>, assertionResults,
+  });
+  for (const assertions of assertionFrames(assertionResults)) {
+    port.postMessage({ kind: "assertions", assertions } satisfies ScriptWorkerMessage);
+  }
+  finish({ kind: "test-result", error: error && { message: boundedTestError(error.message) } });
+}
+
+const input = workerData as ScriptWorkerInput;
 void run()
   .catch((error) => {
-    finish({ kind: "error", error: scriptErrorMessage(error) });
+    const message = scriptErrorMessage(error);
+    finish({ kind: "error", error: input.tests ? boundedTestError(message) : message });
   })
   .finally(() => port.close());
