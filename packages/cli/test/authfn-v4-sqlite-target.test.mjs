@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Kysely, SqliteDialect } from 'kysely';
-import { pgSchema } from 'drizzle-orm/pg-core';
+import { alias, integer as pgInteger, pgSchema, text as pgText } from 'drizzle-orm/pg-core';
 import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
 import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
 import { postgresMarkerFixture, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
@@ -141,6 +141,54 @@ test('PostgreSQL selects the same Prisma delegate and configured Drizzle registr
   });
   const [token] = await introspectPostgresMigrationTables(db, resolution.schema, [target], adapter, [], resolution);
   assert.deepEqual([token.schema, token.name], [schema, tokenTable]);
+});
+
+function postgresDrizzleFixture(target, mapping) {
+  const schema = pgSchema('Tenant.OAuth');
+  const db = { query: postgresMarkerFixture({ siblings: [{ schema: schema.schemaName, name: target.name }] }) };
+  const adapter = { type: 'drizzle', drizzle: { dialect: 'postgres', ...mapping(schema) } };
+  return { db, adapter, async introspect() {
+    const resolution = await resolvePostgresMigrationTarget(db, [target.name], {
+      verifyCandidates: false, requireBatchAnchor: false, anchors: [target.name], pendingTables: [target], adapter,
+    });
+    return introspectPostgresMigrationTables(db, resolution.schema, [target], adapter, [], resolution);
+  } };
+}
+
+test('PostgreSQL refuses Drizzle aliases as application or tracker tables', async (t) => {
+  const model = tokenSchema.modelName;
+  const target = { name: tokenTable, model, namespace, token: true, declared: true };
+  const { adapter, db, introspect } = postgresDrizzleFixture(target, (schema) => ({
+    namespace: { enabled: true, name: 'tenant' },
+    schema: { [`tenant_${model}`]: alias(schema.table('test_tokens', {}), tokenTable) },
+    schemaVersionsTable: alias(schema.table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }), 'test_tracker_alias'),
+  }));
+  await t.test('application table', async () => {
+    await assert.rejects(introspect(), /expected an unaliased table/);
+  });
+  await t.test('version tracker', async () => {
+    await assert.rejects(resolvePostgresVersionTracker(db, adapter), /expected an unaliased table/);
+  });
+});
+
+test('PostgreSQL resolves an application model through the registry even if it has the tracker model name', async () => {
+  const target = { name: 'test_app_versions', model: tracker, namespace: 'test_sibling' };
+  const { adapter, db, introspect } = postgresDrizzleFixture(target, (schema) => ({
+    namespace: { enabled: true, name: 'tenant' },
+    schema: { [`tenant_${target.model}`]: schema.table(target.name, {}) },
+    schemaVersionsTable: schema.table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }),
+  }));
+  const tables = await introspect();
+  assert.ok(tables.some(({ name }) => name === target.name));
+  assert.equal((await resolvePostgresVersionTracker(db, adapter)).table, tracker);
+});
+
+test('SQLite checks the application registry when a model has the tracker model name', async (t) => {
+  const { db } = fixture(t, { version: 0 });
+  db.exec('CREATE TABLE test_app_versions (id TEXT PRIMARY KEY)');
+  const adapter = drizzle({ [tracker]: sqliteTable('test_app_versions', { id: text('id').primaryKey() }) });
+  const library = { ...auth, tables: [{ modelName: tracker }] };
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, library, 0), /main\.test_app_versions already exists/);
 });
 
 test('3. resolution uses the persistent table and refuses a TEMP shadow of the token table or tracker', async (t) => {

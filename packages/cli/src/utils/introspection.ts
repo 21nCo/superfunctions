@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
 import type { AdapterConfig, DrizzleConfig, PrismaConfig } from '../index.js';
-import { drizzleModelDefinition, drizzleRegistryKey, prismaDelegateModel, SCHEMA_VERSIONS_MODEL } from './adapter-helper.js';
+import { drizzleRegistryKey, drizzleRegistryModel, isDrizzleTableAlias, prismaDelegateModel } from './adapter-helper.js';
 import type { PostgresMarkerCatalog, PostgresSchemaObject } from './authfn-marker-schema.js';
 import { sqliteQuery } from './authfn-v4-sqlite-target.js';
 
@@ -291,7 +291,10 @@ async function postgresTrackerDefinition(config: AdapterConfig) {
     if (!label.includes(' as ') && names.length === 2) [schema, table] = names.map((name) => name.trim());
   } else if (config.type === 'drizzle' && config.drizzle?.schemaVersionsTable) {
     const { getTableConfig } = await import('drizzle-orm/pg-core');
-    const definition = drizzleModelDefinition(config.drizzle, SCHEMA_VERSIONS_MODEL);
+    const definition = config.drizzle.schemaVersionsTable;
+    if (isDrizzleTableAlias(definition)) {
+      throw new Error('Cannot verify PostgreSQL Drizzle schema version tracker: expected an unaliased table in adapter.drizzle.schemaVersionsTable.');
+    }
     ({ schema, name: table } = getTableConfig(definition));
     namespace = definition.namespace.name;
     version = definition.version.name;
@@ -632,14 +635,18 @@ async function drizzlePostgresModel(
   const registry = config.schema ?? {};
   const runtimeKey = drizzleRegistryKey(config, model);
   const isNamespaced = (key: string) => key.endsWith(model) && key.slice(0, -model.length).includes('default');
-  const definition = drizzleModelDefinition(config, model);
+  const definition = drizzleRegistryModel(config, model);
   if (is(definition, PgTable)) {
+    // Drizzle's metadata names the alias, but a SELECT reads the underlying relation.
+    if (isDrizzleTableAlias(definition)) {
+      throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: expected an unaliased table at ${runtimeKey}.`);
+    }
     const table = getTableConfig(definition);
     if (!config.namespace) {
       // Without runtime namespace settings, a competing default key makes the mapping ambiguous.
       for (const [key, entry] of Object.entries(registry)) {
         if (!isNamespaced(key)) continue;
-        if (!is(entry, PgTable)) throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: unsupported definition at ${key}. Expected a table at ${schema}.${name}.`);
+        if (!is(entry, PgTable) || isDrizzleTableAlias(entry)) throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: unsupported definition at ${key}. Expected a table at ${schema}.${name}.`);
         const alternative = getTableConfig(entry);
         if (alternative.schema !== table.schema || alternative.name !== table.name) {
           throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: ${runtimeKey} maps to ${table.schema ?? 'search_path'}.${table.name}, while ${key} maps to ${alternative.schema ?? 'search_path'}.${alternative.name}. Remove the ambiguous runtime mapping and retry.`);

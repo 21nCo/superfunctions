@@ -1,6 +1,6 @@
 import type { AdapterConfig } from '../index.js';
 import {
-  drizzleModelDefinition, drizzleRegistryKey, drizzleTableIdentifiers,
+  drizzleRegistryKey, drizzleRegistryModel, drizzleTableIdentifiers,
   SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel,
 } from './adapter-helper.js';
 import { OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL } from './authfn-marker-schema.js';
@@ -33,8 +33,8 @@ export function sqliteQuery(db: any) {
 }
 
 function invalidDrizzleIdentifier(config: AdapterConfig['drizzle']): string | undefined {
-  const tracker = drizzleTableIdentifiers(drizzleModelDefinition(config, SCHEMA_VERSIONS_MODEL));
-  const token = drizzleTableIdentifiers(drizzleModelDefinition(config, OAUTH_TOKEN_MODEL));
+  const tracker = drizzleTableIdentifiers(config?.schemaVersionsTable);
+  const token = drizzleTableIdentifiers(drizzleRegistryModel(config, OAUTH_TOKEN_MODEL));
   const identifiers = {
     'token table': token.table,
     'retirement marker column': token.columns?.placementRetiredIndexId?.name,
@@ -73,15 +73,15 @@ export async function resolveSQLiteAuthFnTarget(
     const invalid = invalidDrizzleIdentifier(adapter.drizzle);
     if (invalid) refuse(invalid);
   }
-  const mapping = (model: string, exactKey?: boolean): SQLitePhysicalModel | undefined => {
+  const mapping = (model: string, options?: Parameters<typeof sqlitePhysicalModel>[2]): SQLitePhysicalModel | undefined => {
     try {
-      return sqlitePhysicalModel(adapter, model, exactKey);
+      return sqlitePhysicalModel(adapter, model, options);
     } catch (error) {
       return refuse((error as Error).message.replace(/^Cannot resolve /, 'cannot resolve ').replace(/\.$/, ''));
     }
   };
 
-  const trackerModel = mapping(SCHEMA_VERSIONS_MODEL);
+  const trackerModel = mapping(SCHEMA_VERSIONS_MODEL, { tracker: true });
   const qualifier = adapter.type === 'prisma' ? 'main' : undefined;
   const [trackerDatabase, trackerTable] = adapter.type === 'kysely'
     ? kyselyTable(adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL) : [qualifier, trackerModel?.table ?? SCHEMA_VERSIONS_MODEL];
@@ -164,7 +164,7 @@ export async function resolveSQLiteAuthFnTarget(
       const delegate = adapter.prisma?.modelMap?.[modelName];
       // A mapped delegate the client does not have yet is undefined at runtime too.
       if (adapter.type === 'prisma' && (!delegate || !adapter.prisma?.prisma?.[delegate])) continue;
-      const model = mapping(modelName, true);
+      const model = mapping(modelName, { exactKey: true });
       const table = model && resolve(`${modelName} table`, model.table, qualifier);
       if (!table?.exists) continue;
       const setting = adapter.type === 'prisma' ? 'adapter.prisma.modelMap'
