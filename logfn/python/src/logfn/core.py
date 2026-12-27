@@ -8,8 +8,11 @@ import contextvars
 import inspect
 import os
 import sys
-from collections.abc import Callable, Coroutine
+import threading
+from collections.abc import Callable, Coroutine, Iterator
 from datetime import datetime, timezone
+from itertools import islice
+from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any, cast
 
 from .redact import UNSERIALIZABLE
@@ -127,11 +130,64 @@ def _copy_containers(value: Any) -> Any:
     return copied
 
 
+def _same_sink(left: Sink, right: Sink) -> bool:
+    # Identity, never a caller's __eq__. Every ``obj.method`` is a new object, so
+    # bound methods compare their receiver and function, also by identity.
+    if left is right:
+        return True
+    if type(left) is MethodType and type(right) is MethodType:
+        return left.__self__ is right.__self__ and left.__func__ is right.__func__
+    # These two compare the receiver by identity in their own ==. The types are
+    # tested with ``is``: ``in`` could call a sink's metaclass __eq__.
+    kind = type(left)
+    return kind is type(right) and (kind is BuiltinMethodType or kind is MethodWrapperType) and left == right
+
+
+def _has_sink(sinks: list[Sink], sink: Sink) -> bool:
+    return any(_same_sink(sink, other) for other in sinks)
+
+
+class _AttachedSinks:
+    """The sinks ``add_sink`` attached to one logger family, which may log from
+    several threads: one entry per call. Each access is one atomic dict
+    operation, so there is no lock, which could not be pickled with a logger."""
+
+    def __init__(self) -> None:
+        self.attachments: dict[object, Sink] = {}
+
+    def attach(self, sink: Sink) -> Callable[[], None]:
+        # The detach holds the key only, so keeping it does not keep the sink.
+        key = object()
+        self.attachments[key] = sink
+
+        def detach() -> None:
+            self.attachments.pop(key, None)
+
+        return detach
+
+    def sinks(self) -> list[Sink]:
+        distinct: list[Sink] = []
+        for sink in self.attachments.copy().values():
+            if not _has_sink(distinct, sink):
+                distinct.append(sink)
+        return distinct
+
+    def done(self) -> bool:
+        # In a restored family this object is in the pending set: nothing to wait for.
+        return True
+
+
+# So that two threads restore one family's attached sinks once.
+_restore_lock = threading.RLock()
+
+
 class Logger:
     """Structured logger. Logging calls and ``flush()`` never raise: pipeline
     and sink failures go to ``on_error``."""
 
+    # Class defaults for a logger restored from a pickle that has neither.
     _logfn_correlation: LogCorrelation = {}
+    _logfn_attached: _AttachedSinks | None = None
 
     def __init__(
         self,
@@ -158,10 +214,60 @@ class Logger:
         self._logfn_correlation = _merge_correlation(correlation)
         self.on_error = on_error or _default_error_handler
         self._pending: set[asyncio.Task[Any]] = set()
+        self._logfn_attached = _AttachedSinks()
 
         if not self.sinks:
             # We don't throw here to avoid breaking apps, but it's bad practice
             print("Warning: Logger created without sinks", file=sys.stderr)
+
+    def add_sink(self, sink: Sink) -> Callable[[], None]:
+        """Attach a sink to this logger's whole family: its parents and its
+        existing and later children. A sink attached more than once, or also
+        configured in ``sinks``, receives each event once, until every
+        attachment is detached. The returned detach may be called more than once
+        and affects later events only: ``flush()`` still waits for calls already
+        made. A detached sink is no longer flushed, so flush a buffering sink
+        before detaching it."""
+        if not callable(sink):
+            raise TypeError("A sink must be callable")
+        return self._family_sinks().attach(sink)
+
+    def _family_sinks(self) -> _AttachedSinks:
+        if self._logfn_attached is not None:
+            return self._logfn_attached
+        # Restored from a pickle written before add_sink. Such loggers know their
+        # family only by the pending set they share, so the attached sinks go in it.
+        with _restore_lock:
+            pending: Any = getattr(self, "_pending", None)
+            if not isinstance(pending, set):
+                pending = self._pending = set()
+            found = next((item for item in pending.copy() if type(item) is _AttachedSinks), None)
+            attached = found or _AttachedSinks()
+            pending.add(attached)
+            self._logfn_attached = attached
+        return attached
+
+    def _each_sink(self) -> Iterator[Sink]:
+        # The sinks of one event: the configured ones as their list iterates, live,
+        # so a fallback that on_error appends still gets the event whose delivery
+        # failed, then the attached ones, as they were when the delivery started.
+        configured = self.sinks
+        attached = self._family_sinks().sinks()
+        if not attached:
+            yield from configured
+            return
+        listed: list[Sink] = []
+        for sink in configured:
+            if _has_sink(attached, sink):
+                if _has_sink(listed, sink):
+                    continue
+                listed.append(sink)
+            yield sink
+        end = len(configured)
+        yield from (sink for sink in attached if not _has_sink(listed, sink))
+        # Appended because an attached sink failed.
+        if len(configured) > end:
+            yield from (sink for sink in islice(configured, end, None) if not _has_sink(attached, sink))
 
     def _report(self, error: BaseException, context: dict[str, str]) -> None:
         # An on_error that logs through a failing sink fails again, at once or
@@ -228,7 +334,7 @@ class Logger:
         # so each sink bounds the size after it redacts.
         final = sanitize_event(current)
 
-        for sink in self.sinks:
+        for sink in self._each_sink():
             try:
                 # A copy for each sink, so one that changes its event changes no other sink's.
                 result = sink([_copy_containers(final)])
@@ -308,6 +414,7 @@ class Logger:
             correlation=_merge_correlation(self._logfn_correlation, correlation),
         )
         # Shared so flush() on either waits for calls made through the shared sinks.
+        child._logfn_attached = self._family_sinks()
         child._pending = self._pending
         return child
 
@@ -374,6 +481,7 @@ class Logger:
         """Wait for async sink calls scheduled before the call, also on other
         threads' loops and through child loggers, then flush every sink. Sink
         failures are reported to on_error, never raised."""
+        attached = self._family_sinks().sinks()
         await self._drain()
 
         async def flush_one(sink: Sink) -> None:
@@ -391,7 +499,13 @@ class Logger:
             if error is not None:
                 self._report(error, {"sink": _callable_name(sink)})
 
-        await asyncio.gather(*(flush_one(sink) for sink in self.sinks))
+        # The configured sinks as often as they are listed, then those attached
+        # only, also one detached while the pending calls settled.
+        sinks = list(self.sinks)
+        for sink in [*attached, *self._family_sinks().sinks()]:
+            if not _has_sink(sinks, sink):
+                sinks.append(sink)
+        await asyncio.gather(*map(flush_one, sinks))
         await self._drain()
 
 

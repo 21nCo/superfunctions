@@ -132,7 +132,7 @@ The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn
   together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
   - The outer `dropped` counts events lost before any sink, because a pipeline
     stage or the logger failed. Sampled events are not counted.
-  - `sinks` has one entry per distinct configured sink. Its `dropped` counts events by reason:
+  - `sinks` has one entry per distinct configured or attached sink. Its `dropped` counts events by reason:
     `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
     `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
     cover every logger that uses that sink. A custom sink can report those too,
@@ -180,6 +180,30 @@ requestLog.info("request accepted"); // requestId and userId are top-level event
   value. IDs are strings. Other values are written as text, like tags.
   `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
 - Each TypeScript sink receives its own copy of an event, so a sink may change it.
+
+## Add a sink to a running logger
+
+```typescript
+const events: LogEvent[] = [];
+const detach = logger.addSink((batch) => {
+  events.push(...batch); // events of the logger, its parents and its children
+});
+logger.info("import started");
+detach();
+```
+
+- `addSink(sink)` attaches a sink to the logger's whole family: its parents and
+  its existing and later children. It returns a function that detaches the sink,
+  which may be called more than once.
+- A sink that is attached twice, or also listed in `sinks`, receives each event
+  once. It keeps receiving events until every attachment is detached, and after
+  that only if it is in `sinks`.
+- Detaching affects later events only: `flush()` still waits for calls made
+  before it. A detached sink is no longer flushed, so flush a sink that buffers
+  before you detach it.
+- `stats()` lists the attached sinks after the configured ones.
+
+In Python the method is `add_sink`.
 
 ---
 

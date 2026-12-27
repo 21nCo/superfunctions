@@ -102,6 +102,26 @@ request_log.info("request accepted")  # requestId and userId are top-level event
   value is written as text, like a tag. `userId` and `tenantId` are not hidden
   by default: only the pipeline's and sinks' own redaction applies.
 
+### Add a sink to a running logger
+
+```python
+events = []
+detach = logger.add_sink(events.extend)  # events of the logger, its parents and its children
+logger.info("import started")
+detach()
+```
+
+- `add_sink(sink)` attaches a sink to the logger's whole family: its parents and
+  its existing and later children. It returns a function that detaches the sink,
+  which may be called more than once.
+- A sink that is attached twice (the same object, or the same method of one
+  object), or also listed in `sinks`, receives each event once. It keeps
+  receiving events until every attachment is detached, and after that only if it
+  is in `sinks`.
+- Detaching affects later events only: `flush()` still waits for calls made
+  before it. A detached sink is no longer flushed, so flush a sink that buffers
+  before you detach it.
+
 ## Redaction
 
 `redact(patterns=None, replacement="[redacted]", keys=None, allowlist=None)`
