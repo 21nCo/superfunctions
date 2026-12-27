@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { renameSync, rmSync } from "node:fs";
 import { lstat, open, rm, writeFile } from "node:fs/promises";
 import { Agent, request as httpRequest, validateHeaderValue, type IncomingMessage } from "node:http";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { debuglog, promisify } from "node:util";
 import {
@@ -158,20 +158,29 @@ async function stagedDiffBase(): Promise<string> {
 async function runEnvPull(parsed: ParsedArgs): Promise<void> {
   const runtime = runtimeFromArgs(parsed);
   const setName = required(parsed.values.set, "--set");
+  const output = parsed.values.output ? fromWorkingDirectory(String(parsed.values.output)) : undefined;
   const dotenv = await runtime.toDotEnv(setName);
-  if (parsed.values.output) {
-    await writeSecretFile(String(parsed.values.output), dotenv);
+  if (output) {
+    await writeSecretFile(output, dotenv);
   } else {
     console.log(dotenv);
   }
 }
 
 /**
+ * Fixes a relative path to the current working directory, which a host program
+ * can change while the pull runs. Unlike `resolve` it does not normalise the
+ * path: that could name another file when a parent folder is a symlink.
+ */
+function fromWorkingDirectory(path: string): string {
+  return isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+}
+
+/**
  * Writes `contents` so that other local users can never read them: into a new
  * owner-only file beside `path`, which then replaces `path` in one step. Writing
  * into an existing file would keep its mode, and changing the mode afterwards
- * would leave the contents readable for a moment. `path` is used as given:
- * normalising it could name another file when a parent folder is a symlink.
+ * would leave the contents readable for a moment. `path` must be absolute.
  */
 async function writeSecretFile(path: string, contents: string): Promise<void> {
   await assertReplaceable(path);

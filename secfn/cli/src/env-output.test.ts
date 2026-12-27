@@ -225,6 +225,64 @@ describe("env pull --output", () => {
     expect(await readFile(output, "utf8")).toBe("OLD=1");
   });
 
+  describe("with a relative path, when the host program changes the working directory", () => {
+    const start = process.cwd();
+    let elsewhere: string;
+
+    beforeEach(async () => {
+      elsewhere = await mkdtemp(join(tmpdir(), "secfn-elsewhere-"));
+      await mkdir(join(dir, "real", "inner"), { recursive: true });
+      await symlink(join("real", "inner"), join(dir, "link"));
+      process.chdir(dir);
+    });
+
+    afterEach(async () => {
+      process.chdir(start);
+      await rm(elsewhere, { recursive: true, force: true });
+    });
+
+    // `link/..` is the folder `real`, so a normalised path would name another file.
+    it.each([
+      [".env", "."],
+      ["link/../.env", "real"],
+    ])("replaces %s in the first folder after a change during the write", async (path, folder) => {
+      output = path;
+      const { finish, result } = await pullPausedMidWrite();
+      process.chdir(elsewhere);
+      finish();
+
+      expect(await result).toBeUndefined();
+      expect((await readdir(join(dir, folder))).filter((name) => name.startsWith("."))).toEqual([".env"]);
+      expect(await readdir(elsewhere)).toEqual([]);
+    });
+
+    it("removes the temporary file from the first folder when the pull fails", async () => {
+      output = ".env";
+      await writeFile(output, "OLD=1");
+      vi.mocked(renameSync).mockImplementationOnce(() => { throw new Error("rename failed"); });
+      const { finish, result } = await pullPausedMidWrite();
+      process.chdir(elsewhere);
+      finish();
+
+      expect(await result).toMatchObject({ message: "rename failed" });
+      expect(await readFile(join(dir, ".env"), "utf8")).toBe("OLD=1");
+      expect((await readdir(dir)).sort()).toEqual([".env", "link", "real"]);
+      expect(await readdir(elsewhere)).toEqual([]);
+    });
+
+    it("writes to the first folder after a change during the request", async () => {
+      vi.stubGlobal("fetch", async () => {
+        process.chdir(elsewhere);
+        return Response.json({ ok: true, data: { name: "prod", secrets: { SERVICE_PASSWORD: "test-password" } } });
+      });
+
+      await pull("--output", ".env");
+
+      expect(await readFile(join(dir, ".env"), "utf8")).toBe(PULLED);
+      expect(await readdir(elsewhere)).toEqual([]);
+    });
+  });
+
   it.runIf(process.platform === "darwin")("refuses a folder whose access rules new files inherit", async () => {
     await writeFile(output, "OLD=1");
     execFileSync("/bin/chmod", ["+a", "everyone allow read,file_inherit", dir]);
@@ -419,6 +477,13 @@ describe("env pull --output", () => {
     const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 
     expect(readme).toMatch(/Known limit: .*between the last check and the replacement is replaced/);
+  });
+
+  it("names the signals that remove the temporary file in the README", async () => {
+    const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+
+    expect(readme).toMatch(/`SIGINT` \(Ctrl-C\), `SIGTERM` or `SIGHUP` interrupts it, .* the temporary file is removed/);
+    expect(readme).toMatch(/such as `SIGQUIT`, `SIGKILL` or a crash, can leave an owner-only/);
   });
 
   it("stops listening for signals after a pull", async () => {
