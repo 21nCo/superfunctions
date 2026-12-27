@@ -11,7 +11,7 @@ import {
   themeToVars,
 } from '@uifn/theme';
 import { activateCatalogUi, resolveCatalogTheme } from '../catalog-presentation.js';
-import { saveCatalogTheme } from '../catalog-theme.js';
+import { saveCatalogMode } from '../catalog-theme.js';
 import { WORKBENCH_APPEARANCE_REGISTRY, createWorkbenchAppearanceStore } from '../workbench-appearance.js';
 import { syncRootTheme, workbenchBootScript, workbenchFirstPaintCss } from '../workbench-head.js';
 
@@ -127,7 +127,7 @@ describe('boot script on a stored workbench appearance', () => {
     expect(runBootScript).not.toThrow();
     expect(attributes.size).toBe(0);
     expect(resolveCatalogTheme('')).toBe('light');
-    expect(saveCatalogTheme('dark')).toBe(false);
+    expect(saveCatalogMode('dark')).toBe('dark');
   });
 
   it('hands <html> over to the page theme once the app runs', () => {
@@ -155,6 +155,13 @@ describe('catalog theme', () => {
     expect(resolveCatalogTheme('?theme=light')).toBe('light');
   });
 
+  it.each(['{not json', '[]', '{"schemaVersion":1}'])('keeps the older catalog value when the store holds %s', (value) => {
+    deviceDark = true;
+    stored.set(APPEARANCE_PROFILE_STORAGE_KEY, value);
+    stored.set(LEGACY_KEY, 'light');
+    expect(resolveCatalogTheme('')).toBe('light');
+  });
+
   it('follows the device while the saved scheme is the system one', () => {
     stored.set(LEGACY_KEY, 'light');
     createWorkbenchAppearanceStore().save({ scheme: { mode: 'system' } });
@@ -163,15 +170,16 @@ describe('catalog theme', () => {
     expect(resolveCatalogTheme('')).toBe('dark');
   });
 
-  it('saves the toggle through the store and keeps the other choices', () => {
+  it('saves only the mode from the toggle and shows the palette saved for it', () => {
     createWorkbenchAppearanceStore().save({
       scheme: { mode: 'light', light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' },
       shape: 'round',
     });
     let toggle = () => {};
+    let label = '';
     const button = {
       dataset: {} as Record<string, string>,
-      setAttribute: () => undefined,
+      setAttribute: (_name: string, value: string) => { label = value; },
       querySelector: () => null,
       addEventListener: (_type: string, listener: () => void) => { toggle = listener; },
     };
@@ -187,20 +195,22 @@ describe('catalog theme', () => {
     activateCatalogUi(scope as unknown as HTMLElement);
     expect(shell.dataset.uifnTheme).toBe('high-contrast-light');
 
+    expect(label).toBe('Switch to dark theme');
+
+    const family = { light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' };
     toggle();
-    expect(shell.dataset.uifnTheme).toBe('dark');
-    expect(storedAppearance()).toMatchObject({
-      scheme: { mode: 'dark', light: 'uifn-high-contrast-light', dark: 'uifn-dark' },
-      shape: 'round',
-    });
-    expect(resolveCatalogTheme('')).toBe('dark');
+    expect(shell.dataset.uifnTheme).toBe('high-contrast-dark');
+    expect(label).toBe('Switch to light theme');
+    expect(storedAppearance()).toMatchObject({ scheme: { mode: 'dark', ...family }, shape: 'round' });
+    expect(resolveCatalogTheme('')).toBe('high-contrast-dark');
     toggle();
-    expect(resolveCatalogTheme('')).toBe('light');
+    expect(shell.dataset.uifnTheme).toBe('high-contrast-light');
+    expect(storedAppearance()).toMatchObject({ scheme: { mode: 'light', ...family }, shape: 'round' });
     expect(stored.has(LEGACY_KEY)).toBe(false);
   });
 
   it('saves a first toggle over the defaults', () => {
-    expect(saveCatalogTheme('dark')).toBe(true);
+    expect(saveCatalogMode('dark')).toBe('dark');
     const { appearance } = parseAppearance('{}', WORKBENCH_APPEARANCE_REGISTRY);
     expect(storedAppearance()).toEqual({ ...appearance, scheme: { ...appearance.scheme, mode: 'dark' } });
   });

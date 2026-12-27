@@ -1,7 +1,10 @@
 import { appearanceBootScript, definePolicy, getTheme, themeToVars } from '@uifn/theme';
 import { WORKBENCH_APPEARANCE_REGISTRY } from './workbench-appearance.js';
 
-/** The inline script that applies the saved workbench appearance to `<html>` before anything paints. */
+/**
+ * The inline script that applies the saved workbench appearance to `<html>` before anything paints. It reads only the
+ * saved appearance: a page opened with `?theme=` starts in the saved theme and turns to the asked one when the app runs.
+ */
 export function workbenchBootScript(): string {
   return appearanceBootScript({
     ...WORKBENCH_APPEARANCE_REGISTRY,

@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { parseFilters, routeMatches } from "./filters.mjs";
-import { ensureWorkbenchServer } from "./server.mjs";
+import { ensureWorkbenchServer, requestedServerMode, servedMode } from "./server.mjs";
 import { assertA11y } from "./assertions/a11y.mjs";
 import { assertNoMajorClipping, visibleBox } from "./assertions/geometry.mjs";
 import { exerciseInteractions } from "./assertions/interaction.mjs";
@@ -1671,8 +1671,12 @@ async function runNoFlash({ command, filters }) {
   }
 
   let checks;
+  const serverMode = requestedServerMode();
   const server = await ensureWorkbenchServer("svelte");
   try {
+    // A server that was already running is reused, and it may be the other kind.
+    const served = await servedMode(server.baseUrl);
+    if (served !== serverMode) throw new Error(`--no-flash-only asked for the ${serverMode} server, but ${server.baseUrl} is a ${served} server. Stop it and run again.`);
     const browser = await chromium.launch({ headless: true });
     try {
       // Each page has its own context, storage and throttled connection, so they can load side by side.
@@ -1688,6 +1692,7 @@ async function runNoFlash({ command, filters }) {
     command,
     schemaVersion: 1,
     mode: "no-flash",
+    serverMode,
     frameworkCount: 1,
     componentCount: shared.workbenchComponents.length,
     patternCount: shared.workbenchPatterns.length,

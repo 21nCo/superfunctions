@@ -10,7 +10,7 @@ import {
 } from './catalog-routing.js';
 import { workbenchComponents, type ComponentSlug } from './component-inventory.js';
 import type { WorkbenchRoute } from './routes.js';
-import { catalogThemeStyle, saveCatalogTheme, savedCatalogTheme } from './catalog-theme.js';
+import { catalogThemeStyle, saveCatalogMode, savedCatalogTheme } from './catalog-theme.js';
 import { catalogAccessibilityJson } from './catalog-accessibility.generated.js';
 import {
   catalogDemoChildren,
@@ -1598,9 +1598,7 @@ export function activateCatalogUi(
     };
     applyTheme(resolveCatalogTheme(window.location.search));
     themeButton.addEventListener('click', () => {
-      const next = shell.dataset.uifnTheme === 'dark' ? 'light' : 'dark';
-      saveCatalogTheme(next);
-      applyTheme(next);
+      applyTheme(saveCatalogMode(shell.dataset.uifnTheme?.endsWith('dark') ? 'light' : 'dark'));
     });
   }
 
@@ -1824,11 +1822,12 @@ export function applyCatalogTheme(shell: HTMLElement, theme: string): void {
     shell.style.setProperty(name, value);
   }
   document.documentElement.dataset.uifnTheme = next;
+  const dark = next.endsWith('dark');
   const button = shell.querySelector<HTMLButtonElement>('[data-catalog-theme-toggle]');
   const icon = button?.querySelector<HTMLElement>('[data-catalog-theme-icon]');
-  if (button) button.setAttribute('aria-label', `Switch to ${next === 'dark' ? 'light' : 'dark'} theme`);
-  if (icon) icon.textContent = next === 'dark' ? '☀' : '☾';
-  const themeColor = next.includes('dark') ? '#111827' : '#f7f8fb';
+  if (button) button.setAttribute('aria-label', `Switch to ${dark ? 'light' : 'dark'} theme`);
+  if (icon) icon.textContent = dark ? '☀' : '☾';
+  const themeColor = dark ? '#111827' : '#f7f8fb';
   let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (!meta) {
     meta = document.createElement('meta');

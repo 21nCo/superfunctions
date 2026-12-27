@@ -41,6 +41,8 @@ export interface WorkbenchAppearanceQuery {
 export interface WorkbenchAppearanceStore {
   /** The saved choices, the defaults when the stored value is corrupted, or undefined when nothing has been saved. */
   load(): AppearanceValue | undefined;
+  /** The saved choices, or undefined when nothing has been saved or the stored value is corrupted. */
+  active(): AppearanceValue | undefined;
   /**
    * Saves the choices as the active profile. Only the axes changed since this page's last load or save are written
    * over what is stored now, so a page opened earlier keeps newer choices. With nothing stored, every axis the page
@@ -148,11 +150,15 @@ export function createWorkbenchAppearanceStore(
   let previous = seedAppearance(undefined, query);
   const unsaved = new Set<AppearanceAxis>();
 
-  function readSaved(profiles: AppearanceProfileStore, stored: string | null | undefined): AppearanceValue | undefined {
+  function readActive(profiles: AppearanceProfileStore, stored: string | null | undefined): AppearanceValue | undefined {
     // The profile store still offers the rows of a value whose version it does not know. Only a newer version is trusted.
     const unknownVersion = profiles.repairs.some((repair) => repair.path === 'schemaVersion');
-    if (unknownVersion && !isNewerVersion(stored)) return defaults;
-    if (profiles.active) return profiles.active.appearance;
+    return unknownVersion && !isNewerVersion(stored) ? undefined : profiles.active?.appearance;
+  }
+
+  function readSaved(profiles: AppearanceProfileStore, stored: string | null | undefined): AppearanceValue | undefined {
+    const active = readActive(profiles, stored);
+    if (active) return active;
     if (profiles.repairs.length > 0) return defaults;
     // The profile store does not report a missing activeId. With no repairs, the value is an object it could read.
     return typeof stored === 'string' && !Object.hasOwn(JSON.parse(stored) as object, 'activeId') ? defaults : undefined;
@@ -172,6 +178,10 @@ export function createWorkbenchAppearanceStore(
       previous = seedAppearance(saved, query);
       unsaved.clear();
       return saved;
+    },
+    active() {
+      const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
+      return readActive(openDraft(stored).profiles, stored);
     },
     save(appearance) {
       for (const axis of changedAxes(previous, appearance, offered)) unsaved.add(axis);
