@@ -1093,11 +1093,15 @@ authApp.createServer({
 - When Cloudflare may already have accepted the message, SendFn stops, so nobody gets the same code twice. `failoverOnUncertain: true` tries Resend then too, and a user can get two emails.
 - When no provider sends the message, authfn answers with `AUTHFN_DELIVERY_FAILED`.
 
+On Workers Free, Cloudflare Email sends only to verified destination addresses. Sending to other recipients requires Workers Paid. Cloudflare refuses those recipients on Workers Free with `E_RECIPIENT_PLAN_RESTRICTED`, and SendFn does not try Resend.
+
 The challenge's `deliveryMetadata` records the `provider` that sent the message, and SendFn's `transactionId`.
 
 ## Store what was sent
 
 `sendfn/edge` stores nothing. To keep transactions and events in your database, install the database client's peers with `npm install sendfn @superfunctions/db@0.4.3 zod@4`. Import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn`, add `database` to the config, and use `email: { fromEmail: 'auth@acme.example', fromName: 'AcmeApp' }` as the sender config. `fromName` is optional. Keep the same provider list.
+
+Before switching to the database-backed client, use your migration tooling to apply the schema returned by `getSchema()` from `sendfn` to the configured database. See the [SendFn persistence guide](https://sendfn.com/docs/persistence-and-events#tables) for the table definitions.
 
 ## Change the message
 

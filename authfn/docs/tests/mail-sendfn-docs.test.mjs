@@ -50,11 +50,23 @@ test("the message resolver and its import are documented", () => {
   assert.match(page, /import type \{ AuthFnDeliveryMessageResolver \} from 'authfn';/);
 });
 
+test("the Cloudflare recipient plan restriction does not trigger Resend fallback", () => {
+  const section = read("adapters/mail/sendfn.md").split("## When the fallback is used\n")[1]?.split("\n## ")[0] ?? "";
+  assert.match(section, /Workers Free[^\n]*only[^\n]*verified destination addresses[^\n]*other recipients[^\n]*Workers Paid/);
+  assert.match(section, /`E_RECIPIENT_PLAN_RESTRICTED`[^\n]*SendFn does not try Resend/);
+});
+
 test("the database-backed SendFn setup includes its peers, database and sender config", () => {
   const section = read("adapters/mail/sendfn.md").split("## Store what was sent\n")[1]?.split("\n## ")[0] ?? "";
   assert.match(section, /npm install sendfn @superfunctions\/db@[^\s`]+ zod@[^\s`]+/);
   assert.match(section, /add `database`/);
   assert.match(section, /email: \{ fromEmail: 'auth@acme\.example', fromName: 'AcmeApp' \}/);
+});
+
+test("the database-backed SendFn setup requires its schema before switching", () => {
+  const section = read("adapters/mail/sendfn.md").split("## Store what was sent\n")[1]?.split("\n## ")[0] ?? "";
+  assert.match(section, /Before switching[^\n]*apply the schema returned by `getSchema\(\)` from `sendfn` to the configured database/);
+  assert.match(section, /\]\(https:\/\/sendfn\.com\/docs\/persistence-and-events#tables\)/);
 });
 
 test("both resolver guides require delivery providers to use the resolved copy", () => {
