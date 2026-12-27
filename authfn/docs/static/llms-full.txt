@@ -1049,6 +1049,8 @@ npm install sendfn
 
 This setup runs in a Cloudflare Worker. `env.EMAIL` is a `send_email` binding, and `env.RESEND_API_KEY` is a secret.
 
+Verify the sender domain in `email.from` with both Cloudflare Email and Resend. SendFn uses the same sender for both providers.
+
 ```ts
 import type { AuthFnDeliveryProvider } from 'authfn';
 import {

@@ -34,6 +34,12 @@ test("SendFn is the first mail adapter and shows the provider list", () => {
   assert.match(code, /emailProviders: \[\s*cloudflareEmailAdapter\([\s\S]*?resendAdapter\(/);
 });
 
+test("the Worker setup requires verifying the sender domain with both providers", () => {
+  const setup = read("adapters/mail/sendfn.md").split("## Cloudflare Email first, Resend as the fallback\n")[1] ?? "";
+  const beforeExample = setup.split("\n```ts")[0];
+  assert.match(beforeExample, /[Vv]erify the sender domain in `email\.from` with both Cloudflare Email and Resend/);
+});
+
 test("every documented delivery request lists its own and its inherited fields", () => {
   assert.deepEqual(documentedRequests.map(({ path }) => path).sort(), ["adapters/mail/index.md", "plugins/email-otp.md"]);
   for (const { path, fields } of documentedRequests) {
