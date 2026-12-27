@@ -187,6 +187,29 @@ describe('catalog theme', () => {
     expect(resolveCatalogTheme('')).toBe('dark');
   });
 
+  it('keeps the saved palettes and shape when an unknown field looks like an appearance repair', () => {
+    const palettes = { light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' } as const;
+    createWorkbenchAppearanceStore().save({ scheme: { ...palettes, mode: 'dark' }, shape: 'round' });
+    const key = APPEARANCE_PROFILE_STORAGE_KEY;
+    stored.set(key, JSON.stringify({ ...JSON.parse(stored.get(key)!), 'profiles[0].appearance': 'extra field' }));
+
+    runBootScript();
+    expect(attributes.get('data-uifn-theme')).toBe('uifn-high-contrast-dark');
+    const loadedTheme = resolveCatalogTheme('');
+    const toggledTheme = saveCatalogMode('light');
+    expect(storedAppearance()).toMatchObject({ scheme: { ...palettes, mode: 'light' }, shape: 'round' });
+    expect(loadedTheme).toBe('high-contrast-dark');
+    expect(toggledTheme).toBe('high-contrast-light');
+  });
+
+  it('falls back when a repair-like field appears without a profiles array', () => {
+    stored.set(APPEARANCE_PROFILE_STORAGE_KEY, '{"schemaVersion":1,"profiles[0].appearance":"extra field"}');
+    stored.set(LEGACY_KEY, 'dark');
+
+    expect(storedAppearance()).toEqual(parseAppearance('{}', WORKBENCH_APPEARANCE_REGISTRY).appearance);
+    expect(resolveCatalogTheme('')).toBe('dark');
+  });
+
   it('saves only the mode from the toggle and shows the palette saved for it', () => {
     createWorkbenchAppearanceStore().save({
       scheme: { mode: 'light', light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' },

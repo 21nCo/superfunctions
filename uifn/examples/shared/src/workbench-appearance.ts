@@ -121,11 +121,19 @@ function isNewerVersion(stored: string | null | undefined): boolean {
 
 /** Whether the active profile's stored appearance is no object. The boot script skips it; the profile store shows defaults. */
 function isActiveAppearanceCorrupt(profiles: AppearanceProfileStore, stored: string | null | undefined): boolean {
-  return profiles.repairs.some(({ path }) => {
+  const active = profiles.active;
+  if (!active || typeof stored !== 'string') return false;
+
+  return profiles.repairs.some(({ path, reason }) => {
+    if (reason !== 'invalid-field') return false;
     const index = /^profiles\[(\d+)\]\.appearance$/.exec(path)?.[1];
     if (index === undefined) return false;
-    const { profiles: rows } = JSON.parse(stored ?? '{}') as { profiles: { id: string }[] };
-    return rows[Number(index)]?.id === profiles.active?.id;
+    const envelope = JSON.parse(stored) as { profiles?: unknown } | null;
+    if (!Array.isArray(envelope?.profiles)) return false;
+    const row = envelope.profiles[Number(index)] as { id?: unknown; appearance?: unknown } | null | undefined;
+    if (row?.id !== active.id) return false;
+    const { appearance } = row;
+    return appearance === null || typeof appearance !== 'object' || Array.isArray(appearance);
   });
 }
 
