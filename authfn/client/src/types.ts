@@ -205,8 +205,11 @@ export interface AuthFnClient {
    * `signal` aborts the request; an aborted request, while its bearer token
    * resolves or before or after the response headers arrived, settles as a
    * retryable `AUTHFN_NETWORK_ERROR` without waiting further. With
-   * `sessionReuse`, a check other callers share goes on without this one, and
-   * `fresh` sends a new request instead of using an earlier answer or check.
+   * `sessionReuse`, aborting while waiting for a shared check leaves it running
+   * for its existing callers. Later calls skip it while it is still pending.
+   * Without a signal, a caller waits as long as its check takes.
+   * `fresh: true` sends a new request, and `invalidateSession()` makes the next
+   * call start a new check.
    */
   getSession(input?: { signal?: AbortSignal; fresh?: boolean }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   getAccountDetails(): Promise<AuthFnAccountDetailsEnvelope | AuthFnErrorEnvelope>;

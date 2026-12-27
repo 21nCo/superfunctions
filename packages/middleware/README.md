@@ -51,3 +51,89 @@ it skips all increments. If a key reaches quota after preflight, earlier
 increments in that call remain charged. `reset(key)` clears the current counter
 for the default window duration. Pass `reset(key, windowSeconds)` to clear the
 counter for an overridden duration.
+
+## Namespaces
+
+Pass `namespace` to count a key apart from the same key elsewhere, for example
+per tenant or per API:
+
+```ts
+await limiter.check({ key: 'user-1', namespace: 'tenant-a' });
+await limiter.check({ key: 'user-1', namespace: 'tenant-b' }); // its own bucket
+await limiter.checkMany({ keys: ['user-1', 'user-2'], namespace: 'tenant-a' });
+
+await limiter.reset({ key: 'user-1', namespace: 'tenant-a' });
+```
+
+Namespaces work with every algorithm and store, and with `cost`. Without one,
+storage keys are what they were before: `keyPrefix` followed by the key.
+
+- A namespace is 1 to 128 printable ASCII characters without spaces. Anything
+  else, including an empty string, rejects with `RATE_LIMIT_NAMESPACE_INVALID`
+  before the store is read. `undefined` means no namespace, so check that a
+  tenant id is present before you pass it.
+- A namespaced storage key is `@ns:<length>:<namespace>:` followed by
+  `keyPrefix` and the key. In it a capital letter is written as `^` and the
+  small letter, and `^` as `^^`; the length counts the result. All of this and
+  the epoch ending count toward a store's key length limit, such as 512 bytes in
+  Cloudflare KV, so keep the namespace short or hash long keys.
+- The store must compare storage keys exactly, apart from case. No key, with or
+  without a namespace, can then be written so that it reaches another
+  namespace's bucket. Namespaces that differ only in case stay apart even in a
+  database column that ignores case; keys that differ only in case share a
+  bucket there, as they always have. Do not use a column collation that ignores
+  punctuation or other characters.
+- If you build a namespace from several values, join them so that different
+  values never give the same text.
+- A namespace needs a `keyPrefix` that is not empty and does not start with
+  `@`; otherwise the call rejects with `RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT`.
+  Other limiters that share the store must not use such a prefix either.
+
+`reset` clears exactly one bucket, and clearing an empty bucket does nothing.
+With epoch-aligned windows it clears the window that is current when you call it,
+for one duration; add `windowSeconds` for an overridden one. A repeat after that
+window has ended clears the next one. An `atomicStore` without a `delete`
+method rejects with `RATE_LIMIT_RESET_UNSUPPORTED`. With `persistence`, a check
+that another limiter instance has already started can still write its count back
+after the reset.
+
+## Weighted requests
+
+By default every request takes 1 from the limit. Pass `cost` to `check` when a
+request should take more:
+
+```ts
+const limiter = createRateLimiter({ windowMs: 60_000, maxRequests: 100, maxCost: 25 });
+
+const result = await limiter.check({ key: 'account-123', cost: 10 });
+```
+
+The request is allowed when its whole cost still fits in the window. Otherwise
+it is denied and nothing is charged. The exception is a fractional
+limit: a request at cost 1 is allowed while the count is below it, so 2.5 admits
+three such requests. Use integer limits for an exact cap.
+
+- `remaining` is what is left in the window, so it can be above 0 on a denial.
+  A request that costs no more than `remaining` still fits. `resetAt` is the end
+  of the window, as for any other request.
+- A cost above the limit itself (`total` in the result) is denied every time.
+  Waiting for `resetAt` does not help.
+- With a cost above 1, a limit over `Number.MAX_SAFE_INTEGER` rejects with
+  `RATE_LIMIT_LIMIT_INVALID`, because such a count is not exact.
+- `cost` must be an integer from 1 to `maxCost`, which is 1000 unless you set
+  it, and at most 1,000,000. Anything else rejects with `RATE_LIMIT_COST_INVALID` before the store is
+  read. Choose the cost on the server, never from the client's input.
+
+A cost above 1 works with first-hit fixed windows, in memory or with
+`persistence`. Sliding windows, token buckets, any limiter with an `atomicStore`
+and `checkMany` refuse it with a `RateLimitCostUnsupportedError`, whose `path`
+names the reason, also before the store is read.
+
+One limiter instance checks a key's requests one at a time, so concurrent
+requests through it cannot exceed the limit while it is the only writer of its
+counters and the store returns the latest write. With `persistence`, a check is
+a read followed by a write, and the store does not join the two. Instances that
+share a store can read the same count: each then allows its request, and the
+later write replaces the earlier one. The limit can be exceeded that way, with
+any cost, and a higher cost can exceed it by more. If the write fails, `check` rejects, and whether the
+cost was charged depends on the store.
