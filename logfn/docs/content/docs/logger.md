@@ -65,7 +65,7 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
   - The outer `dropped` counts events lost before any sink, because a pipeline
     stage or the logger failed. Sampled events are not counted.
-  - `sinks` has one entry per distinct configured sink. Its `dropped` counts events by reason:
+  - `sinks` has one entry per distinct configured or attached sink. Its `dropped` counts events by reason:
     `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
     `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
     cover every logger that uses that sink. A custom sink can report those too,
@@ -113,3 +113,30 @@ requestLog.info("request accepted"); // requestId and userId are top-level event
   value. IDs are strings. Other values are written as text, like tags.
   `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
 - Each TypeScript sink receives its own copy of an event, so a sink may change it.
+
+## Add a sink to a running logger
+
+```typescript
+const events: LogEvent[] = [];
+const detach = logger.addSink((batch) => {
+  events.push(...batch); // events of the logger, its parents and its children
+});
+logger.info("import started");
+detach();
+```
+
+- In TypeScript, `addSink(sink)` attaches a sink to every logger that shares the same root,
+  including siblings and children created later. It returns a detach function
+  that may be called more than once.
+- A sink that is attached twice, or also listed in `sinks`, receives each event
+  once. It keeps receiving events until every attachment is detached, and after
+  that only if it is in `sinks`.
+- Detaching affects later events only. A flush already in progress can still
+  flush the sink. A later `flush()` waits for pending calls, and flushes the
+  sink only if it is still configured or attached. Flush a buffering sink
+  before detaching it.
+- When logging continues during `flush()`, an attached sink can flush in up
+  to 16 rounds, each after pending calls settle. With every sink, attached or configured,
+  only events logged before the last `flush()` starts are sure to be delivered:
+  an event logged while it runs can stay behind when a sink is slow.
+- `stats()` lists the attached sinks after the configured ones.
