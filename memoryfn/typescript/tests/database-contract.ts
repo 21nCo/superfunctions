@@ -26,6 +26,7 @@ export function describeDatabaseContract(name: string, setup: () => DatabaseSetu
   const insert = async (on: StorageAdapter, ...contents: string[]) =>
     on.insertMemories(contents.map((content, index) => ({ ...scope, content, embedding: vector(index) })));
   const contents = async () => (await setup().query('SELECT content FROM memories WHERE deleted_at IS NULL ORDER BY content')).map(row => row.content);
+  const busy = { cause: { message: expect.stringContaining('MEMORY_TRANSACTION_BUSY') } };
   const relationships = () => setup().query('SELECT id FROM memory_relationships');
 
   beforeEach(async () => {
@@ -138,12 +139,48 @@ export function describeDatabaseContract(name: string, setup: () => DatabaseSetu
     expect(await contents()).toEqual(['1 outer', '2 inner', '3 inner', '4 outer']);
   });
 
+  it('refuses a statement beside a large insert, whose failure would undo it', async () => {
+    const id = '00000000-0000-4000-8000-000000000003';
+    const large = Array.from({ length: 51 }, (_, index) => ({ ...scope, content: `memory ${index}`, ...index === 0 || index === 50 ? { id } : {} }));
+    const outer = storage.transaction(async tx => {
+      const results = await Promise.allSettled([tx.insertMemories(large), insert(tx, 'beside')]);
+      expect(results).toMatchObject([{ status: 'rejected' }, { status: 'rejected', reason: busy }]);
+      await insert(tx, 'after');
+    });
+    if (setup().failedStatementEndsTransaction) await expect(outer).rejects.toThrow();
+    else await outer;
+    expect(await contents()).toEqual(setup().failedStatementEndsTransaction ? [] : ['after']);
+  });
+
+  it('refuses statements on an outer handle only while an inner transaction is open', async () => {
+    await storage.transaction(async tx => {
+      await tx.transaction!(async inner => {
+        await insert(inner, '1 inner');
+        await expect(insert(tx, 'lost')).rejects.toMatchObject(busy);
+        await inner.transaction!(async innermost => {
+          await insert(innermost, '2 innermost');
+          for (const outer of [tx, inner]) await expect(insert(outer, 'lost')).rejects.toMatchObject(busy);
+          await insert(innermost, '3 innermost');
+        });
+        await insert(inner, '4 inner');
+      });
+      await insert(tx, '5 outer');
+      await expect(tx.transaction!(async inner => { await insert(inner, 'lost'); throw new Error('abort'); })).rejects.toThrow('abort');
+      await insert(tx, '6 outer');
+    });
+    expect(await contents()).toEqual(['1 inner', '2 innermost', '3 innermost', '4 inner', '5 outer', '6 outer']);
+  });
+
   it('keeps the writes of inner transactions started beside one that fails', async () => {
+    const steps: string[] = [];
     const results = await storage.transaction(tx => Promise.allSettled(['1', 'fails', '2'].map(content => tx.transaction!(async inner => {
+      steps.push(`${content} starts`);
       await insert(inner, content);
+      steps.push(`${content} ends`);
       if (content === 'fails') throw new Error('abort');
     }))));
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+    expect(steps).toEqual(['1 starts', '1 ends', 'fails starts', 'fails ends', '2 starts', '2 ends']);
     expect(await contents()).toEqual(['1', '2']);
   });
 

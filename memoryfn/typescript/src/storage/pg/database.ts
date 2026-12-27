@@ -12,6 +12,17 @@ import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
  * would rename the keys of a memory's metadata as well. On the postgres.js
  * driver, a statement that fails inside an inner transaction rolls the outer
  * one back too, even when its error is caught: the driver insists on it.
+ *
+ * Inside `transaction()`, wait for each call before the next one. An insert of
+ * more than 50 memories, an insert of relationships, a delete and a source
+ * write each open an inner transaction, and any other call made on the outer
+ * storage meanwhile is refused with `MEMORY_TRANSACTION_BUSY`. An inner
+ * operation must use the storage it was given: one that opens an inner
+ * transaction on the outer storage waits for itself and never ends.
+ *
+ * `rawSql` does not say which tables it changes, so a Drizzle cache of the
+ * app's own database keeps its entries after a write by MemoryFn. Read
+ * MemoryFn's tables without that cache, or clear it after a write.
  */
 export type MemoryDatabase = Pick<Adapter, 'rawSql' | 'transaction'>;
 
@@ -31,6 +42,9 @@ class DatabaseTransaction extends PgTransaction<PgRemoteQueryResultHKT, any, any
 }
 
 class DatabaseHandle extends PgRemoteDatabase<any> {}
+
+/** Whether `db` is the handle of a `@superfunctions/db` database outside a transaction. */
+export const isDatabaseHandle = (db: unknown): boolean => db instanceof DatabaseHandle;
 
 /**
  * The most rows one statement binds one by one on `db`. `rawSql` of
@@ -64,9 +78,12 @@ function runOn(rawSql: RawSqlExecutor): RemoteCallback {
     });
     const rows = await rawSql.query(statement, values);
     // Drizzle reads the rows of a builder by column position, and those of `execute` by name.
-    return { rows: method === 'execute' ? rows : rows.map(row => Object.values(row)) };
+    return { rows: method === 'execute' ? rows : rows.map(row => Object.values(row).map(vectorText)) };
   };
 }
+
+/** Drizzle decodes a vector from its text. A driver with a pgvector parser has decoded it to numbers already. */
+const vectorText = (value: unknown): unknown => Array.isArray(value) && typeof value[0] === 'number' ? JSON.stringify(value) : value;
 
 /**
  * Runs `operation` on an open transaction or savepoint and refuses its
@@ -77,14 +94,21 @@ function runOn(rawSql: RawSqlExecutor): RemoteCallback {
  * started side by side run one after the other, or rolling one back would undo
  * the others. An inner operation must therefore open its own inner
  * transactions on the handle it was given, not on an outer one, which would
- * wait for it forever.
+ * wait for it forever. A plain statement on an outer handle is refused while an
+ * inner transaction is open or waiting: rolling that one back would undo it.
  */
 async function within<T>(run: RemoteCallback, operation: Operation<T>, depth = 1): Promise<T> {
   let open = true;
+  let inside = 0;
   let previous: Promise<unknown> = Promise.resolve();
   const guarded: RemoteCallback = async (...statement) => {
     if (!open) throw new Error('MEMORY_TRANSACTION_CLOSED');
     return run(...statement);
+  };
+  // Inner transactions and savepoints run on `guarded`, so this meets only what is sent on this handle itself.
+  const outer: RemoteCallback = async (...statement) => {
+    if (open && inside) throw new Error('MEMORY_TRANSACTION_BUSY: an inner transaction is open; wait for the previous call before the next one');
+    return guarded(...statement);
   };
   const savepoint = async <R>(inner: Operation<R>): Promise<R> => {
     const name = `memoryfn_${depth}`;
@@ -100,12 +124,13 @@ async function within<T>(run: RemoteCallback, operation: Operation<T>, depth = 1
     }
   };
   const begin: Begin = inner => {
-    const result = previous.then(() => savepoint(inner));
+    inside++;
+    const result = previous.then(() => savepoint(inner)).finally(() => { inside--; });
     previous = result.catch(() => {});
     return result;
   };
   try {
-    return await operation(new DatabaseTransaction(guarded, begin));
+    return await operation(new DatabaseTransaction(outer, begin));
   } finally { open = false; }
 }
 

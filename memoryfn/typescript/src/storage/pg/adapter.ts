@@ -4,7 +4,7 @@ import {
   type SourceReplace, type SourceReplaceResult, type SourceReplaceSnapshot, type SourceScope, type SourceState,
 } from '../adapter';
 import { Memory, MemoryRelationship } from '../../core/types';
-import { databaseHandle, maxBoundRows, type MemoryDatabase } from './database';
+import { databaseHandle, isDatabaseHandle, maxBoundRows, type MemoryDatabase } from './database';
 import { memories, memoryRelationships } from './schema';
 import { and, eq, sql, isNull, or, arrayContains, inArray, is, type SQL } from 'drizzle-orm';
 import { PgTransaction } from 'drizzle-orm/pg-core';
@@ -46,8 +46,18 @@ export class PostgresAdapter implements StorageAdapter {
   private declared = Object.getPrototypeOf(this) === PostgresAdapter.prototype && this.searchVectors === builtInPostgresSearch;
 
   constructor(database: PostgresJsDatabase<any> | MemoryDatabase, private readonly dispose?: () => Promise<void>) {
-    // Only a Drizzle database builds queries.
-    this.db = database && 'select' in database ? database : databaseHandle(database);
+    // Only a Drizzle database builds queries. The property is read, because a lazy proxy may not answer `in`.
+    const drizzle = database as PostgresJsDatabase<any>;
+    this.db = typeof drizzle?.select === 'function' ? drizzle : databaseHandle(database as MemoryDatabase);
+  }
+
+  /**
+   * Runs a write in a transaction when it takes several statements, and always on
+   * a `@superfunctions/db` database: a row that its driver returns in a form
+   * Drizzle cannot read then fails the call with nothing stored.
+   */
+  private write<T>(operation: (db: PostgresJsDatabase<any>) => Promise<T>, several = false): Promise<T> {
+    return several || isDatabaseHandle(this.db) ? this.db.transaction(tx => operation(tx as unknown as PostgresJsDatabase<any>)) : operation(this.db);
   }
 
   async transaction<T>(operation: (storage: StorageAdapter) => Promise<T>): Promise<T> {
@@ -67,13 +77,11 @@ export class PostgresAdapter implements StorageAdapter {
     const now = new Date();
     const values = memoryInputs.map(m => this.toRow(m, now));
 
-    const insert = async (db: PostgresJsDatabase<any>) => {
-      const result: Array<typeof memories.$inferSelect> = [];
-      for (const slice of slices(db, values)) result.push(...await db.insert(memories).values(slice).returning());
-      return result;
-    };
-    const result = values.length <= maxBoundRows(this.db) ? await insert(this.db)
-      : await this.db.transaction(tx => insert(tx as unknown as PostgresJsDatabase<any>));
+    const result = await this.write(async db => {
+      const rows: Array<typeof memories.$inferSelect> = [];
+      for (const slice of slices(db, values)) rows.push(...await db.insert(memories).values(slice).returning());
+      return rows;
+    }, values.length > maxBoundRows(this.db));
 
     return result.map(this.mapToDomain);
   }
@@ -226,12 +234,12 @@ export class PostgresAdapter implements StorageAdapter {
   }
 
   async updateMemory(input: MemoryUpdate): Promise<Memory> {
-    const [row] = await this.db.update(memories).set({
+    const [row] = await this.write(async db => db.update(memories).set({
       content: input.changes.content, embedding: input.changes.embedding,
       ...(input.changes.metadata === undefined ? {} : { metadata: input.changes.metadata }),
       ...(input.changes.isLatest === undefined ? {} : { isLatest: input.changes.isLatest }),
       revision: sql`${memories.revision} + 1`, updatedAt: new Date(),
-    }).where(and(this.scope(input), isNull(memories.deletedAt), eq(memories.revision, input.expectedRevision))).returning();
+    }).where(and(this.scope(input), isNull(memories.deletedAt), eq(memories.revision, input.expectedRevision))).returning());
     if (!row) throw new Error('MEMORY_REVISION_CONFLICT');
     return this.mapToDomain(row);
   }

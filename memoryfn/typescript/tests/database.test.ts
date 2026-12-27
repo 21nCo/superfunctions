@@ -8,6 +8,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { memoryfn, PostgresAdapter, type MemoryDatabase, type MemoryFnConfig } from '../src/index';
 import { describeDatabaseContract, migrations, storageFor, type DatabaseSetup } from './database-contract';
 
+/** `database` with `wrap` around the `rawSql` that it gives out, also inside a transaction. */
+const withRawSql = (database: MemoryDatabase, wrap: (rawSql: NonNullable<MemoryDatabase['rawSql']>) => MemoryDatabase['rawSql']): MemoryDatabase => ({
+  rawSql: wrap(database.rawSql!),
+  transaction: (operation, options) => database.transaction(trx => operation({ ...trx, rawSql: wrap(trx.rawSql!) }), options),
+});
+
 describe('storage.database', () => {
   let client: PGlite;
   let setup: DatabaseSetup;
@@ -37,19 +43,58 @@ describe('storage.database', () => {
 
   it('opens a source write at read committed and gives rawSql only text, numbers and null', async () => {
     const statements: Array<{ sql: string; params: readonly unknown[] }> = [];
-    const record = (rawSql: MemoryDatabase['rawSql']): MemoryDatabase['rawSql'] => ({
-      ...rawSql!, query: (sql, params = []) => { statements.push({ sql, params }); return rawSql!.query(sql, params); },
-    });
-    const transaction = vi.fn<MemoryDatabase['transaction']>((operation, options) =>
-      setup.database.transaction(trx => operation({ ...trx, rawSql: record(trx.rawSql) }), options));
-    const storage = storageFor({ rawSql: record(setup.database.rawSql), transaction });
+    const database = withRawSql(setup.database, rawSql => ({
+      ...rawSql, query: (sql, params = []) => { statements.push({ sql, params }); return rawSql.query(sql, params); },
+    }));
+    const transaction = vi.spyOn(database, 'transaction');
+    const storage = storageFor(database);
     const scope = { tenantId: 'a', containerTags: ['docs'] };
     await storage.insertMemories([{ ...scope, content: 'plain', metadata: { kind: 'note' }, isLatest: true }]);
     await storage.replaceSource({ ...scope, sourceKey: 'guide.md', contentHash: 'hash-1', chunks: [{ ...scope, content: 'chunk' }] });
-    expect(transaction.mock.calls.map(([, options]) => options)).toEqual([{ isolationLevel: 'read_committed' }]);
+    expect(transaction.mock.calls.map(([, options]) => options)).toEqual([undefined, { isolationLevel: 'read_committed' }]);
     expect(statements.flatMap(({ params }) => params).filter(param => param !== null && !['string', 'number'].includes(typeof param))).toEqual([]);
     // Drivers that encode JSON themselves would store a string if the text were bound as jsonb.
     expect(statements[0].sql).toContain('?::text::jsonb');
+  });
+
+  describe('with a driver that returns vectors', () => {
+    const scope = { tenantId: 'a', containerTags: ['docs'] };
+    const first = Array.from({ length: 1536 }, (_, index) => index % 2 ? 0.5 : -0.25);
+    const second = first.map(value => value / 2);
+    /** The storage on a database whose driver has parsed each vector with `parse`. */
+    const parsing = (parse: (text: string) => unknown) => storageFor(withRawSql(setup.database, rawSql => ({
+      ...rawSql, query: async <Row>(sql: string, params?: Parameters<typeof rawSql.query>[1]) => (await rawSql.query<Record<string, unknown>>(sql, params))
+        .map(row => typeof row.embedding === 'string' ? { ...row, embedding: parse(row.embedding) } : row) as Row[],
+    })));
+
+    it.each<[string, (text: string) => unknown]>([['as text', text => text], ['as numbers', text => JSON.parse(text)]])('%s, reads and writes them alike', async (_form, parse) => {
+      const storage = parsing(parse);
+      const [row] = await storage.insertMemories([{ ...scope, content: 'one', embedding: first, metadata: { list: [1, 2] } }]);
+      expect(row).toMatchObject({ content: 'one', embedding: first, containerTags: ['docs'], metadata: { list: [1, 2] } });
+      expect(await storage.getMemory({ ...scope, id: row.id })).toEqual(row);
+      expect((await storage.searchVectors({ ...scope, embedding: first, topK: 1 })).map(found => found.embedding)).toEqual([first]);
+      expect(await storage.updateMemory({ ...scope, id: row.id, expectedRevision: 1, changes: { content: 'two', embedding: second } })).toMatchObject({ embedding: second, revision: 2 });
+      expect(await storage.replaceSource({ ...scope, sourceKey: 'guide.md', contentHash: 'hash-1', chunks: [{ ...scope, content: 'chunk', embedding: first }] })).toMatchObject([{ embedding: first }]);
+      expect(await setup.query('SELECT count(*)::int AS count FROM memories')).toEqual([{ count: 2 }]);
+    });
+
+    it('in a form that cannot be read, stores nothing', async () => {
+      const [row] = await storageFor(setup.database).insertMemories([{ ...scope, content: 'kept', embedding: first }]);
+      const storage = parsing(text => ({ text }));
+      await expect(storage.insertMemories([{ ...scope, content: 'lost', embedding: first }])).rejects.toThrow();
+      await expect(storage.updateMemory({ ...scope, id: row.id, expectedRevision: 1, changes: { content: 'lost', embedding: second } })).rejects.toThrow();
+      await expect(storage.replaceSource({ ...scope, sourceKey: 'guide.md', contentHash: 'hash-1', chunks: [{ ...scope, content: 'lost', embedding: first }] })).rejects.toThrow();
+      expect(await setup.query('SELECT content, revision FROM memories')).toEqual([{ content: 'kept', revision: 1 }]);
+    });
+  });
+
+  it('uses a Drizzle database behind a lazy proxy directly', async () => {
+    const open = vi.fn(() => drizzle(client));
+    let opened: ReturnType<typeof open> | undefined;
+    const lazy = new Proxy({} as any, { get: (_, key) => Reflect.get(opened ??= open(), key) });
+    await new PostgresAdapter(lazy).insertMemories([{ tenantId: 'a', containerTags: [], content: 'lazy' }]);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(await setup.query('SELECT content FROM memories')).toEqual([{ content: 'lazy' }]);
   });
 
   it('refuses a database it cannot run on', () => {
@@ -65,6 +110,7 @@ describe('storage.database', () => {
     const { database } = setup;
     const settings: Array<MemoryFnConfig['storage']> = [
       { kind: 'pg', database, url: 'postgres://localhost/test' },
+      { kind: 'pg', database, url: '' },
       { kind: 'pg', database, connection: {} },
       { kind: 'pg', database, adapter: new PostgresAdapter(database) },
       { kind: 'memory', database },

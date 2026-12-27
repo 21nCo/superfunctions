@@ -33,7 +33,7 @@ export function memoryfn(config: MemoryFnConfig): MemoryFn {
   }
 
   const { database } = config.storage;
-  if (database !== undefined && (config.storage.kind !== 'pg' || config.storage.adapter || config.storage.url || config.storage.connection)) {
+  if (database !== undefined && (config.storage.kind !== 'pg' || [config.storage.adapter, config.storage.url, config.storage.connection].some(setting => setting !== undefined))) {
     throw new Error("MEMORY_DATABASE_CONFLICT: storage.database needs kind: 'pg' and excludes storage.url, storage.adapter and storage.connection");
   }
 
