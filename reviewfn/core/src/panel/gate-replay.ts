@@ -54,25 +54,36 @@ export type GateReplayResult =
 
 const failed = (reason: GateReplayFailure): GateReplayResult => ({ status: "failed", reason });
 
-function validContext(expected: GateReplayContext, artifacts: Pick<ArtifactStore, "get">): boolean {
-  return Array.isArray(expected?.gates) && panelGateStructureIssues(expected.gates).length === 0 && duplicatePanelGateIssues(expected.gates).length === 0 &&
-    typeof expected.runId === "string" && expected.runId !== "" && typeof expected.attemptId === "string" && expected.attemptId !== "" &&
-    isValidCommitHash(expected.commit) && isValidSha256Hex(expected.policyDigest) &&
-    isValidReceiptBindingKey(expected.receiptBindingKey) && isPositiveSafeInt(expected.maxOutputBytes) &&
-    typeof artifacts?.get === "function";
+/** The context's fields, read once each through ordinary property access, so every check and binding uses the same values. */
+function trustedContext(expected: GateReplayContext, artifacts: Pick<ArtifactStore, "get">): Required<GateReplayContext> | undefined {
+  if (!expected || typeof artifacts?.get !== "function") return undefined;
+  const { gates, runId, attemptId, commit, policyDigest, receiptBindingKey, maxOutputBytes, secrets } = expected;
+  const valid = Array.isArray(gates) && panelGateStructureIssues(gates).length === 0 && duplicatePanelGateIssues(gates).length === 0 &&
+    typeof runId === "string" && runId !== "" && typeof attemptId === "string" && attemptId !== "" &&
+    isValidCommitHash(commit) && isValidSha256Hex(policyDigest) &&
+    isValidReceiptBindingKey(receiptBindingKey) && isPositiveSafeInt(maxOutputBytes);
+  if (!valid) return undefined;
+  return {
+    gates, runId, attemptId, commit, policyDigest, receiptBindingKey, maxOutputBytes,
+    secrets: Array.isArray(secrets) ? secrets.filter((secret): secret is string => typeof secret === "string") : [],
+  };
 }
 
 /**
  * The results as plain JSON data, so later changes to the caller's objects and accessors on them have no effect. Every
- * read of `stored` is inside the `try`, so an accessor that throws gives no results instead of an exception.
+ * read of `stored` is inside the `try`, so an accessor that throws gives no results instead of an exception. A gate gives
+ * at most one entry per list, so a list with more than `limit` entries fails before anything is copied.
  */
-function snapshot(stored: unknown): Record<keyof StoredGateResults, unknown[]> | undefined {
+function snapshot(stored: unknown, limit: number): Record<keyof StoredGateResults, unknown[]> | GateReplayFailure {
   try {
     const { receipts, evidence, findings } = record(stored) ?? {};
+    if (!Array.isArray(receipts) || !Array.isArray(evidence) || !Array.isArray(findings)) return "invalid-results";
+    if (receipts.length > limit) return "unbound-receipt";
+    if (evidence.length > limit || findings.length > limit) return "unbound-evidence";
     const copy = JSON.parse(JSON.stringify({ receipts, evidence, findings }));
-    return [copy.receipts, copy.evidence, copy.findings].every(Array.isArray) ? copy : undefined;
+    return [copy.receipts, copy.evidence, copy.findings].every(Array.isArray) ? copy : "invalid-results";
   } catch {
-    return undefined;
+    return "invalid-results";
   }
 }
 
@@ -102,13 +113,12 @@ export async function replayPanelGates(
   stored: StoredGateResults,
   artifacts: Pick<ArtifactStore, "get">,
 ): Promise<GateReplayResult> {
-  if (!validContext(expected, artifacts)) return failed("invalid-context");
-  const results = snapshot(stored);
-  if (!results) return failed("invalid-results");
+  const context = trustedContext(expected, artifacts);
+  if (!context) return failed("invalid-context");
+  const { gates, maxOutputBytes, secrets } = context;
+  const results = snapshot(stored, gates.length);
+  if (typeof results === "string") return failed(results);
 
-  const { gates, maxOutputBytes } = expected;
-  const secrets = Array.isArray(expected.secrets) ? expected.secrets.filter((secret): secret is string => typeof secret === "string") : [];
-  const context = { ...expected, secrets };
   const outcomes: (GatePassedOutcome | GateFailedOutcome)[] = [];
   const missing: number[] = [];
   // The stage stores at most one receipt per gate, in policy order.

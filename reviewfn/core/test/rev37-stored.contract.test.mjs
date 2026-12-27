@@ -226,6 +226,35 @@ test("a receipt is bound with the context checked before its logs were read", as
   assert.deepEqual(await verifyAndDeriveGateReceipt(context, receipt, { get }), unchanged);
 });
 
+test("a receipt keeps the secrets hidden that its caller declared before its logs were read", async () => {
+  const { expected, receipt, store } = await memoryGateProofFixture();
+  const secrets = [expected.gate.id];
+  const context = { ...expected, policyDigest: sha256("trusted stored-gate fixture policy"), receiptBindingKey, secrets };
+  const get = async id => { secrets.length = 0; return store.get(id); };
+  const result = await verifyAndDeriveGateReceipt(context, receipt, { get });
+  assert.equal(result.status, "verified");
+  assert.equal(result.receipt.gateId, "[REDACTED]");
+});
+
+test("a context that exposes its fields through class getters replays like a plain one", async () => {
+  const run = await storedRun({ secrets: ["fixture-alpha"] });
+  class Context {}
+  for (const [field, value] of Object.entries(run.expected)) Object.defineProperty(Context.prototype, field, { get: () => value });
+  assert.deepEqual(await replayPanelGates(new Context(), run.stored, run.store), { status: "replayed", outcomes: run.stage.outcomes, missing: [] });
+});
+
+test("lists longer than the gate list fail before their entries are read", async () => {
+  const run = await storedRun();
+  let entriesRead = 0;
+  const entry = Object.defineProperty({}, "gateId", { enumerable: true, get: () => { entriesRead += 1; } });
+  const oversized = Array(run.expected.gates.length + 1).fill(entry);
+  for (const [field, reason] of [["receipts", "unbound-receipt"], ["evidence", "unbound-evidence"], ["findings", "unbound-evidence"]]) {
+    assert.deepEqual(await replayPanelGates(run.expected, { ...run.stored, [field]: oversized }, run.store), failure(reason), field);
+  }
+  assert.equal(entriesRead, 0);
+  assert.deepEqual(run.reads, []);
+});
+
 test("an invalid context or malformed results fail closed", async () => {
   const run = await storedRun();
   for (const change of [

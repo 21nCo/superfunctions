@@ -588,6 +588,15 @@ describe("panel claims are verified like 0.1 claims", () => {
     }
   });
 
+  it("reports only the first empty position of a very long sparse list", async () => {
+    const report = panelReport();
+    report.gateReceipts = [];
+    report.gateReceipts.length = 100_000_000;
+    const { valid, issues } = await validatePanelReport(report, policy, options);
+    expect(valid).toBe(false);
+    expect(issues.map(issue => `${issue.code} ${issue.path}`)).toEqual(["REVIEWFN_PANEL_SCHEMA /gateReceipts/0"]);
+  });
+
   it("fails closed on code anchors without source control, and still checks their commit", async () => {
     const result = await validatePanelReport(panelReport(), policy, { context });
     expect(codes(result.issues)).toEqual(["REVIEWFN_PANEL_FINDING_INVALID", "REVIEWFN_REPORT_INVALID"]);
