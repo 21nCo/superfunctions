@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { MemoryQueueAdapter } from '@superfunctions/queue';
@@ -177,8 +176,8 @@ function subscriptionEvent(input: {
   };
 }
 
-function deliver(billfn: ReturnType<typeof createBillFn>, events: BillFnParsedWebhookEvent[]) {
-  return billfn.handleWebhook({ provider: 'dodo', rawBody: JSON.stringify(events), headers: new Headers() });
+function deliver(billfn: ReturnType<typeof createBillFn>, events: BillFnParsedWebhookEvent[], provider: 'dodo' | 'apple' = 'dodo') {
+  return billfn.handleWebhook({ provider, rawBody: JSON.stringify(events), headers: new Headers() });
 }
 
 function setup(options: ProviderOptions & { db?: ReturnType<typeof memoryAdapter> } = {}) {
@@ -2544,8 +2543,9 @@ describe('mutation windows, replaced references and regained references (PR #308
    */
   async function committedMutation(
     name: string,
-    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string; retirePrice?: boolean | 'on-sync'; onStatelessCommit?: () => void } = {}
+    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string; retirePrice?: boolean | 'on-sync'; onStatelessCommit?: () => void; provider?: 'dodo' | 'apple' } = {}
   ) {
+    const providerName = options.provider ?? 'dodo';
     const db = options.db ?? memoryAdapter({ debug: false });
     const clock = { current: new Date('2026-11-01T00:00:01.000Z') };
     const committed = async () => {
@@ -2564,6 +2564,7 @@ describe('mutation windows, replaced references and regained references (PR #308
     const base = createProvider({});
     const provider: BillFnProviderAdapter = {
       ...base,
+      provider: providerName,
       capabilities: { ...base.capabilities, cancelSubscription: true, changeSubscription: true, resumeSubscription: true, refundCharge: true, syncSubscription: Boolean(options.read), syncLinkedSubscription: Boolean(options.retirePrice) },
       cancelSubscription: committed,
       changeSubscription: committed,
@@ -2573,12 +2574,17 @@ describe('mutation windows, replaced references and regained references (PR #308
     };
     const metrics = { track: (event: string, properties?: unknown) => options.metrics?.push([event, properties]) };
     const queue = options.queued ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => clock.current.getTime() }) : undefined;
-    const testCatalog = options.retirePrice ? structuredClone(catalog) : catalog;
-    const config = { db, catalog: testCatalog, metrics, queue, now: () => clock.current, providers: { dodo: provider } };
+    const testCatalog = options.retirePrice || providerName === 'apple' ? structuredClone(catalog) : catalog;
+    if (providerName === 'apple') {
+      for (const plan of testCatalog.plans) {
+        for (const price of plan.prices) price.provider = providerName;
+      }
+    }
+    const config = { db, catalog: testCatalog, metrics, queue, now: () => clock.current, providers: { [providerName]: provider } };
     const billfn = createBillFn(config);
     const worker = queue ? createBillFnReconciliationWorker(config) : null;
     await billfn.quotaProvider.recordUsage({ principalId: `${name}_user`, bytes: 0 });
-    await deliver(billfn, [bootstrapEvent(name, { chargeId: options.chargeless ? undefined : `pay_${name}` })]);
+    await deliver(billfn, [bootstrapEvent(name, { chargeId: options.chargeless ? undefined : `pay_${name}` })], providerName);
     await worker?.runNext();
     await runMutation(billfn, options.operation ?? 'resumeSubscription', { principalId: `${name}_user` }, options.targetPriceId);
     const retirePrice = () => {
@@ -2727,11 +2733,51 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(await env.processed(`evt_${name}_inside`)).toBe(true);
   });
 
-  it('keeps the retired-price charge link rule in one helper', () => {
-    const source = readFileSync(new URL('../service.ts', import.meta.url), 'utf8');
-    // Only linkRetiredPriceCharge links a charge alone, inside a window, for a retired-price notice.
-    expect(source.match(/linkSkippedEventReferences\([^;]*\{ providerChargeId: [^}]*\}, true\)/g)).toHaveLength(1);
-    expect(source.match(/provider !== 'apple' && readMutationStartedAt\(/g)).toBeNull();
+  it.each([
+    { site: 'a skipped event', status: 'active', second: '00.500', windowOpen: true },
+    { site: 'a skipped event', status: 'active', second: '00.500', windowOpen: false },
+    { site: 'a window reconcile', status: 'active', second: '02.000', windowOpen: true },
+    { site: 'a skipped retired-price apply', status: 'canceled', second: '00.500', windowOpen: true },
+    { site: 'a skipped retired-price apply', status: 'canceled', second: '00.500', windowOpen: false }
+  ] as const)('links the charge a retired-price notice names through $site only inside a window (open: $windowOpen)', async ({ status, second, windowOpen }) => {
+    const name = 'retired_site';
+    const chargeId = `pay_${name}`;
+    const env = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: recoveringRead({ value: false }, 'throws', 'active')
+    });
+    if (!windowOpen) {
+      await deliver(env.billfn, [at(name, 'closing', 'active', '02.000')]);
+    }
+    expect(Boolean((await env.stored()).metadata?.billfnProviderMutationStartedAt)).toBe(windowOpen);
+
+    await deliver(env.billfn, [at(name, 'retained', 'canceled', '02.500', { chargeId, withSubscription: false })]);
+    await deliver(env.billfn, [at(name, 'naming', status, second, { chargeId })]);
+
+    const stored = await env.stored();
+    expect(stored).toMatchObject({ status: 'active', providerSubscriptionId: `sub_${name}` });
+    expect(stored.providerChargeId ?? null).toBe(windowOpen ? chargeId : null);
+    const retained = await env.db.findMany<BillFnUnlinkedWebhookEvent>({ model: 'unlinkedWebhookEvents', where: [], namespace: 'billfn' });
+    expect(retained.map((row) => [row.providerEventId, row.status !== 'unlinked'])).toEqual([[`evt_${name}_retained`, windowOpen]]);
+  });
+
+  it('leaves the Apple charge unpinned when an in-window retired-price notice names it', async () => {
+    const name = 'apple_retired';
+    const chargesAtRead: Array<string | null> = [];
+    const read = recoveringRead({ value: false }, 'throws', 'active');
+    const env = await committedMutation(name, {
+      provider: 'apple', chargeless: true, retirePrice: true,
+      read: async (input) => {
+        chargesAtRead.push(input.subscription.providerChargeId ?? null);
+        return read(input);
+      }
+    });
+    expect((await env.stored()).metadata?.billfnProviderMutationStartedAt).toBe('2026-11-01T00:00:01.000Z');
+
+    const result = await deliver(env.billfn, [at(name, 'inside', 'active', '02.000', { chargeId: 'txn_unconfirmed' })], 'apple');
+
+    expect(result.ok).toBe(true);
+    expect(chargesAtRead).toEqual([null]);
+    expect((await env.stored()).providerChargeId ?? null).toBeNull();
   });
 
   it('links the charge a signed window notice names on a retired chargeless subscription, so a retained revocation is replayed', async () => {

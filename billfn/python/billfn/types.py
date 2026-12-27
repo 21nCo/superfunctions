@@ -4,7 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Annotated, Any, Callable, Dict, Generic, List, Mapping, Optional, TypeVar, Union
+from typing import (
+    Annotated,
+    Any,
+    Callable,
+    Dict,
+    Generic,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    TypeVar,
+    Union,
+)
 
 from pydantic import (
     AllowInfNan,
@@ -116,6 +128,7 @@ class BillFnPlanDefinition(BillFnModel):
     description: Optional[str] = None
     features: Dict[str, bool]
     limits: Dict[str, int]
+    limit_refills: Optional[Dict[str, Literal["calendar_month"]]] = Field(default=None, alias="limitRefills")
     metadata: Optional[Dict[str, Any]] = None
     prices: List[BillFnPriceDefinition]
 
