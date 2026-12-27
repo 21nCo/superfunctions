@@ -3,7 +3,7 @@ title: "Versions and status"
 description: "How mature UIFn is, what can change between releases, and how to upgrade."
 ---
 
-UIFn is early. The headless and styled packages are at 0.0.x on npm, and they are
+UIFn is in beta. The headless and styled packages are at 0.0.x on npm, and they are
 released separately, so their version numbers differ. Check npm for the current versions.
 
 What that means for you:

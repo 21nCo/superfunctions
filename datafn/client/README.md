@@ -2,6 +2,8 @@
 
 Offline-first, reactive client for DataFn. Provides fluent Table and KV APIs, reactive signals for UI binding, browser-owned IndexedDB storage, native-backed Core Data storage through `@datafn/swift-bridge`, bidirectional synchronization, an event bus, transactions, plugins, and multi-user data isolation.
 
+**Status:** stable. DataFn packages are 0.x, so a minor release can include breaking changes.
+
 ## Installation
 
 ```bash

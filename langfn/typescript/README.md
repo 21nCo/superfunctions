@@ -6,12 +6,12 @@ LangFn is the Superfunctions dual-language SDK for production LLM workflows. It 
 
 This is the TypeScript package, `langfn` on npm. The Python SDK releases separately.
 
-Current release targets: TypeScript `0.2.4`, Python `0.1.0`.
+Current release targets: TypeScript `0.3.0`, Python `0.1.0`.
 
 ## Install
 
 ```bash
-npm install langfn@0.2.4
+npm install langfn@0.3.0
 ```
 
 The Python package releases on its own schedule. Its only PyPI release (0.0.1) is an early build that fails on
@@ -35,6 +35,46 @@ console.log(response.content);
 ```
 
 Swap `MockChatModel` for a provider model such as `OpenAIChatModel` from `langfn/models` to call a real model.
+
+## OpenAI options
+
+`OpenAIChatModel` takes a temperature, an output limit and a JSON output format. They apply to every `complete()`,
+`chat()` and `stream()` call of that model. `OpenAIEmbeddings` takes the vector size.
+
+```typescript
+import { OpenAIChatModel } from "langfn/models";
+import { OpenAIEmbeddings } from "langfn/rag";
+
+const apiKey = process.env.OPENAI_API_KEY;
+
+const model = new OpenAIChatModel({
+  apiKey,
+  temperature: 0,
+  maxTokens: 500,
+  responseFormat: {
+    type: "json_schema",
+    name: "city",
+    strict: true,
+    schema: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      additionalProperties: false
+    }
+  }
+});
+
+const embeddings = new OpenAIEmbeddings({ apiKey, model: "text-embedding-3-large", dimensions: 1536 });
+```
+
+- `responseFormat: { type: "json_object" }` asks for any JSON object; the prompt must then mention JSON.
+- `maxTokens` is sent as `max_tokens`, which OpenAI's reasoning models (o-series and GPT-5) refuse. For those models use
+  `ResponsesChatModel` with `maxOutputTokens`.
+- `OpenAIEmbeddings` also takes `organization` and `project`, as `OpenAIChatModel` does.
+- `embedDocuments()` throws a `ProviderError` when the answer does not hold exactly one vector for each text.
+- Options you leave out are not sent.
+- A completion `cache` on the client is looked up by prompt, provider, model name and metadata, not by these options. Give
+  models with different options their own cache.
 
 ## Imports
 
