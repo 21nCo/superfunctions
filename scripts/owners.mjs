@@ -360,13 +360,21 @@ function namesNextWorkflow(target) {
 /**
  * The path to print for a lookup under next semantics: where only one reading of a backslash gives a next workflow,
  * the printed path must be the one the rule judged, not a different path with another owner. Throws when that path
- * does not name an entry inside the repository.
+ * does not name an entry inside the repository, or is under another top-level entry than the one ownerOfPath looks up.
  */
 function nextLookupPath(target) {
   const judged = workflowRulePath(target);
   if (isNextWorkflow(judged)) return judged;
   const normalized = normalizePath(target);
-  return isNextWorkflow(normalized) ? requireInside(judged, target) : normalized;
+  if (!isNextWorkflow(normalized)) return normalized;
+  if (requireInside(judged, target).split("/")[0] !== topLevelName(target)) {
+    throw new OwnersError(
+      "invalid-path",
+      `path ${JSON.stringify(target)} names a different top-level entry when its backslashes are read as separators`,
+      { path: target },
+    );
+  }
+  return judged;
 }
 
 function trimTrailingSlashes(value) {
@@ -481,16 +489,18 @@ export function runOwnersCli(argv, { stdout = console.log, stderr = console.erro
       if (target.includes("\0")) {
         throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} must not contain a NUL character`, { path: target });
       }
+      // Resolved first, so that an invalid path is reported as one and not as missing from a manifest.
+      const shown = asNext ? nextLookupPath(target) : normalizePath(target);
       if (guessesNext && !namesNextWorkflow(target) && !isPublicListed(owners, target)) {
         report(
-          `error (next-manifest-needed): ${quoteForLine(normalizePath(target))} is not listed in ${PUBLIC_MANIFEST}, and ${NEXT_MANIFEST} ` +
+          `error (next-manifest-needed): ${quoteForLine(shown)} is not listed in ${PUBLIC_MANIFEST}, and ${NEXT_MANIFEST} ` +
             "is not in this checkout; run the command in a next checkout to see whether next owns it",
         );
         status = 1;
         continue;
       }
       const owner = owners.ownerOfPath(target, { repo: options.repo });
-      stdout(`${displayPath(asNext ? nextLookupPath(target) : normalizePath(target))}: ${owner}`);
+      stdout(`${displayPath(shown)}: ${owner}`);
     } catch (error) {
       if (!(error instanceof OwnersError)) throw error;
       report(`error (${error.code}): ${error.message}`);

@@ -370,6 +370,28 @@ test("the owners command rejects a path whose literal-backslash reading is not i
   }
 });
 
+test("the owners command rejects a path whose two backslash readings have different top-level entries (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // With the backslash as a separator this is .depot/workflows/next-ci.yml; as part of the name it is under docsfn.
+  const file = "docsfn/a\\../../.depot/workflows/next-ci.yml";
+  const rejects = () => {
+    const { status, out, err } = cli(["--root", dir, "--repo", "next", file]);
+    assert.deepEqual({ status, out }, { status: 1, out: [] });
+    assert.match(err, /^error \(invalid-path\): .* names a different top-level entry when its backslashes are read as separators$/);
+  };
+  // Without the next manifest, and with .depot unlisted, the path is still reported as invalid.
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(publicData()));
+  rejects();
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(pub));
+  rejects();
+  writeFileSync(path.join(dir, NEXT_MANIFEST), JSON.stringify(nextData()));
+  assert.equal(cli(["--root", dir, "docsfn/x"]).out[0], "docsfn/x: next");
+  rejects();
+});
+
 test("the owners command answers for a next workflow that no manifest lists (SFNS-522)", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
