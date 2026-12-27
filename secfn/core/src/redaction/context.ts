@@ -7,7 +7,7 @@
  * the operation.
  */
 
-import { decodedView, toInput } from "./rules/escapes.js";
+import { decodedValue, decodedView, toInput } from "./rules/escapes.js";
 import { fieldRules, keyFindings, keyKind, valueStart, type FieldRules, type Finding } from "./rules/keys.js";
 import { privateKeyFindings } from "./rules/private-keys.js";
 import { tokenFindings } from "./rules/tokens.js";
@@ -123,7 +123,7 @@ function checkMarker(marker: unknown): string {
   // A marker the rules would read as a credential name (`SECRET`) or a token would change what a second pass hides.
   const fields = fieldRules([], []);
   const work = new Work(Number.MAX_SAFE_INTEGER);
-  if (keyKind(marker, fields) !== "none" || identify(marker, fields, work).hidden.length > 0) {
+  if (keyKind(marker, fields) !== "none" || identify(marker, fields, work, marker).hidden.length > 0) {
     throw new TypeError("redaction marker must not read as a credential");
   }
   return marker;
@@ -135,14 +135,14 @@ function checkMarker(marker: unknown): string {
  * own (`token=…&password=…`). Learned values are hidden in place too, through the registry, so they only add to what
  * is hidden.
  */
-function identify(text: string, fields: FieldRules, work: Work, learn = false): { hidden: Finding[]; learned: Finding[] } {
+function identify(text: string, fields: FieldRules, work: Work, marker: string, learn = false): { hidden: Finding[]; learned: Finding[] } {
   const view = decodedView(text, work);
-  const found = [...keyFindings(view, fields, work), ...tokenFindings(text, work), ...privateKeyFindings(text, work)];
+  const found = [...keyFindings(view, fields, work, "hide", marker), ...tokenFindings(text, work), ...privateKeyFindings(text, work)];
   const learned = learn ? keyFindings(view, fields, work, "learn").filter(({ capture }) => capture) : [];
   // A token written with escapes (`xoxb-…\u002d…`) is found whole on the decoded view and mapped back to the input.
   if (view.origin) {
     for (const { span } of tokenFindings(view.text, work)) {
-      found.push({ span: toInput(view, span[0], span[1]), capture: true, decoded: view.text.slice(span[0], span[1]) });
+      found.push({ span: toInput(view, span[0], span[1]), capture: true, decoded: decodedValue(view, span[0], span[1]) });
     }
   }
   return { hidden: found, learned };
@@ -157,6 +157,10 @@ const sortCost = (n: number): number => (n < 2 ? n : n * Math.ceil(Math.log2(n))
  * Reading each capture's text is charged.
  */
 function distinctCaptures(text: string, findings: readonly Finding[], work: Work): Finding[] {
+  const merge = (first: Finding, finding: Finding) => {
+    if (finding.runs) first.runs = true;
+    if (!finding.long) first.long = false;
+  };
   // First by span (a constant-size key), then each distinct span by its text, which is read once and charged.
   const bySpan = new Map<string, Finding>();
   for (const finding of findings) {
@@ -165,7 +169,7 @@ function distinctCaptures(text: string, findings: readonly Finding[], work: Work
     const key = `${finding.span[0]}:${finding.span[1]}:${finding.decoded === undefined ? "w" : "d"}`;
     const first = bySpan.get(key);
     if (first === undefined) bySpan.set(key, { ...finding });
-    else if (finding.runs) first.runs = true;
+    else merge(first, finding);
   }
   const byText = new Map<string, Finding>();
   for (const finding of bySpan.values()) {
@@ -174,7 +178,7 @@ function distinctCaptures(text: string, findings: readonly Finding[], work: Work
     const key = finding.decoded === undefined ? `w${written}` : `d${written}\u0000${finding.decoded}`;
     const first = byText.get(key);
     if (first === undefined) byText.set(key, finding);
-    else if (finding.runs) first.runs = true;
+    else merge(first, finding);
   }
   return [...byText.values()];
 }
@@ -187,15 +191,15 @@ class Context implements RedactionContext {
     let spans: Span[];
     try {
       if (state.incomplete) throw new Error("incomplete context");
-      const { hidden: found, learned } = identify(text, state.fields, work, true);
-      for (const { span, decoded, runs } of distinctCaptures(text, [...found, ...learned], work)) {
+      const { hidden: found, learned } = identify(text, state.fields, work, state.marker, true);
+      for (const { span, decoded, runs, long } of distinctCaptures(text, [...found, ...learned], work)) {
         const written = text.slice(span[0], span[1]);
-        state.registry.add(written, work);
-        for (const form of unescapedForms(written)) state.registry.add(form, work);
+        state.registry.add(written, work, false, long);
+        for (const form of unescapedForms(written)) state.registry.add(form, work, false, long);
         if (decoded !== undefined && decoded !== written) {
-          state.registry.add(decoded, work);
+          state.registry.add(decoded, work, false, long);
           // A capture mixing escape forms (`\x41\u002F`): the view decodes one, JSON the other.
-          for (const form of unescapedForms(decoded)) state.registry.add(form, work);
+          for (const form of unescapedForms(decoded)) state.registry.add(form, work, false, long);
         }
         // An unquoted capture may hold text glued after the credential (`code=abc123&state=x`): its start is
         // remembered too, so a later echo of the credential alone is hidden. Remembering more only hides more.

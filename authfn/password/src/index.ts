@@ -20,7 +20,7 @@ import {
   signInWithPassword,
   signUpWithPassword
 } from 'authfn/core/passwords';
-import { AuthFnInvalidCredentialsError, AuthFnNotFoundError } from 'authfn/core/errors';
+import { AuthFnError, AuthFnInvalidCredentialsError, AuthFnNotFoundError } from 'authfn/core/errors';
 import { jsonSuccess } from 'authfn/http/envelopes';
 import { assertOtpEmailBudgetConfig, completeResetPassword, sendOtpChallenge } from 'authfn/core/verifications';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
@@ -32,6 +32,13 @@ import {
   getTwoFactorPluginConfig
 } from 'authfn/core/two-factor';
 import { readPluginRuntimeConfig } from 'authfn/core/plugin-runtime';
+import {
+  countsPasswordAttemptsLocally,
+  createPasswordAttemptLimiter,
+  handleChangePassword,
+  lockStoredPassword,
+  supportsTransactions
+} from './change-password.js';
 
 export type {
   PasswordPluginConfig,
@@ -113,6 +120,7 @@ function createPasswordRoutes(
     ...factoryOtp,
     ...runtimeConfig.otp
   };
+  const limitPasswordAttempts = createPasswordAttemptLimiter(ctx);
 
   return [
     {
@@ -231,16 +239,38 @@ function createPasswordRoutes(
     },
     {
       method: 'POST',
+      path: '/password/change',
+      meta: createAuthFnRouteMeta(
+        'changePassword',
+        'Change the signed-in account password after confirming the current password',
+        {
+          mode: 'hybrid',
+          csrf: true
+        }
+      ),
+      handler: async (request) => {
+        const result = await handleChangePassword(ctx, config, passwordHashCost, limitPasswordAttempts, request);
+        return jsonSuccess(request, result);
+      }
+    },
+    {
+      method: 'POST',
       path: '/sign-in/password',
       meta: createAuthFnRouteMeta('signInWithPassword', 'Sign in and issue a session using email/password', {
         mode: 'none'
       }),
       handler: async (request) => {
-        const body = await request.json() as {
+        // Read a copy: the attempt limiter below needs the request unread.
+        const body = await request.clone().json() as {
           email?: string;
           password?: string;
           sessionMode?: AuthFnSessionResponseMode;
         };
+        if (countsPasswordAttemptsLocally(ctx.config)) {
+          // The router counts sign-ins on its own. Counting them here too gives
+          // sign-in and password change one allowance for the same password.
+          await limitPasswordAttempts(request, typeof body.email === 'string' ? body.email : '');
+        }
         const result = await signInWithPassword(ctx.config, {
           email: body.email ?? '',
           password: body.password ?? ''
@@ -250,15 +280,23 @@ function createPasswordRoutes(
           passwordHashCost,
           request
         });
-        const checkCredentialAfterWrite = async (discard: () => Promise<unknown>) => {
+        const checkCredentialAfterWrite = async (discard: () => Promise<unknown>, last = false) => {
+          // Last, once the session or challenge is stored: a password change
+          // either sees that row and ends it, or is waited for and compared here.
+          const lock = last && supportsTransactions(ctx.config);
           try {
+            if (lock) await lockStoredPassword(ctx.config, result.credential);
             const current = await getPasswordCredentialByUserId(ctx.config, result.user.id);
             if (!isSamePasswordCredential(result.credential, current)) {
               throw new AuthFnInvalidCredentialsError('Invalid email or password');
             }
           } catch (error) {
             await discard();
-            throw error;
+            if (!lock || error instanceof AuthFnError) throw error;
+            throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'Sign-in could not be completed. Try again', {
+              status: 503,
+              retryable: true
+            });
           }
         };
         const twoFactorConfig = getTwoFactorPluginConfig(ctx.config);
@@ -288,7 +326,7 @@ function createPasswordRoutes(
                 primaryMethod: 'password'
               }
             });
-            await checkCredentialAfterWrite(discardChallenge);
+            await checkCredentialAfterWrite(discardChallenge, true);
             throw createPendingTwoFactorResponse(challenge.challenge);
           }
         }
@@ -320,7 +358,7 @@ function createPasswordRoutes(
           primaryEmail: result.user.primaryEmail,
           methods: ['password']
         });
-        await checkCredentialAfterWrite(() => discardSession(issued.session.id));
+        await checkCredentialAfterWrite(() => discardSession(issued.session.id), true);
         const response = buildSessionResponse(issued, body.sessionMode);
 
         return jsonSuccess(request, response.data, {

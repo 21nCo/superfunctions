@@ -1,13 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach } from "vitest";
 
 import { processBirthSignature } from "@devfn/processes";
+import { spawnSleeper, stopChild } from "../../test-support/child-processes.mjs";
 import { runProxySupervisor, type SupervisorController } from "../src/index.js";
 import type { SupervisorOptions } from "../src/supervision.js";
+
+export { stopChild };
 
 export const route = { id: "web", instanceId: "fixture", hostname: "web.localhost", targetHost: "127.0.0.1", targetPort: 1, tls: "off", updatedAt: "test" };
 export async function writeRoutes(stateDir: string, routes: unknown[]): Promise<void> {
@@ -20,13 +22,6 @@ export async function waitFor(check: () => Promise<boolean>, timeoutMs = 10_000)
     if (Date.now() > deadline) throw new Error("condition not met in time");
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-}
-
-export async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit");
-  child.kill("SIGKILL");
-  await exited;
 }
 
 export function supervisionFixture() {
@@ -46,9 +41,7 @@ export function supervisionFixture() {
   }
 
   function spawnFixture(script = "setInterval(() => {}, 1000)"): ChildProcess {
-    const child = spawn(process.execPath, ["-e", script], { stdio: "ignore" });
-    cleanups.push(() => stopChild(child));
-    return child;
+    return spawnSleeper((cleanup) => cleanups.push(cleanup), script);
   }
 
   function startSupervisor(stateDir: string, options: Omit<SupervisorOptions, "signal">) {

@@ -3,7 +3,7 @@ import { createSliderController } from './slider';
 
 describe('slider primitive', () => {
   it('uses exact multi-thumb collision and keyboard rules', () => {
-    const slider = createSliderController({ defaultValue: [20, 80], min: 0, max: 100, step: 10, minStepsBetweenThumbs: 2 });
+    const slider = createSliderController({ defaultValue: [20, 80], min: 0, max: 100, step: 10, minStepsBetweenThumbs: 2 }, { scopeId: 'test-slider' });
     slider.actions.keyStep(0, 'PageUp');
     expect(slider.state.value).toEqual([60, 80]);
     slider.actions.keyStep(0, 'End');
@@ -14,7 +14,7 @@ describe('slider primitive', () => {
   });
 
   it('terminates cancelled and lost-capture pointers', () => {
-    const slider = createSliderController({ defaultValue: [20] });
+    const slider = createSliderController({ defaultValue: [20] }, { scopeId: 'test-slider' });
     expect(slider.parts.range.getProps().style).toMatchObject({
       insetInlineStart: '0%',
       width: '20%',
@@ -35,13 +35,13 @@ describe('slider primitive', () => {
       max: 100,
       step: 1,
       minStepsBetweenThumbs: 10,
-    });
+    }, { scopeId: 'test-slider' });
     expect(slider.state.value).toEqual([90, 100]);
     slider.destroy();
   });
 
   it('synchronizes mutable constraints and interaction props on update', () => {
-    const slider = createSliderController({ defaultValue: [20, 80] });
+    const slider = createSliderController({ defaultValue: [20, 80] }, { scopeId: 'test-slider' });
     slider.update({
       value: [45, 50],
       min: 0,
@@ -83,7 +83,7 @@ describe('slider primitive', () => {
   });
 
   it('preserves a controlled request across unrelated prop updates', () => {
-    const slider = createSliderController({ value: [20] });
+    const slider = createSliderController({ value: [20] }, { scopeId: 'test-slider' });
     slider.actions.setValue([30]);
     expect(slider.state).toMatchObject({ value: [20], requestedValue: [30] });
 

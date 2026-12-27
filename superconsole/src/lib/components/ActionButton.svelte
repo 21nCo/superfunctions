@@ -73,6 +73,11 @@
     errors = {};
   }
 
+  function draftText(name: string): string {
+    const value = draft[name];
+    return typeof value === 'string' ? value : '';
+  }
+
   function setDraft(name: string, value: ActionDraftValue) {
     draft = { ...draft, [name]: value };
     if (errors[name]) {
@@ -247,7 +252,7 @@
                     <FieldControl>
                       <TextareaRoot
                         id={fieldId(field)}
-                        value={typeof draft[field.name] === 'string' ? draft[field.name] : ''}
+                        value={draftText(field.name)}
                         oninput={(event: Event) => setDraft(field.name, (event.currentTarget as HTMLTextAreaElement).value)}
                         required={field.required}
                         aria-invalid={Boolean(errors[field.name])}
@@ -262,7 +267,7 @@
                         id={fieldId(field)}
                         type={inputType(field)}
                         step={field.type === 'integer' ? '1' : field.type === 'number' ? 'any' : undefined}
-                        value={typeof draft[field.name] === 'string' ? draft[field.name] : ''}
+                        value={draftText(field.name)}
                         oninput={(event: Event) => setDraft(field.name, (event.currentTarget as HTMLInputElement).value)}
                         required={field.required}
                         aria-invalid={Boolean(errors[field.name])}

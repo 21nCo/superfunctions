@@ -1,6 +1,9 @@
-import { z } from 'zod';
+// The exported schemas are zod v3 schemas, also when zod 4 is installed (it ships the v3 API as `zod/v3`).
+// The README section "Zod schemas" describes what that means for zod 4 consumers.
+import { z } from 'zod/v3';
+import type { EdgeEmailTransaction, EdgeWhatsAppTransaction } from './edge-transaction-types';
 import { Adapter } from '@superfunctions/db';
-import { EmailProvider } from './email/provider';
+import type { EmailFailoverOptions, EmailProviderSelection } from './email/failover';
 import { SmsProvider } from './sms/provider';
 import type { PushProvider } from './push/provider';
 import type { WhatsAppProvider } from './whatsapp/provider';
@@ -8,10 +11,10 @@ import type { AwsSesWebhookHandler } from './events/webhook-handler';
 
 // --- Configuration ---
 
-export interface SendfnConfig {
+/** The email provider is `emailProvider`, or an ordered `emailProviders` list with failover. */
+export interface SendfnConfig extends EmailProviderSelection, EmailFailoverOptions {
   database: Adapter;
   email?: EmailConfig; // Kept for legacy options (fromEmail, etc) but provider is external
-  emailProvider?: EmailProvider; // New adapter pattern
   smsProvider?: SmsProvider; // New adapter pattern
   whatsappProvider?: WhatsAppProvider;
   pushProviders?: Partial<Record<Platform, PushProvider>>; // Adapter pattern for APNS, FCM, web push, etc.
@@ -21,6 +24,8 @@ export interface SendfnConfig {
   enableApi?: boolean;
   apiConfig?: {
     adminKey?: string;
+    /** Largest request body of the HTTP routes, in bytes. A positive whole number. Default 16 MiB. */
+    maxBodyBytes?: number;
   };
   awsSns?: {
     /** SNS topics authorized to deliver SES lifecycle events. */
@@ -194,6 +199,12 @@ export const EmailTransactionSchema = z.object({
   templateId: z.string().nullable(),
   templateData: z.record(z.any()).nullable(),
   provider: z.string(),
+  /** Providers tried, in order, when the client has an ordered provider list. Stored in the metadata. */
+  attempts: z.array(z.object({
+    provider: z.string(),
+    outcome: z.enum(['sent', 'failover', 'never', 'uncertain']),
+    errorCode: z.string().optional(),
+  })).optional(),
   providerMessageId: z.string().nullable(),
   status: z.enum(['pending', 'sent', 'delivered', 'bounced', 'complained', 'failed']),
   sentAt: z.date().nullable(),
@@ -203,7 +214,7 @@ export const EmailTransactionSchema = z.object({
   metadata: z.record(z.any()).default({}),
   createdAt: z.date(),
   updatedAt: z.date(),
-});
+}) satisfies z.ZodType<EdgeEmailTransaction, z.ZodTypeDef, unknown>;
 
 export type EmailTransaction = z.infer<typeof EmailTransactionSchema>;
 
@@ -235,7 +246,7 @@ export const WhatsAppTransactionSchema = z.object({
   metadata: z.record(z.any()).default({}),
   createdAt: z.date(),
   updatedAt: z.date(),
-});
+}) satisfies z.ZodType<EdgeWhatsAppTransaction, z.ZodTypeDef, unknown>;
 
 export type WhatsAppTransaction = z.infer<typeof WhatsAppTransactionSchema>;
 
@@ -291,7 +302,7 @@ export const CommunicationEventSchema = z.object({
   id: z.string().uuid(),
   referenceId: z.string(), // Foreign key to EmailTransaction or PushNotification
   referenceType: z.enum(['email', 'push', 'sms', 'whatsapp']),
-  eventType: z.enum(['sent', 'delivered', 'bounced', 'complained', 'opened', 'clicked', 'failed']),
+  eventType: z.enum(['sent', 'delivered', 'bounced', 'complained', 'opened', 'clicked', 'failed', 'failover']),
   provider: z.string(),
   providerEventId: z.string().nullable(),
   recipientEmail: z.string().email().nullable(),
@@ -306,7 +317,7 @@ export type CommunicationEvent = z.infer<typeof CommunicationEventSchema>;
 
 // --- DTOs for Adapter ---
 
-export type CreateEmailTransaction = Omit<EmailTransaction, 'id' | 'createdAt' | 'updatedAt'>;
+export type CreateEmailTransaction = Omit<EmailTransaction, 'id' | 'attempts' | 'createdAt' | 'updatedAt'>;
 export type CreateSmsTransaction = Omit<SmsTransaction, 'id' | 'createdAt' | 'updatedAt'>;
 export type CreateWhatsAppTransaction = Omit<WhatsAppTransaction, 'id' | 'createdAt' | 'updatedAt'>;
 export type CreatePushNotification = Omit<PushNotification, 'id' | 'createdAt' | 'updatedAt'>;

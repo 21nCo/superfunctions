@@ -50,18 +50,15 @@
     disabled: entry.disabled ?? false,
   }))));
 
-  function choose(value: string | null): void {
-    if (value === null) return;
+  // The menu reports each click, Enter or Space that activates an enabled item once.
+  function handleItemSelect({ value }: { readonly value: string }): void {
     const entry = items.find((candidate) => candidate.value === value);
+    // An app's handler of the same click can have disabled the item; the menu learns that only on the next update.
     if (entry && !entry.disabled) onSelect?.(entry.value, entry);
   }
 
-  // The menu activates its highlighted item on Enter or Space, wherever focus sits inside the content.
-  function handleContentKeydown(event: KeyboardEvent): void {
-    if ((event.key !== 'Enter' && event.key !== ' ') || event.isComposing || event.defaultPrevented) return;
-    const content = event.currentTarget as HTMLElement | null;
-    choose(content?.getAttribute('data-active-item') ?? null);
-  }
+  // Without a caller's handler on the part, the menu still acts on a click or key that the app has cancelled.
+  function respectCancelled(): void {}
 
   function handleOpenChange(next: boolean): void {
     open = next;
@@ -69,7 +66,7 @@
   }
 </script>
 
-<Menu.Root {...rest} {...recipe} class={className} items={menuItems} open={open ?? false} onOpenChange={handleOpenChange}>
+<Menu.Root {...rest} {...recipe} class={className} items={menuItems} open={open ?? false} onOpenChange={handleOpenChange} onItemSelect={handleItemSelect}>
   <Menu.Trigger {...recipe} type="button" aria-label={ariaLabel}>
     <span id={triggerLabelId} style="display: contents">
       {#if typeof trigger === 'function'}
@@ -80,7 +77,7 @@
     </span>
   </Menu.Trigger>
   <Menu.Positioner {...recipe}>
-    <Menu.Content {...recipe} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : triggerLabelId} onkeydown={handleContentKeydown}>
+    <Menu.Content {...recipe} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : triggerLabelId} onkeydown={respectCancelled}>
       {#each sections as section, sectionIndex (section.group ?? null)}
         {#if sectionIndex > 0}
           <Menu.Separator {...recipe} value={`separator-${sectionIndex}`} />
@@ -100,7 +97,7 @@
 
 {#snippet entries(sectionItems: readonly TItem[])}
   {#each sectionItems as entry (entry.value)}
-    <Menu.Item {...recipe} value={entry.value} onclick={(event: MouseEvent) => { if (!event.defaultPrevented) choose(entry.value); }}>
+    <Menu.Item {...recipe} value={entry.value} onclick={respectCancelled}>
       {#if itemSnippet}
         {@render itemSnippet(entry)}
       {:else}

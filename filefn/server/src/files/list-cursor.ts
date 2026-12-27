@@ -31,6 +31,21 @@ const TAG_BYTES = 16;
 /** Longest sealed cursor accepted: a 256-character file ID and a 64-character timestamp, JSON-escaped, sealed. */
 const MAX_SEALED_LENGTH = 2_048;
 const HKDF_INFO = 'filefn list cursor v1';
+/**
+ * A sealed position is padded to a multiple of this many bytes, so a cursor's
+ * length doesn't follow its file ID's. One block holds any position a list
+ * cursor may name: a 256-character file ID and a 64-character timestamp
+ * without control characters are at most 967 bytes of JSON.
+ */
+const POSITION_BLOCK_BYTES = 1_024;
+
+/** The position as JSON, padded with spaces, which `JSON.parse` ignores. */
+function encodePosition({ updatedAt, fileId }: SealedPosition): Uint8Array<ArrayBuffer> {
+  const json = new TextEncoder().encode(JSON.stringify([updatedAt, fileId]));
+  const padded = new Uint8Array(Math.ceil(json.byteLength / POSITION_BLOCK_BYTES) * POSITION_BLOCK_BYTES).fill(0x20);
+  padded.set(json);
+  return padded;
+}
 
 export interface SealedPosition {
   updatedAt: string;
@@ -78,11 +93,10 @@ export function createListCursorSealer(key: ListCursorKey): ListCursorSealer {
   return {
     async seal(position, binding) {
       const iv = webCrypto().getRandomValues(new Uint8Array(IV_BYTES));
-      const plaintext = encoder.encode(JSON.stringify([position.updatedAt, position.fileId]));
       const sealed = await webCrypto().subtle.encrypt(
         { name: 'AES-GCM', iv, additionalData: encoder.encode(binding) },
         await aesKey(),
-        plaintext,
+        encodePosition(position),
       );
       const out = new Uint8Array(IV_BYTES + sealed.byteLength);
       out.set(iv);

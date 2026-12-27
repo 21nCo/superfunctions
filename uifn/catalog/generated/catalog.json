@@ -1,7 +1,7 @@
 {
   "$schema": "../schema/catalog.schema.json",
   "catalogId": "uifn-ga-catalog",
-  "catalogSha256": "161d485d2ad69dd6a35574b24ce85dfd0c79451dda26f3730aa6b6715c9e59e7",
+  "catalogSha256": "e33a87e4d235ed01e964d015dbce9c4861e9591c245a776b7872e4dd6ad47af2",
   "catalogVersion": "1.0.0",
   "frameworks": [
     "react",
@@ -7634,6 +7634,24 @@
           "reactive": true,
           "required": false,
           "type": "string"
+        },
+        {
+          "name": "sideOffset",
+          "reactive": true,
+          "required": false,
+          "type": "number"
+        },
+        {
+          "name": "alignOffset",
+          "reactive": true,
+          "required": false,
+          "type": "number"
+        },
+        {
+          "name": "collisionPadding",
+          "reactive": true,
+          "required": false,
+          "type": "number"
         }
       ],
       "name": "HoverCard",
@@ -11697,6 +11715,24 @@
           "reactive": true,
           "required": false,
           "type": "string"
+        },
+        {
+          "name": "sideOffset",
+          "reactive": true,
+          "required": false,
+          "type": "number"
+        },
+        {
+          "name": "alignOffset",
+          "reactive": true,
+          "required": false,
+          "type": "number"
+        },
+        {
+          "name": "collisionPadding",
+          "reactive": true,
+          "required": false,
+          "type": "number"
         },
         {
           "name": "closeOnEscape",
@@ -18005,6 +18041,24 @@
           "type": "string"
         },
         {
+          "name": "sideOffset",
+          "reactive": true,
+          "required": false,
+          "type": "number"
+        },
+        {
+          "name": "alignOffset",
+          "reactive": true,
+          "required": false,
+          "type": "number"
+        },
+        {
+          "name": "collisionPadding",
+          "reactive": true,
+          "required": false,
+          "type": "number"
+        },
+        {
           "name": "disabled",
           "reactive": true,
           "required": false,
@@ -20804,5 +20858,5 @@
   ],
   "schemaVersion": 1,
   "sourcePolicy": "clean-room-original-definition",
-  "sourceSha256": "028148eeb55f49bea38b7b93b71993585967851c314376386c5617c9f6b5ceaa"
+  "sourceSha256": "b988309fbb7019d9013e17859b9cb3c215ee44b846f13aca8091f571bd962fdf"
 }

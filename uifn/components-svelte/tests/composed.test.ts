@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import SelectHarness from './fixtures/SelectHarness.svelte';
 import ComboboxHarness from './fixtures/ComboboxHarness.svelte';
+import MenuDisablingHarness from './fixtures/MenuDisablingHarness.svelte';
 import MenuHarness from './fixtures/MenuHarness.svelte';
 import DialogHarness from './fixtures/DialogHarness.svelte';
 import TabsHarness from './fixtures/TabsHarness.svelte';
@@ -202,6 +203,18 @@ describe('composed Menu', () => {
       document.removeEventListener('keydown', cancel, true);
     }
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('does not call onSelect for an item the app disables in the same click', async () => {
+    const onSelect = vi.fn();
+    render(MenuDisablingHarness, { onSelect });
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Actions' }));
+    await settle();
+    await fireEvent.click(screen.getByText('Rename'));
+    await settle();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByText('Rename').closest('[role=menuitem]')?.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('labels groups and separates sections', async () => {

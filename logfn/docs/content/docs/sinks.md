@@ -34,7 +34,7 @@ Posts `{"events": [...]}` to `url` in batches.
   retries as that takes, and never rejects; events logged while it waits keep
   their interval timer. `close()` drops later events and settles everything
   accepted before it. `stats()` returns
-  `{ queued, inFlight, sent, dropped, failedBatches }`; `onDrop(count, reason)`
+  `{ queued, inFlight, sent, dropped, droppedByReason, failedBatches }`; `onDrop(count, reason)`
   and `onError(error)` report losses. `reason` is `queue_full` (the queue was
   over its limit), `delivery_failed` (a batch could not be delivered: its retries ran out, or the
   failure is permanent, such as a 401 response or no `fetch` to send with),

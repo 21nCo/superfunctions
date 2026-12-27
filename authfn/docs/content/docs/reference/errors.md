@@ -18,6 +18,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_INSUFFICIENT_SCOPE` | 403 | no | `requireScopes` found a needed scope the session does not grant. `details.requiredScopes`, `details.missingScopes`. |
 | `AUTHFN_2FA_REQUIRED` | 401 | yes | Sign-in succeeded credentials-wise; user must complete `/2fa/challenge`. `details.challengeId`. |
 | `AUTHFN_2FA_INVALID_CODE` | 401 | yes | Wrong TOTP / recovery code. |
+| `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` | 403 | no | The app's `authorizeEnrollment` callback did not allow this user to enroll or confirm an authenticator. |
 | `AUTHFN_OTP_INVALID` | 401 | yes | OTP code didn't match. |
 | `AUTHFN_OTP_EXPIRED` | 401 | yes | OTP has aged past TTL. |
 | `AUTHFN_OTP_REPLAYED` | 401 | no | OTP was already consumed. |
@@ -33,6 +34,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or `state.returnTo`) wasn't on the allowlist. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | A limit refused the request, such as the HTTP rate limiter or the two-factor enrollment lock (`details.reason: 'enrollment-locked'`). `details.resetAt`, when present, is when to try again; some refusals (for example a compromised-password provider that is rate limiting) carry none. |
 | `AUTHFN_REGION_MISMATCH` | 409 | yes | Request landed on the wrong region. `details.redirectTo`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. AuthFn tries to roll the sign-up back, and `authfn.password.signup.rollback_failed` reports what it could not undo. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | Identifier isn't registered to any region (anti-enumeration friendly: usually 200 with a fake answer is preferred — see plugin config). |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | 503 | yes | Canonical identity placement could not be read or atomically updated. Gateway mode fails closed. |
 | `AUTHFN_PLACEMENT_MOVING` | 503 | yes | The identity is fenced during a cell move. No auth side effect started. |

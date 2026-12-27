@@ -18,13 +18,14 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 
 import { validateDevFnConfig } from "@devfn/config";
 import { requestedProxySettings, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
+import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
 import { markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelState, registerTunnelBinding, tunnelPaths, type TunnelServiceOptions } from "@devfn/proxy/tunnel";
-import { DevFnOrchestrator, planPublicUrls, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
+import { DevFnOrchestrator, planPublicUrls, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
 import { readClaims } from "../src/outputs.js";
 import { livePublicUrls, publishLifecycleTunnel, withdrawLifecycleTunnel } from "../src/tunnel.js";
 import { writeTunnelState } from "../../proxy/src/tunnel/state.js";
 import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../../proxy/test/fixtures/tunnel.js";
+import { useFixtureTunnelConnector } from "../../test-support/tunnel-connector.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 const SERVER = "import { createServer } from 'node:http'; createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_WEB), '127.0.0.1');\n";
@@ -84,6 +85,8 @@ it("requires --allow-public before tunnel state or the provider is touched; sele
 });
 
 it("publishes the pre-start public URL after readiness and withdraws only its own routes on down", async () => {
+  provider = new FakeTunnelProvider(await useFixtureTunnelConnector(root, ProcessSupervisor.prototype));
+  overrides = { ...overrides, provider };
   const tunnel = await registerPreview();
   await publishTunnelRoutes(tunnel, "other-worktree", [OTHER]);
   const planned = await planPublicUrls({ config, root, profile: "share", stateDir });
@@ -92,13 +95,40 @@ it("publishes the pre-start public URL after readiness and withdraws only its ow
   expect(await planPublicUrls({ config, root, stateDir })).toEqual({ urls: {} });
 
   await stubLifecycleHost();
-  const orchestrator = new DevFnOrchestrator(overrides);
-  const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
   const hostname = new URL(planned.urls.web).hostname;
+  const routesFile = path.join(stateDir, "proxy-routes.json");
+  let originReady = false;
+  const ensureDns = provider.ensureDns.bind(provider);
+  vi.spyOn(provider, "ensureDns").mockImplementation(async (binding, name) => {
+    if (name === hostname) expect(originReady, "Public DNS published before the web upstream was ready").toBe(true);
+    return await ensureDns(binding, name);
+  });
+  const orchestrator = new DevFnOrchestrator({ ...overrides, probeOrigin: async (name) => {
+    if (name !== hostname) return;
+    // The proxy is a stub. Verify its configured upstream answers before the public name is published.
+    const { routes } = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<{ hostname: string; targetPort: number }> };
+    const route = routes.find((entry) => entry.hostname === name);
+    if (!route) throw new Error(`Missing public origin route for ${name}`);
+    const response = await fetch(`http://127.0.0.1:${route.targetPort}`, { signal: AbortSignal.timeout(5_000) });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ready");
+    originReady = true;
+  } });
+  const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true }).catch(async (error: unknown) => {
+    const receipt = await resolveInstanceIdentity("fixture", root)
+      .then(({ instanceId }) => readReceipt(config, root, instanceId))
+      .catch(() => undefined);
+    const app = receipt?.processes.find((process) => process.name === "web");
+    if (!app) throw error;
+    const port = receipt?.allocations.find((allocation) => allocation.service === "web")?.port;
+    const log = await readFile(app.logPath, "utf8").then((text) => text.trim() || "(empty)", () => "(unavailable)");
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message} Web fixture (pid ${app.pid}, port ${port ?? "unknown"}) log: ${log}`, { cause: error });
+  });
   expect(started).toMatchObject({ state: "ready", publicUrls: planned.urls, tunnel: { binding: "preview", hostnames: [hostname] } });
   // The public origin route never becomes the local URL, though its ID sorts first.
   expect(new URL(started.urls.web).hostname).toMatch(/\.localhost$/);
-  const { routes } = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<Record<string, unknown>> };
+  const { routes } = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<Record<string, unknown>> };
   expect(routes.filter((route) => route.exposure === "public")).toEqual([expect.objectContaining({ hostname, publicDomain: "tunnel.example.test", tls: "internal" })]);
   expect([...provider.records.keys()].sort()).toEqual([OTHER, hostname].sort());
 
@@ -219,15 +249,15 @@ it("ends a receiptless owner's public exposure before a private start takes a le
   await orchestrator.down({ config, root, stateDir });
 }, 60_000);
 
-it.skipIf(process.platform === "win32")("republishes, rather than reports already running, a ready public lifecycle whose connector exited", async () => {
+it.skipIf(process.platform === "win32")("republishes, on an explicit replacement, a ready public lifecycle whose connector exited", async () => {
   await registerPreview();
   await stubLifecycleHost();
   const orchestrator = new DevFnOrchestrator(overrides);
   const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
-  await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+  await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).resolves.toMatchObject({ alreadyRunning: true });
   const crashed = (await readTunnelState(stateDir, "preview")).connector!;
   process.kill(-crashed.pid, "SIGKILL");
-  expect(await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).toMatchObject({ state: "ready", tunnel: started.tunnel });
+  expect(await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true, replace: true })).toMatchObject({ state: "ready", tunnel: started.tunnel });
   const state = await readTunnelState(stateDir, "preview");
   expect(state.connector!.pid).not.toBe(crashed.pid);
   expect(state.connector!.hostnames).toEqual(started.tunnel!.hostnames);
@@ -247,6 +277,24 @@ it("completes local teardown once the connector no longer routes the names, repo
   expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual(["preview"]);
   provider.failRemove.clear();
   expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", cleanup: { errors: [] } });
+  expect(provider.records.size).toBe(0);
+  expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual([]);
+}, 90_000);
+
+it("withdraws the public routes of a lifecycle whose receipt is gone before down reports it stopped", async () => {
+  await registerPreview();
+  await stubLifecycleHost();
+  const orchestrator = new DevFnOrchestrator(overrides);
+  const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
+  await new ProcessSupervisor().stop(started.processes[0]);
+  await rm(path.join(root, ".devfn"), { recursive: true });
+  const hostname = started.tunnel!.hostnames[0];
+  provider.failRemove.add(hostname);
+  expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "degraded", runtime: "default",
+    cleanup: { removedProxy: true, releasedPorts: false, publicOutstanding: [expect.stringContaining(hostname), expect.stringContaining(hostname)] } });
+  expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
+  provider.failRemove.clear();
+  expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
   expect(provider.records.size).toBe(0);
   expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual([]);
 }, 90_000);

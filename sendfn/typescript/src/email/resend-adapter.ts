@@ -1,4 +1,8 @@
 import {
+  PROVIDER_LIST_REQUEST,
+  readErrorField,
+  requestFailureClass,
+  type EmailFailureClass,
   type EmailProvider,
   type EmailProviderCapabilities,
   type SendEmailRequest,
@@ -42,6 +46,28 @@ function metadataHeader(metadata: Record<string, any>): string {
     .replace(/=+$/, '');
 }
 
+/** Error names (https://resend.com/docs/api-reference/errors) for a key Resend does not accept, whatever the status. */
+const CREDENTIAL_ERROR_NAMES: ReadonlySet<unknown> = new Set([
+  'missing_api_key',
+  'restricted_api_key',
+  'suspended_api_key',
+  'invalid_permission',
+]);
+
+/** The only 5xx error names that say the message was not sent. */
+const OUTAGE_ERROR_NAMES: ReadonlySet<unknown> = new Set(['service_unavailable', 'dns_lookup_failed']);
+
+function responseFailureClass(status: number, name: unknown): EmailFailureClass {
+  // Another request with the same key is still in progress and may send the message.
+  if (name === 'concurrent_idempotent_requests') return 'uncertain';
+  // A redirect that was not followed: the endpoint may already have taken the message.
+  if (status < 400) return 'uncertain';
+  // Any other server or gateway error can follow a message that Resend already accepted.
+  if (status >= 500) return OUTAGE_ERROR_NAMES.has(name) ? 'failover' : 'uncertain';
+  if (CREDENTIAL_ERROR_NAMES.has(name) || status === 401 || status === 429) return 'failover';
+  return 'never';
+}
+
 export class ResendAdapter implements EmailProvider {
   readonly name = 'resend';
   readonly capabilities: EmailProviderCapabilities = {
@@ -66,10 +92,13 @@ export class ResendAdapter implements EmailProvider {
 
   async sendEmail(params: SendEmailRequest): Promise<SendEmailResponse> {
     const timestamp = new Date();
+    // A message that cannot be serialized was never sent and fails for its content.
+    let failureClass: EmailFailureClass = 'never';
 
     try {
-      const response = await fetch(this.endpoint, {
+      const init = {
         method: 'POST',
+        ...(PROVIDER_LIST_REQUEST in params ? { redirect: 'manual' as const } : {}),
         headers: {
           Authorization: `Bearer ${this.config.apiKey}`,
           'Content-Type': 'application/json',
@@ -97,11 +126,28 @@ export class ResendAdapter implements EmailProvider {
             ...(params.metadata ? { 'X-Sendfn-Metadata': metadataHeader(params.metadata) } : {}),
           },
         }),
-      });
+      };
 
-      const payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
+      let response: Response;
+      try {
+        response = await fetch(this.endpoint, init);
+      } catch (error) {
+        failureClass = requestFailureClass(error);
+        throw error;
+      }
+      // Resend has answered, so an answer that cannot be read may belong to a sent message.
+      failureClass = 'uncertain';
+
+      let payload: ResendEmailResponse = {};
+      if (PROVIDER_LIST_REQUEST in params && !response.ok && response.status < 400) {
+        // The status of an unfollowed redirect says enough, and its body may never end.
+        void response.body?.cancel().catch(() => {});
+      } else {
+        payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
+      }
 
       if (!response.ok) {
+        failureClass = responseFailureClass(response.status, payload?.name);
         return {
           success: false,
           timestamp,
@@ -109,6 +155,7 @@ export class ResendAdapter implements EmailProvider {
             code: payload.name ?? `RESEND_${response.status}`,
             message: payload.message ?? 'Resend email request failed',
             retryable: response.status === 429 || response.status >= 500,
+            failureClass,
           },
         };
       }
@@ -120,13 +167,15 @@ export class ResendAdapter implements EmailProvider {
         timestamp,
       };
     } catch (error) {
+      const message = error instanceof Error ? readErrorField(error, 'message') : undefined;
       return {
         success: false,
         timestamp,
         error: {
           code: 'RESEND_REQUEST_FAILED',
-          message: error instanceof Error ? error.message : 'Resend request failed',
+          message: typeof message === 'string' ? message : 'Resend request failed',
           retryable: true,
+          failureClass,
         },
       };
     }

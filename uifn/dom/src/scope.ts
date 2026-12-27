@@ -1,5 +1,6 @@
 import {
   createUIFnEnvironment,
+  normalizeUIFnIdToken,
   type UIFnEnvironment,
   type UIFnResolvedEnvironment,
   type UIFnScheduler,
@@ -173,9 +174,29 @@ function observerConstructor<T>(
   return environment.requireCapability<T>(name);
 }
 
+let unnamedScopeCount = 0;
+
+/**
+ * Identity of a scope whose caller names none. It is unique across documents,
+ * because an iframe can portal into its parent page. Scopes need a live
+ * document, so this count never reaches server-rendered output.
+ */
+function nextDomScopeId(): string {
+  unnamedScopeCount += 1;
+  return `uifn-dom-${unnamedScopeCount}`;
+}
+
+/** Fills in the ID source core requires, for callers that need only a DOM scope. */
+function withIdSource(environment: UIFnEnvironment, fallbackScopeId: () => string): UIFnEnvironment {
+  const hasIdSource = environment.generateId
+    || normalizeUIFnIdToken(environment.scopeId ?? '')
+    || normalizeUIFnIdToken(environment.hydrationSeed ?? '');
+  return hasIdSource ? environment : { ...environment, scopeId: fallbackScopeId() };
+}
+
 export function createUIFnDomScope(options: CreateUIFnDomScopeOptions = {}): UIFnDomScope {
   const provisionalEnvironment = options.environment
-    ? createUIFnEnvironment(options.environment)
+    ? createUIFnEnvironment(withIdSource(options.environment, () => 'uifn-dom'))
     : null;
   const root = options.root ?? (provisionalEnvironment?.getRoot() as UIFnDomRoot | null);
   if (!root || !('addEventListener' in root) || !('querySelector' in root)) {
@@ -229,7 +250,10 @@ export function createUIFnDomScope(options: CreateUIFnDomScopeOptions = {}): UIF
     && 'getRoot' in options.environment
     && typeof options.environment.getRoot === 'function'
     ? createUIFnEnvironment(options.environment)
-    : createUIFnEnvironment({ ...defaults, ...(options.environment ?? {}), root });
+    : createUIFnEnvironment(withIdSource(
+      { ...defaults, ...(options.environment ?? {}), root },
+      nextDomScopeId,
+    ));
 
   const resourceCounts = new Map<UIFnDomResourceKind, number>(
     RESOURCE_KINDS.map((kind) => [kind, 0]),

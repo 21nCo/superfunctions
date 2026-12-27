@@ -177,6 +177,10 @@ const pullRequest = ({ action = 'synchronize', base = 'dev', head = REPO, on = '
   github: { repository: REPO, event_name: 'pull_request', base_ref: base, run_id: 7, event: { action, pull_request: { number: 12, head: { repo: { full_name: head } } } } },
   vars: on === null ? {} : { CI_PR_CHECKS_ON_DEPOT: on },
 });
+const mergeGroup = (on = 'true') => ({
+  github: { repository: REPO, event_name: 'merge_group', run_id: 7, event: { action: 'checks_requested', merge_group: { base_ref: 'refs/heads/dev' } } },
+  vars: on === null ? {} : { CI_PR_CHECKS_ON_DEPOT: on },
+});
 const planned = { plan: { outputs: { run_js: 'true', run_python: 'true', mcpfn_only: 'false' } } };
 const REQUIRED = { plan: 'Plan', 'javascript-result': 'JavaScript', 'python-result': 'Python' };
 
@@ -184,20 +188,21 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
   const text = generatePullRequest(source);
   const ids = [...text.slice(text.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]);
   assert.deepEqual(ids, ['plan', 'javascript', 'javascript-result', 'python', 'python-result']);
-  assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
+  assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened\]\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(text, /secrets\.|depot_run|SELECT_ONLY|\n{3}/);
   // Each job keeps every step of ci.yml's job but the cross-run cache ones, and the affected-package selection.
-  const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache/;
+  const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache|this push was already tested/;
   for (const [id, runner] of Object.entries(PULL_REQUEST_RUNNERS)) {
     const block = jobBlock(text, id);
     assert.deepEqual(stepNames(block), stepNames(jobBlock(source, id)).filter(name => !dropped.test(name)), id);
     assert.match(block, new RegExp(`^ {4}runs-on: ${runner}$`, 'm'), id);
     assert.equal([...block.matchAll(/TURBO_CACHE: local:rw$/gm)].length, 1, id);
   }
-  assert.match(text, /^ {10}CI_PLAN_MODE: \$\{\{ github\.event_name == 'pull_request' && 'affected' \|\| 'full' \}\}$/m);
+  // The planner step carries no condition: a skipped plan names no packages, which the result jobs read as none planned.
+  assert.match(text, /^ {6}- name: Build CI plan\n {8}id: plan\n {8}env:\n {10}CI_PLAN_MODE: \$\{\{ \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\) && 'affected' \|\| 'full' \}\}\n {8}run: node scripts\/ci-plan\.mjs\n\n/m);
 });
 
-test('only a pull request event in scope, or a dispatch of a pushed ref, runs a job or reports a required name', () => {
+test('only a pull request event in scope, a merge queue group, or a dispatch of a pushed ref, runs a job or reports a required name', () => {
   const text = generatePullRequest(source);
   for (const [context, inScope, why] of [
     [pullRequest(), true, 'a push'],
@@ -205,6 +210,8 @@ test('only a pull request event in scope, or a dispatch of a pushed ref, runs a 
     [pullRequest({ base: 'main' }), false, 'another base branch'],
     [pullRequest({ head: 'someone/superfunctions' }), false, 'a fork'],
     [pullRequest({ on: null }), false, 'the variable unset'],
+    [mergeGroup(), true, 'a merge queue group'],
+    [mergeGroup(null), false, 'a merge queue group with the variable unset'],
     [{ github: { repository: REPO, event_name: 'workflow_dispatch', run_id: 7, event: {} } }, true, 'a dispatch'],
     [{ github: { repository: REPO, event_name: 'api', run_id: 7, event: {} } }, false, 'a run with a local patch'],
   ]) {
@@ -246,7 +253,7 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
   // While they are stopped, Plan runs no check: only its setup and the package selection.
   const steps = jobBlock(source, 'plan').split(/^ {6}- name: /m).slice(1);
   const always = steps.filter(step => !step.includes("\n        if: env.SELECT_ONLY != 'true'\n")).map(step => step.split('\n')[0]);
-  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Build CI plan']);
+  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Decide whether this push was already tested', 'Build CI plan']);
 });
 
 test('a result job passes only when Plan passed and every check it selected did', () => {
@@ -271,6 +278,17 @@ test('a result job passes only when Plan passed and every check it selected did'
   }
 });
 
+test('neither Depot workflow has the already tested dev push of ci.yml, and a change to it the port does not know refuses', () => {
+  assert.match(source, /steps\.scope\.outputs\.reduced/);
+  for (const text of [generate(source).text, generatePullRequest(source)]) {
+    assert.doesNotMatch(text, /steps\.scope|CI_DEV_SKIP_TESTED|already tested/);
+    assert.match(text, /^ {6}run_js: \$\{\{ steps\.plan\.outputs\.run_js \}\}$/m);
+  }
+  const changed = source.replace("run_js: ${{ steps.scope.outputs.reduced != 'true' &&", "run_js: ${{ steps.scope.outputs.reduced == 'false' &&");
+  assert.notEqual(changed, source);
+  for (const port of [generate, generatePullRequest]) assert.throws(() => port(changed), /line about already tested pushes the port does not know/);
+});
+
 test('generate refuses a change to how ci.yml hands its checks to Depot CI that the port does not know', () => {
   const changed = source.replace("vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev'", "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref != 'main'");
   assert.notEqual(changed, source);
@@ -278,6 +296,9 @@ test('generate refuses a change to how ci.yml hands its checks to Depot CI that 
     assert.throws(() => port(changed), /line about Depot CI pull requests the port does not know/);
     assert.throws(() => port(source.replace("env.SELECT_ONLY != 'true'", "env.SELECT_ONLY == 'false'")), /line about Depot CI pull requests the port does not know/);
   }
+  const otherMode = source.replace("(github.event_name == 'pull_request' || steps.scope.outputs.reduced == 'true') && 'affected'", "github.event_name != 'push' && 'affected'");
+  assert.notEqual(otherMode, source);
+  assert.throws(() => generatePullRequest(otherMode), /sets CI_PLAN_MODE to something the pull request checks do not know/);
   assert.throws(() => generatePullRequest(source.replace('  python:\n', '  python-packages:\n')), /has no python job for the pull request checks/);
 });
 

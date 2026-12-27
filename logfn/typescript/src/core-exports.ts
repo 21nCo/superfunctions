@@ -10,8 +10,12 @@ export { createLogger, devLogger, serverLogger } from "./core/factory.js";
 export type {
   LogEvent,
   LogLevel,
+  LogCorrelation,
   LoggerOptions,
   ChildLoggerOptions,
+  LoggerSinkStats,
+  LoggerStats,
+  SinkDropReason,
   Sink,
   PipelineStage,
   SerializationResult,
@@ -73,3 +77,6 @@ export type {
   HttpSinkResponse,
   HttpSinkStats,
 } from "./sinks/http.js";
+
+// Key-decision event contract
+export * from "./key-decision.js";

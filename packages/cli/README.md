@@ -264,6 +264,34 @@ export { getSchema } from './schema/index.js';
 export type { YourLibraryConfig as YourLibrarySchemaConfig } from './schema/index.js';
 ```
 
+### Describe the App Without a Database
+
+`getSchema(config)` is enough for the CLI to read your tables. If your library also starts a server, let apps describe it first and start it second. `superfunctions generate-schema` then loads the exported description itself, so options it cannot read from source, such as plugins, count too.
+
+```typescript
+// your-library/src/app.ts
+export function yourLibrary(config: YourLibraryConfig = {}) {
+  const app = {
+    config,
+    getSchema: () => getSchema(config),
+    createServer: (server: { database: Adapter }) => startServer(config, server),
+  };
+  Object.defineProperty(app, Symbol.for('superfunctions.app'), {
+    value: { libraryName: 'yourLibrary', packageName: '@your-org/your-library' },
+  });
+  return app;
+}
+```
+
+The app exports the description from a file that its CLI config lists in `libraries`:
+
+```typescript
+// app.ts
+export const app = yourLibrary({ plugins });
+```
+
+Importing the package and calling `yourLibrary()` must not open a connection, load a database driver, start a process or need a secret. Those belong to `createServer({ database, ... })`.
+
 ### Add Package Metadata
 
 Add `superfunctions` metadata to your `package.json`:
@@ -438,6 +466,37 @@ export default defineConfig({
 ```
 
 Generated Drizzle migrations are plain SQL files; apply them with your database client (see step 4 of the quick start).
+
+#### Existing AuthFn tables on SQLite
+
+When the version tracker records no installed version for an AuthFn namespace, `generate-migration` plans a fresh
+install. On SQLite it first looks up the table the runtime adapter uses for each AuthFn model, and refuses, naming the
+table, if one already exists (for example, when an earlier install recorded its version in a different tracker). For
+Drizzle, give the CLI the same table registry and namespace settings as the runtime adapter:
+
+```javascript
+drizzle: {
+  dialect: 'sqlite',
+  filename: './app.db',
+  schema,                 // the registry you pass to drizzle(client, { schema })
+  schemaVersionsTable,
+  namespace: {            // the runtime adapter's namespace settings; omitted means disabled
+    enabled: true,
+    prefix: 'acme',       // optional
+    separator: '_',       // default '_'
+    name: 'default',      // library namespace the adapter factory uses; drizzleAdapter uses 'default'
+  },
+}
+```
+
+With these settings the `users` model is read only from the `acme_default_users` registry key; with namespacing disabled
+or omitted, only from `users`. Other keys and tables, such as an app's own `users` table, never block the install. Set
+`name` only when your adapter comes from a custom adapter factory that passes its own library namespace. Model
+names pluralized by such a factory (`usePlural`) are not supported. One config describes one runtime adapter, so use a
+separate config file for each adapter with different settings.
+
+Prisma tables come from `adapter.prisma.modelMap`. The check can't run for Drizzle without `schema`, or for Kysely, whose
+CLI config has no model-to-table mapping.
 
 #### Conduct schema fallback for composite unique + CHECK constraints
 

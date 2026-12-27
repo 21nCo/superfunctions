@@ -1,4 +1,4 @@
-import type { Adapter, TransactionAdapter, WhereClause } from "@superfunctions/db";
+import type { Adapter, FindManyParams, TransactionAdapter, WhereClause } from "@superfunctions/db";
 import { generateId, nowIso } from "@secfn/core/id";
 import type { SecurityAuditEvent, SecurityMetrics, SecFnLogger } from "@secfn/core";
 import type { AuditWriteInput } from "./types.js";
@@ -56,7 +56,9 @@ export class AuditService {
     type?: string;
     severity?: string;
     tenantId?: string;
+    namespaceId?: string;
     namespace?: string;
+    environmentId?: string;
     actorId?: string;
     resolved?: boolean;
     limit?: number;
@@ -64,16 +66,33 @@ export class AuditService {
     const where: WhereClause[] = [];
     if (query.type) where.push({ field: "type", operator: "eq", value: query.type });
     if (query.severity) where.push({ field: "severity", operator: "eq", value: query.severity });
-    if (query.tenantId) where.push({ field: "tenantId", operator: "eq", value: query.tenantId });
+    // The scope is matched exactly, so that no other scope's events are returned.
+    const scope = (["tenantId", "namespaceId", "environmentId"] as const)
+      .filter((field) => field === "tenantId" ? query.tenantId : query[field] !== undefined);
+    // The casts cover @superfunctions/db releases whose types lack the exact operator.
+    const exactScope = (this.options.db.capabilities.operations as { exactStringEquality?: boolean }).exactStringEquality === true;
+    for (const field of scope) {
+      where.push({ field, operator: "eq", value: query[field] });
+      // Beside the plain clause, which can use an index.
+      if (exactScope) where.push({ field, operator: "eq_exact" as string as WhereClause["operator"], value: query[field] });
+    }
     if (query.namespace) where.push({ field: "namespace", operator: "eq", value: query.namespace });
     if (query.actorId) where.push({ field: "actorId", operator: "eq", value: query.actorId });
     if (query.resolved !== undefined) where.push({ field: "resolved", operator: "eq", value: query.resolved });
-    return this.options.db.findMany<SecurityAuditEvent>({
-      model: "secfn_audit_events",
-      where,
-      orderBy: [{ field: "timestamp", direction: "desc" }],
-      limit: query.limit ?? 100,
-    });
+    const limit = query.limit ?? 100;
+    const find = (page: Pick<FindManyParams, "orderBy" | "limit" | "offset">) => this.options.db.findMany<SecurityAuditEvent>({ model: "secfn_audit_events", where, ...page });
+    if (!scope.length || exactScope) return find({ orderBy: [{ field: "timestamp", direction: "desc" }], limit });
+    // This store cannot match text exactly, so it may also return scopes whose ID
+    // differs only by case. Their events must not fill the page: batches are read
+    // until it is full. A new event moves the offsets, so a row can come twice.
+    const batch = Math.min(Math.max(limit, 100), 1000);
+    const own = new Map<string, SecurityAuditEvent>();
+    for (let offset = 0; own.size < limit; offset += batch) {
+      const rows = await find({ orderBy: [{ field: "timestamp", direction: "desc" }, { field: "id", direction: "desc" }], limit: batch, offset });
+      for (const row of rows) if (scope.every((field) => row[field] === query[field])) own.set(row.id, row);
+      if (rows.length < batch) break;
+    }
+    return [...own.values()].slice(0, limit);
   }
 
   async logEvent(input: AuditWriteInput): Promise<string> {

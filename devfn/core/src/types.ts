@@ -7,7 +7,7 @@ import type { ProxyRoute } from "@devfn/proxy";
 import type { ResourcePlan } from "./resources.js";
 import type { TaskReceipt } from "./tasks.js";
 
-export type LifecycleState = "planning" | "starting" | "ready" | "degraded" | "failed" | "stopped";
+export type LifecycleState = "planning" | "starting" | "ready" | "stopping" | "degraded" | "failed" | "stopped";
 
 export interface ProjectIdentity {
   projectId: string;
@@ -84,6 +84,10 @@ export interface LifecycleReceipt {
   startupEnvironment?: StartupEnvironmentDigests;
   /** Selected non-secret port declarations at startup; absent in legacy receipts. */
   portSpecFingerprints?: Record<string, string>;
+  /** Selected lifecycle settings that are not present in the per-node and port fingerprints. */
+  lifecycleFingerprint?: string;
+  /** The selected prerequisites and the identity of the executables found for them at startup. */
+  prerequisiteFingerprint?: string;
   /**
    * Public hostnames this lifecycle published through a machine tunnel
    * binding, when their URLs were known (urlTiming, absent in receipts of
@@ -102,6 +106,20 @@ export interface LifecycleReceipt {
   cleanup?: CleanupResult;
   error?: { code: string; message: string };
 }
+
+export type DownResult = LifecycleReceipt | {
+  state: "stopped";
+  alreadyStopped: true;
+  runtime: string;
+  otherRuntimes?: string[];
+} | {
+  /** A lifecycle without a receipt whose public routes still await withdrawal; its claim stays for the next stop. */
+  state: "degraded";
+  runtime: string;
+  cleanup: CleanupResult;
+};
+
+export type UpResult = LifecycleReceipt & { alreadyRunning?: true };
 
 export interface UpOptions {
   config: DevFnConfig; root: string; profile?: string; stateDir?: string; allowPublic?: boolean; replace?: boolean;
@@ -134,7 +152,10 @@ export class DevFnError extends Error {
       | "DEVFN_PROFILE_NOT_FOUND"
       | "DEVFN_DEPENDENCY_CYCLE"
       | "DEVFN_ALREADY_RUNNING"
+      | "DEVFN_RUNTIME_DRIFT"
+      | "DEVFN_RUNTIME_NOT_READY"
       | "DEVFN_NOT_RUNNING"
+      | "DEVFN_LOG_SOURCE_NOT_FOUND"
       | "DEVFN_START_FAILED"
       | "DEVFN_RUNTIME_INVALID"
       | "DEVFN_PREREQUISITE_MISSING"

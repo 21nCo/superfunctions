@@ -1,4 +1,5 @@
 export type AuthFnErrorCode =
+  | 'AUTHFN_2FA_ENROLLMENT_FORBIDDEN'
   | 'AUTHFN_2FA_INVALID_CODE'
   | 'AUTHFN_2FA_REQUIRED'
   | 'AUTHFN_ADMIN_AMBIGUOUS_USER'
@@ -27,6 +28,7 @@ export type AuthFnErrorCode =
   | 'AUTHFN_REAUTHENTICATION_REQUIRED'
   | 'AUTHFN_RATE_LIMITED'
   | 'AUTHFN_REDIRECT_URI_DISALLOWED'
+  | 'AUTHFN_REGION_LOOKUP_UNAVAILABLE'
   | 'AUTHFN_REGION_MISMATCH'
   | 'AUTHFN_REGION_NOT_FOUND'
   | 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE'
@@ -81,6 +83,17 @@ export class AuthFnTwoFactorRequiredError extends AuthFnError {
       details
     });
     this.name = 'AuthFnTwoFactorRequiredError';
+  }
+}
+
+/** Raised when the app's `authorizeEnrollment` callback does not allow a user to enroll an authenticator. */
+export class AuthFnTwoFactorEnrollmentForbiddenError extends AuthFnError {
+  constructor(message: string = 'Two-factor enrollment is not allowed', details?: Record<string, unknown>) {
+    super('AUTHFN_2FA_ENROLLMENT_FORBIDDEN', message, {
+      status: 403,
+      details
+    });
+    this.name = 'AuthFnTwoFactorEnrollmentForbiddenError';
   }
 }
 
@@ -141,6 +154,21 @@ export class AuthFnRegionMismatchError extends AuthFnError {
       details
     });
     this.name = 'AuthFnRegionMismatchError';
+  }
+}
+
+/**
+ * Raised when the region lookup store does not show who owns an identifier
+ * after a claim. The request can be retried.
+ */
+export class AuthFnRegionLookupUnavailableError extends AuthFnError {
+  constructor(options: { cause?: unknown } = {}) {
+    super('AUTHFN_REGION_LOOKUP_UNAVAILABLE', 'Region lookup ownership could not be confirmed', {
+      status: 503,
+      retryable: true,
+      cause: options.cause
+    });
+    this.name = 'AuthFnRegionLookupUnavailableError';
   }
 }
 

@@ -45,6 +45,7 @@ export type {
   AuthFnMultiRegionRegionConfig,
   AuthFnMultiRegionRegistrationInput,
   AuthFnRegionLookupRecord,
+  AuthFnRoutingCellConfig,
   MultiRegionPluginConfig,
   MultiRegionPluginRuntimeConfig
 } from 'authfn/plugin-types';
@@ -53,6 +54,7 @@ export {
   classifyAuthFnRoute,
   createAuthFnCanonicalGateway,
   createAuthFnCellPlacementMiddleware,
+  createAuthFnVerifiedCallerReader,
   createInMemoryAuthFnPlacementDirectory,
   createInMemoryAuthFnRoutingReplayStore,
   createStoreBackedAuthFnPlacementDirectory,
@@ -84,16 +86,21 @@ interface AuthFnOwnedDeletionFence {
   epoch: number;
 }
 export type {
+  AuthFnCallerRefusal,
   AuthFnCanonicalGateway,
   AuthFnCanonicalGatewayOptions,
   AuthFnCellPlacementMiddlewareOptions,
+  AuthFnGatewayCallerIdentityOptions,
   AuthFnGatewayCell,
   AuthFnGatewayIdentity,
   AuthFnGatewayResourceRoutes,
+  AuthFnGatewayVerifiedCaller,
   AuthFnIdentityMoveCallbacks,
   AuthFnRouteClassification,
   AuthFnRouteScope,
-  AuthFnRoutingRequestBinding
+  AuthFnRoutingRequestBinding,
+  AuthFnVerifiedCallerReaderOptions,
+  AuthFnVerifiedCallerResult
 } from 'authfn/core/gateway-routing';
 export {
   createAuthFnBearerIdentityResolver,
@@ -192,7 +199,8 @@ export function authFnMultiRegionPlugin(
             primaryEmail: readOptionalString(payload.primaryEmail)
           },
           environment: runtime,
-          request: ctx.request
+          request: ctx.request,
+          operationState: ctx.operationState
         });
       },
       beforeSessionIssue: async (ctx, input) => {

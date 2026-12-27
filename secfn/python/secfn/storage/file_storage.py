@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -20,14 +21,16 @@ T = TypeVar("T")
 # and leftover temporary files are made owner-only.
 KNOWN_COLLECTIONS = ("secrets", "secret_access", "events", "roles", "user_roles", "rate_limits")
 
+# The names tempfile.mkstemp gives _save_collection's files: its random part is
+# 8 characters. Anything else belongs to another program.
+_TEMPORARY_FILE = re.compile(rf"\.(?:{'|'.join(KNOWN_COLLECTIONS)})\.[a-z0-9_]{{8}}\.tmp")
+
 
 def _is_storage_file(name: str) -> bool:
     for collection in KNOWN_COLLECTIONS:
         if name in (f"{collection}.json", f"{collection}.lock"):
             return True
-        if name.startswith(f".{collection}.") and name.endswith(".tmp"):
-            return True
-    return False
+    return _TEMPORARY_FILE.fullmatch(name) is not None
 
 
 def _restrict_file(dir_fd: int, name: str, attempts: int = 3) -> None:
@@ -136,8 +139,9 @@ class FileStorage:
         never touched. Non-regular entries are skipped. A regular storage file
         that cannot be tightened, or that has a second hard link, stops start-up.
         The directory is tightened only when the path is the
-        directory itself, not a symlink to it; if that is refused, a warning
-        is given as before.
+        directory itself, not a symlink to it. If that is refused, start-up
+        stops when other users can write to the directory; when they can only
+        read or search it, a warning is given.
         """
         try:
             dir_fd = os.open(self.base_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -159,14 +163,19 @@ class FileStorage:
             os.close(dir_fd)
 
     def _restrict_directory(self, dir_fd: int, is_symlink: bool) -> None:
-        if not stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
+        mode = stat.S_IMODE(os.fstat(dir_fd).st_mode)
+        if not mode & 0o077:
             return
         if not is_symlink:
             try:
                 os.fchmod(dir_fd, 0o700)
                 return
-            except OSError:
-                pass
+            except OSError as error:
+                if mode & 0o022:
+                    raise PermissionError(
+                        f"secfn storage directory {self.base_path} is writable by other users "
+                        "and could not be restricted to its owner (0700); refusing to use it"
+                    ) from error
         warnings.warn(
             f"secfn storage directory {self.base_path} is accessible to other users; "
             "its files are owner-only, but restrict the directory to its owner (0700).",

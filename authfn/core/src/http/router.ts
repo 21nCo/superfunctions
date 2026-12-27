@@ -21,6 +21,10 @@ import { findUserById } from '../core/users.js';
 import { assertAuthRequestBodyLimit, getOAuthBodyPolicy } from './body-limit.js';
 import { jsonError, jsonSuccess } from './envelopes.js';
 
+const ROOT_KEY_OPERATIONS = new Set([
+  'verifyApiKey', 'getManagedApiKeyRateLimit', 'setManagedApiKeyRateLimit', 'getManagedApiKeyRateLimitStatus'
+]);
+
 export function createAuthFnRouter(
   config: AuthFnRuntimeConfig,
   _hooks: Partial<AuthFnHooks>,
@@ -33,6 +37,15 @@ export function createAuthFnRouter(
     // Use their existing operation IDs so released plugins keep that behavior.
     const policy = getOAuthBodyPolicy(route.path);
     return policy !== undefined && route.meta?.openapi?.operationId === policy.operationId;
+  }
+  function observeRequests(observability: NonNullable<AuthFnRuntimeConfig['observability']>): Middleware {
+    const observe = createObservabilityMiddleware({ observability, serverTiming: true, headers: { prefix: 'x-authfn' } });
+    const observeOnServer = createObservabilityMiddleware({ observability, serverTiming: false, headers: false });
+    return (request, context, next) => {
+      const route = router.match(request.method, new URL(request.url).pathname)?.route;
+      // How many queries a call with a root key took tells a refused root key from an unknown one.
+      return (ROOT_KEY_OPERATIONS.has(route?.meta?.openapi?.operationId ?? '') ? observeOnServer : observe)(request, context, next);
+    };
   }
   const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config, hasRouteBodyLimit);
   const multiRegionConfig = getMultiRegionPluginConfig(config);
@@ -51,15 +64,7 @@ export function createAuthFnRouter(
   // The HTTP router resolves the route synchronously before creating context.
   let resolvingRouteFor: Request | undefined;
   const middleware: Middleware[] = [
-    ...(config.observability
-      ? [
-          createObservabilityMiddleware({
-            observability: config.observability,
-            serverTiming: true,
-            headers: { prefix: 'x-authfn' }
-          })
-        ]
-      : []),
+    ...(config.observability ? [observeRequests(config.observability)] : []),
     async (request, _context, next) => {
       if (!hasRouteBodyLimit(request)) {
         await assertAuthRequestBodyLimit(request);

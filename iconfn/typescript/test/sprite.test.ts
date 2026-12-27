@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import { fixtureSet, linkFixturePackage, linkIconifyTools } from "./fixtures/icon-set.js";
@@ -38,6 +39,40 @@ function read(name: string): string {
 }
 
 describe("sprite target", () => {
+  it.each([false, true])("writes compact, type-safe tables (style families: %s)", async (withFamilies) => {
+    const names = Array.from({ length: 40 }, (_, index) => `mark-${index}`);
+    fixtureSet(project, "fixture", "MIT", {
+      icons: Object.fromEntries([...names, "alternate"].map((name) => [name, { body: "<circle/>" }])),
+    });
+    const entries = names.map((name, index) => withFamilies ? {
+      name: `Mark${index}`, default: "outline", variants: { outline: `fixture:${name}`, solid: "fixture:alternate" },
+    } : `fixture:${name}`);
+    writeFileSync(config, JSON.stringify({ icons: entries, targets }));
+    expect(await generate()).toBe(0);
+    expect(await generate("--check")).toBe(0);
+
+    const tables = [["index.ts", "sizes"], ...(withFamilies ? [["variants.ts", "variants"]] : [])];
+    const program = ts.createProgram(tables.map(([file]) => join(directory, file)), {
+      noEmit: true, strict: true, target: ts.ScriptTarget.ES2022, types: [],
+    });
+    expect(ts.getPreEmitDiagnostics(program).map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, "\n")))
+      .toEqual([]);
+
+    for (const [file, name] of tables) {
+      const contents = read(file);
+      const table = new RegExp(`^const ${name} = (.+) as const;$`, "m");
+      expect(contents).toMatch(table);
+      const oldLayout = contents.replace(table, (_, json: string) =>
+        `const ${name} = ${JSON.stringify(JSON.parse(json), null, 2)} as const;`);
+      writeFileSync(join(directory, file), oldLayout);
+      io.error.mockClear();
+      expect(await generate("--check")).toBe(1);
+      expect(io.error).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`output is stale:[\\s\\S]*${file}`)));
+      expect(read(file)).toBe(oldLayout);
+      writeFileSync(join(directory, file), contents);
+    }
+  }, 15_000);
+
   it("emits stable symbols for installed and local SVGs, then checks the generated files", async () => {
     for (const prefix of ["lucide", "ph"]) linkFixturePackage(project, `@iconify-json/${prefix}`);
     linkIconifyTools(project);

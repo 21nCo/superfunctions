@@ -199,6 +199,26 @@ describe('sign and verify', () => {
     expect((await rejection(ring.sign({}, 'x'.repeat(largestBytes + 1)))).code).toBe('invalid-sign-input');
   });
 
+  it('signs and verifies a token of exactly MAX_JWS_LENGTH characters, and refuses one more header or payload byte', async () => {
+    const key = await generateKey();
+    const ring = createSigningKeyRing({ keys: [{ kid: 'key-1', alg: 'ES256', status: 'active', signer: key.signer }] });
+    // Unpadded base64url never has a length of 4n + 1, so only some header lengths leave room for a payload that ends
+    // exactly at the limit; three consecutive header lengths cover every case.
+    const exact: Array<{ typ: string; payloadBytes: number; jws: string }> = [];
+    for (const typ of ['x', 'xx', 'xxx']) {
+      const fixed = (await ring.sign({ typ }, '')).length;
+      const payloadBytes = Math.floor(((MAX_JWS_LENGTH - fixed) * 3) / 4);
+      const jws = await ring.sign({ typ }, new Uint8Array(payloadBytes));
+      if (jws.length === MAX_JWS_LENGTH) exact.push({ typ, payloadBytes, jws });
+    }
+    expect(exact).not.toHaveLength(0);
+    for (const { typ, payloadBytes, jws } of exact) {
+      expect((await ring.verify(jws)).payload).toHaveLength(payloadBytes);
+      expect((await rejection(ring.sign({ typ: `${typ}x` }, new Uint8Array(payloadBytes)))).code).toBe('invalid-sign-input');
+      expect((await rejection(ring.sign({ typ }, new Uint8Array(payloadBytes + 1)))).code).toBe('invalid-sign-input');
+    }
+  });
+
   it('validates the serialized header, so toJSON or a getter cannot replace alg, kid or crit after the checks', async () => {
     const key = await generateKey();
     const ring = createSigningKeyRing({ keys: [{ kid: 'key-1', alg: 'ES256', status: 'active', signer: key.signer }] });
@@ -368,6 +388,40 @@ describe('verify rejects malformed and tampered tokens', () => {
     const ring = createSigningKeyRing({ keys: [{ kid: 'key-1', alg: 'ES256', status: 'active', signer: key.signer }] });
     expect((await rejection(ring.verify(42 as unknown as string))).code).toBe('malformed-jws');
     expect((await rejection(ring.verify(`a.${'b'.repeat(300 * 1024)}.c`))).code).toBe('malformed-jws');
+  });
+
+  it('rejects a correctly signed token for its length alone once it exceeds MAX_JWS_LENGTH', async () => {
+    const key = await generateKey();
+    const ring = createSigningKeyRing({ keys: [{ kid: 'key-1', alg: 'ES256', status: 'active', signer: key.signer }] });
+    const privateKey = await importJWK(key.privateJwk as JWK, 'ES256');
+    const signed = (payloadBytes: number): Promise<string> =>
+      new CompactSign(new Uint8Array(payloadBytes)).setProtectedHeader({ alg: 'ES256', kid: 'key-1' }).sign(privateKey);
+    const largestBytes = Math.floor(((MAX_JWS_LENGTH - (await signed(0)).length) * 3) / 4);
+
+    const within = await signed(largestBytes);
+    expect(within.length).toBeLessThanOrEqual(MAX_JWS_LENGTH);
+    expect((await ring.verify(within)).payload).toHaveLength(largestBytes);
+
+    const oversized = await signed(largestBytes + 1);
+    expect(oversized.length).toBeGreaterThan(MAX_JWS_LENGTH);
+    expect((await rejection(ring.verify(oversized))).code).toBe('malformed-jws');
+  });
+
+  it('rejects a correctly signed token for its crit header alone, without b64', async () => {
+    const key = await generateKey();
+    const ring = createSigningKeyRing({ keys: [{ kid: 'key-1', alg: 'ES256', status: 'active', signer: key.signer }] });
+    const privateKey = await importJWK(key.privateJwk as JWK, 'ES256');
+    const signed = (extra: { crit?: string[] }): Promise<string> =>
+      new CompactSign(new TextEncoder().encode('payload'))
+        .setProtectedHeader({ alg: 'ES256', kid: 'key-1', exp: 1, ...extra })
+        .sign(privateKey, { crit: { exp: true } });
+
+    const accepted = await ring.verify(await signed({}));
+    expect(accepted.header).toEqual({ alg: 'ES256', kid: 'key-1', exp: 1 });
+
+    const critical = await signed({ crit: ['exp'] });
+    expect(decodePart(critical, 0)).toEqual({ alg: 'ES256', kid: 'key-1', exp: 1, crit: ['exp'] });
+    expect((await rejection(ring.verify(critical))).code).toBe('unsupported-header');
   });
 });
 

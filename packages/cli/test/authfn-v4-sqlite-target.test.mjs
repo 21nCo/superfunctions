@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Kysely, SqliteDialect } from 'kysely';
 import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
 import { tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 
 // The CLI sources import siblings with .js specifiers; load the TypeScript files instead.
@@ -255,4 +256,105 @@ test('a fresh install reverted by its generated Kysely down step plans a fresh i
 
   db.exec(`UPDATE ${tracker} SET version = -1`);
   await assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, auth, -1), /records an invalid version \(-1\)/);
+});
+
+const freshModels = ['users', 'sessions', 'api_keys', 'oauth_provider_tokens'];
+const freshAuth = (name) => ({ namespace: name, version: 4, tables: freshModels.map((modelName) => ({ modelName })) });
+const idTable = (name) => sqliteTable(name, { id: text('id').primaryKey() });
+/** A registry holding one table per key, each with the key as its table name. */
+const registryOf = (...keys) => Object.fromEntries(keys.map((key) => [key, idTable(key)]));
+const freshDrizzle = (schema, settings) => ({ type: 'drizzle', drizzle: { ...drizzle(schema).drizzle, namespace: settings } });
+const createTables = (db, ...names) => names.forEach((name) => db.exec(`CREATE TABLE "${name}" (id TEXT PRIMARY KEY)`));
+
+async function assertFresh(db, adapter, name) {
+  const target = await resolveSQLiteAuthFnTarget(db, adapter, freshAuth(name), 0);
+  assert.deepEqual([target.version, target.token], [0, undefined]);
+}
+const assertInstalled = (db, adapter, name, model, table) =>
+  assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, freshAuth(name), 0), (error) => {
+    assert.ok(error.message.startsWith(
+      `Cannot plan a fresh SQLite AuthFn install for ${name}: the ${model} table main.${table} already exists`), error.message);
+    return true;
+  });
+
+test('fresh install 1. only the exact configured key is evidence, for every model', async (t) => {
+  const settings = { enabled: true, name: 'authfn' };
+  const schema = registryOf(...freshModels.flatMap((model) => [`admin_authfn_${model}`, `authfn_${model}`]));
+  for (const model of freshModels) {
+    const { db } = fixture(t, { version: 0 });
+    createTables(db, `admin_authfn_${model}`);
+    await assertFresh(db, freshDrizzle(schema, settings), 'authfn');
+    createTables(db, `authfn_${model}`);
+    await assertInstalled(db, freshDrizzle(schema, settings), 'authfn', model, `authfn_${model}`);
+  }
+});
+
+test('fresh install 2. another tenant key is evidence only under its configured prefix', async (t) => {
+  const { db } = fixture(t, { version: 0 });
+  createTables(db, 'other_tenant_auth_users');
+  const schema = registryOf('other_tenant_auth_users', 'tenant_auth_users');
+  const settings = { enabled: true, name: namespace };
+  await assertFresh(db, freshDrizzle(schema, settings), namespace);
+  await assertFresh(db, freshDrizzle(schema, { ...settings, prefix: 'another' }), namespace);
+  await assertInstalled(db, freshDrizzle(schema, { ...settings, prefix: 'other' }), namespace, 'users', 'other_tenant_auth_users');
+});
+
+test('fresh install 3. with namespacing disabled or omitted, plain keys over legacy tables are evidence', async (t) => {
+  for (const [model, table] of [['users', 'legacy_users'], ['sessions', 'legacy_sessions']]) {
+    const { db } = fixture(t, { version: 0 });
+    createTables(db, table);
+    const schema = { ...registryOf('tenant_auth_users', 'tenant_auth_sessions'), users: idTable('legacy_users'), sessions: idTable('legacy_sessions') };
+    for (const settings of [{ enabled: false, prefix: 'other', name: namespace }, undefined]) {
+      await assertInstalled(db, freshDrizzle(schema, settings), namespace, model, table);
+      // The runtime also reads a key the registry inherits.
+      await assertInstalled(db, freshDrizzle(Object.create(schema), settings), namespace, model, table);
+    }
+  }
+});
+
+test('fresh install 4. Prisma delegates resolve uppercase-initial model first, in main', async (t) => {
+  const { db } = fixture(t, { version: 0 });
+  const fields = [{ name: 'id' }];
+  const prismaAdapter = (models) => ({ type: 'prisma', prisma: { modelMap: { users: 'authUser' },
+    prisma: { $queryRawUnsafe: async (sql, ...params) => db.prepare(sql).all(...params), authUser: {}, _runtimeDataModel: { models } } } });
+  const both = prismaAdapter({ authUser: { dbName: 'exact_users', fields }, AuthUser: { dbName: 'mapped_users', fields } });
+  const exact = prismaAdapter({ authUser: { dbName: 'exact_users', fields } });
+  const run = (adapter, assertion, ...args) => assertion(adapter.prisma.prisma, adapter, namespace, ...args);
+  createTables(db, 'exact_users', 'users');
+  db.exec("ATTACH DATABASE ':memory:' AS other; CREATE TABLE other.mapped_users (id TEXT); CREATE TEMP TABLE mapped_users (id TEXT)");
+  await run(both, assertFresh);
+  // A client generated before the AuthFn models were added has no delegate, so no table to use.
+  await run({ ...both, prisma: { ...both.prisma, modelMap: { users: 'missingDelegate' } } }, assertFresh);
+  await run(exact, assertInstalled, 'users', 'exact_users');
+  db.exec('CREATE TABLE main.mapped_users (id TEXT PRIMARY KEY)');
+  await run(both, assertInstalled, 'users', 'mapped_users');
+});
+
+test('fresh install 5. app-owned plain tables the settings do not map are not evidence', async (t) => {
+  const { db } = fixture(t, { version: 0 });
+  createTables(db, 'users', 'api_keys');
+  await assertFresh(db, freshDrizzle(registryOf('users', 'api_keys', 'default_users'), { enabled: true }), namespace);
+  await assertFresh(db, freshDrizzle({ ...registryOf('tenant_auth_users'), users: null }), namespace);
+});
+
+test('fresh install 6. the resolved keys match the runtime Drizzle adapter', async (t) => {
+  for (const settings of [undefined, { enabled: false, prefix: 'acme' }, { enabled: true }, { enabled: true, prefix: 'acme', separator: '__' }, { enabled: true, separator: '' }]) {
+    const { db } = fixture(t, { version: 0 });
+    // The production adapter names the key it looked up when the registry does not hold it.
+    const runtime = drizzleAdapter({ dialect: 'sqlite', namespace: settings, db: { _: { fullSchema: { none: {} } } } });
+    const failure = await runtime.findOne({ model: 'users', where: [] }).then(() => undefined, (error) => error);
+    const key = /resolved to "([^"]+)"/.exec(failure?.message)?.[1];
+    assert.ok(key, String(failure));
+    createTables(db, key);
+    await assertInstalled(db, freshDrizzle(registryOf(key), settings), namespace, 'users', key);
+  }
+});
+
+test('an upgrade reads the token table from the configured namespace key', async (t) => {
+  const { db, read, catalog } = fixture(t);
+  const settings = { enabled: true, name: namespace };
+  const schema = { [tokenTable]: drizzleToken, [`other_${tokenTable}`]: idTable('other_tokens') };
+  await assertResolved(db, freshDrizzle(schema, settings), read, catalog, { schema: 'main', name: tokenTable, marker: 'placement_retired_index_id' });
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, freshDrizzle({ oauth_provider_tokens: drizzleToken }, settings), auth, 3),
+    new RegExp(`has no ${tokenTable} key`));
 });

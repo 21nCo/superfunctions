@@ -7,6 +7,8 @@ import type { StorageAdapter } from '@superfunctions/storage';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { describe, expect, it, vi } from 'vitest';
 import { createFileFn, type QuotaProvider } from '../src/index.js';
+import { deriveImportId, stitchKey } from '../src/ids.js';
+import { storageRef } from '../src/storage-references.js';
 import { createKeyedSerializer } from '../src/upload-sessions/file-id.js';
 
 const NAMESPACE = 'filefn';
@@ -897,5 +899,147 @@ describe('services.files.importObject', () => {
       }));
       expect(response === null || response.status === 404 || response.status === 405).toBe(true);
     }
+  });
+});
+
+describe('importObject and the keys of FileFn uploads', () => {
+  const uploadKey = `tenant/owner/file_test/ver_${'0'.repeat(20)}-report.txt`;
+  const uploadInput = { ...baseInput, storageKey: uploadKey };
+  const importVersionId = deriveImportId('ver', storageRef('durable', uploadKey));
+  const importFileId = deriveImportId('file', storageRef('durable', uploadKey));
+
+  /** The file row of an import that stopped before its version insert, written before upload keys were refused. */
+  async function interruptedImport(onUsage?: (database: Adapter) => Promise<unknown>, storageKey = uploadKey) {
+    const database = memoryAdapter();
+    await database.create({
+      model: 'files',
+      data: {
+        fileId: deriveImportId('file', storageRef('durable', storageKey)),
+        currentVersionId: deriveImportId('ver', storageRef('durable', storageKey)),
+        ownerId: baseInput.principalId,
+        tenantId: baseInput.tenantId,
+        visibility: 'shared',
+        policy: baseInput.policy,
+        mimeType: baseInput.mimeType,
+        size: baseInput.size,
+        name: baseInput.fileName,
+        metadata: {},
+        createdAt: '2020-01-01T00:00:00.000Z',
+        updatedAt: '2020-01-01T00:00:00.000Z',
+      },
+      namespace: NAMESPACE,
+    });
+    const { storage, calls } = createStorage({ [storageKey]: baseInput.size });
+    const usage = createQuota();
+    const recordUsage = usage.quota.recordUsage.bind(usage.quota);
+    usage.quota.recordUsage = async (input) => {
+      await recordUsage(input);
+      if (input.bytes > 0) await onUsage?.(database);
+    };
+    const fileFn = build({ database, storage, quota: usage.quota });
+    return { database, storage, calls, usage, importObject: fileFn.services.files.importObject };
+  }
+
+  const deleteFileRow = (database: Adapter) => database.delete({
+    model: 'files',
+    where: [{ field: 'fileId', operator: 'eq', value: importFileId }],
+    namespace: NAMESPACE,
+  });
+
+  it.each([
+    ['default key', uploadKey],
+    ['custom path', `custom-ver_${'z'.repeat(20)}`],
+    ['stitched key', `${uploadKey}.ctest01`],
+    ['part key', `${uploadKey}.part1`],
+    ['stitched key without a version ID', stitchKey('legacy/report.txt', '0'.repeat(12))],
+    ['re-cased stitched key without a version ID', stitchKey('legacy/report.txt', 'ab'.repeat(6)).toUpperCase()],
+    ['re-cased key', uploadKey.replace('ver_', 'VER_')],
+  ])('refuses a new import without a HEAD (%s)', async (_label, storageKey) => {
+    const database = memoryAdapter();
+    const { storage, calls } = createStorage({ [storageKey]: 12 });
+    await expect(build({ database, storage }).services.files.importObject({ ...baseInput, storageKey }))
+      .rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST', status: 400, details: { field: 'storageKey' } });
+    expect(calls).toEqual([]);
+    expect(await rows(database, 'files')).toEqual([]);
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+  });
+
+  it.each([
+    'legacy/driver_report.txt',
+    `legacy/ver_${'0'.repeat(19)}.txt`,
+    // An ID FileFn issued before version IDs had 20 characters.
+    'legacy/ver_test0001_test01-report.txt',
+    `legacy/file_${'0'.repeat(20)}/report.txt`,
+    // Not a stitched object's key: `.c` without the 12 hex characters of its nonce at the end.
+    'legacy/main.c',
+    'legacy/report.csv',
+    `legacy/report.c${'0'.repeat(11)}`,
+    `legacy/report.c${'0'.repeat(13)}`,
+    `legacy/report.c${'0'.repeat(12)}.txt`,
+  ])('still imports a key without a version ID (%s)', async (storageKey) => {
+    const { storage } = createStorage({ [storageKey]: 12 });
+    expect(await build({ storage }).services.files.importObject({ ...baseInput, storageKey }))
+      .toMatchObject({ created: true, version: { storageKey } });
+  });
+
+  it('lets only the same owner and tenant resume an earlier import', async () => {
+    const { database, calls, usage, importObject } = await interruptedImport();
+    for (const other of [{ principalId: 'someone-else' }, { tenantId: 'other-tenant' }, { tenantId: null }]) {
+      await expect(importObject({ ...uploadInput, ...other })).rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
+    }
+    expect(calls).toEqual([]);
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+
+    const resumed = { file: { fileId: importFileId }, version: { versionId: importVersionId, storageKey: uploadKey } };
+    expect(await importObject(uploadInput)).toMatchObject({ ...resumed, created: true });
+    // Registered, it is returned like any other import.
+    expect(await importObject(uploadInput)).toMatchObject({ ...resumed, created: false });
+    expect(await rows(database, 'files')).toHaveLength(1);
+    expect(usage.net()).toBe(baseInput.size);
+  });
+
+  it('lets only the same owner resume an earlier import of a stitched key without a version ID', async () => {
+    const storageKey = stitchKey('legacy/report.txt', '0'.repeat(12));
+    const { database, importObject } = await interruptedImport(undefined, storageKey);
+    await expect(importObject({ ...baseInput, storageKey, principalId: 'someone-else' }))
+      .rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+    expect(await importObject({ ...baseInput, storageKey })).toMatchObject({ created: true, version: { storageKey } });
+    expect(await importObject({ ...baseInput, storageKey })).toMatchObject({ created: false, version: { storageKey } });
+  });
+
+  it('refuses to resume an import whose file is deleted during the HEAD, and does not bring it back', async () => {
+    const { database, storage, usage, importObject } = await interruptedImport();
+    const stat = storage.statObject!.bind(storage);
+    storage.statObject = async (input) => {
+      await deleteFileRow(database);
+      return stat(input);
+    };
+    await expect(importObject(uploadInput)).rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
+    expect(await rows(database, 'files')).toEqual([]);
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+    expect(usage.recorded).toEqual([]);
+  });
+
+  it('refuses to resume an import whose file is deleted while usage is recorded, and takes the usage back', async () => {
+    const { database, usage, importObject } = await interruptedImport(deleteFileRow);
+    await expect(importObject(uploadInput)).rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
+    expect(await rows(database, 'files')).toEqual([]);
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+    expect(usage.recorded.map((entry) => entry.bytes)).toEqual([12, -12]);
+  });
+
+  it('takes the usage back when the file cannot be read again after recording it, and a rerun charges it once', async () => {
+    let failRead = true;
+    const { database, usage, importObject } = await interruptedImport(async (db) => {
+      if (!failRead) return;
+      failRead = false;
+      vi.spyOn(db, 'findOne').mockRejectedValueOnce(new Error('test-read-failed'));
+    });
+    await expect(importObject(uploadInput)).rejects.toThrow('test-read-failed');
+    expect(usage.net()).toBe(0);
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+    expect(await importObject(uploadInput)).toMatchObject({ created: true, file: { fileId: importFileId } });
+    expect(usage.net()).toBe(baseInput.size);
   });
 });

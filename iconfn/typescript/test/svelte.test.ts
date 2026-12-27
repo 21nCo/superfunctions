@@ -8,6 +8,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/command.js";
 import { linkFixturePackage, writeFrameworkFixture } from "./fixtures/icon-set.js";
+import { addStrokeArtwork } from "./fixtures/stroke-precedence.js";
 
 const require = createRequire(import.meta.url);
 const components = ["FixtureShape", "FixtureTurned", "PlainMark"];
@@ -158,6 +159,7 @@ describe("Svelte target", () => {
       expect(warnings).toEqual([]);
       writeFileSync(join(directory, "App.mjs"), js.code);
     }
+    await addStrokeArtwork(project, "svelte");
     cpSync(new URL("./fixtures/render-svelte.mjs", import.meta.url), join(project, "render.mjs"));
     execFileSync(process.execPath, ["--conditions=browser", "--conditions=development", "render.mjs"], {
       cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000,

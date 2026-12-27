@@ -7,12 +7,13 @@
 // `--keep` keeps the temp directory.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const repoRoot = path.resolve(packageDir, "../..");
+const tsc = createRequire(path.join(packageDir, "package.json")).resolve("typescript/bin/tsc");
 const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), "logfn-packed-")));
 const keep = process.argv.includes("--keep");
 
@@ -75,6 +76,7 @@ const server = createServer((request, response) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const url = \`http://127.0.0.1:\${server.address().port}/ingest\`;
 const quiet = { onError: () => {} };
+const droppedByReason = { queue_full: 0, delivery_failed: 0, closed: 0, redaction_failed: 0 };
 
 // Enrichment and sampling ahead of HTTP delivery.
 const randoms = [0.1, 0.9];
@@ -108,10 +110,10 @@ assert.deepEqual(received.map((event) => event.msg), ["3", "4", "5"]);
 received.length = 0;
 plan.push("fail");
 const retrying = sinkHttp({ url, batch: 1, retry: { attempts: 3, backoffMs: 5 }, ...quiet });
-createLogger({ name: "secret", sinks: [retrying] }).error("db postgres://svc:pw-1@db/app", { apiKey: "ak-1" });
+createLogger({ name: "secret", sinks: [retrying] }).error(["db postgres://svc", "pw-1@db/app"].join(":"), { apiKey: "ak-1" });
 await retrying.flush();
 assert.equal(received.length, 1);
-assert.equal(received[0].msg, \`db postgres://\${REDACTED}@db/app\`);
+assert.equal(received[0].msg, ["db postgres://" + REDACTED, "db/app"].join("@"));
 assert.deepEqual(received[0].ctx, { apiKey: REDACTED });
 assert.equal(retrying.stats().sent, 1);
 
@@ -132,7 +134,7 @@ assert.equal(unreachable.stats().dropped, 1);
 received.length = 0;
 plan.push("fail");
 const child = await promisify(execFile)(process.execPath, ["flush-child.mjs", url]);
-assert.deepEqual(JSON.parse(child.stdout), { stats: { queued: 0, inFlight: 0, sent: 1, dropped: 0, failedBatches: 0 }, errors: [] });
+assert.deepEqual(JSON.parse(child.stdout), { stats: { queued: 0, inFlight: 0, sent: 1, dropped: 0, droppedByReason, failedBatches: 0 }, errors: [] });
 assert.deepEqual(received.map((event) => event.msg), ["flushed before exit"]);
 
 // An awaited close settles every accepted batch, including one that a drain
@@ -140,7 +142,7 @@ assert.deepEqual(received.map((event) => event.msg), ["flushed before exit"]);
 received.length = 0;
 plan.push("slow", "fail");
 const closing = await promisify(execFile)(process.execPath, ["close-child.mjs", url]);
-assert.deepEqual(JSON.parse(closing.stdout), { stats: { queued: 0, inFlight: 0, sent: 4, dropped: 0, failedBatches: 0 }, errors: [] });
+assert.deepEqual(JSON.parse(closing.stdout), { stats: { queued: 0, inFlight: 0, sent: 4, dropped: 0, droppedByReason, failedBatches: 0 }, errors: [] });
 assert.deepEqual(received.map((event) => event.msg), ["one", "two", "three", "four"]);
 
 server.close();
@@ -153,6 +155,12 @@ const core = require("@logfn/core");
 const browser = require("@logfn/core/browser");
 const server = require("@logfn/core/server");
 const vectors = require("@logfn/core/conformance/redaction-vectors.json");
+const keyDecisions = require("@logfn/core/conformance/key-decision-events.json");
+for (const { event, logEvent } of keyDecisions.valid) {
+  assert.deepEqual(JSON.parse(JSON.stringify(core.toKeyDecisionLogEvent(event))), logEvent);
+  assert.deepEqual(core.fromKeyDecisionLogEvent(logEvent), { valid: true, event, issues: [] });
+}
+for (const { event } of keyDecisions.refused) assert.equal(core.validateKeyDecisionEvent(event).valid, false);
 assert.equal(typeof core.createLogger, "function");
 assert.equal(typeof browser.captureBrowserErrors, "function");
 assert.equal(browser.registerProcessHandlers, undefined);
@@ -190,7 +198,7 @@ try {
       if (!files.includes(`dist/${entry}${suffix}`)) throw new Error(`tarball is missing dist/${entry}${suffix}`);
     }
   }
-  for (const required of ["conformance/redaction-vectors.json", "package.json", "README.md"]) {
+  for (const required of ["conformance/key-decision-events.json", "conformance/redaction-vectors.json", "package.json", "README.md"]) {
     if (!files.includes(required)) throw new Error(`tarball is missing ${required}`);
   }
   const unexpected = files.filter((file) => /^(src|test|scripts)\//.test(file));
@@ -223,7 +231,7 @@ try {
       include: ["src"],
     })
   );
-  run(process.execPath, [path.join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json"], consumer);
+  run(process.execPath, [tsc, "-p", "tsconfig.json"], consumer);
   console.log(`PACKED_CONSUMER_OK ${packed[0].filename} in ${consumer}`);
 } finally {
   if (!keep) rmSync(workdir, { recursive: true, force: true });

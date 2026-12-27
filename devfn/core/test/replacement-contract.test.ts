@@ -118,7 +118,7 @@ it("restarts and replaces a legacy v0.1 ready receipt without private recovery s
     await rm(path.join(restarted.runtimeDir, "recovery.json"), { force: true });
     const changed = validateDevFnConfig({ ...config, processes: { app: { ...config.processes!.app, command: [process.execPath, "app.mjs", "changed"] } } });
     // Without a startup digest, v0.1 readiness ignores the changed command.
-    await expect(orchestrator.up({ config: changed, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+    await expect(orchestrator.up({ config: changed, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     const replaced = await orchestrator.up({ config: changed, root, stateDir, replace: true });
     expect(await responseBody(replaced.allocations[0].port)).toBe("changed");
     expect((await liveLeases(stateDir)).invocations.map((item) => item.id)).toEqual([replaced.invocationId]);
@@ -143,10 +143,10 @@ it("completes an interrupted down before a same-worktree restart or up", async (
     const restarted = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(restarted.invocationId).not.toBe(first.invocationId);
     expect((await liveLeases(stateDir)).invocations.map((item) => item.id)).toEqual([restarted.invocationId]);
-    // Interrupted after stopping the process: a plain up completes the stop.
+    // Interrupted after stopping the process: the next replacement completes the stop.
     await registry.updateInvocation(restarted.invocationId, { state: "stopping" });
     await new ProcessSupervisor().stop(restarted.processes[0]);
-    const again = await orchestrator.up({ config, root, stateDir });
+    const again = await orchestrator.up({ config, root, stateDir, replace: true });
     expect((await liveLeases(stateDir)).invocations.map((item) => item.id)).toEqual([again.invocationId]);
     expect(await fetch(`http://127.0.0.1:${again.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
   } finally {
@@ -180,7 +180,7 @@ it("recovers a replacement interrupted after lease activation but before its rea
     await writeFile(registryFile, crashed!.registry);
     await Promise.all(receiptFiles.map(async (file, index) => await writeFile(file, crashed!.receipts[index])));
     expect(JSON.parse(crashed!.receipts[0]).state).toBe("starting");
-    const recovered = await orchestrator.up({ config, root, stateDir });
+    const recovered = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(recovered.allocations[0].port).toBe(first.allocations[0].port);
     expect((await liveLeases(stateDir)).invocations.map((item) => item.id)).toEqual([recovered.invocationId]);
     expect((await liveLeases(stateDir)).allocations.map((item) => item.invocationId)).toEqual([recovered.invocationId]);

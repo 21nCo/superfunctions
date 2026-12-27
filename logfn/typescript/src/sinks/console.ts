@@ -81,6 +81,11 @@ function formatPretty(
     line += ` ${dim}${ctxStr}${reset}`;
   }
 
+  // Checked facts (if present), named so that they differ from the context
+  if (event.trusted && Object.keys(event.trusted).length > 0) {
+    line += ` ${dim}trusted=${JSON.stringify(event.trusted)}${reset}`;
+  }
+
   // Tags (if present)
   if (event.tags && event.tags.length > 0) {
     const tagsStr = event.tags.map((t) => `#${t}`).join(" ");

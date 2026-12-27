@@ -19,6 +19,7 @@ const authApp = authfn({
   accountLinking: { /* ... */ },
   openApi: { title: "AuthFn API", version: "1.0.0" },
   scopes: { notes: ["read", "write"] }, // scopes API keys may be granted
+  apiKeyVerificationCache: false, // the default; read below before turning it on
   plugins: authFnPlugins(
     authFnPasswordPlugin(),
     authFnEmailOtpPlugin(),
@@ -91,6 +92,10 @@ scopes: defineAuthFnScopes({
 
 The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `notes:read`, `notes:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
+### `apiKeyVerificationCache`
+
+Boolean, `false` by default. With `true`, the server remembers keys that `verifyApiKey` allowed. While it remembers one as marked as used less than 60 seconds ago, a call with the same root key scope asks for the key and its owner (if it has one) at once and, if the key may still act and its stored last use is as recent, writes nothing. Any other call is a full check. All checks of a key, requests made with it included, mark it as used at most about once every 60 seconds, and a failure to mark it emits `authfn.api_key.last_used_failed` instead of failing the check. `lastUsedAt` can then be up to 60 seconds behind. Do not turn it on with read replicas or a query cache in front of the database, such as Cloudflare Hyperdrive's default one: a revocation can arrive late there. See [Plugins → API keys → Verification cache](../plugins/api-keys#verification-cache).
+
 ## `app.createServer(config)` — runtime
 
 These options live on `AuthFnServerConfig`. The server wraps the incoming database with authfn's combined schema before any service uses it.
@@ -113,7 +118,7 @@ Runtime dependencies keyed by plugin name. Schema and policy options stay on the
 | `emailOtp` | `delivery` (required), `message`, `codeGenerator`, `now`, `challengeTtlSeconds`, `maxAttempts`, `maxFailedAttemptsPerEmail`, `maxChallengesPerEmail`, `emailAttemptWindowSeconds` |
 | `password` | `otp` (password-reset delivery and challenge settings) |
 | `socialOAuth` | `providers` (required), `fetcher`, `tokenHttpClient`, `now` |
-| `twoFactor` | `issuer`, `encryptionKeyRef`, `encryptionKeyResolver`, TOTP window/digits/period |
+| `twoFactor` | `issuer`, `encryptionKeyRef`, `encryptionKeyResolver`, TOTP window/digits/period, `authorizeEnrollment` |
 | `apiKey` | `now` |
 | `multiRegion` | Configure `regions`, `defaultRegionId`, `lookupStore`, and `routing` with `authFnMultiRegionEnvironment(...)`, then pass it as `environment`. |
 | `nativeHandoff` | `now` |
@@ -142,6 +147,14 @@ rateLimit: {
   },
 }
 ```
+
+### `apiKeyAdmission`
+
+Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, never a secret, and returns `{ code: 'admitted' }`, `{ code: 'rate_limited' }` or `{ code: 'usage_exceeded' }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
+
+### `apiKeyRateLimit`
+
+Optional bounds and defaults of the request limit that can be set per API key: `{ maxLimit, minWindowSeconds, default?, ownerDefault? }`. `createServer` throws `AUTHFN_CONFIG_INVALID` when it is malformed or `default` is outside the bounds. AuthFn stores and resolves the limits; the `apiKeyAdmission` step that `createApiKeyRateLimitAdmission` makes enforces them and reads what is left of them. Without `apiKeyRateLimit`, no key has a limit and none can be set. See [Plugins → API keys → Rate limit per key](../plugins/api-keys#rate-limit-per-key).
 
 ### `environment`
 

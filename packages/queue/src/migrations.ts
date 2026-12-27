@@ -17,7 +17,12 @@ export function quoteQueueTableName(tableName: string): string {
  *
  * Times are epoch milliseconds. `id` never repeats (AUTOINCREMENT / identity),
  * so a stale id cannot address a later job. The partial unique index makes a
- * `dedupe_key` unique only among pending and leased jobs.
+ * `dedupe_key` unique only among pending and leased jobs. `delivery_id` is
+ * null only for jobs enqueued before 0.3, until the adapter gives them one.
+ *
+ * On Postgres the statements also add `delivery_id` to a table created by 0.2.
+ * SQLite has no `ADD COLUMN IF NOT EXISTS`, so there an existing table needs
+ * `DatabaseQueueAdapter.migrate()` or `queueDeliveryIdMigrationSql`.
  */
 export function queueJobsMigrationStatements(
   dialect: QueueSqlDialect,
@@ -44,15 +49,34 @@ export function queueJobsMigrationStatements(
   dedupe_key TEXT,
   last_error TEXT,
   created_at ${time} NOT NULL,
-  updated_at ${time} NOT NULL
+  updated_at ${time} NOT NULL,
+  delivery_id TEXT
 )`,
+    ...(dialect === 'postgres' ? [queueDeliveryIdMigrationStatement(dialect, tableName)] : []),
     `CREATE INDEX IF NOT EXISTS ${index('available_idx')} ON ${table} (queue, state, available_at, id)`,
     `CREATE INDEX IF NOT EXISTS ${index('lease_idx')} ON ${table} (queue, state, lease_until)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS ${index('dedupe_idx')} ON ${table} (queue, dedupe_key) WHERE dedupe_key IS NOT NULL AND state IN ('pending', 'leased')`,
   ];
 }
 
-/** The migration as one SQL script, matching the files shipped under `migrations/`. */
+/**
+ * Adds `delivery_id` to a jobs table created by 0.2. Safe to re-run on
+ * Postgres; on SQLite it fails when the column already exists.
+ */
+export function queueDeliveryIdMigrationStatement(dialect: QueueSqlDialect, tableName: string): string {
+  const ifNotExists = dialect === 'postgres' ? 'IF NOT EXISTS ' : '';
+  return `ALTER TABLE ${quoteQueueTableName(tableName)} ADD COLUMN ${ifNotExists}delivery_id TEXT`;
+}
+
+/** The 0.2 to 0.3 upgrade as a SQL script, matching the shipped `0002_queue_delivery_id.sql` files. */
+export function queueDeliveryIdMigrationSql(
+  dialect: QueueSqlDialect,
+  tableName: string = DEFAULT_QUEUE_JOBS_TABLE
+): string {
+  return `${queueDeliveryIdMigrationStatement(dialect, tableName)};\n`;
+}
+
+/** The DDL for a new jobs table as one SQL script; equivalent to the files shipped under `migrations/`, in order. */
 export function queueJobsMigrationSql(dialect: QueueSqlDialect, tableName: string = DEFAULT_QUEUE_JOBS_TABLE): string {
   return `${queueJobsMigrationStatements(dialect, tableName).join(';\n\n')};\n`;
 }

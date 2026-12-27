@@ -62,6 +62,17 @@ For example `Repository: 21nCo/superfunctions, base branch dev` or `Repository: 
 - Scoped packages stay canonical for granular imports. Names npm refused as "too similar" use their scopes only. No placeholder bare packages: each released one is the CLI and/or the core.
 - The bare package's README is the product's full README (what it is; `npx <name>` when it has a CLI and `npm install <name>` when it has a core; CLI usage with the main commands; SDK usage importing from `"<name>"`; configuration; docs links); scoped packages are listed only as secondary metadata in a short `## Packages` section near the end, never as the main redirect. Keep it in step with the product's READMEs (CLI usage from the CLI's README, SDK usage from the core's) by generating it from `front-door.template.md` with `npm run readmes:bare` (README, "Bare packages"); CI checks it. README updates for a feature ship in that feature's release; a README-only change ships as a patch of the bare package with whichever of its core and CLI it has.
 
+## Function server setup
+
+An app describes a function first and starts it second. Tools such as the Superfunctions CLI read the description, so it must load without a database, a network or secrets. Details and an example: `scripts/architecture/function-server-setup.md`.
+
+- **Describe:** `const app = authfn({ plugins })` returns a declaration made of schema, plugins and config. It has `getSchema()`, which returns `{ version, schemas }`, and carries the `superfunctions.app` symbol. Importing the package or building the declaration opens nothing and starts nothing.
+- **Start:** `app.createServer({ database, ... })`. The option is called `database` in every function. Secrets, providers and callbacks go here.
+- A function that writes its own tables says `migrations: "own"` in the object behind the symbol and needs no `getSchema()` in the common form. A server without tables has a declaration without `getSchema()` and without the symbol. A helper that owns a table outside the main server publishes a `getSchema()` for it.
+- Outside the rule: functions with no server and no tables, SearchFn, the BotFn persistence service, superconsole and the shared packages under `packages/`.
+- Every function folder has an entry in `scripts/architecture/function-declarations.json`, and CI loads each declaration from the built package. Functions that do not follow the rule yet are exceptions there, each with its issue. An exception leaves the list with the change that makes the function comply. A new function follows the rule from the start and gets no exception.
+- Published one-step setups keep working. Removing one takes a major version and its own decision.
+
 ## Function UI packages
 
 Owner decision, Dec 19, 2026. It covers a function's end-user screens (sign-in, API keys, billing and the like). A package that already ships screens another way, such as mdfn's components packages, keeps its layout until a named issue migrates it. Details and an example `package.json`: `scripts/architecture/function-ui-packages.md`.

@@ -19,6 +19,7 @@ import type {
   UpdateParams,
   UpsertParams,
   WhereClause,
+  WhereNode,
 } from "./types.js";
 import { mergeCapabilities } from "./capabilities.js";
 import { carryDeleteReturningScopes } from "./delete-returning-scope.js";
@@ -28,6 +29,8 @@ import {
   JSON_ARRAY_CONTAINS_ANY,
   rejectJsonArrayMembershipInDeleteReturning,
 } from "./json-array-membership.js";
+import { assertIcontainsClause, ICONTAINS, MATCHES_NOTHING, rejectIcontainsInDeleteReturning } from "./icontains.js";
+import { listSupportedWhereClauses, mapWhereClauses } from "./where-groups.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 export function validateExactText(value: unknown): void {
@@ -142,14 +145,28 @@ export function transformWhereForStorage(
   schema: TableSchemaMap,
   model: string,
   where: WhereClause[] | undefined,
-): WhereClause[] | undefined {
+): WhereClause[] | undefined;
+export function transformWhereForStorage(
+  schema: TableSchemaMap,
+  model: string,
+  where: WhereNode[] | undefined,
+): WhereNode[] | undefined;
+export function transformWhereForStorage(
+  schema: TableSchemaMap,
+  model: string,
+  where: WhereNode[] | undefined,
+): WhereNode[] | undefined {
   const table = Object.prototype.hasOwnProperty.call(schema, model) ? schema[model] : undefined;
   if (!table || !where?.length) {
     return where;
   }
 
-  return where.map((clause) => {
+  return mapWhereClauses(where, (clause) => {
     const field = table.fields[clause.field];
+    if (clause.operator === ICONTAINS && !Object.prototype.hasOwnProperty.call(table.fields, clause.field)) {
+      // Another spelling, such as "books.addedAt", can reach a declared field without its type being checked.
+      throw new TypeError(`icontains requires a field declared in the schema: ${model}.${clause.field}`);
+    }
     if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
       if (field?.type === "json" && field.jsonStorageType === "json-text") {
         throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
@@ -162,6 +179,10 @@ export function transformWhereForStorage(
         throw new TypeError(`eq_exact requires a text field: ${model}.${clause.field}`);
       }
       return clause;
+    }
+    if (clause.operator === ICONTAINS) {
+      // The value is search text, never a stored date, boolean or JSON value to encode.
+      return field.type === "string" ? clause : { ...clause, value: MATCHES_NOTHING };
     }
     const jsonText = field?.type === "json" && field.jsonStorageType === "json-text";
     if (jsonText && !["eq", "ne", "in", "not_in"].includes(clause.operator)) {
@@ -229,9 +250,14 @@ function wrapAdapterBaseWithSchema(
   const executeDelete = typeof deleteManyReturning === "function"
     ? deleteManyReturning.bind(adapter)
     : undefined;
-  // Report an unsupported membership filter as the adapter would, before the schema checks its fields.
-  const storageWhere = (model: string, where: WhereClause[] | undefined, upsert = false) => {
-    for (const clause of where ?? []) {
+  // Report an unsupported membership or icontains filter as the adapter would, before the schema checks its fields.
+  const storageWhere = (model: string, where: WhereNode[] | undefined, upsert = false) => {
+    for (const clause of listSupportedWhereClauses(where, adapter)) {
+      if (clause.operator === ICONTAINS) {
+        assertIcontainsClause(
+          clause, { id: adapter.id, supported: adapter.capabilities?.operations?.caseInsensitiveContains }, upsert,
+        );
+      }
       if (clause.operator !== JSON_ARRAY_CONTAINS_ANY) continue;
       if (upsert || !adapter.capabilities?.operations?.jsonArrayMembership) {
         throw new OperationNotSupportedError(
@@ -329,10 +355,12 @@ function wrapAdapterBaseWithSchema(
       }),
     ...(executeDelete && {
       async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
-        rejectJsonArrayMembershipInDeleteReturning(params.where);
-        validateExactTextWhere(params.where);
+        const clauses = listSupportedWhereClauses(params.where, adapter);
+        rejectJsonArrayMembershipInDeleteReturning(clauses);
+        rejectIcontainsInDeleteReturning(clauses);
+        validateExactTextWhere(clauses);
         // An inner namespace wrapper turns the namespace into an exact-text predicate after these codecs run.
-        if (params.namespace && params.where?.some(({ operator }) => operator === 'eq_exact')) {
+        if (params.namespace && clauses.some(({ operator }) => operator === 'eq_exact')) {
           validateExactText(params.namespace);
         }
         const rows = await executeDelete<T>(carryDeleteReturningScopes(params, {

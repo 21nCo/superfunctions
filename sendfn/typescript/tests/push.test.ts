@@ -264,13 +264,20 @@ describe('push and device phase 5 contracts', () => {
     await expect(client.close()).resolves.toBeUndefined();
   });
 
+  const apnsConfig = {
+    bundleId: 'org.example.app',
+    keyId: 'test-key-id',
+    teamId: 'test-team-id',
+    key: 'test-signing-key',
+  };
+
   it('caps APNS in-flight concurrency at 10', async () => {
     let active = 0;
     let observedMaxConcurrency = 0;
-    const provider = Object.create(ApnsProvider.prototype) as ApnsProvider & {
+    const provider = new ApnsProvider(apnsConfig) as unknown as {
+      sendPush: ApnsProvider['sendPush'];
       client: { send(notification: { deviceToken: string }): Promise<void> };
     };
-    (provider as any).config = { bundleId: 'org.example.app' };
     provider.client = {
       send: async () => {
         active += 1;
@@ -309,24 +316,18 @@ describe('push and device phase 5 contracts', () => {
   });
 
   it('selects the APNS host from the production option', () => {
-    const common = {
-      bundleId: 'org.example.app',
-      keyId: 'key-id',
-      teamId: 'team-id',
-      key: 'signing-key',
-    };
-    expect((new ApnsProvider({ ...common, production: true }) as any).client.host)
+    expect((new ApnsProvider({ ...apnsConfig, production: true }) as any).client.host)
       .toBe('api.push.apple.com');
-    expect((new ApnsProvider({ ...common, production: false }) as any).client.host)
+    expect((new ApnsProvider({ ...apnsConfig, production: false }) as any).client.host)
       .toBe('api.sandbox.push.apple.com');
   });
 
   it('preserves an explicit zero APNS TTL as immediate-only delivery', async () => {
     const notifications: Array<{ options: { expiration?: number } }> = [];
-    const provider = Object.create(ApnsProvider.prototype) as ApnsProvider & {
+    const provider = new ApnsProvider(apnsConfig) as unknown as {
+      sendPush: ApnsProvider['sendPush'];
       client: { send(notification: { options: { expiration?: number } }): Promise<void> };
     };
-    (provider as any).config = { bundleId: 'org.example.app' };
     provider.client = { async send(notification) { notifications.push(notification); } };
 
     await provider.sendPush({

@@ -113,7 +113,7 @@ export async function verifyPhase11Contract({ requireDist = false } = {}) {
         let actualParts;
         if (primitive.implementationKind === 'typed-static-contract') actualParts = core[`${primitive.name}Contract`]?.anatomy?.map((part) => part.name);
         else {
-          const controller = core[`create${primitive.name}Controller`]?.(FIXTURES[primitive.name] ?? {});
+          const controller = core[`create${primitive.name}Controller`]?.(FIXTURES[primitive.name] ?? {}, { scopeId: `phase11-${primitive.id}` });
           actualParts = controller ? Object.keys(controller.parts) : [];
           controller?.destroy();
         }

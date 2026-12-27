@@ -1,3 +1,4 @@
+import type { EmailSendAttempt } from './email/provider';
 import type { SendfnErrorDetails } from './types';
 
 export interface SendfnErrorOptions {
@@ -26,13 +27,39 @@ export class SendfnError extends Error {
   }
 }
 
+export class SendFnProviderDependencyError extends SendfnError {
+  /** `missingSubpath` names an entry point (for example `firebase-admin/app`) that could not be loaded. */
+  constructor(readonly packageName: string, cause: unknown, missingSubpath?: string) {
+    const install = `npm install ${packageName}`;
+    let message = `Install ${packageName} to use this SendFn provider (${install}).`;
+    if (missingSubpath) {
+      const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+      message = code === 'MODULE_NOT_FOUND'
+        ? `Cannot find the ${missingSubpath} entry point, which this SendFn provider needs. Install or upgrade to a supported version of ${packageName} (${install}).`
+        : `The installed ${packageName} has no ${missingSubpath} entry point, which this SendFn provider needs. Install a supported version of ${packageName}.`;
+    }
+    super(message, {
+      code: 'SENDFN_PROVIDER_DEPENDENCY_MISSING',
+      cause,
+    });
+  }
+}
+
+export interface EmailProviderErrorOptions extends SendfnErrorOptions {
+  attempts?: readonly EmailSendAttempt[];
+}
+
 export class EmailProviderError extends SendfnError {
-  constructor(message: string, options: SendfnErrorOptions = {}) {
+  /** Providers tried, in order, when the client has an ordered provider list. */
+  readonly attempts?: readonly EmailSendAttempt[];
+
+  constructor(message: string, options: EmailProviderErrorOptions = {}) {
     super(message, {
       code: 'SENDFN_EMAIL_PROVIDER_ERROR',
       retryable: true,
       ...options,
     });
+    this.attempts = options.attempts;
   }
 }
 
@@ -91,6 +118,16 @@ export class DatabaseError extends SendfnError {
     super(message, {
       code: 'SENDFN_DATABASE_ERROR',
       retryable: true,
+      ...options,
+    });
+  }
+}
+
+export class PayloadTooLargeError extends SendfnError {
+  constructor(message: string, options: SendfnErrorOptions = {}) {
+    super(message, {
+      code: 'SENDFN_PAYLOAD_TOO_LARGE',
+      retryable: false,
       ...options,
     });
   }

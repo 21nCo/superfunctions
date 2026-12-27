@@ -9,7 +9,7 @@ const fruit = [
 
 describe('Combobox filter', () => {
   it('uses a caller filter that always matches', () => {
-    const combobox = createComboboxController({ items: fruit.slice(0, 2), filter: () => true });
+    const combobox = createComboboxController({ items: fruit.slice(0, 2), filter: () => true }, { scopeId: 'test-combobox' });
     combobox.actions.setInputValue('zz');
     expect(combobox.state.visibleItems).toEqual(['apple', 'banana']);
     expect(combobox.state.emptyStateShown).toBe(false);
@@ -24,7 +24,7 @@ describe('Combobox filter', () => {
         seen.push([item, query]);
         return item.label.toLowerCase().startsWith(query.toLowerCase());
       },
-    });
+    }, { scopeId: 'test-combobox' });
     combobox.actions.setInputValue('app');
     expect(combobox.state.visibleItems).toEqual(['apple']);
     expect(seen[seen.length - 1]?.[1]).toBe('app');
@@ -33,7 +33,7 @@ describe('Combobox filter', () => {
   });
 
   it('keeps the default locale includes matcher when no filter is given', () => {
-    const combobox = createComboboxController({ items: fruit });
+    const combobox = createComboboxController({ items: fruit }, { scopeId: 'test-combobox' });
     combobox.actions.setInputValue('APP');
     expect(combobox.state.visibleItems).toEqual(['apple', 'pineapple']);
     combobox.actions.setInputValue('zz');
@@ -43,8 +43,8 @@ describe('Combobox filter', () => {
   });
 
   it('shows every item for an empty query, with or without a filter', () => {
-    const filtered = createComboboxController({ items: fruit, filter: () => false });
-    const plain = createComboboxController({ items: fruit });
+    const filtered = createComboboxController({ items: fruit, filter: () => false }, { scopeId: 'test-combobox' });
+    const plain = createComboboxController({ items: fruit }, { scopeId: 'test-combobox' });
     for (const combobox of [filtered, plain]) {
       combobox.actions.setInputValue('ban');
       combobox.actions.setInputValue('');
@@ -54,7 +54,7 @@ describe('Combobox filter', () => {
   });
 
   it('applies a filter replaced or removed through update', () => {
-    const combobox = createComboboxController({ items: fruit, filter: () => true });
+    const combobox = createComboboxController({ items: fruit, filter: () => true }, { scopeId: 'test-combobox' });
     combobox.actions.setInputValue('app');
     expect(combobox.state.visibleItems).toEqual(['apple', 'banana', 'pineapple']);
     combobox.update({ filter: (item, query) => item.value.startsWith(query) });
@@ -65,7 +65,7 @@ describe('Combobox filter', () => {
   });
 
   it('notifies subscribers when a filter update changes the visible items, and only then', () => {
-    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app', filter: () => true });
+    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app', filter: () => true }, { scopeId: 'test-combobox' });
     const listener = vi.fn();
     combobox.subscribe(listener, { emitInitial: false });
     combobox.update({ filter: (item, query) => item.value.startsWith(query) });
@@ -88,14 +88,14 @@ describe('Combobox filter', () => {
         if (!known.has(item.value)) throw new Error(`old filter saw ${item.value}`);
         return true;
       },
-    });
+    }, { scopeId: 'test-combobox' });
     combobox.update({ items: [{ value: 'avocado', label: 'Avocado' }, { value: 'kiwi', label: 'Kiwi' }], filter: (item, query) => item.value.startsWith(query) });
     expect(combobox.state.visibleItems).toEqual(['avocado']);
     combobox.destroy();
   });
 
   it('keeps update metadata serializable: functions named, toJSON honoured, undefined left out', () => {
-    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app' });
+    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app' }, { scopeId: 'test-combobox' });
     const metas: unknown[] = [];
     combobox.subscribe((_state, meta) => metas.push(meta?.requestedValue), { emitInitial: false });
     const placeholder = { toJSON: () => 'Pick a fruit' } as unknown as string;
@@ -117,7 +117,7 @@ describe('Combobox filter', () => {
   });
 
   it('lets the last filter update win when a subscriber swaps the filter during a notification', () => {
-    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app' });
+    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app' }, { scopeId: 'test-combobox' });
     let swapped = false;
     combobox.subscribe(() => {
       if (swapped) return;
@@ -132,7 +132,7 @@ describe('Combobox filter', () => {
   });
 
   it('hides filtered-out items from the item part', () => {
-    const combobox = createComboboxController({ items: fruit, filter: (item, query) => item.value === query });
+    const combobox = createComboboxController({ items: fruit, filter: (item, query) => item.value === query }, { scopeId: 'test-combobox' });
     combobox.actions.setInputValue('banana');
     expect(combobox.parts.item.getProps('banana').hidden).toBeFalsy();
     expect(combobox.parts.item.getProps('apple').hidden).toBe(true);

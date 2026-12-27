@@ -182,6 +182,44 @@ export default function createDatabase(env) {
 
 The adapter's `close()` is called when the container shuts down.
 
+### Your own processors
+
+`FILEFN_PROCESSORS` selects from the image's stock processors. A host that
+builds its own processors starts the same server from its own entry file, in
+an image derived from this one (make the entry the image's `CMD`), and passes
+them to `startContainer`:
+
+```js
+// main.mjs, next to the image's dist folder
+import { startContainer } from "./dist/main.js";
+import { createReportProcessor } from "./report-processor.mjs";
+
+const running = await startContainer(process.env, { processors: [createReportProcessor()] });
+process.once("SIGTERM", () => running.close().then(() => process.exit(0), () => process.exit(1)));
+```
+
+- The list is the complete set. No stock processor is added to it and
+  `FILEFN_PROCESSORS` is not read. To run a stock processor as well, create it
+  with `@filefn/processing` and put it in the list. The stock selection pairs
+  `createThumbnailProcessor()` with `createSvgRasterProcessor()`.
+- `FILEFN_OCR_LANGUAGE` applies only to the stock selection, but its format is
+  always checked: an invalid value stops startup even with your own processors.
+- For stock OCR, pass the image's native Tesseract and the languages yourself:
+  `createOCRProcessor({ language: "eng", provider: createTesseractCliOCRProvider() })`,
+  with `createTesseractCliOCRProvider` from `./dist/main.js`. Without the
+  provider, `createOCRProcessor` uses Tesseract.js, which may download language data.
+- Without the `processors` option, the container runs the `FILEFN_PROCESSORS`
+  selection.
+- The list is checked and copied before the database is loaded. It needs at
+  least one processor, and each one needs a name, its supported MIME types
+  (`type/subtype` or `*/*`; FileFn does not match partial wildcards such as
+  `image/*`) and a `process` function. Anything else, including an option that is
+  present but `undefined`, rejects with `FILEFN_CONTAINER_CONFIG_INVALID: …`;
+  the container never falls back to the stock processors.
+- Authentication, job limits, retries and `close()` work the same either way.
+  `close()` waits for accepted jobs and closes the database once, however many
+  callers wait for it. The host calls it on its own shutdown signals, as above.
+
 ### Processor configuration must match the producer
 
 The producer (`@filefn/server` with `processing.flowFn`) and this container

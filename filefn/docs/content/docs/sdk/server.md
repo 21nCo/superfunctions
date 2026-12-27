@@ -42,9 +42,9 @@ interface FileFn extends FileProvider {
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing). |
-| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -106,17 +106,28 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it; without the session's policy that target
-is unknown, so the sweep neither aborts the upload nor deletes the session's
-own object until the policy is back. An unfinished session it keeps is ended as
+target answers `NoSuchUpload` for it. The sweep deletes and aborts nothing of a
+session whose storage target it cannot confirm: its policy is missing or changed
+target while the sweep ran, or another policy moved onto or off that target
+meanwhile. It keeps the session and its part rows for the next sweep, logs one
+warning with the session ID and the policy name, and never uses the default
+target for a missing policy. A policy that moved before the sweep started is not
+detected. An unfinished session it keeps is ended as
 aborted, so a stale completion claim does not hold up deleting its file; a
-refused one stays refused. Deleting a file likewise aborts nothing for a session
+refused one stays refused. One that an earlier FileFn left partly published
+is finished from its version row. If that row is missing, the session stays as it
+is, since its file may use the object, and deleting that file can answer `409`
+until the policy is back. Deleting a file likewise aborts nothing for a session
 without its policy. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that
 references the object keeps it), and a failed delete keeps the session unless
 storage names this object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or
-`ENOENT`); a bare HTTP 404 does not count. Deleting a file ends its open
+`ENOENT`); a bare HTTP 404 does not count. Objects that repeated completion
+attempts of a proxy upload stitched (`<key>.c<nonce>`) are deleted too, except
+one that a version or artifact references. While an unfinished import claims an
+upload's final or stitched object, the sweep keeps the object and its session. A
+part object is kept only for a finished import. Deleting a file ends its open
 sessions as aborted and leaves the rest of the cleanup of a multipart session
 to the sweep: its row stays, detached from the file, while storage has not
 confirmed the abort or while the session's own object may remain.
@@ -155,6 +166,29 @@ during a migration, as a new file and version. It does not copy, read or move
 the object; it checks it with one HEAD (`statObject`). It is a trusted
 server-side API with no route and no caller context: the caller decides the owner.
 
+A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32
+characters, in any letter case) belongs to an upload, whose cleanup may be
+deleting the object, so a new import of it fails with `400 FILEFN_INVALID_REQUEST`.
+So does a new import of a key that ends like a stitched object's: `.c` followed by
+12 hexadecimal characters, in any letter case, with or without a version ID.
+The check looks only at the key: copy an object that another FileFn installation
+wrote to a new key before importing it. An import of such a key that is already
+registered still returns its file, and one that stopped after writing its file row
+can be completed by the same owner and tenant with the same `fileId`, unless that
+file has since been deleted or replaced. An unfinished import of a proxy upload's
+part (an upload key ending in `.part<number>`, which a final object's file name can
+also produce) is refused as well: cleanup can delete a part at any time, so copy it
+to a new key before anything else and import the copy. The rule does not cover other upload keys from FileFn
+versions whose version IDs had an earlier format.
+
+Imports and upload cleanup check each other's rows in the database, so both need
+reads that see the latest writes: give FileFn the primary database, not a replica
+that may lag behind it. While servers of an earlier version still run, they do not
+follow these rules; finish the update before you retry unfinished imports.
+
+A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
+generated artifacts, fails with the same error.
+
 ```ts
 const { file, version, created } = await fileFn.services.files.importObject({
   storageKey: "tenants/t1/2019/report.pdf", // object already in the policy's storage target
@@ -177,7 +211,8 @@ const { file, version, created } = await fileFn.services.files.importObject({
   are not applied to imports.
 - **Idempotent per object.** Every import of one object (storage target and key)
   creates the same version ID, so a second import returns the existing file with
-  `created: false`, without a HEAD, even when its other fields differ or a later
+  `created: false`, without a HEAD (except for an upload's own key, whose object is
+  checked again), even when its other fields differ or a later
   upload has added versions. Use the returned `file.fileId`: it is the first
   importer's, which may not be the `fileId` you passed.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
@@ -214,10 +249,13 @@ const { file, version, created } = await fileFn.services.files.importObject({
   record that was stored but whose response was lost (the call fails and a rerun
   records again); a process stopped between the record and the insert; a failed
   take-back (the insert's error is thrown; a rerun after an insert that wrote
-  nothing records again); and, across processes, two imports of one object with
+  nothing records again); a file deleted while an import of an upload's own key
+  finishes; and, across processes, two imports of one object with
   the same `fileId` where the losing insert fails with an error other than a
   duplicate key: the loser cannot tell the winner's row from its own, so both
-  calls return `created: true` and the bytes are counted twice. Exactly-once
+  calls return `created: true` and the bytes are counted twice. One case errs the
+  other way: an import of an upload's own key that fails because its file was
+  replaced, while that file is being deleted, can have its bytes taken back twice. Exactly-once
   accounting needs an idempotent quota provider. It emits no `file:uploaded` event and
   schedules no processing; call `services.processing.triggerProcessingForFile` for
   previews.
@@ -262,8 +300,15 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, authorizer });
+const fileFn = createFileFn({
+  db,
+  storage,
+  authorizer,
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
+});
 ```
+
+`listCursorKey` is required with an `authorizer`: a secret of at least 32 bytes that seals list cursors. `GET /` asks your `canRead` about at most `listScanLimit` files per request, so a page can be short or empty and still have a `nextCursor`. See [Listing with your own authorizer](/docs/core-concepts/visibility#listing-with-your-own-authorizer).
 
 ## Authoring a custom QuotaProvider
 

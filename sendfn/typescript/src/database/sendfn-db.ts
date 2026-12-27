@@ -1,6 +1,6 @@
 import { Adapter } from '@superfunctions/db';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
-import { ValidationError } from '../errors';
+import { ValidationError } from 'sendfn/errors';
 import {
   EmailTransaction,
   CreateEmailTransaction,

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { runExperimentalVerification } from './verify-uifn-experimental.mjs';
+import { lanePolicyCheck, runExperimentalVerification } from './verify-uifn-experimental.mjs';
 import { combineLaneResults } from './verify-uifn-lanes.mjs';
 import { runPackageGraphVerification } from './verify-uifn-package-graph.mjs';
+import { experimentalPackages } from './verify-uifn-phase-01.mjs';
 
 const graph = JSON.parse(readFileSync('uifn/package-graph.json', 'utf8'));
 
@@ -26,4 +27,24 @@ test('TV-EXP-001-N reports an experimental failure without changing the stable r
   assert.equal(result.ok, true);
   assert.equal(result.experimental.ok, false);
   assert.ok(result.experimental.checks.some((check) => check.command === 'experimental-fixture:patterns'));
+});
+
+test('experimental lane verification and phase-01 isolation cover every experimental graph package', () => {
+  const expectedNames = graph.experimental.map((entry) => entry.name);
+  const expectedDirs = graph.experimental.map((entry) => entry.path.replace(/^uifn\//, ''));
+  const policy = lanePolicyCheck();
+  assert.equal(policy.ok, true, policy.stderr);
+  assert.deepEqual(JSON.parse(policy.stdout).lanes, expectedNames);
+  assert.deepEqual(runExperimentalVerification({ skipCommands: true }).packages, expectedNames);
+  assert.deepEqual(experimentalPackages, expectedDirs);
+});
+
+test('experimental lane policy rejects a gate that belongs to another package', () => {
+  const lanes = JSON.parse(readFileSync('uifn/release-lanes.json', 'utf8'));
+  lanes.experimental.find((entry) => entry.package === '@uifn/design').gate = 'verify:uifn-shell';
+  const policy = lanePolicyCheck({ lanes });
+  assert.equal(policy.ok, false);
+  assert.deepEqual(JSON.parse(policy.stderr), [
+    { code: 'UIFN_EXPERIMENTAL_LANE_POLICY_INVALID', package: '@uifn/design' },
+  ]);
 });

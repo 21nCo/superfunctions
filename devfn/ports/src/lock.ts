@@ -14,14 +14,15 @@ const heldRoutingLocks = new AsyncLocalStorage<ReadonlySet<string>>();
 const ROUTING_LOCK_TIMEOUT_MS = 180_000;
 
 /** Serialize lease and route mutations, including a replacement's teardown. */
-export async function withRoutingLock<T>(stateDir: string, action: () => Promise<T>): Promise<T> {
+export async function withRoutingLock<T>(stateDir: string, action: () => Promise<T>, options: { signal?: AbortSignal } = {}): Promise<T> {
+  options.signal?.throwIfAborted();
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   // Any spelling of the directory names the same lock for re-entry.
   const lockPath = path.join(await realpath(stateDir), "routing.lock");
   if (heldRoutingLocks.getStore()?.has(lockPath)) return await action();
   return await withFileLock(lockPath, async () =>
     await heldRoutingLocks.run(new Set([...(heldRoutingLocks.getStore() ?? []), lockPath]), action),
-  { timeoutMs: ROUTING_LOCK_TIMEOUT_MS });
+  { timeoutMs: ROUTING_LOCK_TIMEOUT_MS, ...(options.signal ? { signal: options.signal } : {}) });
 }
 
 // An ownerless lock may be one whose creator, of this or an earlier release,

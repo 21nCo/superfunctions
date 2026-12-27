@@ -3,13 +3,13 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ArtifactStore } from '@probefn/storage';
 import { DevServerManager } from '../src/dev-server-manager.js';
+import { gone } from './process-gone.js';
 
 const deterministic = { enabled: true, viewport: { width: 1440, height: 900 }, locale: 'en-US', timezone: 'UTC', colorScheme: 'light' as const, reducedMotion: 'reduce' as const, animationPolicy: 'freeze' as const, networkIdleMs: 10 };
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -27,14 +27,6 @@ async function fixture(code: string, run: (manager: DevServerManager, options: P
     await rm(root, { recursive: true, force: true });
   }
 }
-// A zombie has exited; it only lingers until something reaps it, which a
-// container without a reaping init may never do for orphaned descendants.
-const zombie = (pid: number) => {
-  if (process.platform !== 'linux') return false;
-  try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]; return state === 'Z' || state === 'X'; }
-  catch { return false; }
-};
-const gone = (pid: number) => { try { process.kill(pid, 0); return zombie(pid); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; } };
 
 describe.skipIf(process.platform === 'win32')('POSIX spawned-process ownership', () => {
   it('does not accept a readiness URL printed by a failed server', async () => {
@@ -235,7 +227,7 @@ setInterval(() => {}, 1000);`, async (manager, options, root) => {
   });
   it('rejects concurrent duplicate starts before the first manifest write finishes', async () => {
     await fixture("const http = await import('node:http'); const server = http.createServer((_req,res) => res.end('ready')); server.listen(0, '127.0.0.1', () => console.log('Local: http://127.0.0.1:'+server.address().port)); setInterval(() => {}, 1000);", async (manager, options) => {
-      const starting = manager.startSession(options);
+      const starting = manager.startSession({ ...options, devServer: { ...options.devServer, timeoutMs: 30_000 } });
       await expect(manager.startSession({ ...options, storageCaps: { maxArtifactBytes: 1 } })).rejects.toMatchObject({ code: 'E_SESSION_ALREADY_RUNNING' });
       await starting;
       await manager.stopSession('session');

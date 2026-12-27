@@ -89,7 +89,7 @@ const Component = /* @__PURE__ */ React.forwardRef<SVGSVGElement, IconProps>(fun
       width={width === undefined ? iconSize : width}
       height={height === undefined ? iconSize : height}
       stroke={strokeToken ? undefined : stroke}
-      strokeWidth={strokeToken ?? props.strokeWidth}
+      strokeWidth={props.strokeWidth ?? strokeToken}
       style={strokeToken ? { ...props.style, "--iconfn-stroke-width": strokeToken } as React.CSSProperties : props.style}
       role={title ? "img" : props.role}
       aria-hidden={title ? props["aria-hidden"] : true}

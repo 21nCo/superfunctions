@@ -1,16 +1,20 @@
 import type { DatafnSchema } from "../../core-types.js";
+import { isAbortedTransactionError, isConflictError, namesDuplicateItself } from "../conflict-error.js";
 
 export type MergeDecisionMode = "update" | "create" | "not_found";
 
 export type MergeExecutionResult =
   | { ok: true; mode: "update" | "create" | "update-retry" }
-  | { ok: false; code: "NOT_FOUND" | "DFQL_INVALID" | "INTERNAL"; message: string; path: string; error?: unknown };
+  | { ok: false; code: "NOT_FOUND" | "CONFLICT" | "DFQL_INVALID" | "INTERNAL"; message: string; path: string; error?: unknown };
+
+export class KvMergeInvalidValueError extends Error {}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function isNotFoundError(error: any): boolean {
+  if (error instanceof KvMergeInvalidValueError) return false;
   // A KV merge's own failures are never a missing record, whatever key their
   // message names (kv-merge.ts).
   if (error?.name === "KvMergeContentionError" || error?.name === "KvMergeUnsupportedError") {
@@ -20,19 +24,11 @@ export function isNotFoundError(error: any): boolean {
   return error?.name === "NotFoundError" || message.includes("not found") || message.includes("zero rows");
 }
 
-function isConflictError(error: any): boolean {
-  const code = String(error?.code || "");
-  const message = String(error?.message || "").toLowerCase();
-  return (
-    code === "23505" ||
-    code === "UNIQUE_VIOLATION" ||
-    code === "ER_DUP_ENTRY" ||
-    code === "SQLITE_CONSTRAINT_UNIQUE" ||
-    message.includes("duplicate") ||
-    message.includes("already exists") ||
-    message.includes("unique") ||
-    message.includes("conflict")
-  );
+function mergeUpdateFailure(error: unknown): MergeExecutionResult {
+  if (error instanceof KvMergeInvalidValueError) {
+    return { ok: false, code: "DFQL_INVALID", message: error.message, path: "value" };
+  }
+  return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error };
 }
 
 function cloneDefaultValue(value: unknown): unknown {
@@ -120,7 +116,7 @@ export async function executeSchemaAwareMerge(params: {
     return { ok: true, mode: "update" };
   } catch (updateError) {
     if (!isNotFoundError(updateError)) {
-      return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: updateError };
+      return mergeUpdateFailure(updateError);
     }
   }
 
@@ -136,6 +132,12 @@ export async function executeSchemaAwareMerge(params: {
     if (!isConflictError(createError)) {
       return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: createError };
     }
+    // Another writer created the record first. Only an error that names the
+    // duplicate itself is retried as an update; one named only on `cause`
+    // answers CONFLICT, so it never overwrites the winner.
+    if (!namesDuplicateItself(createError)) {
+      return { ok: false, code: "CONFLICT", message: "Record already exists", path: "id", error: createError };
+    }
   }
 
   try {
@@ -148,9 +150,13 @@ export async function executeSchemaAwareMerge(params: {
     }
     return { ok: true, mode: "update-retry" };
   } catch (retryError) {
+    // The duplicate create aborted the transaction, so the update could not run.
+    if (isAbortedTransactionError(retryError)) {
+      return { ok: false, code: "CONFLICT", message: "Record already exists", path: "id", error: retryError };
+    }
     if (isNotFoundError(retryError)) {
       return { ok: false, code: "NOT_FOUND", message: `Record not found: ${id}`, path: "id" };
     }
-    return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: retryError };
+    return mergeUpdateFailure(retryError);
   }
 }

@@ -52,6 +52,8 @@ describe("probeRoute", () => {
     const target = await listener((_request, response) => { response.writeHead(200); response.end(); });
     const redirect = await listener((_request, response) => { response.writeHead(302, { location: `http://127.0.0.1:${target.port}/elsewhere` }); response.end(); });
     expect(await probeRoute(input(redirect.port))).toMatchObject({ ok: false, state: "redirect", status: 302 });
+    // A caller that asks for exactly this redirect gets it, still unfollowed.
+    expect(await probeRoute(input(redirect.port, { expectedStatus: 302 }))).toMatchObject({ ok: true, state: "healthy", status: 302 });
     expect(target.seen).toEqual([]);
     // Even a redirect to the route itself is no answer from the route.
     expect(await probeRoute(input(redirect.port, { expectedStatus: 200 }))).toMatchObject({ ok: false });
@@ -70,6 +72,27 @@ describe("probeRoute", () => {
     const controller = new AbortController();
     controller.abort();
     expect(await waitForRouteHealth(input(port), { signal: controller.signal })).toMatchObject({ ok: false });
+  });
+
+  it("keeps the route's last answer when a later probe only runs out of time", async () => {
+    let answers = 1;
+    const { port, seen } = await listener((_request, response) => { if (answers-- > 0) { response.writeHead(404); response.end(); } });
+    const answered = await waitForRouteHealth(input(port, { timeoutMs: 1_000 }), { intervalMs: 50 });
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(answered).toMatchObject({ ok: false, state: "unexpected-status", status: 404, message: "Expected HTTP 200 but the route answered 404." });
+    // The same holds for the two HTTPS ports of one probe: the first drops the connection, and the second never answers.
+    const tcpListener = async (onConnection: (socket: net.Socket) => void) => {
+      const sockets = new Set<net.Socket>();
+      const server = net.createServer((socket) => { sockets.add(socket); socket.on("error", () => undefined); onConnection(socket); });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      closers.push(async () => { for (const socket of sockets) socket.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+      return (server.address() as net.AddressInfo).port;
+    };
+    const dropping = await tcpListener((socket) => socket.destroy());
+    const hanging = await tcpListener(() => undefined);
+    expect(await waitForRouteHealth(input(0, { tls: "internal", httpsPort: dropping, timeoutMs: 1_000 }), { fallbackHttpsPort: hanging })).toMatchObject({ ok: false, state: "connection-failed" });
+    const silent = await listener(() => undefined);
+    expect(await waitForRouteHealth(input(silent.port, { timeoutMs: 200 }), { intervalMs: 50 })).toMatchObject({ ok: false, state: "timeout" });
   });
 });
 

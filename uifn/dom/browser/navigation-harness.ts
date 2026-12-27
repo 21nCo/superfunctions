@@ -75,7 +75,7 @@ async function exerciseMenu(
   const controller = createMenuController({ defaultOpen: true, items: [
     { id: 'alpha', textValue: 'Alpha' }, { id: 'disabled', disabled: true },
     { id: 'more', textValue: 'More' }, { id: 'child', parentId: 'more', textValue: 'Child' },
-  ] });
+  ] }, { scopeId: 'browser-menu' });
   const trigger = button('Menu trigger'); const positioner = document.createElement('div'); const content = document.createElement('div');
   const alpha = button('Alpha'); const disabled = button('Disabled'); const more = button('More');
   const submenuPositioner = document.createElement('div'); const submenuContent = document.createElement('div'); const child = button('Child');
@@ -128,7 +128,7 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
         platform.scope.setTimeout(() => controller.actions.syncOpen(open), 0);
       },
     }),
-  });
+  }, { scopeId: 'browser-context-menu' });
   const trigger = button('Context target'); const positioner = document.createElement('div'); const content = document.createElement('div');
   const actions = items.map(({ textValue }) => {
     const action = button(textValue);
@@ -224,7 +224,7 @@ async function exerciseContextMenuFlyout(layout: 'content' | 'nested' | 'transfo
   const separatePositioner = layout !== 'content';
   const root = fixture(`ContextMenu flyout: ${layout}`);
   const platform = createUIFnDomPlatform({ root: document });
-  const controller = createContextMenuController({ defaultOpen: true, items: [{ id: 'more' }, { id: 'child', parentId: 'more' }] });
+  const controller = createContextMenuController({ defaultOpen: true, items: [{ id: 'more' }, { id: 'child', parentId: 'more' }] }, { scopeId: 'browser-context-menu-2' });
   const trigger = button('Context target');
   const content = document.createElement('div');
   const more = button('More actions');
@@ -282,7 +282,7 @@ async function exerciseContextMenuFlyout(layout: 'content' | 'nested' | 'transfo
 async function exerciseMenubar(keyboardState: Record<string, unknown>, focus: Record<string, string>, dynamic: Record<string, string>, resources: number[]): Promise<void> {
   const root = fixture('Menubar'); const platform = createUIFnDomPlatform({ root: document }); const controller = createMenubarController({ dir: 'rtl', items: [
     { id: 'file' }, { id: 'edit' }, { id: 'new', parentId: 'file' }, { id: 'undo', parentId: 'edit' },
-  ] });
+  ] }, { scopeId: 'browser-menubar' });
   const file = button('File'); const edit = button('Edit'); const fileContent = document.createElement('div'); const newItem = button('New'); fileContent.append(newItem); root.append(file, edit, fileContent);
   const release = reactiveParts(controller, () => [[root, controller.parts.root.getProps()], [file, controller.parts.trigger.getProps('file')], [edit, controller.parts.trigger.getProps('edit')], [fileContent, controller.parts.content.getProps('file')], [newItem, controller.parts.item.getProps('new')]]);
   const roving = createUIFnRovingFocusDomBinding({ platform, controller, focusInitial: false, getActiveKey: (state) => state.value ? state.activeItem : state.focusedMenu, getElement: (key) => key === 'file' ? file : key === 'edit' ? edit : key === 'new' ? newItem : null });
@@ -299,7 +299,7 @@ async function exerciseMenubar(keyboardState: Record<string, unknown>, focus: Re
 
 async function exerciseNavigationMenu(keyboardState: Record<string, unknown>, resources: number[]): Promise<void> {
   const root = fixture('NavigationMenu'); const platform = createUIFnDomPlatform({ root: document });
-  const controller = createNavigationMenuController({ delayDuration: 25, skipDelayDuration: 10, items: [{ id: 'docs', hasContent: true }, { id: 'blog', href: '/blog' }] });
+  const controller = createNavigationMenuController({ delayDuration: 25, skipDelayDuration: 10, items: [{ id: 'docs', hasContent: true }, { id: 'blog', href: '/blog' }] }, { scopeId: 'browser-navigation-menu' });
   const docs = button('Docs'); const content = document.createElement('div'); root.append(docs, content);
   const release = reactiveParts(controller, () => [[root, controller.parts.root.getProps()], [docs, controller.parts.trigger.getProps('docs')], [content, controller.parts.content.getProps('docs')]]);
   const binding = createUIFnNavigationMenuDomBinding({ platform, controller });
@@ -310,7 +310,7 @@ async function exerciseNavigationMenu(keyboardState: Record<string, unknown>, re
 }
 
 function exercisePagination(keyboardState: Record<string, unknown>, aria: Record<string, unknown>, dynamic: Record<string, string>): void {
-  const root = fixture('Pagination'); const controller = createPaginationController({ count: 100, pageSize: 10, defaultPage: 2, ariaLabel: 'Results', getPageLabel: (page, selected) => `${selected ? 'Current ' : ''}Page ${page}` });
+  const root = fixture('Pagination'); const controller = createPaginationController({ count: 100, pageSize: 10, defaultPage: 2, ariaLabel: 'Results', getPageLabel: (page, selected) => `${selected ? 'Current ' : ''}Page ${page}` }, { scopeId: 'browser-pagination' });
   const first = button('1'); const second = button('2'); root.append(first, second);
   const release = reactiveParts(controller, () => [[root, controller.parts.root.getProps()], [first, controller.parts.pageTrigger.getProps(1)], [second, controller.parts.pageTrigger.getProps(2)]]);
   root.dispatchEvent(keyboard('End'));
@@ -322,7 +322,7 @@ function exercisePagination(keyboardState: Record<string, unknown>, aria: Record
 }
 
 async function exerciseTabs(keyboardState: Record<string, unknown>, focus: Record<string, string>, aria: Record<string, unknown>, dynamic: Record<string, string>, resources: number[]): Promise<void> {
-  const root = fixture('Tabs'); const platform = createUIFnDomPlatform({ root: document }); const controller = createTabsController({ dir: 'rtl', items: ['a', 'b', 'c'], disabledItems: ['b'], defaultValue: 'a' });
+  const root = fixture('Tabs'); const platform = createUIFnDomPlatform({ root: document }); const controller = createTabsController({ dir: 'rtl', items: ['a', 'b', 'c'], disabledItems: ['b'], defaultValue: 'a' }, { scopeId: 'browser-tabs' });
   const list = document.createElement('div'); const a = button('A'); const b = button('B'); const c = button('C'); list.append(a, b, c); root.append(list);
   const release = reactiveParts(controller, () => [[root, controller.parts.root.getProps()], [list, controller.parts.list.getProps()], [a, controller.parts.trigger.getProps('a')], [b, controller.parts.trigger.getProps('b')], [c, controller.parts.trigger.getProps('c')]]);
   const roving = createUIFnRovingFocusDomBinding({ platform, controller, focusInitial: false, getActiveKey: (state) => state.focusedItem, getElement: (key) => key === 'a' ? a : key === 'b' ? b : key === 'c' ? c : null });
@@ -340,7 +340,7 @@ async function exerciseTabs(keyboardState: Record<string, unknown>, focus: Recor
 async function exerciseTree(keyboardState: Record<string, unknown>, focus: Record<string, string>, aria: Record<string, unknown>, dynamic: Record<string, string>, resources: number[]): Promise<void> {
   const root = fixture('TreeView'); const platform = createUIFnDomPlatform({ root: document }); const label = document.createElement('div'); label.textContent = 'Files'; const tree = document.createElement('div');
   const docs = document.createElement('div'); docs.textContent = 'Docs'; const intro = document.createElement('div'); intro.textContent = 'Intro'; tree.append(docs, intro); root.append(label, tree);
-  const controller = createTreeViewController({ items: [{ id: 'docs', children: [{ id: 'intro' }] }, { id: 'blog' }] });
+  const controller = createTreeViewController({ items: [{ id: 'docs', children: [{ id: 'intro' }] }, { id: 'blog' }] }, { scopeId: 'browser-tree-view' });
   const release = reactiveParts(controller, () => [[root, controller.parts.root.getProps()], [label, controller.parts.label.getProps()], [tree, controller.parts.tree.getProps()], [docs, controller.parts.item.getProps('docs')], [intro, controller.parts.item.getProps('intro')]]);
   const roving = createUIFnRovingFocusDomBinding({ platform, controller, focusInitial: false, getActiveKey: (state) => state.focusedItem, getElement: (key) => key === 'docs' ? docs : key === 'intro' ? intro : null });
   docs.focus(); tree.dispatchEvent(keyboard('ArrowRight')); tree.dispatchEvent(keyboard('ArrowRight'));

@@ -7,7 +7,7 @@ import { Logger } from '../../utils/logger.js';
 import { ConfigLoader } from '../../config/loader.js';
 import { RuntimeRegistry } from '../../runtimes/registry.js';
 import { createSSHConnection, type SSHConnection } from '../../core/ssh.js';
-import { validateSSHConnection, validatePort, validateNodeVersion } from '../../utils/validation.js';
+import { validateSSHConnection, parsePort, validateNodeVersion } from '../../utils/validation.js';
 
 interface SetupOptions {
   env: string;
@@ -29,7 +29,8 @@ export async function serverSetupCommand(
     process.exit(1);
   }
 
-  if (!validatePort(parseInt(options.port))) {
+  const port = parsePort(options.port);
+  if (port === undefined) {
     process.exit(1);
   }
 
@@ -39,7 +40,7 @@ export async function serverSetupCommand(
 
   Logger.kv('Host', host);
   Logger.kv('Environment', options.env);
-  Logger.kv('Port', options.port);
+  Logger.kv('Port', String(port));
   Logger.kv('Redis', options.redis ? 'Yes' : 'No');
   Logger.br();
 
@@ -62,7 +63,7 @@ export async function serverSetupCommand(
   const spinner = ora('Generating setup script...').start();
   
   const setupScript = adapter.generateSetupScript(options.nodeVersion, {
-    port: parseInt(options.port),
+    port,
     environment: options.env,
     installRedis: options.redis,
   });

@@ -1,8 +1,38 @@
 # Changelog
 
-## 0.0.37
+## 0.0.45
 
 - Update exact UIfn pins for the React context menu viewport update.
+
+## 0.0.44
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
+## 0.0.43
+
+- Update the theme and registry pins and regenerated stories for the switched-off elevation shadow fix.
+
+## 0.0.42
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.41
+
+- Use the registry catalog with the form control, menu selection, overlay offset, forced-colors and selector changes.
+
+## 0.0.39
+
+- Update generated stories for the refreshed registry catalog.
+
+## 0.0.38
+
+- Use the registry catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.
+
+## 0.0.37
+
+- Use the registry catalog for the Svelte popup style fix.
 
 ## 0.0.36
 

@@ -980,8 +980,8 @@ createServer((request, response) => { response.writeHead(200); response.end("ok"
     try {
       await orchestrator.up({ config: manifest("https://one.example.test"), root, stateDir });
       expect(await readFile(observed, "utf8")).toBe("https://one.example.test");
-      await expect(orchestrator.up({ config: manifest("https://one.example.test"), root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
-      const replaced = await orchestrator.up({ config: manifest("https://two.example.test"), root, stateDir });
+      await expect(orchestrator.up({ config: manifest("https://one.example.test"), root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
+      const replaced = await orchestrator.up({ config: manifest("https://two.example.test"), root, stateDir, replace: true });
       expect(await readFile(observed, "utf8")).toBe("https://two.example.test");
       expect(replaced.resources?.resources.auth.remote).toEqual({ url: "https://two.example.test" });
     } finally {
@@ -1018,14 +1018,14 @@ createServer((request, response) => { response.writeHead(200); response.end("ok"
       const first = await orchestrator.up({ config: manifest(false), root, stateDir });
       expect(await readFile(observed, "utf8")).toBe("none");
       await asLegacy(first);
-      await expect(orchestrator.up({ config: manifest(false), root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
-      const replaced = await orchestrator.up({ config: manifest(true), root, stateDir });
+      await expect(orchestrator.up({ config: manifest(false), root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
+      const replaced = await orchestrator.up({ config: manifest(true), root, stateDir, replace: true });
       expect(replaced.invocationId).not.toBe(first.invocationId);
       expect(await readFile(observed, "utf8")).toBe("https://auth.example.test");
       expect(replaced.resources?.resources.auth.remote).toEqual({ url: "https://auth.example.test" });
       // A legacy receipt that records the same plan is still reused.
       await asLegacy(replaced);
-      await expect(orchestrator.up({ config: manifest(true), root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config: manifest(true), root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     } finally {
       await orchestrator.down({ config: manifest(true), root, stateDir }).catch(() => undefined);
       await rm(root, { recursive: true, force: true });

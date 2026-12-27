@@ -14,30 +14,56 @@ description: How @filefn/client stages uploads in OPFS, replays on reconnect, an
 
 ## Enabling
 
+Use the tenant from the authenticated session when your FileFn server resolves one. The token lookup must match both the user and tenant. See [SvelteKit](../frameworks/sveltekit#client-wiring) for account-bound browser wiring.
+
 ```ts
 import { createFileFnClient } from "@filefn/client";
 
-const client = createFileFnClient({
-  baseUrl: "/filefn",
-  getAuthHeaders: async () => ({}),
-  offline: {
-    enabled: true,
-    // Trusted: from your own session, never from the URL or user input.
-    partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId } },
-    // Who the credentials act for right now, from local state (it is called
-    // offline too); queued work runs and is shown only while it matches.
-    currentPrincipal: () => (session.userId ? { kind: "user", principalId: session.userId } : null),
-    // A token issued for exactly this principal: queued replays send it and
-    // no cookies (another tab may switch the cookie). Null when there is none.
-    getAuthHeaders: (principal) => {
-      const token = principal.kind === "user" ? readStoredAccessToken(principal.principalId) : null;
-      return token ? { Authorization: `Bearer ${token}` } : null;
-    },
-  },
-});
+type Account = { userId: string; tenantId?: string };
 
-if (!client.getOfflineQueue().capabilities().durable) {
-  // No OPFS or Web Locks here: offline staging is refused, so upload directly instead.
+export function setupFileFn(
+  session: Account,
+  readLocalSession: () => Account | null,
+  readStoredAccessToken: (userId: string, tenantId?: string) => string | null,
+) {
+  // Copied, so a session object updated in place cannot change this client's account.
+  const { userId, tenantId } = session;
+  // Only while that user and tenant are still the live account.
+  function headersFor(id: string, tenant?: string): Record<string, string> | null {
+    const live = readLocalSession();
+    const token = live?.userId === id && live.tenantId === tenant ? readStoredAccessToken(id, tenant) : null;
+    return token ? { Authorization: `Bearer ${token}` } : null;
+  }
+
+  const client = createFileFnClient({
+    // Absolute, so a <base href> cannot send the bearer token to another origin.
+    baseUrl: new URL("/filefn", location.origin).href,
+    credentials: "omit",
+    // Online requests act for the same account as the partition.
+    getAuthHeaders: () => {
+      const headers = headersFor(userId, tenantId);
+      if (!headers) throw new Error("The signed-in account changed");
+      return headers;
+    },
+    offline: {
+      enabled: true,
+      // Trusted: from your own session, never from the URL or user input.
+      partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
+      // Who the credentials act for right now, from local state (it is called offline too).
+      currentPrincipal: () => {
+        const live = readLocalSession();
+        return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
+      },
+      // Queued replays send this token and no cookies.
+      getAuthHeaders: (principal) =>
+        principal.kind === "user" ? headersFor(principal.principalId, principal.tenantId) : null,
+    },
+  });
+
+  if (!client.getOfflineQueue().capabilities().durable) {
+    // No OPFS or Web Locks here: offline staging is refused, so upload directly instead.
+  }
+  return client;
 }
 ```
 

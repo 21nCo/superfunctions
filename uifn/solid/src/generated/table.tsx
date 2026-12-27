@@ -1,5 +1,6 @@
 import { createContext, type JSX } from 'solid-js';
 import { TableContract, type TableProps, type TableContractParts } from '@uifn/core/primitives/table';
+import { createUIFnStickyHeaderAdapterBinding } from '@uifn/dom';
 import {
   createSolidPrimitiveInstanceId,
   SolidPrimitivePart,
@@ -19,6 +20,7 @@ export const TableDefinition: SolidPrimitiveDefinition<TableProps> = {
   inputNames: ["striped"],
   context: TableContext,
   contract: TableContract as never,
+  domBindings: [/* @__PURE__ */ createUIFnStickyHeaderAdapterBinding({"header":"header","property":"--uifn-table-header-rendered-size"})],
 };
 
 function TableRootElement(props: JSX.IntrinsicElements['div']): JSX.Element {

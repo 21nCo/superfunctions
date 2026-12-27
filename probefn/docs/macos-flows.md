@@ -10,8 +10,8 @@ version: 1
 target:
   kind: macos-app
   bundleId: dev.probefn.fixture
-  # arguments: ["--demo"]   # passed to the application on launch
-  # attach: true            # attach to a running application instead of launching it
+  # arguments: ["--demo"]   # passed to the application on launch; cannot be combined with attach: true
+  # attach: true            # attach to a running application instead of launching it; cannot be combined with arguments
 steps:
   - command: app.type
     identifier: name-field

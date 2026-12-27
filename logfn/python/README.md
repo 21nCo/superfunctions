@@ -45,7 +45,8 @@ adds an HTTP sink only when `url` is given.
   parameters of those names. An exception passed as the context is logged as
   `ctx["error"]`.
   Any other non-dict context (call, `base_context` or child `ctx`) is logged as `ctx["value"]`, never merged; tags that are not a list or tuple (also `base_tags` and child `tags`) are ignored, never split into characters.
-- `child(name=, level=, ctx=, tags=)` inherits sinks, pipeline and context.
+- `child(name=, level=, ctx=, tags=, correlation=)` inherits sinks, pipeline,
+  context and correlation ids.
 - Logging calls and `await logger.flush()` never raise. Pipeline and sink
   failures go to `on_error(error, context)` (default: stderr). `flush()`
   first waits for async sink calls scheduled before it (also those made
@@ -75,6 +76,10 @@ adds an HTTP sink only when `url` is given.
   becomes `"[unserializable]"` too, also in the redaction stage: no text rule
   could find a secret in its bytes.
   One walk copies at most `MAX_TRAVERSAL` (256K) values and string or key characters; past it values become `"[max-size]"` and dict entries stop, so objects shared many times cannot expand exponentially. `ctx` and each schema field (`ts`, `level`, ids) have their own budget; other fields share one. Dates are written by the built-in `isoformat` (no subclass override runs). Tags are text: strings are kept, numbers and booleans written as JavaScript writes them, and any other tag becomes `"[unserializable]"`, as its JSON text would hide sensitive keys from redaction.
+- Each sink receives its own copy of the event's dictionaries and lists, so a
+  sink that changes them does not affect another sink; every other value, such
+  as an object of an application's own `str`, `int` or `float` subclass, stays
+  shared: it is the same object in every sink.
 - Sinks bound the size, after their own redaction, so truncation can never
   cut a secret's delimiter before `SinkHttp` redacts it. Both built-in sinks
   (`validate_and_serialize`) keep every event within 64 KB of UTF-8 JSON: an
@@ -83,6 +88,19 @@ adds an HTTP sink only when `url` is given.
   removed; then the message is shortened. A custom sink receives the
   sanitized event without a size bound.
 - Timestamps are RFC3339 UTC with milliseconds (`2026-01-14T12:00:00.000Z`).
+
+### Correlation ids
+
+```python
+request_log = logger.child(correlation={"requestId": "request-123", "userId": "user-7"})
+request_log.info("request accepted")  # requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `create_logger`, `Logger` or `child()`, is copied. A child's values are merged
+  over its parent's; `None` clears an inherited one. Ids are strings; any other
+  value is written as text, like a tag. `userId` and `tenantId` are not hidden
+  by default: only the pipeline's and sinks' own redaction applies.
 
 ## Redaction
 

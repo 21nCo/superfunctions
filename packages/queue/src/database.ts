@@ -1,4 +1,9 @@
-import { DEFAULT_QUEUE_JOBS_TABLE, queueJobsMigrationStatements, quoteQueueTableName } from './migrations.js';
+import {
+  DEFAULT_QUEUE_JOBS_TABLE,
+  queueDeliveryIdMigrationStatement,
+  queueJobsMigrationStatements,
+  quoteQueueTableName,
+} from './migrations.js';
 import type { QueueRawSqlSource, QueueSqlClient, QueueSqlValue } from './sql-client.js';
 import type {
   ClaimOptions,
@@ -72,6 +77,8 @@ function resolveClient(options: DatabaseQueueAdapterOptions): QueueSqlClient {
 interface Statements {
   insert: string;
   findDeduped: string;
+  identifyDeduped: string;
+  identifyJob: string;
   claim: string;
   ack: string;
   ackFenced: string;
@@ -87,29 +94,43 @@ interface Statements {
 
 const LIVE_STATES = "state IN ('pending', 'leased')";
 const MAX_DEDUPE_ATTEMPTS = 3;
+// The alias is one word so that a client that renames result columns, such as
+// Kysely's CamelCasePlugin, leaves it alone.
+const DELIVERY_ID = 'delivery_id AS delivery';
 
 function buildStatements(client: QueueSqlClient, table: string): Statements {
   const postgres = client.dialect === 'postgres';
   const payload = postgres ? 'payload::text AS payload' : 'payload';
-  const columns = `id, queue, ${payload}, state, attempt, available_at, lease_until, dedupe_key, last_error, created_at, updated_at`;
+  const columns = `id, queue, ${payload}, state, attempt, available_at, lease_until, dedupe_key, last_error, created_at, updated_at, ${DELIVERY_ID}`;
   const leased = (fenced: boolean) => `id = ? AND state = 'leased'${fenced ? ' AND attempt = ?' : ''} RETURNING id`;
 
   return {
     insert:
-      `INSERT INTO ${table} (queue, payload, state, attempt, available_at, dedupe_key, created_at, updated_at) ` +
-      `VALUES (?, ?, 'pending', 0, ?, ?, ?, ?) ` +
+      `INSERT INTO ${table} (queue, payload, state, attempt, available_at, dedupe_key, created_at, updated_at, delivery_id) ` +
+      `VALUES (?, ?, 'pending', 0, ?, ?, ?, ?, ?) ` +
       `ON CONFLICT (queue, dedupe_key) WHERE dedupe_key IS NOT NULL AND ${LIVE_STATES} DO NOTHING RETURNING id`,
-    findDeduped: `SELECT id FROM ${table} WHERE queue = ? AND dedupe_key = ? AND ${LIVE_STATES}`,
+    findDeduped: `SELECT id, ${DELIVERY_ID} FROM ${table} WHERE queue = ? AND dedupe_key = ? AND ${LIVE_STATES}`,
+    // These two give a job enqueued before 0.3 its delivery id when it is
+    // looked up before its first claim. COALESCE keeps a value stored
+    // concurrently, and RETURNING takes the id and the job from the same row.
+    identifyDeduped:
+      `UPDATE ${table} SET delivery_id = COALESCE(delivery_id, ?) ` +
+      `WHERE queue = ? AND dedupe_key = ? AND ${LIVE_STATES} RETURNING id, ${DELIVERY_ID}`,
+    identifyJob:
+      `UPDATE ${table} SET delivery_id = COALESCE(delivery_id, ?) ` +
+      `WHERE id = ? AND queue = ? AND ${LIVE_STATES} RETURNING ${columns}`,
     // One statement: the subquery picks the next claimable job and the UPDATE
     // leases it, so two claimers can never lease the same row. Postgres skips
     // rows another transaction has locked instead of waiting on them; SQLite
-    // runs the whole statement under its single writer lock.
+    // runs the whole statement under its single writer lock. A job enqueued
+    // before 0.3 has no delivery id, so its first claim stores one.
     claim:
-      `UPDATE ${table} SET state = 'leased', attempt = attempt + 1, lease_until = ?, updated_at = ? ` +
+      `UPDATE ${table} SET state = 'leased', attempt = attempt + 1, lease_until = ?, updated_at = ?, ` +
+      `delivery_id = COALESCE(delivery_id, ?) ` +
       `WHERE id = (SELECT id FROM ${table} WHERE queue = ? AND ` +
       `((state = 'pending' AND available_at <= ?) OR (state = 'leased' AND lease_until <= ?)) ` +
       `ORDER BY available_at, id LIMIT 1${postgres ? ' FOR UPDATE SKIP LOCKED' : ''}) ` +
-      `RETURNING id, ${payload}, attempt`,
+      `RETURNING id, ${payload}, attempt, ${DELIVERY_ID}`,
     ack: `DELETE FROM ${table} WHERE ${leased(false)}`,
     ackFenced: `DELETE FROM ${table} WHERE ${leased(true)}`,
     retry: `UPDATE ${table} SET state = 'pending', available_at = ?, lease_until = NULL, last_error = ?, updated_at = ? WHERE ${leased(false)}`,
@@ -140,6 +161,13 @@ function parsePayload<TPayload>(value: unknown): TPayload {
     throw new QueueError('FLOWFN_QUEUE_ROW_INVALID');
   }
   return JSON.parse(value) as TPayload;
+}
+
+function parseDeliveryId(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new QueueError('FLOWFN_QUEUE_ROW_INVALID');
+  }
+  return value;
 }
 
 function serializePayload(payload: unknown): string {
@@ -174,10 +202,20 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     this.now = options.now ?? Date.now;
   }
 
-  /** Creates the jobs table and its indexes if they do not exist. */
+  /** Creates the jobs table and its indexes if they do not exist, and upgrades a table created by 0.2. Safe to re-run. */
   async migrate(): Promise<void> {
     for (const statement of queueJobsMigrationStatements(this.client.dialect, this.tableName)) {
       await this.client.execute(statement, []);
+    }
+    if (this.client.dialect === 'sqlite' && !(await this.hasDeliveryIdColumn())) {
+      try {
+        await this.client.execute(queueDeliveryIdMigrationStatement('sqlite', this.tableName), []);
+      } catch (error) {
+        // Another process may have added the column since the check.
+        if (!(await this.hasDeliveryIdColumn())) {
+          throw error;
+        }
+      }
     }
   }
 
@@ -190,6 +228,7 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     // the next insert then succeeds, so a few rounds always settle.
     for (let round = 0; round < MAX_DEDUPE_ATTEMPTS; round += 1) {
       const now = readClock(this.now);
+      const deliveryId = globalThis.crypto.randomUUID();
       const inserted = await this.client.query(this.statements.insert, [
         queue,
         serialized,
@@ -197,16 +236,24 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
         dedupeKey,
         now,
         now,
+        deliveryId,
       ]);
       if (inserted.length > 0) {
-        return { id: String(inserted[0].id), deduplicated: false };
+        return { id: String(inserted[0].id), deliveryId, deduplicated: false };
       }
       if (dedupeKey === null) {
         break;
       }
-      const existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
+      let existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
+      if (existing.length > 0 && existing[0].delivery === null) {
+        existing = await this.client.query(this.statements.identifyDeduped, [
+          globalThis.crypto.randomUUID(),
+          queue,
+          dedupeKey,
+        ]);
+      }
       if (existing.length > 0) {
-        return { id: String(existing[0].id), deduplicated: true };
+        return { id: String(existing[0].id), deliveryId: parseDeliveryId(existing[0].delivery), deduplicated: true };
       }
     }
     throw new QueueError('FLOWFN_QUEUE_ENQUEUE_CONFLICT');
@@ -216,12 +263,24 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     const queue = normalizeQueueName(queueName);
     const leaseMs = normalizeLeaseMs(options?.leaseMs);
     const now = readClock(this.now);
-    const rows = await this.client.query(this.statements.claim, [now + leaseMs, now, queue, now, now]);
+    const rows = await this.client.query(this.statements.claim, [
+      now + leaseMs,
+      now,
+      globalThis.crypto.randomUUID(),
+      queue,
+      now,
+      now,
+    ]);
     if (rows.length === 0) {
       return null;
     }
     const row = rows[0];
-    return { id: String(row.id), payload: parsePayload<TPayload>(row.payload), attempt: toNumber(row.attempt) };
+    return {
+      id: String(row.id),
+      deliveryId: parseDeliveryId(row.delivery),
+      payload: parsePayload<TPayload>(row.payload),
+      attempt: toNumber(row.attempt),
+    };
   }
 
   async ack(id: string, fence?: LeaseFence): Promise<void> {
@@ -275,11 +334,26 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     if (normalizedLimit === 0) {
       return [];
     }
-    const rows = await this.client.query(this.statements.peek, [queue, normalizedLimit]);
-    return rows.map((row) => {
+    const rows: Record<string, unknown>[] = [];
+    for (const row of await this.client.query(this.statements.peek, [queue, normalizedLimit])) {
+      if (row.delivery !== null) {
+        rows.push(row);
+        continue;
+      }
+      // Nothing comes back when the job was acked or dead-lettered since the read.
+      rows.push(
+        ...(await this.client.query(this.statements.identifyJob, [
+          globalThis.crypto.randomUUID(),
+          toNumber(row.id),
+          queue,
+        ]))
+      );
+    }
+    const jobs = rows.map((row) => {
       const leaseUntil = toNullableNumber(row.lease_until);
       return {
         id: String(row.id),
+        deliveryId: parseDeliveryId(row.delivery),
         queue: String(row.queue),
         payload: parsePayload<TPayload>(row.payload),
         state: row.state as QueueJobState,
@@ -292,12 +366,21 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
         updatedAt: new Date(toNumber(row.updated_at)),
       };
     });
+    // A 0.2 job retried since the read comes back with its new availableAt.
+    return jobs.sort((a, b) => a.availableAt.getTime() - b.availableAt.getTime() || Number(a.id) - Number(b.id));
   }
 
   async size(queueName: string): Promise<number> {
     const queue = normalizeQueueName(queueName);
     const rows = await this.client.query(this.statements.size, [queue]);
     return toNumber(rows[0]?.count ?? 0);
+  }
+
+  private async hasDeliveryIdColumn(): Promise<boolean> {
+    const rows = await this.client.query("SELECT name FROM pragma_table_info(?) WHERE name = 'delivery_id'", [
+      this.tableName,
+    ]);
+    return rows.length > 0;
   }
 
   private async requireLeasedChange(

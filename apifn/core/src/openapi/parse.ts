@@ -38,7 +38,8 @@ function normalizeDocument(raw: unknown): OpenAPIDocument {
     return upconvertFrom3_0(raw);
   }
 
-  if (version !== "3.1.0") {
+  // Patch releases of 3.1 only clarify the specification.
+  if (!/^3\.1\.\d+$/.test(version)) {
     throw new Error(`Unsupported OpenAPI version: ${version}`);
   }
 

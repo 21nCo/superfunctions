@@ -3,20 +3,28 @@
 Structured logging for browser and server with redaction, enrichment, sampling
 and bounded transports. No runtime dependencies.
 
-This is the reusable LogFn event pipeline on `dev`, ported from
-`21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
-(`logfn/typescript`). The separate `@logfn/admin` workspace package binds emit
-and flush operations to a configured logger and scope under the WatchFn module.
-The HTTP framework middleware (`http/express`, `http/fastify`, `http/hono`,
-`http/watch`) is tracked in SFNS-154.
+**Status:** beta. The package is 0.x, so a minor release can change the API.
+
+```bash
+npm install @logfn/core
+```
+
+Use the scoped name: the unscoped `logfn` package on npm belongs to someone else.
+
+Coming from 0.1? The
+[changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
+lists what to change. The HTTP framework middleware of 0.1 (`http/express`,
+`http/fastify`, `http/hono`) and its ingest handler (`http/watch`) are not part
+of this version.
 
 ## Entry points
 
 | Import | Contents |
 | --- | --- |
-| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below (compatible with the `next` package) |
+| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below |
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
+| `@logfn/core/conformance/key-decision-events.json` | Key-decision event fixtures for producers and consumers |
 | `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package) |
 
 Each entry ships ESM (`.js`), CommonJS (`.cjs`) and type declarations. No
@@ -33,7 +41,7 @@ import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@log
 const local = createLogger({ name: "my-app" });
 
 // Remote delivery is always explicit.
-const http = sinkHttp({ url: "https://collector.example.com/ingest", auth: { token } });
+const http = sinkHttp({ url: "https://collector.example.com/ingest" });
 const logger = createLogger({
   name: "my-service",
   level: "info",
@@ -45,6 +53,9 @@ logger.error("charge failed", new Error("card declined"));
 await logger.flush();
 ```
 
+To authenticate to the collector, pass `auth: { token }` to `sinkHttp`; the token
+is sent as `Authorization: Bearer <token>`.
+
 `devLogger(name)` logs pretty, colored output at `debug`. `serverLogger({ name,
 url?, level? })` logs redacted JSON to the console and adds an HTTP sink only
 when `url` is given.
@@ -53,10 +64,50 @@ when `url` is given.
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, trustedContext, tags, correlation })` inherits sinks, pipeline,
+  context and correlation ids.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
+- `trustedContext` (logger and `child` option) holds facts the program has
+  checked itself, such as who acted and where. Every event carries them in its
+  own top-level field `trusted`, beside `ctx`:
+
+  ```ts
+  const logger = createLogger({ name: "api", trustedContext: { region: "eu" } });
+  logger.child({ trustedContext: { requestId } }).info("saved", { region: "us" });
+  // { ..., ctx: { region: "us" }, trusted: { region: "eu", requestId } }
+  ```
+
+  A reader that needs to know who did something, or where, must use `trusted`
+  only, never `ctx`: base, child and call context and `enrichContext` can write
+  any name into `ctx`, but nothing into `trusted`. Only a pipeline stage of the
+  program itself can change it. Read it from the structured event or the JSON
+  output, not from the pretty console text, which a message can imitate.
+  - A child inherits the fields and its own value wins; a value of `undefined`
+    is left out, also when the child would inherit one. Values are read once, when the logger or child is created,
+    into a JSON-safe copy, and each event gets its own copy of that.
+  - The `trusted` record the logger puts into an event holds at most 8 KB of
+    JSON, measured before any stage or redaction, which can make the sent field
+    larger. Past that it gets `_truncated: true`
+    and the room is given out in key order: a value that no longer fits becomes
+    `"[max-size]"`, and later ones that fit are kept. A name that does not fit
+    even with that marker is left out, so put the facts you need most first.
+    A child applies the limit to its own merged facts: one the parent had to
+    cut is whole again when the child makes room for it.
+  - It is redacted like `ctx`, but `allowlist` does not apply to it: exempt a
+    fact with `trustedAllowlist: ["trusted.region"]`, which in turn does not
+    exempt a `region` in `ctx.trusted`. Redaction never renames the field
+    or hides its size marks. An app that lists `trusted` as a sensitive key
+    (`keys: ["trusted"]`) hides the checked facts too: the whole field becomes
+    `"[redacted]"`, a text instead of a record, unless `allowlist` names `trusted`.
+    The same happens when a redactor's own rules would change the name `trusted`
+    to one it treats as sensitive. Another field that redaction renames to
+    `trusted` or `trusted#<n>` is kept under a numbered name such as
+    `trusted#2`. If that is not the name it had before, its value is always
+    masked, also when `allowlist` names it.
+  - It counts towards the 64 KB event limit, but an oversized event loses its
+    `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
   `onError` (default `console.error`). `flush()` first waits for pending
   async sink calls (also those made through child loggers, and for up to 16 rounds those an `onError` starts meanwhile), then flushes
@@ -68,6 +119,21 @@ when `url` is given.
   sink throws at once or its promise rejects later (also through child
   loggers or another logger's `onError`); that failure goes to
   `console.error` instead, so one error cannot start a loop.
+- `stats()` shows what was lost, for the logger, its parent and its children
+  together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
+  - The outer `dropped` counts events lost before any sink, because a pipeline
+    stage or the logger failed. Sampled events are not counted.
+  - `sinks` has one entry per distinct configured sink. Its `dropped` counts events by reason:
+    `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
+    `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
+    cover every logger that uses that sink. A custom sink can report those too,
+    from a synchronous `stats()` that returns `droppedByReason`. It must leave
+    out events whose call threw or rejected: the logger counts those.
+  - `pending` counts async calls that have not settled. It keeps rising when a
+    custom sink never settles, so bound the queue of such a sink yourself.
+  - Reasons are a fixed list and values are numbers, so the counts hold no event
+    content and do not grow with traffic. Read them from a health check or a
+    metrics job; they start at zero with each process.
 - `registerProcessHandlers(logger)` (server entry): on SIGTERM or SIGINT it
   logs the signal, flushes once, logs nothing after that flush and exits
   with 143 or 130 (128 + the signal number). A second signal while that
@@ -77,7 +143,7 @@ when `url` is given.
   cannot let an unredacted event through.
 - Events are sanitized after the pipeline: errors become `{ name, message,
   stack, cause }`, cycles become `"[circular]"` and unserializable values
-  become `"[unserializable]"`. One walk copies at most `MAX_TRAVERSAL` (256K) values and string or key characters; past it values become `"[max-size]"` and object entries stop unread (no later getter runs), so objects shared many times cannot expand exponentially. `ctx` and each schema field (`ts`, `level`, ids) have their own budget; other fields share one. Listing an object's own keys stays linear in their number (JavaScript has no lazy key enumeration); value reads, copies and output are bounded by `MAX_TRAVERSAL`. A date is written as its built-in ISO text (no caller `toISOString` override runs) and is charged like a string, as is each tag on the tags budget. Binary data (`Buffer`, typed arrays,
+  become `"[unserializable]"`. One walk copies at most `MAX_TRAVERSAL` (256K) values and string or key characters; past it values become `"[max-size]"` and object entries stop unread (no later getter runs), so objects shared many times cannot expand exponentially. `ctx`, `trusted` and each schema field (`ts`, `level`, ids) have their own budget; other fields share one. Listing an object's own keys stays linear in their number (JavaScript has no lazy key enumeration); value reads, copies and output are bounded by `MAX_TRAVERSAL`. A date is written as its built-in ISO text (no caller `toISOString` override runs) and is charged like a string, as is each tag on the tags budget. Binary data (`Buffer`, typed arrays,
   `DataView`, `ArrayBuffer`, `SharedArrayBuffer`) becomes `"[unserializable]"`
   too, also in the redaction stage: no text rule could find a secret in its
   bytes.
@@ -86,8 +152,106 @@ when `url` is given.
   (`validateAndSerialize`) keep every event within 64 KB of UTF-8 JSON: an
   oversized event loses its context; if its other fields are still large,
   metadata is cut to the schema fields of at most 256 characters and tags are
-  removed; then the message is shortened. A custom sink receives the
+  removed; then the message is shortened. `trusted` is kept, unless a stage
+  or redaction made it so large that the event still does not fit: then the same marker as
+  for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
+  already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
+
+### Correlation and per-sink event copies
+
+```typescript
+const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `createLogger` or `child()`, is copied from the object's own fields. A child's
+  values are merged over its parent's, and `undefined` clears an inherited
+  value. IDs are strings. Other values are written as text, like tags.
+  `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
+- Each sink receives its own copy of an event, so a sink may change it.
+
+## Key-decision events
+
+One closed, versioned event for every decision about an API key: `stage`
+(`verify`, `request_limit`, `quota`, `permission` or `ip`), `decision` (`allow`
+or `deny`), `category`, UTC `timestamp`, `correlation` (`requestId`, optional
+`eventId`, `traceId`, `spanId`) and `identity` (safe ids, `keyRole`, `scopes`).
+
+```ts
+import { createKeyDecisionEvent, fromKeyDecisionLogEvent, toKeyDecisionLogEvent } from "@logfn/core";
+
+const event = createKeyDecisionEvent({
+  stage: "quota",
+  decision: "deny",
+  category: "quota_exceeded",
+  correlation: { requestId: "req-1" },
+  identity: { tenantId: "tenant-1", keyId: "key-1", scopes: ["billing:read"] },
+});
+const logEvent = toKeyDecisionLogEvent(event); // for any sink; the event is in ctx.keyDecision
+const parsed = fromKeyDecisionLogEvent(logEvent); // { valid: true, event, issues: [] }
+```
+
+There is no free text. Ids are 1 to 255 letters, digits, `_`, `.` or `-`;
+`category` is a lowercase code of at most 64 characters; a scope is `*`, a name,
+`owner:action` or `owner:*`, and an event holds at most 100 scopes: AuthFn does
+not limit the scopes of a key, so shorten a longer list. Anything else (unknown
+fields and versions, spaces, quotes, header text, URLs, emails) is refused, and
+so is a value shaped like a credential: `ak_`, `rk_` and `sk_` keys, AuthFn
+secrets with any prefix, Google client secrets, Slack tokens, JWTs, hex of 40
+characters or more, and long opaque values. A long opaque value is 32 or more
+letters, digits, `_` or `-`, with a capital, a lowercase letter and a digit,
+that has more than 28 characters left without its separators and readable parts
+(words, numbers and hex groups between separators). So `user_` with a
+27-character mixed-case id and `Acme-` with a UUID are accepted.
+`createKeyDecisionEvent` and `toKeyDecisionLogEvent` then throw
+`KeyDecisionEventError`, so catch it where an event must not affect a decision;
+`validateKeyDecisionEvent` returns the issues. Neither repeats the refused
+input.
+
+Send the event through a logger, not by calling a sink yourself. A logging call
+never throws and never awaits a sink's promise, so a sink that fails or hangs
+asynchronously cannot change or hold up the decision, and `logger.stats()`
+counts what was lost. Synchronous work of a sink still runs inside the call:
+
+```ts
+const { requestId, traceId, spanId } = event.correlation;
+const { userId, tenantId } = event.identity;
+const log = logger.child({ correlation: { requestId, traceId, spanId, userId, tenantId } });
+log[event.decision === "deny" ? "warn" : "info"](event.eventType, { keyDecision: event });
+```
+
+The logger writes its own `name`, `ts` and tags around the event, so a consumer
+must rely only on `ctx.keyDecision`, read with `fromKeyDecisionLogEvent`.
+
+`@logfn/core/conformance/key-decision-events.json` holds fixtures for both sides.
+`logEvent` is what `toKeyDecisionLogEvent(event)` returns, and a consumer reads
+the same `event` back from it (or `received`, where `sinkHttp` redacts scopes).
+`refused` lists
+events a consumer must refuse. The contract has no minor versions: an older
+consumer refuses any newer version and any added field, so upgrade consumers
+before producers.
+
+A scope whose owner is an HTTP auth header name (`authorization`, `cookie`,
+`apikey`, `x-…`, or a name ending in `-key`, `-token`, `-secret`, `-session` and the
+like) is refused, because `cookie:value` could be a header. Leave such a scope
+out of the event; `api_key:read` is fine.
+
+Limits: these rules go by shape, so they miss some secrets and refuse some ids;
+never pass a secret. Apart from the fixed forms above (key prefixes, AuthFn,
+Google and Slack secrets, JWTs, long hex), they cannot recognize a secret with
+at most 28 opaque characters, with or without a readable prefix, or one in only
+lowercase letters and digits; 32-character hex trace ids must pass. Separators
+and readable parts inside a random value count too, so about one in ten random
+32-character base64url values passes, and under 0.1% of 43-character ones. In a
+run of 32 or more characters, an id with more than 28 opaque characters is
+refused, and so is an id that ends in `_` and 32 mixed-case characters, the form
+of an AuthFn secret.
+
+Use your own request id, not a caller's header. `sinkHttp` always runs the
+general redaction below, which writes a scope such as `secrets:read` as
+`secrets:[redacted]`; that form is still valid.
 
 ## Redaction
 
@@ -100,7 +264,7 @@ every other event field, object keys and top-level field names included (it reda
   `token`, `jwt` or `signature`, and a few exact names such as `auth`, `sid`).
   Keys are compared lowercased with punctuation removed; `maxTokens` and
   `tokenCount` are kept. A key whose redacted text is such a name counts too.
-- URL credentials (`scheme://user:pass@host`, up to the last `@` of the
+- URL credentials (`scheme://<userinfo>@host`, up to the last `@` of the
   authority as URL parsers read it), credential query and fragment
   values (names are percent-decoded; the value runs to the next `&`, `#`,
   whitespace or quote; parameters inside a percent-encoded URL such as a
@@ -132,7 +296,11 @@ Options: `keys` (extra sensitive key names), `allowlist` (exact exempt paths
 such as `user.email`, `items[0]`, `userId`; ctx paths start at the ctx root
 and other fields, `msg` included, are named by their field name, in one namespace, so
 `userId` exempts both the `userId` field and `ctx.userId`, but not
-`ctx.user.userId`), `patterns`, `replacement`
+`ctx.user.userId`), `trustedAllowlist` (the same for the checked facts in the
+`trusted` field, such as `trusted.region`; a path names nested fields only, so none exempts
+a fact whose own key contains `.` or `[`, and the usual rules apply to it; `allowlist` does not apply there, but naming `trusted` in it
+keeps the field from being masked as a whole: the names and values of a record are still
+redacted, a text is kept as it is), `patterns`, `replacement`
 (default `"[redacted]"`; it must not be empty or read as a sensitive key name
 such as `SECRET`, which throws; it is inserted
 literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and
@@ -145,8 +313,12 @@ become `"[unserializable]"`, so serializing it runs no caller code. Own `__proto
 sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
-`ctx`, `tags`, the ids) are never renamed or taken: an extra field whose name
-redacts to one is kept under `"<name>#2"`.
+`ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
+redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked unless it had
+that name before. When a rule would rename the field `trusted`, or gives another
+field the name `trusted` or the name it would give `trusted`, the name written
+can differ from the one the rule gives, so to hide such a field list its
+original name in the `keys` of that same redactor.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and
 `Infinity` become text; `new String`, `new Number` and `new Boolean` (JS only) become
@@ -206,7 +378,7 @@ Posts `{"events": [...]}` to `url` in batches.
   retries as that takes, and never rejects; events logged while it waits keep
   their interval timer. `close()` drops later events and settles everything
   accepted before it. `stats()` returns
-  `{ queued, inFlight, sent, dropped, failedBatches }`; `onDrop(count, reason)`
+  `{ queued, inFlight, sent, dropped, droppedByReason, failedBatches }`; `onDrop(count, reason)`
   and `onError(error)` report losses.
 - Background timers are unref'd so they do not keep a Node process alive;
   while a caller awaits `flush()` or `close()` the retry backoff and request

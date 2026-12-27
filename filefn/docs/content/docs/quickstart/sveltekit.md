@@ -104,7 +104,8 @@ export function createFilefnClient(signedIn: LocalSession, readSession: () => Lo
   // Copied now, so a session object your app later updates in place cannot change them.
   const { userId, tenantId } = signedIn;
   const client = createFileFnClient({
-    baseUrl: "/filefn",
+    // Absolute in a browser, so a <base href> cannot send the bearer token to another origin.
+    baseUrl: typeof location === "undefined" ? "/filefn" : new URL("/filefn", location.origin).href,
     // Online requests authenticate only as this client's user, with no cookies
     // (another tab may switch the cookie); after a switch they fail instead of
     // acting for the new account.

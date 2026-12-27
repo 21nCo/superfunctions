@@ -63,7 +63,10 @@ describe('TypeScript package baseline', () => {
   it('documents the shipped install and import instructions', () => {
     const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 
-    expect(readme).toContain('npm install sendfn @superfunctions/db @superfunctions/http');
+    expect(readme).toContain('npm install sendfn @superfunctions/db@0.4.3 zod@4');
+    expect(readme).toContain('npm install @aws-sdk/client-ses');
+    expect(readme).toContain('npm install apns2');
+    expect(readme).toContain('npm install firebase-admin');
     expect(readme).toContain("import { sendfn, awsSesAdapter, consoleSmsAdapter } from 'sendfn';");
     expect(readme).toContain("import { apnsAdapter } from 'sendfn/adapters/apns';");
     expect(readme).toContain("import { metaWhatsAppAdapter } from 'sendfn/adapters/meta-whatsapp';");

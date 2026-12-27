@@ -65,7 +65,7 @@ describe("release gate contract", () => {
     const pkg = JSON.parse(read(resolve(langfnRoot, "typescript/package.json")));
     expect(pkg.dependencies["@superfunctions/db"]).toBe("0.2.0");
     expect(pkg.dependencies["@superfunctions/http"]).toBe("0.2.0");
-    expect(pkg.dependencies["@modelcontextprotocol/sdk"]).toBe("1.29.0");
+    expect(pkg.dependencies["@modelcontextprotocol/sdk"]).toBe("1.32.2");
   });
 
   it("provides smoke-ready providers plus HTTP, MCP, and observability surfaces", async () => {
@@ -202,7 +202,7 @@ describe("release gate contract", () => {
 
     const router = createLangFnRouter(new LangFn({ model: new MockChatModel({ responses: ["ok"] }) }));
     const health = await router.handle(new Request("http://localhost/health"));
-    expect(await health.json()).toMatchObject({ ok: true, data: { name: "langfn", version: "0.2.4" } });
+    expect(await health.json()).toMatchObject({ ok: true, data: { name: "langfn", version: "0.3.0" } });
 
     const tracer = new Tracer({ redactionKeys: ["apiKey"] });
     expect(tracer.sanitize({ apiKey: "secret", keep: 1 })).toEqual({ apiKey: "***REDACTED***", keep: 1 });

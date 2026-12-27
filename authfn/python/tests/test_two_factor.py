@@ -505,3 +505,21 @@ async def test_does_not_finish_a_challenge_that_expires_before_it_is_claimed() -
         )
     unused = [row for row in db.storage["two_factor_recovery_codes"] if row.get("usedAt") is None]
     assert len(unused) == 1
+
+
+@pytest.mark.asyncio
+async def test_confirm_checks_the_code_again_for_a_confirmed_enrollment() -> None:
+    db = MockDatabaseAdapter()
+    service, enrolled = await _enrolled_service(db, recovery_code_count=1)
+    before = dict(db.storage["two_factor_enrollments"][0])
+    accepted = {
+        _generate_totp(enrolled["secret"], TEST_NOW + timedelta(seconds=offset))
+        for offset in (-30, 0, 30)
+    }
+    wrong_code = next(
+        code for code in ("000000", "111111", "222222", "333333") if code not in accepted
+    )
+
+    with pytest.raises(TwoFactorInvalidCodeError):
+        await service.confirm(user_id="user_1", code=wrong_code)
+    assert db.storage["two_factor_enrollments"][0] == before
