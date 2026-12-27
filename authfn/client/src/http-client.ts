@@ -1,6 +1,6 @@
 import { defaultCookieAccessor, readCsrfToken } from './cookies.js';
 import { isRegionId } from './region-id.js';
-import { collectBodyStrings, repeatsSecret, safeErrorCode, safeText, sharesText, type TextCheck } from './secret-text.js';
+import { collectBodyStrings, outlastsDecoding, repeatsSecret, safeErrorCode, safeText, sharesText, type TextCheck } from './secret-text.js';
 import type { AuthFnClientOptions, AuthFnClientRequestMetric, AuthFnErrorEnvelope } from './types.js';
 
 interface RequestOptions {
@@ -548,9 +548,13 @@ function absoluteUrl(url: string): string | undefined {
  * Whether a URL shares text with `secrets`: its original and rebuilt forms
  * (which can carry nested form data), its query and fragment parameters,
  * and its hostname (lowercased and IDNA-mapped) against the lowercased
- * secrets. A value that does not parse counts as sharing.
+ * secrets. A value that does not parse, or is encoded in more layers than
+ * the check decodes, counts as sharing.
  */
 function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean {
+  if (outlastsDecoding(value)) {
+    return true;
+  }
   let url: URL;
   let relative = false;
   try {

@@ -302,6 +302,38 @@ describe('changePassword answers that repeat a password', () => {
     expect(error.details).toEqual({ status: 307 });
   });
 
+  /** Every character percent-encoded, in `layers` layers. */
+  const encodeLayers = (text: string, layers: number) => {
+    let encoded = [...text].map((character) => `%${character.charCodeAt(0).toString(16)}`).join('');
+    for (let layer = 1; layer < layers; layer += 1) encoded = encoded.replaceAll('%', '%25');
+    return encoded;
+  };
+
+  it('drops a URL encoded in more layers than the check decodes, and keeps the plain region address', async () => {
+    const authority = 'https://eu.example.test/auth';
+    const client = answering(refusal({
+      code: 'AUTHFN_REGION_MISMATCH',
+      details: { regionId: 'eu', authority, redirectTo: `${authority}/${encodeLayers(NEW_PASSWORD, 4)}` }
+    }, 409));
+
+    expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 409, regionId: 'eu', authority });
+  });
+
+  it('redacts a password whose space is a plus sign above further encoding layers', async () => {
+    // One layer down the path reads 'test%2Ba+%2562', the form encoding of 'test+a b' with its last letter encoded twice more.
+    const redirectTo = '/continue/test%252Ba%2B%252562';
+    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
+
+    expect(errorOf(await client.changePassword({ ...input, newPassword: 'test+a b' })).details).toEqual({ status: 307 });
+  });
+
+  it('keeps a redirect without a password in as many layers as the check decodes', async () => {
+    const redirectTo = `/continue/${encodeLayers('settings', 3)}?next=account+settings`;
+    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
+
+    expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 307, redirectTo });
+  });
+
   it('keeps a relative redirect whose query and fragment contain no password', async () => {
     const redirectTo = '/continue?next=account+settings#section=sign+in';
     const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));

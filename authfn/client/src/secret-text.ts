@@ -59,7 +59,7 @@ export function sharesText(value: string, secret: string, formEncoded = false): 
     if (!form.includes('+')) return [form];
     const withSpaces = form.replaceAll('+', ' ');
     // Form decoding replaces '+' before decoding %2B into a literal plus.
-    return [form, withSpaces, decodePercentEscapes(withSpaces)];
+    return [form, ...decodedForms(withSpaces)];
   }) : percentForms;
   if (secret.length <= SECRET_WINDOW) {
     return secret.length > 0 && forms.some((form) => form.includes(secret));
@@ -93,6 +93,11 @@ function decodedForms(value: string): string[] {
     forms.push(decoded);
   }
   return forms;
+}
+
+/** Whether `value` still holds percent escapes after `DECODE_PASSES`, so `sharesText` cannot clear it. */
+export function outlastsDecoding(value: string): boolean {
+  return /%[0-9A-Fa-f]{2}/.test(decodedForms(value).at(-1)!);
 }
 
 /**
