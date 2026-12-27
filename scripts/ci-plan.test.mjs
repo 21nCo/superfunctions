@@ -839,6 +839,98 @@ test("CI_PLAN_MODE=full plans every job whatever changed", () => {
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
 
+// SFNS-602: a long run of a pull request or a queue entry is split over four machines, every other run has one part.
+const tested = (dir) => ({ [`${dir}/package.json`]: JSON.stringify({ name: `@fixture/${dir.replaceAll("/", "-")}`, scripts: { test: "vitest run" } }) });
+const partsFixture = (files = {}) => devfnFixture({ ...tested("apifn/core"), ...tested("datafn/client"), ...tested("uifn/core"), ...files });
+// The packages of `dirs` that Turbo runs for a part's filters.
+const testedBy = ({ tests, test_filters }, dirs) => {
+  const filters = test_filters.split(" ").filter(Boolean);
+  const exact = filters.filter((filter) => !filter.startsWith("--filter=!"));
+  return tests ? dirs.filter((dir) => (exact.length === 0 || exact.includes(`--filter=./${dir}`)) && !filters.includes(`--filter=!./${dir}`)) : [];
+};
+
+test("a full selection of this repository tests every package in exactly one of the four parts", () => {
+  const repo = path.join(import.meta.dirname, "..");
+  const manifests = execFileSync("git", ["ls-files", "--", "*/package.json"], { cwd: repo, encoding: "utf8" }).trim().split("\n")
+    .map((file) => [file, readFileSync(path.join(repo, file), "utf8")]);
+  const { root, plan } = devfnFixture({ ...Object.fromEntries(manifests), ...tested("brandnewfn/core") });
+  try {
+    const outputs = plan("package-lock.json", { GITHUB_EVENT_NAME: "merge_group" });
+    assert.equal(outputs.full_js, "true");
+    const parts = JSON.parse(outputs.js_parts);
+    assert.deepEqual(parts.map((part) => part.id), ["checks", "tests-1", "tests-2", "tests-3"]);
+    const dirs = manifests.filter(([, source]) => JSON.parse(source).scripts?.test).map(([file]) => path.dirname(file)).concat("brandnewfn/core");
+    assert.ok(dirs.length > 200, String(dirs.length));
+    for (const dir of dirs) {
+      const own = parts.filter((part) => testedBy(part, dirs).includes(dir)).map((part) => part.id);
+      // The DevFn tests job runs DevFn's packages.
+      assert.deepEqual(own.length, dir.startsWith("devfn/") ? 0 : 1, `${dir}: ${own}`);
+    }
+    // A product no part names lands in the last one.
+    assert.ok(testedBy(parts[3], dirs).includes("brandnewfn/core"));
+    assert.deepEqual(new Set(testedBy(parts[1], dirs).map((dir) => dir.split("/")[0])), new Set(["apifn", "datafn", "mcpfn"]));
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("only a full selection of a pull request or a queue entry is split; every other run is one part with today's name", () => {
+  const { root, plan } = partsFixture({ "README.md": "# Fixture\n" });
+  try {
+    for (const [event, file, mode, split] of [
+      ["pull_request", "package-lock.json", "affected", true],
+      ["merge_group", "package-lock.json", "affected", true],
+      ["pull_request", "uifn/core/package.json", "affected", false],
+      ["merge_group", "uifn/core/package.json", "affected", false],
+      ["push", "uifn/core/package.json", "full", false],
+      ["push", "package-lock.json", "affected", false],
+      ["schedule", "uifn/core/package.json", "full", false],
+      ["workflow_dispatch", "uifn/core/package.json", "full", false],
+    ]) {
+      const outputs = plan(file, { GITHUB_EVENT_NAME: event, CI_PLAN_MODE: mode });
+      const parts = JSON.parse(outputs.js_parts);
+      const why = `${event}: ${file}`;
+      if (split) {
+        assert.deepEqual(parts.map((part) => part.name), ["checks", "tests 1", "tests 2", "tests 3"].map((name) => `JavaScript packages (${name})`), why);
+        assert.deepEqual(parts.map((part) => [part.checks, part.tests]), [[true, false], [false, true], [false, true], [false, true]], why);
+        assert.equal(new Set(parts.map((part) => part.prefix)).size, 4, why);
+        assert.ok(parts.every((part) => part.prefix), why);
+      } else {
+        assert.deepEqual(parts, [{ id: "all", name: "JavaScript packages", prefix: "", checks: true, tests: true, test_filters: outputs.js_test_filters }], why);
+      }
+    }
+    // Nothing selected: no part, and the job is skipped.
+    const none = plan("README.md", { GITHUB_EVENT_NAME: "pull_request" });
+    assert.deepEqual([none.run_js, none.js_parts], ["false", "[]"]);
+    // Without a filter Turbo would run every package, so a part that has none is left out.
+    const few = devfnFixture();
+    try {
+      const parts = JSON.parse(few.plan("package-lock.json", { GITHUB_EVENT_NAME: "pull_request" }).js_parts);
+      assert.deepEqual(parts.map((part) => part.id), ["checks", "tests-2", "tests-3"]);
+      assert.ok(parts.slice(1).every((part) => part.test_filters));
+    } finally { rmSync(few.root, { recursive: true, force: true, maxRetries: 5 }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("Plan fails when a package is in two parts or in none, and when JavaScript has no part", () => {
+  const { root, plan } = partsFixture();
+  try {
+    for (const [from, to, message] of [
+      ['products: ["apifn",', 'products: ["uifn", "apifn",', /exactly one part of the JavaScript job: uifn\/core \(tests-1, tests-2\)/],
+      ["buildExcludeTurboFilters(namedPartDirs)", 'buildExcludeTurboFilters([...namedPartDirs, "otherfn/cli"])', /exactly one part of the JavaScript job: otherfn\/cli \(no part\)/],
+      ["if (runJs && jsParts.length === 0)", "jsParts.length = 0;\nif (runJs && jsParts.length === 0)", /JavaScript is selected but the list of its parts is empty/],
+    ]) {
+      const broken = ({ put, read }) => {
+        const source = read("scripts/ci-plan.mjs");
+        assert.equal(source.split(from).length, 2, from);
+        put("scripts/ci-plan.mjs", source.replace(from, () => to));
+      };
+      assert.throws(() => plan(broken, { GITHUB_EVENT_NAME: "pull_request" }), (error) => {
+        assert.match(String(error.stderr), message);
+        return true;
+      });
+    }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
 test("a change to the SecFn redaction corpus selects logfn/python in the Python CI matrix", () => {
   const { root, plan } = devfnFixture({
     "logfn/python/pyproject.toml": '[project]\nname = "logfn"\n',
