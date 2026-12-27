@@ -9,6 +9,7 @@ import secrets
 import time
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
+from typing import Any, cast
 
 from superfunctions.http import Middleware, Request, RequestHandler, Response, RouteContext
 
@@ -16,14 +17,15 @@ from .core import Logger
 from .pipeline import parse_w3c_trace_context, redact
 from .redact import REDACTED
 from .sinks import SinkConsole
-from .types import LogCorrelation
+from .types import LogCorrelation, LogEvent
 
 _request_logger: ContextVar[Logger | None] = ContextVar("logfn_request_logger", default=None)
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 # A later traceparent version may append fields after the four of version 00; ff is invalid.
 _LATER_TRACEPARENT = re.compile(r"(?!00|ff)[0-9a-f]{2}(-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2})(?:-.*)?")
 _SECRET_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token"})
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# Not the tab: it starts no new record, and redact() accepts it before a bearer token.
+_CONTROL = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def get_request_logger() -> Logger | None:
@@ -31,10 +33,23 @@ def get_request_logger() -> Logger | None:
     return _request_logger.get()
 
 
-def _one_line(text: str) -> str:
-    # A line break in a path must not start a new record in a line-oriented sink. The brackets keep word
-    # boundaries: after a backslash or percent escape, redact() would miss a credential such as "Bearer ...".
-    return _CONTROL.sub(lambda match: f"<U+{ord(match[0]):04X}>", text)
+def _one_line(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {_one_line(name): _one_line(item) for name, item in value.items()}
+    if not isinstance(value, str):
+        return value
+    # The brackets keep word boundaries, so a sink that redacts still finds "Bearer ..." after an escape.
+    return _CONTROL.sub(lambda match: f"<U+{ord(match[0]):04X}>", value)
+
+
+def _one_line_metadata(event: LogEvent) -> LogEvent:
+    """Last stage of the automatic logs: a line break in a path must not start a new record in a
+    line-oriented sink. It runs after the logger's own stages, so redaction sees the original text."""
+    ctx = event.get("ctx")
+    if not isinstance(ctx, dict):
+        return event
+    escaped = {key: _one_line(ctx[key]) for key in ("method", "path", "headers") if key in ctx}
+    return cast(LogEvent, {**event, "ctx": {**ctx, **escaped}})
 
 
 def _request_ids(traceparent: str) -> LogCorrelation:
@@ -54,10 +69,12 @@ def request_logger(
     sample: float = 1.0,
     redact_headers: Sequence[str] = (),
     capture_user: Callable[[Request], LogCorrelation | None] | None = None,
+    log_user_ids: bool = False,
 ) -> Middleware:
     """Give each request its own logger, and returned responses its correlation ids.
 
-    ``sample`` affects the automatic start and end logs only. Exceptions
+    Captured user and tenant ids are logged as ``[redacted]`` unless
+    ``log_user_ids`` is true. ``sample`` affects the automatic start and end logs only. Exceptions
     propagate unchanged and bodies are never read. Flushing the logger stays
     with the host; Flask runs each request on its own event loop, so use
     synchronous sinks there.
@@ -77,6 +94,10 @@ def request_logger(
     default_sink = SinkConsole(json=True, color=False)
     root = logger if logger is not None else Logger("logfn.http", [default_sink], pipeline=[redact()])
 
+    def shown(user_id: str) -> str:
+        # None clears an id inherited from the logger, so it is no id to hide.
+        return user_id if log_user_ids is True or user_id is None else REDACTED
+
     async def middleware(request: Request, context: RouteContext, next_handler: RequestHandler) -> Response:
         started = time.monotonic()
         sampled = random.random() < sample  # random() is below 1, so 0 is never and 1 is always.
@@ -86,15 +107,17 @@ def request_logger(
         # The callback supplies identity only; it never replaces the request's ids.
         identity = (capture_user(request) if capture_user is not None else None) or {}
         if "userId" in identity:
-            correlation["userId"] = identity["userId"]
+            correlation["userId"] = shown(identity["userId"])
         if "tenantId" in identity:
-            correlation["tenantId"] = identity["tenantId"]
+            correlation["tenantId"] = shown(identity["tenantId"])
         request_log = root.child(correlation=correlation)
-        metadata = {"method": _one_line(request.method), "path": _one_line(request.path)}
+        automatic_log = request_log.child()
+        automatic_log.pipeline.append(_one_line_metadata)
+        metadata = {"method": request.method, "path": request.path}
 
         def log(message: str, **details: object) -> None:
             if sampled:
-                request_log.info(message, {**metadata, **details})
+                automatic_log.info(message, {**metadata, **details})
 
         def latency_ms() -> float:
             return (time.monotonic() - started) * 1000
@@ -103,10 +126,7 @@ def request_logger(
         try:
             log(
                 "Request started",
-                headers={
-                    _one_line(name): REDACTED if name in secret_headers else _one_line(value)
-                    for name, value in headers.items()
-                },
+                headers={name: REDACTED if name in secret_headers else value for name, value in headers.items()},
             )
             try:
                 response = await next_handler(request, context)

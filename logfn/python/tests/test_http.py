@@ -237,25 +237,49 @@ def test_trace_context_vectors(incoming: str, accepted: bool) -> None:
     assert response.headers["x-request-id"] == events[0]["requestId"]
 
 
-@pytest.mark.parametrize("private", [False, True])
-def test_captured_user_cannot_override_ids_or_bypass_redaction(private: bool) -> None:
+@pytest.mark.parametrize(
+    ("options", "keys", "shown"),
+    [
+        ({}, None, False),
+        ({"log_user_ids": True}, None, True),
+        ({"log_user_ids": True}, ["userId", "tenantId"], False),  # The logger's own redaction still applies.
+    ],
+)
+def test_captured_user_cannot_override_ids_or_bypass_default_privacy(
+    options: dict[str, Any], keys: list[str] | None, shown: bool
+) -> None:
     events: list[LogEvent] = []
-    pipeline = [redact(keys=["userId", "tenantId"])] if private else []
     middleware = request_logger(
-        logger=Logger("privacy", [events.extend], pipeline=pipeline),
+        logger=Logger("privacy", [events.extend], pipeline=[redact(keys=keys)] if keys else []),
         capture_user=lambda _: {
-            "userId": "example-user",
-            "tenantId": "example-tenant",
+            "userId": "private-user",
+            "tenantId": "private-tenant",
             "traceId": "override",
             "spanId": "override",
             "requestId": "override",
         },
+        **options,
     )
     response = asyncio.run(middleware(FakeRequest(), CONTEXT, log_and_ok))
     assert "override" not in response.headers.values()
     assert "override" not in repr(events)
-    expected = ("[redacted]", "[redacted]") if private else ("example-user", "example-tenant")
+    assert ("private-user" in repr(events)) is shown
+    assert ("private-tenant" in repr(events)) is shown
+    expected = ("private-user", "private-tenant") if shown else ("[redacted]", "[redacted]")
     assert [(event["userId"], event["tenantId"]) for event in events] == [expected] * 3
+    for event in events:
+        assert event["requestId"] == response.headers["x-request-id"]
+        assert event["traceId"] == response.headers["x-trace-id"]
+        assert event["spanId"] == response.headers["x-span-id"]
+
+
+def test_a_captured_none_clears_the_inherited_user() -> None:
+    events: list[LogEvent] = []
+    root = Logger("inherited", [events.extend], correlation={"userId": "service-user"})
+    capture: Any = lambda _: {"userId": None}  # noqa: E731
+    asyncio.run(request_logger(logger=root, capture_user=capture)(FakeRequest(), CONTEXT, log_and_ok))
+    assert len(events) == 3
+    assert all("userId" not in event for event in events)
 
 
 def test_default_logger_shows_the_ids_and_redacts_other_credentials(capsys: pytest.CaptureFixture[str]) -> None:
@@ -295,6 +319,19 @@ def test_request_metadata_stays_on_one_line(control: str, capsys: pytest.Capture
     assert f"path=/a{escaped}" in lines[0]
     assert f"a{escaped}forged" in lines[0]
     assert all(control not in line and "example-private" not in line for line in lines)
+
+
+@pytest.mark.parametrize("supplied", [False, True])
+@pytest.mark.parametrize("text", ["Bearer\texample-private", '"api key"\n: example-private'])
+def test_redaction_sees_the_original_metadata(text: str, supplied: bool, capsys: pytest.CaptureFixture[str]) -> None:
+    request = FakeRequest(**{"x-note": text})
+    request.path = f"/{text}"
+    pretty = Logger("original", [SinkConsole(color=False)], pipeline=[redact()])
+    asyncio.run(request_logger(logger=pretty if supplied else None)(request, CONTEXT, log_and_ok))
+    output = capsys.readouterr().out
+    assert "[redacted]" in output
+    assert "example-private" not in output
+    assert len(output.splitlines()) == 3
 
 
 def test_logfn_imports_without_the_http_extra() -> None:

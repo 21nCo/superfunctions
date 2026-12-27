@@ -253,12 +253,15 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
 - Bodies are never read. The values of `authorization`, `cookie`,
   `proxy-authorization`, `x-api-key`, `x-auth-token` and the names in
   `redact_headers` are logged as `[redacted]`. Other headers and the path are
-  logged with only control characters escaped (a line break as `<U+000A>`), so
-  use a logger with the `redact()` stage. Without `logger`, redacted JSON lines
+  logged with only control characters except the tab escaped (a line break as
+  `<U+000A>`), after the logger's own stages, so use a logger with the `redact()`
+  stage. Without `logger`, redacted JSON lines
   go to the console.
 - Log through a JSON or HTTP sink to see the ids: the pretty console format
   prints only `ctx`, not `traceId`, `spanId` and `requestId`.
-- `capture_user(request)` may return `userId` and `tenantId`; any other id it
+- `capture_user(request)` may return `userId` and `tenantId`. Both are logged as
+  `[redacted]` on every event of the request's logger, unless you pass
+  `log_user_ids=True`; the logger's own stages still apply then. Any other id it
   returns is ignored. If it raises, the request fails with that error.
 - Flushing the logger stays with your application. Flask runs each request on its
   own event loop, so use synchronous sinks there.
