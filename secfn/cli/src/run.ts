@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { Agent, request as httpRequest, validateHeaderValue, type IncomingMessage } from "node:http";
-import type { LookupFunction } from "node:net";
 import { resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { debuglog, promisify } from "node:util";
@@ -233,9 +232,10 @@ function assertNoNodeDebug(): void {
 function assertPrivateEndpoint(endpoint: string): URL {
   const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
   // URL parsing normalises IPv4 forms, so a 127.x.x.x hostname is an address.
-  const loopback = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
+  // The name localhost stands for two addresses, and the one not meant can belong to another service.
+  const loopback = /^(127\.\d+\.\d+\.\d+|\[::1\])$/;
   if (!url || (url.protocol !== "https:" && !(url.protocol === "http:" && loopback.test(url.hostname)))) {
-    throw new Error("The endpoint must use https:// (http:// is allowed only for localhost, 127.0.0.0/8 and [::1])");
+    throw new Error("The endpoint must use https:// (http:// is allowed only for the addresses 127.0.0.0/8 and [::1]). For a server on this machine, write http://127.0.0.1 or http://[::1], whichever it listens on, not http://localhost, and give the port it listens on, not port 0");
   }
   if (url.username || url.password) {
     throw new Error("The endpoint must not contain a user name or a password. SecFn uses only the API key");
@@ -257,16 +257,6 @@ function assertSendableApiKey(apiKey: string): void {
   }
 }
 
-/**
- * Answers for `localhost`, the only name accepted over plain HTTP, without the system resolver.
- * The order is fixed: 127.0.0.1 is tried only when nothing answers on ::1.
- */
-const loopbackLookup: LookupFunction = (_hostname, options, callback) => {
-  const addresses = [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }];
-  if (options.all) callback(null, addresses);
-  else callback(null, addresses[0].address, addresses[0].family);
-};
-
 /** How long a server on this machine may take for its whole response. `fetch` waits as long for the headers. */
 const LOOPBACK_DEADLINE_MS = 5 * 60 * 1000;
 
@@ -281,7 +271,7 @@ const fetchFromLoopback: typeof fetch = async (input, init) => {
     method: init?.method,
     signal: deadline,
     // An agent of our own, because the global one can be set up to use a proxy.
-    agent: new Agent({ autoSelectFamily: true, lookup: loopbackLookup }),
+    agent: new Agent(),
   });
   // Set on the request, not passed in the options above.
   new Headers(init?.headers).forEach((value, name) => { request.setHeader(name, value); });

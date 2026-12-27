@@ -151,8 +151,13 @@ describe('rate-limit cost', () => {
     await expect(limiter.check({ key: 'user', cost: 1001 })).rejects.toThrow('RATE_LIMIT_COST_INVALID');
   });
 
-  it.each([0, -1, 1.5, Number.NaN, Infinity, '5'])('refuses maxCost %s when the limiter is created', (maxCost) => {
+  it.each([0, -1, 1.5, Number.NaN, Infinity, '5', 1_000_001, Number.MAX_SAFE_INTEGER])('refuses maxCost %s when the limiter is created', (maxCost) => {
     expect(() => setup({ maxCost: maxCost as number })).toThrow('RATE_LIMIT_MAX_COST_INVALID');
+  });
+
+  it('accepts a maxCost up to 1,000,000', async () => {
+    const { limiter } = setup({ maxCost: 1_000_000, maxRequests: 1_000_000 });
+    expect((await limiter.check({ key: 'user', cost: 1_000_000 })).allowed).toBe(true);
   });
 
   it.each<[string, Partial<RateLimitConfig>, boolean]>([

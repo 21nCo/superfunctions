@@ -740,8 +740,10 @@ export interface AuthFnServerConfig {
   apiKeyAdmission?: ApiKeyAdmission;
   /**
    * Bounds and defaults of the request limit that a key's owner, or the holder
-   * of a root key, can set per key. AuthFn stores and resolves the limits; it
-   * does not enforce them yet. Without it, a key has no limit and none can be set.
+   * of a root key, can set per key. AuthFn stores and resolves the limits;
+   * they are enforced by the `apiKeyAdmission` step that
+   * `createApiKeyRateLimitAdmission` of `authfn/core/api-key-limit-admission`
+   * makes. Without it, a key has no limit and none can be set.
    */
   apiKeyRateLimit?: ApiKeyRateLimitConfig;
   /** Resolves request-specific authority, base URL, region, cookie, and OAuth environment values. */
