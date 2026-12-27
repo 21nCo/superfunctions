@@ -158,9 +158,10 @@ export interface UploadSession {
   completionVersionId?: string | null;
   /**
    * The claim of the completion call holding the session ('completing'):
-   * `<ISO time> <random>`, the time the call claimed the session. A
-   * 'publishing' session's claim also carries the revision of its publication
-   * (see revisedClaim). Conditional writes match on it.
+   * Starts with the claim time and nonce. Retakes list their stitch nonces,
+   * and proxy claims can append an encoded map of stitch buckets. A
+   * 'publishing' claim also carries a revision (see revisedClaim).
+   * Conditional writes match on the entire value.
    */
   completionClaim?: string | null;
   /** The init's target row, or the work a publication must finish. */
@@ -437,13 +438,14 @@ interface ReferenceCheck extends CleanupTarget {
   use: StorageRefUse;
 }
 
-/** The storage target a completion wrote its objects to; its session's policy may name another by now. */
-type WrittenTarget = Pick<ReferenceCheck, 'target'>;
-
 interface StitchAttempt {
   key: string;
   target?: string;
 }
+
+// An older reader treats this kind as the plain key and reads every suffix
+// from the history. The current nonce is in that history too.
+const RETAKE_WITH_PLAIN_STITCH = 'retake-with-plain-stitch';
 
 // Token five is an encoded map from retake nonce to bucket. The empty map key
 // denotes the first attempt, which wrote the session's plain key. Keep the
@@ -724,19 +726,19 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // Moves the session into 'completing' for the calling completion: from
   // 'pending' or 'in_progress', or from a stale claim. One call wins each state
   // of the row (its status and the claim it last had); an abort, which leaves
-  // those states the same way, excludes it. A claim is "<claimedAt> <nonce>";
-  // one of a session claimed before (taken over, or after a released claim)
-  // ends in " retake", so its proxy stitch uses a key of its own, followed by
-  // the nonces of the earlier retakes whose stitched objects may remain
-  // (comma-separated), so every one of them stays known until deleted.
+  // those states the same way, excludes it. A proxy retake stitches under
+  // its own nonce. The history keeps the nonces of outstanding stitches.
   async function claimCompletion(session: UploadSession, stitchTarget?: string): Promise<{ claim: string } | { current: UploadSession | null }> {
     const nonce = generateClaimNonce();
     const tokens = [new Date().toISOString(), nonce];
     const targets = session.completionClaim ? claimStitchTargets(session.completionClaim) : {};
     if (session.completionClaim) {
-      const [, previousNonce, previousRetake, history] = session.completionClaim.split(' ');
-      const nonces = [...(history ? history.split(',') : []), ...(previousRetake === 'retake' && previousNonce ? [previousNonce] : [])];
-      tokens.push('retake', nonces.join(','));
+      const [, previousNonce, previousKind, history = ''] = session.completionClaim.split(' ');
+      const nonces = new Set(history.split(',').filter(Boolean));
+      if (previousKind === 'retake' && previousNonce) nonces.add(previousNonce);
+      const kind = session.uploadMode === 'proxy' && session.completionVersionId ? RETAKE_WITH_PLAIN_STITCH : 'retake';
+      if (kind === RETAKE_WITH_PLAIN_STITCH) nonces.add(nonce);
+      tokens.push(kind, [...nonces].join(','));
     }
     if (stitchTarget !== undefined) targets[session.completionClaim ? nonce : ''] = stitchTarget;
     if (Object.keys(targets).length > 0) {
@@ -856,8 +858,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // earlier holder that stalled while writing) into a key of its own, so no two
   // completions ever write one object.
   function attemptStorageKey(session: UploadSession, claim: string): string {
-    const [, nonce, retake] = claim.split(' ');
-    return session.uploadMode === 'proxy' && retake === 'retake' && nonce
+    const [, nonce, kind] = claim.split(' ');
+    return session.uploadMode === 'proxy' && (kind === 'retake' || kind === RETAKE_WITH_PLAIN_STITCH) && nonce
       ? stitchKey(session.storageKey, nonce)
       : session.storageKey;
   }
@@ -866,19 +868,27 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   function claimStitches(session: UploadSession, claim: string): [StitchAttempt, ...StitchAttempt[]] {
     const [, nonce = '', kind, history = ''] = claim.split(' ');
     const targets = claimStitchTargets(claim);
-    const attempts = history.split(',').filter(Boolean).map((earlier) => ({
+    const attempts = history.split(',').filter((earlier) => earlier && earlier !== nonce).map((earlier) => ({
       key: stitchKey(session.storageKey, earlier),
       target: targets[earlier],
     }));
-    if (kind === 'retake' && session.completionVersionId) {
+    if ((kind === 'retake' || kind === RETAKE_WITH_PLAIN_STITCH) && session.completionVersionId) {
       attempts.push({ key: session.storageKey, target: targets[''] });
     }
-    const current = { key: attemptStorageKey(session, claim), target: targets[kind === 'retake' ? nonce : ''] };
+    const key = attemptStorageKey(session, claim);
+    const current = { key, target: targets[key === session.storageKey ? '' : nonce] };
     return [current, ...attempts];
   }
 
   function sessionStorageTarget(session: UploadSession): string {
     return resolveStorageTarget(policies.get(session.policy) ?? {});
+  }
+
+  function proxyStitchTarget(session: UploadSession): string {
+    const policy = policies.get(session.policy);
+    if (policy) return resolveStorageTarget(policy);
+    if ('defaultTarget' in storage && typeof storage.defaultTarget === 'string') return storage.defaultTarget;
+    return resolveStorageTarget({});
   }
 
   // What uses these objects: one lookup, whatever their number or buckets.
@@ -1328,17 +1338,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // final object and its retake objects (never a key dedup pointed it at),
   // after one reference lookup for all of them. Its part rows are dropped once
   // every delete succeeded; the refused row, whose claim and publication record
-  // the objects, stays for the expiry sweep, which retries the rest. `wrote`
-  // when a completion that wrote objects itself calls this.
-  async function deleteRefusedUploads(session: UploadSession, wrote?: WrittenTarget): Promise<void> {
-    const fallback = wrote ?? legacyStitchTarget(session);
+  // the objects, stays for the expiry sweep, which retries the rest.
+  async function deleteRefusedUploads(session: UploadSession, completionCleanup?: CleanupTarget): Promise<void> {
+    const fallback = completionCleanup ?? legacyStitchTarget(session);
     const partsDeleted = await deleteProxyTempPartObjects(session);
     const proxy = session.uploadMode === 'proxy';
     const attempts = proxy ? refusedStitches(session) : [{ key: session.storageKey }];
     const check = await checkReferences(attempts, fallback);
     const deleted = proxy
       ? await deleteUnreferenced(attempts, check)
-      : await deleteOwnUnpublishedObject(session, check, wrote !== undefined);
+      : await deleteOwnUnpublishedObject(session, check, completionCleanup !== undefined);
     if (partsDeleted && deleted) {
       await db.deleteMany({
         model: 'uploadParts',
@@ -1951,11 +1960,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // Finishes a 'publishing' session (rollForward, under the fileId key) and,
   // in the call that completed it, runs the completion's effects. The expiry
   // sweep passes `cleanUp: false`: it deletes the objects itself, after its one
-  // reference lookup. `wrote` as in deleteRefusedUploads.
+  // reference lookup.
   async function publishSession(
     session: UploadSession,
     ctx: FileProviderContext,
-    { cleanUp = true, wrote }: { cleanUp?: boolean; wrote?: WrittenTarget } = {},
+    { cleanUp = true, completionCleanup }: { cleanUp?: boolean; completionCleanup?: CleanupTarget } = {},
   ): Promise<CompletedUpload> {
     const fileId = session.fileId!;
     const publication = session.completionPublication!;
@@ -1984,10 +1993,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     );
     if (outcome.kind === 'other') return lostClaimResult(session.uploadSessionId, outcome.current);
     if (outcome.kind === 'refused') {
-      if (cleanUp) await deleteRefusedUploads(outcome.session, wrote);
+      if (cleanUp) await deleteRefusedUploads(outcome.session, completionCleanup);
       throw errors.forbidden({ fileId, operation: 'replace' });
     }
-    await finishCompletedSession(session, fileId, publication, outcome.storageKey, outcome.quotaAccount, ctx, cleanUp, wrote);
+    await finishCompletedSession(session, fileId, publication, outcome.storageKey, outcome.quotaAccount, ctx, cleanUp, completionCleanup);
     return { uploadSessionId: session.uploadSessionId, fileId, versionId: outcome.versionId };
   }
 
@@ -2036,7 +2045,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     quotaAccount: QuotaAccount,
     ctx: FileProviderContext,
     cleanUp: boolean,
-    wrote: WrittenTarget | undefined,
+    completionCleanup: CleanupTarget | undefined,
   ): Promise<void> {
     const { uploadSessionId } = session;
     const { versionId } = publication;
@@ -2062,8 +2071,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // An object older than this call may have been imported before
         // importObject refused such keys. Only a proxy upload's first attempt
         // that finishes its own publication has none: it wrote its one object.
-        const firstAttempt = wrote !== undefined && session.uploadMode === 'proxy' && session.completionClaim?.split(' ')[2] !== 'retake';
-        const fallback = wrote ?? legacyStitchTarget(session);
+        const firstAttempt = completionCleanup !== undefined && session.uploadMode === 'proxy' &&
+          !!session.completionClaim && attemptStorageKey(session, session.completionClaim) === session.storageKey;
+        const fallback = completionCleanup ?? legacyStitchTarget(session);
         const check = await checkReferences(firstAttempt ? [] : unused, fallback);
         await deleteCompletedUploads(session, unused, check);
       }
@@ -3151,7 +3161,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           parts = admission.parts;
           // Admission takes time: a session that expired meanwhile is ended above, never taken over.
           if (isExpiredAt(session.expiresAt)) continue;
-          const stitchTarget = session.uploadMode === 'proxy' ? sessionStorageTarget(session) : undefined;
+          const stitchTarget = session.uploadMode === 'proxy' ? proxyStitchTarget(session) : undefined;
           const claimed = await claimCompletion(session, stitchTarget);
           if ('claim' in claimed) {
             claim = claimed.claim;
@@ -3219,7 +3229,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const policy = policies.get(session.policy);
         const proxy = session.uploadMode === 'proxy';
         const attempts = proxy ? claimStitches(session, claim) : undefined;
-        const policyStorageTarget = attempts ? attempts[0].target : policy ? resolveStorageTarget(policy) : undefined;
+        const currentPolicyTarget = policy ? resolveStorageTarget(policy) : undefined;
+        const policyStorageTarget = attempts ? attempts[0].target : currentPolicyTarget;
+        // Resolve the policy again after acquiring the claim. This is the
+        // direct completion's cleanup target for legacy keys without a bucket.
+        // A recorded stitch target can differ from it if the policy moved.
+        const completionCleanup = proxy && !policy
+          ? legacyStitchTarget(session)
+          : { target: currentPolicyTarget };
         // Proxy writes and reads of the newly stitched object use the bucket
         // saved when the claim was acquired, even if the policy has since moved.
         const attemptKey = attemptStorageKey(session, claim);
@@ -3389,7 +3406,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           // Refused for good; a cleanup failure leaves the row for the sweep
           // and never replaces the size error.
           stitched = undefined;
-          await deleteRefusedUploads({ ...session, completionClaim: claim }, { target: policyStorageTarget }).catch((error: unknown) => {
+          await deleteRefusedUploads({ ...session, completionClaim: claim }, completionCleanup).catch((error: unknown) => {
             logger?.warn('Refused upload not fully cleaned up; the expiry sweep retries it', {
               uploadSessionId,
               error: error instanceof Error ? error.message : String(error),
@@ -3474,13 +3491,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         }
         stitched = undefined;
         if (decision === 'refused') {
-          await deleteRefusedUploads({ ...session, completionClaim: claim }, { target: policyStorageTarget });
+          await deleteRefusedUploads({ ...session, completionClaim: claim }, completionCleanup);
           throw errors.forbidden({ fileId, operation: 'replace' });
         }
         return publishSession(
           { ...session, status: 'publishing', fileId, completionClaim: publishingClaim, completionPublication: publication },
           ctx,
-          { wrote: { target: policyStorageTarget } },
+          { completionCleanup },
         );
       }
     },

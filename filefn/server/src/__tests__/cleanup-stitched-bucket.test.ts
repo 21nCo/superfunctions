@@ -71,6 +71,16 @@ function failStitchStats({ storage, key }: Fixture, onStitch: (key: string) => v
   });
 }
 
+// The previous server treats only a literal "retake" as a suffix on the
+// current key, then appends the suffixes named by the fourth token.
+function previousStitchKeys(key: string, claim: string): string[] {
+  const [, nonce, kind, history = ''] = claim.split(' ');
+  return [
+    kind === 'retake' && nonce ? stitchKey(key, nonce) : key,
+    ...history.split(',').filter(Boolean).map((earlier) => stitchKey(key, earlier)),
+  ];
+}
+
 describe('cleanup of proxy stitches across buckets', () => {
   let fixture: Fixture;
   beforeEach(async () => { fixture = await setup(); });
@@ -126,8 +136,7 @@ describe('cleanup of proxy stitches across buckets', () => {
     await expect(complete()).rejects.toThrow();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(key);
-    const secondNonce = keys[1].slice(stitchKey(key, '').length);
-    expect((await readSession())!.completionClaim!.split(' ').slice(1, 3)).toEqual([secondNonce, 'retake']);
+    expect(previousStitchKeys(key, (await readSession())!.completionClaim!)).toEqual(keys);
     move(currentBucket);
 
     failedStats.mockRestore();
@@ -155,8 +164,7 @@ describe('cleanup of proxy stitches across buckets', () => {
           unusedKeys: keys,
           unusedKeyTargets: { [keys[0]]: firstBucket, [keys[1]]: retryBucket },
         });
-        // The previous server's parser still finds the earlier retake nonce.
-        expect(session.completionClaim!.split(' ')[3]).toBe(secondNonce);
+        expect(previousStitchKeys(key, session.completionClaim!)).toEqual([...keys, session.completionPublication!.storageKey]);
         blocked = false;
         deleted.mockClear();
         await app.cleanupExpiredSessions();
@@ -169,6 +177,52 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(deleted).toHaveBeenCalledWith({ key: keys[0], target: firstBucket });
     expect(deleted).toHaveBeenCalledWith({ key: keys[1], target: retryBucket });
     for (const key of keys) expect(deleted).not.toHaveBeenCalledWith({ key, target: currentBucket });
+  });
+
+  it.each(['publish', 'refuse'] as const)('uses the independently resolved policy for legacy stitches on %s', async (finish) => {
+    const { database, storage, key, put, move, updateSession, complete, objects } = fixture;
+    const legacyNonce = 'test-legacy';
+    const legacyKey = stitchKey(key, legacyNonce);
+    await put(retryBucket, legacyKey);
+    await put(firstBucket, legacyKey);
+    await updateSession({ completionClaim: `${new Date(0).toISOString()} ${legacyNonce} retake` });
+    const update = database.update.bind(database);
+    vi.spyOn(database, 'update').mockImplementation(async (input) => {
+      const updated = await update(input);
+      if (input.model === 'uploadSessions' && input.data.status === 'completing') move(retryBucket);
+      return updated;
+    });
+    const deleted = vi.spyOn(storage, 'deleteObject');
+    if (finish === 'refuse') {
+      const stat = storage.statObject.bind(storage);
+      vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
+        const object = await stat(input);
+        return input.key.startsWith(stitchKey(key, '')) ? { ...object, size: object.size + 1 } : object;
+      });
+      await expect(complete()).rejects.toMatchObject({ code: 'FILEFN_UPLOAD_SIZE_MISMATCH' });
+    } else {
+      await complete();
+    }
+    expect(await objects(retryBucket)).not.toContain(legacyKey);
+    expect(await objects(firstBucket)).toContain(legacyKey);
+    expect(deleted).toHaveBeenCalledWith({ key: legacyKey, target: retryBucket });
+    expect(deleted).not.toHaveBeenCalledWith({ key: legacyKey, target: firstBucket });
+  });
+
+  it('records and cleans a stitch in the router default when the policy is absent at completion', async () => {
+    const { storage, start, uploadSessionId, key, expire, objects } = fixture;
+    failStitchStats(fixture, () => undefined);
+    const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValueOnce(new Error('test delete failure'));
+    const withoutPolicy = start();
+
+    await expect(withoutPolicy.completeUploadSession({ uploadSessionId }, owner))
+      .rejects.toMatchObject({ code: 'FILEFN_STORAGE_STAT_UNAVAILABLE' });
+    expect(await objects(firstBucket)).toContain(key);
+    await expire();
+    deleted.mockClear();
+    await withoutPolicy.cleanupExpiredSessions();
+    expect(await objects(firstBucket)).not.toContain(key);
+    expect(deleted).toHaveBeenCalledWith({ key, target: firstBucket });
   });
 
   it('deletes a recorded stitch even when its policy is gone after a restart', async () => {
