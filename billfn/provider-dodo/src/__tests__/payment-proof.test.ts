@@ -181,6 +181,15 @@ describe('Dodo payment proof', () => {
     ])('%s', async (_name, subscription, payment) => {
       expect(await store({ subscription, payment }).verify()).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
     });
+
+    it.each(['processing', 'failed', 'requires_customer_action', 'example_unknown_status'])(
+      'has no paid time when Dodo already names it active while its payment is %s',
+      async (status) => {
+        const purchases = await store({ payment: { status } }).verify();
+        expect(purchases).toMatchObject([{ status: 'active' }]);
+        expect(purchases[0]).not.toHaveProperty('purchasedAt');
+      }
+    );
   });
 
   describe.each(['month', 'lifetime'] as const)('an active %s purchase', (interval) => {

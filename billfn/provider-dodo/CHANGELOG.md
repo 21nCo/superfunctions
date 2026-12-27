@@ -4,8 +4,9 @@
 
 - Checkout verification tells `@billfn/core` when the payment it read and checked for the purchase succeeded with an
   amount above zero. A core that lists purchases with their paid time then dates a subscription that was already
-  canceled or expired when BillFn first stored it. An active subscription with a trial, and an active purchase
-  whose payment was read and is not above zero, is reported as not confirmed and gets no paid time from its status.
+  canceled or expired when BillFn first stored it. An active subscription with a trial, an active
+  subscription whose starting payment was read and is not paid yet or has failed, and an active purchase whose payment
+  was read and is not above zero, is reported as not confirmed and gets no paid time from its status.
 
 ## 0.10.2
 

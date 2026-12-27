@@ -513,7 +513,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
             providerChargeId: chargeId,
             ...(startingPayment && provesDodoSubscriptionPayment(startingPayment, response, providerCheckoutId)
               ? { paymentConfirmed: true }
-              : startingPayment && isDodoPaymentFree(startingPayment)
+              : startingPayment && !isDodoPaymentPaid(startingPayment)
                 ? { paymentConfirmed: false }
                 : {})
           }

@@ -6,7 +6,8 @@
   billing account with their price, state, and first recorded paid time when
   known. The refund authorization hook receives the price the refunded charge
   paid and the purchase's paid time, including on keyed retries and after a plan
-  change that kept the charge.
+  change that kept the charge. A charge that BillFn first links after a plan
+  change is described with the new price.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
