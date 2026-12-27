@@ -426,9 +426,13 @@ const http = sinkHttp({
   events, but `close()` can be called again.
 - A collector that answers 400, 413 or 422 may refuse the content of an event.
   The batch is split until the refused events are alone, and the others are
-  delivered. A refused event is dropped as `delivery_failed` only when the
-  collector then accepts another event and refuses this one again. While it
-  refuses everything, all events stay stored.
+  delivered. A refused event stays stored and is tried again like after a
+  failed delivery, because a proxy can give the same answer for a reason that
+  passes. Until it is accepted or displaced by newer events, `flush()` and
+  `close()` reject, and new events wait up to 30 seconds for the next try.
+- When your collector uses one of these statuses only for events it will never
+  accept, list it: `permanentRejections: [422]`. An event refused alone with
+  that status is then dropped as `delivery_failed`.
 - The queue keeps the newest `maxQueue` events, counted over all tabs that share
   it. The sink whose write exceeds the limit counts the drop (`queue_full`), and
   `stats().queued` includes the stored events as of its last access.
@@ -437,19 +441,25 @@ const http = sinkHttp({
   per destination when headers or a secret select it, so that no event is sent
   with another account's credentials or to another project. The path is stored
   too, so do not use this mode with a secret in the path. The query is stored
-  only as a hash, without the values of parameters named like a credential
-  (`token`, or a name in `redact.keys`). When another query value changes, the
-  sink uses a new queue.
+  only as a hash, and another query is another queue.
+- `sinkHttp` throws for a url parameter named like a credential (`token`,
+  `sid`, or a name in `redact.keys`): it could be a secret or select the
+  destination. Send a secret in `auth` or `headers`. When the value is public,
+  add the parameter in a custom `fetch` and make it part of `offlineKey`.
 - Requests are made with `credentials: "omit"`: the browser's cookies can belong
   to another account by the time stored events are sent. Authenticate with
   `auth` or `headers`. A custom `fetch` must keep this setting.
 - `sinkHttp` throws when IndexedDB is not available, as in server-side
   rendering. Events that cannot be stored later (for example on a full disk)
-  are not sent: they count as dropped (`delivery_failed`), the storage error
-  goes to `onError`, and the promise returned by the sink call rejects.
+  are lost and not sent: the storage error goes to `onError`, and the promise
+  returned by the sink call rejects. The sink's `stats()` leaves them out; a
+  logger counts them as `sink_failed`.
 - An event logged just before the page closes can be lost while its write is
-  still running. Events that `onDrop`, `onError` or `fetch` log synchronously
-  to the same sink are kept in memory only.
+  still running.
+- Events that `onDrop`, `onError` or `fetch` log synchronously to the same sink
+  are stored too, and count towards `maxQueue`. They are sent after
+  `flushIntervalMs` or with other events, and neither callback is called when
+  only such events are lost.
 
 ## Other stages
 

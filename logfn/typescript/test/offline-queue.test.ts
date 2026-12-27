@@ -81,6 +81,16 @@ describe("IndexedDbQueue", () => {
     expect(messages(await b.batch(10))).toEqual(["new"]);
   });
 
+  it("reads a range of ids of its own queue", async () => {
+    const queue = openQueue("range");
+    await openQueue("other").add([event("other")]);
+    await queue.add(["a", "b", "c", "d", "e"].map((msg) => event(msg)));
+    const ids = (await queue.batch(10)).map((row) => row.id);
+    expect(messages(await queue.batch(2, ids[0]))).toEqual(["b", "c"]);
+    expect(messages(await queue.batch(10, ids[1], ids[3]))).toEqual(["c", "d"]);
+    expect(await queue.batch(10, ids[4])).toEqual([]);
+  });
+
   it("stores all events of a write or none", async () => {
     const queue = openQueue("atomic");
     await expect(queue.add([event("rolled back"), event("invalid", { fn: () => {} })])).rejects.toThrow();
@@ -184,18 +194,23 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
   });
 
   it("keeps the queues of collectors apart that differ only in the url query", async () => {
-    const outage = offlineSink({ fetch: collector(() => 503).fetch, url: `${URL}?project=a&token=test-old`, offlineKey: "tenant" });
+    const outage = offlineSink({ fetch: collector(() => 503).fetch, url: `${URL}?project=a`, offlineKey: "tenant" });
     outage.sink([event("for a")]);
     await expect(outage.sink.close()).rejects.toThrow("HTTP 503");
+    for (const [project, expected] of [["b", []], ["a", [["for a"]]]] as const) {
+      const { fetch, requests } = collector();
+      await offlineSink({ fetch, url: `${URL}?project=${project}`, offlineKey: "tenant" }).sink.close();
+      expect(requests).toEqual(expected);
+    }
+  });
 
-    const b = collector();
-    await offlineSink({ fetch: b.fetch, url: `${URL}?project=b&token=test-old`, offlineKey: "tenant" }).sink.close();
-    expect(b.requests).toEqual([]);
-
-    // A new token is no new destination.
-    const a = collector();
-    await offlineSink({ fetch: a.fetch, url: `${URL}?project=a&token=test-new`, offlineKey: "tenant" }).sink.close();
-    expect(a.requests).toEqual([["for a"]]);
+  it.each<[string, Partial<HttpSinkOptions>]>([
+    ["sid", { url: `${URL}?project=a&sid=site-a` }],
+    ["token", { url: `${URL}?token=test-token` }],
+    ["site", { url: `${URL}?site=site-a`, redact: { keys: ["site"] } }],
+  ])("refuses url parameter %s, which may be a secret or select the destination", (name, options) => {
+    expect(() => offlineSink({ ...options, offlineKey: "tenant" })).toThrow(`url parameter "${name}"`);
+    expect(() => offlineSink({ ...options, offlineBuffer: "memory" })).not.toThrow();
   });
 
   it("sends stored events without the browser's cookies, and leaves memory mode as it was", async () => {
@@ -224,9 +239,9 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     expect(JSON.stringify(rows)).not.toMatch(/test-password|test-api-key/);
   });
 
-  it("drops only the events refused for their content", async () => {
+  it("drops only the events refused with a declared permanent rejection", async () => {
     const { fetch, requests } = collector((sent) => (sent.includes("bad") ? 422 : 202));
-    const { sink, errors } = offlineSink({ fetch });
+    const { sink, errors } = offlineSink({ fetch, permanentRejections: [422] });
     sink([event("one"), event("bad"), event("three"), event("four")]);
     await sink.close();
     expect(requests.filter((sent) => !sent.includes("bad")).flat()).toEqual(["one", "three", "four"]);
@@ -235,14 +250,58 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     expect(await sinkQueue().batch(10)).toEqual([]);
   });
 
-  it("delivers the events behind a refused one and then drops it", async () => {
-    const { fetch, requests } = collector((sent) => (sent.includes("rejected") ? 400 : 202));
-    const { sink } = offlineSink({ fetch, batch: 1 });
+  it("removes a permanently rejected event so that later ones are delivered and close resolves", async () => {
+    const { fetch, requests } = collector((_sent, call) => (call === 1 ? 400 : 202));
+    const { sink } = offlineSink({ fetch, batch: 1, permanentRejections: [400] });
     sink([event("rejected")]);
     sink([event("valid")]);
     await sink.close();
-    expect(requests).toEqual([["rejected"], ["valid"], ["rejected"]]);
+    expect(requests).toEqual([["rejected"], ["valid"]]);
     expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, droppedByReason: { delivery_failed: 1 } });
+  });
+
+  it.each([400, 413, 422] as const)("keeps an event refused with %s while others are accepted, until it is accepted too", async (status) => {
+    let limited = true;
+    const { fetch } = collector((sent) => (limited && sent.includes("large") ? status : 202));
+    // Another status is declared permanent, not this one.
+    const { sink } = offlineSink({ fetch, permanentRejections: status === 400 ? [413, 422] : [400] });
+    sink([event("small 1"), event("large"), event("small 2")]);
+    for (let round = 0; round < 2; round++) {
+      await expect(sink.flush()).rejects.toThrow(`HTTP ${status}`);
+      expect(messages(await sinkQueue().batch(10))).toEqual(["large"]);
+    }
+    expect(sink.stats()).toMatchObject({ queued: 1, sent: 2, dropped: 0 });
+    limited = false;
+    await sink.close();
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 3, dropped: 0 });
+  });
+
+  it("only accepts statuses about the events as permanent rejections", () => {
+    expect(() => offlineSink({ permanentRejections: [503 as 400] })).toThrow("permanentRejections");
+  });
+
+  it("does not send refused events again that another tab has displaced", async () => {
+    const { fetch, requests } = collector((sent) => (sent[0].startsWith("bad") ? 413 : 202));
+    const { sink } = offlineSink({ fetch, batch: 1 });
+    sink(Array.from({ length: 12 }, (_, index) => event(`bad ${index}`)));
+    await expect(sink.flush()).rejects.toThrow("HTTP 413");
+    await openQueue(JSON.stringify([URL, null]), 2).add([event("new 1"), event("new 2")]);
+    requests.length = 0;
+    await sink.close();
+    expect(requests).toEqual([["new 1"], ["new 2"]]);
+  });
+
+  it("does not send the rest of a refused batch that another tab has removed meanwhile", async () => {
+    const other = sinkQueue();
+    const { fetch, requests } = collector(async (_sent, call) => {
+      if (call > 1) return 202;
+      await other.acknowledge(await other.batch(3));
+      return 413;
+    });
+    const { sink } = offlineSink({ fetch });
+    sink([event("one"), event("two"), event("three"), event("four")]);
+    await sink.close();
+    expect(requests).toEqual([["one", "two", "three", "four"], ["four"]]);
   });
 
   it.each([400, 413, 422])("keeps every event while the collector answers all requests with %s", async (status) => {
@@ -276,8 +335,9 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     const { sink } = offlineSink({ fetch, batch: 1 });
     sink([...Array.from({ length: 12 }, (_, index) => event(`bad ${index}`)), event("good")]);
     await expect(sink.flush()).rejects.toThrow("HTTP 422");
-    await sink.close();
-    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, droppedByReason: { delivery_failed: 12 } });
+    expect(sink.stats().sent).toBe(0);
+    await expect(sink.close()).rejects.toThrow("HTTP 422");
+    expect(sink.stats()).toMatchObject({ queued: 12, sent: 1, dropped: 0 });
   });
 
   it("sends a full batch at once, counted over separate writes", async () => {
@@ -339,10 +399,41 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     await expect(write).rejects.toThrow("quota exceeded");
     expect(errors).toEqual(["quota exceeded"]);
     expect(fetch).not.toHaveBeenCalled();
-    expect(sink.stats()).toMatchObject({ queued: 0, sent: 0, droppedByReason: { delivery_failed: 1 } });
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 0, dropped: 0 });
     await sink([event("stored")]);
     await sink.close();
     expect(requests).toEqual([["stored"]]);
+  });
+
+  it("lets the logger count each event that could not be stored once", async () => {
+    vi.spyOn(IndexedDbQueue.prototype, "add").mockRejectedValueOnce(new Error("quota exceeded"));
+    const { sink } = offlineSink({ fetch: collector().fetch, maxQueue: 2 });
+    const logger = createLogger({ name: "app", sinks: [sink], onError: () => {} });
+    // One write for all three, of which only two would fit.
+    for (const msg of ["one", "two", "three"]) logger.info(msg);
+    await logger.flush();
+    expect(logger.stats().sinks[0].dropped).toEqual({
+      queue_full: 0, delivery_failed: 0, closed: 0, redaction_failed: 0, sink_failed: 3,
+    });
+    for (const msg of ["four", "five", "six"]) logger.info(msg);
+    await logger.flush();
+    expect(logger.stats().sinks[0].dropped).toMatchObject({ queue_full: 1, delivery_failed: 0, sink_failed: 3 });
+    await sink.close();
+  });
+
+  it("does not blame a call for a write it added nothing to", async () => {
+    vi.spyOn(IndexedDbQueue.prototype, "add").mockRejectedValueOnce(new Error("quota exceeded"));
+    const pattern = Object.assign(/unreadable/g, {
+      exec: (text: string) => {
+        if (text.includes("unreadable")) throw new Error("redaction failed");
+        return null;
+      },
+    });
+    const { sink } = offlineSink({ fetch: collector().fetch, redact: { patterns: [pattern] } });
+    const write = sink([event("lost")]);
+    expect(sink([event("unreadable")])).toBeUndefined();
+    expect(sink.stats().droppedByReason.redaction_failed).toBe(1);
+    await expect(write).rejects.toThrow("quota exceeded");
   });
 
   it("close rejects when an event could not be stored during the call, and can be retried", async () => {
@@ -352,11 +443,11 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     const { sink } = offlineSink({ fetch });
     sink([event("lost")]);
     await expect(sink.close()).rejects.toThrow("HTTP 503");
-    expect(sink.stats()).toMatchObject({ queued: 1, dropped: 1 });
+    expect(sink.stats()).toMatchObject({ queued: 1, dropped: 0 });
     sink([event("late")]);
     await sink.close();
     expect(requests).toEqual([["older"], ["older"]]);
-    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, droppedByReason: { closed: 1, delivery_failed: 1 } });
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, droppedByReason: { closed: 1, delivery_failed: 0 } });
   });
 
   it("counts a failed delivery as a failed flush of the logger", async () => {
@@ -403,24 +494,66 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     await expect(sink.close()).rejects.toThrow("HTTP 503");
   });
 
-  it("onError may log to the same sink and flush it without a request loop or displacing events", async () => {
-    const { fetch } = collector(() => 503);
+  it("stores what onError, onDrop and fetch log before it is sent, without a request loop", async () => {
+    let status = 503;
+    const log = (msg: string) => sink([event(msg)]);
+    const { fetch, requests } = collector(() => status);
     const { sink } = offlineSink({
-      fetch,
       batch: 1,
-      maxQueue: 1,
+      maxQueue: 4,
+      fetch: (url, init) => {
+        log("from fetch");
+        return fetch(url, init);
+      },
       onError: () => {
-        sink([event("diagnostic")]);
+        log("from onError");
         void sink.flush();
       },
+      onDrop: () => log("from onDrop"),
     });
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    sink([event("real")]);
+    sink(["displaced", "one", "two", "three", "four"].map((msg) => event(msg)));
     await expect(sink.flush()).rejects.toThrow("HTTP 503");
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(fetch.mock.calls.length).toBeLessThanOrEqual(2);
-    expect(messages(await sinkQueue().batch(10))).toEqual(["real"]);
-    await expect(sink.close()).rejects.toThrow("HTTP 503");
+    expect(requests.length).toBeLessThanOrEqual(2);
+    const kept = messages(await sinkQueue().batch(10));
+    expect(kept).toHaveLength(4);
+    expect(kept).toEqual(expect.arrayContaining(["from onDrop", "from fetch", "from onError"]));
+
+    status = 202;
+    requests.length = 0;
+    await sink.flush();
+    expect(requests.flat()).toEqual(kept);
+    // What fetch logged during these requests waits for the interval timer.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(requests).toHaveLength(4);
+    await sink.close();
+  });
+
+  it("calls no callback again for the loss of what a callback logged", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { fetch } = collector(() => 422);
+    const onError = vi.fn(() => void sink([event("from onError")]));
+    const onDrop = vi.fn(() => void sink([event("from onDrop")]));
+    const { sink } = offlineSink({ fetch, batch: 1, flushIntervalMs: 1, permanentRejections: [422], onError, onDrop });
+    sink([event("refused")]);
+    await vi.waitFor(() => expect(sink.stats().droppedByReason.delivery_failed).toBe(3));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onDrop).toHaveBeenCalledTimes(1);
+    await sink.close();
+  });
+
+  it("does not call onError again when the event it logged cannot be stored either", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const add = vi.spyOn(IndexedDbQueue.prototype, "add").mockRejectedValue(new Error("quota exceeded"));
+    const onError = vi.fn(() => void sink([event("from onError")]));
+    const { sink } = offlineSink({ fetch: collector().fetch, onError });
+    sink([event("lost")]);
+    await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it("neither opens IndexedDB nor sends after close", async () => {

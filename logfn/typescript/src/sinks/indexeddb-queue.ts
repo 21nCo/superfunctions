@@ -9,6 +9,8 @@ export interface StoredEvent {
   id: number;
   queue: string;
   event: LogEvent;
+  /** Logged by a callback of the sink; a loss of it is not reported to that callback */
+  diagnostic?: true;
 }
 
 const DATABASE = "logfn-http-queue";
@@ -98,9 +100,11 @@ export class IndexedDbQueue {
   }
 
   /** Stores all events or none, then removes the oldest beyond the limit */
-  add(events: LogEvent[]): Promise<{ evicted: number; size: number }> {
+  add(events: LogEvent[], diagnostics?: WeakSet<LogEvent>): Promise<{ evicted: number; size: number }> {
     return this.run("readwrite", (store, decide) => {
-      for (const event of events) store.add({ queue: this.name, event });
+      for (const event of events) {
+        store.add({ queue: this.name, event, ...(diagnostics?.has(event) ? { diagnostic: true } : {}) });
+      }
       const index = store.index(INDEX);
       const count = index.count(this.name);
       count.onsuccess = () => {
@@ -125,11 +129,23 @@ export class IndexedDbQueue {
     });
   }
 
-  /** The oldest stored events, at most `limit` */
-  batch(limit: number): Promise<StoredEvent[]> {
+  /** The oldest stored events with an id above `after` and up to `upTo`, at most `limit` */
+  batch(limit: number, after = 0, upTo = Infinity): Promise<StoredEvent[]> {
     return this.run("readonly", (store, decide) => {
-      const rows = store.index(INDEX).getAll(this.name, limit);
-      rows.onsuccess = () => decide(rows.result as StoredEvent[]);
+      const rows: StoredEvent[] = [];
+      decide(rows);
+      const request = store.index(INDEX).openCursor(this.name);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        const id = Number(cursor?.primaryKey);
+        if (!cursor || id > upTo) return;
+        if (id <= after) {
+          cursor.continuePrimaryKey(this.name, after + 1);
+          return;
+        }
+        rows.push(cursor.value as StoredEvent);
+        if (rows.length < limit) cursor.continue();
+      };
     });
   }
 
