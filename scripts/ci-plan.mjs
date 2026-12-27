@@ -1102,9 +1102,11 @@ const jsTestFilters = [jsSeedFilters, devfnExcludeFilters]
 // run every package.
 const runJs = fullJs || jsSelection.size > 0 || declaredDirs.length > 0;
 // Turbo runs only root workspaces, so a folder outside them (a template, an example) is in no part, whatever its scripts.
-const workspacePatterns = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).workspaces.map(globPattern);
-const [jsTestDirs, untestedDirs] = [true, false].map((inWorkspaces) =>
-  testableDirs.filter((dir) => !isDevfnDir(dir) && matchesAny(workspacePatterns, dir) === inWorkspaces).sort(compareStrings));
+// Without a list of workspaces every folder counts, so that none is left out by mistake.
+const { workspaces } = existsSync(path.join(repoRoot, "package.json")) ? JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")) : {};
+const inWorkspaces = (dir) => !workspaces || matchesAny(workspaces.map(globPattern), dir);
+const jsTestDirs = testableDirs.filter((dir) => !isDevfnDir(dir) && inWorkspaces(dir)).sort(compareStrings);
+const untestedDirs = testableDirs.filter((dir) => !isDevfnDir(dir) && !inWorkspaces(dir)).sort(compareStrings);
 const splitJs = fullJs && SPLIT_EVENTS.includes(process.env.GITHUB_EVENT_NAME);
 const partProducts = TEST_PARTS.flatMap((part) => part.products ?? []);
 const namedPartDirs = splitJs ? jsTestDirs.filter((dir) => partProducts.includes(dir.split("/", 1)[0])) : [];
