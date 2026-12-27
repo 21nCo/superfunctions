@@ -15,6 +15,8 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { memoryfn } from "@memoryfn/core";
 
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error("DATABASE_URL is required");
 const client = postgres(connectionString, { prepare: false, max: 5 });
 const database = drizzleAdapter({ db: drizzle(client), dialect: "postgres" });
 const memory = memoryfn({ storage: { kind: "pg", database } });
@@ -34,6 +36,8 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { memoryfn } from "@memoryfn/core";
 import { PostgresAdapter, memories, memoryRelationships } from "@memoryfn/core/storage/pg";
 
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error("DATABASE_URL is required");
 const client = postgres(connectionString, { prepare: false, max: 5 });
 const adapter = new PostgresAdapter(
   drizzle(client, { schema: { memories, memoryRelationships } }),

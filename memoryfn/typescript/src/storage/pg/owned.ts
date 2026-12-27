@@ -6,7 +6,10 @@ import {
 import { capturePostgresJson, PostgresAdapter, sourceOpeners } from './adapter';
 import * as schema from './schema';
 
-function captureScope({ tenantId, containerTags: tags }: MemoryScope): MemoryScope {
+function captureScope(input: MemoryScope): MemoryScope {
+  const { tenantId } = input;
+  requireScope(tenantId, []);
+  const { containerTags: tags } = input;
   // Read by index, as the driver's array encoder does. Validate exactly the tags that will be bound.
   const containerTags = Array.isArray(tags) ? Array.from({ length: tags.length }, (_, index) => tags[index]) : tags;
   requireScope(tenantId, containerTags);

@@ -29,22 +29,31 @@ const parsers = { [types.TIMESTAMPTZ]: text, [types.TIMESTAMP]: text };
 /** A stand-in for a postgres.js client that records every statement and runs it on PGlite. */
 function standIn(server: PGlite) {
   const statements: Array<{ query: string; params: unknown[] }> = [];
+  let ended = false;
+  const checkOpen = () => {
+    if (ended) throw new Error('The postgres client has ended');
+  };
   const connect = (on: Sql, depth = 0): Record<string, unknown> => ({
     options: { parsers: {}, serializers: {} },
     unsafe(query: string, params: unknown[] = []) {
       const run = (rowMode: 'array' | 'object') => {
+        checkOpen();
         statements.push({ query, params });
         return on.query<any>(query, params, { rowMode, parsers }).then(result => result.rows);
       };
       return { then: (...handlers: [any, any]) => run('object').then(...handlers), values: () => run('array') };
     },
-    begin: (operation: (tx: unknown) => Promise<unknown>) => server.transaction(tx => operation(connect(tx, 1))),
+    begin: (operation: (tx: unknown) => Promise<unknown>) => {
+      checkOpen();
+      return server.transaction(tx => operation(connect(tx, 1)));
+    },
     async savepoint(operation: (tx: unknown) => Promise<unknown>) {
+      checkOpen();
       await on.query(`SAVEPOINT s${depth}`);
       try { return await operation(connect(on, depth + 1)); } catch (error) { await on.query(`ROLLBACK TO SAVEPOINT s${depth}`); throw error; }
     },
   });
-  return { statements, client: { ...connect(server), end: vi.fn(async () => {}) } };
+  return { statements, client: { ...connect(server), end: vi.fn(async () => { ended = true; }) } };
 }
 
 let server: PGlite;
@@ -128,9 +137,18 @@ describe('storage.url', () => {
   it('ends a connection that is still opening', async () => {
     const storage = urlStorage();
     const first = storage.getMemory({ ...scope, id: id(1) });
-    await storage.close();
+    const [result] = await Promise.all([first, storage.close()]);
     expect(current.client.end).toHaveBeenCalledTimes(1);
-    expect(await first).toBeNull();
+    expect(result).toBeNull();
+  });
+
+  it('rejects a blank tenant on the first forget before reading tag entries', async () => {
+    const containerTags = ['docs'];
+    Object.defineProperty(containerTags, 0, { get() { throw new Error('tag read'); } });
+    const memory = memoryfn({ storage: { kind: 'pg', url } });
+
+    await expect(memory.forget({ tenantId: ' ', containerTags, id: id(1) })).rejects.toThrow('MEMORY_SCOPE_REQUIRED');
+    expect(open).not.toHaveBeenCalled();
   });
 
   it('works on the input as it was when the first call was made', async () => {
@@ -286,7 +304,11 @@ describe('storage.url', () => {
       ['deleteSource', storage => storage.deleteSource(source)],
       ['transaction', storage => storage.transaction(async tx => {
         await tx.updateMemory({ ...scope, id: id(3), expectedRevision: 1, changes: { content: 'outer', embedding: embedding(6) } });
-        await tx.transaction!(async inner => { await inner.replaceSource({ ...source, contentHash: 'hash-2', chunks }); throw new Error('abort'); }).catch(() => {});
+        const abort = new Error('abort');
+        await expect(tx.transaction!(async inner => {
+          await inner.replaceSource({ ...source, contentHash: 'hash-2', chunks });
+          throw abort;
+        })).rejects.toBe(abort);
         return tx.getMemory({ ...scope, id: id(3) });
       })],
       ['documents', async storage => {
