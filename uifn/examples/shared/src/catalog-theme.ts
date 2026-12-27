@@ -1,5 +1,5 @@
 import { createAppearance, getTheme, themeToVars, type FirstPartyThemeName, type SavedAppearance } from '@uifn/theme';
-import { WORKBENCH_APPEARANCE_REGISTRY, createWorkbenchAppearanceStore, schemeOnlyPolicy } from './workbench-appearance.js';
+import { WORKBENCH_APPEARANCE_REGISTRY, createWorkbenchAppearanceStore } from './workbench-appearance.js';
 
 const CATALOG_THEME_NAMES = {
   light: 'uifn-light',
@@ -46,9 +46,5 @@ export function savedCatalogTheme(): string | undefined {
  * it is. Returns the catalog theme to show, also when it could not be stored.
  */
 export function saveCatalogMode(mode: 'light' | 'dark'): string {
-  const store = createWorkbenchAppearanceStore(undefined, {}, schemeOnlyPolicy(undefined, {}));
-  const saved = store.load();
-  const next: SavedAppearance = { ...saved, scheme: { ...saved?.scheme, mode } };
-  store.save(next);
-  return shownTheme(next);
+  return shownTheme(createWorkbenchAppearanceStore().saveMode(mode));
 }

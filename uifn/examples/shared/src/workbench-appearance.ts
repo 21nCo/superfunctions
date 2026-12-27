@@ -49,6 +49,8 @@ export interface WorkbenchAppearanceStore {
    * lets the user edit is written. Returns false when they could not be stored.
    */
   save(appearance: SavedAppearance): boolean;
+  /** Saves only the mode on the Workbench profile, even if another profile is selected. Returns the choices to show. */
+  saveMode(mode: 'light' | 'dark'): SavedAppearance;
 }
 
 /** The page's initial choices: a saved appearance wins, and the query applies only while nothing has been saved. */
@@ -193,6 +195,17 @@ export function createWorkbenchAppearanceStore(
     return { draft, profiles: createProfileStore(draft, { ...registry, createId: () => WORKBENCH_PROFILE_ID }) };
   }
 
+  /** Replace and select the Workbench row in memory, then write the complete change once. */
+  function persistProfile(draft: AppearanceProfileStorage, profiles: AppearanceProfileStore, choices: SavedAppearance): boolean {
+    profiles.remove(WORKBENCH_PROFILE_ID);
+    profiles.select(saveProfile(profiles, resolveAppearance(policy, choices, defaults).value).id);
+    const next = draft.get(APPEARANCE_PROFILE_STORAGE_KEY);
+    // The profile store does not rewrite a value from a newer schema version.
+    if (!profiles.lastPersistenceSucceeded || typeof next !== 'string') return false;
+    const result: unknown = storage.set(APPEARANCE_PROFILE_STORAGE_KEY, next);
+    return result !== false;
+  }
+
   return {
     load() {
       const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
@@ -211,24 +224,31 @@ export function createWorkbenchAppearanceStore(
       try {
         const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
         if (stored === undefined) return false;
-        // Replacing the profile takes several store changes. Make them in memory and write the result once, so a
-        // failed or interrupted save leaves the previous choices in place.
         const { draft, profiles } = openDraft(stored);
         const latest = readSaved(profiles, stored);
         // The first save also stores the choices seeded from the query, but only on the axes this page lets the user edit.
         const choices = mergeChanges(latest ?? {}, appearance, latest ? unsaved : editableAxes(pagePolicy));
-        profiles.remove(WORKBENCH_PROFILE_ID);
-        profiles.select(saveProfile(profiles, resolveAppearance(policy, choices, defaults).value).id);
-        const next = draft.get(APPEARANCE_PROFILE_STORAGE_KEY);
-        // The profile store does not rewrite a value from a newer schema version.
-        if (!profiles.lastPersistenceSucceeded || typeof next !== 'string') return false;
-        const result: unknown = storage.set(APPEARANCE_PROFILE_STORAGE_KEY, next);
-        if (result === false) return false;
+        if (!persistProfile(draft, profiles, choices)) return false;
         unsaved.clear();
         return true;
       } catch {
         return false;
       }
+    },
+    saveMode(mode) {
+      const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
+      const { draft, profiles } = openDraft(stored);
+      const workbench = profiles.list().find(({ id }) => id === WORKBENCH_PROFILE_ID);
+      const saved = workbench?.appearance ?? readSaved(profiles, stored);
+      const choices: SavedAppearance = { ...saved, scheme: { ...saved?.scheme, mode } };
+      if (stored !== undefined) {
+        try {
+          persistProfile(draft, profiles, choices);
+        } catch {
+          // The toggle still updates the current page when storage fails.
+        }
+      }
+      return choices;
     },
   };
 }

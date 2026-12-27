@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   APPEARANCE_PROFILE_STORAGE_KEY,
   appearanceBootScript,
+  createLocalStorageProfileStorage,
+  createProfileStore,
   definePolicy,
   getTheme,
   parseAppearance,
@@ -283,5 +285,25 @@ describe('catalog theme', () => {
     expect(saveCatalogMode('dark')).toBe('dark');
     const { appearance } = parseAppearance('{}', WORKBENCH_APPEARANCE_REGISTRY);
     expect(storedAppearance()).toEqual({ ...appearance, scheme: { ...appearance.scheme, mode: 'dark' } });
+  });
+
+  it.each([null, 'other'])('preserves the inactive Workbench choices when the selected profile is %s', (activeId) => {
+    const settings = createWorkbenchAppearanceStore();
+    settings.save({
+      scheme: { mode: 'light', light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' },
+      shape: 'round', typeface: 'mono', density: 'compact', size: 1.125,
+    });
+    const saved = settings.active()!;
+    const storage = createLocalStorageProfileStorage();
+    const profiles = createProfileStore(storage, { ...WORKBENCH_APPEARANCE_REGISTRY, createId: () => 'other' });
+    const other = profiles.save('Other', parseAppearance('{}', WORKBENCH_APPEARANCE_REGISTRY).appearance);
+    profiles.select(activeId);
+
+    expect(saveCatalogMode('dark')).toBe('high-contrast-dark');
+
+    const updated = createProfileStore(storage, WORKBENCH_APPEARANCE_REGISTRY);
+    expect(updated.active?.id).toBe('uifn-workbench');
+    expect(updated.active?.appearance).toEqual({ ...saved, scheme: { ...saved.scheme, mode: 'dark' } });
+    expect(updated.list().find(({ id }) => id === other.id)).toEqual(other);
   });
 });
