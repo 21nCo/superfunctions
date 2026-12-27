@@ -2,6 +2,8 @@
 
 <!-- region:intro -->
 DevFn is the local-development counterpart to HostFn: a portable command contract for native application processes, Docker-backed infrastructure, deterministic worktree identity, machine-local port leases, readiness, logs, diagnostics, and stable `.localhost` URLs.
+
+**Status:** stable. The packages are 0.x, so a minor release can change the manifest and commands.
 <!-- endregion:intro -->
 
 ## Packages
