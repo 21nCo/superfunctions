@@ -164,7 +164,7 @@ describe('AuthFn gateway protected routes', () => {
   it('serves every other path as a gateway without protected routes', async () => {
     const paths = [
       '/auth/session', '/auth/..%2fv1/notes', '/auth//v1/notes', '/environment', '/.well-known/x', '/v1/other',
-      '/v2//x', '/a%2fb'
+      '/v2//x', '/a%2fb', '/files/what%3F.txt'
     ];
     const answers = async (gateway: ReturnType<typeof createGateway>) => {
       cells = [];
@@ -174,7 +174,7 @@ describe('AuthFn gateway protected routes', () => {
     };
     const protectedGateway = createGateway({});
     expect(await answers(protectedGateway)).toEqual(await answers(createGateway()));
-    expect(cells).toHaveLength(6);
+    expect(cells).toHaveLength(7);
     expect(received).toEqual([]);
   });
 
@@ -209,7 +209,7 @@ describe('AuthFn gateway protected routes', () => {
 
   it('leaves a path with an encoded slash alone when no reading fits a declaration', async () => {
     const gateway = createGateway({ routes: [{ path: '/*', backend: 'notes' }, { path: '/v1/*/admin', backend: 'notes' }, NOTES] });
-    for (const path of ['/assets/acme%2Flogo.svg', '/v1/admin%2Fx', '/archive/v1%2Fnotes', '/files/what%3F.txt', '/%E2%84%AA/x', '/%2F%2F127.0.0.1/v1/notes', '/v1/old/notes%2F1']) expect(await (await send(gateway, path)).text()).toBe('from cell');
+    for (const path of ['/assets/acme%2Flogo.svg', '/v1/admin%2Fx', '/archive/v1%2Fnotes', '/%E2%84%AA/x', '/%2F%2F127.0.0.1/v1/notes', '/v1/old/notes%2F1']) expect(await (await send(gateway, path)).text()).toBe('from cell');
     expect(received).toEqual([]);
     cells = [];
     for (const path of ['/acme%2Flogo.svg', '/x/..%2flogo.svg', '/v1//admin', '/v1/x%2Fadmin%2Fy/admin', '/x/..%2fv1/notes']) {

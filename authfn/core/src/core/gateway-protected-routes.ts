@@ -203,8 +203,8 @@ function invalid(problem: string): AuthFnConfigError {
  * one trailing slash, so a spelling a lenient backend takes for the route is the route.
  * `ambiguous` marks a path backends split or resolve differently; `names` is null when it has
  * control characters or too many layers of encoding to read. `fewest` is the least number of
- * segments a backend can see in it: 0 when a `..`, a
- * parameter, `?` or `#` can take names out of it. With `fold`, non-ASCII letters are replaced too.
+ * segments a backend can see in it: 0 when a `..`, a parameter, `?` or `#` can take names out of
+ * it. With `fold`, non-ASCII letters are replaced too.
  */
 function readPath(pathname: string, fold: boolean): { names: string[] | null; ambiguous: boolean; fewest: number } {
   const names: string[] = [];
