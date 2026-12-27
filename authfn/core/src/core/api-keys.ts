@@ -1105,12 +1105,17 @@ async function refuseApiKey(
  */
 export function askInTime<T>(ask: () => Promise<T>, message: string, timeoutMs = AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS): Promise<T> {
   return keepRowOutOfErrors(async () => {
+    const lateError = () => Object.assign(new Error(), { code: 'ETIMEDOUT' });
+    const start = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), timeoutMs);
+      timer = setTimeout(() => reject(lateError()), timeoutMs);
     });
     try {
-      return await Promise.race([ask(), timedOut]);
+      const answer = await Promise.race([ask(), timedOut]);
+      // Code that blocks the process also holds up the timer.
+      if (performance.now() - start >= timeoutMs) throw lateError();
+      return answer;
     } finally {
       clearTimeout(timer);
     }

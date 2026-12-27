@@ -365,13 +365,26 @@ describe('AuthFn gateway key admission', () => {
       expect(write).not.toHaveBeenCalled();
     });
 
-    it('forwards nothing when the process was blocked past the time limit', async () => {
+    it.each<[string, (block: (ms: number) => void) => Partial<AuthFnRuntimeConfig>]>([
+      ['the lookup for 5 seconds', (block) => ({
+        database: Object.assign(Object.create(config.database), {
+          findOne: (params: never) => { block(5_000); return config.database.findOne(params); }
+        })
+      })],
+      ['the step for 3 seconds', (block) => ({ apiKeyAdmission: () => { block(3_000); return { code: 'admitted' }; } })]
+    ])('forwards nothing when %s blocked the process, which also stops the timers', async (_label, changes) => {
       const { secret } = await issue();
-      let blocked = 0;
-      const clock = vi.spyOn(performance, 'now').mockImplementation(() => blocked);
-      const send = createGateway({ apiKeyAdmission: () => { blocked = AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS; return { code: 'admitted' }; } });
+      let elapsed = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+      const send = createGateway(changes((ms) => { elapsed = ms; }));
       const response = await send('/v1/notes/1', bearer(secret)).finally(() => clock.mockRestore());
       expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
+    });
+
+    it('hides the error of a config that cannot be read', async () => {
+      const host = Object.create(config, { namespace: { get: () => { throw new AuthFnRateLimitedError('internal text', { host: '10.0.0.7' }); } } });
+      const send = createGateway({}, undefined, createAuthFnGatewayKeyAdmission(host));
+      expect(await refused(await send('/v1/notes/1', bearer('ak_test-unknown-key')), 500, ['10.0.0.7'])).toEqual(UNVERIFIED);
     });
 
     it('does not read the body of a refused request', async () => {
@@ -382,6 +395,16 @@ describe('AuthFn gateway key admission', () => {
       await refused(response, 401);
       expect([pull.mock.calls.length, cancel.mock.calls.length]).toEqual([0, 1]);
     });
+  });
+
+  it('reads the headers to drop and the scope once', async () => {
+    const names = Object.defineProperty([''], 0, { get: vi.fn(() => 'x-other').mockReturnValueOnce('authorization') });
+    await createGateway({}, undefined, () => ({ admitted: true, dropHeaders: names }))('/v1/notes/1', bearer('test-api-token'));
+    expect(received[0]!.headers.authorization).toBeUndefined();
+
+    const tenant = { type: 'tenant', userId: ada, externalIdentity: 'org_one' };
+    const options = Object.defineProperty({}, 'rootScope', { enumerable: true, get: vi.fn(() => tenant).mockReturnValueOnce(undefined as never) });
+    expect(() => createAuthFnGatewayKeyAdmission(config, options)).toThrow(AuthFnConfigError);
   });
 
   it.each(['authorization', ['authorization:'], [' authorization'], [undefined], new Array(1), null])('refuses a request when the headers to drop are %j', async (dropHeaders) => {

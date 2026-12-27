@@ -52,7 +52,7 @@ export function createAuthFnGatewayKeyAdmission(
   config: VerifierConfig & Pick<AuthFnRuntimeConfig, 'apiKeyRateLimit'>,
   options: AuthFnGatewayKeyAdmissionOptions = {}
 ): AuthFnGatewayAdmission {
-  const { headers = ['authorization'], rootScope = { type: 'installation' }, ...unknown } = options;
+  const { headers = ['authorization'], rootScope: given, ...unknown } = options;
   if (Object.keys(unknown).length > 0) throw invalid('takes only headers and rootScope');
   if (typeof config?.database?.findOne !== 'function') throw invalid('needs the database that holds the keys');
   // Kept from here on, so that limits cannot stop applying while the gateway runs.
@@ -70,43 +70,39 @@ export function createAuthFnGatewayKeyAdmission(
   // `x-request-id`, for one, is logged and sent back.
   if (names.some(isGatewayRequestHeader)) throw invalid('cannot read a key from a header the gateway sets or removes');
   // A tenant that was looked up and not found must not open the whole installation.
-  if ('rootScope' in options && options.rootScope === undefined) throw invalid('needs rootScope to be left out or set');
+  if (given === undefined && 'rootScope' in options) throw invalid('needs rootScope to be left out or set');
+  let rootScope: RootApiKeyScope = { type: 'installation' };
   try {
-    assertRootApiKeyScope(rootScope);
+    if (given !== undefined) {
+      assertRootApiKeyScope(given);
+      rootScope = { ...given };
+      assertRootApiKeyScope(rootScope);
+    }
   } catch {
     throw invalid('needs rootScope to be the installation or one tenant');
   }
   // Fixed here, so nothing in a request can choose whose keys are accepted.
-  const verifier = { keyId: AUTHFN_GATEWAY_VERIFIER_ID, rootScope: { ...rootScope } };
+  const verifier = { keyId: AUTHFN_GATEWAY_VERIFIER_ID, rootScope };
 
   return async ({ request }) => {
     const key = readKey(request.headers, names);
     // The same answer as for an unknown key.
     if (key === null) throw new AuthFnUnauthenticatedError();
     const start = performance.now();
-    // Code that blocks the process also holds up the timer of `askInTime`.
-    const assertInTime = (needed = 0) => {
-      if (performance.now() - start + needed >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
-    };
-    // Read by name: a spread would lose a namespace that the config inherits.
-    const { database, namespace, scopes, observability, apiKeyVerificationCache } = config;
-    const timed = {
-      database, namespace, scopes, observability, apiKeyVerificationCache,
-      // The step starts only while all of its own time still fits, so a refused request cannot use up the key's limit later.
-      apiKeyAdmission: apiKeyAdmission && ((check: Parameters<typeof apiKeyAdmission>[0]) => {
-        assertInTime(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
-        return apiKeyAdmission(check);
-      })
-    } satisfies Record<keyof VerifierConfig, unknown>;
-    const verification = await askInTime(
-      async () => {
-        const answer = await verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request) });
-        assertInTime();
-        return answer;
-      },
-      'The API key could not be verified',
-      AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS
-    );
+    const verification = await askInTime(() => {
+      // Read by name: a spread would lose a namespace that the config inherits.
+      const { database, namespace, scopes, observability, apiKeyVerificationCache } = config;
+      const timed = {
+        database, namespace, scopes, observability, apiKeyVerificationCache,
+        // The step starts only while all of its own time still fits, so that it does not go on counting for a refused request.
+        apiKeyAdmission: apiKeyAdmission && ((check: Parameters<typeof apiKeyAdmission>[0]) => {
+          const left = AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS - (performance.now() - start);
+          if (left <= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
+          return apiKeyAdmission(check);
+        })
+      } satisfies Record<keyof VerifierConfig, unknown>;
+      return verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request) });
+    }, 'The API key could not be verified', AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
     if (verification.code !== 'allowed') throw refusalOf(verification);
     return { admitted: true, dropHeaders: names };
   };

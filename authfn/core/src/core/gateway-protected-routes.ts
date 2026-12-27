@@ -120,10 +120,11 @@ export function createProtectedRouteHandler(
       if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
       const decision = await admit({ request: new Request(request.url, { method, headers }), route });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
-      const { dropHeaders = [] } = decision;
+      const { dropHeaders: named = [] } = decision;
+      // One copy, checked and used: it has no holes, which `every` would skip, and cannot change in between.
+      const dropHeaders: unknown[] | null = Array.isArray(named) ? [...named] : null;
       // Anything else would send on a header the backend must not get.
-      // The copy has no holes, which `every` would skip.
-      if (!Array.isArray(dropHeaders) || ![...dropHeaders].every((name) => typeof name === 'string' && HEADER_NAME.test(name))) {
+      if (!dropHeaders?.every((name): name is string => typeof name === 'string' && HEADER_NAME.test(name))) {
         throw new TypeError('dropHeaders must be a list of header names');
       }
       headers = withoutHeaders(headers, dropHeaders.map(plainHeader));
