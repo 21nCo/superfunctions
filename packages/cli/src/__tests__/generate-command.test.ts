@@ -12,6 +12,10 @@ import { AUTHFN_SCHEMA_VERSION } from '../../../../authfn/core/src/schema.js';
 import { createOAuthProviderSchema } from '../../../../authfn/oauth-provider/src/store.js';
 import { integer, pgSchema, pgTable, text } from 'drizzle-orm/pg-core';
 import { integer as sqliteInteger, sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
+import { drizzle as sqliteDrizzle } from 'drizzle-orm/better-sqlite3';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { FileMigrationProvider, Kysely, Migrator, PostgresDialect, type KyselyPlugin } from 'kysely';
 import { createPendingMigration } from '../commands/generate.js';
 import type { AdapterConfig } from '../index.js';
@@ -58,7 +62,6 @@ const authFnApiKeyTable = {
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
 const trackerName = '_superfunctions_schema_versions';
-const sqlite = await import('node:sqlite').catch(() => undefined);
 let postgresAdapter: AdapterConfig | undefined;
 vi.mock('../utils/config.js', async (importOriginal) => {
   const config = await importOriginal<typeof import('../utils/config.js')>();
@@ -354,12 +357,12 @@ describe('generate-migration AuthFn v4 preflight', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  describe.skipIf(!sqlite)('SQLite AuthFn v4 upgrade target', () => {
+  describe('SQLite AuthFn v4 upgrade target', () => {
     const sqliteToken = sqliteTable(tokenTable, { id: sqliteText('id').primaryKey() });
     const sqliteTracker = sqliteTable(trackerName, { namespace: sqliteText('namespace').primaryKey(), version: sqliteInteger('version') });
 
-    function sqliteFixture({ version = 3, adapterSeesTracker = true, withAll = true } = {}) {
-      const db = new sqlite!.DatabaseSync(':memory:');
+    function sqliteFixture({ version = 3, adapterSeesTracker = true, filename = ':memory:' } = {}) {
+      const db = new DatabaseSync(filename);
       if (version > 0) {
         db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
           INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', ${version});
@@ -377,9 +380,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         dialect: 'sqlite',
         adapter: { initialize, getSchemaVersion: async (namespace: string) => namespace === authNamespace && adapterSeesTracker ? read() : 0 },
         // better-sqlite3's Database has prepare() but no all().
-        rawConnection: withAll
-          ? { prepare: (sql: string) => db.prepare(sql), all: (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params as []) }
-          : { prepare: (sql: string) => db.prepare(sql) },
+        rawConnection: { prepare: (sql: string) => db.prepare(sql) },
         close,
       });
       return { db, read, catalog: () => JSON.stringify(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all()) };
@@ -411,7 +412,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     });
 
     it('generates the verified v3-to-v4 upgrade, previews it in a dry run, and the file applies once', async () => {
-      const { db, read } = sqliteFixture({ withAll: false });
+      const { db, read } = sqliteFixture();
       try {
         // Generic introspection reads every table, including one whose name needs quoting.
         db.exec('CREATE TABLE "test order-items" (id TEXT)');
@@ -474,9 +475,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
-    it('generates the fresh-install migration for a genuine fresh install', async () => {
-      const { db, read } = sqliteFixture({ version: 0 });
+    it.each(['the prepare-only fixture', 'the real Drizzle adapter on a file'])('generates the fresh-install migration with %s', async (scenario) => {
+      const filename = scenario === 'the real Drizzle adapter on a file' ? path.join(testDir, 'fresh.sqlite') : ':memory:';
+      const { db, read } = sqliteFixture({ version: 0, filename });
+      let driver: Database.Database | undefined;
       try {
+        if (filename !== ':memory:') {
+          driver = new Database(filename, { fileMustExist: true });
+          const adapter = drizzleAdapter({ db: sqliteDrizzle(driver), dialect: 'sqlite', schemaVersionsTable: sqliteTracker });
+          await expect(adapter.getSchemaVersion(authNamespace)).rejects.toThrow();
+          connect.mockResolvedValue({ adapter, dialect: 'sqlite', rawConnection: driver, close });
+        }
         const { stdout, stderr } = await runCli({ mixed: false });
         expect(stderr).toBe('');
         expect(process.exitCode).toBeUndefined();
@@ -488,6 +497,29 @@ describe('generate-migration AuthFn v4 preflight', () => {
         db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT)`);
         db.exec(content);
         expect(read()).toBe(4);
+      } finally {
+        driver?.close();
+        db.close();
+      }
+    });
+
+    it.each([
+      { message: 'test version tracker read denied', version: 0 },
+      { message: 'no such table: unrelated_table', version: 0 },
+      { message: `no such table: ${trackerName}`, version: 3 },
+    ])('refuses a failed version read ($message) with physical version $version', async ({ message, version }) => {
+      const { db, catalog, read } = sqliteFixture({ version });
+      try {
+        const connection = await connect.getMockImplementation()!();
+        connection.adapter.getSchemaVersion = vi.fn().mockRejectedValue(Object.assign(new Error(message), { code: 'SQLITE_ERROR' }));
+        const before = catalog();
+        const { stdout, stderr } = await runCli({ mixed: false });
+        expect(stderr).toContain(message);
+        expect(process.exitCode).toBe(1);
+        expect(stdout).not.toMatch(/File:|Introspecting/);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(read()).toBe(version);
+        expect(catalog()).toBe(before);
       } finally {
         db.close();
       }

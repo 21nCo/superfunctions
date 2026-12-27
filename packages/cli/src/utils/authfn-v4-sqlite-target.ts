@@ -1,5 +1,8 @@
 import type { AdapterConfig } from '../index.js';
-import { drizzleRegistryKey, SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel } from './adapter-helper.js';
+import {
+  drizzleModelDefinition, drizzleRegistryKey, drizzleTableIdentifiers,
+  SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel,
+} from './adapter-helper.js';
 import { OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL } from './authfn-marker-schema.js';
 
 export interface SQLiteLocation { schema: string; name: string; exists: boolean }
@@ -29,6 +32,31 @@ export function sqliteQuery(db: any) {
   };
 }
 
+function invalidDrizzleIdentifier(config: AdapterConfig['drizzle']): string | undefined {
+  const tracker = drizzleTableIdentifiers(drizzleModelDefinition(config, SCHEMA_VERSIONS_MODEL));
+  const token = drizzleTableIdentifiers(drizzleModelDefinition(config, OAUTH_TOKEN_MODEL));
+  const identifiers = {
+    'token table': token.table,
+    'retirement marker column': token.columns?.placementRetiredIndexId?.name,
+    [`${OAUTH_MARKER_COLUMN} column`]: token.columns?.[OAUTH_MARKER_COLUMN]?.name,
+    'schema version tracker table': tracker.table,
+    'tracker namespace column': tracker.columns?.namespace?.name,
+    'tracker version column': tracker.columns?.version?.name,
+  };
+  for (const [label, name] of Object.entries(identifiers)) {
+    if (typeof name === 'string' && (name.includes('"') || name.includes('\0'))) {
+      return `the Drizzle ${label} ${JSON.stringify(name)} contains a double quote or NUL`;
+    }
+  }
+  return undefined;
+}
+
+function isMissingDrizzleTracker(error: Error, table: string): boolean {
+  // Drizzle can wrap the SQLite driver error in a query error.
+  return [error, error.cause].some((cause) => cause instanceof Error && 'code' in cause &&
+    (cause.code === 'SQLITE_ERROR' || cause.code === 'ERR_SQLITE_ERROR') && cause.message === `no such table: ${table}`);
+}
+
 /**
  * Resolve, from the live catalog, the persistent token table, retirement marker column and
  * schema-version tracker the runtime adapter uses for an AuthFn namespace, and read the
@@ -36,34 +64,15 @@ export function sqliteQuery(db: any) {
  * namespace with no recorded version already has a table the runtime adapter would use.
  */
 export async function resolveSQLiteAuthFnTarget(
-  connection: unknown, adapter: AdapterConfig, library: SQLiteLibrary, adapterVersion: number,
+  connection: unknown, adapter: AdapterConfig, library: SQLiteLibrary, adapterVersion: number | Error,
 ): Promise<SQLiteAuthFnTarget> {
-  const query = sqliteQuery(connection);
-  const databases: Array<{ seq: number; name: string; file: string }> = await query('PRAGMA database_list');
-  const order = ['temp', 'main', ...databases.filter(({ seq }) => Number(seq) > 1)
-    .sort((a, b) => Number(a.seq) - Number(b.seq)).map(({ name }) => name)];
-  // Statement pragmas cannot be shadowed by a table named like a table-valued pragma function.
-  const relations: Relation[] = await query('PRAGMA table_list');
   const refuse = (reason: string): never => {
     throw new Error(`Cannot resolve the SQLite AuthFn upgrade target for ${library.namespace}: ${reason}.`);
   };
-  // Name resolution as SQLite does it: TEMP first, then main, then attached databases in order.
-  // A qualified reference (Prisma always uses main) is not shadowed by TEMP.
-  const resolve = (label: string, name: string, schema?: string): SQLiteLocation => {
-    const matches = relations.filter((relation) => foldSQLite(relation.name) === foldSQLite(name));
-    const requested = schema === undefined ? undefined : order.find((entry) => foldSQLite(entry) === foldSQLite(schema));
-    // A reference to a database that is not attached can never be read, by the adapter or here.
-    if (schema !== undefined && requested === undefined) refuse(`the ${label} ${schema}.${name} is in database ${schema}, which is not attached`);
-    const shadow = requested === undefined && matches.find((relation) => relation.schema === 'temp');
-    if (shadow) refuse(`TEMP ${shadow.type} temp.${shadow.name} shadows the ${label} ${name}`);
-    const hit = (requested ? [requested] : order).flatMap((database) => matches.filter((relation) => relation.schema === database))[0];
-    if (!hit) return { schema: requested ?? 'main', name, exists: false };
-    if (hit.type !== 'table') refuse(`the ${label} ${hit.schema}.${hit.name} is a ${hit.type}, not an ordinary table`);
-    if (hit.schema !== 'main' && !databases.find((database) => database.name === hit.schema)?.file) {
-      refuse(`the ${label} ${hit.schema}.${hit.name} is not in a persistent database`);
-    }
-    return { schema: hit.schema, name: hit.name, exists: true };
-  };
+  if (adapter.type === 'drizzle') {
+    const invalid = invalidDrizzleIdentifier(adapter.drizzle);
+    if (invalid) refuse(invalid);
+  }
   const mapping = (model: string, exactKey?: boolean): SQLitePhysicalModel | undefined => {
     try {
       return sqlitePhysicalModel(adapter, model, exactKey);
@@ -76,7 +85,38 @@ export async function resolveSQLiteAuthFnTarget(
   const qualifier = adapter.type === 'prisma' ? 'main' : undefined;
   const [trackerDatabase, trackerTable] = adapter.type === 'kysely'
     ? kyselyTable(adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL) : [qualifier, trackerModel?.table ?? SCHEMA_VERSIONS_MODEL];
+  const missingTracker = adapterVersion instanceof Error ? adapterVersion : undefined;
+  if (missingTracker && (adapter.type !== 'drizzle' || !trackerModel || !isMissingDrizzleTracker(missingTracker, trackerTable))) {
+    throw missingTracker;
+  }
+
+  const query = sqliteQuery(connection);
+  const databases: Array<{ seq: number; name: string; file: string }> = await query('PRAGMA database_list');
+  const order = ['temp', 'main', ...databases.filter(({ seq }) => Number(seq) > 1)
+    .sort((a, b) => Number(a.seq) - Number(b.seq)).map(({ name }) => name)];
+  // Statement pragmas cannot be shadowed by a table named like a table-valued pragma function.
+  const relations: Relation[] = await query('PRAGMA table_list');
+  // Name resolution as SQLite does it: TEMP first, then main, then attached databases in order.
+  // A qualified reference (Prisma always uses main) is not shadowed by TEMP.
+  const resolve = (label: string, name: string, schema?: string): SQLiteLocation => {
+    const matches = relations.filter((relation) => foldSQLite(relation.name) === foldSQLite(name));
+    const requested = schema === undefined ? undefined : order.find((entry) => foldSQLite(entry) === foldSQLite(schema));
+    // A reference to a database that is not attached can never be read, by the adapter or here.
+    if (schema !== undefined && requested === undefined) refuse(`the ${label} ${schema}.${name} is in database ${schema}, which is not attached`);
+    const shadow = requested === undefined && matches.find((relation) => relation.schema === 'temp');
+    if (shadow) refuse(`TEMP ${shadow.type} temp.${shadow.name} shadows the ${label} ${name}`);
+    const hit = (requested === undefined ? order : [requested]).flatMap((database) => matches.filter((relation) => relation.schema === database))[0];
+    if (hit && hit.type !== 'table') refuse(`the ${label} ${hit.schema}.${hit.name} is a ${hit.type}, not an ordinary table`);
+    const database = hit?.schema ?? requested ?? 'main';
+    const table = hit?.name ?? name;
+    if (database !== 'main' && !databases.find((entry) => entry.name === database)?.file) {
+      refuse(`the ${label} ${database}.${table} is not in a persistent database`);
+    }
+    return { schema: database, name: table, exists: hit !== undefined };
+  };
+
   const trackerLocation = resolve('schema version tracker', trackerTable, trackerDatabase);
+  if (missingTracker && trackerLocation.exists) throw missingTracker;
   const trackerColumns: Array<{ name: string; hidden: unknown }> = trackerLocation.exists
     ? await query(`PRAGMA ${quote(trackerLocation.schema)}.table_xinfo(${quote(trackerLocation.name)})`) : [];
   const declared = (column: string) => trackerColumns.find(({ name, hidden }) => foldSQLite(name) === foldSQLite(column) && Number(hidden) === 0)?.name;
@@ -94,9 +134,10 @@ export async function resolveSQLiteAuthFnTarget(
     // An undeclared name such as rowid would read SQLite's implicit row ID instead of a stored version.
     const missing = [tracker.namespace, tracker.version].find((column) => !declared(column));
     if (missing) refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no declared column ${missing}`);
-    let rows: Array<{ version: unknown }> = [];
+    let rows: Array<{ version: unknown; storage_class: string }> = [];
     try {
-      rows = await query(`SELECT ${quote(tracker.version)} AS version FROM ${quote(tracker.schema)}.${quote(tracker.name)} WHERE ${quote(tracker.namespace)} = ?`, [library.namespace]);
+      const column = quote(tracker.version);
+      rows = await query(`SELECT ${column} AS version, typeof(${column}) AS storage_class FROM ${quote(tracker.schema)}.${quote(tracker.name)} WHERE ${quote(tracker.namespace)} = ?`, [library.namespace]);
     } catch (error) {
       refuse(`cannot read the schema version tracker ${tracker.schema}.${tracker.name} (${(error as Error).message})`);
     }
@@ -105,11 +146,11 @@ export async function resolveSQLiteAuthFnTarget(
     version = rows.length ? Number(stored) : 0;
     // Only an INTEGER value is a version: Number() would also turn a NULL, text or BLOB into one.
     // A row at 0, as a reverted fresh install leaves it, means not installed.
-    if (rows.length && ((typeof stored !== 'number' && typeof stored !== 'bigint') || !Number.isSafeInteger(version) || version < 0)) {
-      refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records an invalid version (${String(rows[0].version)})`);
+    if (rows.length && (rows[0].storage_class !== 'integer' || (typeof stored !== 'number' && typeof stored !== 'bigint') || !Number.isSafeInteger(version) || version < 0)) {
+      refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records an invalid version (${String(stored)}) with SQLite storage class ${rows[0].storage_class}`);
     }
   }
-  if (version !== Number(adapterVersion)) {
+  if (version !== (missingTracker ? 0 : Number(adapterVersion))) {
     refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records v${version}, but the adapter reads v${adapterVersion}. ` +
       'Configure the adapter to use the tracker that holds the AuthFn version');
   }

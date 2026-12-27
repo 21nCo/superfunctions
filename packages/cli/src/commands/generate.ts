@@ -51,7 +51,7 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
-import { resolveSQLiteAuthFnTarget, sqliteQuery, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
+import { resolveSQLiteAuthFnTarget, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
 import { assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
@@ -290,8 +290,7 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    // better-sqlite3 and Prisma clients have no all(); read through the shared SQLite query helper.
-    return introspectSQLite({ all: sqliteQuery(rawConn) });
+    return introspectSQLite(rawConn);
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }
@@ -551,10 +550,13 @@ export async function generateMigrations(
       }
       if (connection.dialect === 'sqlite' && isAuthFn(lib)) {
         // Read the version from the tracker the adapter uses, and refuse before any planning or output.
-        const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
+        const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace).catch((error: unknown) => {
+          // Only the SQLite Drizzle resolver can confirm that a tracker read failed because the table is absent.
+          if (config.adapter.type === 'drizzle' && error instanceof Error) return error;
+          throw error;
+        }); // NOSONAR S9382: Read versions on the shared connection in order.
         // A target below v4 needs only the fresh-install checks; its upgrades plan as before, from this version.
-        preflightVersions.set(lib, Number(adapterVersion));
-        if (needsAuthFnMarker(lib, 0) || Number(adapterVersion) === 0) {
+        if (adapterVersion instanceof Error || needsAuthFnMarker(lib, 0) || Number(adapterVersion) === 0) {
           // A fallback schema is never planned, so its tables must not stop the other libraries; its tracker is still checked.
           const library = lib.pluginDiscoveryError === undefined ? lib : { ...lib, tables: [] };
           const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, library, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
@@ -566,6 +568,8 @@ export async function generateMigrations(
             }
             sqliteTargets.set(lib, target);
           }
+        } else {
+          preflightVersions.set(lib, Number(adapterVersion));
         }
       }
       if (lib.pluginDiscoveryError !== undefined) {

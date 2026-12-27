@@ -5,8 +5,10 @@
 
 import { createHash } from 'node:crypto';
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
-import type { AdapterConfig, PrismaConfig } from '../index.js';
+import type { AdapterConfig, DrizzleConfig, PrismaConfig } from '../index.js';
+import { drizzleModelDefinition, drizzleRegistryKey, prismaDelegateModel, SCHEMA_VERSIONS_MODEL } from './adapter-helper.js';
 import type { PostgresMarkerCatalog, PostgresSchemaObject } from './authfn-marker-schema.js';
+import { sqliteQuery } from './authfn-v4-sqlite-target.js';
 
 export interface DatabaseColumn {
   dialect?: 'postgres' | 'mysql' | 'sqlite';
@@ -258,11 +260,9 @@ function prismaPostgresDatasourceSchema(client: any): string | undefined {
 
 function prismaPostgresModel(config: PrismaConfig | undefined, delegate: string | undefined) {
   const client = config?.prisma;
-  if (!delegate || !client?.[delegate]) return undefined;
-  const model = Object.entries<any>(client._runtimeDataModel?.models ?? {}).find(([name]) =>
-    name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
+  const model = prismaDelegateModel(client, delegate);
   if (!model) return undefined;
-  const [name, definition] = model;
+  const { name, definition } = model;
   const source = client._engineConfig?.inlineSchema;
   // Some generated clients prune @@schema from the runtime model. Use a datasource
   // default only with positive evidence that it applies to this model.
@@ -272,7 +272,7 @@ function prismaPostgresModel(config: PrismaConfig | undefined, delegate: string 
   const usesDefault = definition.schema == null && (source === undefined ? definition.schema === null : singleSchemaSource);
   return {
     table: definition.dbName ?? name,
-    schema: usesDefault ? prismaPostgresDatasourceSchema(client) : definition.schema,
+    schema: usesDefault ? prismaPostgresDatasourceSchema(client) : definition.schema ?? undefined,
     fields: definition.fields,
   };
 }
@@ -291,7 +291,7 @@ async function postgresTrackerDefinition(config: AdapterConfig) {
     if (!label.includes(' as ') && names.length === 2) [schema, table] = names.map((name) => name.trim());
   } else if (config.type === 'drizzle' && config.drizzle?.schemaVersionsTable) {
     const { getTableConfig } = await import('drizzle-orm/pg-core');
-    const definition = config.drizzle.schemaVersionsTable;
+    const definition = drizzleModelDefinition(config.drizzle, SCHEMA_VERSIONS_MODEL);
     ({ schema, name: table } = getTableConfig(definition));
     namespace = definition.namespace.name;
     version = definition.version.name;
@@ -625,21 +625,25 @@ export async function introspectPostgresMigrationTables(
 }
 
 async function drizzlePostgresModel(
-  registry: Record<string, unknown>, { name, model, namespace }: PostgresMigrationTable, schema: string, required: boolean, token: boolean,
+  config: DrizzleConfig, { name, model, namespace }: PostgresMigrationTable, schema: string, required: boolean, token: boolean,
 ) {
   const { is } = await import('drizzle-orm');
   const { getTableConfig, PgTable } = await import('drizzle-orm/pg-core');
+  const registry = config.schema ?? {};
+  const runtimeKey = drizzleRegistryKey(config, model);
   const isNamespaced = (key: string) => key.endsWith(model) && key.slice(0, -model.length).includes('default');
-  const definition = registry[model];
-  if (Object.hasOwn(registry, model) && is(definition, PgTable)) {
+  const definition = drizzleModelDefinition(config, model);
+  if (is(definition, PgTable)) {
     const table = getTableConfig(definition);
-    // Drizzle's factory uses the library namespace "default" when namespacing is enabled.
-    for (const [key, entry] of Object.entries(registry)) {
-      if (!isNamespaced(key)) continue;
-      if (!is(entry, PgTable)) throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: unsupported definition at ${key}. Expected a table at ${schema}.${name}.`);
-      const alternative = getTableConfig(entry);
-      if (alternative.schema !== table.schema || alternative.name !== table.name) {
-        throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: ${model} maps to ${table.schema ?? 'search_path'}.${table.name}, while ${key} maps to ${alternative.schema ?? 'search_path'}.${alternative.name}. Remove the ambiguous runtime mapping and retry.`);
+    if (!config.namespace) {
+      // Without runtime namespace settings, a competing default key makes the mapping ambiguous.
+      for (const [key, entry] of Object.entries(registry)) {
+        if (!isNamespaced(key)) continue;
+        if (!is(entry, PgTable)) throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: unsupported definition at ${key}. Expected a table at ${schema}.${name}.`);
+        const alternative = getTableConfig(entry);
+        if (alternative.schema !== table.schema || alternative.name !== table.name) {
+          throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: ${runtimeKey} maps to ${table.schema ?? 'search_path'}.${table.name}, while ${key} maps to ${alternative.schema ?? 'search_path'}.${alternative.name}. Remove the ambiguous runtime mapping and retry.`);
+        }
       }
     }
     return { table: table.name, schema: table.schema };
@@ -649,10 +653,9 @@ async function drizzlePostgresModel(
     if (!isNamespaced(key) && !(token && (key.endsWith(model) || key.endsWith(`${model}es`) || table?.name === name))) return [];
     return [table ? `${key} (${table.schema ?? 'search_path'}.${table.name})` : key];
   });
-  if (required || Object.hasOwn(registry, model) || candidates.length) {
-    // The CLI config exposes the registry but no runtime namespace manager settings.
+  if (required || definition !== undefined || Object.hasOwn(registry, runtimeKey) || (!config.namespace && candidates.length)) {
     const keys = candidates.length ? candidates.join(', ') : '(none)';
-    throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: expected the runtime key ${model}, candidate keys: ${keys}. Provide the mapping for the active adapter configuration and retry.`);
+    throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: expected the runtime key ${runtimeKey}, candidate keys: ${keys}. Provide the mapping for the active adapter configuration and retry.`);
   }
   return undefined;
 }
@@ -662,7 +665,7 @@ async function postgresModelMapping(adapter: AdapterConfig, target: PostgresMigr
     const delegate = adapter.prisma.modelMap?.[target.model];
     if (token?.required || delegate) return { kind: 'Prisma', mapping: prismaPostgresModel(adapter.prisma, delegate) };
   } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
-    const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
+    const mapping = await drizzlePostgresModel(adapter.drizzle, target, schema, token?.required ?? false, Boolean(token));
     if (mapping) return { kind: 'Drizzle', mapping };
   }
   return undefined;
@@ -1041,6 +1044,7 @@ export async function introspectSQLite(
   tablePrefix?: string,
   schema?: string,
 ): Promise<DatabaseTable[]> {
+  const query = sqliteQuery(db);
   // With a schema, read one attached database through schema-qualified table-valued pragmas.
   const scoped = schema !== undefined;
   const tablesQuery = `
@@ -1051,7 +1055,7 @@ export async function introspectSQLite(
       ${tablePrefix ? `AND name LIKE ?` : ''}
     ORDER BY name
   `;
-  const tables = await db.all(
+  const tables = await query(
     tablesQuery,
     tablePrefix ? [`${tablePrefix}%`] : []
   );
@@ -1063,18 +1067,18 @@ export async function introspectSQLite(
   for (const { table_name } of tables) {
     // Query columns using PRAGMA
     const columns = scoped
-      ? await db.all(pragma('table_xinfo', '*'), params(table_name))
-      : await db.all(pragma('table_info', '*'), params(table_name));
+      ? await query(pragma('table_xinfo', '*'), params(table_name))
+      : await query(pragma('table_info', '*'), params(table_name));
 
     // Query indexes
-    const indexesQuery = await db.all(
+    const indexesQuery = await query(
       pragma('index_list', `name, "unique" AS is_unique${scoped ? ', partial' : ''}`),
       params(table_name),
     );
 
     const indexes: DatabaseIndex[] = [];
     for (const { name, is_unique, partial } of indexesQuery) {
-      const indexInfo = await db.all(
+      const indexInfo = await query(
         `${pragma('index_info', 'name, seqno')} ORDER BY seqno`,
         params(name),
       );
