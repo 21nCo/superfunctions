@@ -14,7 +14,8 @@ Use the scoped name: the unscoped `logfn` package on npm belongs to someone else
 Coming from 0.1? The
 [changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
 lists what to change. The HTTP framework middleware of 0.1 (`http/express`,
-`http/fastify`, `http/hono`, `http/watch`) is not part of this version.
+`http/fastify`, `http/hono`) and its ingest handler (`http/watch`) are not part
+of this version.
 
 ## Entry points
 
@@ -40,7 +41,7 @@ import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@log
 const local = createLogger({ name: "my-app" });
 
 // Remote delivery is always explicit.
-const http = sinkHttp({ url: "https://collector.example.com/ingest", auth: { token: process.env.LOG_TOKEN } });
+const http = sinkHttp({ url: "https://collector.example.com/ingest" });
 const logger = createLogger({
   name: "my-service",
   level: "info",
@@ -51,6 +52,9 @@ const logger = createLogger({
 logger.error("charge failed", new Error("card declined"));
 await logger.flush();
 ```
+
+To authenticate to the collector, pass `auth: { token }` to `sinkHttp`; the token
+is sent as `Authorization: Bearer <token>`.
 
 `devLogger(name)` logs pretty, colored output at `debug`. `serverLogger({ name,
 url?, level? })` logs redacted JSON to the console and adds an HTTP sink only
