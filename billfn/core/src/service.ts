@@ -6,6 +6,8 @@ import { compareCodeUnits, entitlementStatus, PRICE_KIND_METADATA_KEY, selectEnt
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
+import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
+import { assertLimitRefills, countInPeriod, limitRefill } from './usage-period.js';
 import {
   applyGrants,
   insertGrant,
@@ -241,7 +243,8 @@ type ServiceDeps = {
   catalog: BillFnCatalog;
   providers: Partial<Record<BillingProviderName, BillFnProviderAdapter>>;
   resolveBillingAccount: BillingAccountResolver;
-  readUsageLimit: (billingAccountId: string, resource: string, requestedResource: string) => Promise<number | null | undefined>;
+  readUsageLimit: ReadUsageLimit;
+  readLimitRefill: ReadLimitRefill;
   now: () => Date;
   generateId: (prefix: string) => string;
   metrics: MetricsEmitter;
@@ -452,6 +455,7 @@ export function assertCheckoutMetadata(metadata: unknown): asserts metadata is B
 }
 
 function createBillFnServiceWithInternals(config: BillFnConfig) {
+  assertLimitRefills(config.catalog);
   const namespace = config.namespace ?? 'billfn';
   const now = config.now ?? (() => new Date());
   const generateId = config.generateId ?? defaultIdFactory;
@@ -466,6 +470,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     providers: config.providers ?? {},
     resolveBillingAccount,
     readUsageLimit,
+    readLimitRefill,
     now,
     generateId,
     metrics,
@@ -532,8 +537,27 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   async function findEffectiveEntitlements(billingAccountId: string) {
     return (await readEntitlements(billingAccountId)).entitlements;
   }
+  /** The refill rule of a meter's stored resource name in the plan the entitlements name. */
+  function entitledRefill(entitlements: BillFnEntitlementSnapshot | null, resource: string) {
+    return entitlements ? limitRefill(resolvePlan(deps.catalog, entitlements.planKey), resource) : undefined;
+  }
+  /** What the meter counts in the current period. Reading it never writes a refill. */
+  function shownUsage(entitlements: BillFnEntitlementSnapshot | null, meter: StoredUsageMeter | null) {
+    return countInPeriod(meter, meter ? entitledRefill(entitlements, meter.resource) : undefined, now()).current;
+  }
+  async function readLimitRefill(billingAccountId: string, resource: string) {
+    return deps.catalog.plans.some((plan) => limitRefill(plan, resource))
+      ? entitledRefill(await findEffectiveEntitlements(billingAccountId), resource)
+      : undefined;
+  }
   async function readUsageLimit(billingAccountId: string, resource: string, requestedResource: string) {
     const entitlements = await findEffectiveEntitlements(billingAccountId);
+    return {
+      limit: selectUsageLimit(entitlements, resource, requestedResource),
+      refill: entitledRefill(entitlements, resource)
+    };
+  }
+  function selectUsageLimit(entitlements: BillFnEntitlementSnapshot | null, resource: string, requestedResource: string) {
     const limits = entitlements?.limits ?? {};
     const entitled = entitlements && entitlements.status !== 'inactive';
     // The requested spelling decides, as in `checkQuota`. The stored one can
@@ -608,7 +632,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         };
       }
       const meter = await usageStorage.get({ billingAccountId: billingAccount.id, resource });
-      const current = meter?.current ?? 0;
+      const current = shownUsage(entitlements, meter);
       const limit = entitlements.limits[resource] ?? 0;
       if (!usageFits(current, meter?.reserved ?? 0, input.requestedBytes, limit)) {
         return {
@@ -646,7 +670,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const meter = billingAccount ? await usageStorage.get({ billingAccountId: billingAccount.id, resource }) : null;
       const entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
       return {
-        current: meter?.current ?? 0,
+        current: shownUsage(entitlements, meter),
         limit: entitlements?.limits[resource] ?? 0
       };
     }
@@ -2239,7 +2263,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         : await usageStorage.list(billingAccount.id);
       const usage = meters.flatMap((meter) => meter ? [{
         resource: meter.resource,
-        current: meter.current,
+        current: shownUsage(entitlements, meter),
         limit: entitlements?.limits[meter.resource] ?? 0
       }] : []);
       const response: BillFnUsageResponseData = {
@@ -6770,13 +6794,15 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
     for (let attempt = 0; attempt < 50; attempt += 1) {
       // Retrying a projection insert can hit a uniqueness constraint. Repair
       // outside the transaction so a PostgreSQL statement error can't abort it.
-      await storage.readSettled({ billingAccountId, resource });
+      const meter = await storage.readSettled({ billingAccountId, resource });
+      // Read outside the transaction too: it can hold the only connection.
+      const refill = await deps.readLimitRefill(billingAccountId, meter?.resource ?? resource);
       try {
         await deps.db.transaction(async (transaction) => {
-          const tx = { ...deps, db: transaction as unknown as Adapter };
-          const appliedAmount = await updateUsageMeter(tx, billingAccountId, resource, amount, true);
+          const tx = { ...deps, db: transaction as unknown as Adapter, readLimitRefill: async () => refill };
+          const { appliedAmount, timestamp } = await updateUsageMeter(tx, billingAccountId, resource, amount, { inTransaction: true });
           if (appliedAmount !== 0) {
-            await appendUsageLedgerEntry(tx, billingAccountId, resource, appliedAmount);
+            await appendUsageLedgerEntry(tx, billingAccountId, resource, appliedAmount, timestamp);
           }
         });
         return;
@@ -6789,15 +6815,15 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
     throw createBillFnError({ code: 'BILLFN_CONFLICT', message: `Unable to update usage for ${resource} after multiple retries` });
   }
 
-  const appliedAmount = await updateUsageMeter(deps, billingAccountId, resource, amount);
+  const { appliedAmount, periodStart, timestamp } = await updateUsageMeter(deps, billingAccountId, resource, amount);
   if (appliedAmount === 0) {
     return;
   }
   try {
-    await appendUsageLedgerEntry(deps, billingAccountId, resource, appliedAmount);
+    await appendUsageLedgerEntry(deps, billingAccountId, resource, appliedAmount, timestamp);
   } catch (error) {
     try {
-      await updateUsageMeter(deps, billingAccountId, resource, -appliedAmount);
+      await updateUsageMeter(deps, billingAccountId, resource, -appliedAmount, { undoPeriodStart: periodStart ?? null });
     } catch (compensationError) {
       throw createBillFnError({
         code: 'BILLFN_INTERNAL_ERROR',
@@ -6817,24 +6843,37 @@ async function updateUsageMeter(
   billingAccountId: string,
   resource: string,
   amount: number,
-  inTransaction = false
-): Promise<number> {
-  const timestamp = toIsoString(deps.now());
+  // `undoPeriodStart` takes back a write of that period and never refills. Once
+  // the meter has moved on, the write no longer counts and nothing is taken back.
+  { inTransaction = false, undoPeriodStart }: { inTransaction?: boolean; undoPeriodStart?: string | null } = {}
+): Promise<{ appliedAmount: number; periodStart?: string | null; timestamp?: string }> {
   const scope = { billingAccountId, resource };
   const meterId = usageMeterId(scope);
   const usageStorage = createUsageStorage({ ...deps, isDuplicateRecordError });
   let updated = false;
   let appliedAmount = amount;
+  let periodStart: string | null | undefined;
+  // The clock reading that decides the period also dates the ledger entry.
+  let timestamp: string | undefined;
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const existing = await (inTransaction ? usageStorage.readMeter(scope) : usageStorage.readSettled(scope));
     if (pendingWrite(existing)) {
       throw RETRY_USAGE_TRANSACTION;
     }
+    const undo = undoPeriodStart !== undefined;
+    if (undo && (existing?.periodStart ?? null) !== undoPeriodStart) {
+      return { appliedAmount: 0 };
+    }
+    const refill = undo ? undefined : await deps.readLimitRefill(billingAccountId, existing?.resource ?? resource);
+    const at = deps.now();
+    timestamp = toIsoString(at);
+    const counted = countInPeriod(existing, refill, at);
+    periodStart = counted.periodStart ?? existing?.periodStart;
 
     if (!existing) {
       if (amount < 0) {
-        return 0;
+        return { appliedAmount: 0 };
       }
       try {
         await deps.db.create({
@@ -6843,6 +6882,7 @@ async function updateUsageMeter(
             id: meterId,
             billingAccountId,
             resource,
+            ...counted,
             current: amount,
             updatedAt: timestamp
           } satisfies BillFnUsageMeter,
@@ -6862,10 +6902,10 @@ async function updateUsageMeter(
       }
     }
 
-    const nextCurrent = Math.max(0, existing.current + amount);
-    const nextAppliedAmount = nextCurrent - existing.current;
+    const nextCurrent = Math.max(0, counted.current + amount);
+    const nextAppliedAmount = nextCurrent - counted.current;
     if (nextAppliedAmount === 0) {
-      return 0;
+      return { appliedAmount: 0 };
     }
     const affected = await deps.db.updateMany({
       model: TABLES.usageMeters,
@@ -6875,7 +6915,11 @@ async function updateUsageMeter(
         { field: 'usageRevision', operator: 'eq', value: existing.usageRevision ?? null }
       ],
       data: {
+        ...counted,
         current: nextCurrent,
+        // The new total can equal the old one. Only a new revision then stops a
+        // concurrent first write of the period from replacing this one.
+        ...(counted.periodStart ? { usageRevision: randomUUID() } : {}),
         updatedAt: timestamp
       },
       namespace: deps.namespace
@@ -6895,21 +6939,22 @@ async function updateUsageMeter(
     });
   }
 
-  return appliedAmount;
+  return { appliedAmount, periodStart, timestamp };
 }
 
 async function appendUsageLedgerEntry(
   deps: ServiceDeps,
   billingAccountId: string,
   resource: string,
-  amount: number
+  amount: number,
+  createdAt = toIsoString(deps.now())
 ) {
   const ledger: BillFnUsageLedgerEntry = {
     id: deps.generateId('ulg'),
     billingAccountId,
     resource,
     amount,
-    createdAt: toIsoString(deps.now())
+    createdAt
   };
   await deps.db.create({
     model: TABLES.usageLedger,

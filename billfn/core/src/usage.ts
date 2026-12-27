@@ -1,15 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Adapter, WhereClause } from '@superfunctions/db';
 import { createBillFnError } from './errors.js';
-import type { BillFnUsageLedgerEntry, BillFnUsageMeter } from './types.js';
+import type { BillFnLimitRefill, BillFnUsageLedgerEntry, BillFnUsageMeter } from './types.js';
+import { countInPeriod } from './usage-period.js';
 
 type UsageScope = { billingAccountId: string; resource: string };
+/** The limit and its refill rule come from one entitlement read. */
+export type ReadUsageLimit = (billingAccountId: string, resource: string, requestedResource: string) =>
+  Promise<{ limit: number | null | undefined; refill?: BillFnLimitRefill }>;
+/** Makes no query for a resource that no plan refills. */
+export type ReadLimitRefill = (billingAccountId: string, resource: string) => Promise<BillFnLimitRefill | undefined>;
 type UsageDeps = {
   db: Adapter;
   namespace: string;
   now: () => Date;
   isDuplicateRecordError: (error: unknown) => boolean;
-  readUsageLimit: (billingAccountId: string, resource: string, requestedResource: string) => Promise<number | null | undefined>;
+  readUsageLimit: ReadUsageLimit;
+  readLimitRefill: ReadLimitRefill;
 };
 
 type ReservationStatus = 'active' | 'denied' | 'committed' | 'released' | 'expired';
@@ -116,7 +123,13 @@ function addUsage(total: number, amount: number) {
   return next;
 }
 
-export function createUsageStorage({ db, namespace, now, isDuplicateRecordError, readUsageLimit }: UsageDeps) {
+export function createUsageStorage({ db, namespace, now, isDuplicateRecordError, readUsageLimit, readLimitRefill }: UsageDeps) {
+  // One clock reading decides the period and dates the ledger entry.
+  function countNow(meter: StoredUsageMeter | null, refill?: BillFnLimitRefill) {
+    const at = now();
+    return { counted: countInPeriod(meter, refill, at), timestamp: at.toISOString() };
+  }
+
   const findReservation = (id: string) => db.findOne<Reservation>({
     model: 'usageReservations', where: [eq('id', id)], namespace
   });
@@ -160,13 +173,16 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       // Every writer and reader must settle it before using the meter. Only the
       // helper that advances this revision can publish the admission decision.
       const reservation = write.reservation;
-      const limit = reservation.expiresAt <= now().toISOString() ? null :
+      const { limit, refill } = reservation.expiresAt <= now().toISOString() ? { limit: null } :
         await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
+      // The period can end after the marker was written. This write then refills.
+      const { counted } = countNow(meter, refill);
       const reserved = meter.reserved ?? 0;
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
-        await hasRoom(meter, meter.current, reserved, reservation.amount, limit);
+        await hasRoom(meter, counted.current, reserved, reservation.amount, limit);
       const next: StoredUsageMeter = {
         ...meter,
+        ...counted,
         reserved: granted ? reserved + reservation.amount : reserved,
         usageRevision: randomUUID(),
         pendingUsage: { kind: 'reserve', reservation: { ...reservation, status: granted ? 'active' : 'denied' } }
@@ -174,7 +190,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const affected = await db.updateMany({
         model: 'usageMeters',
         where,
-        data: { reserved: next.reserved, usageRevision: next.usageRevision, pendingUsage: next.pendingUsage },
+        data: { ...counted, reserved: next.reserved, usageRevision: next.usageRevision, pendingUsage: next.pendingUsage },
         namespace
       });
       if (affected === 1 || (await readMeter(meter))?.usageRevision === next.usageRevision) {
@@ -230,7 +246,8 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   type Outcome<T> = { result: T };
   type Change<T> = {
     write: UsageWrite;
-    current?: number;
+    // The new count, with the start of its period when this write refills.
+    counted?: { current: number; periodStart?: string };
     reserved?: number;
     recover: () => Promise<Outcome<T> | undefined>;
     // Set when the caller passed no key, so its own retry would be a new write.
@@ -329,15 +346,14 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
 
   async function changeMeter<T>(
     scope: UsageScope,
-    decide: (current: number, reserved: number, storedScope: UsageScope) => Promise<Decision<T> | undefined>,
+    decide: (meter: StoredUsageMeter | null, reserved: number, storedScope: UsageScope) => Promise<Decision<T> | undefined>,
     expireHolds = false
   ): Promise<T> {
     for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
       const existing = await (expireHolds ? get(scope) : readSettled(scope));
-      const current = existing?.current ?? 0;
       const reserved = existing?.reserved ?? 0;
       const storedScope = existing ? { billingAccountId: existing.billingAccountId, resource: existing.resource } : scope;
-      const decision = await decide(current, reserved, storedScope);
+      const decision = await decide(existing, reserved, storedScope);
       if (!decision) {
         continue;
       }
@@ -347,7 +363,8 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       }
       const timestamp = now().toISOString();
       const fields = {
-        current: change.current ?? current,
+        current: existing?.current ?? 0,
+        ...change.counted,
         reserved: change.reserved ?? reserved,
         updatedAt: timestamp,
         usageRevision: randomUUID(),
@@ -373,7 +390,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     action: 'commit' | 'release',
     amount?: number
   ) {
-    await changeMeter(scope, async (current) => {
+    await changeMeter(scope, async (meter) => {
       const reservation = await findReservation(id);
       if (!reservation || reservation.status !== 'active') {
         if (action === 'commit' && reservation?.status !== 'committed') {
@@ -381,7 +398,10 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         }
         return { result: undefined };
       }
-      const timestamp = now().toISOString();
+      // Usage counts in the period in which it is committed. A release counts nothing.
+      const { counted, timestamp } = countNow(
+        meter, action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined
+      );
       if (action === 'commit' && reservation.expiresAt <= timestamp) {
         throw reservationConflict('Usage reservation has expired');
       }
@@ -389,7 +409,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       if (committed > reservation.amount) {
         throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'amount exceeds the reserved amount' });
       }
-      const nextCurrent = addUsage(current, committed);
+      const nextCurrent = addUsage(counted.current, committed);
       // Summing the remaining holds avoids carrying rounding error forward
       // when removing a large hold from a total that includes smaller ones.
       const remaining = await db.findMany<Reservation>({
@@ -404,7 +424,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       return {
         result: undefined,
         change: {
-          current: nextCurrent,
+          counted: { ...counted, current: nextCurrent },
           reserved: holdTotal(remaining),
           write: { kind: 'finish', reservationId: id, status, ledger },
           async recover() {
@@ -468,7 +488,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   // not grow with the number of holds. It also corrects a reserved total that
   // no longer matches the holds: a delayed helper can repeat a finished expiry
   // and end a hold that a worker with a slower clock added since.
-  const expire = (scope: UsageScope) => changeMeter<void>(scope, async (_current, reserved, storedScope) => {
+  const expire = (scope: UsageScope) => changeMeter<void>(scope, async (_meter, reserved, storedScope) => {
     const before = now().toISOString();
     const active = await db.findMany<Reservation>({
       model: 'usageReservations', where: [...scopeWhere(storedScope), eq('status', 'active')], namespace
@@ -551,7 +571,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     ) {
       const digest = keyDigest(key);
       const expiresAt = reservationExpiry(now(), ttlSeconds);
-      return changeMeter(scope, async (current, reserved, storedScope) => {
+      return changeMeter(scope, async (meter, reserved, storedScope) => {
         const id = scopedId('usr', storedScope, digest);
         const reservationResult = (row: Reservation) => ({
           reservationId: id, granted: row.status === 'active' && row.expiresAt > now().toISOString()
@@ -560,24 +580,26 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (existing) {
           return { result: reservationResult(existing) };
         }
-        const limit = await readUsageLimit(storedScope.billingAccountId, storedScope.resource, scope.resource);
+        const { limit, refill } = await readUsageLimit(storedScope.billingAccountId, storedScope.resource, scope.resource);
         if (limit === undefined) {
           throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'resource must resolve to a configured usage scope' });
         }
-        if (expiresAt <= now().toISOString()) {
+        const { counted, timestamp } = countNow(meter, refill);
+        if (expiresAt <= timestamp) {
           throw reservationConflict('Usage reservation expired before it could be admitted');
         }
-        if (limit !== null && await blockedByExpired(storedScope, current, reserved, amount, limit)) {
+        if (limit !== null && await blockedByExpired(storedScope, counted.current, reserved, amount, limit)) {
           return undefined;
         }
-        const granted = limit !== null && usageFits(current, reserved, amount, limit);
+        const granted = limit !== null && usageFits(counted.current, reserved, amount, limit);
         if (granted) {
-          addUsage(current + reserved, amount);
+          addUsage(counted.current + reserved, amount);
         }
         const reservation: Reservation = { ...storedScope, id, amount, status: granted ? 'active' : 'denied', expiresAt };
         return {
           result: { reservationId: id, granted },
           change: {
+            counted,
             write: granted ? { kind: 'admit', reservation, requestedResource: scope.resource } : { kind: 'reserve', reservation },
             async recover() {
               const settled = await findReservation(id);
@@ -605,23 +627,26 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       // The row ID already identifies a created key. The column keeps meaning
       // that the caller passed one.
       const idempotencyKey = createdKey ? undefined : digest;
-      await changeMeter(scope, async (current, reserved, storedScope) => {
+      await changeMeter(scope, async (meter, reserved, storedScope) => {
         const id = scopedId('ulg', storedScope, digest);
         const recover = async () => await db.findOne({ model: 'usageLedger', where: [eq('id', id)], namespace })
           ? { result: undefined } : undefined;
         if (await recover()) {
           return { result: undefined };
         }
-        if (await blockedByExpired(storedScope, current, reserved, amount)) {
+        const { counted, timestamp } = countNow(
+          meter, await readLimitRefill(storedScope.billingAccountId, storedScope.resource)
+        );
+        if (await blockedByExpired(storedScope, counted.current, reserved, amount)) {
           return undefined;
         }
-        addUsage(current + reserved, amount);
-        const nextCurrent = addUsage(current, amount);
+        addUsage(counted.current + reserved, amount);
+        const nextCurrent = addUsage(counted.current, amount);
         return {
           result: undefined,
           change: {
-            current: nextCurrent,
-            write: { kind: 'record', ledger: { ...storedScope, id, amount, idempotencyKey, createdAt: now().toISOString() } },
+            counted: { ...counted, current: nextCurrent },
+            write: { kind: 'record', ledger: { ...storedScope, id, amount, idempotencyKey, createdAt: timestamp } },
             recover,
             createdKey
           }
