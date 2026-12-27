@@ -256,6 +256,23 @@ export interface AuthFnClient {
     code: string;
     newPassword: string;
   }): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
+  /**
+   * Changes the password of the signed-in account. The account's other
+   * sessions end; this one stays.
+   *
+   * No text of the server's error is passed on, since it could repeat a
+   * password: tell errors apart by `code`, for example
+   * `AUTHFN_INVALID_CREDENTIALS` (the current password is wrong),
+   * `AUTHFN_SESSION_EXPIRED`, `AUTHFN_VALIDATION_ERROR` (the new password was
+   * refused; `details` can hold `field`, `minLength`, `maxBytes` and
+   * `exposureCount`) or `AUTHFN_NOT_IMPLEMENTED` (not available on the
+   * server's database). After an `AUTHFN_NETWORK_ERROR`, or with
+   * `details.passwordMayHaveChanged`, the new password may already be active.
+   */
+  changePassword?(input: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
   startSocialSignIn(input: {
     provider: AuthFnSocialProviderId;
     returnTo?: string;
@@ -389,6 +406,11 @@ export interface AuthFnRegionalClientOptions {
 /** The built-in clients always provide the social handoff exchange. */
 export interface AuthFnSocialHandoffClient {
   exchangeSocialHandoff: NonNullable<AuthFnClient['exchangeSocialHandoff']>;
+}
+
+/** The built-in clients always provide the signed-in password change. */
+export interface AuthFnPasswordChangeClient {
+  changePassword: NonNullable<AuthFnClient['changePassword']>;
 }
 
 /**

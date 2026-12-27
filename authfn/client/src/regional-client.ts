@@ -5,6 +5,7 @@ import type {
   AuthFnClient,
   AuthFnEmailAuthFlow,
   AuthFnErrorEnvelope,
+  AuthFnPasswordChangeClient,
   AuthFnRegionStorage,
   AuthFnRegionalClient,
   AuthFnSessionReuseClient,
@@ -18,15 +19,15 @@ const DEFAULT_STORAGE_KEY = 'authfn:user-region-map';
 
 export function createAuthFnRegionalClient(
   options: AuthFnRegionalClientOptions
-): AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient {
+): AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient {
   const storage = options.storage ?? createLocalStorageRegionStorage();
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
-  const clients = new Map<string, AuthFnClient & AuthFnSocialHandoffClient>();
+  const clients = new Map<string, AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient>();
   // One state for all regions, so that a change made in one drops an answer from another.
   const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
   let currentRegionId = options.defaultRegionId;
 
-  const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient => {
+  const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient => {
     const existing = clients.get(regionId);
     if (existing) {
       return existing;
@@ -220,7 +221,7 @@ export function createAuthFnRegionalClient(
     return operation(clientFor(regionId));
   };
 
-  const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient = {
+  const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient = {
     createTransportAuth: (input) =>
       createAuthFnClient(options.clientOptions ?? {}).createTransportAuth(input),
     getSession: (input) => clientFor(currentRegionId).getSession(input),
@@ -278,6 +279,7 @@ export function createAuthFnRegionalClient(
       currentRegionId = regionId;
       return clientFor(regionId).completePasswordReset(input);
     },
+    changePassword: (input) => clientFor(currentRegionId).changePassword(input),
     startSocialSignIn: (input) => clientFor(currentRegionId).startSocialSignIn(input),
     disconnectSocialAccount: (input) => clientFor(currentRegionId).disconnectSocialAccount(input),
     exchangeSocialHandoff: (input) => clientFor(currentRegionId).exchangeSocialHandoff(input),

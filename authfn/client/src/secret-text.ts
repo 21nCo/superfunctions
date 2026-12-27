@@ -19,9 +19,9 @@ export function safeText(value: unknown, check: TextCheck, secrets: readonly str
 
 /**
  * The client's own fixed public labels: the error codes it builds itself,
- * the codes the social handoff exchange documents and the request fields that
- * exchange names in a validation error. A value equal to one of them is that
- * label, not a reflection of a secret.
+ * the codes the social handoff exchange and the password change document and
+ * the request fields those two name in a validation error. A value equal to
+ * one of them is that label, not a reflection of a secret.
  */
 const PUBLIC_LABELS: ReadonlySet<string> = new Set([
   'AUTHFN_NETWORK_ERROR',
@@ -35,9 +35,18 @@ const PUBLIC_LABELS: ReadonlySet<string> = new Set([
   'AUTHFN_REGION_MISMATCH',
   'AUTHFN_RATE_LIMITED',
   'AUTHFN_VALIDATION_ERROR',
+  'AUTHFN_INVALID_CREDENTIALS',
+  'AUTHFN_UNAUTHENTICATED',
+  'AUTHFN_SESSION_EXPIRED',
+  'AUTHFN_SESSION_REVOKED',
+  'AUTHFN_CSRF_INVALID',
+  'AUTHFN_NOT_IMPLEMENTED',
   'code',
   'verifier',
-  'userId'
+  'userId',
+  'currentPassword',
+  'newPassword',
+  'password'
 ]);
 
 /** `safeText`, except that a value equal to one of `PUBLIC_LABELS` passes `check` alone. */

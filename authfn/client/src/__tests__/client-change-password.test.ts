@@ -1,0 +1,263 @@
+import { describe, expect, it } from 'vitest';
+import type { AuthFnRuntimeConfig } from 'authfn';
+import { AuthFnValidationError } from 'authfn/core/errors';
+import { authFnPasswordPlugin, type PasswordPluginConfig } from '@authfn/password';
+import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
+import {
+  createAuthFnClient,
+  createAuthFnRegionalClient,
+  type AuthFnClientRequestMetric,
+  type AuthFnErrorEnvelope
+} from '../index.js';
+import { createTestServer } from './test-server.js';
+
+const BASE_URL = 'https://account.example.test/auth';
+const EMAIL = 'account-holder@example.test';
+// Both contain "password", as the route's own field and flag names do.
+const OLD_PASSWORD = 'test-old-password-01';
+const NEW_PASSWORD = 'test-new-password-02';
+const WRONG_PASSWORD = 'test-wrong-password-03';
+const REFUSED_PASSWORD = 'test-refused-password-04';
+const ALL_PASSWORDS = [OLD_PASSWORD, NEW_PASSWORD, WRONG_PASSWORD, REFUSED_PASSWORD];
+
+/** A signed-up account on its own server, and a browser-like client that keeps its cookies. */
+async function createAccount(
+  { transactions = true, ...plugin }: PasswordPluginConfig & { transactions?: boolean } = {}
+) {
+  const memory = memoryAdapter({ debug: false });
+  const database = transactions ? memory : new Proxy(memory, {
+    get: (target, property) => property === 'capabilities'
+      ? { ...target.capabilities, transactions: { supported: false, nested: false } }
+      : Reflect.get(target, property)
+  });
+  const server = createTestServer({
+    database,
+    namespace: 'authfn',
+    plugins: [authFnPasswordPlugin(plugin)]
+  } as AuthFnRuntimeConfig);
+
+  const cookies = new Map<string, string>();
+  const cookieHeader = () => [...cookies].map((pair) => pair.join('=')).join('; ');
+  const metrics: AuthFnClientRequestMetric[] = [];
+  const changeRequests: Request[] = [];
+  const options = {
+    baseUrl: BASE_URL,
+    cookieAccessor: cookieHeader,
+    onRequestMetric: (metric: AuthFnClientRequestMetric) => { metrics.push(metric); },
+    fetch: (async (input, init) => {
+      const request = new Request(input, init);
+      if (cookies.size > 0) request.headers.set('cookie', cookieHeader());
+      if (request.url.endsWith('/password/change')) changeRequests.push(request.clone());
+      const response = await server.router.handle(request);
+      for (const cookie of response.headers.getSetCookie()) {
+        const [name, value] = cookie.split(';')[0]!.split('=') as [string, string];
+        if (value) cookies.set(name, value);
+        else cookies.delete(name);
+      }
+      return response;
+    }) as typeof fetch
+  };
+  const client = createAuthFnClient(options);
+  const signUp = await client.signUpWithPassword({ email: EMAIL, password: OLD_PASSWORD });
+  expect(signUp.ok).toBe(true);
+
+  return {
+    client,
+    options,
+    metrics,
+    changeRequests,
+    change: (currentPassword = OLD_PASSWORD, newPassword = NEW_PASSWORD) =>
+      client.changePassword({ currentPassword, newPassword }),
+    signIn: (password: string) => client.signInWithPassword({ email: EMAIL, password }),
+    expireSessions: () => memory.updateMany({
+      model: 'sessions',
+      namespace: 'authfn',
+      where: [],
+      data: { expiresAt: new Date(0) }
+    })
+  };
+}
+
+/** The error of a refused change, which repeats no password. */
+function errorOf(result: { ok: true } | AuthFnErrorEnvelope): AuthFnErrorEnvelope['error'] {
+  if (result.ok) throw new Error('the change should have been refused');
+  expectNoPassword(result);
+  return result.error;
+}
+
+function expectNoPassword(value: unknown) {
+  const text = JSON.stringify(value);
+  for (const password of ALL_PASSWORDS) expect(text).not.toContain(password);
+}
+
+const answering = (respond: () => Response | Promise<Response>, onRequestMetric?: (metric: AuthFnClientRequestMetric) => void) =>
+  createAuthFnClient({ baseUrl: BASE_URL, fetch: async () => respond(), onRequestMetric });
+
+const refusal = (error: Record<string, unknown>, status: number) => () => Response.json({
+  ok: false,
+  error: { message: `refused ${OLD_PASSWORD}`, retryable: false, ...error },
+  requestId: `req-${NEW_PASSWORD}`
+}, { status });
+
+describe('changePassword', () => {
+  it('changes the password, after which only the new one signs in', async () => {
+    const account = await createAccount();
+
+    expect(await account.change()).toEqual({
+      ok: true,
+      data: { passwordUpdated: true },
+      requestId: expect.any(String)
+    });
+
+    const [request] = account.changeRequests;
+    expect(request!.method).toBe('POST');
+    expect(request!.credentials).toBe('include');
+    expect(request!.headers.get('x-authfn-csrf')).toMatch(/^csrf_/);
+    expect(await request!.json()).toEqual({ currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD });
+
+    const session = await account.client.getSession();
+    expect(session.ok && session.data.session?.primaryEmail).toBe(EMAIL);
+    expect(errorOf(await account.signIn(OLD_PASSWORD)).code).toBe('AUTHFN_INVALID_CREDENTIALS');
+    expect((await account.signIn(NEW_PASSWORD)).ok).toBe(true);
+    expectNoPassword(account.metrics);
+  });
+
+  it('reports a wrong current password, and a retry succeeds', async () => {
+    const account = await createAccount();
+
+    expect(errorOf(await account.change(WRONG_PASSWORD))).toEqual({
+      code: 'AUTHFN_INVALID_CREDENTIALS',
+      message: 'AuthFn request failed (401)',
+      retryable: false,
+      details: { status: 401 }
+    });
+    expect((await account.change()).ok).toBe(true);
+    expectNoPassword(account.metrics);
+  });
+
+  it('reports an expired session, and a retry after signing in succeeds', async () => {
+    const account = await createAccount();
+    await account.expireSessions();
+
+    expect(errorOf(await account.change()).code).toBe('AUTHFN_SESSION_EXPIRED');
+    expect((await account.signIn(OLD_PASSWORD)).ok).toBe(true);
+    expect((await account.change()).ok).toBe(true);
+  });
+
+  it('reports a password the provider refuses, and a retry succeeds', async () => {
+    const account = await createAccount({
+      compromisedPasswordChecker: async ({ password }) => {
+        if (password === REFUSED_PASSWORD) {
+          throw new AuthFnValidationError(`refused ${password}`, { password });
+        }
+        return { compromised: false };
+      }
+    });
+
+    expect(errorOf(await account.change(OLD_PASSWORD, REFUSED_PASSWORD))).toMatchObject({
+      code: 'AUTHFN_VALIDATION_ERROR',
+      details: { status: 400, field: 'password' }
+    });
+    expect((await account.change()).ok).toBe(true);
+  });
+
+  it('names the limit a too short password missed', async () => {
+    const account = await createAccount();
+
+    const { code, details } = errorOf(await account.change(OLD_PASSWORD, 'short'));
+    expect(code).toBe('AUTHFN_VALIDATION_ERROR');
+    expect(details).toEqual({ status: 400, field: 'password', minLength: expect.any(Number) });
+  });
+
+  it('reports that changing the password is not available on the database', async () => {
+    const account = await createAccount({ transactions: false });
+
+    expect(errorOf(await account.change())).toMatchObject({
+      code: 'AUTHFN_NOT_IMPLEMENTED',
+      retryable: false,
+      details: { status: 501 }
+    });
+    expect((await account.signIn(OLD_PASSWORD)).ok).toBe(true);
+  });
+
+  it('goes to the current region of a regional client', async () => {
+    const account = await createAccount();
+    const { baseUrl: _baseUrl, ...clientOptions } = account.options;
+    const regional = createAuthFnRegionalClient({
+      defaultRegionId: 'us',
+      resolveBaseUrl: (regionId) => `https://${regionId}.example.test/auth`,
+      clientOptions
+    });
+    regional.setCurrentRegionId('eu');
+
+    expect((await regional.changePassword({ currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD })).ok).toBe(true);
+    expect(account.changeRequests.map(({ url }) => url)).toEqual(['https://eu.example.test/auth/password/change']);
+  });
+});
+
+describe('changePassword answers that repeat a password', () => {
+  const input = { currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD };
+
+  it('keeps the code and the known details only', async () => {
+    const client = answering(refusal({
+      code: 'AUTHFN_VALIDATION_ERROR',
+      details: { field: 'newPassword', maxBytes: 1024, exposureCount: 3, received: NEW_PASSWORD, [OLD_PASSWORD]: true }
+    }, 400));
+
+    const result = await client.changePassword(input);
+    expect(errorOf(result)).toEqual({
+      code: 'AUTHFN_VALIDATION_ERROR',
+      message: 'AuthFn request failed (400)',
+      retryable: false,
+      details: { status: 400, field: 'newPassword', maxBytes: 1024, exposureCount: 3 }
+    });
+  });
+
+  it.each([
+    ['a count equal to the password', '12345678', { exposureCount: 12345678 }],
+    ['a count that is not a whole number', OLD_PASSWORD, { exposureCount: 1.5, minLength: OLD_PASSWORD }]
+  ])('drops %s', async (_label, currentPassword, details) => {
+    const client = answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details }, 400));
+
+    expect(errorOf(await client.changePassword({ ...input, currentPassword })).details).toEqual({ status: 400 });
+  });
+
+  it('keeps the typed code when the password is part of its text', async () => {
+    const client = answering(refusal({ code: 'AUTHFN_INVALID_CREDENTIALS' }, 401));
+
+    expect(errorOf(await client.changePassword({ ...input, currentPassword: 'CREDENTIALS' })).code)
+      .toBe('AUTHFN_INVALID_CREDENTIALS');
+  });
+
+  it('says when the new password may already be active', async () => {
+    const client = answering(refusal({ code: 'AUTHFN_INTERNAL_ERROR', details: { passwordMayHaveChanged: true } }, 500));
+
+    expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 500, passwordMayHaveChanged: true });
+  });
+
+  it('passes on only the confirmation of a success', async () => {
+    const client = answering(() => Response.json({
+      ok: true, data: { passwordUpdated: true, newPassword: NEW_PASSWORD }, requestId: 'req_test'
+    }));
+
+    expect(await client.changePassword(input)).toEqual({ ok: true, data: { passwordUpdated: true }, requestId: 'req_test' });
+  });
+
+  it('reports a success without the confirmation as an error', async () => {
+    const client = answering(() => Response.json({ ok: true, data: { received: NEW_PASSWORD }, requestId: 'req_test' }));
+
+    expect(errorOf(await client.changePassword(input)).code).toBe('AUTHFN_INTERNAL_ERROR');
+  });
+
+  it('reports a failed request without its text', async () => {
+    const metrics: AuthFnClientRequestMetric[] = [];
+    const client = answering(
+      () => { throw new Error(`could not send ${NEW_PASSWORD}`); },
+      (metric) => { metrics.push(metric); }
+    );
+
+    expect(errorOf(await client.changePassword(input))).toMatchObject({ code: 'AUTHFN_NETWORK_ERROR', retryable: true });
+    expect(metrics).toHaveLength(1);
+    expectNoPassword(metrics);
+  });
+});

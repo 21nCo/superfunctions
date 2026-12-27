@@ -4,13 +4,14 @@ import { createAuthFnSessionTransportAuth } from './transport-auth-internal.js';
 import type {
   AuthFnClient,
   AuthFnClientOptions,
+  AuthFnPasswordChangeClient,
   AuthFnSessionReuseClient,
   AuthFnSocialHandoffClient
 } from './types.js';
 
 export function createAuthFnClient(
   options: AuthFnClientOptions = {}
-): AuthFnClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient {
+): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient {
   return createAuthFnClientWithReuse(options, createSessionReuse(options.sessionReuse));
 }
 
@@ -21,7 +22,7 @@ export function createAuthFnClient(
 export function createAuthFnClientWithReuse(
   options: AuthFnClientOptions,
   reuse: SessionReuse | undefined
-): AuthFnClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient {
+): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient {
   const plainHttp = createAuthFnHttpClient(options);
   const http = reuse ? reuse.guard(plainHttp) : plainHttp;
   const sessionSource = reuse ? createSessionSource(options) : undefined;
@@ -120,6 +121,15 @@ export function createAuthFnClientWithReuse(
         method: 'POST',
         path: '/password/reset/complete',
         body: input
+      }),
+    changePassword: (input) =>
+      http.requestJson({
+        method: 'POST',
+        path: '/password/change',
+        body: { currentPassword: input.currentPassword, newPassword: input.newPassword },
+        csrf: true,
+        sensitiveBody: true,
+        confirmedBy: 'passwordUpdated'
       }),
     startSocialSignIn: (input) =>
       http.requestJson({
