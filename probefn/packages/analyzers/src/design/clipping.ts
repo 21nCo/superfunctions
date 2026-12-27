@@ -4,7 +4,7 @@ export function analyzeClippingFallback(
   bundle: DesignAuditBundle,
 ): DesignFinding[] {
   const findings: DesignFinding[] = [];
-  for (const element of bundle.styles?.elements ?? []) {
+  for (const [index, element] of (bundle.styles?.elements ?? []).entries()) {
     if (element.visible === false) {
       continue;
     }
@@ -20,7 +20,8 @@ export function analyzeClippingFallback(
         severity: 'medium',
         category: 'clipping',
         summary: `${element.name || element.text || element.id || element.role} has clipped content in its rendered box.`,
-        evidenceReferences: [bundle.checkpointPath],
+        // Style rows have no element ID, and masked rows can share a summary.
+        evidenceReferences: [`${bundle.checkpointPath}:styles.elements[${index}]`],
         unstable: bundle.unstable,
       }));
     }

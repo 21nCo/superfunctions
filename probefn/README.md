@@ -103,7 +103,9 @@ writing the DOM, accessibility, layout, and style files. The browser source
 identifies sensitive controls in the same evaluation that captures the
 accessibility tree. It masks each control's rendered value even if the page
 changes it after capture. Values of at least eight characters can also be
-masked in surrounding snapshot text. Layout and styles exclude sensitive
+masked in surrounding snapshot text, including percent-encoded copies in URLs.
+Values of four to seven characters are masked where they make up a whole text
+field, name or label. Layout and styles exclude sensitive
 textarea content and mask label rows that match a sensitive control's value at
 capture time, before deriving text, names, and IDs. The DOM scan bounds
 `noscript` fallback and other HTML text elements at their serialized end tags.

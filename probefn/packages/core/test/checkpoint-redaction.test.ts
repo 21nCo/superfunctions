@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckpointManifest } from '@probefn/contracts';
 import { ArtifactStore } from '@probefn/storage';
 
-import { expectCheckpointFilesAbsent, readCheckpointJson } from '../../../test/checkpoints.js';
+import { expectCheckpointFilesAbsent, expectCpuTimeBelow, readCheckpointJson } from '../../../test/checkpoints.js';
+import { createCheckpointValueRedactor } from '../src/checkpoint-redaction.js';
 import {
   CapturedCheckpointAccessibility, CapturedCheckpointDom, createCheckpoint, recordCheckpointMetadataRedactions,
   type CheckpointCaptureSource, type CreateCheckpointOptions,
@@ -122,6 +123,89 @@ describe('checkpoint redaction', () => {
       + `<input type="text" name="api_key" ${attribute('value', '[REDACTED]')}>`,
     );
   });
+
+  it('masks short sampled values that make up a whole text field and keeps other text', async () => {
+    const code = '000001';
+    const text = (value: string) => ({ name: value, text: value });
+    await capture({
+      domSnapshot: async () => `<input name="otp" value="${code}"><input type="hidden" name="csrf" value="ab12">`
+        + `<p>\n  ${code}\n</p><p title="${code}">Sent <b>${code}</b></p><p id="ab12">ab12</p><p>Order ${code}2</p>`
+        + '<input name="otp" value="42"><p>42</p>',
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(
+        `- paragraph: "${code}"\n- paragraph: ab12\n- paragraph: Order ${code}2\n- paragraph: "42"`, [code, '42'], 0,
+      ),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions(
+        { elements: [text(code), text('ab12'), text(`Order ${code}2`), text('42')] }, 0,
+      ),
+    });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, paths.domPath)).toBe(
+      '<input name="otp" value="[REDACTED]"><input type="hidden" name="csrf" value="[REDACTED]">'
+      + '<p>\n  [REDACTED]\n</p><p title="[REDACTED]">Sent <b>[REDACTED]</b></p><p id="ab12">[REDACTED]</p>'
+      + `<p>Order ${code}2</p><input name="otp" value="[REDACTED]"><p>42</p>`,
+    );
+    expect(await readCheckpointJson(root, paths.axPath)).toEqual({
+      snapshot: `- paragraph: "[REDACTED]"\n- paragraph: "[REDACTED]"\n- paragraph: Order ${code}2\n- paragraph: "42"`,
+    });
+    expect(await readCheckpointJson(root, paths.layoutPath)).toEqual({
+      elements: [text('[REDACTED]'), text('[REDACTED]'), text(`Order ${code}2`), text('42')],
+    });
+  });
+
+  it('masks copies of a short hidden value without requiring a bound accessibility capture', async () => {
+    await capture({
+      domSnapshot: async () => '<input type="hidden" name="csrf" value="ab12"><p>Public</p>',
+      accessibilitySnapshot: async () => '- paragraph: ab12\n- paragraph: Public',
+      layoutSnapshot: async () => ({ elements: [{ text: 'ab12' }, { text: 'Public' }] }),
+    });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, paths.axPath)).toBe('- paragraph: "[REDACTED]"\n- paragraph: Public');
+    expect(await readCheckpointJson(root, paths.layoutPath)).toEqual({ elements: [{ text: '[REDACTED]' }, { text: 'Public' }] });
+  });
+
+  it('masks copies of a sensitive attribute value and of its credential', async () => {
+    const credential = Buffer.from('test-user:test-password').toString('base64');
+    const header = `Basic ${credential}`;
+    await capture({
+      domSnapshot: async () => `<div authorization="${header}" data-has-token="true">Sent ${header}</div><p>Decoded ${credential}</p><p>true</p>`,
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements: [{ text: `Sent ${header}` }, { text: 'true' }] }, 0),
+    });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, paths.domPath)).toBe(
+      '<div authorization="[REDACTED]" data-has-token="[REDACTED]">Sent [REDACTED]</div><p>Decoded [REDACTED]</p><p>true</p>',
+    );
+    expect(await readCheckpointJson(root, paths.layoutPath)).toEqual({ elements: [{ text: 'Sent [REDACTED]' }, { text: 'true' }] });
+  });
+
+  it('masks percent-encoded copies of a sampled value in URLs', async () => {
+    const value = 'test pass/w\u00f6rd&100%\u{1f511}';
+    const path = `/reset/${encodeURIComponent(value)}/next`;
+    const query = `?${new URLSearchParams({ view: 'public', note: value })}#50%25-%ff`;
+    const expected = '/reset/[REDACTED]/next?view=public&note=[REDACTED]#50%25-%ff';
+    await capture({
+      url: () => `http://127.0.0.1${path}${query}`,
+      domSnapshot: async () => `<a href="${(path + query).replaceAll('&', '&amp;')}">Public</a>`,
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(`- link "Public":\n  - /url: ${path}${query}`, [value], 0),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ url: `http://127.0.0.1${path}${query}` }, 0),
+    });
+    const { domPath, axPath, layoutPath, manifestPath } = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, domPath)).toBe(`<a href="${expected.replace('&', '&amp;')}">Public</a>`);
+    expect(await readCheckpointJson(root, axPath)).toEqual({ snapshot: `- link "Public":\n  - /url: "${expected}"` });
+    expect(await readCheckpointJson(root, layoutPath)).toEqual({ url: `http://127.0.0.1${expected}` });
+    expect((await readCheckpointJson<CheckpointManifest>(root, manifestPath)).url).toBe(`http://127.0.0.1${expected}`);
+  });
+
+  it.each([['escapes', '%41'], ['invalid escapes', '%ff'], ['plus signs', 'a+']])(
+    'scans 1 MiB of URL %s in under 500 ms of CPU time', (_, unit) => {
+      const value = 'test spaced value';
+      const redact = createCheckpointValueRedactor(new Set([value]));
+      const text = unit.repeat(Math.ceil(1024 * 1024 / unit.length));
+      const start = process.cpuUsage();
+      const result = redact(`${text}/${encodeURIComponent(value)}`, false);
+      expectCpuTimeBelow(start, 500);
+      expect(result).toEqual({ value: `${text}/[REDACTED]`, redactionCount: 1 });
+    },
+  );
 
   it('masks a value sampled by one metadata capture in every snapshot', async () => {
     const layoutOnly = 'test-layout-only-value';

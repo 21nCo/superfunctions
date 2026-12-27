@@ -1,6 +1,6 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, isSensitiveDataKey, snapshotAttributeRedactions, snapshotTextRedactions,
   type RedactionRange, type SnapshotCredentialSpan,
 } from '@probefn/storage';
 
@@ -27,10 +27,26 @@ export interface RedactedText {
 
 const nonRenderedInputTypes = ['checkbox', 'file', 'hidden', 'radio'];
 const namingAttributes = new Set(['aria-label', 'title', 'alt', 'placeholder', 'id', 'data-testid', 'data-test-id']);
+// Attributes whose whole value a reader sees, so a short copied value is masked there.
+const readableAttributes = new Set(['aria-label', 'title', 'alt', 'placeholder', 'value']);
 const labelableTags = new Set(['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea']);
 const blockTag = /^(?:address|article|aside|blockquote|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|li|main|nav|ol|p|pre|section|table|td|th|ul)$/;
 const closesParagraph = /^(?:address|article|aside|blockquote|center|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|menu|nav|ol|p|plaintext|pre|search|section|summary|table|ul|xmp)$/;
 const normalizeLabel = (value: string) => value.trim().replace(/\s+/g, ' ');
+type FormValueRanges = (value: string, allowShort: boolean) => RedactionRange[];
+const MAX_SHORT_COPY_LENGTH = 64;
+// Sensitive attribute names also hold flags and counts, so only longer values are treated as secrets.
+const DISTINCTIVE_ATTRIBUTE_LENGTH = 8;
+
+/** Find a short value that makes up the whole text, leaving the whitespace around it. */
+function shortCopyRanges(text: string, ranges: FormValueRanges): RedactionRange[] | undefined {
+  const copy = text.trim();
+  if (!copy || copy.length > MAX_SHORT_COPY_LENGTH) return undefined;
+  const [range] = ranges(copy, true);
+  if (range?.start !== 0 || range.end !== copy.length) return undefined;
+  const start = text.indexOf(copy);
+  return [{ start, end: start + copy.length }];
+}
 
 function isSensitiveFormField({ tagName, attrs }: Token.TagToken, type: string): boolean {
   if (tagName !== 'input' && tagName !== 'textarea') return false;
@@ -174,13 +190,15 @@ export interface CheckpointLiveFormValue {
 
 interface HtmlRedactionContext {
   formValues: Set<string>;
-  hiddenValues: Set<string>;
+  // Hidden inputs and sensitive attributes are not rendered, so their values join
+  // the form values only after the scan and do not require a bound capture.
+  unrenderedValues: Set<string>;
   liveValues: Map<number, CheckpointLiveFormValue> | undefined;
   inputRange?: RedactionRange;
   sensitiveFields: { present: boolean };
   textCredentials: CheckpointTextCredential[] | undefined;
   depth: number;
-  formValueRanges?: (value: string) => RedactionRange[];
+  formValueRanges?: FormValueRanges;
   // A srcdoc attribute contains author source rather than serialized DOM children.
   srcdocSource?: boolean;
   // Noscript fallback markup is scanned as it would parse without scripting.
@@ -193,15 +211,15 @@ interface HtmlRedactionContext {
 export function redactCheckpointHtml(
   html: string, formValues: Set<string>, sensitiveFields = { present: false },
   textCredentials?: CheckpointTextCredential[],
-  createFormValueRanges?: (values: Set<string>) => NonNullable<HtmlRedactionContext['formValueRanges']>,
+  createFormValueRanges?: (values: Set<string>) => FormValueRanges,
   liveValues?: ReadonlyMap<number, CheckpointLiveFormValue>,
 ): RedactedText {
-  const hiddenValues = new Set<string>();
+  const unrenderedValues = new Set<string>();
   const pending = liveValues && new Map(liveValues);
-  const context: HtmlRedactionContext = { formValues, hiddenValues, liveValues: pending, sensitiveFields, textCredentials, depth: 0 };
+  const context: HtmlRedactionContext = { formValues, unrenderedValues, liveValues: pending, sensitiveFields, textCredentials, depth: 0 };
   const ranges = scanHtml(html, context);
   if (pending?.size) throw new Error('Checkpoint HTML could not attribute a live control value');
-  for (const value of hiddenValues) formValues.add(value);
+  for (const value of unrenderedValues) formValues.add(value);
   // A bare copy of a credential has no prefix for the first scan to recognize.
   const copiedValues = new Set(formValues);
   for (const { payload } of textCredentials ?? []) copiedValues.add(payload);
@@ -356,7 +374,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   function scanSpan(start: number, end: number, scan?: (value: string) => RedactionRange[]) {
     if (end <= start || (controlsOnly && !scan)) return;
     const span = decodeSpan(start, end);
-    addSpanEdits(edits, span, scan ? scan(span.value) : context.formValueRanges?.(span.value) ?? snapshotTextRedactions(span.value));
+    addSpanEdits(edits, span, scan ? scan(span.value) : context.formValueRanges?.(span.value, false) ?? snapshotTextRedactions(span.value));
   }
 
   function resolveLabel(label: Label): Field | undefined {
@@ -417,6 +435,14 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     context.textCredentials.push({ prefix, payload, fragments: fragments ?? [] });
   }
 
+  // The whole attribute is masked, so text that repeats it has no prefix to recognize.
+  function rememberAttribute(value: string) {
+    const credential = /^\s*(?:Basic|Bearer)\s+([^]+)$/i.exec(value)?.[1];
+    for (const copy of [value, credential]) {
+      if (copy && copy !== REDACTED && normalizeLabel(copy).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) context.unrenderedValues.add(copy);
+    }
+  }
+
   // Scan joined text with markup edges as possible word boundaries. Both the
   // source edits and propagation use the same scope-limited credential spans.
   function scanTextRun() {
@@ -445,8 +471,11 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       return scope?.end ?? joinedLength;
     });
     const propagate = context.formValueRanges;
-    const ranges = propagate ? blockStarts.flatMap((start, index) =>
-      propagate(joinedText.slice(start, blockStarts[index + 1])).map(range => ({ start: start + range.start, end: start + range.end })))
+    const ranges = propagate ? blockStarts.flatMap((start, index) => {
+      const block = joinedText.slice(start, blockStarts[index + 1]);
+      return (shortCopyRanges(block, propagate) ?? propagate(block, false))
+        .map(range => ({ start: start + range.start, end: start + range.end }));
+    })
       : snapshotTextRedactions(joinedText, [], edges, { ranges: credentials, ...(limit && { limit }) });
     for (const credential of credentials ?? []) {
       let fragments: CheckpointTextCredential['fragments'] | undefined;
@@ -489,7 +518,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       }
       local.length = 0;
       // A node-local match can end where the joined text has no word boundary.
-      const spanMatches = snapshotTextRedactions(value, joined, undefined, textCredentials && { ranges: local });
+      const copied = propagate && !joined.length ? shortCopyRanges(value, propagate) : undefined;
+      const spanMatches = snapshotTextRedactions(value, copied ?? joined, undefined, textCredentials && { ranges: local });
       let joinedIndex = 0;
       for (const credential of local) {
         while (joined[joinedIndex] && joined[joinedIndex]!.end <= credential.start) joinedIndex++;
@@ -573,7 +603,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         const wholeValue = /[\r\u0000]/.test(html.slice(start, end)) ? undefined : attr.value;
         const { value } = decodeSpan(start, end, wholeValue);
         if (value && value !== REDACTED) field?.values.add(normalizeLabel(value));
-        if (type === 'hidden') context.hiddenValues.add(value);
+        if (type === 'hidden') context.unrenderedValues.add(value);
         if (value && (fragment || !nonRenderedInputTypes.includes(type))) context.formValues.add(value);
         if (value && value !== REDACTED) appendRedaction(edits, { start, end });
         if (!fragment && context.depth === 0 && token.tagName === 'input') context.inputRange = { start, end };
@@ -584,7 +614,10 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           if (token.tagName === 'iframe' && attr.name === 'srcdoc') {
             return scanHtml(value, { ...context, depth: context.depth + 1, srcdocSource: true, tolerant: lenient });
           }
-          return context.formValueRanges?.(value) ?? snapshotAttributeRedactions(attr.name, value);
+          const propagate = context.formValueRanges;
+          if (propagate) return (readableAttributes.has(attr.name) && shortCopyRanges(value, propagate)) || propagate(value, false);
+          if (isSensitiveDataKey(attr.name, false)) rememberAttribute(value);
+          return snapshotAttributeRedactions(attr.name, value);
         });
       }
       offset = end;

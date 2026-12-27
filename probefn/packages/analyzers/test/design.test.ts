@@ -174,6 +174,17 @@ describe.sequential('design analyzers', () => {
       pair.map(index => `${bundle.layoutPath}:el_[REDACTED]_${index}`)));
   });
 
+  it('keeps a clipping finding for every masked style row without a layout match', async () => {
+    const bundle = await readBundle(seededRuns.healthy!);
+    bundle.layout.elements = [];
+    bundle.styles = { elements: [0, 80].map(y => ({
+      ...styleElement('[REDACTED]', 0, y, 200, 40), overflowX: 'hidden', scrollWidth: 230,
+    })) };
+    const findings = auditDesignBundle(bundle).findings.filter(finding => finding.category === 'clipping');
+    expect(findings.map(finding => finding.evidenceReferences)).toEqual([0, 1].map(index =>
+      [`${bundle.checkpointPath}:styles.elements[${index}]`]));
+  });
+
   it('keeps the healthy fixture clean and exposes the documented severity policy', async () => {
     const bundle = await readBundle(seededRuns.healthy!);
     const result = auditDesignBundle(bundle);

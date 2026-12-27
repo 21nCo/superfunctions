@@ -203,40 +203,51 @@ function pairMaskedSelectors(
   }
   // Reserve stationary rows before falling back to document order for rows
   // that still share one protected identity.
-  const unmatchedCurrent = new Map<string, LayoutElement[]>();
-  for (const row of current) {
-    if (matched.has(row)) continue;
-    const identity = semanticIdentity(row);
-    const bucket = unmatchedCurrent.get(identity);
-    if (bucket) bucket.push(row);
-    else unmatchedCurrent.set(identity, [row]);
-  }
   for (const exactBounds of [true, false]) {
+    const queues = new Map<string, { rows: number[]; next: number }>();
+    for (const [index, row] of current.entries()) {
+      if (matched.has(row)) continue;
+      for (const testId of [publicTestId(row) ?? '', null]) {
+        for (const label of [publicLabelIdentity(row) ?? '', null]) {
+          const key = fallbackKey(row, exactBounds, testId, label);
+          const queue = queues.get(key);
+          if (queue) queue.rows.push(index);
+          else queues.set(key, { rows: [index], next: 0 });
+        }
+      }
+    }
     for (const row of baseline) {
       if (pairs.has(row) || currentByIdentity.has(semanticIdentity(row))) continue;
-      const candidates = unmatchedCurrent.get(semanticIdentity(row));
-      if (!candidates) continue;
-      const index = candidates.findIndex(candidate =>
-        (!exactBounds || sameBounds(row.bounds, candidate.bounds)) && !hasConflictingPublicSelector(row, candidate));
-      if (index >= 0) {
-        pairs.set(row, candidates[index]!);
-        candidates.splice(index, 1);
+      let first = Infinity;
+      for (const [testId, label] of compatibleSelectors(row)) {
+        const queue = queues.get(fallbackKey(row, exactBounds, testId, label));
+        if (!queue) continue;
+        // Each row leaves a queue once, so pairing stays linear for one shared mask.
+        while (queue.next < queue.rows.length && matched.has(current[queue.rows[queue.next]!])) queue.next++;
+        first = Math.min(first, queue.rows[queue.next] ?? Infinity);
       }
+      const candidate = current[first];
+      if (!candidate) continue;
+      pairs.set(row, candidate);
+      matched.add(candidate);
     }
   }
   return pairs;
 }
 
-function sameBounds(left: LayoutElement['bounds'], right: LayoutElement['bounds']): boolean {
-  return left.x === right.x && left.y === right.y && left.width === right.width && left.height === right.height;
+// In a fallback key an empty selector means the row has no public one, and null accepts any row.
+function fallbackKey(row: LayoutElement, exactBounds: boolean, testId: string | null, label: string | null): string {
+  const { x, y, width, height } = row.bounds;
+  return JSON.stringify([semanticIdentity(row), exactBounds ? [x, y, width, height] : null, testId, label]);
 }
 
-function hasConflictingPublicSelector(baseline: LayoutElement, current: LayoutElement): boolean {
-  return (['id', 'testId'] as const).some(key => {
-    const left = baseline.selectorHints[key];
-    const right = current.selectorHints[key];
-    return left && right && left !== right && !isProtected(left) && !isProtected(right);
-  });
+/** Public selectors must agree when both rows have them. The same test ID outweighs a changed label. */
+function compatibleSelectors(row: LayoutElement): Array<[testId: string | null, label: string | null]> {
+  const testId = publicTestId(row);
+  const label = publicLabelIdentity(row);
+  const labels = label ? [label, ''] : [null];
+  if (!testId) return labels.map(value => [null, value]);
+  return [[testId, null], ...labels.map((value): [string, string | null] => ['', value])];
 }
 
 function filterSemanticCandidates(elements: LayoutElement[]): LayoutElement[] {

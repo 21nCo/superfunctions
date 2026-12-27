@@ -163,6 +163,8 @@ function createMatcher() {
 }
 
 const DISTINCTIVE_VALUE_LENGTH = 8;
+// A copied PIN or one-time code. Shorter values also occur as ordinary counts and labels.
+const FIELD_COPY_LENGTH = 4;
 const LARGE_VALUE_LENGTH = 64 * 1024;
 const MAX_LARGE_VALUES = 4;
 const NEEDS_JSON_ESCAPE = /["\\\u0000-\u001f\uD800-\uDFFF]/;
@@ -172,6 +174,48 @@ const SPACE_CODE = ' '.charCodeAt(0);
 
 function normalizeAriaText(value: string): string {
   return value.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
+}
+
+const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi;
+
+/** Decode percent-encoded UTF-8, keeping the source offset of every decoded code unit. */
+function decodeUrlText(text: string, plusAsSpace: boolean): { value: string; starts: Uint32Array } {
+  const source = plusAsSpace ? text.replaceAll('+', ' ') : text;
+  const starts = new Uint32Array(source.length + 1);
+  const chunks: string[] = [];
+  let length = 0;
+  let offset = 0;
+  const keep = (end: number) => {
+    chunks.push(source.slice(offset, end));
+    while (offset < end) starts[length++] = offset++;
+  };
+  for (const { 0: run, index } of source.matchAll(PERCENT_RUN)) {
+    keep(index);
+    while (offset < index + run.length) {
+      const byteAt = (position: number) => Number.parseInt(source.slice(position + 1, position + 3), 16);
+      const lead = byteAt(offset);
+      const size = lead < 0x80 ? 1 : lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 0;
+      const end = offset + size * 3;
+      let codePoint = size === 1 ? lead : size ? lead & (0x7f >> size) : -1;
+      if (end > index + run.length) codePoint = -1;
+      for (let next = offset + 3; codePoint >= 0 && next < end; next += 3) {
+        const byte = byteAt(next);
+        codePoint = (byte & 0xc0) === 0x80 ? codePoint * 64 + (byte & 0x3f) : -1;
+      }
+      if (codePoint < 0 || codePoint > 0x10ffff) {
+        // Leave a sequence that is not UTF-8 as it is written.
+        keep(offset + 3);
+        continue;
+      }
+      const decoded = String.fromCodePoint(codePoint);
+      chunks.push(decoded);
+      for (let unit = 0; unit < decoded.length; unit++) starts[length++] = offset;
+      offset = end;
+    }
+  }
+  keep(source.length);
+  starts[length] = source.length;
+  return { value: chunks.join(''), starts };
 }
 
 function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge: 'start' | 'end'): number {
@@ -188,6 +232,7 @@ function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge:
 // Layout, ARIA and DOM can join the same text nodes differently. Long values
 // are distinctive enough to find anywhere. A short value must occupy an entire
 // field, follow its credential prefix, or match its observed text-node edge.
+// Long values are also found where a URL carries them percent-encoded.
 export function createCheckpointValueRanges(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
   { literalMarkers = false, captureMarker }: { literalMarkers?: boolean; captureMarker?: string } = {},
@@ -224,6 +269,7 @@ export function createCheckpointValueRanges(
   for (const value of formValues) {
     const normalized = normalizeAriaText(value);
     if (normalized.length >= DISTINCTIVE_VALUE_LENGTH) addLongValue(value, normalized);
+    else if (normalized.length >= FIELD_COPY_LENGTH) exactShortValues.add(normalized);
   }
   for (const { prefix, payload, fragments } of textCredentials) {
     const normalized = normalizeAriaText(payload);
@@ -279,7 +325,7 @@ export function createCheckpointValueRanges(
   // Browser captures keep their own substitutions distinct from literal page text.
   const boundary = captureMarker ?? (literalMarkers ? '' : REDACTED);
 
-  return (text, allowShort = true) => {
+  const scan = (text: string, allowShort: boolean): RedactionRange[] => {
     const normalized = allowShort && hasShortValues ? normalizeAriaText(text) : '';
     if (exactShortValues.has(normalized)) {
       return [{ start: 0, end: text.length }];
@@ -331,15 +377,30 @@ export function createCheckpointValueRanges(
       }
       matches.push({ start, end });
     }
-    for (const scan of large) {
+    for (const scanLarge of large) {
       const escapedMatches: RedactionRange[] = [];
       let start = 0;
       for (let marker = boundary ? text.indexOf(boundary) : -1; marker !== -1; marker = text.indexOf(boundary, start)) {
-        scan(text, start, marker, escapedMatches);
+        scanLarge(text, start, marker, escapedMatches);
         start = marker + boundary.length;
       }
-      scan(text, start, text.length, escapedMatches);
+      scanLarge(text, start, text.length, escapedMatches);
       matches = mergeRedactions(matches, escapedMatches);
+    }
+    return matches;
+  };
+  const hasLongValues = Boolean(long || large.length);
+  const hasSpacedValues = [...variants].some(value => value.includes(' '));
+
+  return (text, allowShort = true) => {
+    let matches = scan(text, allowShort);
+    if (!hasLongValues) return matches;
+    const encoded = /%[0-9a-f]{2}/i.test(text);
+    // A query can write a space as a plus sign, which is a literal plus elsewhere.
+    for (const plusAsSpace of [false, true]) {
+      if (plusAsSpace ? !hasSpacedValues || !text.includes('+') : !encoded) continue;
+      const { value, starts } = decodeUrlText(text, plusAsSpace);
+      matches = mergeRedactions(matches, scan(value, false).map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! })));
     }
     return matches;
   };

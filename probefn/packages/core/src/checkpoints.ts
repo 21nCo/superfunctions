@@ -151,6 +151,8 @@ export async function createCheckpoint(
     for (const snapshot of [layout, styles]) {
       for (const value of metadataOf(snapshot)?.formValues ?? []) formValues.add(value);
     }
+    // The DOM scan below also adds values of hidden inputs and masked attributes. No accessibility
+    // row exists for those, so they are matched as copies and do not require a bound capture.
     const controlsSampled = formValues.size > 0;
     const dom = serializeCheckpointSnapshot(
       domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials,

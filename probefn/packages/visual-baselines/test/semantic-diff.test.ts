@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { expectCpuTimeBelow } from '../../../test/checkpoints.js';
 import { diffSemanticLayouts } from '../src/semantic-diff.js';
 
 const row = (elementId: string, id: string, testId: string, name: string, x: number) => ({
@@ -116,5 +117,33 @@ describe('semantic layout diff with masked identifiers', () => {
       currentLayout: { elements: [row('el_help', 'help', '', 'Help', x), masked] },
     });
     expect(findings.map(finding => finding.findingId)).toEqual(expected);
+  });
+
+  it('reports a control replaced by one with another public label under the same masked ID', () => {
+    const base = { baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json' };
+    const compare = (before: ReturnType<typeof row>[], after: ReturnType<typeof row>[]) => diffSemanticLayouts({
+      ...base, baselineLayout: { elements: before }, currentLayout: { elements: after },
+    }).map(finding => finding.findingId);
+    const remove = row('a', '[REDACTED]', '', 'Delete', 0);
+    expect(compare([remove], [row('a', '[REDACTED]', '', 'Cancel', 0)])).toEqual(['rf_missing_row_1']);
+    // One side without a public label is no conflict, and neither is a changed label on one test ID.
+    expect(compare([remove], [row('a', '[REDACTED]', '', '[REDACTED]', 0)])).toEqual([]);
+    const tagged = (name: string, x: number) => row('a', '[REDACTED]', 'cart', name, x);
+    expect(compare([tagged('Cart 1', 0), tagged('Cart 1', 200)], [tagged('Cart 2', 0), tagged('Cart 2', 200)])).toEqual([]);
+  });
+
+  it('pairs 20,000 moved rows that share a masked ID and a label in under 2 seconds of CPU time', () => {
+    const rows = (y: number) => Array.from({ length: 20_000 }, (_, index) => {
+      const element = row(`el_${index}`, '[REDACTED]', '', 'Remove', index);
+      return { ...element, bounds: { ...element.bounds, y } };
+    });
+    const [before, after] = [rows(0), rows(10)];
+    const start = process.cpuUsage();
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: before }, currentLayout: { elements: after },
+    });
+    expectCpuTimeBelow(start, 2000);
+    expect(findings).toEqual([]);
   });
 });
