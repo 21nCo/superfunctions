@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { resourceEnvironmentKeys, resourceToken, validateDevFnConfig, type DevFnConfig, type ResourceKind, type ResourceSpec, type ResourceTargetSpec } from "@devfn/config";
+import { resourceEnvironmentKeys, resourceToken, validateDevFnConfig, type DevFnConfig, type ResourceKind, type ResourceRetention, type ResourceScope, type ResourceSpec, type ResourceTargetSpec } from "@devfn/config";
 import { composeProjectName, type ComposeServiceDnsNames } from "@devfn/compose";
 
 import { DevFnError, type LifecyclePlan } from "./types.js";
@@ -13,6 +13,9 @@ export interface UnreachableResourceValue { unreachable: string }
 
 export interface PlannedResource {
   kind: ResourceKind;
+  /** Ownership of the selected target. Absent for browser metadata and in older receipts. */
+  scope?: ResourceScope | "external";
+  retention?: ResourceRetention;
   target?: { name: string; location: "local" | "remote"; selectedBy: "profile" | "defaultTarget"; field: string };
   provider?: { node: string; kind: "process" | "service"; port: string };
   /** Credential-free remote URL; validation rejects userinfo, queries and fragments. */
@@ -509,11 +512,13 @@ function targetListeners(context: TargetContext, host: Endpoint, containers: Rea
   return [...listeners, ...reached.filter((listener) => leased || !listener.startsWith("loopback:"))];
 }
 
-function planTarget(context: TargetContext, prefix: string, consumers: readonly string[]): Pick<PlannedResource, "target" | "provider" | "remote" | "values" | "services"> & { listeners: string[]; path: string } {
+function planTarget(context: TargetContext, prefix: string, consumers: readonly string[]): Pick<PlannedResource, "target" | "scope" | "retention" | "provider" | "remote" | "values" | "services"> & { listeners: string[]; path: string } {
   const { input, name, targetName, target } = context;
   const selection = selectedResourceTarget(input.config, input.plan.profile, name)!;
   const targetField = `resources.${name}.targets.${targetName}`;
   const local = "node" in target ? localEndpoint(context, target) : undefined;
+  const scope = "node" in target ? target.scope ?? "runtime" : "external";
+  const retention = "node" in target && (scope === "project" || scope === "machine") ? target.retention ?? "keep" : undefined;
   const host = local?.host ?? remoteEndpoint(context, (target as { url: string }).url);
   const values = endpointValues(prefix, host, local ? "lease" : "manifest", local ? `ports.${(target as { port: string }).port}` : `${targetField}.url`);
   if (local) {
@@ -538,6 +543,8 @@ function planTarget(context: TargetContext, prefix: string, consumers: readonly 
   return {
     target: { name: targetName, location: local ? "local" : "remote", selectedBy: selection.selectedBy,
       field: selection.selectedBy === "profile" ? `profiles.${input.plan.profile}.resources.${name}` : `resources.${name}.defaultTarget` },
+    scope,
+    ...(retention ? { retention } : {}),
     ...(local ? { provider: local.provider } : { remote: { url: endpointUrl(host) } }),
     values, services, listeners: targetListeners(context, host, containers), path: host.path,
   };
@@ -691,12 +698,16 @@ export function resourceOwner(ownerId: string): string {
 
 /**
  * A credential-free digest of the selected targets, namespaces and values a
- * lifecycle was started with. Only secret presence (secrets[].present) is
- * excluded; secret values are never part of a plan.
+ * lifecycle was started with. Secret presence and ownership already implied
+ * by the target (runtime or external) do not affect the digest.
  */
 export function resourcePlanFingerprint(plan: ResourcePlan | undefined): string | undefined {
   if (!plan) return undefined;
-  const resources = Object.entries(plan.resources).map(([name, resource]) => [name, { ...resource, secrets: resource.secrets.map(({ present: _present, ...secret }) => secret) }]);
+  const resources = Object.entries(plan.resources).map(([name, { scope, ...resource }]) => [name, {
+    ...resource,
+    ...(scope === "project" || scope === "machine" ? { scope } : {}),
+    secrets: resource.secrets.map(({ present: _present, ...secret }) => secret),
+  }]);
   return createHash("sha256").update(JSON.stringify({ ...plan, resources })).digest("hex");
 }
 

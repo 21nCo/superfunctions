@@ -199,6 +199,8 @@ export interface EnvironmentOutput {
 }
 
 export type ResourceKind = "service" | "database" | "broker" | "cache" | "object-store" | "browser";
+export type ResourceScope = "runtime" | "project" | "machine";
+export type ResourceRetention = "keep";
 
 /**
  * A resource target. A local target names the lifecycle node and declared
@@ -206,7 +208,21 @@ export type ResourceKind = "service" | "database" | "broker" | "cache" | "object
  * fields name host environment variables, never values.
  */
 export type ResourceTargetSpec =
-  | { node: string; port: string; scheme?: string; path?: string; secrets?: Record<string, string> }
+  | {
+      node: string;
+      port: string;
+      scheme?: string;
+      path?: string;
+      secrets?: Record<string, string>;
+      /**
+       * Defaults to runtime. Project spans worktrees and runtimes of one
+       * repository and project ID. Machine spans projects of one OS user
+       * that use the same machine key.
+       */
+      scope?: ResourceScope;
+      /** Project and machine only, defaulting to keep until explicitly reclaimed. */
+      retention?: ResourceRetention;
+    }
   | { url: string; secrets?: Record<string, string> };
 
 /**
