@@ -1,6 +1,6 @@
 {
   "name": "@mdfn/components-svelte",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "UIFn-styled Svelte editor chrome for mdfn",
   "type": "module",
   "main": "dist/index.js",
@@ -46,7 +46,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "sideEffects": [
     "**/*.svelte"
