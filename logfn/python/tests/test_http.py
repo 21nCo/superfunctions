@@ -1,5 +1,7 @@
 import asyncio
 import json
+import random
+import re
 import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -493,6 +495,8 @@ def test_route_parameters_are_not_logged(
         ("/files/xa/b/cy/raw", {"rest": "a/b/c"}, "/files/[redacted]/raw"),
         ("/a/b/x/c/d", {"one": "a/b", "two": "c/d"}, "/[redacted]/x/[redacted]"),
         ("/files/a/a/a", {"rest": "a/a"}, "[redacted]"),  # It can stand in two places.
+        ("/c/d/a/b-c/d", {"one": "a/b", "two": "c/d"}, "[redacted]"),
+        ("/c/d/a/b-c/d", {"two": "c/d", "one": "a/b"}, "[redacted]"),
         ("/links/a%20b", {"id": "a b"}, "[redacted]"),
         ("/links/a%2Fb", {"id": "a/b"}, "[redacted]"),
         ("/ab/links/%61b", {"id": "ab"}, "[redacted]"),
@@ -507,6 +511,23 @@ def test_every_parameter_value_leaves_the_path(path: str, params: dict[str, Any]
     context = RouteContext(url="http://local/", method="GET", params=params)
     asyncio.run(request_logger(logger=Logger("http", [events.extend]))(request, context, ok))
     assert [event["ctx"]["path"] for event in events] == [shown, shown]
+
+
+def test_random_paths_show_no_part_of_a_parameter_value() -> None:
+    draw = random.Random(1)
+    for _ in range(20_000):
+        path = kept = ""  # The kept path has "#" where a value stands.
+        params: dict[str, str] = {}
+        for index in range(draw.randint(1, 5)):
+            text = "/".join(draw.choice(["a", "b", "ab", "b-a"]) for _ in range(draw.randint(1, 3)))
+            separator = draw.choice("//-")  # With "-" two values can share a segment.
+            is_value = draw.random() < 0.5
+            path += separator + text
+            kept += separator + ("#" * len(text) if is_value else text)
+            if is_value:
+                params[str(index)] = text
+        shown = _shown_path(path, params)
+        assert re.fullmatch(re.escape(shown).replace(re.escape("[redacted]"), ".+"), kept), (path, params, shown)
 
 
 def test_two_repeating_parameter_values_leave_the_path() -> None:

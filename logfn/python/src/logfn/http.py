@@ -51,6 +51,8 @@ def _shown_path(path: str, params: dict[str, str]) -> str:
     values = [value for value in params.values() if value]
     if values and (unquote(path) != path or any(value not in path for value in values)):
         return REDACTED
+    if any("/" in value and path.find(value, path.find(value) + 1) >= 0 for value in values):
+        return REDACTED
     for value in values:
         if "/" in value:
             start = path.find(value)
