@@ -25,7 +25,7 @@ const partial: DatafnPartialRecord = {
   kind: "partial",
   resource: "user",
   id: "user:1",
-  rev: 5,
+  rev: null,
   fields: { name: "Example User", nickname: null },
   removed: ["salary"],
 };
@@ -48,7 +48,7 @@ describe("partial-record envelope round trip", () => {
     ["a full row without fields", { ...full, fields: {} }],
     ["a partial row with nothing to remove", { ...partial, removed: [] }],
     ["a partial row that only removes", { ...partial, fields: {} }],
-    ["revision 0", { ...partial, rev: 0 }],
+    ["revision 0", { ...full, rev: 0 }],
     ["an unknown revision", { ...partial, rev: null }],
     ["an id with surrounding whitespace", { ...partial, id: "user:1 " }],
     ["an id of only whitespace", { ...partial, id: " " }],
@@ -71,7 +71,7 @@ describe("partial-record envelope round trip", () => {
   });
 
   it("keeps the revision out of the fields, so a partial row certifies nothing", () => {
-    expect(roundTrip(partial).rev).toBe(5);
+    expect(roundTrip(partial).rev).toBeNull();
     expect(readRowRevision(roundTrip(partial).fields)).toBeUndefined();
   });
 
@@ -135,9 +135,6 @@ describe("partial-record envelope validation", () => {
     ["a missing id", { id: undefined }, "id"],
     ["a numeric id", { id: 1 }, "id"],
     ["a missing revision", { rev: undefined }, "rev"],
-    ["a negative revision", { rev: -1 }, "rev"],
-    ["a fractional revision", { rev: 1.5 }, "rev"],
-    ["a revision of -0", { rev: -0 }, "rev"],
     ["a text revision", { rev: "5" }, "rev"],
     ["missing fields", { fields: undefined }, "fields"],
     ["a list of fields", { fields: [] }, "fields"],
@@ -160,6 +157,29 @@ describe("partial-record envelope validation", () => {
     const record = { ...partial, ...change };
     expect(decodeRecordEnvelope({ partialRecordVersion: "1", ...record })).toMatchObject(refused);
     expect(encodeRecordEnvelope(record as DatafnSyncRecord)).toMatchObject(refused);
+  });
+
+  it.each([undefined, -1, 1.5, -0, "5"])("refuses %j as the revision of a full record", (rev) => {
+    const refused = { ok: false, error: { code: "DFQL_INVALID", details: { path: "rev" } } };
+    const record = { ...full, rev } as DatafnFullRecord;
+    expect(decodeRecordEnvelope({ partialRecordVersion: "1", ...record })).toMatchObject(refused);
+    expect(encodeRecordEnvelope(record)).toMatchObject(refused);
+  });
+
+  it.each([0, 5])("does not encode a partial record with revision %j", (rev) => {
+    // @ts-expect-error a partial record has no revision number
+    const record: DatafnPartialRecord = { ...partial, rev };
+    expect(encodeRecordEnvelope(record)).toMatchObject({
+      ok: false,
+      error: { code: "DFQL_INVALID", details: { path: "rev" } },
+    });
+  });
+
+  it.each([0, 5])("does not decode a partial record with revision %j", (rev) => {
+    expect(decodeRecordEnvelope({ partialRecordVersion: "1", ...partial, rev })).toMatchObject({
+      ok: false,
+      error: { code: "DFQL_INVALID", details: { path: "rev" } },
+    });
   });
 
   // record-envelope-lossy-json-values: JSON would drop or change each of these.

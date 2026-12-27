@@ -547,11 +547,11 @@ const encoded = encodeRecordEnvelope({
   kind: "partial",
   resource: "user",
   id: "user:1",
-  rev: 7,
+  rev: null,
   fields: { name: "Example User", nickname: null },
   removed: ["salary"],
 });
-// { ok: true, result: { partialRecordVersion: "1", kind: "partial", ... } }
+// { ok: true, result: { partialRecordVersion: "1", kind: "partial", rev: null, ... } }
 
 const decoded = decodeRecordEnvelope(received);
 if (!decoded.ok) throw decoded.error; // apply nothing
@@ -569,12 +569,9 @@ if (!decoded.ok) throw decoded.error; // apply nothing
 - `id`, `resource` and `rev` are envelope properties. `id` and `$rev` are refused as field names, so a resource that declares its own `$rev` field cannot use this version.
 - Field values are JSON values. `undefined`, `NaN`, `Infinity`, `-0`, a `Date`, a getter, a `toJSON` method or a cycle, also inside an object or array, returns `DFQL_INVALID` instead of arriving as another value: convert it before you encode. Values nested deeper than 1,000 levels are refused too, and so is a record whose shared objects would repeat more than 1,000,000 values.
 - The keys `__proto__`, `constructor` and `prototype` are refused at any depth, as they are on writes.
-- `rev` is the revision the values were read at, or `null` when it is unknown. It does not order changes of what the caller may see: a grant and a later revocation leave the row unwritten, so both can carry the same `rev`.
-- A sender builds the whole envelope (`fields`, `removed` and `rev`) from the row and the caller's permissions as they are when it answers the request, never from a logged change. It never answers from an older state than an earlier answer did, and the cursor it returns is never newer than the state it read. So when a field was cleared and then set again, a catch-up that starts before the clear sends the new value and does not list the field in `removed`, also when a clone page already delivered that value.
-- A row that is gone, or that the caller may no longer read at all, when the sender answers gets no envelope: the answer reports it as deleted. A row the caller may read at that time is never reported as deleted because of an older change.
-- Apply answers in the order the server read them. Keep one clone or pull request in flight per resource. If another answer was applied to the resource, or a push to it was acknowledged, after a clone or pull request was sent, drop the answer to that request and ask again; this includes answers another tab applied to the same replica. A push acknowledgement is never dropped. The stored cursor alone does not show this, because a clone keeps its earliest cursor while it stores newer rows.
-- Within an answer, apply envelopes in cursor order. Store the new cursors together with the rows, and drop an answer to a request that started from older cursors than the stored ones. Never skip an envelope because its `rev` is equal, lower or `null`: the fields in `removed` are always cleared, so a revocation applies whatever the row's revision is.
-- A partial record does not certify a complete row. Do not store its `rev` as the row's `$rev`, and clear any `$rev` the row already has, also when the two are equal. Keep a revision you need for comparing apart from `$rev`.
+- On a full record, `rev` is the revision the values were read at, or `null` when it is unknown. On a partial record it is always `null`, and a number returns `DFQL_INVALID`: it would tell the caller that a field it may not read was written.
+- `rev` never orders changes of what the caller may see: a grant and a later revocation leave the row unwritten. The fields in `removed` are always cleared.
+- The rules for building, ordering and applying these records come with the server and client support for partial records, and until then nobody sends or applies such a record.
 - Decoding fails closed. Another version returns `DATAFN_UNSUPPORTED_PROTOCOL_VERSION`; a missing version, an unknown property or a plain row returns `DFQL_INVALID`. Decode every envelope of a response before you apply the first one.
 
 ### negotiatePartialRecordVersion

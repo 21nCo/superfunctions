@@ -29,17 +29,9 @@ export function unwrapEnvelope<T>(env: DatafnEnvelope<T>): T {
  * in part. It is opt-in: no DataFn server sends it yet, and the rows of
  * today's clone, pull and push responses keep their shape.
  *
- * What keeps an older change from erasing a newer value:
- * - A sender builds the whole envelope from the row and the caller's permissions
- *   as they are when it answers, never from a logged change. That state is never
- *   older than an earlier answer's, and the cursor sent with it is never newer
- *   than that state. A field that was cleared and set again is sent with its
- *   value, not as removed.
- * - A row that is gone, or that the caller may not read at all, at that time
- *   gets no envelope: the answer reports it as deleted. A row the caller may
- *   read then is never reported as deleted because of an older change.
- * - A receiver never applies an answer the server read before one it already
- *   applied; see `rev` and the package README.
+ * The rules for building, ordering and applying these records come with the
+ * server and client support for partial records, and until then nobody sends or
+ * applies such a record.
  */
 export const DATAFN_PARTIAL_RECORD_VERSION = "1" as const;
 
@@ -55,14 +47,6 @@ interface DatafnSyncRecordBase {
   resource: string;
   id: string;
   /**
-   * The record's revision the values were read at, or null when it is unknown.
-   * It dates the values, not what the caller may see: a grant and a later
-   * revocation can carry the same `rev`. Order comes from the sync stream: apply
-   * answers in the order the server read them, and the envelopes of one answer
-   * in cursor order. Never skip one because its `rev` is equal, lower or null.
-   */
-  rev: number | null;
-  /**
    * Field values without `id` and `$rev`. `null` is a value, not a removal.
    * Only JSON values: a sender turns anything else, such as a Date, into the
    * value it wants to arrive.
@@ -73,19 +57,23 @@ interface DatafnSyncRecordBase {
 /** The record's complete row: a field it does not list does not exist. */
 export interface DatafnFullRecord extends DatafnSyncRecordBase {
   kind: "full";
+  /** The row's revision the values were read at, or null when it is unknown. */
+  rev: number | null;
 }
 
-/**
- * Some of the record's fields. A field in neither list is unchanged. Its `rev`
- * does not certify a complete row: whoever applies it must not store it as the
- * row's `$rev`, and must clear a `$rev` the row already has, even an equal one.
- */
+/** Some of the record's fields. A field in neither list is unchanged. */
 export interface DatafnPartialRecord extends DatafnSyncRecordBase {
   kind: "partial";
   /**
+   * Always null: a revision would tell the caller that a field it may not read
+   * was written. It would not order what the caller may see either, because a
+   * grant and a later revocation leave the row unwritten.
+   */
+  rev: null;
+  /**
    * Fields the caller could see before and that are gone for it when the sender
    * answers: the value is absent, as after a replace that left out an optional
-   * field, or the caller may no longer read it. Clear them, whatever `rev` says.
+   * field, or the caller may no longer read it. They are always cleared.
    * The list does not say which of the two happened. A sender never leaves such
    * a field out, which would keep the old value, and never sends it as `null`,
    * which is a stored value.
@@ -282,14 +270,17 @@ export function decodeRecordEnvelope(value: unknown): DatafnEnvelope<DatafnSyncR
     (readRowRevision({ [DATAFN_REVISION_FIELD]: rev }) === undefined || Object.is(rev, -0))) {
     return invalidRecord("rev must be a revision or null", "rev");
   }
+  if (kind === "partial" && rev !== null) {
+    return invalidRecord("rev must be null on a partial record", "rev");
+  }
   const fields = readFields(input.fields);
   if (!fields.ok) return fields;
 
-  const base = { resource, id, rev: rev as number | null, fields: fields.result };
-  if (kind === "full") return ok({ kind, ...base });
+  const base = { resource, id, fields: fields.result };
+  if (kind === "full") return ok({ kind, ...base, rev: rev as number | null });
   const removed = readRemoved(input.removed, fields.result);
   if (!removed.ok) return removed;
-  return ok({ kind, ...base, removed: removed.result });
+  return ok({ kind, ...base, rev: null, removed: removed.result });
 }
 
 /**
