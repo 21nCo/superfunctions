@@ -299,7 +299,7 @@ describe('which row a single write changes', () => {
     }
   });
 
-  it('does not take a SQLite column for the row ID when the Drizzle schema leaves that column out', async () => {
+  it('uses an unshadowed SQLite identity without replaying a write a trigger skips', async () => {
     const sqlite = new Database(':memory:');
     try {
       const columns = () => ({ id: text('id').primaryKey(), __ns: text('__ns'), v: integer('v') });
@@ -329,6 +329,14 @@ describe('which row a single write changes', () => {
         () => scoped.delete({ model: 'keyless', where, namespace: 'tenant-a' }),
       ]) await expect(run()).rejects.toMatchObject({ name: 'OperationNotSupportedError' });
       expect(sqlite.prepare('SELECT v FROM keyless').pluck().all()).toEqual([0, 0]);
+
+      let triggerCalls = 0;
+      sqlite.function('record_attempt', () => ++triggerCalls);
+      sqlite.exec('CREATE TRIGGER skip_update BEFORE UPDATE ON partly BEGIN SELECT record_attempt(); SELECT RAISE(IGNORE); END');
+      await expect(scoped.update({ model: 'partly', where, data: { v: 2 }, namespace: 'tenant-a' }))
+        .rejects.toMatchObject({ name: 'NotFoundError' });
+      expect(triggerCalls).toBe(1);
+      expect(sqlite.prepare('SELECT v FROM partly ORDER BY v').pluck().all()).toEqual([0, 1]);
     } finally {
       sqlite.close();
     }
@@ -460,7 +468,7 @@ it('runs long groups on D1, which limits how deep a condition can be', async () 
 it('refuses a grouped statement that binds more values than D1 allows, before it runs', async () => {
   const items = sqliteTable(model, { id: text('id').primaryKey(), a: integer('a') });
   const bound: unknown[][] = [];
-  const statement = { raw: async () => [], run: async () => ({ meta: { changes: 0 } }), all: async () => ({ results: [] }) };
+  const statement = { raw: async () => [[1]], run: async () => ({ meta: { changes: 0 } }), all: async () => ({ results: [] }) };
   const binding = { prepare: () => ({ bind: (...params: unknown[]) => { bound.push(params); return statement; } }) };
   const db = drizzleAdapter({
     db: drizzleD1(binding as unknown as Parameters<typeof drizzleD1>[0], { schema: { items } }), dialect: 'sqlite',
@@ -488,10 +496,10 @@ it('refuses a grouped statement that binds more values than D1 allows, before it
       });
       expect(bound, name).toEqual([]);
       await run(filter(100 - extra));
-      // The fake database finds no row, so a single write looks once more for a row that matches.
-      const [{ length: written }, ...checks] = bound.splice(0);
+      // Any identity probes precede the requested statement.
+      const { length: written } = bound.pop()!;
       expect(written, name).toBe(100);
-      expect(checks.every(({ length }) => length <= 100), name).toBe(true);
+      expect(bound.splice(0).every(({ length }) => length <= 100), name).toBe(true);
     }
   }
   // A flat list has no limit of its own.
@@ -514,7 +522,10 @@ it('evaluates groups inside a Drizzle PostgreSQL transaction', async () => {
 it('compiles groups to parenthesised SQL on MySQL', async () => {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b'), c: int('c') });
-  const db = drizzleMysqlProxy(async (sql, params) => { queries.push({ sql, params }); return { rows: [] }; }, { schema: { items }, mode: 'default' });
+  const db = drizzleMysqlProxy(async (sql, params) => {
+    queries.push({ sql, params });
+    return { rows: sql.startsWith('select') ? [] : [{ affectedRows: 0, insertId: 0 }] };
+  }, { schema: { items }, mode: 'default' });
   const adapter = drizzleAdapter({ db, dialect: 'mysql' });
   expect(adapter.capabilities.operations.whereGroups).toBe(true);
   const compiled = async (where: WhereNode[]) => {
@@ -528,10 +539,14 @@ it('compiles groups to parenthesised SQL on MySQL', async () => {
   expect(await compiled([not(or(eq('a', 1), eq('b', 2)))])).toEqual(['not ((`items`.`a` = ? or `items`.`b` = ?))', [1, 2]]);
   expect(await compiled([not(eq('a', 1))])).toEqual(['not (`items`.`a` = ?)', [1]]);
   expect(await compiled([or(and(), or())])).toEqual(['(1 = 1 or 1 = 0)', []]);
+  await adapter.delete({ model, where: [or(eq('a', 1), eq('b', 1))] });
+  expect(queries.at(-1)?.sql).toBe('delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?');
 });
 
-describe('writes with groups on MySQL', () => {
-  const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b') });
+describe('single writes with groups on MySQL', () => {
+  const items = mysqlTable(model, {
+    id: varchar('id', { length: 20 }).primaryKey(), __ns: varchar('__ns', { length: 20 }), a: int('a'), b: int('b'), c: int('c'),
+  });
   const timed = mysqlTable('timed', { id: timestamp('id', { fsp: 6 }).primaryKey(), a: int('a') });
   const where = [or(eq('a', 1), eq('b', 1))];
   let statements: string[];
@@ -554,10 +569,9 @@ describe('writes with groups on MySQL', () => {
     let transactions = 0;
     const db = transactional ? {
       _: connection._,
-      select: connection.select.bind(connection),
-      async transaction<T>(callback: (trx: typeof connection) => Promise<T>): Promise<T> {
+      async transaction() {
         transactions++;
-        return callback(connection);
+        throw new Error('Unexpected MySQL transaction');
       },
     } : connection;
     const adapter = drizzleAdapter({ db, dialect: 'mysql' });
@@ -567,15 +581,5 @@ describe('writes with groups on MySQL', () => {
     });
     expect(transactions).toBe(0);
     expect(statements).toEqual([]);
-  });
-
-  it('compiles a bulk update and limits a single delete to one matching row', async () => {
-    const adapter = drizzleAdapter({ db: connection, dialect: 'mysql' });
-    await adapter.updateMany({ model, where, data: { a: 4 } });
-    await adapter.delete({ model, where });
-    expect(statements).toEqual([
-      'update `items` set `a` = ? where (`items`.`a` = ? or `items`.`b` = ?)',
-      'delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?',
-    ]);
   });
 });

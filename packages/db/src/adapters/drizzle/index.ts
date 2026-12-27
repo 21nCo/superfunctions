@@ -9,7 +9,7 @@
 import * as drizzleOrm from 'drizzle-orm';
 import { DrizzleD1Database } from 'drizzle-orm/d1';
 import { getTableConfig as getPgTableConfig, PgTable } from 'drizzle-orm/pg-core';
-import { getTableConfig as getSqliteTableConfig } from 'drizzle-orm/sqlite-core';
+import { getTableConfig as getSqliteTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
   AdapterContext,
@@ -319,13 +319,14 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       const nameOf = (column: any): string => db.dialect?.casing?.getColumnCasing(column) ?? column.name;
       const tableName = sql.identifier(drizzleOps.getTableName(table));
       const twin = sql.identifier('same_identity');
-      const run = (names: string[], physical = false) => {
+      const primary = db.$primary ?? db;
+      const plan = (names: string[], physical = false) => {
         const identity = names.map((name) => sql`${tableName}.${sql.identifier(name)}`);
         // The database may not enforce a declared key, and a SQLite column can hide the row ID without being in
         // the Drizzle schema. Skip a row whose identity another row repeats, so that the write cannot reach both.
         const isUnique = sql`(select count(*) from ${table} as ${twin} where ${sql.join(
           names.map((name, index) => sql`${twin}.${sql.identifier(name)} = ${identity[index]}`), sql` and `)}) = 1`;
-        const picked = db.select(Object.fromEntries(identity.map((part, index) => [index, part])))
+        const picked = primary.select(Object.fromEntries(identity.map((part, index) => [index, part])))
           .from(table).where(physical ? matching : drizzleOps.and(matching, isUnique)).limit(1);
         // The lock makes PostgreSQL check the filter again after a concurrent change, and pick another row if needed.
         // It needs the UPDATE privilege, so a delete goes without.
@@ -333,40 +334,42 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const chosen = sql`(${sql.join(identity, sql`, `)}) = (${picked.getSQL()})`;
         // PostgreSQL can reach a newer version of the row than the one picked, so the write checks the filter too.
         const condition = dialect === 'postgres' ? drizzleOps.and(chosen, matching)! : chosen;
-        return checkBinds(write(condition), where).execute();
+        return { picked, mutation: checkBinds(write(condition), where) };
       };
       // PostgreSQL can identify a physical row even when inherited tables don't enforce the declared key.
-      // A trigger can suppress a mutation, so an empty result must never cause a second write.
       if (dialect === 'postgres' && config.relatedPageDialect !== 'cockroachdb') {
-        return run(['tableoid', 'ctid'], true);
+        return plan(['tableoid', 'ctid'], true).mutation.execute();
       }
 
       const key = keyColumns(table);
       const keyNames = key && Object.values(key).map(nameOf);
       if (dialect === 'postgres') {
         if (!keyNames) throw withoutKey(operation);
-        return run(['tableoid', ...keyNames]);
+        return plan(['tableoid', ...keyNames]).mutation.execute();
       }
 
-      const isGone = async () => (await (db.$primary ?? db).select({ found: sql`1` }).from(table).where(matching).limit(1).execute()).length === 0;
       const mapped = Object.values(drizzleOps.getTableColumns(table) as Record<string, any>)
         .map((column) => nameOf(column).toLowerCase());
-      // Unlike a declared primary key, the row ID is never NULL.
+      // Probe identities without writing so a trigger that skips the mutation cannot fire again.
       for (const rowid of ['_rowid_', 'rowid', 'oid'].filter((name) => !mapped.includes(name))) {
+        const candidate = plan([rowid]);
         try {
-          const rows = await run([rowid]);
-          if (rows.length > 0 || await isGone()) return rows;
+          if (!(await candidate.picked.execute()).length) continue;
         } catch (error) {
           const { message } = (unwrapQueryError(error) ?? {}) as { message?: unknown };
           if (!new RegExp(`no such column: \\S*${rowid}\\b`).test(String(message))) throw error;
           // Only a WITHOUT ROWID table has no row ID, and SQLite keeps NULL out of its primary key.
           break;
         }
+        return candidate.mutation.execute();
       }
-      const rows = keyNames ? await run(keyNames) : [];
-      // A row matches, but nothing tells it apart from the other rows.
-      if (rows.length === 0 && !await isGone()) throw withoutKey(operation);
-      return rows;
+      if (keyNames) {
+        const candidate = plan(keyNames);
+        if ((await candidate.picked.execute()).length) return candidate.mutation.execute();
+      }
+      const matchingRow = primary.select({ found: sql`1` }).from(table).where(matching).limit(1);
+      if ((await checkBinds(matchingRow, where).execute()).length) throw withoutKey(operation);
+      return [];
     };
 
     const withoutKey = (operation: string) => new OperationNotSupportedError(

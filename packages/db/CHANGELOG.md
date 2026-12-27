@@ -21,9 +21,8 @@ SQLite/D1 and MySQL, reported by `operations.whereGroups`. `upsert` and
 SQL, `not` around a comparison leaves out rows where the compared field is
 `NULL`. With groups, `update` and `delete` change at most one matching row.
 On MySQL, a single-row `update` with groups throws `OperationNotSupportedError`
-before any SQL runs on every driver. `updateMany` supports groups on MySQL.
-On D1, a statement with groups that binds more than 100 values throws
-`SchemaValidationError` before it runs.
+before any SQL runs on every driver. On D1, a statement with groups that binds
+more than 100 values throws `SchemaValidationError` before it runs.
 
 ## 0.4.5
 
