@@ -27,6 +27,30 @@
   its first read when it is made, as a table signal does. Update when your app
   changes accounts without a reload; an app with Svelte stores updates
   `@datafn/svelte` as well.
+- An open live query with a day, week, month or year in the user's timezone now
+  follows that timezone. When a change of timezone is recorded or synced, after a
+  `switchContext()`, or when a view opens after the device has moved, a live
+  query whose dates now count in another timezone lets go of its rows and reads
+  again. Its subscribers stay and are called with `undefined` until the new rows
+  are there. In a grouping cut from the local copy, groups from before the first
+  recorded timezone change follow the device. A grouping that the server cuts
+  uses UTC there, and it uses UTC throughout when its clause names no timezone
+  itself, even when the `temporal` setting says `"user"`. A week sent to the
+  server names `weekStartsOn` from the `temporal` setting unless the clause has
+  its own (DATA-266). Four cases are not covered yet; in each of them the right
+  rows or groups follow with the next answer of the server:
+  - A grouping in the user's timezone that only the server answers keeps its old
+    groups after a synced change of timezone, until it next reads from the server,
+    when the client has not read the timezone changes before.
+  - After a `switchContext()` that keeps the namespace, a subscriber that is called
+    with `undefined` and at that moment calls `get()` on another live query can
+    still get the old rows of that one.
+  - After such a switch, when the timezone changes cannot be loaded, the
+    subscribers of a grouping that only the server answers get `undefined`, then
+    the old groups once more, and then the new groups.
+  - After such a switch to the same timezone, while storage does not have the
+    timezone changes yet, a grouping that only the server answers gives `undefined`
+    until the new groups arrive, although it could keep the old ones.
 - When no storage is configured, a standalone KV merge or a debounced batch
   of merges sends the save without reading the value first. The server now
   validates partial KV saves. A direct partial KV save into stored text, a
