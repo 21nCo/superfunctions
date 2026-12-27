@@ -6,4 +6,6 @@
 - With a filter, a keyword field is found by its whole value and also by a single word of the query. A field of numbers, dates or booleans has no match for other text, and the search goes on with the other fields.
 - A `prefix` search with a filter matches the words in any order, and `prefix` and `fuzzy` are no longer limited to 50 similar words.
 - In a long `fuzzy` search with a filter, the words after the first 128 divided by the number of fields count together as one word.
+- In an index of your own with a synonym of several words, a search with a filter finds the synonym when it is the whole query, not when it is part of a longer one.
+- With a filter, a search over a field pattern such as `*` sends every word to every field the pattern covers, and a dynamically mapped string field counts twice (the field and its `.keyword`). Elasticsearch can refuse such a search on an index with many fields; its limit on the parts of a query depends on its memory. Naming the fields to search lowers the number.
 - A search without a filter is the same as before. No re-indexing. We recommend this update for shared indexes.
