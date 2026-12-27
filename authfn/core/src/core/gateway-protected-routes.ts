@@ -36,12 +36,20 @@ export interface AuthFnGatewayProtectedRoute {
  * Decides whether a protected request may reach its backend. It runs once per request, before the
  * body is read. `request` has the method, the URL and the headers the gateway would send; the
  * runtime can add its own defaults, such as `user-agent`.
- * Only `admitted: true` admits. Throw an `AuthFnError` to choose the refusal.
+ * Only `admitted: true` admits. Throw an `AuthFnError` to choose the refusal; for
+ * `AUTHFN_RATE_LIMITED`, `details.retryAfterSeconds` becomes the `Retry-After` header.
+ * `createAuthFnGatewayKeyAdmission` makes one that verifies API keys.
  */
 export type AuthFnGatewayAdmission = (input: {
   request: Request;
   route: Readonly<AuthFnGatewayProtectedRoute>;
-}) => Promise<{ admitted: boolean }> | { admitted: boolean };
+}) => Promise<AuthFnGatewayAdmissionResult> | AuthFnGatewayAdmissionResult;
+
+export interface AuthFnGatewayAdmissionResult {
+  admitted: boolean;
+  /** Request headers the backend must not receive, such as the one with the credential `admit` has checked. */
+  dropHeaders?: readonly string[];
+}
 
 export interface AuthFnGatewayProtectedRoutesOptions {
   /** Backends by ID. `baseUrl` is an http or https origin without a path. */
@@ -80,7 +88,13 @@ export function createProtectedRouteHandler(
 
   function refuse(request: Request, error: unknown): Response {
     if (request.body && !request.body.locked) void request.body.cancel().catch(() => undefined);
-    return jsonError(request, error);
+    const response = jsonError(request, error);
+    const { code, details } = Object(error) as { code?: unknown; details?: { retryAfterSeconds?: unknown } };
+    const seconds = details?.retryAfterSeconds;
+    if (code === 'AUTHFN_RATE_LIMITED' && Number.isSafeInteger(seconds) && Number(seconds) > 0) {
+      response.headers.set('retry-after', String(seconds));
+    }
+    return response;
   }
 
   async function serve(request: Request, { route, origin }: CompiledRoute): Promise<Response> {
@@ -93,7 +107,7 @@ export function createProtectedRouteHandler(
       return new AuthFnError('AUTHFN_BACKEND_UNAVAILABLE', 'The backend did not return a usable response', { status: 502 });
     };
     try {
-      const headers = withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS);
+      let headers = withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS);
       headers.set('accept-encoding', 'identity');
       headers.set('x-forwarded-host', authority.host);
       headers.set('x-forwarded-proto', authority.protocol.slice(0, -1));
@@ -102,6 +116,10 @@ export function createProtectedRouteHandler(
       if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
       const decision = await admit({ request: new Request(request.url, { method, headers }), route });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
+      const { dropHeaders = [] } = decision;
+      // Anything else would send on a header the backend must not get.
+      if (!Array.isArray(dropHeaders)) throw new TypeError('dropHeaders must be a list');
+      headers = withoutHeaders(headers, dropHeaders.map(plainHeader));
       await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
       const body = request.body ? await request.arrayBuffer() : undefined;
       let response: Response;
@@ -281,14 +299,17 @@ function couldMean({ open, fixed }: CompiledRoute, names: readonly string[], few
   return states.has(fixed.length) && (open || fixed.length >= fewest);
 }
 
+/** CGI and WSGI backends read `_` and `-` in a header name as the same character. */
+function plainHeader(name: string): string {
+  return name.trim().toLowerCase().replace(/_/g, '-');
+}
+
 /** Copies the headers without `dropped`, the gateway's own and those `Connection` names. */
 function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
-  // CGI and WSGI backends read `_` and `-` in a header name as the same character.
-  const plain = (key: string) => key.trim().toLowerCase().replace(/_/g, '-');
-  const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plain)];
+  const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plainHeader)];
   const headers = new Headers(input);
   input.forEach((_value, key) => {
-    if (all.includes(plain(key)) || /^x-authfn-(routing|caller)-/.test(plain(key))) headers.delete(key);
+    if (all.includes(plainHeader(key)) || /^x-authfn-(routing|caller)-/.test(plainHeader(key))) headers.delete(key);
   });
   return headers;
 }
