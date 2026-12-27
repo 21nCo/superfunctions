@@ -15,7 +15,7 @@ from superfunctions.http import Middleware, Request, RequestHandler, Response, R
 
 from .core import Logger, _callable_name
 from .pipeline import parse_w3c_trace_context, redact
-from .redact import REDACTED
+from .redact import REDACTED, is_sensitive_key
 from .sinks import SinkConsole, SinkHttp
 from .types import LogCorrelation, LogEvent, Sink
 
@@ -23,7 +23,10 @@ _request_logger: ContextVar[Logger | None] = ContextVar("logfn_request_logger", 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 # A later traceparent version may append fields after the four of version 00; ff is invalid.
 _LATER_TRACEPARENT = re.compile(r"(?!00|ff)[0-9a-f]{2}(-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2})(?:-.*)?")
-_SECRET_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token"})
+# Credential headers of Superfunctions servers whose names the shared key rules do not recognise.
+_SECRET_HEADERS = frozenset(
+    {"x-authfn-csrf", "x-authfn-handoff-verifier", "x-authfn-routing-assertion", "x-datafn-routing-assertion"}
+)
 # Not the tab: it starts no new record, and redact() accepts it before a bearer token.
 _CONTROL = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
@@ -138,7 +141,10 @@ def request_logger(
         try:
             log(
                 "Request started",
-                headers={name: REDACTED if name in secret_headers else value for name, value in headers.items()},
+                headers={
+                    name: REDACTED if name in secret_headers or is_sensitive_key(name) else value
+                    for name, value in headers.items()
+                },
             )
             try:
                 response = await next_handler(request, context)

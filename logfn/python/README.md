@@ -250,9 +250,13 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
 - `Request started` and then `Request completed` or `Request failed` are logged at
   `info`. `sample` (0 to 1) is the share of requests that get these logs; it never
   affects the request's logger or the response ids.
-- Bodies are never read. The values of `authorization`, `cookie`,
-  `proxy-authorization`, `x-api-key`, `x-auth-token` and the names in
-  `redact_headers` are logged as `[redacted]`. Other headers and the path are
+- Bodies are never read. With any logger, these header values are logged as
+  `[redacted]`: names that `redact()` treats as credentials (such as
+  `authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`
+  and other names ending in `token` or `signature`), `x-authfn-csrf`,
+  `x-authfn-handoff-verifier`, `x-authfn-routing-assertion`,
+  `x-datafn-routing-assertion` and the names in `redact_headers`. Add your own
+  credential headers with other names there. Other headers and the path are
   logged with only control characters except the tab escaped (a line break as
   `<U+000A>`), after the logger's own stages, so use a logger with the `redact()`
   stage. `SinkHttp` gets them unescaped, because it redacts by itself and sends

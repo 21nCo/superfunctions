@@ -297,7 +297,24 @@ def test_default_logger_shows_the_ids_and_redacts_other_credentials(capsys: pyte
 
 @pytest.mark.parametrize(
     ("header", "options"),
-    [("Proxy-Authorization", {}), ("X-Private", {"redact_headers": iter(["X-Private"])})],
+    [
+        *(
+            (header, {})
+            for header in (
+                "Authorization",
+                "Cookie",
+                "Proxy-Authorization",
+                "X-Api-Key",
+                "X-Auth-Token",
+                "X-AuthFn-Csrf",
+                "X-AuthFn-Handoff-Verifier",
+                "X-AuthFn-Routing-Assertion",
+                "X-DataFn-Routing-Assertion",
+                "X-Upload-Session-Token",
+            )
+        ),
+        ("X-Private", {"redact_headers": iter(["X-Private"])}),
+    ],
 )
 def test_headers_are_masked_without_a_redaction_stage(header: str, options: dict[str, Any]) -> None:
     events: list[LogEvent] = []
