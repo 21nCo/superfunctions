@@ -1424,7 +1424,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // A late publisher may leave its own rows after refusal or deletion.
   // A replacement only owns its version, and a live file must keep the
   // version it points at (including when an older worker already applied it).
-  async function deletePublicationRows(fileId: string, publication: CompletionPublication): Promise<void> {
+  // With `versionMark`, only a version row carrying that mark is removed.
+  async function deletePublicationRows(
+    fileId: string, publication: CompletionPublication, versionMark?: string | null,
+  ): Promise<void> {
     const { versionId, createdGenerationId, priorCreationGenerationIds, fileDeleted } = publication;
     // A replacement without a recorded mark may have been the file's current
     // version before a later upload, so its version stays while its file exists.
@@ -1453,11 +1456,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       await db.deleteMany({ model: 'files', where, namespace });
     }
     if (await db.findOne({ model: 'files', where: currentVersionWhere, namespace })) return;
-    await db.deleteMany({
-      model: 'fileVersions',
-      where: [{ field: 'versionId', operator: 'eq', value: versionId }],
-      namespace,
-    });
+    const versionWhere: WhereClause[] = [{ field: 'versionId', operator: 'eq', value: versionId }];
+    if (versionMark) versionWhere.push({ field: 'generationId', operator: 'eq', value: versionMark });
+    await db.deleteMany({ model: 'fileVersions', where: versionWhere, namespace });
   }
 
   // Finishes a 'publishing' session, whichever completion call runs it (the
@@ -3585,7 +3586,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // not remove again (see rollForward). They name no bucket.
             const refusedPublication = session.status === 'refused' ? recordedPublication(session) : undefined;
             if (refusedPublication && session.fileId) {
-                await deletePublicationRows(session.fileId, refusedPublication);
+                // The record of a refused replacement leaves its version out,
+                // so the session names it. Only a row with the replaced file's
+                // mark is removed: any other may belong to a file stored since.
+                const mark = refusedPublication.versionId ? undefined : refusedPublication.baseGenerationId;
+                const versionId = (mark && session.completionVersionId) || refusedPublication.versionId;
+                await deletePublicationRows(session.fileId, { ...refusedPublication, versionId }, mark);
             }
             const storageTarget = confirmedTarget(session);
             if (storageTarget === undefined) {

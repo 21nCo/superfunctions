@@ -1031,6 +1031,46 @@ describe('stored file generations', () => {
       expect(usage()).toBe(0);
     });
 
+    it.each(['the replaced file', 'the new file'])('cleans up a refused version after a failed removal only with the mark of the replaced file (%s)', async (holder) => {
+      const { database, fileFn, objects, fileId, usage } = await setupUsage();
+      const finish = await stageUpload(fileFn, fileId);
+      const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+      const versionWhere = [{ field: 'versionId', operator: 'eq' as const, value: session.completionVersionId! }];
+      const leftover = () => database.findOne<Row>({ model: 'fileVersions', where: versionWhere, namespace });
+      const create = database.create.bind(database);
+      vi.spyOn(database, 'create').mockImplementationOnce(async (params) => {
+        const row = await create(params);
+        await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { generationId: 'gen_test_second' } });
+        return row;
+      });
+      const deleteMany = database.deleteMany.bind(database);
+      const removal = vi.spyOn(database, 'deleteMany').mockImplementation(async (params) => {
+        if (params.model === 'fileVersions') throw new Error('test removal failed');
+        return deleteMany(params);
+      });
+      await expect(finish()).rejects.toThrow('test removal failed');
+      removal.mockRestore();
+      expect(await leftover()).not.toBeNull();
+      expect(objects.has(session.storageKey)).toBe(true);
+      expect(usage()).toBe(bytes.length);
+
+      if (holder === 'the new file') await database.update({ model: 'fileVersions', where: versionWhere, namespace, data: { generationId: 'gen_test_second' } });
+      const sessionWhere = [{ field: 'uploadSessionId', operator: 'eq' as const, value: session.uploadSessionId }];
+      await database.update({
+        model: 'uploadSessions', where: sessionWhere, namespace, data: { expiresAt: '2026-01-01T00:00:00Z', completionClaim: null },
+      });
+      // The first sweep removes the row, the next one the object no row names any more.
+      await fileFn.services.uploads.cleanupExpiredSessions();
+      await fileFn.services.uploads.cleanupExpiredSessions();
+      const kept = holder === 'the new file';
+      expect(await leftover() !== null).toBe(kept);
+      expect(objects.has(session.storageKey)).toBe(kept);
+      expect(usage()).toBe(bytes.length);
+      if (kept) return;
+      await fileFn.services.files.deleteFile(fileId, owner);
+      expect(usage()).toBe(0);
+    });
+
     it('does not charge a version again that its completion charged', async () => {
       const { fileFn, fileId, recordUsage, usage } = await setupUsage();
       const finish = await stageUpload(fileFn, fileId);
