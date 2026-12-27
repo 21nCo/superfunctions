@@ -1,0 +1,235 @@
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from test_upload_flow import FakeDB, _ctx, _make_service
+
+from filefn.server import errors
+from filefn.server.policies import Policy
+from filefn.server.schema import FileFnSchemaOptions, get_schema
+from filefn.server.upload_sessions.service import CreateSessionInput
+
+CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "upload_idempotency_rows.json").read_text(encoding="utf-8")
+)["cases"]
+FIXTURE_CASES = [pytest.param(case, id=case["name"]) for case in CASES]
+EXPIRED_AT = "2000-01-01T00:00:00.000Z"
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _fixture_row(case):
+    values = {
+        "<scoped>": "idem_" + _sha256(case["scopedKeyOf"]),
+        "<payload>": _sha256(case["payloadOf"]),
+    }
+    return {
+        field: values.get(value, value) if isinstance(value, str) else value
+        for field, value in case["row"].items()
+    }
+
+
+def _request(key):
+    return CreateSessionInput(
+        policy="user-avatar", fileName="a.png", size=3, mimeType="image/png", idempotencyKey=key
+    )
+
+
+def _use_legacy_column(row, key):
+    row.update(scopedIdempotencyKey=None, idempotencyKey=key)
+
+
+class UniqueSessionDB(FakeDB):
+    async def create(self, model, data, namespace=None):
+        if model == "uploadSessions":
+            # Enforce the two independent unique indexes in the in-memory test adapter.
+            for field in ("idempotencyKey", "scopedIdempotencyKey"):
+                value = data.get(field)
+                assert value is None or all(
+                    row.get(field) != value for row in self.tables.get(model, [])
+                )
+        return await super().create(model, data, namespace)
+
+
+@pytest.fixture
+def uploads():
+    db = UniqueSessionDB()
+    service = _make_service(db=db, chunk_size=8388608)
+    service.policies.register(Policy(name="doc", contentTypes=["text/plain"], visibility="private"))
+    return db, service
+
+
+def test_schema_has_nullable_bounded_unique_scoped_column():
+    schema = get_schema(FileFnSchemaOptions(namespace="testfiles"))
+    sessions = next(table for table in schema.schemas if table.modelName == "uploadSessions")
+    assert schema.version == 3
+    assert sessions.fields["scopedIdempotencyKey"].model_dump() == {
+        "type": "string", "required": False, "unique": True, "maxLength": 80
+    }
+    assert any(
+        index.model_dump() == {
+            "name": "testfiles_sessions_scoped_idem_idx",
+            "fields": ["scopedIdempotencyKey"],
+            "unique": True,
+        }
+        for index in sessions.indexes
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", FIXTURE_CASES)
+async def test_python_replays_typescript_fixture_row(uploads, case):
+    db, service = uploads
+    row = await db.create("uploadSessions", _fixture_row(case))
+    ids = {"fileId": row["fileId"], "versionId": row["completionVersionId"]}
+    await db.create("files", {"fileId": ids["fileId"], "currentVersionId": ids["versionId"]})
+    await db.create("fileVersions", ids)
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+
+    replay = await service.create_session(request, ctx)
+    assert replay["uploadSessionId"] == row["uploadSessionId"]
+    assert replay["status"] == "completed"
+    assert {field: replay[field] for field in ids} == ids
+    assert await service.complete_session(replay["uploadSessionId"], ctx) == ids
+    with pytest.raises(errors.FileFnError) as conflict:
+        await service.create_session(request.model_copy(update={"size": request.size + 1}), ctx)
+    assert (conflict.value.status_code, conflict.value.code) == (409, "FILEFN_IDEMPOTENCY_CONFLICT")
+    assert len(db.tables["uploadSessions"]) == 1
+    assert db.tables["fileVersions"] == [ids]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", FIXTURE_CASES)
+async def test_python_completed_rows_match_typescript_fixture_expectations(uploads, case):
+    db, service = uploads
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+    created = await service.create_session(request, ctx)
+    session_id = created["uploadSessionId"]
+    await service.record_proxy_part(session_id, 1, b"hello", ctx)
+    completed = await service.complete_session(session_id, ctx)
+
+    row, = db.tables["uploadSessions"]
+    expected = _fixture_row(case)
+    assert row["scopedIdempotencyKey"] == "idem_" + _sha256(case["scopedKeyOf"])
+    assert row["idempotencyKey"] is None
+    if expected["idempotencyKey"] is not None:
+        _use_legacy_column(row, expected["idempotencyKey"])
+    for field in (
+        "policy", "status", "fileId", "fileName", "size", "mimeType", "ownerId", "tenantId",
+        "scopedIdempotencyKey", "idempotencyKey", "idempotencyPayloadHash",
+    ):
+        assert row[field] == expected[field]
+    assert row["completionVersionId"] == completed["versionId"]
+    assert (await service.create_session(request, ctx))["uploadSessionId"] == session_id
+
+
+@pytest.mark.asyncio
+async def test_legacy_key_equal_to_scoped_value_does_not_block_other_callers(uploads):
+    db, service = uploads
+    alice = _ctx("alice", "test-tenant")
+    bob = _ctx("bob", "test-tenant")
+    other_tenant = _ctx("alice", "other-tenant")
+    request = _request("test-shared-key")
+    raw = "idem_" + _sha256('["alice","test-tenant","test-shared-key"]')
+    legacy = await service.create_session(_request(raw), bob)
+    _use_legacy_column(db.tables["uploadSessions"][0], raw)
+
+    sessions = await asyncio.gather(
+        *(service.create_session(request, ctx) for ctx in (alice, bob, other_tenant))
+    )
+    assert len({session["uploadSessionId"] for session in [legacy, *sessions]}) == 4
+    assert await service.create_session(request, alice) == sessions[0]
+    assert await service.create_session(_request(raw), bob) == legacy
+
+
+@pytest.mark.asyncio
+async def test_own_raw_key_equal_to_scoped_value_replays_a_distinct_session(uploads):
+    db, service = uploads
+    ctx = _ctx()
+    request = _request("test-first-key")
+    first = await service.create_session(request, ctx)
+    raw_request = _request(db.tables["uploadSessions"][0]["scopedIdempotencyKey"])
+    second = await service.create_session(raw_request, ctx)
+    assert second["uploadSessionId"] != first["uploadSessionId"]
+    _use_legacy_column(db.tables["uploadSessions"][1], raw_request.idempotencyKey)
+    assert await service.create_session(request, ctx) == first
+    assert await service.create_session(raw_request, ctx) == second
+
+
+@pytest.mark.asyncio
+async def test_expired_completed_legacy_key_is_cleared_and_publication_is_kept(uploads):
+    db, service = uploads
+    for case in CASES:
+        row = _fixture_row(case)
+        row["expiresAt"] = EXPIRED_AT
+        await db.create("uploadSessions", row)
+        await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": row["fileId"]})
+    current, *legacy = db.tables["uploadSessions"]
+    new_hash = current["idempotencyPayloadHash"]
+    versions = db.tables["fileVersions"].copy()
+
+    for _ in range(2):
+        assert await service.garbage_collect_expired_sessions() == {
+            "deletedSessions": 0, "preservedCompletedSessions": len(CASES)
+        }
+    assert current["idempotencyPayloadHash"] == new_hash
+    assert all(row["idempotencyKey"] is None and row["idempotencyPayloadHash"] is None for row in legacy)
+    assert db.tables["fileVersions"] == versions
+    case = CASES[-1]
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    fresh = await service.create_session(request, ctx)
+    assert fresh["uploadSessionId"] != legacy[-1]["uploadSessionId"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_python_fingerprint_is_still_read(uploads):
+    db, service = uploads
+    request = _request("test-earlier-python-key")
+    ctx = _ctx()
+    first = await service.create_session(request, ctx)
+    row, = db.tables["uploadSessions"]
+    _use_legacy_column(row, row["scopedIdempotencyKey"])
+    row["idempotencyPayloadHash"] = _sha256(
+        '{"fid": null, "fn": "a.png", "md": null, "mt": "image/png", '
+        '"p": "user-avatar", "pr": "user_123", "s": 3, "tn": "org_123"}'
+    )
+    assert await service.create_session(request, ctx) == first
+
+
+@pytest.mark.asyncio
+async def test_pending_typescript_admission_is_not_replayed_as_a_raw_key(uploads):
+    db, service = uploads
+    case = CASES[1]
+    row = _fixture_row(case)
+    row.update(admission="pending", status="pending")
+    await db.create("uploadSessions", row)
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+
+    with pytest.raises(errors.FileFnError) as pending:
+        await service.create_session(request, ctx)
+    assert pending.value.code == "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS"
+    raw_request = request.model_copy(update={"idempotencyKey": row["idempotencyKey"]})
+    created = await service.create_session(raw_request, ctx)
+    assert created["uploadSessionId"] != row["uploadSessionId"]
+
+
+@pytest.mark.asyncio
+async def test_anonymous_sessions_leave_both_columns_empty(uploads):
+    db, service = uploads
+    ctx = _ctx(principal_id=None, tenant_id=None)
+    request = _request("test-anonymous-key")
+    first = await service.create_session(request, ctx)
+    second = await service.create_session(request, ctx)
+    assert first["uploadSessionId"] != second["uploadSessionId"]
+    assert all(
+        row["scopedIdempotencyKey"] is None and row["idempotencyKey"] is None
+        for row in db.tables["uploadSessions"]
+    )

@@ -170,9 +170,21 @@ def _js_json(value: Any) -> str:
             raise ValueError("non-finite number")
         return _js_number_text(value)
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _LONE_SURROGATE.sub(
+            lambda match: f"\\u{ord(match[0]):04x}", json.dumps(value, ensure_ascii=False)
+        )
     if isinstance(value, dict):
-        return "{" + ",".join(json.dumps(str(k), ensure_ascii=False) + ":" + _js_json(v) for k, v in value.items()) + "}"
+        # JSON.stringify emits array-index property names first, in numeric order.
+        by_name = {str(key): item for key, item in value.items()}
+        index_keys = sorted(
+            (
+                key for key in by_name
+                if re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32 - 1
+            ),
+            key=int,
+        )
+        order = dict.fromkeys([*index_keys, *by_name])
+        return "{" + ",".join(_js_json(key) + ":" + _js_json(by_name[key]) for key in order) + "}"
     if isinstance(value, (list, tuple)):
         return "[" + ",".join(_js_json(v) for v in value) + "]"
     raise TypeError(f"not JSON-serialisable: {type(value).__name__}")
@@ -302,7 +314,9 @@ class UploadSessionService:
     def _generate_id(self) -> str:
         return f"upl_{secrets.token_urlsafe(16)}"
 
-    def _hash_payload(self, input: CreateSessionInput, ctx: FileProviderContext) -> str:
+    def _hash_payload(
+        self, input: CreateSessionInput, ctx: FileProviderContext, *, legacy: bool = False
+    ) -> str:
         payload = {
             "p": input.policy,
             "fn": input.fileName,
@@ -313,7 +327,49 @@ class UploadSessionService:
             "pr": ctx.principalId,
             "tn": ctx.tenantId,
         }
-        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+        if legacy:
+            # Earlier Python releases used sorted keys and included absent fields.
+            encoded = json.dumps(payload, sort_keys=True)
+        else:
+            # Match TypeScript's fingerprint, including field order and omission of undefined fields.
+            encoded = _js_json({field: value for field, value in payload.items() if value is not None})
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    async def _find_idempotent_session(
+        self, scoped_key: str, request_key: str, ctx: FileProviderContext
+    ) -> tuple[Optional[Dict[str, Any]], bool]:
+        tenant = getattr(ctx, "tenantId", None) or None
+        for field, key in (
+            ("scopedIdempotencyKey", scoped_key),
+            ("idempotencyKey", scoped_key),  # 0.7/0.8 stored scoped values here.
+            ("idempotencyKey", request_key),  # 0.6 stored raw keys, of any shape.
+        ):
+            row = await self.db.find_one(
+                model="uploadSessions",
+                where=[{"field": field, "operator": "eq", "value": key}],
+                namespace=self.namespace,
+            )
+            if not row or row.get(field) != key:
+                continue
+            legacy = field == "idempotencyKey"
+            if row.get("ownerId") != ctx.principalId or (row.get("tenantId") or None) != tenant:
+                if not legacy:
+                    raise errors.idempotency_conflict()
+                continue
+            if legacy and self._is_expired(row["expiresAt"]):
+                continue
+            if row.get("admission") == "pending":
+                if legacy and key == request_key:
+                    # A pending admission from TypeScript holds a scoped value, never a raw key.
+                    continue
+                raise errors.FileFnError(
+                    "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS",
+                    "Another init with this idempotency key is still running; retry the init later",
+                    409,
+                    {"retryable": True},
+                )
+            return row, legacy
+        return None, False
 
     def _hash_session_token(self, token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -432,40 +488,16 @@ class UploadSessionService:
         scoped_idempotency_key = (
             _scope_idempotency_key(input.idempotencyKey, ctx) if input.idempotencyKey and not anonymous else None
         )
-        if scoped_idempotency_key:
-            existing_data = await self.db.find_one(
-                model="uploadSessions",
-                where=[{"field": "idempotencyKey", "operator": "eq", "value": scoped_idempotency_key}],
-                namespace=self.namespace,
+        if scoped_idempotency_key and input.idempotencyKey:
+            existing_data, legacy = await self._find_idempotent_session(
+                scoped_idempotency_key, input.idempotencyKey, ctx
             )
-            # A row found under the scoped value must be this caller's (a legacy raw
-            # key could equal it).
-            if existing_data and (
-                existing_data.get("ownerId") != ctx.principalId
-                or (existing_data.get("tenantId") or None) != (getattr(ctx, "tenantId", None) or None)
-            ):
-                raise errors.idempotency_conflict()
-            if not existing_data and not re.fullmatch(r"idem_[0-9a-f]{64}", input.idempotencyKey or ""):
-                # A session created before keys were scoped stores the raw key; it
-                # is this caller's only if owner and tenant match. A raw key shaped
-                # like a scoped one is never treated as legacy.
-                legacy = await self.db.find_one(
-                    model="uploadSessions",
-                    where=[{"field": "idempotencyKey", "operator": "eq", "value": input.idempotencyKey}],
-                    namespace=self.namespace,
-                )
-                if (
-                    legacy
-                    # Exactly the key sent (a case-insensitive column could match another).
-                    and legacy.get("idempotencyKey") == input.idempotencyKey
-                    and legacy.get("ownerId") == ctx.principalId
-                    and (legacy.get("tenantId") or None) == (getattr(ctx, "tenantId", None) or None)
-                ):
-                    existing_data = legacy
             if existing_data:
                 existing = UploadSessionRecord(**existing_data)
                 expected_hash = self._hash_payload(input, ctx)
-                if existing.idempotencyPayloadHash != expected_hash:
+                if existing.idempotencyPayloadHash != expected_hash and (
+                    not legacy or existing.idempotencyPayloadHash != self._hash_payload(input, ctx, legacy=True)
+                ):
                     raise errors.idempotency_conflict()
                 # An ended session can't take parts: a restart needs a new key.
                 if existing.status in ("aborted", "refused"):
@@ -476,7 +508,7 @@ class UploadSessionService:
                         {"reason": "aborted", "field": "idempotencyKey"},
                     )
 
-                return {
+                replay = {
                     "uploadSessionId": existing.uploadSessionId,
                     "fileId": existing.fileId,
                     "uploadMode": existing.uploadMode,
@@ -485,6 +517,12 @@ class UploadSessionService:
                     "expiresAt": existing.expiresAt,
                     "warnings": [],
                 }
+                if existing.status == "completed":
+                    replay["status"] = "completed"
+                    version_id = existing.completionVersionId or existing_data.get("versionId")
+                    if version_id:
+                        replay["versionId"] = version_id
+                return replay
 
         policy = self.policies.get(input.policy)
         if not policy:
@@ -596,7 +634,8 @@ class UploadSessionService:
                 "ownerId": owner_id,
                 "tenantId": ctx.tenantId,
                 "metadata": input.metadata or {},
-                "idempotencyKey": scoped_idempotency_key,
+                "idempotencyKey": None,
+                "scopedIdempotencyKey": scoped_idempotency_key,
                 "idempotencyPayloadHash": self._hash_payload(input, ctx) if scoped_idempotency_key else None,
                 "uploadSessionToken": None,
                 "sessionTokenHash": session_token_hash,
@@ -971,16 +1010,21 @@ class UploadSessionService:
 
     async def _set_status_if(self, upload_session_id: str, expected: str, status: str) -> None:
         """Moves the session to `status` only while it is still `expected` (never over a terminal state)."""
-        where = [
-            {"field": "uploadSessionId", "operator": "eq", "value": upload_session_id},
-            {"field": "status", "operator": "eq", "value": expected},
-        ]
+        await self._update_session_if(
+            [
+                {"field": "uploadSessionId", "operator": "eq", "value": upload_session_id},
+                {"field": "status", "operator": "eq", "value": expected},
+            ],
+            {"status": status},
+        )
+
+    async def _update_session_if(self, where: List[Dict[str, Any]], data: Dict[str, Any]) -> None:
         update_many = getattr(self.db, "update_many", None)
         if callable(update_many):
-            await update_many(model="uploadSessions", where=where, data={"status": status}, namespace=self.namespace)
+            await update_many(model="uploadSessions", where=where, data=data, namespace=self.namespace)
             return
         try:
-            await self.db.update(model="uploadSessions", where=where, data={"status": status}, namespace=self.namespace)
+            await self.db.update(model="uploadSessions", where=where, data=data, namespace=self.namespace)
         except Exception as error:
             if type(error).__name__ != "NotFoundError":
                 raise
@@ -1418,6 +1462,24 @@ class UploadSessionService:
             )
             if removed:
                 deleted_sessions += 1
+
+        # Retire legacy keys without removing the completed sessions that still
+        # record a publication. Fresh scoped keys keep their replay record.
+        for session_data in completed_sessions:
+            key = session_data.get("idempotencyKey")
+            expires_at_raw = session_data.get("expiresAt")
+            if key is None or not expires_at_raw or self._as_utc(expires_at_raw) > now:
+                continue
+            await self._update_session_if(
+                where=[
+                    {"field": "uploadSessionId", "operator": "eq", "value": session_data["uploadSessionId"]},
+                    {"field": "status", "operator": "eq", "value": "completed"},
+                    {"field": "expiresAt", "operator": "eq", "value": expires_at_raw},
+                    {"field": "idempotencyKey", "operator": "eq", "value": key},
+                    {"field": "scopedIdempotencyKey", "operator": "is_null"},
+                ],
+                data={"idempotencyKey": None, "idempotencyPayloadHash": None},
+            )
 
         return {
             "deletedSessions": deleted_sessions,

@@ -1471,6 +1471,7 @@ async def test_legacy_raw_idempotency_key_replays_for_its_owner_only() -> None:
     init = CreateSessionInput(policy="user-avatar", fileName="a.png", size=3, mimeType="image/png", idempotencyKey="legacy")
     first = await service.create_session(init, _ctx(principal_id="alice"))
     db.tables["uploadSessions"][0]["idempotencyKey"] = "legacy"
+    db.tables["uploadSessions"][0]["scopedIdempotencyKey"] = None
     replay = await service.create_session(init, _ctx(principal_id="alice"))
     assert replay["uploadSessionId"] == first["uploadSessionId"]
 
