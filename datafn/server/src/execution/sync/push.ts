@@ -41,6 +41,7 @@ import {
   extractRelationRecordDeltasFromDB,
 } from "../mutation/relations.js";
 import { executeSchemaAwareMerge } from "../mutation/merge-decision.js";
+import { isConflictError as isDuplicateRecordError } from "../conflict-error.js";
 import {
   isKvMergeUnsupportedError,
   isKvResource,
@@ -184,27 +185,8 @@ function injectCapabilityFieldsOnUpdate(
   return next;
 }
 
-function isConflictError(error: unknown, seen = new WeakSet<object>()): boolean {
-  const value = error as { cause?: unknown; code?: unknown; message?: unknown };
-  if (value && typeof value === "object") {
-    if (seen.has(value)) return false;
-    seen.add(value);
-  }
-  const code = String(value?.code || "");
-  const message = String(value?.message || "").toLowerCase();
-  if (
-    code === "23505" ||
-    code === "UNIQUE_VIOLATION" ||
-    code === "ER_DUP_ENTRY" ||
-    code === "SQLITE_CONSTRAINT_UNIQUE" ||
-    message.includes("unique") ||
-    message.includes("duplicate") ||
-    message.includes("already exists") ||
-    message.includes("conflict")
-  ) {
-    return true;
-  }
-  return value?.cause ? isConflictError(value.cause, seen) : false;
+function isConflictError(error: unknown): boolean {
+  return isDuplicateRecordError(error);
 }
 
 function isNumberLikeString(value: string): boolean {

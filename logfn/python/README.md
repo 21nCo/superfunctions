@@ -1,7 +1,8 @@
 # logfn (Python)
 
 Structured logging for Python with redaction, enrichment, sampling and bounded
-transports. Python 3.10+, no runtime dependencies.
+transports. Python 3.10+, no runtime dependencies (the optional `logfn[http]`
+extra adds the shared HTTP package).
 
 This is the Python half of the reusable LogFn event pipeline on `dev`, ported
 from `21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
@@ -76,6 +77,10 @@ adds an HTTP sink only when `url` is given.
   becomes `"[unserializable]"` too, also in the redaction stage: no text rule
   could find a secret in its bytes.
   One walk copies at most `MAX_TRAVERSAL` (256K) values and string or key characters; past it values become `"[max-size]"` and dict entries stop, so objects shared many times cannot expand exponentially. `ctx` and each schema field (`ts`, `level`, ids) have their own budget; other fields share one. Dates are written by the built-in `isoformat` (no subclass override runs). Tags are text: strings are kept, numbers and booleans written as JavaScript writes them, and any other tag becomes `"[unserializable]"`, as its JSON text would hide sensitive keys from redaction.
+- Each sink receives its own copy of the event's dictionaries and lists, so a
+  sink that changes them does not affect another sink; every other value, such
+  as an object of an application's own `str`, `int` or `float` subclass, stays
+  shared: it is the same object in every sink.
 - Sinks bound the size, after their own redaction, so truncation can never
   cut a secret's delimiter before `SinkHttp` redacts it. Both built-in sinks
   (`validate_and_serialize`) keep every event within 64 KB of UTF-8 JSON: an
@@ -216,6 +221,67 @@ has any id unchanged.
   - Redaction runs on the caller's thread over the whole, untruncated event
     (linear in its size; about 1.5-2.5 s for a 10 MiB message), so keep
     very large payloads out of log calls.
+
+## Request logging on the shared HTTP layer
+
+Install `logfn[http]` and the adapter you use (`superfunctions-fastapi` or
+`superfunctions-flask`). `import logfn` never imports this module.
+
+```python
+from logfn import server_logger
+from logfn.http import get_request_logger, request_logger
+from superfunctions.http import HttpMethod, Response, Route
+
+logger = server_logger("api")  # Redacted JSON lines, with the ids of each request.
+
+async def handler(request, context):
+    get_request_logger().info("application event")
+    return Response(body={"ok": True})
+
+routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[request_logger(logger=logger)])]
+# FastAPI: app.include_router(create_router(routes))
+# Flask: app.register_blueprint(create_blueprint(routes))
+```
+
+- `get_request_logger()` returns the current request's logger, or `None` outside
+  a request. Its events carry `traceId`, `spanId` and `requestId`. Tasks started
+  in a request inherit it.
+- A valid W3C `traceparent` (or the header named by `header`) supplies the trace
+  and span ids; otherwise they are generated. The request id is always generated.
+- Nested `request_logger` middleware of one request shares one set of ids.
+- Returned responses get `x-request-id`, `x-trace-id` and `x-span-id`, replacing
+  earlier values. Exceptions propagate unchanged, so a response the adapter makes
+  from one has no ids.
+- `Request started` and then `Request completed` or `Request failed` are logged at
+  `info`. `sample` (0 to 1) is the share of requests that get these logs; it never
+  affects the request's logger or the response ids.
+- Bodies are never read. With any logger, these header values are logged as
+  `[redacted]`: names that `redact()` treats as credentials (such as
+  `authorization`, `cookie` and `proxy-authorization`), names that end in the
+  word `key` (such as `x-api-key`, `x-upstream-key` and `idempotency-key`), names
+  that contain the word `assertion`, `auth`, `confirmation`, `csrf`, `dpop`,
+  `hmac`, `jwt`, `oidc`, `signature`, `ticket`, `token`, `verifier` or `xsrf` (such as
+  `x-jwt-assertion`, `x-datafn-route-ticket` and `x-hub-signature-256`),
+  `sec-websocket-protocol` and the names in `redact_headers`. Add your own
+  credential headers with other names there. Other headers and the path are
+  logged with only control characters except the tab escaped (a line break as
+  `<U+000A>`), after the logger's own stages, so use a logger with the `redact()`
+  stage. `SinkHttp` gets them unescaped, because it redacts by itself and sends
+  JSON. Without `logger`, redacted JSON lines go to the console.
+- Path segments that hold a route parameter value are logged as `[redacted]`, and
+  the whole path when it is not certain where a value stands. So are `referer` and
+  headers whose names end in the word `path`, `uri` or `url`, which can repeat it.
+- Log through a JSON or HTTP sink to see the ids: the pretty console format
+  prints only `ctx`, not `traceId`, `spanId` and `requestId`.
+- `capture_user(request)` may return `userId` and `tenantId`. Both are logged as
+  `[redacted]` on every event of the request's logger, unless you pass
+  `log_user_ids=True`; the logger's own stages still apply then. The headers
+  `x-authfn-caller-identity`, `x-secfn-tenant` and `x-tenant-id` are hidden and
+  shown the same way. List an id header that your application chooses itself, such
+  as `x-user-id`, in `redact_headers`. Any other id the callback returns is
+  ignored. If it raises, the request fails with that error.
+- Flushing the logger stays with your application. Flask runs each request on its
+  own event loop, so use synchronous sinks there.
 
 ## Differences from the `next` package
 
