@@ -289,37 +289,76 @@ function completeEvidence(change = () => {}) {
 
 const codesOf = (evidence, options) => validateEvidence(evidence, { now: evidenceNow, ...options }).map((entry) => entry.code);
 
-// The documented commands run without the npm scripts that build the package first.
-test('a checkout without a built evidence package builds it, also for processes that start together', async (t) => {
+/** A temporary checkout with the verifier and, unless installed is false, an evidence package without a build. */
+function verifierCheckout(t, { installed = true } = {}) {
   const checkout = realpathSync(mkdtempSync(path.join(tmpdir(), 'uifn-evidence-checkout-')));
   t.after(() => rmSync(checkout, { recursive: true, force: true }));
   const packageDirectory = path.join(checkout, 'packages/evidence');
   mkdirSync(path.join(checkout, 'scripts'));
-  mkdirSync(path.join(checkout, 'node_modules/@superfunctions'), { recursive: true });
-  for (const file of ['package.json', 'tsconfig.json', 'src']) {
-    cpSync(path.resolve('packages/evidence', file), path.join(packageDirectory, file), { recursive: true });
-  }
-  symlinkSync(packageDirectory, path.join(checkout, 'node_modules/@superfunctions/evidence'), 'junction');
-  for (const installed of ['.bin', 'typescript', '@types']) {
-    symlinkSync(path.resolve('node_modules', installed), path.join(checkout, 'node_modules', installed), 'junction');
+  if (installed) {
+    mkdirSync(path.join(checkout, 'node_modules/@superfunctions'), { recursive: true });
+    for (const file of ['package.json', 'tsconfig.json', 'src']) {
+      cpSync(path.resolve('packages/evidence', file), path.join(packageDirectory, file), { recursive: true });
+    }
+    symlinkSync(packageDirectory, path.join(checkout, 'node_modules/@superfunctions/evidence'), 'junction');
+    for (const dependency of ['.bin', 'typescript', '@types']) {
+      symlinkSync(path.resolve('node_modules', dependency), path.join(checkout, 'node_modules', dependency), 'junction');
+    }
   }
   const script = path.join(checkout, 'scripts/verify-uifn-governance.mjs');
   // Node 18.17 and 18.18 have no import.meta.resolve.
   const [shebang, ...lines] = readFileSync('scripts/verify-uifn-governance.mjs', 'utf8').split('\n');
   writeFileSync(script, [shebang, 'import.meta.resolve = undefined;', ...lines].join('\n'));
+  return { checkout, packageDirectory, script };
+}
 
+/** Starts the verifier twice at once, and waits for both even when one fails, so none outlives its checkout. */
+async function runTwice(script) {
   const run = promisify(execFile);
-  const reports = await Promise.all([1, 2].map(() => run(process.execPath, [script])));
-  for (const { stdout } of reports) assert.equal(JSON.parse(stdout).ok, true, stdout);
+  const runs = await Promise.allSettled([1, 2].map(() => run(process.execPath, [script])));
+  for (const { reason, value } of runs) {
+    assert.ifError(reason);
+    assert.equal(JSON.parse(value.stdout).ok, true, value.stdout);
+  }
+}
+
+// The documented commands run without the npm scripts that build the package first.
+test('a checkout without a built evidence package builds it, also for processes that start together', async (t) => {
+  const { checkout, packageDirectory, script } = verifierCheckout(t);
+  await runTwice(script);
   assert.deepEqual(readdirSync(packageDirectory).sort(), ['dist', 'package.json', 'src', 'tsconfig.json']);
 
   const { validateEvidence: validateInCheckout } = await import(pathToFileURL(script).href);
   assert.deepEqual(validateInCheckout(completeEvidence(), { now: evidenceNow, artifactRoot: checkout }).map((entry) => entry.code), ['UIFN_EVIDENCE_ARTIFACT_MISMATCH']);
 });
 
+test('an interrupted build of the evidence package is completed', async (t) => {
+  const { packageDirectory, script } = verifierCheckout(t);
+  mkdirSync(path.join(packageDirectory, 'dist'));
+  writeFileSync(path.join(packageDirectory, 'dist/validate.js'), 'export const cut = ');
+  await runTwice(script);
+  assert.deepEqual(readdirSync(packageDirectory).sort(), ['dist', 'package.json', 'src', 'tsconfig.json']);
+});
+
+test('a checkout without installed packages is told to install them', async (t) => {
+  const { script } = verifierCheckout(t, { installed: false });
+  await assert.rejects(promisify(execFile)(process.execPath, [script]), /run npm ci, then npm run build --workspace=@superfunctions\/evidence/);
+});
+
 test('an artifact hash listed twice stays valid', () => {
   const evidence = completeEvidence((record) => { record.source.artifactHashes.push({ ...record.source.artifactHashes[0] }); });
   assert.deepEqual(codesOf(evidence), []);
+});
+
+test('a repeated artifact hash is still checked for its other members', () => {
+  const repeatedWith = (members) => completeEvidence((record) => {
+    const [first] = record.source.artifactHashes;
+    record.source.artifactHashes.push({ ...first, path: `./${first.path}`, ...members });
+  });
+  assert.deepEqual(codesOf(repeatedWith({ format: 'json' })), []);
+  for (const members of [{ format: 5 }, { size: 'unknown member' }]) {
+    assert.deepEqual(codesOf(repeatedWith(members)), ['UIFN_EVIDENCE_MALFORMED'], JSON.stringify(members));
+  }
 });
 
 test('an artifact hash path keeps every relative spelling the uifn contract allows', () => {
@@ -485,6 +524,23 @@ test('artifactRoot never hashes another file than the one a path names', (t) => 
   assert.deepEqual(codesFor('reports\\result.json'), path.sep === '\\' ? [] : ['UIFN_EVIDENCE_MALFORMED']);
   for (const directory of ['reports/result.json/', 'reports/result.json/.', 'reports/result.json/./.']) {
     assert.deepEqual(codesFor(directory), ['UIFN_EVIDENCE_ARTIFACT_MISMATCH'], directory);
+  }
+});
+
+test('artifactRoot reads no artifact of a malformed record', (t) => {
+  // The root is empty, so a record whose artifacts are looked up fails as a mismatch.
+  const artifactRoot = mkdtempSync(path.join(tmpdir(), 'uifn-evidence-malformed-'));
+  t.after(() => rmSync(artifactRoot, { recursive: true, force: true }));
+  assert.deepEqual(codesOf(completeEvidence(), { artifactRoot }), ['UIFN_EVIDENCE_ARTIFACT_MISMATCH']);
+  for (const change of [
+    (record) => { record.source.definitionSha256 = 'invalid'; },
+    (record) => { record.source.artifactHashes[0].path = 'a..b'; },
+    (record) => { record.expiresAt = new Date(record.expiresAt); },
+    (record) => { record.timing.completedAt = new Date(record.timing.completedAt); },
+  ]) {
+    const evidence = completeEvidence(change);
+    assert.deepEqual(codesOf(evidence, { artifactRoot }), ['UIFN_EVIDENCE_MALFORMED'], String(change));
+    assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), validateEvidence(evidence, { now: evidenceNow }), String(change));
   }
 });
 

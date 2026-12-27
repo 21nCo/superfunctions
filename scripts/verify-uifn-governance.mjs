@@ -2,7 +2,7 @@
 
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,8 +12,8 @@ const { resolve: resolvePackage } = createRequire(import.meta.url);
 
 /**
  * Builds the workspace package when it has no build yet: npm ci does not build it, and this file and its test also run
- * without the npm scripts that do. The build is renamed into place whole, so processes that start together never load
- * half of one.
+ * without the npm scripts that do. Its files are renamed into place one by one, index.js last: dist never loses a file,
+ * so processes that start together never load half a build, and a dist that an interrupted build left behind is completed.
  */
 function buildMissingEvidencePackage() {
   const dist = path.join(path.dirname(resolvePackage('@superfunctions/evidence/package.json')), 'dist');
@@ -26,9 +26,12 @@ function buildMissingEvidencePackage() {
       stdio: ['ignore', 2, 2],
       shell: process.platform === 'win32',
     });
-    if (build.status === 0) renameSync(output, dist);
+    if (build.status !== 0) return;
+    mkdirSync(dist, { recursive: true });
+    const files = readdirSync(output).filter((file) => file !== 'index.js');
+    for (const file of [...files, 'index.js']) renameSync(path.join(output, file), path.join(dist, file));
   } catch {
-    // Another process put its build in place first; without any build, the import below reports the missing package.
+    // Without a complete build, the import below reports the missing package.
   } finally {
     rmSync(output, { recursive: true, force: true });
   }
@@ -43,7 +46,7 @@ try {
 } catch (error) {
   if (!['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(error?.code)) throw error;
   validateEvidenceRecord = () => {
-    throw new Error('Build @superfunctions/evidence first: npm run build --workspace=@superfunctions/evidence', { cause: error });
+    throw new Error('@superfunctions/evidence is not installed or not built: run npm ci, then npm run build --workspace=@superfunctions/evidence', { cause: error });
   };
 }
 
@@ -401,6 +404,9 @@ const notPassedCodes = {
 // Members whose malformed value leaves the expiry window undecided, so no stale failure is reported next to it.
 const expiryPaths = new Set(['/evidenceClass', '/expiresAt', '/timing', '/timing/completedAt']);
 
+// Failures of the record's format or of the options, as opposed to what a well-formed record says.
+const malformedCodes = new Set(['EVIDENCE_MISSING', 'EVIDENCE_OPTIONS_INVALID', 'EVIDENCE_MISSING_FIELD', 'EVIDENCE_MALFORMED']);
+
 function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -411,8 +417,8 @@ function toMilliseconds(dateTime) {
 }
 
 /**
- * Spells artifact hash paths the one way the package accepts: uifn also allows "./", "/./" and backslashes. An entry
- * that repeats an earlier one is dropped, because the package wants each path once.
+ * Spells artifact hash paths the one way the package accepts: uifn also allows "./", "/./" and backslashes. A
+ * well-formed entry that repeats an earlier path and hash is dropped, because the package wants each path once.
  *
  * A path whose file is read must keep naming the same file. Where a backslash is part of a file name it therefore
  * stays, and the package refuses the path; a final "/." stays a final slash, which no regular file has.
@@ -422,9 +428,18 @@ function toArtifactHashes(entries, readsFiles) {
     const slashed = readsFiles && path.sep !== '\\' ? name : name.replaceAll('\\', '/');
     return path.posix.normalize(slashed.replace(/\/\.$/, '/./'));
   };
-  const spelled = entries.map((entry) => (isObject(entry) && typeof entry.path === 'string' ? { ...entry, path: spell(entry.path) } : entry));
-  const isSame = (left, right) => isObject(left) && isObject(right) && left.path === right.path && left.sha256 === right.sha256;
-  return spelled.filter((entry, index) => spelled.findIndex((other) => other === entry || isSame(other, entry)) === index);
+  const members = ['path', 'sha256', 'format'];
+  const isWellFormed = (entry) => Object.entries(entry).every(([key, value]) => value === undefined || (members.includes(key) && typeof value === 'string'));
+  const seen = new Set();
+  return entries.flatMap((entry) => {
+    if (!isObject(entry) || typeof entry.path !== 'string') return [entry];
+    const spelled = { ...entry, path: spell(entry.path) };
+    if (!isWellFormed(spelled)) return [spelled];
+    const key = JSON.stringify([spelled.path, spelled.sha256]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [spelled];
+  });
 }
 
 /** The generic @superfunctions/evidence record (format v1) inside a uifn record; readsFiles says its artifacts are re-hashed. */
@@ -543,7 +558,8 @@ function toUifnFailures(shared, evidence, options) {
  *
  * options.now and options.policy replace the clock and defect-policy.json. options.expectedCommit also requires the
  * record to come from that commit, and options.artifactRoot (an absolute directory) re-hashes its artifacts there.
- * With artifactRoot, a hash path with a backslash is malformed unless the host separates directories with it.
+ * With artifactRoot, a hash path with a backslash is malformed unless the host separates directories with it. No
+ * artifact of a malformed record is read.
  */
 export function validateEvidence(evidence, options = {}) {
   const missingFields = requiredEvidenceFields.filter((field) => !Object.hasOwn(evidence ?? {}, field));
@@ -564,9 +580,12 @@ export function validateEvidence(evidence, options = {}) {
     expiryPolicy: windowHours > 0 ? { [evidence.evidenceClass]: windowHours } : {},
   };
   const record = toEvidenceRecord(evidence, options.artifactRoot !== undefined);
-  const shared = (options.artifactRoot === undefined
-    ? validateEvidenceRecord(record, sharedOptions)
-    : verifyEvidenceSync(record, { ...sharedOptions, artifactRoot: options.artifactRoot })).failures;
+  const malformedProfile = hasMalformedProfile(evidence);
+  let shared = validateEvidenceRecord(record, sharedOptions).failures;
+  // Only a well-formed record goes to the child process: JSON would turn a Date, for example, into a valid date-time.
+  if (options.artifactRoot !== undefined && !malformedProfile && !shared.some(({ code }) => malformedCodes.has(code))) {
+    shared = verifyEvidenceSync(record, { ...sharedOptions, artifactRoot: options.artifactRoot }).failures;
+  }
 
   const { missingMembers, malformed, expiryMalformed, optionsInvalid, exceedsPolicy, stale, unmet, mismatches } = toUifnFailures(shared, evidence, options);
 
@@ -592,7 +611,7 @@ export function validateEvidence(evidence, options = {}) {
   const malformedFailure = issue('UIFN_EVIDENCE_MALFORMED', malformedReason && { reason: malformedReason });
 
   const failures = [...missingMembers];
-  if (malformed || hasMalformedProfile(evidence)) failures.push(malformedFailure);
+  if (malformed || malformedProfile) failures.push(malformedFailure);
   if (!Array.isArray(evidence.signatures) || evidence.signatures.length === 0) failures.push(issue('UIFN_EVIDENCE_UNSIGNED'));
   if (malformedReason || expiryUndecided) failures.push(malformedFailure);
   if (hasClassWindow && !expiryUndecided) failures.push(...stale);
