@@ -67,6 +67,6 @@ The policies intentionally differ. AlertDialog prevents outside dismissal and re
 
 Renderers pass the controller, rendered elements, and explicit root to `createUIFnOverlayDomBinding` from `@uifn/dom`. Missing required names and unsafe AlertDialog configuration fail with `UIFN_ACCESSIBLE_NAME_MISSING` and `UIFN_ALERT_DIALOG_DISMISSAL`.
 
-Status: `ga-candidate`.
+Status: `beta`.
 
 Layer: `core`.
