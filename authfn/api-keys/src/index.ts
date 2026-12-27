@@ -16,6 +16,7 @@ import {
   createApiKeyCredentialPlacementSource,
   getApiKey,
   getApiKeyRateLimit,
+  getApiKeyRateLimitStatus,
   issueRootApiKey,
   listApiKeys,
   readApiKeyRole,
@@ -202,13 +203,13 @@ function createApiKeyRoutes(
     return root;
   };
 
-  /** A key's rate limit, for its owner's session or, under `managed/`, for a root key that covers it. */
-  const rateLimitRoute = (method: 'GET' | 'PUT', managed: boolean): Route => ({
+  /** A key's rate limit, or where the key stands with it, for its owner's session or, under `managed/`, for a root key that covers it. */
+  const rateLimitRoute = (method: 'GET' | 'PUT', managed: boolean, status = false): Route => ({
     method,
-    path: `/api-keys/${managed ? 'managed/' : ''}:keyId/rate-limit`,
+    path: `/api-keys/${managed ? 'managed/' : ''}:keyId/rate-limit${status ? '/status' : ''}`,
     meta: createAuthFnRouteMeta(
-      `${method === 'GET' ? 'get' : 'set'}${managed ? 'Managed' : ''}ApiKeyRateLimit`,
-      `${method === 'GET' ? 'Get' : 'Set'} the rate limit of an API key ${managed ? 'with a root key' : 'of the current user'}`,
+      `${method === 'GET' ? 'get' : 'set'}${managed ? 'Managed' : ''}ApiKeyRateLimit${status ? 'Status' : ''}`,
+      `${method === 'GET' ? 'Get' : 'Set'} the rate limit ${status ? 'status ' : ''}of an API key ${managed ? 'with a root key' : 'of the current user'}`,
       managed ? { mode: 'bearer' } : { mode: 'cookie-session', ...(method === 'PUT' ? { csrf: true } : {}) }
     ),
     handler: async (request, context) => {
@@ -224,7 +225,9 @@ function createApiKeyRoutes(
         access = { userId: state.user.id };
       }
       const { keyId } = context.params;
-      const detail = method === 'GET'
+      const detail = status
+        ? { rateLimit: await getApiKeyRateLimitStatus(ctx.config, access, keyId) }
+        : method === 'GET'
         ? await getApiKeyRateLimit(ctx.config, access, keyId)
         : await setApiKeyRateLimit(ctx.config, access, keyId, await readRateLimit(request), {
             now: runtimeConfig.now, requestId: eventRequestId(request)
@@ -416,6 +419,8 @@ function createApiKeyRoutes(
     rateLimitRoute('PUT', false),
     rateLimitRoute('GET', true),
     rateLimitRoute('PUT', true),
+    rateLimitRoute('GET', false, true),
+    rateLimitRoute('GET', true, true),
     {
       method: 'POST',
       path: '/api-keys/:keyId/rotate',
