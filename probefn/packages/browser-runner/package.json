@@ -13,7 +13,7 @@
     "@probefn/contracts": "0.0.0",
     "@probefn/core": "0.0.0",
     "@probefn/storage": "0.0.0",
-    "playwright": "^1.65.0"
+    "playwright": "1.65.2"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

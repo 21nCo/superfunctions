@@ -4,7 +4,8 @@
 # The checks the dev ruleset requires: "Pull request CI / Plan", "Pull request CI / JavaScript" and "Pull request CI /
 # Python", reported by the GitHub App Depot Code Access. They run ci.yml's jobs, with its package selection, on Depot CI
 # while the variable CI_PR_CHECKS_ON_DEPOT is true, both here (depot ci vars) and in the GitHub repository, where it stops
-# ci.yml's copies. It must run nothing, and report nothing under a required name, for any other event:
+# ci.yml's copies unless CI_PR_CHECKS_ON_GITHUB is true there. It must run nothing, and report nothing under a required
+# name, for any other event:
 #
 # - A fork's pull request runs no job here; ci.yml still runs its checks on GitHub. To merge it, a maintainer opens a
 #   pull request from a branch of this repository.
