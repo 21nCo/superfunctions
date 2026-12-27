@@ -105,8 +105,10 @@ function keepOriginal(target: string, backup: string): void {
 }
 
 /** Puts an original file back by renaming it over the target, so nothing is ever written through the target. */
-function restoreOriginal(rootDir: string, stageRoot: string, relativePath: string, backup: string): void {
-  if (!lstatSync(stageRoot).isDirectory() || !lstatSync(path.dirname(backup)).isDirectory() || !lstatSync(backup).isFile()) {
+function restoreOriginal(rootDir: string, staging: Staging, relativePath: string, backup: string): void {
+  if (!isStagingInPlace(staging)) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
+  assertOriginalsInPlace(staging);
+  if (!lstatSync(backup).isFile()) {
     throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
   }
   const target = assertContainedPath(rootDir, relativePath);
@@ -122,7 +124,13 @@ function isSameDirectory(directory: string, original: Identity): boolean {
 }
 
 /** The staging directory of one commit. `original` tells it from a directory or symlink that later took its place. */
-interface Staging { root: string; originals: string; original: Identity; assertOriginalRoot: () => void }
+interface Staging {
+  root: string;
+  originals: string;
+  original: Identity;
+  originalsIdentity?: Identity;
+  assertOriginalRoot: () => void;
+}
 
 /** False when staging is gone or a symlink took its place; throws when another directory or file did. */
 function isStagingInPlace(staging: Staging): boolean {
@@ -130,6 +138,12 @@ function isStagingInPlace(staging: Staging): boolean {
   const current = lstatSync(staging.root, { throwIfNoEntry: false });
   if (current && !current.isSymbolicLink()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
   return false;
+}
+
+function assertOriginalsInPlace(staging: Staging): void {
+  if (!staging.originalsIdentity || !isSameDirectory(staging.originals, staging.originalsIdentity)) {
+    throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry backup directory was replaced.');
+  }
 }
 
 function removeStaging(staging: Staging): void {
@@ -144,10 +158,11 @@ function removeStaging(staging: Staging): void {
  * relative paths. `complete` is false when at least one is still in staging, which must then stay.
  */
 function keepOriginals(rootDir: string, staging: Staging, steps: UndoStep[]): { folder?: string; complete: boolean } {
+  // A replaced directory holds no verified originals. Leave it alone and let rollback report their location as unknown.
+  assertOriginalsInPlace(staging);
   let folder: string | undefined;
   let moved = 0;
   try {
-    if (!lstatSync(staging.originals).isDirectory()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
     folder = mkdtempSync(path.join(rootDir, '.uifn-kept-'));
     for (const step of steps) {
       if (!lstatSync(step.backup!).isFile()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
@@ -181,10 +196,8 @@ function rollBack(rootDir: string, staging: Staging, steps: UndoStep[], createdP
     const undone = attempt(step.path, () => {
       staging.assertOriginalRoot();
       const target = assertContainedPath(rootDir, step.path);
-      if (step.backup) {
-        if (!isStagingInPlace(staging)) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
-        restoreOriginal(rootDir, staging.root, step.path, step.backup);
-      } else if (existsSync(target)) unlinkSync(target);
+      if (step.backup) restoreOriginal(rootDir, staging, step.path, step.backup);
+      else if (existsSync(target)) unlinkSync(target);
     });
     if (!undone && step.backup) unrestored.push(step);
   }
@@ -216,7 +229,7 @@ function rollBack(rootDir: string, staging: Staging, steps: UndoStep[], createdP
     notRestored: [...notRestored],
     keptNote: places.length > 0
       ? `The originals of files that could not be restored are kept in ${places.join(' and ')}.`
-      : 'The originals of files that could not be restored were not found, because the staging directory was replaced.',
+      : 'The originals of files that could not be restored were not found in a verified staging directory.',
   };
 }
 
@@ -249,6 +262,7 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
   const createdParents: CreatedParents[] = [];
   try {
     mkdirSync(originals);
+    staging.originalsIdentity = lstatSync(originals, { bigint: true });
     for (const change of plan.changes) {
       const target = assertContainedPath(rootDir, change.path);
       const exists = existsSync(target);

@@ -318,6 +318,27 @@ describe('transaction rollback', () => {
     expect(stat.mock.calls.some(([file]) => String(file).startsWith(`${inProject(stage)}${path.sep}`))).toBe(false);
   });
 
+  it('refuses to restore or recover files from a replacement backup directory', () => {
+    const target = 'src/target.ts';
+    seed(target, 'old target\n');
+    const movedOriginals = path.join(base, 'moved-originals');
+    let stage = '';
+    afterWriting(target, () => {
+      [stage] = stagingLeft();
+      renameOriginal(inProject(`${stage}/old`), movedOriginals);
+      seed(`${stage}/old/0`, 'unrelated file\n');
+    });
+
+    const result = commitTransaction({ rootDir, changes: [change('update', target, 'old target\n')] }, { faultAfterWrites: 1 });
+
+    expect(result).toMatchObject({ ok: false, rolledBack: false, notRestored: [target, stage], error: INTERRUPTED });
+    expect(result.error!.message).toContain('were not found');
+    expect(readFileSync(inProject(target), 'utf8')).toBe(`new ${target}\n`);
+    expect(readFileSync(inProject(`${stage}/old/0`), 'utf8')).toBe('unrelated file\n');
+    expect(readFileSync(path.join(movedOriginals, '0'), 'utf8')).toBe('old target\n');
+    expect(keptFolders()).toEqual([]);
+  });
+
   it.each(['delete', 'update'] as const)('refuses to %s a file on another filesystem before touching it', (operation) => {
     seed('src/first.ts', 'old first\n');
     seed('mounted/file.ts', 'old mounted\n');
