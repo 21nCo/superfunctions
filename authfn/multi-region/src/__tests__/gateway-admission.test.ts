@@ -188,6 +188,13 @@ describe('AuthFn gateway key admission', () => {
     expect((await send('/v1/notes/1', bearer(own.secret))).status).toBe(200);
   });
 
+  it('verifies in the namespace of a config that inherits it', async () => {
+    const { secret } = await issue();
+    const inherited = Object.assign(Object.create({ namespace: 'test-other' }), config);
+    const send = createGateway({}, undefined, createAuthFnGatewayKeyAdmission(inherited));
+    expect(await refused(await send('/v1/notes/1', bearer(secret)), 401)).toEqual(UNAUTHENTICATED);
+  });
+
   it.each([false, true])('evaluates each protected request once and no other request (cache %s)', async (apiKeyVerificationCache) => {
     const { secret, keyId } = await issue();
     const admission = vi.fn<ApiKeyAdmission>(() => ({ code: 'admitted' }));
@@ -286,6 +293,27 @@ describe('AuthFn gateway key admission', () => {
       await new Promise((resolve) => { later(resolve, 20); });
       clock.mockRestore();
       expect([admission.mock.calls, verifications(), received]).toEqual([[], [], []]);
+    });
+
+    it('counts nothing for a request whose time ends while the limiter reads its store', async () => {
+      const { secret } = await issue();
+      let elapsed = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+      const pass = (ms: number) => { elapsed += ms; vi.setSystemTime(NOW.getTime() + elapsed); };
+      const store = createMemoryAtomicKVStore() as RateLimitStore;
+      const write = vi.spyOn(store, 'compareAndSet');
+      const get = async (key: string) => { pass(2_000); return store.get(key); };
+      let first = true;
+      const findOne = async (params: never) => {
+        if (first) pass(4_000);
+        first = false;
+        return config.database.findOne(params);
+      };
+      const send = createGateway({ database: Object.assign(Object.create(config.database), { findOne }),
+        ...limited({ get, compareAndSet: store.compareAndSet } as RateLimitStore) });
+      const response = await send('/v1/notes/1', bearer(secret)).finally(() => clock.mockRestore());
+      expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
+      expect(write).not.toHaveBeenCalled();
     });
 
     it('forwards nothing when the process was blocked past the time limit', async () => {
