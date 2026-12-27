@@ -33,13 +33,16 @@ export type ProcessingDispatchResult =
       outcome?: ContainerJobOutcome & { status: 'dropped' | 'failed' };
     });
 
-export interface ContainerFetchResponse {
+export type ContainerFetchResponse = {
   status: number;
   headers: Pick<Headers, 'get'>;
   body?: ReadableStream<Uint8Array> | null;
-  /** For streamless bindings. Enforce maxBytes during the read and return null on overflow. */
-  readBoundedText?(maxBytes: number, signal: AbortSignal): Promise<string | null>;
-}
+} & ({ readBoundedText?: undefined; cancel?: undefined } | {
+  /** Cap the read at maxBytes, return null on overflow, and decode with the supplied fatal UTF-8 decoder. */
+  readBoundedText(maxBytes: number, signal: AbortSignal, decoder: TextDecoder): Promise<string | null>;
+  /** Release the streamless binding's body, including during or after a read. */
+  cancel(): Promise<void>;
+});
 
 export type ProcessingContainerDispatcherOptions = ProcessingRequestBuilderOptions & {
   container: { fetch(input: string, init: RequestInit): Promise<ContainerFetchResponse> };
@@ -68,9 +71,9 @@ function retryDelay(header: string | null, fallback: number, cap: number): numbe
   return Number.isFinite(date) ? Math.min(cap, Math.max(0, Math.ceil((date - Date.now()) / 1000))) : fallback;
 }
 
-function discard(body: { cancel(): Promise<void> } | null | undefined): void {
+function discard(body: { cancel?(): Promise<void> }): void {
   try {
-    void body?.cancel().catch(() => {});
+    void body.cancel?.().catch(() => {});
   } catch {
     // A binding's cleanup must not replace or delay the dispatch result.
   }
@@ -78,12 +81,13 @@ function discard(body: { cancel(): Promise<void> } | null | undefined): void {
 
 async function readResponse(response: ContainerFetchResponse, limit: number, signal: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
-  const cancel = () => discard(reader);
+  const cancel = () => discard(reader ?? response);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   signal.addEventListener('abort', cancel, { once: true });
   try {
     if (Number(response.headers.get('content-length')) > limit) throw new Error('response too large');
     if (!reader) {
-      const text = await response.readBoundedText?.(limit, signal);
+      const text = await response.readBoundedText?.(limit, signal, decoder);
       if (typeof text !== 'string' || text.length > limit || new TextEncoder().encode(text).byteLength > limit) {
         throw new Error('missing or oversized bounded response');
       }
@@ -96,7 +100,7 @@ async function readResponse(response: ContainerFetchResponse, limit: number, sig
     for (let chunks = 1; ; chunks++) {
       signal.throwIfAborted();
       const { done, value } = await reader.read();
-      if (done) return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
+      if (done) return decoder.decode(bytes.subarray(0, size));
       if (!(value instanceof Uint8Array) || value.byteLength > limit - size) throw new Error('invalid response chunk');
       empty = value.byteLength === 0 ? empty + 1 : 0;
       if (empty === 1024) throw new Error('stream made no progress');
@@ -175,7 +179,7 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
       if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
       const response = await container.fetch(endpoint, { method: 'POST', headers, body: request.body, signal, redirect: 'manual' });
       if (signal.aborted) {
-        discard(response.body);
+        discard(response.body ?? response);
         signal.throwIfAborted();
       }
       const httpStatus = response.status;
@@ -195,10 +199,11 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
           }
         }
         const error = record(body) && body.error;
-        if (!record(error) || typeof error.code !== 'string' || typeof error.message !== 'string') {
+        const rejection = httpStatus === 400 ? 'FILEFN_CONTAINER_REQUEST_INVALID' : httpStatus === 413 ? 'FILEFN_CONTAINER_BODY_TOO_LARGE' : undefined;
+        if (!record(error) || typeof error.code !== 'string' || typeof error.message !== 'string' || (rejection && error.code !== rejection)) {
           return retry('invalid-response', httpStatus, delay);
         }
-        if (httpStatus === 400 || httpStatus === 413) {
+        if (rejection) {
           return { status: 'terminal', reason: httpStatus === 400 ? 'invalid-request' : 'payload-too-large', identity, httpStatus };
         }
         return retry('http-error', httpStatus, delay);

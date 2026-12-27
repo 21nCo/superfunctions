@@ -10,6 +10,7 @@ import { createProcessingContainerDispatcher as cloudflareDispatch } from '../sr
 const job = { fileId: 'test-file', versionId: 'test-version', jobId: 'test-job', requestId: 'test-request' };
 const duplicate = { outcome: { status: 'duplicate' } };
 const containerError = { error: { code: 'TEST_CONTAINER_ERROR', message: 'test error' } };
+const rejection = (code: string) => ({ error: { ...containerError.error, code } });
 const encoder = new TextEncoder();
 const never = () => new Promise<never>(() => {});
 
@@ -22,6 +23,10 @@ function setup(
 
 function streaming(body: ReadableStream<Uint8Array>) {
   return { status: 200, headers: new Headers(), body };
+}
+
+function boundedText(readBoundedText: NonNullable<ContainerFetchResponse['readBoundedText']>) {
+  return { status: 200, headers: new Headers(), readBoundedText, cancel: async () => {} };
 }
 
 describe('processing container dispatch', () => {
@@ -66,8 +71,8 @@ describe('processing container dispatch', () => {
     [200, { outcome: { status: 'failed', errors: ['test failure'] } }, 'terminal', 'job-failed'],
     [200, { outcome: { status: 'dropped', reason: 'invalid-job' } }, 'terminal', 'job-dropped'],
     [200, { outcome: { status: 'dropped', reason: 'version-deleted' } }, 'terminal', 'job-dropped'],
-    [400, containerError, 'terminal', 'invalid-request'],
-    [413, containerError, 'terminal', 'payload-too-large'],
+    [400, rejection('FILEFN_CONTAINER_REQUEST_INVALID'), 'terminal', 'invalid-request'],
+    [413, rejection('FILEFN_CONTAINER_BODY_TOO_LARGE'), 'terminal', 'payload-too-large'],
     [401, containerError, 'retryable', 'http-error'],
     [429, containerError, 'retryable', 'http-error'],
     [503, containerError, 'retryable', 'http-error'],
@@ -82,6 +87,16 @@ describe('processing container dispatch', () => {
   ])('classifies HTTP %s with body %j as %s (%s)', async (httpStatus, body, status, reason) => {
     const { dispatch } = setup(async () => Response.json(body, { status: httpStatus }));
     expect(await dispatch(job)).toMatchObject({ status, reason, httpStatus, identity: { ...job, attempts: 1 } });
+  });
+
+  it.each([
+    [400, 'FILEFN_CONTAINER_JOB_ERROR'],
+    [400, 'FILEFN_CONTAINER_BODY_TOO_LARGE'],
+    [413, 'FILEFN_CONTAINER_REQUEST_INVALID'],
+    [413, containerError.error.code],
+  ])('dispatch-terminal-http-status-accepts-mismatched-error-code retries HTTP %s with %s', async (status, code) => {
+    const { dispatch } = setup(async () => Response.json(rejection(code), { status }));
+    expect(await dispatch(job)).toMatchObject({ status: 'retryable', reason: 'invalid-response', httpStatus: status });
   });
 
   it('dispatch-rejects-valid-skipped-processor-names accepts long and control-containing names', async () => {
@@ -112,14 +127,29 @@ describe('processing container dispatch', () => {
     ['invalid JSON', () => new Response('{"outcome":')],
     ['invalid UTF-8', () => new Response(new Uint8Array([0xfe]))],
     ['no stream or bounded reader', () => ({ status: 200, headers: new Headers(), text: async () => JSON.stringify(duplicate) })],
-    ['bounded reader overflow', () => ({ status: 200, headers: new Headers(), readBoundedText: async () => null })],
-    ['bounded reader throws', () => ({ status: 200, headers: new Headers(), readBoundedText: async () => { throw new Error('test read failure'); } })],
-    ['bounded reader returns excess UTF-8 bytes', () => ({ status: 200, headers: new Headers(), readBoundedText: async () =>
-      JSON.stringify({ outcome: { status: 'duplicate', extra: 'é'.repeat(JOB_OUTCOME_RESPONSE_BYTES / 2) } }) })],
+    ['bounded reader overflow', () => boundedText(async () => null)],
+    ['bounded reader throws', () => boundedText(async () => { throw new Error('test read failure'); })],
+    ['bounded reader returns excess UTF-8 bytes', () => boundedText(async () =>
+      JSON.stringify({ outcome: { status: 'duplicate', extra: 'é'.repeat(JOB_OUTCOME_RESPONSE_BYTES / 2) } }))],
   ] as const)('response-byte-limit-after-buffering refuses %s', async (_label, response) => {
     const { dispatch } = setup(async () => response());
     expect(await dispatch(job)).toMatchObject({ status: 'retryable', reason: 'invalid-response' });
   });
+
+  it.each(['malformed', 'literal replacement character'])(
+    'dispatch-bounded-text-accepts-malformed-utf8 handles %s UTF-8 inside a valid outcome', async (input) => {
+      const outcome = { status: 'completed', artifactsCreated: 0, skippedProcessors: [{ processor: '\ufffd', instance: 1 }] };
+      const bytes = encoder.encode(JSON.stringify({ outcome }));
+      if (input === 'malformed') bytes[bytes.indexOf(0xef)] = 0xfe;
+      // Without a dispatcher-supplied decoder, the binding's default is lossy.
+      const readBoundedText = async (maxBytes: number, _signal: AbortSignal, decoder = new TextDecoder()) =>
+        bytes.length <= maxBytes ? decoder.decode(bytes) : null;
+      const { dispatch } = setup(async () => boundedText(readBoundedText));
+      expect(await dispatch(job)).toMatchObject(input === 'malformed'
+        ? { status: 'retryable', reason: 'invalid-response' }
+        : { status: 'success', outcome });
+    },
+  );
 
   it('response-byte-limit-after-buffering cancels at the first chunk over the cap', async () => {
     let reads = 0;
@@ -154,7 +184,7 @@ describe('processing container dispatch', () => {
     async (stage) => {
       const fetch = vi.fn(async (): Promise<ContainerFetchResponse> => {
         if (stage === 'binding') return never();
-        if (stage === 'bounded reader') return { status: 200, headers: new Headers(), readBoundedText: never };
+        if (stage === 'bounded reader') return boundedText(never);
         return streaming(new ReadableStream({}));
       });
       const options: Partial<ProcessingContainerDispatcherOptions> = stage === 'authorizer'
@@ -194,6 +224,28 @@ describe('processing container dispatch', () => {
     expect(await dispatch(job, { signal: caller.signal })).toMatchObject({ status: 'retryable', reason: 'aborted' });
     expect(cancel).toHaveBeenCalledOnce();
     expect(body.locked).toBe(false);
+  });
+
+  it.each([
+    ['in the abort turn', 'aborted'],
+    ['with oversized Content-Length', 'invalid-response'],
+    ['when the bounded reader aborts', 'aborted'],
+  ] as const)('dispatch-abort-race-skips-response-cleanup releases a bounded body %s', async (when, reason) => {
+    const caller = new AbortController();
+    const cancel = vi.fn(never);
+    const readBoundedText = vi.fn(() => {
+      caller.abort();
+      return never();
+    });
+    const { dispatch } = setup(async () => {
+      const headers = new Headers();
+      if (when === 'in the abort turn') caller.abort();
+      if (when === 'with oversized Content-Length') headers.set('content-length', String(JOB_OUTCOME_RESPONSE_BYTES + 1));
+      return { status: 200, headers, readBoundedText, cancel };
+    });
+    expect(await dispatch(job, { signal: caller.signal })).toMatchObject({ status: 'retryable', reason });
+    expect(readBoundedText).toHaveBeenCalledTimes(when === 'when the bounded reader aborts' ? 1 : 0);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it('releases a pending read when the caller aborts mid-stream', async () => {

@@ -97,7 +97,8 @@ describe('POST /jobs outcome response budget', () => {
             return {
               status: response.status,
               headers: response.headers,
-              async readBoundedText(maxBytes) {
+              cancel: async () => { if (!response.body?.locked) await response.body?.cancel(); },
+              async readBoundedText(maxBytes, signal, decoder) {
                 expect(maxBytes).toBe(JOB_OUTCOME_RESPONSE_BYTES);
                 let bytes = 0;
                 const bounded = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -106,8 +107,8 @@ describe('POST /jobs outcome response budget', () => {
                     if (bytes > maxBytes) controller.error(new Error('body exceeded test binding budget'));
                     else controller.enqueue(chunk);
                   },
-                }));
-                return new Response(bounded).text().catch(() => null);
+                }), { signal });
+                return decoder.decode(await new Response(bounded).arrayBuffer());
               },
             };
           },
