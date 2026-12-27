@@ -605,6 +605,9 @@ def _redact_with(event: LogEvent, redactor: _Redactor) -> LogEvent:
                 redacted, key if allowed else _redact_text(key, redactor), used, SCHEMA_FIELDS
             )
             sensitive = not allowed and (redactor.is_sensitive(key) or redactor.is_sensitive(name))
+            # The name without "#<n>" counts too: a second "auth" is "auth#2".
+            if not allowed and issubclass(type(key), str) and (number := re.search(r"#[0-9]+\Z", key)):
+                sensitive = sensitive or redactor.is_sensitive(str.__str__(key)[: number.start()])
             redacted[name] = redactor.replacement if sensitive else _redact_node(value, redactor, key, set(), 0)
     return cast(LogEvent, redacted)
 
