@@ -513,6 +513,7 @@ describe('single writes with groups on MySQL', () => {
   let statements: string[];
   let countAffected: (changes: number) => number;
   let beforeUpdate: (params: unknown[]) => void;
+  let enforcedKey: boolean;
   let adapter: Adapter;
   let proxyAdapter: Adapter;
 
@@ -523,8 +524,10 @@ describe('single writes with groups on MySQL', () => {
     statements = [];
     countAffected = (changes) => changes;
     beforeUpdate = () => {};
+    enforcedKey = true;
     const run = (query: string, bound: unknown[] = []) => {
       statements.push(query);
+      if (query.includes('information_schema.statistics')) return enforcedKey ? [[1]] : [];
       const params = [...bound];
       if (query.startsWith('select')) return sqlite.prepare(query.replace(/ for update$/, '')).raw().all(...params);
       if (query.startsWith('delete')) return { affectedRows: 0 };
@@ -587,7 +590,8 @@ describe('single writes with groups on MySQL', () => {
     expect(statements).toEqual([
       'begin',
       'select `id` from `items` where (`items`.`id` = ? and (`items`.`a` = ? or `items`.`a` = ?)) limit ? for update',
-      'update `items` set `a` = ? where `items`.`id` = ?',
+      expect.stringContaining('information_schema.statistics'),
+      'update `items` set `a` = ? where (`items`.`id` = ? and (`items`.`id` = ? and (`items`.`a` = ? or `items`.`a` = ?)))',
       'select `id`, `__ns`, `a`, `b`, `c` from `items` where `items`.`id` = ? limit ? for update',
       'commit',
     ]);
@@ -595,6 +599,15 @@ describe('single writes with groups on MySQL', () => {
 
   it('reports a missing row without writing', async () => {
     await expect(adapter.update({ ...statusChange, where: [or(eq('id', 'none'))] })).rejects.toMatchObject({ name: 'NotFoundError' });
+    expect(statements.filter((statement) => statement.startsWith('update'))).toEqual([]);
+  });
+
+  it('refuses a key that the database does not enforce before writing', async () => {
+    enforcedKey = false;
+    await expect(adapter.update(statusChange)).rejects.toMatchObject({
+      name: 'OperationNotSupportedError',
+      message: expect.stringContaining('requires an enforced unique key'),
+    });
     expect(statements.filter((statement) => statement.startsWith('update'))).toEqual([]);
   });
 

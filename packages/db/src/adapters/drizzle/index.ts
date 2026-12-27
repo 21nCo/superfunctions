@@ -379,6 +379,26 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       `${operation} with where groups on a table without a primary key or a unique key of non-null columns`, 'drizzle',
     );
 
+    /** Check the physical key after the locking read has acquired the table's metadata lock. */
+    const hasMysqlUniqueKey = async (connection: any, table: any, key: Record<string, any>): Promise<boolean> => {
+      const { sql } = drizzleOps;
+      const { name, schema } = getMysqlTableConfig(table);
+      const columnNames = Object.values(key).map((column) => connection.dialect?.casing?.getColumnCasing(column) ?? column.name);
+      const schemaName = schema === undefined ? sql`database()` : sql`${schema}`;
+      const matchesTableName = (column: drizzleOrm.SQL, target: drizzleOrm.SQL) =>
+        sql`if(@@lower_case_table_names = 0, binary ${column} = binary ${target}, lower(${column}) = lower(${target}))`;
+      const indexes = await connection.select({ found: sql`1` }).from(sql`information_schema.statistics as s`)
+        .innerJoin(sql`information_schema.tables as t`, sql`binary s.table_schema = binary t.table_schema
+          and binary s.table_name = binary t.table_name`)
+        .where(sql`${matchesTableName(sql`s.table_schema`, schemaName)} and ${matchesTableName(sql`s.table_name`, sql`${name}`)}
+          and t.engine = 'InnoDB' and s.non_unique = 0`)
+        .groupBy(sql`s.index_name`)
+        .having(sql`sum(case when lower(s.column_name) in (${sql.join(columnNames.map((column) => sql`${column.toLowerCase()}`), sql`, `)})
+          then 0 else 1 end) = 0`)
+        .limit(1).execute();
+      return indexes.length > 0;
+    };
+
     /** MySQL cannot return the changed row, so keep it locked from finding it until it is read back. */
     const updateOneMysqlRow = async ({ model, where, data, select }: UpdateParams): Promise<any> => {
       const primary = db.$primary ?? db;
@@ -387,7 +407,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       }
       const table = resolveTable(model);
       const key = keyColumns(table);
-      if (!key) throw withoutKey('update');
+      if (!key || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) throw withoutKey('update');
       const written = data as Record<string, unknown>;
       const hasKey = (values: Record<string, unknown>) =>
         drizzleOps.and(...Object.entries(key).map(([field, column]) => drizzleOps.eq(column, values[field])))!;
@@ -402,12 +422,15 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           (await connection.select(selection).from(table).where(condition).limit(1).for('update').execute())[0];
         const picked = await find(matching, key);
         if (!picked) throw new NotFoundError(model, where);
+        if (!await hasMysqlUniqueKey(connection, table, key)) {
+          throw new OperationNotSupportedError('update with where groups requires an enforced unique key on an InnoDB table', 'drizzle');
+        }
         const isPicked = hasKey(picked);
         const hasChangedKey = hasKey(Object.fromEntries(Object.keys(key).map((field) => [field, written[field] ?? picked[field]])));
         const isKeyTaken = Object.keys(key).some((field) => written[field] != null)
           && Boolean(await find(drizzleOps.and(hasChangedKey, drizzleOps.not(isPicked)), key));
 
-        await connection.update(table).set(data).where(isPicked).execute();
+        await connection.update(table).set(data).where(drizzleOps.and(isPicked, matching)).execute();
         if (isKeyTaken) {
           // MySQL would have refused the key, so a trigger gave the row another one, and the key leads to a different row.
           throw new QueryFailedError('The database changed the key of the updated row, so the row cannot be read back');
