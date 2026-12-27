@@ -172,8 +172,36 @@ describe("managed DataFn foreground catch-up", () => {
     }
   });
 
+  it("retires the adapter even when removing the visibility listener fails", async () => {
+    const visibilitySource = new FakeVisibility();
+    const error = new Error("test listener removal failure");
+    const removeListener = vi.spyOn(visibilitySource, "removeEventListener").mockImplementationOnce(() => {
+      throw error;
+    });
+    const prepareToRetire = vi.fn();
+    const dispose = vi.fn();
+    const manager = createManagedDatafnClient({
+      visibilitySource,
+      create: (client: string) => ({ client, prepareToRetire, dispose }),
+    });
+    await manager.transition("test-active");
+
+    await expect(manager.dispose()).rejects.toBe(error);
+    expect(manager.getCurrent()).toBeUndefined();
+    expect(removeListener).toHaveBeenCalledTimes(1);
+    expect(prepareToRetire).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+
+    await expect(manager.dispose()).resolves.toBeUndefined();
+    await manager.dispose();
+    expect(removeListener).toHaveBeenCalledTimes(2);
+    expect(prepareToRetire).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("runs the client's existing reconcile transport and hooks on visibility", async () => {
     const visibilitySource = new FakeVisibility();
+    const reconcileFinished = deferred();
     const reconcile = vi.fn(async () => ({
       ok: true, result: { ok: true, counts: { tasks: 0 } },
     }));
@@ -198,7 +226,11 @@ describe("managed DataFn foreground catch-up", () => {
         });
         return {
           client,
-          reconcile: () => client.sync.reconcileNow(),
+          reconcile: () => {
+            const attempt = client.sync.reconcileNow();
+            void attempt.then(reconcileFinished.resolve, reconcileFinished.reject);
+            return attempt;
+          },
           prepareToRetire: () => client.flushAll(),
           dispose: () => client.destroy(),
         };
@@ -207,7 +239,8 @@ describe("managed DataFn foreground catch-up", () => {
     try {
       const active = await manager.transition("test-active");
       visibilitySource.change("visible");
-      await expect(manager.foreground()).resolves.toBe(active);
+      await reconcileFinished.promise;
+      expect(manager.getCurrent()).toBe(active);
       expect(reconcile).toHaveBeenCalledExactlyOnceWith({
         clientId: "test-active", resources: expect.arrayContaining(["tasks"]), includeJoins: true,
       });

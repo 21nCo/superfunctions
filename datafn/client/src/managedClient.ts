@@ -64,7 +64,8 @@ export interface ManagedDatafnClient<Context, Client> {
   foreground(): Promise<ManagedDatafnClientGeneration<Client> | undefined>;
   /**
    * Fence immediately and retire through the same queue. A preparation failure
-   * can be retried with dispose(); a failed teardown is reported without retrying it.
+   * or visibility listener removal failure can be retried with dispose().
+   * A failed adapter teardown is reported without retrying it.
    */
   dispose(): Promise<void>;
 }
@@ -86,6 +87,7 @@ export function createManagedDatafnClient<Context, Client>(
   let catchingUp: Promise<ManagedDatafnClientGeneration<Client> | undefined> | undefined;
   const listeners = new Set<() => void>();
   const visibility = options.visibilitySource;
+  let visibilityToDetach = visibility;
 
   function enqueue<Result>(work: () => Promise<Result>): Promise<Result> {
     const result = queue.then(work);
@@ -233,18 +235,23 @@ export function createManagedDatafnClient<Context, Client>(
     foreground,
     dispose() {
       if (disposal) return disposal;
-      const firstDisposal = !disposeRequested;
       disposeRequested = true;
       const previous = requested;
       requested = undefined;
-      disposal = enqueue(() => {
+      disposal = enqueue(async () => {
         // An abort handler can request disposal before the outer fence notifies.
         listeners.clear();
-        if (firstDisposal) visibility?.removeEventListener("visibilitychange", onVisibilityChange);
-        return retire();
+        try {
+          if (visibilityToDetach) {
+            visibilityToDetach.removeEventListener("visibilitychange", onVisibilityChange);
+            visibilityToDetach = undefined;
+          }
+        } finally {
+          await retire();
+        }
       }).catch((error: unknown) => {
-        // Allow retrying preparation. Once teardown starts its outcome is final.
-        if (!owned?.teardown) disposal = undefined;
+        // Allow pending cleanup to retry. Once teardown starts its outcome is final.
+        if (visibilityToDetach || !owned?.teardown) disposal = undefined;
         throw error;
       });
       fence(previous);
