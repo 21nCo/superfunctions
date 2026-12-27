@@ -200,6 +200,10 @@ jobs:
     env:
       TURBO_CACHE: local:rw
     steps:
+      - name: Fail once (SFNS-602 proof)
+        if: matrix.part.id == 'tests-2' && github.run_attempt == '1'
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
