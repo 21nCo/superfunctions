@@ -12,15 +12,14 @@ empty pipeline, so its console output isn't redacted until you add a stage such 
 before sending it whatever the pipeline holds. It has no runtime
 dependencies.
 
-**Status: not published yet.** The API on these pages is `@logfn/core` 0.1.2,
-which is not on npm yet. npm has 0.1.1, an older API without the `/browser` and
-`/server` entry points, so the examples here won't run against it. Use the
-scoped name `@logfn/core`: the unscoped `logfn` package on npm belongs to
-someone else. Python has an early `logfn` 0.0.1 on PyPI that these pages don't
-cover.
+**Status:** beta. Install it with `npm install @logfn/core`. These pages describe
+version 0.2.0 and later. Coming from 0.1? The
+[changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
+lists what to change. Use the scoped name `@logfn/core`: the unscoped `logfn`
+package on npm belongs to someone else. Python has an early `logfn` 0.0.1 on
+PyPI that these pages don't cover.
 
-Once 0.1.2 is released, install it with `npm install @logfn/core`. The
-[source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
+The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
 
 ## Pages
 
