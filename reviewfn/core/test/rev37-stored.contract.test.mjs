@@ -242,3 +242,16 @@ test("an invalid context or malformed results fail closed", async () => {
   }
   assert.deepEqual(run.reads, []);
 });
+
+test("stored results that cannot be read fail closed instead of throwing", async () => {
+  const run = await storedRun();
+  const unreadable = () => { throw new Error("unreadable fixture field"); };
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  for (const stored of [
+    ...["receipts", "evidence", "findings"].map(field => Object.defineProperty({ ...run.stored }, field, { get: unreadable })),
+    { ...run.stored, receipts: [Object.defineProperty({}, "gateId", { enumerable: true, get: unreadable })] },
+    proxy,
+  ]) assert.deepEqual(await replayPanelGates(run.expected, stored, run.store), failure("invalid-results"));
+  assert.deepEqual(run.reads, []);
+});

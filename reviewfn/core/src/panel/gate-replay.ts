@@ -62,9 +62,13 @@ function validContext(expected: GateReplayContext, artifacts: Pick<ArtifactStore
     typeof artifacts?.get === "function";
 }
 
-/** The results as plain JSON data, so later changes to the caller's objects and accessors on them have no effect. */
-function snapshot({ receipts, evidence, findings }: StoredGateResults): Record<keyof StoredGateResults, unknown[]> | undefined {
+/**
+ * The results as plain JSON data, so later changes to the caller's objects and accessors on them have no effect. Every
+ * read of `stored` is inside the `try`, so an accessor that throws gives no results instead of an exception.
+ */
+function snapshot(stored: unknown): Record<keyof StoredGateResults, unknown[]> | undefined {
   try {
+    const { receipts, evidence, findings } = record(stored) ?? {};
     const copy = JSON.parse(JSON.stringify({ receipts, evidence, findings }));
     return [copy.receipts, copy.evidence, copy.findings].every(Array.isArray) ? copy : undefined;
   } catch {
@@ -99,7 +103,7 @@ export async function replayPanelGates(
   artifacts: Pick<ArtifactStore, "get">,
 ): Promise<GateReplayResult> {
   if (!validContext(expected, artifacts)) return failed("invalid-context");
-  const results = record(stored) && snapshot(stored);
+  const results = snapshot(stored);
   if (!results) return failed("invalid-results");
 
   const { gates, maxOutputBytes } = expected;
