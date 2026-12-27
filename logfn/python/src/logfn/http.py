@@ -13,7 +13,7 @@ from urllib.parse import unquote
 
 from superfunctions.http import Middleware, Request, RequestHandler, Response, RouteContext
 
-from .core import Logger, _callable_name
+from .core import Logger
 from .pipeline import parse_w3c_trace_context, redact
 from .redact import REDACTED, is_sensitive_key
 from .sinks import SinkConsole, SinkHttp
@@ -81,26 +81,16 @@ def _one_line(value: Any) -> Any:
     return _CONTROL.sub(lambda match: f"<U+{ord(match[0]):04X}>", value)
 
 
-def _one_line_metadata(event: LogEvent) -> LogEvent:
+def _one_line_metadata(sink: Sink, event: LogEvent) -> LogEvent:
+    """Keep automatic request metadata on one line after the logger's own stages
+    have seen the original text. SinkHttp redacts it itself and escapes line breaks as JSON."""
+    if isinstance(sink, SinkHttp):
+        return event
     ctx = event.get("ctx")
     if not isinstance(ctx, dict):
         return event
     escaped = {key: _one_line(ctx[key]) for key in ("method", "path", "headers", "contentLength") if key in ctx}
     return cast(LogEvent, {**event, "ctx": {**ctx, **escaped}})
-
-
-def _one_line_sink(sink: Sink) -> Sink:
-    """The sink for the automatic logs: a line break in a path must not start a new record in a
-    line-oriented sink. The logger's own stages have run by now, so redaction saw the original text.
-    SinkHttp gets the event as it is: it redacts by itself first, and its JSON escapes line breaks."""
-    if isinstance(sink, SinkHttp):
-        return sink
-
-    def one_line(batch: list[LogEvent]) -> Any:
-        return sink([_one_line_metadata(event) for event in batch])
-
-    one_line.__name__ = _callable_name(sink)  # on_error reports the sink by its own name.
-    return one_line
 
 
 def _request_ids(traceparent: str) -> LogCorrelation:
@@ -165,7 +155,8 @@ def request_logger(
             correlation["tenantId"] = shown(identity["tenantId"])
         request_log = root.child(correlation=correlation)
         automatic_log = request_log.child()
-        automatic_log.sinks = [_one_line_sink(sink) for sink in automatic_log.sinks]
+        automatic_log.sinks = list(automatic_log.sinks)
+        automatic_log._logfn_prepare_sink_event = _one_line_metadata
         metadata = {"method": request.method, "path": _shown_path(request.path, context.params) if sampled else ""}
 
         def log(message: str, **details: object) -> None:

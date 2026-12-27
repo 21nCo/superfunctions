@@ -188,6 +188,8 @@ class Logger:
     # Class defaults for a logger restored from a pickle that has neither.
     _logfn_correlation: LogCorrelation = {}
     _logfn_attached: _AttachedSinks | None = None
+    # Only the middleware's automatic logger formats the copy sent to each sink.
+    _logfn_prepare_sink_event: Callable[[Sink, LogEvent], LogEvent] | None = None
 
     def __init__(
         self,
@@ -337,7 +339,11 @@ class Logger:
         for sink in self._each_sink():
             try:
                 # A copy for each sink, so one that changes its event changes no other sink's.
-                result = sink([_copy_containers(final)])
+                entry = _copy_containers(final)
+                prepare = self._logfn_prepare_sink_event
+                if prepare is not None:
+                    entry = prepare(sink, entry)
+                result = sink([entry])
                 if inspect.isawaitable(result):
                     self._schedule(result, sink)
             except _FAILURE as error:

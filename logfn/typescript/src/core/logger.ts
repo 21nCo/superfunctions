@@ -171,9 +171,8 @@ export class Logger {
     };
   }
 
-  // The sinks of one event: the configured ones as their list iterates, live, so
-  // a fallback that onError appends still gets the event whose delivery failed,
-  // then the attached ones, as they were when the delivery started.
+  // The configured list iterates once, then the attachments present at the start.
+  // For ordinary arrays, an attachment failure can also append a live fallback.
   private *eachSink(): Generator<Sink, void> {
     const configured = this.options.sinks;
     const attached = new Set(this.attached.values());
@@ -182,35 +181,23 @@ export class Logger {
       return;
     }
 
-    const delivered = new Map<Sink, number>();
-    for (const sink of configured) {
-      if (attached.has(sink) && delivered.has(sink)) continue;
-      delivered.set(sink, (delivered.get(sink) ?? 0) + 1);
+    const iterator = configured[Symbol.iterator];
+    const delivered = new Set<Sink>();
+    for (const sink of { [Symbol.iterator]: () => Reflect.apply(iterator, configured, []) }) {
+      if (attached.has(sink)) {
+        if (delivered.has(sink)) continue;
+        delivered.add(sink);
+      }
       yield sink;
     }
     const beforeAttached = configured.length;
     for (const sink of attached) if (!delivered.has(sink)) yield sink;
-    if (configured.length <= beforeAttached) return;
 
+    if (iterator !== Array.prototype.values) return;
     // The default iterator reads live by index. Resume at the first new slot.
-    if (configured[Symbol.iterator] === Array.prototype.values) {
-      for (let index = beforeAttached; index < configured.length; index++) {
-        const sink = configured[index];
-        if (!attached.has(sink)) yield sink;
-      }
-      return;
-    }
-
-    // An attached sink can append a fallback via onError. Let the original
-    // list select those sinks too, skipping occurrences already delivered.
-    for (const sink of configured) {
-      if (attached.has(sink)) continue;
-      const previous = delivered.get(sink) ?? 0;
-      if (previous > 0) {
-        delivered.set(sink, previous - 1);
-      } else if (Array.prototype.includes.call(configured, sink, beforeAttached)) {
-        yield sink;
-      }
+    for (let index = beforeAttached; index < configured.length; index++) {
+      const sink = configured[index];
+      if (!attached.has(sink)) yield sink;
     }
   }
 

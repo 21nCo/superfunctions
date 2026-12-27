@@ -249,25 +249,37 @@ describe("attached sinks", () => {
     const first = capture();
     const second = capture();
     const attached = capture();
+    const fallback = capture();
     let turn = 0;
+    let next = 0;
     // Gives one of its sinks per iteration, in turn.
     class Rotation extends Array<Sink> {
       override *[Symbol.iterator](): ArrayIterator<Sink> {
-        yield this[turn++ % this.length];
+        const sink = this[next];
+        turn++;
+        next = (next + 1) % this.length;
+        yield sink;
       }
     }
-    const logger = new Logger({ name: "app", sinks: Rotation.of(first.sink, second.sink) });
+    const sinks = Rotation.of(first.sink, second.sink);
+    const logger = new Logger({ name: "app", sinks, onError: () => void sinks.push(fallback.sink) });
     logger.info("one");
     logger.info("two");
     const detach = logger.addSink(attached.sink);
+    const detachFailing = logger.addSink(() => {
+      throw new Error("storage unavailable");
+    });
     logger.info("three");
+    detachFailing();
     logger.info("four");
     detach();
     logger.info("five");
     const messages = (events: LogEvent[]) => events.map((event) => event.msg);
-    expect(messages(first.events)).toEqual(["one", "three", "five"]);
+    expect(messages(first.events)).toEqual(["one", "three"]);
     expect(messages(second.events)).toEqual(["two", "four"]);
     expect(messages(attached.events)).toEqual(["three", "four"]);
+    expect(messages(fallback.events)).toEqual(["five"]);
+    expect(turn).toBe(5);
   });
 
   it("filters appended fallback sinks through the configured iterator", () => {
@@ -287,15 +299,17 @@ describe("attached sinks", () => {
       sinks,
       onError: () => void sinks.push(disabled.sink, enabled.sink, fallback.sink),
     });
-    logger.addSink(() => {
+    const detach = logger.addSink(() => {
       throw new Error("storage unavailable");
     });
 
     logger.info("accepted");
+    detach();
+    logger.info("next");
 
     expect(disabled.events).toHaveLength(0);
-    expect(enabled.events.map((event) => event.msg)).toEqual(["accepted", "accepted"]);
-    expect(fallback.events.map((event) => event.msg)).toEqual(["accepted"]);
+    expect(enabled.events.map((event) => event.msg)).toEqual(["accepted", "next", "next"]);
+    expect(fallback.events.map((event) => event.msg)).toEqual(["next"]);
   });
 
   it("flushes a sink configured twice twice when its attachment is detached meanwhile", async () => {

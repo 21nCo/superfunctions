@@ -4,8 +4,8 @@ import gc
 import pickle
 import weakref
 from concurrent.futures import ThreadPoolExecutor
-from types import MethodType
-from typing import Any
+from types import MethodType, SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -15,6 +15,29 @@ from logfn.types import LogEvent
 
 def quiet(batch: list[LogEvent]) -> None:
     return None
+
+
+@pytest.mark.parametrize("also_configured", [False, True])
+def test_automatic_request_log_escapes_attached_sink_metadata_once(also_configured: bool) -> None:
+    pytest.importorskip("superfunctions.http")
+    from superfunctions.http import Request, Response, RouteContext
+
+    from logfn.http import request_logger
+
+    events: list[LogEvent] = []
+    sink = events.extend
+    logger = Logger("requests", [sink if also_configured else quiet])
+    logger.add_sink(sink)
+    request = cast(Request, SimpleNamespace(method="GET", path="/first\nsecond", headers={}))
+    context = RouteContext(url="http://local/", method="GET")
+
+    async def respond(request: Request, context: RouteContext) -> Response:
+        return Response()
+
+    asyncio.run(request_logger(logger=logger)(request, context, respond))
+
+    assert [event["msg"] for event in events] == ["Request started", "Request completed"]
+    assert [event["ctx"]["path"] for event in events] == ["/first<U+000A>second"] * 2
 
 
 def test_children_share_attachment_and_idempotent_detach() -> None:
