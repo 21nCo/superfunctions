@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Breaking. `POST /subscriptions/change` returns 403 when the request body sets
+  `prorationBehavior`. Omit it to use the provider's default, or set
+  `subscriptions.allowCustomerProration: true` in the host config to accept
+  `provider_default`, `prorate`, and `none`. Direct service and admin calls can
+  still choose the proration behavior.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
