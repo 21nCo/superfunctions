@@ -518,6 +518,8 @@ export interface BillFnVerifiedBillingState {
   checkoutStatus: CheckoutSessionStatus;
   providerSubscriptionId?: string;
   providerChargeId?: string;
+  /** The adapter verified a successful payment for `providerChargeId`, independently of the subscription state. */
+  paymentConfirmed?: boolean;
   /**
    * The catalog price or provider product id the provider record names, set
    * by an adapter whose record carries it in a form BillFn cannot read from
