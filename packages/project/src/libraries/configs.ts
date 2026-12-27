@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { glob } from 'glob';
+import { walkFiles } from '../files/walk.js';
 import { discoverSuperfunctionsPackages } from '../packages/discover.js';
 
 export interface DiscoveredConfig {
@@ -19,7 +19,7 @@ export async function discoverLibraryConfigs(
 ): Promise<DiscoveredConfig[]> {
   const discovered: DiscoveredConfig[] = [];
 
-  // 1. Auto-discovery using glob pattern
+  // 1. Auto-discovery in the project
   const patterns = [
     '*.config.{ts,js,mjs}',
     'src/**/*.config.{ts,js,mjs}',
@@ -27,10 +27,9 @@ export async function discoverLibraryConfigs(
     'server/**/*.config.{ts,js,mjs}',
   ];
 
-  const files = await glob(patterns, {
-    cwd,
-    ignore: ['node_modules/**', 'dist/**', 'build/**'],
-    absolute: true,
+  const files = await walkFiles(cwd, {
+    patterns,
+    exclude: ['node_modules/**', 'dist/**', 'build/**'],
   });
 
   const installedLibrariesByName = buildInstalledLibraryMap(cwd);
