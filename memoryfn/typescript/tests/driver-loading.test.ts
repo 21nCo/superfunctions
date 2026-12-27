@@ -78,7 +78,11 @@ describe('loading the postgres driver', () => {
 
   it('is not part of importing an entry or of creating and closing a memory', async () => {
     const entry = await fresh(true);
-    expect(await import('../src/storage/pg/index')).toHaveProperty('PostgresAdapter');
+    const pg = await import('../src/storage/pg/index');
+    expect(pg).toHaveProperty('PostgresAdapter');
+    expect(pg).not.toHaveProperty('openForSourceWrite');
+    expect(pg).not.toHaveProperty('sourceOpeners');
+    expect(pg).not.toHaveProperty('capturePostgresJson');
     const unused = entry.memoryfn({ storage: { kind: 'pg', url } });
     await unused.close();
     await expect(unused.forget({ ...scope, id: id(1) })).rejects.toThrow('MEMORY_STORAGE_CLOSED');
@@ -139,6 +143,23 @@ describe('storage.url', () => {
     expect((await server.query('SELECT content FROM memories WHERE deleted_at IS NULL')).rows).toEqual([{ content: 'memory 2' }]);
   });
 
+  it('binds the indexed tags for the first scoped forget', async () => {
+    const direct = new PostgresAdapter(drizzle(current.client as unknown as postgres.Sql, { schema }));
+    await direct.insertMemories([{ ...scope, id: id(1) }]);
+    current.statements.length = 0;
+    const containerTags = [...scope.containerTags];
+    const noTags: string[] = [];
+    containerTags[Symbol.iterator] = noTags.values.bind(noTags);
+    const memory = memoryfn({ storage: { kind: 'pg', url } });
+
+    try {
+      await memory.forget({ ...scope, id: id(1), containerTags });
+      const lock = current.statements.find(({ query }) => query.includes('for update'));
+      expect(lock?.query).toContain('@>');
+      expect(lock?.params).toEqual(expect.arrayContaining([expect.stringMatching(/^\{"?docs"?\}$/)]));
+    } finally { await memory.close(); }
+  });
+
   it('preserves a non-enumerable revision guard on the first forget', async () => {
     const direct = new PostgresAdapter(drizzle(current.client as unknown as postgres.Sql, { schema }));
     await direct.insertMemories([1, 2].map(n => ({ ...scope, id: id(n), content: `memory ${n}` })));
@@ -187,6 +208,36 @@ describe('storage.url', () => {
     try {
       await expect(inserted).resolves.toMatchObject([{ metadata: { label: 'first' } }]);
     } finally { await storage.close(); }
+  });
+
+  const { rawJSON } = JSON as typeof JSON & { rawJSON?: (text: string) => unknown };
+  it.skipIf(!rawJSON)('binds exact JSON numbers on first inserts, updates and searches', async () => {
+    const exact = '9007199254740993';
+    const metadata = { nested: { n: rawJSON!(exact) } };
+    const storage = Array.from({ length: 3 }, urlStorage);
+    const [insert, update, search] = storage;
+    const storedNumber = async () => (await server.query("SELECT metadata #>> '{nested,n}' AS exact FROM memories")).rows;
+
+    try {
+      await insert.insertMemories([{ ...scope, id: id(1), embedding: embedding(0), metadata }]);
+      expect(await storedNumber()).toEqual([{ exact }]);
+      await insert.updateMemory({ ...scope, id: id(1), expectedRevision: 1, changes: { metadata: { n: 0 } } });
+      await update.updateMemory({ ...scope, id: id(1), expectedRevision: 2, changes: { metadata } });
+      expect(await storedNumber()).toEqual([{ exact }]);
+      await expect(search.searchVectors({ ...scope, embedding: embedding(0), topK: 1, filters: metadata }))
+        .resolves.toMatchObject([{ id: id(1) }]);
+    } finally { await Promise.all(storage.map(adapter => adapter.close())); }
+  });
+
+  it('does not open if metadata serialization closes storage first', async () => {
+    const storage = urlStorage();
+    let closing: Promise<void> | undefined;
+    const metadata = { toJSON() { closing = storage.close(); return { label: 'test' }; } };
+
+    await expect(storage.insertMemories([{ ...scope, id: id(1), metadata }])).rejects.toThrow('MEMORY_STORAGE_CLOSED');
+    await closing;
+    expect(open).not.toHaveBeenCalled();
+    expect(current.statements).toHaveLength(0);
   });
 
   it.each(['replaceSource', 'replaceSourceIfChanged'] as const)('checks the first %s chunk limit before reading entries', async method => {

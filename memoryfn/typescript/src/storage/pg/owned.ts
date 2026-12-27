@@ -3,30 +3,24 @@ import {
   requireScope, requireSourceScope,
   type MemoryDelete, type MemoryInsert, type MemoryRelationshipInsert, type MemoryScope, type MemoryUpdate, type StorageAdapter,
 } from '../adapter';
-import { openForSourceWrite, PostgresAdapter } from './adapter';
+import { capturePostgresJson, PostgresAdapter, sourceOpeners } from './adapter';
 import * as schema from './schema';
 
-function captureScope({ tenantId, containerTags }: MemoryScope): MemoryScope {
+function captureScope({ tenantId, containerTags: tags }: MemoryScope): MemoryScope {
+  // Read by index, as the driver's array encoder does. Validate exactly the tags that will be bound.
+  const containerTags = Array.isArray(tags) ? Array.from({ length: tags.length }, (_, index) => tags[index]) : tags;
   requireScope(tenantId, containerTags);
-  return { tenantId, containerTags: [...containerTags] };
+  return { tenantId, containerTags };
 }
 
 /** Captures JSON without changing whether the adapter treats metadata as supplied. */
 function captureMetadata(metadata: MemoryInsert['metadata']): MemoryInsert['metadata'] {
-  if (!metadata) return metadata;
-  const json = JSON.stringify(metadata);
-  const given = json === undefined ? undefined : JSON.parse(json);
-  return { toJSON: () => given };
+  return metadata && capturePostgresJson(metadata);
 }
 
 function captureFilters(filters: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(filters).map(([key, value]) => {
-    // The adapter binds one JSON object per entry, so toJSON sees the filter key.
-    const json = JSON.stringify({ [key]: value });
-    const given = json === undefined ? undefined : JSON.parse(json);
-    if (key === 'toJSON' && typeof value === 'function') return [key, () => given];
-    return [key, Object.hasOwn(given, key) ? given[key] : undefined];
-  }));
+  // The adapter binds one JSON object per entry, so toJSON sees the filter key.
+  return Object.fromEntries(Object.entries(filters).map(([key, value]) => [key, capturePostgresJson({ [key]: value })]));
 }
 
 function captureInsert(input: MemoryInsert): MemoryInsert {
@@ -86,15 +80,21 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
     database = drizzle(client, { schema });
     end = () => client.end();
   };
-  /** Opens the connection once for all callers. After a failure the next call tries again. */
-  const ready = (): Promise<void> => opening ??= open().catch(error => { opening = undefined; throw error; });
-
-  // Source writes already validate and capture their inputs before taking a lock.
-  adapter[openForSourceWrite] = () => database ? undefined : ready();
-
   const checkOpen = () => {
     if (closed) throw new Error('MEMORY_STORAGE_CLOSED');
   };
+  /** Opens the connection once for all callers. After a failure the next call tries again. */
+  const ready = (): Promise<void> => {
+    checkOpen();
+    return opening ??= open().catch(error => { opening = undefined; throw error; });
+  };
+
+  // Source writes already validate and capture their inputs before taking a lock.
+  sourceOpeners.set(adapter, () => {
+    checkOpen();
+    return database ? undefined : ready();
+  });
+
   const forward = <Input, Result>(method: (input: Input) => Promise<Result>, capture: (input: Input) => Input) => async (input: Input) => {
     checkOpen();
     if (database) return method.call(adapter, input);
@@ -126,6 +126,7 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
       checkOpen();
       // The adapter checks the revision and removes relationships after the row lock.
       const given = captureDelete(input);
+      checkOpen();
       if (!database) await ready();
       return adapter.deleteMemory(given);
     },

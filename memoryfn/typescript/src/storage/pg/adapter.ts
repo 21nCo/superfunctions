@@ -11,7 +11,20 @@ import { PgTransaction } from 'drizzle-orm/pg-core';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 
 /** Lets the URL-owned adapter open its connection after a source write has validated and copied its input. */
-export const openForSourceWrite = Symbol('openForSourceWrite');
+export const sourceOpeners = new WeakMap<PostgresAdapter, () => Promise<void> | undefined>();
+
+const capturedJson = new WeakMap<object, SQL>();
+
+/** JSON captured during a lazy open is already encoded. Bind that text directly as a parameter. */
+export function capturePostgresJson(value: unknown): Record<string, never> {
+  const snapshot = {};
+  capturedJson.set(snapshot, sql`${sql.param(JSON.stringify(value))}`);
+  return snapshot;
+}
+
+function metadataValue(value: MemoryInsert['metadata']) {
+  return value ? capturedJson.get(value) ?? value : value;
+}
 
 /**
  * Characters of row JSON per json parameter of a source replacement. The row
@@ -44,7 +57,6 @@ function isUniqueConflict(error: any): boolean {
  */
 export class PostgresAdapter implements StorageAdapter {
   readonly embeddingDimensions = 1536;
-  [openForSourceWrite]?: () => Promise<void> | undefined;
   private resolved?: PostgresJsDatabase<any>;
   /** Fixed at construction: only the exact built-in class with its built-in search declares; a subclass opts in through the getter. */
   private declared = Object.getPrototypeOf(this) === PostgresAdapter.prototype && this.searchVectors === builtInPostgresSearch;
@@ -91,7 +103,10 @@ export class PostgresAdapter implements StorageAdapter {
 
     for (const input of memoryInputs) requireScope(input.tenantId, input.containerTags);
     const now = new Date();
-    const values = memoryInputs.map(m => this.toRow(m, now));
+    const values = memoryInputs.map(input => {
+      const row = this.toRow(input, now);
+      return { ...row, metadata: metadataValue(row.metadata) };
+    });
 
     return this.write(async db => {
       const rows: Array<typeof memories.$inferSelect> = [];
@@ -218,7 +233,8 @@ export class PostgresAdapter implements StorageAdapter {
         // Simple metadata exact match support
         for (const [key, value] of Object.entries(params.filters)) {
             // JSONB containment @>
-            conditions.push(sql`${memories.metadata} @> ${sql.param({ [key]: value }, memories.metadata)}`);
+            const json = capturedJson.get(value) ?? sql.param({ [key]: value }, memories.metadata);
+            conditions.push(sql`${memories.metadata} @> ${json}`);
         }
     }
 
@@ -248,7 +264,7 @@ export class PostgresAdapter implements StorageAdapter {
   async updateMemory(input: MemoryUpdate): Promise<Memory> {
     const [memory] = await this.write(async db => (await db.update(memories).set({
       content: input.changes.content, embedding: input.changes.embedding,
-      ...(input.changes.metadata === undefined ? {} : { metadata: input.changes.metadata }),
+      ...(input.changes.metadata === undefined ? {} : { metadata: metadataValue(input.changes.metadata) }),
       ...(input.changes.isLatest === undefined ? {} : { isLatest: input.changes.isLatest }),
       revision: sql`${memories.revision} + 1`, updatedAt: new Date(),
     }).where(and(this.scope(input), isNull(memories.deletedAt), eq(memories.revision, input.expectedRevision))).returning()).map(this.mapToDomain));
@@ -320,7 +336,7 @@ export class PostgresAdapter implements StorageAdapter {
    * relationship reads stale.
    */
   private async withSourceLock<T>(scope: SourceScope, operation: (tx: PostgresJsDatabase<any>) => Promise<T>): Promise<T> {
-    const opening = this[openForSourceWrite]?.();
+    const opening = sourceOpeners.get(this)?.();
     if (opening) await opening;
     const locked = async (tx: PostgresJsDatabase<any>) => {
       const [setting] = await tx.execute<{ isolation: string }>(sql`SELECT current_setting('transaction_isolation') AS isolation`);
