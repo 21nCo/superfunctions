@@ -19,7 +19,7 @@ const plan = (planKey: string, limits: Record<string, number>, refills = false):
 const plans = [
   plan('monthly', { api_requests: 10 }, true), plan('monthly twenty', { api_requests: 20 }, true),
   plan('running', { api_requests: 10 }), plan('unlimited', { api_requests: -1 }, true), plan('other', { storage: 5 }),
-  plan('accents monthly', { api_requests: 10, 'ápi_requests': 10 }, true), plan('accents running', { api_requests: 10, 'ápi_requests': 10 })
+  plan('accents monthly', { api_requests: 20, 'ápi_requests': 10 }, true), plan('accents running', { api_requests: 20, 'ápi_requests': 10 })
 ];
 
 type Hook = (model: string) => void | Promise<unknown>;
@@ -231,6 +231,15 @@ describe('getUsageQuota', () => {
       await expect(env.agreed(requested)).resolves.toMatchObject({ used: 9, reserved: 1 });
     }
   );
+
+  it('takes the limit of the requested name and the rule of the stored one, as a reservation does', async () => {
+    const env = await setup({ planKey: 'accents monthly', database: looseNames() });
+    await env.record(9);
+    const month = { refill: 'calendar_month', period: { start: NOVEMBER, end: DECEMBER } };
+    await expect(env.agreed('ápi_requests')).resolves.toMatchObject({ resource: 'ápi_requests', limit: 10, used: 9, reserved: 0, ...month });
+    await expect(env.agreed('ápi_requests')).resolves.toMatchObject({ limit: 10, used: 9, reserved: 1, ...month });
+    await expect(env.agreed()).resolves.toMatchObject({ resource, limit: 20, used: 9, reserved: 1, ...month });
+  });
 
   it('does not mix two rules when the plan stops refilling the stored name', async () => {
     const env = await setup({ planKey: 'accents monthly', database: looseNames() });
