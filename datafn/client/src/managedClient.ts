@@ -87,13 +87,20 @@ export function createManagedDatafnClient<Context, Client>(
     owned = undefined;
   }
 
+  function reportListenerError(error: unknown) {
+    console.error("[datafn] Managed client listener failed:", error);
+  }
+
   function notify() {
+    const notified = current;
     for (const listener of [...listeners]) {
+      // A reentrant fence has already notified listeners of the withdrawal.
+      if (current !== notified) break;
       if (!listeners.has(listener)) continue;
       try {
-        listener();
+        void Promise.resolve(listener()).catch(reportListenerError);
       } catch (error) {
-        console.error("[datafn] Managed client listener failed:", error);
+        reportListenerError(error);
       }
     }
   }

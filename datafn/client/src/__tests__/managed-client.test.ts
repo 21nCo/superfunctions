@@ -125,12 +125,37 @@ describe("managed DataFn client lifecycle", () => {
         else queueMicrotask(switchClient);
       }
     });
+    const observed: Array<string | undefined> = [];
+    manager.subscribe(() => observed.push(manager.getCurrent()?.client));
     await expect(manager.transition("test-first")).resolves.toBeUndefined();
     await switched.wait;
     expect(manager.getCurrent()?.client).toBe("test-second");
+    expect(observed).toEqual(timing === "synchronously"
+      ? [undefined, "test-second"]
+      : ["test-first", undefined, "test-second"]);
     await manager.transition(null);
     expect(manager.getCurrent()).toBeUndefined();
     await manager.dispose();
+  });
+
+  it.each([false, true])("reports subscriber failures without interrupting notification (async: %s)", async (asyncFailure) => {
+    const manager = createManagedDatafnClient({ create: (context: string) => adapter(context) });
+    const error = new Error("test subscriber failure");
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fail = () => { throw error; };
+    const unsubscribe = manager.subscribe(asyncFailure ? async () => fail() : fail);
+    const observe = vi.fn(() => manager.getCurrent()?.client);
+    manager.subscribe(observe);
+
+    try {
+      await expect(manager.transition("test-client")).resolves.toMatchObject({ client: "test-client" });
+      expect(logError).toHaveBeenCalledExactlyOnceWith("[datafn] Managed client listener failed:", error);
+      expect(observe).toHaveReturnedWith("test-client");
+    } finally {
+      unsubscribe();
+      logError.mockRestore();
+      await manager.dispose();
+    }
   });
 
   it("notifies subscribers of withdrawal when an abort handler disposes the manager", async () => {
