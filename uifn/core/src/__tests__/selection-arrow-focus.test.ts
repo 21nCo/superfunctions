@@ -33,12 +33,16 @@ function setup(name: GroupName, inputs: Parameters<typeof createListboxControlle
   const item = (key: string) => (controller.parts as unknown as Record<string, typeof controller.parts.item>)[part]!.getProps(key);
   const focused: string[] = ['apple'];
   const keys = (props.items as typeof FRUITS).map(({ id }) => id);
+  const elements = () => keys.map((key) => ({
+    id: item(key).id,
+    getAttribute: () => nativeDisabled.includes(key) ? `custom-${key}` : key,
+    matches: (selector: string) => selector === ':disabled' && nativeDisabled.includes(key),
+    focus: () => { focused.push(key); },
+  }));
   const currentTarget = {
     getRootNode: () => ({
-      querySelectorAll(selector: string) {
-        const matches = selector === ':disabled[id]' ? keys.filter((key) => nativeDisabled.includes(key)) : keys;
-        return matches.map((key) => ({ id: item(key).id, getAttribute: () => key, focus: () => { focused.push(key); } }));
-      },
+      querySelectorAll: () => elements(),
+      getElementById: (id: string) => elements().find((element) => element.id === id),
     }),
   };
   return {
@@ -198,6 +202,14 @@ describe.each(['RadioGroup', 'SegmentGroup'] as const)('%s arrow keys and the ch
     controller.actions.syncValue('apple');
     expect(controller.state.value).toBe('apple');
     expect(controller.state.requestedValue).toBeUndefined();
+    controller.destroy();
+  });
+
+  it('retries a refused controlled choice after Home returns focus to the committed item', () => {
+    const onValueChange = vi.fn();
+    const { controller, press } = setup(name, { value: 'apple', onValueChange });
+    for (const key of ['ArrowDown', 'Home', 'ArrowDown']) press(key);
+    expect(onValueChange.mock.calls).toEqual([['banana'], ['banana']]);
     controller.destroy();
   });
 });

@@ -546,10 +546,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const nextKeys = requestableKeys(requestedKeys);
     if (!selectionAllowed(nextKeys)) return false;
     const nextValue = selectionValue(nextKeys, mode);
-    // An arrow can reverse a choice the app has yet to apply, including by returning to the committed choice.
-    const selectionChanged = radioArrow && controlled && state.requestedValue !== undefined
-      ? nextValue !== state.requestedValue
-      : !equalKeys(state.selectedKeys, nextKeys);
+    // A new arrow movement can retry a refused choice or reverse a request back to the committed choice.
+    const selectionChanged = !equalKeys(state.selectedKeys, nextKeys)
+      || (radioArrow && controlled && state.requestedValue !== undefined && nextValue !== state.requestedValue);
     const inputChanged = committedInput !== undefined
       && (inputControlled ? state.draftValue !== committedInput : state.inputValue !== committedInput);
     if (!selectionChanged && !inputChanged) return false;
@@ -612,10 +611,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const nextKeys = controlled ? normalizeSelectionValue(value, mode) : validKeys(normalizeSelectionValue(value, mode));
     const pending = pendingRadio?.sequence === sequence ? pendingRadio : undefined;
     const matchesRequest = pending !== undefined && nextKeys.includes(pending.key);
-    // A value-only update may acknowledge an earlier arrow. Keep tracking the latest choice through that render.
     const waiting = pending !== undefined && syncSequence === undefined && !matchesRequest;
-    if (!waiting) pendingRadio = undefined;
-    const restore = (waiting || matchesRequest) && pending?.focus?.ownsFocus();
+    const ownsFocus = pending?.focus?.ownsFocus();
+    // Even a matching value-only update can belong to an earlier arrow. Keep the anchor while it owns focus.
+    if (!waiting && (syncSequence !== undefined || !ownsFocus)) pendingRadio = undefined;
+    const restore = (syncSequence === undefined || matchesRequest) && ownsFocus;
     patch({
       selectedKeys: nextKeys,
       requestedValue: waiting ? state.requestedValue : undefined,

@@ -35,6 +35,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect(reports).toHaveText('medium');
     // Large is disabled in the collection. Extra large is disabled only on its button.
     await expect(radio('Extra large')).toBeDisabled();
+    await radio('Extra large').evaluate((element) => element.setAttribute('data-value', 'custom-extra-large'));
     await page.keyboard.press('ArrowDown');
     await expect(radio('Huge')).toBeFocused();
     await expect(radio('Huge')).toHaveAttribute('aria-checked', 'true');
@@ -57,22 +58,24 @@ for (const framework of ADAPTER_FRAMEWORKS) {
   });
 }
 
-test('Solid controlled RadioGroup keeps focus when the app accepts an earlier arrow first', async ({ page }) => {
-  await mountAdapterScenario(page, 'solid', 'selection-arrows');
-  const radio = (name: string) => page.getByRole('region', { name: 'Controlled size' }).getByRole('radio', { name });
-  await radio('Small').focus();
-  await page.evaluate(() => {
-    // Dispatch both arrows in the same task so neither deferred value has been applied yet.
-    for (let press = 0; press < 2; press++) {
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'ArrowDown', bubbles: true, cancelable: true,
-      }));
-    }
+for (const reversal of [false, true]) {
+  test(`Solid controlled RadioGroup keeps focus through deferred arrows (reversal: ${reversal})`, async ({ page }) => {
+    await page.clock.install();
+    await mountAdapterScenario(page, 'solid', 'selection-arrows');
+    const radio = (name: string) => page.getByRole('region', { name: 'Controlled size' }).getByRole('radio', { name });
+    await radio('Small').focus();
+    await page.evaluate((keys) => {
+      // Dispatch the arrows in the same task so none of the deferred values has been applied yet.
+      for (const key of keys) {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      }
+    }, reversal ? ['ArrowDown', 'ArrowDown', 'ArrowUp'] : ['ArrowDown', 'ArrowDown']);
+    await page.clock.runFor(50);
+    await expect(radio(reversal ? 'Medium' : 'Huge')).toHaveAttribute('aria-checked', 'true');
+    await expect(radio(reversal ? 'Medium' : 'Huge')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(radio(reversal ? 'Huge' : 'Small')).toHaveAttribute('aria-checked', 'true');
+    await expect(radio(reversal ? 'Huge' : 'Small')).toBeFocused();
+    await unmountAdapterScenario(page);
   });
-  await expect(radio('Huge')).toHaveAttribute('aria-checked', 'true');
-  await expect(radio('Huge')).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(radio('Small')).toHaveAttribute('aria-checked', 'true');
-  await expect(radio('Small')).toBeFocused();
-  await unmountAdapterScenario(page);
-});
+}

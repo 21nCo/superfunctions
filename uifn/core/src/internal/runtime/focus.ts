@@ -3,6 +3,7 @@ import type { UIFnPartEvent } from '../../parts';
 interface UIFnFocusableTarget {
   readonly isConnected?: boolean;
   focus?: () => void;
+  matches?: (selector: string) => boolean;
 }
 
 interface UIFnFocusableRoot {
@@ -48,9 +49,15 @@ function resolveTarget(
 
 export function getUIFnNativeDisabledItems(event: UIFnPartEvent | undefined) {
   const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
-  const root = currentTarget?.getRootNode?.() ?? currentTarget?.ownerDocument;
-  const disabled = Array.from(root?.querySelectorAll?.(':disabled[id]') ?? []);
-  return (id: string, key: string) => disabled.some((item) => item.id === id && item.getAttribute?.('data-value') === key);
+  const ownerDocument = currentTarget?.ownerDocument;
+  const root = currentTarget?.getRootNode?.() ?? ownerDocument;
+  const items = Array.from(root?.querySelectorAll?.('[data-value]') ?? []);
+  return (id: string, key: string) => resolveItem(root, ownerDocument, items, id, key)?.matches?.(':disabled') === true;
+}
+
+function resolveItem(root: UIFnFocusableRoot | undefined, ownerDocument: UIFnFocusableRoot | undefined, items: UIFnFocusableItem[], id: string, key: string) {
+  return items.find((item) => item.id === id && item.getAttribute?.('data-value') === key)
+    ?? root?.getElementById?.(id) ?? ownerDocument?.getElementById?.(id);
 }
 
 /**
@@ -67,10 +74,7 @@ export function focusUIFnItem(
   const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
   const ownerDocument = currentTarget?.ownerDocument;
   const root = currentTarget?.getRootNode?.() ?? ownerDocument;
-  const findItem = () => Array.from(root?.querySelectorAll?.('[data-value]') ?? [])
-    .find((entry) => entry.id === id && entry.getAttribute?.('data-value') === key)
-    ?? root?.getElementById?.(id)
-    ?? ownerDocument?.getElementById?.(id);
+  const findItem = () => resolveItem(root, ownerDocument, Array.from(root?.querySelectorAll?.('[data-value]') ?? []), id, key);
   const item = findItem();
   item?.focus?.();
   if (!afterFocus) return;
