@@ -22,12 +22,12 @@ import {
 import {
   applyCloneResult,
   applyPullResult,
-  emitTimezoneDeletes,
   setCursorMonotonically,
   GLOBAL_CURSOR_KEY,
   type CloneResult,
   type PullResult,
 } from "./apply.js";
+import { emitTimezoneDeletes } from "./timezoneDeletes.js";
 import { computeBackoffDelay, retryRateLimitedClone } from "../remote/rate-limit-retry.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
 import { CLEAR_EPOCH_CURSOR, REPAIR_EPOCH_CURSOR } from "../storage.js";
