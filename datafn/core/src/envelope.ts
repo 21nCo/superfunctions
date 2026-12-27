@@ -145,6 +145,21 @@ interface CopyState {
 }
 
 /**
+ * False for a boxed Boolean, Number, String or BigInt or a Date whose prototype
+ * was replaced, and for a JSON.rawJSON object. The tag names all but the BigInt
+ * and the raw value. JSON throws on the BigInt and writes the raw value as its
+ * text; with no keys selected it writes any ordinary object as `{}`.
+ */
+function isOrdinaryObject(value: object): boolean {
+  try {
+    return Object.prototype.toString.call(value) === "[object Object]" &&
+      JSON.stringify(value, []) === "{}";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A plain copy of `value`, or an error at the first part that JSON would drop,
  * change or refuse: undefined, NaN, Infinity, -0, a Date, an array hole, a
  * cycle, a getter, a toJSON method. Each property is read once, so the copy
@@ -194,6 +209,7 @@ function copyJson(
   ancestors.delete(value);
   // An own method was refused above; this one is inherited.
   if (typeof (value as { toJSON?: unknown }).toJSON === "function") return refuse(`${path}.toJSON`);
+  if (!isArray && !isOrdinaryObject(value)) return refuse(path);
   return ok(isArray ? entries.map(([, item]) => item) : Object.fromEntries(entries));
 }
 

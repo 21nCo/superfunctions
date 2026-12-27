@@ -221,6 +221,31 @@ describe("partial-record envelope validation", () => {
     }
   });
 
+  const notOrdinary = { ok: false, error: { code: "DFQL_INVALID", details: { path: "fields.value" } } };
+
+  it.each<[string, object]>([
+    ["Boolean", new Boolean(true)],
+    ["Number", new Number(1)],
+    ["String", new String("a")],
+    ["BigInt", Object(1n)],
+    ["Date", new Date(0)],
+  ])("does not encode a %s object without its prototype", (_name, object) => {
+    const value = Object.setPrototypeOf(object, null);
+    expect(encodeRecordEnvelope({ ...partial, fields: { value } })).toMatchObject(notOrdinary);
+  });
+
+  const { rawJSON } = JSON as { rawJSON?: (text: string) => unknown };
+  it.skipIf(!rawJSON)("does not encode a JSON.rawJSON object", () => {
+    const value = rawJSON!("9007199254740993");
+    expect(encodeRecordEnvelope({ ...partial, fields: { value } })).toMatchObject(notOrdinary);
+  });
+
+  it("encodes an ordinary object without a prototype", () => {
+    const value = Object.assign(Object.create(null), { city: "Example City" });
+    expect(unwrapEnvelope(encodeRecordEnvelope({ ...partial, fields: { value } })).fields)
+      .toEqual({ value: { city: "Example City" } });
+  });
+
   // record-envelope-serializes-unvalidated-field-values: the second read would drop the field.
   it("refuses a field whose getter answers differently on each read", () => {
     let reads = 0;
