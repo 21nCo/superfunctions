@@ -1,10 +1,12 @@
 import type { UIFnPartEvent } from '../../parts';
 
 interface UIFnFocusableTarget {
+  readonly isConnected?: boolean;
   focus?: () => void;
 }
 
 interface UIFnFocusableRoot {
+  readonly activeElement?: unknown;
   getElementById?: (id: string) => UIFnFocusableTarget | null;
   querySelectorAll?: (selector: string) => ArrayLike<UIFnFocusableItem>;
 }
@@ -16,6 +18,7 @@ interface UIFnFocusableItem extends UIFnFocusableTarget {
 
 interface UIFnFocusableCurrentTarget {
   ownerDocument?: UIFnFocusableRoot & {
+    readonly body?: unknown;
     defaultView?: {
       requestAnimationFrame?: (callback: () => void) => unknown;
     } | null;
@@ -41,12 +44,26 @@ function resolveTarget(
  * Moves native focus to the item part with this id and key. An app can give two items the same id; the key each item
  * part carries in `data-value` tells them apart. An app can replace that attribute too; the id alone then finds the item.
  */
-export function focusUIFnItem(event: UIFnPartEvent | undefined, id: string, key: string): void {
+export function focusUIFnItem(
+  event: UIFnPartEvent | undefined,
+  id: string,
+  key: string,
+  afterFocus?: () => boolean,
+): void {
   const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
-  const root = currentTarget?.getRootNode?.() ?? currentTarget?.ownerDocument;
-  const item = Array.from(root?.querySelectorAll?.('[data-value]') ?? [])
-    .find((entry) => entry.id === id && entry.getAttribute?.('data-value') === key);
-  (item ?? resolveTarget(event, id))?.focus?.();
+  const ownerDocument = currentTarget?.ownerDocument;
+  const root = currentTarget?.getRootNode?.() ?? ownerDocument;
+  const findItem = () => Array.from(root?.querySelectorAll?.('[data-value]') ?? [])
+    .find((entry) => entry.id === id && entry.getAttribute?.('data-value') === key)
+    ?? root?.getElementById?.(id)
+    ?? ownerDocument?.getElementById?.(id);
+  const item = findItem();
+  item?.focus?.();
+  const tookFocus = item != null && item === root?.activeElement;
+  if (!afterFocus?.() || !tookFocus || item.isConnected !== false) return;
+  // A controlled selection can synchronously replace the focused node. Use the original root to find its replacement,
+  // leaving focus alone when an app handler moved it elsewhere.
+  if (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body) findItem()?.focus?.();
 }
 
 /**

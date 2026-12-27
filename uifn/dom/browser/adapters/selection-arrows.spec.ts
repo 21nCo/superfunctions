@@ -1,12 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { ADAPTER_FRAMEWORKS, mountAdapterScenario, unmountAdapterScenario } from './scenario';
 
-// Focus on the chosen radio of a controlled group, kept apart so that the other scenarios pass everywhere. Expected to
-// fail until fixed; the fix turns it red until the entry goes.
-const CONTROLLED_FOCUS_DEFECTS: Partial<Record<(typeof ADAPTER_FRAMEWORKS)[number], string>> = {
-  solid: 'Solid renders the items of a controlled group again when its value changes, which drops focus: https://linear.app/21n/issue/UIF-225',
-};
-
 for (const framework of ADAPTER_FRAMEWORKS) {
   test(`${framework} Listbox moves focus with the arrow keys`, async ({ page }) => {
     await mountAdapterScenario(page, framework, 'selection-arrows');
@@ -48,8 +42,6 @@ for (const framework of ADAPTER_FRAMEWORKS) {
   });
 
   test(`${framework} controlled RadioGroup keeps focus on the radio an arrow key chose`, async ({ page }) => {
-    const knownDefect = CONTROLLED_FOCUS_DEFECTS[framework];
-    test.fail(Boolean(knownDefect), knownDefect);
     await mountAdapterScenario(page, framework, 'selection-arrows');
     const radio = (name: string) => page.getByRole('region', { name: 'Controlled size' }).getByRole('radio', { name });
     await radio('Small').focus();

@@ -771,14 +771,19 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const state = store.getQueuedState();
     return !torndown && !state.disabled && state.highlightedItem === key;
   };
-  // Whether the last Alt or AltGr key pressed at this control was Alt. One pressed elsewhere is not seen.
+  // Remember a plain Alt press only while the part that observed it has focus.
   let altHeld = false;
+  const clearAlt = () => { altHeld = false; };
+  const releaseAlt = (event?: UIFnPartEvent) => {
+    if (event?.key === 'Alt' || event?.key === 'AltGraph' || !event?.altKey) clearAlt();
+  };
   // A keydown on the trigger or an item that searches the list. Handling it cancels it, so page shortcuts bound to the
   // same character do not run as well. Typed at an item (named by its part), focus moves to the match at once, so the
   // next key reaches it.
   const typeaheadEvent = (event: UIFnPartEvent | undefined, currentKey: string | null, itemPart?: string): boolean => {
     const key = event?.key ?? '';
-    if (key === 'Alt' || key === 'AltGraph') altHeld = key === 'Alt';
+    if (key === 'Alt') altHeld = true;
+    else if (key === 'AltGraph' || !event?.altKey) clearAlt();
     if (!typesAhead(key)) return false;
     if (imeKey(event) || modifiedKey(event, altHeld)) return true;
     event?.preventDefault?.();
@@ -1070,9 +1075,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     }
     const next = actions.handleKeyDown(move, currentKey);
     if (!next || next === currentKey || !reached(next)) return true;
-    focusUIFnItem(event, ids.item(itemPart, next), next);
-    // A focus handler of the app can disable or destroy the group too.
-    if (radio && arrow && reached(next) && !store.getQueuedState().readOnly) actions.select(next, 'keyboard');
+    focusUIFnItem(event, ids.item(itemPart, next), next, radio && arrow ? () => {
+      // A focus handler of the app can disable or destroy the group too.
+      if (!reached(next) || store.getQueuedState().readOnly) return false;
+      actions.select(next, 'keyboard');
+      return reached(next);
+    } : undefined);
     return true;
   };
 
@@ -1240,6 +1248,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       },
       on: {
         click: () => actions.setOpen(!store.getState().open),
+        ...(config.typeahead ? { blur: clearAlt, keyup: releaseAlt } : {}),
         keydown: (event) => {
           const key = event?.key ?? '';
           const current = store.getState();
@@ -1315,6 +1324,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || (item?.disabled ?? false),
       },
       on: {
+        ...(config.typeahead ? { blur: clearAlt, keyup: releaseAlt } : {}),
         click: (event) => {
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input

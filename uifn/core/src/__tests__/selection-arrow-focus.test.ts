@@ -164,6 +164,28 @@ describe.each(['RadioGroup', 'SegmentGroup'] as const)('%s arrow keys and the ch
   });
 });
 
+it.each([false, true])('restores focus to a replaced radio unless the app moved it (%s)', (moveOutside) => {
+  const body = {};
+  const outside = {};
+  const root = { activeElement: body, body, querySelectorAll: () => [radio] };
+  const onValueChange = () => {
+    radio.isConnected = false;
+    radio = newRadio();
+    root.activeElement = moveOutside ? outside : body;
+  };
+  const { controller, item, press } = setup('RadioGroup', { value: 'apple', onValueChange });
+  const newRadio = () => ({
+    id: item('banana').id,
+    isConnected: true,
+    getAttribute: () => 'banana',
+    focus() { root.activeElement = this; },
+  });
+  let radio = newRadio();
+  press('ArrowDown', { currentTarget: { getRootNode: () => root, ownerDocument: root } });
+  expect(root.activeElement).toBe(moveOutside ? outside : radio);
+  controller.destroy();
+});
+
 it.each(['Listbox', 'ToggleGroup', 'CheckboxGroup'] as const)('the arrow keys choose nothing in a %s', (name) => {
   const onValueChange = vi.fn();
   const { controller, press } = setup(name, { onValueChange });
@@ -263,6 +285,18 @@ describe('Control, Alt and punctuation reported as AltGr', () => {
     // The next press of AltGr is text again.
     press('AltGraph');
     press('/');
+    expect(select.state.highlightedItem).toBe('slash');
+    select.destroy();
+  });
+
+  it.each(['keyup', 'blur'] as const)('forgets a plain Alt press after %s', (type) => {
+    const select = createSelectController({ items, defaultValue: 'home' }, { scopeId: 'altgr' });
+    const { on } = select.parts.trigger.getProps();
+    on?.keydown?.({ type: 'keydown', key: 'Alt', ...held });
+    on?.[type]?.({ type, key: 'Alt' });
+    const preventDefault = vi.fn();
+    on?.keydown?.({ type: 'keydown', key: '/', preventDefault, ...held });
+    expect(preventDefault).toHaveBeenCalledOnce();
     expect(select.state.highlightedItem).toBe('slash');
     select.destroy();
   });
