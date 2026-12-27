@@ -28,6 +28,8 @@ const HEADER_NAME = /^[a-z0-9-]+$/;
 const KEY = /^[\x21-\x7e]{1,4096}$/;
 const AUTHORIZATION = /^(?:bearer|api-key) +([^ ]+)$/i;
 
+type VerifierConfig = Parameters<typeof verifyApiKey>[0];
+
 export interface AuthFnGatewayKeyAdmissionOptions {
   /**
    * The headers a client may present its key in; `['authorization']` by default. A request must
@@ -47,15 +49,18 @@ export interface AuthFnGatewayKeyAdmissionOptions {
  * answer refuses the request.
  */
 export function createAuthFnGatewayKeyAdmission(
-  config: Parameters<typeof verifyApiKey>[0] & Pick<AuthFnRuntimeConfig, 'apiKeyRateLimit'>,
-  { headers = ['authorization'], rootScope = { type: 'installation' }, ...unknown }: AuthFnGatewayKeyAdmissionOptions = {}
+  config: VerifierConfig & Pick<AuthFnRuntimeConfig, 'apiKeyRateLimit'>,
+  options: AuthFnGatewayKeyAdmissionOptions = {}
 ): AuthFnGatewayAdmission {
+  const { headers = ['authorization'], rootScope = { type: 'installation' }, ...unknown } = options;
   if (Object.keys(unknown).length > 0) throw invalid('takes only headers and rootScope');
   if (typeof config?.database?.findOne !== 'function') throw invalid('needs the database that holds the keys');
-  if (config.apiKeyAdmission !== undefined && typeof config.apiKeyAdmission !== 'function') {
+  // Kept from here on, so that limits cannot stop applying while the gateway runs.
+  const { apiKeyAdmission } = config;
+  if (apiKeyAdmission !== undefined && typeof apiKeyAdmission !== 'function') {
     throw invalid('needs apiKeyAdmission to be a function');
   }
-  if (config.apiKeyRateLimit && !config.apiKeyAdmission) {
+  if (config.apiKeyRateLimit && !apiKeyAdmission) {
     throw invalid('needs the apiKeyAdmission step that enforces apiKeyRateLimit');
   }
   const names = Array.isArray(headers) ? headers.map((name) => String(name).toLowerCase()) : [];
@@ -64,6 +69,8 @@ export function createAuthFnGatewayKeyAdmission(
   }
   // `x-request-id`, for one, is logged and sent back.
   if (names.some(isGatewayRequestHeader)) throw invalid('cannot read a key from a header the gateway sets or removes');
+  // A tenant that was looked up and not found must not open the whole installation.
+  if ('rootScope' in options && options.rootScope === undefined) throw invalid('needs rootScope to be left out or set');
   try {
     assertRootApiKeyScope(rootScope);
   } catch {
@@ -82,7 +89,7 @@ export function createAuthFnGatewayKeyAdmission(
       if (performance.now() - start + needed >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
     };
     // Read by name: a spread would lose a namespace that the config inherits.
-    const { database, namespace, scopes, observability, apiKeyVerificationCache, apiKeyAdmission } = config;
+    const { database, namespace, scopes, observability, apiKeyVerificationCache } = config;
     const timed = {
       database, namespace, scopes, observability, apiKeyVerificationCache,
       // The step starts only while all of its own time still fits, so a refused request cannot use up the key's limit later.
@@ -90,7 +97,7 @@ export function createAuthFnGatewayKeyAdmission(
         assertInTime(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
         return apiKeyAdmission(check);
       })
-    };
+    } satisfies Record<keyof VerifierConfig, unknown>;
     const verification = await askInTime(
       async () => {
         const answer = await verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request) });

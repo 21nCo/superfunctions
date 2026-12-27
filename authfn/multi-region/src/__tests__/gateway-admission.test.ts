@@ -1,5 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthFnConfigError, AuthFnRateLimitedError, type AuthFnRuntimeConfig } from 'authfn';
 import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
@@ -188,13 +189,59 @@ describe('AuthFn gateway key admission', () => {
     expect((await send('/v1/notes/1', bearer(own.secret))).status).toBe(200);
   });
 
-  it('verifies in the namespace of a config that inherits it', async () => {
-    const { secret } = await issue();
-    const inherited = Object.assign(Object.create({ namespace: 'test-other' }), config);
-    const findOne = vi.spyOn(config.database, 'findOne');
-    await createGateway({}, undefined, createAuthFnGatewayKeyAdmission(inherited))('/v1/notes/1', bearer(secret));
-    // The memory adapter does not separate namespaces, so this looks at what it is asked for.
-    expect(new Set(findOne.mock.calls.map(([{ namespace }]) => namespace))).toEqual(new Set(['test-other']));
+  describe.each<[string, (settings: AuthFnRuntimeConfig) => AuthFnRuntimeConfig]>([
+    ['inherits', (settings) => Object.create(settings)],
+    ['has getters for', (settings) => Object.create(Object.defineProperties({}, Object.fromEntries(
+      (Object.keys(settings) as (keyof AuthFnRuntimeConfig)[]).map((name) => [name, { get: () => settings[name] }])
+    )))]
+  ])('with a config that %s its settings', (_label, shape) => {
+    const start = async () => {
+      const settings: AuthFnRuntimeConfig = {
+        ...config, namespace: 'test-other', apiKeyVerificationCache: true,
+        apiKeyRateLimit: { maxLimit: 10, minWindowSeconds: 1, default: { limit: 2, windowSeconds: 60 } }, apiKeyAdmission: undefined
+      };
+      const host = shape(settings);
+      expect(Object.keys(host)).toEqual([]);
+      const { secret } = await createApiKey(host, { userId: ada, name: 'test-key' });
+      return { settings, host, secret };
+    };
+
+    it('uses its namespace, limit, step, cache and events', async () => {
+      const { settings, host, secret } = await start();
+      settings.apiKeyAdmission = createApiKeyRateLimitAdmission(host, { atomicStore: createMemoryAtomicKVStore() as RateLimitStore });
+      const [findOne, update] = [vi.spyOn(config.database, 'findOne'), vi.spyOn(config.database, 'update')];
+      const send = createGateway({}, undefined, createAuthFnGatewayKeyAdmission(host));
+      expect((await send('/v1/notes/1', bearer(secret))).status).toBe(200);
+      expect((await send('/v1/notes/1', bearer(secret))).status).toBe(200);
+      received = [];
+      expect(await refused(await send('/v1/notes/1', bearer(secret)), 429)).toMatchObject({ code: 'AUTHFN_RATE_LIMITED' });
+      // The memory adapter does not separate namespaces, so this looks at what it is asked for.
+      expect(new Set(findOne.mock.calls.map(([{ namespace }]) => namespace))).toEqual(new Set(['test-other']));
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(verifications().map(({ outcome }) => outcome)).toEqual(['allowed', 'allowed', 'rate_limited']);
+    });
+
+    it('is refused at startup when nothing enforces its limits', async () => {
+      const { host } = await start();
+      expect(() => createAuthFnGatewayKeyAdmission(host)).toThrow(AuthFnConfigError);
+    });
+
+    it('keeps its step when the config loses it later', async () => {
+      const { settings, host, secret } = await start();
+      settings.apiKeyAdmission = () => ({ code: 'rate_limited' });
+      const send = createGateway({}, undefined, createAuthFnGatewayKeyAdmission(host));
+      settings.apiKeyAdmission = undefined;
+      await refused(await send('/v1/notes/1', bearer(secret)), 429);
+    });
+  });
+
+  it('takes an inherited tenant scope and refuses one whose fields are inherited', async () => {
+    const [own, other] = [await issue({ externalIdentity: 'org_one' }), await issue({ externalIdentity: 'org_two' })];
+    const rootScope = { type: 'tenant', userId: ada, externalIdentity: 'org_one' } as const;
+    const send = createGateway({}, undefined, createAuthFnGatewayKeyAdmission(config, Object.create({ rootScope })));
+    await refused(await send('/v1/notes/1', bearer(other.secret)), 401);
+    expect((await send('/v1/notes/1', bearer(own.secret))).status).toBe(200);
+    expect(() => createAuthFnGatewayKeyAdmission(config, { rootScope: Object.create(rootScope) })).toThrow(AuthFnConfigError);
   });
 
   it.each([false, true])('evaluates each protected request once and no other request (cache %s)', async (apiKeyVerificationCache) => {
@@ -347,8 +394,8 @@ describe('AuthFn gateway key admission', () => {
     ['a step that is no function', () => createAuthFnGatewayKeyAdmission({ ...config, apiKeyAdmission: {} as never })],
     ['limits that nothing enforces', () => createAuthFnGatewayKeyAdmission({ ...config, ...limited(), apiKeyAdmission: undefined })],
     ...[{ headers: [] }, { headers: 'authorization' }, { headers: ['x-key', 'X-Key'] }, { headers: ['x key'] }, { headers: ['x-request-id'] }, { headers: ['X-Authfn-Caller-Key'] }, { headers: ['proxy-authorization'] }, { header: ['x-key'] },
-      { rootScope: { type: 'tenant' } }, { rootScope: { type: 'installation', userId: 'one' } }, { rootScope: null }
-    ].map((options): [string, () => unknown] => [JSON.stringify(options), () => createAuthFnGatewayKeyAdmission(config, options as never)])
+      { rootScope: { type: 'tenant' } }, { rootScope: { type: 'installation', userId: 'one' } }, { rootScope: null }, { rootScope: undefined }
+    ].map((options): [string, () => unknown] => [`the options ${inspect(options)}`, () => createAuthFnGatewayKeyAdmission(config, options as never)])
   ])('refuses %s at startup', (_label, create) => {
     expect(create).toThrow(AuthFnConfigError);
   });
