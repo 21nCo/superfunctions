@@ -12,7 +12,7 @@
 
 > [!NOTE]
 > **Some superfunctions are in early releases.**
-> The tables below show the status of each function they list: stable, beta or alpha. All npm packages are still 0.x, so a minor release can change their API; pin versions and read the release notes before you upgrade. A function's Python package can be at an earlier stage than the function.
+> The tables below show the status of each function they list: stable, beta or alpha. All npm packages are still 0.x, so a minor release, or any release of a 0.0.x package, can change their API. Pin versions and read the release notes before you upgrade. A function's Python package can be at an earlier stage than the function.
 
 # Functions
 

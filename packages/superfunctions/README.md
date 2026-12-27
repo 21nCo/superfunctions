@@ -9,7 +9,8 @@ how your app initializes each library, generates the migrations and ORM schema f
 Kysely), and reports which libraries need migrating.
 
 Some superfunctions are in early releases. The [list of functions](https://github.com/21nCo/superfunctions/blob/dev/README.md#functions) shows a status for each
-function in it: stable, beta or alpha. All npm packages are still 0.x, so a minor release can change their API.
+function in it: stable, beta or alpha. All npm packages are still 0.x, so a minor
+release, or any release of a 0.0.x package, can change their API.
 
 ## Install
 

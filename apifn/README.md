@@ -4,7 +4,7 @@ ApiFn is a code-first, self-hosted API development toolkit. Generate OpenAPI spe
 
 Your router is the source of truth: introspect it into OpenAPI 3.1, then drive validation, diffing, testing, mocking, snippets, and documentation from the same spec.
 
-**Status:** beta. The packages are 0.x, so a minor release can change the API.
+**Status:** beta. The packages are 0.x, so a minor release, or any release of a 0.0.x package, can change the API.
 
 ## npm packages
 
