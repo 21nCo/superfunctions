@@ -566,12 +566,13 @@ if (!decoded.ok) throw decoded.error; // apply nothing
 
 - A record of `kind: "full"` is the complete row and has no `removed`.
 - `id`, `resource` and `rev` are envelope properties. `id` and `$rev` are refused as field names, so a resource that declares its own `$rev` field cannot use this version.
+- Field values are JSON values. `undefined`, `NaN`, `Infinity`, a `Date` or a cycle, also inside an object or array, returns `DFQL_INVALID` instead of arriving as another value: convert it before you encode. Values nested deeper than 1,000 levels are refused too.
 - `rev` is `null` when the revision is unknown. On a partial record it only orders updates: do not store it as the row's `$rev`, which certifies a complete row.
 - Decoding fails closed. Another version returns `DATAFN_UNSUPPORTED_PROTOCOL_VERSION`; a missing version, an unknown property or a plain row returns `DFQL_INVALID`. Decode every envelope of a response before you apply the first one.
 
 ### negotiatePartialRecordVersion
 
-Returns the newest partial-record version both sides know, or `undefined`. A server lists the versions it can send in `capabilities.partialRecords` (`DatafnServerCapabilities`); no server announces any yet.
+Returns the newest partial-record version both sides know, or `undefined` when there is none or the list holds anything but strings. A server lists the versions it can send in `capabilities.partialRecords` (`DatafnServerCapabilities`); no server announces any yet.
 
 ```typescript
 import { negotiatePartialRecordVersion } from "@datafn/core";

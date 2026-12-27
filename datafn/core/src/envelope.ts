@@ -47,7 +47,11 @@ interface DatafnSyncRecordBase {
    * so never store it as the row's `$rev`.
    */
   rev: number | null;
-  /** Field values without `id` and `$rev`. `null` is a value, not a removal. */
+  /**
+   * Field values without `id` and `$rev`. `null` is a value, not a removal.
+   * Only JSON values: a sender turns anything else, such as a Date, into the
+   * value it wants to arrive.
+   */
   fields: Record<string, unknown>;
 }
 
@@ -72,12 +76,16 @@ export type DatafnRecordEnvelope = DatafnSyncRecord & {
 
 /**
  * The newest partial-record version both sides know, from the list the other
- * side offers, or undefined when there is none (also for a malformed list).
+ * side offers, or undefined when there is none. A list with an entry that is
+ * not a string is malformed and also gives undefined.
  */
 export function negotiatePartialRecordVersion(
   offered: unknown,
 ): DatafnPartialRecordVersion | undefined {
-  if (!Array.isArray(offered)) return undefined;
+  // Array.from turns holes into undefined, which every() would skip.
+  if (!Array.isArray(offered) || !Array.from(offered).every((entry) => typeof entry === "string")) {
+    return undefined;
+  }
   return [...DATAFN_PARTIAL_RECORD_VERSIONS]
     .reverse()
     .find((version) => offered.includes(version));
@@ -93,21 +101,61 @@ function isNonBlank(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+/** Whitespace is allowed: DataFn stores such ids and field names unchanged. */
+function isNonEmpty(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
 /** `id` and `$rev` travel only as envelope metadata, never as fields. */
 function isFieldName(value: unknown): value is string {
-  return isNonBlank(value) && value !== "id" &&
+  return isNonEmpty(value) && value !== "id" &&
     value !== DATAFN_REVISION_FIELD && !DISALLOWED_KEYS.has(value);
+}
+
+/** Deeper values are refused, so that a hostile one cannot exhaust the stack. */
+const MAX_VALUE_DEPTH = 1000;
+
+/**
+ * The path of the first part of `value` that JSON would drop, change or refuse
+ * (undefined, NaN, Infinity, a Date, an array hole, a cycle), or undefined when
+ * all of it arrives as it is. -0 passes: it arrives as 0, which equals it.
+ */
+function findNonJson(
+  value: unknown,
+  path: string,
+  ancestors: Set<object> = new Set(),
+): string | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return undefined;
+  if (typeof value === "number") return Number.isFinite(value) ? undefined : path;
+  const isArray = Array.isArray(value);
+  if (!isArray && !isPlainObject(value)) return path;
+  if (ancestors.has(value) || ancestors.size >= MAX_VALUE_DEPTH) return path;
+
+  // ownKeys also lists what JSON skips: symbols and non-enumerable properties.
+  const keys = Reflect.ownKeys(value).filter((key) => !(isArray && key === "length"));
+  if (isArray && keys.length !== value.length) return path;
+  ancestors.add(value);
+  for (const [position, key] of keys.entries()) {
+    if (typeof key === "symbol" || !Object.prototype.propertyIsEnumerable.call(value, key) ||
+      (isArray && key !== String(position))) return path;
+    const found = findNonJson(
+      (value as Record<string, unknown>)[key],
+      isArray ? `${path}[${key}]` : `${path}.${key}`,
+      ancestors,
+    );
+    if (found !== undefined) return found;
+  }
+  ancestors.delete(value);
+  return undefined;
 }
 
 function readFields(value: unknown): DatafnEnvelope<Record<string, unknown>> {
   if (!isPlainObject(value)) return invalidRecord("fields must be an object", "fields");
-  for (const [name, fieldValue] of Object.entries(value)) {
+  for (const name of Object.keys(value)) {
     if (!isFieldName(name)) return invalidRecord("field name is not allowed", `fields.${name}`);
-    // JSON drops undefined, which would turn the field into an omitted one.
-    if (fieldValue === undefined) {
-      return invalidRecord("field value must not be undefined", `fields.${name}`);
-    }
   }
+  const nonJson = findNonJson(value, "fields");
+  if (nonJson !== undefined) return invalidRecord("field values must be JSON values", nonJson);
   return ok({ ...value });
 }
 
@@ -162,7 +210,7 @@ export function decodeRecordEnvelope(value: unknown): DatafnEnvelope<DatafnSyncR
     }
   }
   if (!isNonBlank(resource)) return invalidRecord("resource must be a non-empty string", "resource");
-  if (!isNonBlank(id)) return invalidRecord("id must be a non-empty string", "id");
+  if (!isNonEmpty(id)) return invalidRecord("id must be a non-empty string", "id");
   if (rev !== null && readRowRevision({ [DATAFN_REVISION_FIELD]: rev }) === undefined) {
     return invalidRecord("rev must be a revision or null", "rev");
   }

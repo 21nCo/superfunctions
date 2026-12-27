@@ -46,6 +46,11 @@ describe("partial-record envelope round trip", () => {
     ["revision 0", { ...partial, rev: 0 }],
     ["an unknown revision", { ...partial, rev: null }],
     ["an id with surrounding whitespace", { ...partial, id: "user:1 " }],
+    ["an id of only whitespace", { ...partial, id: " " }],
+    ["a full row with an id of only whitespace", { ...full, id: "\t " }],
+    ["a field name of only whitespace", { ...partial, fields: { " ": 1 }, removed: ["  "] }],
+    ["nested JSON values", { ...full, fields: { doc: { list: [1, -2.5, "", false, null, { a: [] }], empty: {} } } }],
+    ["one object used by two fields", { ...full, fields: { a: full.fields.address, b: full.fields.address } }],
     ["field names that exist on every object", { ...partial, fields: { toString: "a" }, removed: ["valueOf"] }],
   ])("keeps %s", (_name, record) => {
     expect(roundTrip(record)).toStrictEqual(record);
@@ -113,6 +118,7 @@ describe("partial-record envelope validation", () => {
     ["an unknown property", { cleared: ["salary"] }, "cleared"],
     ["a full row with removals", { kind: "full" }, "removed"],
     ["a blank resource", { resource: " " }, "resource"],
+    ["an empty id", { id: "" }, "id"],
     ["a missing id", { id: undefined }, "id"],
     ["a numeric id", { id: 1 }, "id"],
     ["a missing revision", { rev: undefined }, "rev"],
@@ -138,6 +144,51 @@ describe("partial-record envelope validation", () => {
     expect(encodeRecordEnvelope(record as DatafnSyncRecord)).toMatchObject(refused);
   });
 
+  // record-envelope-lossy-json-values: JSON would drop or change each of these.
+  it.each<[string, unknown, string]>([
+    ["Infinity", Infinity, ""],
+    ["-Infinity", -Infinity, ""],
+    ["NaN", NaN, ""],
+    ["a bigint", 1n, ""],
+    ["a function", () => 1, ""],
+    ["a symbol", Symbol("test"), ""],
+    ["a Date", new Date(0), ""],
+    ["a Map", new Map([["a", 1]]), ""],
+    ["a nested undefined", { city: undefined }, ".city"],
+    ["a nested Infinity", { list: [1, { max: Infinity }] }, ".list[1].max"],
+    ["an undefined list entry", [1, undefined], "[1]"],
+    ["a list with a hole", new Array(1), ""],
+    ["a list with a hole and a property", Object.assign(new Array(1), { extra: 1 }), ""],
+    ["a list with a property", Object.assign([1], { extra: 1 }), ""],
+    ["a symbol key", { [Symbol("test")]: 1 }, ""],
+    ["a non-enumerable property", Object.defineProperty({}, "hidden", { value: 1 }), ""],
+    ["a toJSON method", { toJSON: () => "other" }, ".toJSON"],
+  ])("refuses %s as a field value, sent or received", (_name, value, path) => {
+    const refused = { ok: false, error: { code: "DFQL_INVALID", details: { path: `fields.value${path}` } } };
+    for (const record of [full, partial]) {
+      const changed = { ...record, fields: { ...record.fields, value } };
+      expect(encodeRecordEnvelope(changed)).toMatchObject(refused);
+      expect(decodeRecordEnvelope({ partialRecordVersion: "1", ...changed })).toMatchObject(refused);
+    }
+  });
+
+  it("refuses a number too large for JSON.parse to keep", () => {
+    const wire = JSON.stringify({ partialRecordVersion: "1", ...full, fields: { n: 0 } }).replace('"n":0', '"n":1e999');
+    expect(decodeRecordEnvelope(JSON.parse(wire))).toMatchObject({ ok: false, error: { details: { path: "fields.n" } } });
+  });
+
+  it("refuses cycles and very deep values without throwing", () => {
+    const cycle: Record<string, unknown> = {};
+    cycle.left = cycle.right = cycle;
+    const deep: unknown = JSON.parse("[".repeat(50_000) + "]".repeat(50_000));
+    for (const value of [cycle, deep]) {
+      expect(encodeRecordEnvelope({ ...full, fields: { value } })).toMatchObject({
+        ok: false,
+        error: { code: "DFQL_INVALID" },
+      });
+    }
+  });
+
   it.each([null, undefined, "1", [], new Date(0)])("refuses %j", (value) => {
     expect(decodeRecordEnvelope(value)).toMatchObject({ ok: false, error: { code: "DFQL_INVALID" } });
   });
@@ -153,6 +204,9 @@ describe("partial-record negotiation", () => {
     [DATAFN_PARTIAL_RECORD_VERSIONS, DATAFN_PARTIAL_RECORD_VERSION],
     [["2", "1"], "1"],
     [["2"], undefined],
+    [["1", null], undefined],
+    [["1", 2], undefined],
+    [Object.assign(new Array(2), { 0: "1" }), undefined],
     [[], undefined],
     ["1", undefined],
     [undefined, undefined],
