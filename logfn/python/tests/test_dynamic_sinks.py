@@ -171,10 +171,13 @@ def test_custom_sink_iterator_sees_an_appended_fallback_starting_with_the_next_e
     turns = 0
 
     class ReverseSinks(list[Sink]):
+        def __len__(self) -> int:
+            raise AssertionError("delivery must not read the configured list length")
+
         def __iter__(self) -> Iterator[Sink]:
             nonlocal turns
             turns += 1
-            return reversed(self)
+            return list.__reversed__(self)
 
     def fail(batch: list[LogEvent]) -> None:
         raise RuntimeError("storage unavailable")

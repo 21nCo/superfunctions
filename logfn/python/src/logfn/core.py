@@ -270,11 +270,11 @@ class Logger:
                     continue
                 listed.append(sink)
             yield sink
-        end = len(configured)
+        end = list.__len__(configured) if uses_list_iterator else None
         yield from (sink for sink in attached if not _has_sink(listed, sink))
         # Only the built-in list iterator can resume by position. A custom
         # iterator selects any sinks added after its pass on the next event.
-        if uses_list_iterator and len(configured) > end:
+        if end is not None and list.__len__(configured) > end:
             yield from (sink for sink in islice(list.__iter__(configured), end, None) if not _has_sink(attached, sink))
 
     def _report(self, error: BaseException, context: dict[str, str]) -> None:

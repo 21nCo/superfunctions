@@ -162,6 +162,44 @@ describe("attached sinks", () => {
     expect(flush).toHaveBeenCalledOnce();
   });
 
+  it.each(["configured", "attached", "async attached"])(
+    "flushes a new fallback after async delivery following a %s flush failure",
+    async (source) => {
+      const buffered: LogEvent[] = [];
+      const written: LogEvent[] = [];
+      const fallback = Object.assign(
+        async (batch: LogEvent[]) => {
+          await Promise.resolve();
+          buffered.push(...batch);
+        },
+        {
+          flush: vi.fn(async () => {
+            written.push(...buffered.splice(0));
+          }),
+        },
+      );
+      const unavailable = new Error("storage unavailable");
+      const flush = source === "async attached" ? () => Promise.reject(unavailable) : () => {
+        throw unavailable;
+      };
+      const failing = Object.assign(() => undefined, { flush });
+      const logger = new Logger({
+        name: "app",
+        sinks: [source === "configured" ? failing : quiet],
+        onError: () => {
+          logger.addSink(fallback);
+          logger.info("switched to the fallback");
+        },
+      });
+      if (source !== "configured") logger.addSink(failing);
+
+      await logger.flush();
+
+      expect(written.map((event) => event.msg)).toEqual(["switched to the fallback"]);
+      expect(fallback.flush).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reports synchronous attached sink failures without interrupting other sinks", async () => {
     const { events, sink } = capture();
     const onError = vi.fn();
@@ -215,6 +253,24 @@ describe("attached sinks", () => {
 
     expect(retained.events.map((event) => event.msg)).toEqual(["accepted"]);
     expect(fallback.events.map((event) => event.msg)).toEqual(["accepted"]);
+  });
+
+  it("reads a configured sink getter once when attachment delivery succeeds", () => {
+    const primary = vi.fn(quiet);
+    const alternate = vi.fn(quiet);
+    const attached = vi.fn(quiet);
+    const readSink = vi.fn(() => primary).mockReturnValueOnce(primary).mockReturnValueOnce(alternate);
+    const sinks = [quiet];
+    Object.defineProperty(sinks, 0, { get: readSink });
+    const logger = new Logger({ name: "app", sinks });
+    logger.addSink(attached);
+
+    logger.info("accepted");
+
+    expect(readSink).toHaveBeenCalledOnce();
+    expect(primary).toHaveBeenCalledOnce();
+    expect(alternate).not.toHaveBeenCalled();
+    expect(attached).toHaveBeenCalledOnce();
   });
 
   it("reports a configured entry that is not a sink and still delivers to the others", () => {

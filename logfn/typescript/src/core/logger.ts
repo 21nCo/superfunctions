@@ -174,33 +174,32 @@ export class Logger {
 
   // The configured list iterates once, then the attachments present at the start.
   // For ordinary arrays, an attachment failure can also append a live fallback.
-  private *eachSink(): Generator<Sink, void> {
+  private deliverToSinks(deliver: (sink: Sink) => boolean): void {
     const configured = this.options.sinks;
     const attached = new Set(this.attached.values());
     if (attached.size === 0) {
-      for (const sink of configured) yield sink;
+      for (const sink of configured) deliver(sink);
       return;
     }
 
     const iterator = configured[Symbol.iterator];
+    const configuredOccurrences = iterator === Array.prototype.values ? new Map<Sink, number>() : undefined;
     const delivered = new Set<Sink>();
     for (const sink of { [Symbol.iterator]: () => Reflect.apply(iterator, configured, []) }) {
       if (attached.has(sink)) {
         if (delivered.has(sink)) continue;
         delivered.add(sink);
-      }
-      yield sink;
-    }
-    const configuredOccurrences = iterator === Array.prototype.values ? new Map<Sink, number>() : undefined;
-    if (configuredOccurrences) {
-      for (let index = 0; index < configured.length; index++) {
-        const sink = configured[index];
+      } else if (configuredOccurrences) {
         configuredOccurrences.set(sink, (configuredOccurrences.get(sink) ?? 0) + 1);
       }
+      deliver(sink);
     }
-    for (const sink of attached) if (!delivered.has(sink)) yield sink;
+    let attachedFailed = false;
+    for (const sink of attached) {
+      if (!delivered.has(sink) && !deliver(sink)) attachedFailed = true;
+    }
 
-    if (!configuredOccurrences) return;
+    if (!attachedFailed || !configuredOccurrences) return;
     // An attachment failure can replace entries as well as append them.
     // Skip prior occurrences and deliver any newly configured ones.
     for (let index = 0; index < configured.length; index++) {
@@ -208,7 +207,7 @@ export class Logger {
       if (attached.has(sink)) continue;
       const remaining = configuredOccurrences.get(sink) ?? 0;
       if (remaining > 0) configuredOccurrences.set(sink, remaining - 1);
-      else yield sink;
+      else deliver(sink);
     }
   }
 
@@ -322,7 +321,7 @@ export class Logger {
     // reported with the handlers running now, so an onError that logged this
     // event is not called for that rejection.
     const provenance = activeHandlers;
-    for (const sink of this.eachSink()) {
+    this.deliverToSinks((sink) => {
       const counts = this.countsOf(sink);
       try {
         const result = sink([copyPlain(finalEvent)]);
@@ -342,11 +341,13 @@ export class Logger {
           this.pending.add(settled);
           void settled.finally(() => this.pending.delete(settled));
         }
+        return true;
       } catch (error) {
         counts.failed += 1;
         this.report(error, { sink: callableName(sink) });
+        return false;
       }
-    }
+    });
   }
 
   /**
@@ -480,12 +481,19 @@ export class Logger {
     };
     // The configured sinks first, as often as they are listed; what is left is attached only.
     const pending = this.options.sinks.map(flushSink);
-    // A synchronous flush failure can attach a fallback and send it an event.
-    for (const sink of this.attached.values()) attached.add(sink);
     const attachmentFlushes: Promise<void>[] = [];
     for (const sink of attached) if (!invoked.has(sink)) attachmentFlushes.push(flushSink(sink));
     await Promise.all([...pending, ...attachmentFlushes]);
     await this.drain();
+
+    // A flush failure can attach a fallback and send it a new event. Flush
+    // such sinks after their deliveries settle, with a cap on fallback chains.
+    for (let round = 0; round < 16; round++) {
+      const fallbacks = [...new Set(this.attached.values())].filter((sink) => !invoked.has(sink));
+      if (fallbacks.length === 0) break;
+      await Promise.all(fallbacks.map(flushSink));
+      await this.drain();
+    }
   }
 
   // Also waits for calls an onError starts meanwhile, for at most 16 rounds, so an onError that keeps logging cannot hold flush().
