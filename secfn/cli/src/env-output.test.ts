@@ -106,8 +106,12 @@ afterEach(async () => {
 
 describe("env pull --output", () => {
   it("creates an owner-only file", async () => {
+    vi.mocked(open).mockClear();
+
     await pull("--output", output);
 
+    // The mode at creation: a later change would leave the file open to others for a moment.
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(".secfn-"), "wx", 0o600);
     expect(await readFile(output, "utf8")).toBe(PULLED);
     expect((await stat(output)).mode & 0o777).toBe(0o600);
     expect(await readdir(dir)).toEqual([".env"]);
@@ -178,6 +182,25 @@ describe("env pull --output", () => {
 
     await expect(pull("--output", output)).rejects.toThrow("disk full");
 
+    expect(await readFile(output, "utf8")).toBe("OLD=1");
+    expect(await readdir(dir)).toEqual([".env"]);
+  });
+
+  it("refuses a drive that does not keep the owner-only mode", async () => {
+    await writeFile(output, "OLD=1");
+    const { open: realOpen } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const written = vi.fn();
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...args);
+      const realChmod = handle.chmod.bind(handle);
+      vi.spyOn(handle, "chmod").mockImplementationOnce(() => realChmod(0o604));
+      vi.spyOn(handle, "writeFile").mockImplementation(written);
+      return handle;
+    });
+
+    await expect(pull("--output", output)).rejects.toThrow(/do not keep the owner-only mode/);
+
+    expect(written).not.toHaveBeenCalled();
     expect(await readFile(output, "utf8")).toBe("OLD=1");
     expect(await readdir(dir)).toEqual([".env"]);
   });

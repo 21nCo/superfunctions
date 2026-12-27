@@ -182,11 +182,13 @@ function fromWorkingDirectory(path: string): string {
 }
 
 /**
- * For Linux and macOS only. Writes `contents` so that other local users can
- * never read them: into a new owner-only file beside `output`, which then
- * replaces it in one step. Writing into an existing file would keep its mode,
- * and changing the mode afterwards would leave the contents readable for a
- * moment. `output` must be absolute.
+ * For Linux and macOS only. Writes `contents` so that other local users cannot
+ * read them: into a new owner-only file beside `output`, which then replaces it
+ * in one step. Writing into an existing file would keep its mode, and changing
+ * the mode afterwards would leave the contents readable for a moment. Refuses a
+ * drive that does not keep the mode. Known limit: a macOS drive that is set to
+ * ignore owners still reports the mode, so this check cannot see it and other
+ * users may read the file there. `output` must be absolute.
  */
 async function writeSecretFile(output: string, contents: string): Promise<void> {
   await assertReplaceable(output);
@@ -207,6 +209,10 @@ async function writeSecretFile(output: string, contents: string): Promise<void> 
       interruption.throwIfInterrupted();
       // The umask can remove owner access from the mode passed to open.
       await handle.chmod(0o600);
+      // Some drives accept the mode and ignore it.
+      if ((await handle.stat()).mode & 0o077) {
+        throw new Error(`Refusing to write secrets in ${directory}: files there do not keep the owner-only mode 0600`);
+      }
       await assertNoInheritedAcl(directory, name);
       interruption.throwIfInterrupted();
       await handle.writeFile(contents);
