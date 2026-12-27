@@ -16,6 +16,13 @@ import type {
 const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_STORAGE_KEY = 'authfn:user-region-map';
 
+// Keep the route with the response that issued the challenge, without retaining abandoned challenges.
+const challengeCompletions = new WeakMap<AuthFnErrorEnvelope, AuthFnClient['completeTwoFactorChallenge']>();
+
+export function getRegionalChallengeCompletion(response: AuthFnErrorEnvelope) {
+  return challengeCompletions.get(response);
+}
+
 export function createAuthFnRegionalClient(
   options: AuthFnRegionalClientOptions
 ): AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient {
@@ -206,8 +213,23 @@ export function createAuthFnRegionalClient(
     identifier: string,
     operation: (client: AuthFnClient) => Promise<T>
   ): Promise<T> => {
+    const request = async (regionId: string): Promise<T> => {
+      const client = clientFor(regionId);
+      const response = await operation(client);
+      if (!response.ok && response.error.code === 'AUTHFN_2FA_REQUIRED') {
+        challengeCompletions.set(response, async (input) => {
+          const completed = await client.completeTwoFactorChallenge(input);
+          if (completed.ok && completed.data?.session?.type === 'session' && completed.data.session.id) {
+            currentRegionId = regionId;
+          }
+          return completed;
+        });
+      }
+      return response;
+    };
+
     let regionId = await regionIdForIdentifier(identifier);
-    let response = await operation(clientFor(regionId));
+    const response = await request(regionId);
     const nextRegion = regionFromMismatch(normalizeIdentifier(identifier), response, cacheTtlMs);
     if (!nextRegion || response.ok) {
       currentRegionId = regionId;
@@ -217,7 +239,7 @@ export function createAuthFnRegionalClient(
     await saveRegion(storage, cacheTtlMs, options, nextRegion, regionId);
     regionId = nextRegion.regionId;
     currentRegionId = regionId;
-    return operation(clientFor(regionId));
+    return request(regionId);
   };
 
   const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient = {

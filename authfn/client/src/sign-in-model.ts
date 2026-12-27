@@ -1,3 +1,4 @@
+import { getRegionalChallengeCompletion } from './regional-client.js';
 import type {
   AuthFnClient,
   AuthFnErrorEnvelope,
@@ -11,7 +12,12 @@ export type AuthFnSignInClient = Pick<AuthFnClient,
 type Step =
   | { kind: 'password' | 'email' | 'signed-in' }
   | { kind: 'email-code'; email: string }
-  | { kind: 'two-factor'; challengeId: string; restartAt: 'password' | 'email' };
+  | {
+    kind: 'two-factor';
+    challengeId: string;
+    restartAt: 'password' | 'email';
+    complete: AuthFnSignInClient['completeTwoFactorChallenge'];
+  };
 
 export type AuthFnSignInError =
   | 'invalid-email'
@@ -104,7 +110,12 @@ export function createAuthFnSignInModel(
       }
       if ((step.kind === 'password' || step.kind === 'email-code') && code === 'AUTHFN_2FA_REQUIRED' &&
         typeof challengeId === 'string' && challengeId.trim()) {
-        step = { kind: 'two-factor', challengeId, restartAt: step.kind === 'password' ? 'password' : 'email' };
+        step = {
+          kind: 'two-factor',
+          challengeId,
+          restartAt: step.kind === 'password' ? 'password' : 'email',
+          complete: getRegionalChallengeCompletion(result) ?? ((input) => client.completeTwoFactorChallenge(input))
+        };
         return null;
       }
       return signInError(result.error);
@@ -139,7 +150,9 @@ export function createAuthFnSignInModel(
     },
     selectMethod(method) {
       if (state.pending || step.kind === 'signed-in') return;
-      step = { kind: method === 'password' ? 'password' : 'email' };
+      const kind = method === 'password' ? 'password' : 'email';
+      if (step.kind === kind && state.error === null) return;
+      step = { kind };
       publish(false, null);
     },
     async submitPassword({ email, password }) {
@@ -169,10 +182,10 @@ export function createAuthFnSignInModel(
     },
     async submitTwoFactorCode(code) {
       if (state.pending || step.kind !== 'two-factor') return;
-      const { challengeId } = step;
+      const { challengeId, complete } = step;
       const value = code.trim();
       if (!value) return publish(false, 'missing-code');
-      await run(async () => finish(await client.completeTwoFactorChallenge({ challengeId, code: value })));
+      await run(async () => finish(await complete({ challengeId, code: value })));
     }
   };
 }

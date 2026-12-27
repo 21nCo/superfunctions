@@ -1,4 +1,4 @@
-import { createAuthFnClient, createAuthFnSignInModel, type AuthFnSession, type AuthFnSignInOptions, type AuthFnSignInState } from '@authfn/client';
+import { createAuthFnClient, createAuthFnRegionalClient, createAuthFnSignInModel, type AuthFnSession, type AuthFnSignInOptions, type AuthFnSignInState } from '@authfn/client';
 import { get } from 'svelte/store';
 import { describe, expect, it, vi } from 'vitest';
 import { createAuthFnSignInStore } from '../index.js';
@@ -25,14 +25,19 @@ const failure = (code: string, status: number, details?: Record<string, unknown>
     requestId: 'test-request'
   }, { status });
 
-function createHarness(redirect?: AuthFnSignInOptions['onRedirect']) {
+function createTransport() {
   const replies: Response[] = [];
-  const onRedirect = vi.fn(redirect);
   const fetch = vi.fn<typeof globalThis.fetch>(async () => {
     const response = replies.shift();
     if (!response) throw new Error('Missing test response');
     return response;
   });
+  return { fetch, replies };
+}
+
+function createHarness(redirect?: AuthFnSignInOptions['onRedirect']) {
+  const { fetch, replies } = createTransport();
+  const onRedirect = vi.fn(redirect);
   const client = createAuthFnClient({ baseUrl: 'https://auth.example.test/auth', fetch });
   return {
     client,
@@ -46,7 +51,7 @@ function createHarness(redirect?: AuthFnSignInOptions['onRedirect']) {
   };
 }
 
-async function openEmailCode({ store, replies }: ReturnType<typeof createHarness>) {
+async function openEmailCode({ store, replies }: Pick<ReturnType<typeof createHarness>, 'store' | 'replies'>) {
   store.selectMethod('email-otp');
   replies.push(success({ sent: true }));
   await store.requestEmailCode(email);
@@ -147,6 +152,49 @@ describe('@authfn/svelte sign-in store', () => {
     expect(onRedirect).toHaveBeenCalledExactlyOnceWith(session);
   });
 
+  it.each(['password', 'email-otp'] as const)(
+    'completes the %s challenge in the issuing region after the active region changes',
+    async (method) => {
+      const { fetch, replies } = createTransport();
+      const client = createAuthFnRegionalClient({
+        defaultRegionId: 'default',
+        resolveBaseUrl: (region) => `https://${region}.example.test/auth`,
+        storage: { get: async () => null, set: async () => {}, delete: async () => {} },
+        clientOptions: { fetch }
+      });
+      let regionAtRedirect: string | undefined;
+      const onRedirect = vi.fn(() => { regionAtRedirect = client.getCurrentRegionId(); });
+      const store = createAuthFnSignInStore(client, { onRedirect });
+      const initialRegion = () => success({ regionId: 'default', authority: 'default.example.test' });
+      if (method === 'email-otp') {
+        replies.push(initialRegion());
+        await openEmailCode({ store, replies });
+      }
+      replies.push(
+        initialRegion(),
+        failure('AUTHFN_REGION_MISMATCH', 409, { regionId: 'issuing', authority: 'issuing.example.test' }),
+        failure('AUTHFN_2FA_REQUIRED', 401, { challengeId }),
+        failure('AUTHFN_2FA_INVALID_CODE', 400, { userId: session.actorId }),
+        success({ twoFactorSatisfied: true, session })
+      );
+
+      if (method === 'password') await store.submitPassword(credentials);
+      else await store.submitEmailCode(code);
+      expect(get(store).step).toBe('two-factor');
+      client.setCurrentRegionId('other');
+      await store.submitTwoFactorCode(code);
+      expect(get(store).error).toBe('invalid-two-factor-code');
+      expect(client.getCurrentRegionId()).toBe('other');
+      await store.submitTwoFactorCode(code);
+
+      const challengeUrl = 'https://issuing.example.test/auth/2fa/challenge';
+      expect(fetch.mock.calls.slice(-2).map(([url]) => String(url))).toEqual([challengeUrl, challengeUrl]);
+      expect(get(store)).toEqual({ step: 'signed-in', pending: false, error: null });
+      expect(onRedirect).toHaveBeenCalledExactlyOnceWith(session);
+      expect(regionAtRedirect).toBe('issuing');
+    }
+  );
+
   it.each([
     { errorCode: 'AUTHFN_EMAIL_NOT_VERIFIED', status: 403, error: 'email-not-verified', step: 'password' },
     { errorCode: 'AUTHFN_RATE_LIMITED', status: 429, error: 'rate-limited', step: 'password' },
@@ -230,6 +278,20 @@ describe('@authfn/svelte sign-in store', () => {
     await store.submitTwoFactorCode(code);
     expect(requests()).toHaveLength(1);
     expect(get(store)).toEqual({ step: 'email', pending: false, error: null });
+  });
+
+  it('clears a primary-step error without republishing when a subscriber reselects that method', async () => {
+    const { client, onRedirect } = createHarness();
+    const model = createAuthFnSignInModel(client, { onRedirect });
+    await model.submitPassword({ email, password: '' });
+    const subscriber = vi.fn(() => {
+      if (subscriber.mock.calls.length < 3) model.selectMethod('password');
+    });
+    model.subscribe(subscriber);
+
+    model.selectMethod('password');
+
+    expect(subscriber).toHaveBeenCalledExactlyOnceWith({ step: 'password', pending: false, error: null });
   });
 
   it('keeps incomplete input local', async () => {
