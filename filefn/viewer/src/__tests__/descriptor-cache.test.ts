@@ -70,7 +70,8 @@ function setup(resolve = vi.fn(load)) {
   const createDescriptorCache = vi.fn((policy: CachePolicy) => createTestCache(policy, resolve));
   const resolver = createViewerResolver(client, { createDescriptorCache });
   const cache = createDescriptorCache.mock.results[0].value;
-  return { cache, client, resolve, resolver };
+  const [policy] = createDescriptorCache.mock.calls[0];
+  return { cache, client, policy, resolve, resolver };
 }
 
 describe('scoped viewer descriptor resolution', () => {
@@ -161,6 +162,26 @@ describe('scoped viewer descriptor resolution', () => {
     expect(client.resolveRenderable).toHaveBeenCalledTimes(3);
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(cache.size).toBe(1);
+    resolver.dispose();
+  });
+
+  it.each([
+    { intent: 'preview', initialScope: null },
+    { intent: 'download', initialScope: { principalId: 'principal_test', sessionGeneration: 1 } },
+  ] as const)('fences a local-preferring $intent across an authentication change', async ({ intent, initialScope }) => {
+    const { cache, client, resolver } = setup();
+    const input = { ...request, intent, preferLocal: true };
+    cache.setScope(initialScope);
+    client.resolveRenderable.mockResolvedValue(render(input));
+    const pending = [resolver.resolve(input), resolveViewerSource({ resolver, ...input })];
+
+    cache.setScope({ principalId: 'principal_other', sessionGeneration: 2 });
+
+    for (const result of pending) {
+      await expect(result).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+    }
+    expect(client.resolveRenderable.mock.calls).toEqual([[input], [input]]);
+    expect(cache.resolve).not.toHaveBeenCalled();
     resolver.dispose();
   });
 
@@ -267,6 +288,40 @@ describe('scoped viewer descriptor resolution', () => {
     expect(readDescriptor).toHaveBeenCalledOnce();
     expect(await resolver.resolve(request)).toEqual(valid);
     expect(resolve).toHaveBeenCalledTimes(2);
+    resolver.dispose();
+  });
+
+  it('passes through ordinary reads of the loader metadata and preserves its own keys', async () => {
+    const { policy, resolver } = setup();
+    const readBinding = vi.fn(() => ({ principalId: 'principal_test' }));
+    const expiresAt = new Date('2030-01-01T00:00:00Z');
+    const response = {
+      descriptor: render(request),
+      get authenticatedScope() { return readBinding.call(this); },
+      expiresAt,
+      ttlMs: 1000,
+    };
+    Object.defineProperty(response, 'authenticatedScope', { enumerable: false });
+    const readMetadata = vi.fn(Reflect.get);
+    const extra = Symbol('unexpected wrapper field');
+    const original = new Proxy(response, {
+      get: readMetadata,
+      ownKeys: (target) => [...Reflect.ownKeys(target), extra],
+    });
+    const wrapped = policy.wrapLoader(() => original);
+
+    const result = await wrapped(request);
+    expect(Reflect.ownKeys(result)).toEqual(Reflect.ownKeys(original));
+    expect(Object.keys(result)).toEqual(Object.keys(original));
+    expect(result.descriptor).toEqual(render(request));
+    expect(result.authenticatedScope).toEqual({ principalId: 'principal_test' });
+    expect(result.expiresAt).toBe(expiresAt);
+    expect(result.ttlMs).toBe(1000);
+    expect(readBinding).toHaveBeenCalledOnce();
+    expect(readBinding.mock.contexts[0]).toBe(original);
+    for (const key of ['authenticatedScope', 'expiresAt', 'ttlMs']) {
+      expect(readMetadata).toHaveBeenCalledWith(response, key, original);
+    }
     resolver.dispose();
   });
 

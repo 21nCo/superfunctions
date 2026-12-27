@@ -144,8 +144,8 @@ function validateRemoteDescriptor(value: unknown): RenderDescriptor {
   return { ...descriptor, source };
 }
 
-function usesDescriptorCache(input: RenderRequest): input is RenderRequest & ScopedViewerRequest {
-  return !input.preferLocal && (input.intent === 'preview' || input.intent === 'download');
+function isScopedViewerRequest(input: RenderRequest): input is RenderRequest & ScopedViewerRequest {
+  return input.intent === 'preview' || input.intent === 'download';
 }
 
 function checkDescriptorRequest(descriptor: RenderDescriptor, request: ScopedViewerRequest): void {
@@ -164,13 +164,21 @@ export function createViewerResolver(
     shouldCache: (descriptor) => descriptor.state === 'ready' && descriptor.source.mode !== 'placeholder',
     wrapLoader: (load) => async (request) => {
       const response = await load(request);
-      const fields = Object.getOwnPropertyDescriptors(response);
+      // Match the key set the cache checks, including keys reported by a proxy.
+      const fields: PropertyDescriptorMap = Object.fromEntries(Reflect.ownKeys(response).map((key) => [
+        key, Object.getOwnPropertyDescriptor(response, key) ?? { value: undefined },
+      ]));
       if (!Object.hasOwn(fields, 'descriptor')) {
         throw new TypeError('A scoped viewer loader must return its own descriptor field');
       }
       const descriptor = { ...response.descriptor };
       checkDescriptorRequest(descriptor, request);
-      // Keep the wrapper's own fields for the cache's binding and expiry checks.
+      // Keep all own keys for the cache's shape check and read metadata through the original response.
+      for (const key of ['authenticatedScope', 'expiresAt', 'ttlMs'] as const) {
+        if (!Object.hasOwn(fields, key)) continue;
+        const { enumerable, configurable } = fields[key];
+        fields[key] = { enumerable, configurable, get: () => Reflect.get(response, key) };
+      }
       return Object.defineProperties({}, {
         ...fields,
         descriptor: { value: descriptor, enumerable: fields.descriptor.enumerable },
@@ -188,7 +196,7 @@ export function createViewerResolver(
   function begin(input: RenderRequest): ViewerResolution {
     assertActive();
     const activeCache = cache;
-    if (!activeCache || !usesDescriptorCache(input)) {
+    if (!activeCache || !isScopedViewerRequest(input)) {
       return { descriptor: client.resolveRenderable(input), checkDelivery: assertActive };
     }
 
@@ -197,7 +205,8 @@ export function createViewerResolver(
     assertActive();
     const generation = activeCache.generation;
     const { fileId, versionId, intent } = input;
-    const request = hasScope ? { fileId, versionId, intent } : null;
+    // The client can fall back to a remote descriptor even when it prefers a local file.
+    const request = hasScope && !input.preferLocal ? { fileId, versionId, intent } : null;
     return {
       descriptor: request ? activeCache.resolve(request) : client.resolveRenderable(input),
       checkDelivery(descriptor) {
