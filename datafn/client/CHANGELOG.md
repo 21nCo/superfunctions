@@ -11,6 +11,10 @@
   with a local copy and shows both counts. `writeRequestCounts` adds the counts
   to a JSON report that test workers can share. The main entry does not load it
   (DATA-222).
+- `IndexedDbStorageAdapter.probeNamespace(baseDbName, namespace)` tells whether
+  the database of a namespace already exists, without opening or creating it. It
+  returns `"present"`, `"absent"`, or `"unsupported"` when the host cannot list
+  its databases (DATA-66).
 
 ### Changed
 
