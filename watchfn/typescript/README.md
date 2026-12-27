@@ -181,7 +181,7 @@ await bugReports.stop();
 - The generated delivery tables store reports and their issue links as ASCII chunks so MySQL's default character set preserves them.
 - `POST /issues/status` takes `{ app, reportId }` and answers with `target`, `state` (`pending`, `processing`, `reconciliation` or `linked`), `issueId` and `issueUrl`. An unknown report answers 404.
 - A route's `client` is a BotFn `GitHubClient` or `LinearClient`, or any object with the same `request` method. For Linear, `project` is the team ID. With several routes for one app, a report selects one with `integration: { target, project }`.
-- For the BotFn GitHub client on `dev`, configure `privateKey` as base64-encoded PKCS#8 DER before accepting reports. Convert a GitHub-downloaded PKCS#1 PEM locally and keep the converted value in the same secret store as the original.
+- For the BotFn GitHub client on `dev`, configure `privateKey` as base64-encoded PKCS#8 DER. Convert a GitHub-downloaded PKCS#1 PEM locally and keep the converted value in the same secret store as the original. Before accepting or claiming a report for a GitHub route, each server checks the route through a read-only issue request and caches a successful check. If the check fails, intake returns 503 without storing the batch and workers leave pending reports available for a working client.
 - Several servers may share one database: each report is claimed by one worker. If a create fails, times out or loses its response, the report moves to `reconciliation` and is never created again automatically. `reconcileBugIssue` checks the issue's repository or team, its URL and the report marker before linking it.
 - If the report text contains an `@`, all of it is written into the GitHub issue body as a code block, so nobody is notified.
 - The issue includes the reporter's title, description, steps, severity and tags. The rest of the envelope, including person, session and diagnostic details, stays in storage. Redaction of the reporter's text is the reporting client's job.
@@ -193,4 +193,4 @@ Ported from `watchfn/typescript` in `21nCo/super-functions.next` at `523c66ae8cf
 
 The package version is no longer tied to `@memoryfn/core`, which has stopped declaring an optional peer on `@watchfn/core`. Version `0.0.3` on the npm registry is the old `next` build with a different API. Before publishing this package, bump its version.
 
-`@superfunctions/db` is an optional peer at `^0.3.2 || ^0.4.0 || ^0.5.0`. Its SQL adapters expose `rawSql` starting in 0.3.2. You need it only for `@watchfn/core/sqlite` and `@watchfn/core/bug-reports`.
+`@superfunctions/db` is an optional peer at `^0.3.3 || ^0.4.0 || ^0.5.0`. Issue delivery relies on the affected-row counts fixed in 0.3.3. You need it only for `@watchfn/core/sqlite` and `@watchfn/core/bug-reports`.

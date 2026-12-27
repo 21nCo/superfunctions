@@ -47,6 +47,11 @@ export function githubIssuePathMatches(project: string, pathname: string, issueI
 
 const githubPath = (route: BotFnIssueRoute) => `/repos/${route.project.split("/").map(encodeURIComponent).join("/")}/issues`;
 
+/** Run the client's authentication flow without creating an issue. */
+export async function checkGitHubIssueAccess(route: Extract<BotFnIssueRoute, { target: "github" }>, signal: AbortSignal): Promise<void> {
+  await route.client.request(`${githubPath(route)}?per_page=1`, { method: "GET", signal, redirect: "error" });
+}
+
 /** Parses a provider's issue URL and refuses anything but a plain link on `origin`. */
 function issueUrl(value: unknown, origin: string): URL {
   const url = new URL(String(value));

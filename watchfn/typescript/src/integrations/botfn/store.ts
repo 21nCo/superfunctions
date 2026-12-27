@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { wrapWithSchema, type Adapter, type WhereClause } from "@superfunctions/db";
 import { bugReportSchema, canonicalJson, type BugReport } from "../../core/bug-report.js";
 import { decodeEnvelope, decodeIdentity, encodeEnvelope, encodeIdentity, type StoredEnvelope } from "./payload.js";
-import { createBotFnIssue, issueBody, MAX_GITHUB_BODY_LENGTH, verifyBotFnIssue } from "./provider.js";
+import { checkGitHubIssueAccess, createBotFnIssue, issueBody, MAX_GITHUB_BODY_LENGTH, verifyBotFnIssue } from "./provider.js";
 import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getSchema } from "./schema.js";
 import {
   BugIssueConflictError,
@@ -37,6 +37,7 @@ export class BotFnBugIssues {
   private readonly namespace: string;
   private readonly namespaceKey: string;
   private readonly routes = new Map<string, BotFnIssueRoute>();
+  private readonly githubChecks = new Map<BotFnIssueRoute, Promise<void>>();
   private readonly timeoutMs: number;
   private readonly leaseMs: number;
   private active?: Promise<{ processed: number }>;
@@ -130,6 +131,20 @@ export class BotFnBugIssues {
     return routes[0];
   }
 
+  private async checkRoute(route: BotFnIssueRoute): Promise<void> {
+    if (route.target !== "github") return;
+    let check = this.githubChecks.get(route);
+    if (!check) {
+      check = this.timed((signal) => checkGitHubIssueAccess(route, signal)).catch((error: unknown) => {
+        // A failed read is safe to retry. Only successful checks are kept.
+        this.githubChecks.delete(route);
+        throw error;
+      });
+      this.githubChecks.set(route, check);
+    }
+    await check;
+  }
+
   /**
    * Stores a batch's validated reports in one transaction. A conflict with stored,
    * co-batched or concurrently committed content rolls back every report of the
@@ -151,6 +166,8 @@ export class BotFnBugIssues {
       seen.set(id, fingerprint);
       return { columns: encodeEnvelope(event), ref, id, fingerprint, route };
     });
+    // Finish validating the entire batch before authenticating or opening a transaction.
+    for (const route of new Set(items.map((item) => item.route))) await this.checkRoute(route);
     const write = () =>
       this.database.transaction(async (tx) => {
         const now = BigInt(Date.now());
@@ -233,6 +250,9 @@ export class BotFnBugIssues {
       return null;
     }
     if (row.state !== "pending") return null;
+    const route = this.routes.get(row.routeKey);
+    // An intake process and a worker may use different credentials for the same route.
+    if (route && !(await this.checkRoute(route).then(() => true, () => false))) return null;
     const next = { state: "processing" as const, attempts: row.attempts + 1, leaseToken: randomUUID(), leaseExpiresAt: Date.now() + this.leaseMs };
     return (await this.cas(row, { ...next, leaseExpiresAt: BigInt(next.leaseExpiresAt) })) ? { ...row, ...next, revision: row.revision + 1 } : null;
   }

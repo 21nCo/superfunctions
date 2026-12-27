@@ -1,4 +1,5 @@
 import { generateKeyPairSync, verify, webcrypto, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -15,6 +16,14 @@ import { bug, cleanup, linkedIssue, readBody, ref, runCleanups, serve, setupDeli
 afterEach(async () => {
   vi.unstubAllGlobals();
   await runCleanups();
+});
+
+it("declares an optional database peer with reliable Kysely affected-row counts", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  expect(manifest).toMatchObject({
+    peerDependencies: { "@superfunctions/db": "^0.3.3 || ^0.4.0 || ^0.5.0" },
+    peerDependenciesMeta: { "@superfunctions/db": { optional: true } },
+  });
 });
 
 function connect(path: string, safeIntegers = false) {
@@ -112,6 +121,31 @@ function routeProviders(origins: Record<string, string>) {
   });
 }
 
+it("refuses intake with an unusable GitHub App signing key and accepts a resend after correction", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const provider = await serve(async (request, response) => {
+    if (request.url === "/app/installations/456/access_tokens") return reply(response, { token: "test-installation-token" });
+    if (request.method === "GET" && request.url === "/repos/acme/bugs/issues") return reply(response, []);
+    return reply(response, {}, 404);
+  });
+  routeProviders({ "https://api.github.com": provider });
+  const { db, adapter } = await databaseFile();
+  await migrate(db);
+  const setupWithKey = (key: string) => setupDelivery({
+    database: adapter,
+    routes: [{ app: "web", target: "github", project: "acme/bugs", client: new GitHubClient({ appId: "123", installationId: "456", privateKey: key }) }],
+  });
+  const invalid = await setupWithKey(privateKey.export({ type: "pkcs1", format: "pem" }).toString());
+  expect((await invalid.ingest([track, bug()])).status).toBe(503);
+  expect([await invalid.envelopes(), await invalid.issues(), await invalid.events()]).toEqual([[], [], []]);
+
+  const corrected = await setupWithKey(clientKey(privateKey));
+  expect((await corrected.ingest([track, bug()])).status).toBe(202);
+  expect(await invalid.bugReports.processBugIssues()).toEqual({ processed: 0 });
+  expect(await corrected.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "pending", attempts: 0 });
+  expect(await corrected.envelopes()).toEqual([bug()]);
+});
+
 it("delivers through the real BotFn GitHub App and Linear clients and keeps the links across a reopen", async () => {
   const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const calls = { tokens: 0, github: 0, linear: 0 };
@@ -124,9 +158,10 @@ it("delivers through the real BotFn GitHub App and Linear clients and keeps the 
       return reply(response, { token: "test-installation-token" });
     }
     if (request.url === "/github/repos/acme/bugs/issues") {
+      expect(request.headers.authorization).toBe("token test-installation-token");
+      if (request.method === "GET") return reply(response, []);
       calls.github += 1;
       expect(request.method).toBe("POST");
-      expect(request.headers.authorization).toBe("token test-installation-token");
       const input = JSON.parse((await readBody(request)).toString());
       expect(input.body).toContain("watchfn-bug:");
       expect(input.body).not.toContain("not for provider");
@@ -157,7 +192,7 @@ it("delivers through the real BotFn GitHub App and Linear clients and keeps the 
   await migrate(file.db);
   const intake = await setupDelivery({ database: file.adapter, routes });
   expect((await intake.ingest([bug("gh"), bug("linear", "mobile")])).status).toBe(202);
-  expect(calls).toEqual({ tokens: 0, github: 0, linear: 0 });
+  expect(calls).toEqual({ tokens: 1, github: 0, linear: 0 });
   await intake.bugReports.stop();
   await file.db.destroy();
 
@@ -194,6 +229,7 @@ it("rolls back a failed intake, fences two workers and recovers an unknown outco
   let issueBody = "";
   let repository = "other/repo";
   const provider = await serve(async (request, response) => {
+    if (request.method === "GET" && request.url === "/repos/acme/bugs/issues") return reply(response, []);
     if (request.method === "POST" && request.url === "/repos/acme/bugs/issues") {
       creates += 1;
       issueBody = JSON.parse((await readBody(request)).toString()).body;

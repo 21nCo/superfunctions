@@ -16,7 +16,7 @@ import { createMemoryStorage, createWatch, type StorageAdapter } from "../src/in
 import { createSqliteStorage } from "../src/sqlite";
 import type { BugReport } from "../src/core/bug-report";
 import { issueBody } from "../src/integrations/botfn/provider";
-import { AUTH, bug, cleanup, gate, githubClient, linkedIssue, post, ref, runCleanups, serveWatch, setupDelivery, setupWithoutDelivery, track, type Setup } from "./bug-report-helpers";
+import { AUTH, bug, cleanup, gate, githubClient, githubRoute, linkedIssue, post, ref, runCleanups, serveWatch, setupDelivery, setupWithoutDelivery, track, type Setup } from "./bug-report-helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -219,7 +219,7 @@ describe("with delivery", () => {
     const integration = { target: "github", project: "acme/bugs", ...linkedIssue };
     const app = charset === "ascii" ? "web🎉" : ref.app;
     const reportId = charset === "ascii" ? "report-é" : ref.reportId;
-    const setup = await setupDelivery({ database, routes: [{ app, target: "github", project: "acme/bugs", client: githubClient() }] });
+    const setup = await setupDelivery({ database, routes: [githubRoute(githubClient().request, "acme/bugs", app)] });
     const report = { integration: { target: "github" }, ...bug(reportId, app), context: { text: "" } };
     const remaining = size - Buffer.byteLength(JSON.stringify(report));
     // For UTF-8, keep the four-byte character across the old TEXT split after linking.
@@ -311,7 +311,7 @@ describe("with delivery", () => {
     const request = vi.fn(async () => {
       throw new Error("connection lost after the remote commit");
     });
-    const setup = await setupDelivery({ routes: [{ app: "web", target: "github", project: "acme/bugs", client: { request } }] });
+    const setup = await setupDelivery({ routes: [githubRoute(request)] });
     await setup.ingest(bug());
     await setup.bugReports.processBugIssues();
     await setup.ingest(bug());

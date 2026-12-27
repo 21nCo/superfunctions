@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import type { Adapter } from "@superfunctions/db";
 import { vi } from "vitest";
-import { createBugReports, BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, type BugReportDelivery, type BugReports } from "../src/bug-reports";
+import { createBugReports, BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, type BotFnGitHubClient, type BotFnIssueRoute, type BugReportDelivery, type BugReports } from "../src/bug-reports";
 import { createWatchRouter } from "../src/http";
 import { createMemoryStorage, createWatch, type StorageAdapter, type Watch } from "../src/index";
 import { decodeEnvelope, decodeIdentity, type StoredEnvelope } from "../src/integrations/botfn/payload";
@@ -44,6 +44,14 @@ export const githubClient = () => ({
 });
 export const linkedIssue = { issueId: "7", issueUrl: "https://github.com/acme/bugs/issues/7" };
 
+/** Model a healthy signing setup without counting the read as a create or reconciliation. */
+export function githubRoute(request: BotFnGitHubClient["request"], project = "acme/bugs", app = "web"): BotFnIssueRoute {
+  return {
+    app, target: "github", project,
+    client: { request: (path, options) => options?.method === "GET" && path.endsWith("/issues?per_page=1") ? Promise.resolve([] as any) : request(path, options) },
+  };
+}
+
 export interface Setup {
   watch: Watch;
   bugReports: BugReports;
@@ -77,7 +85,7 @@ export const setupWithoutDelivery = (storage: StorageAdapter = createMemoryStora
 export async function setupDelivery(options: Partial<BugReportDelivery> = {}) {
   const database = options.database ?? memoryAdapter();
   const client = githubClient();
-  const delivery: BugReportDelivery = { namespace: "tenant-1", routes: [{ app: "web", target: "github", project: "acme/bugs", client }], ...options, database };
+  const delivery: BugReportDelivery = { namespace: "tenant-1", routes: [githubRoute(client.request)], ...options, database };
   return { ...(await start(createBugReports({ delivery }), createMemoryStorage())), database, client, ...stored(database) };
 }
 

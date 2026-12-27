@@ -2,14 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, BugIssueValidationError, createBugReports, type BotFnIssueRoute } from "../../src/bug-reports";
 import { createBotFnIssue, issueBody, verifyBotFnIssue } from "../../src/integrations/botfn/provider";
-import { bug, cleanup, gate, linkedIssue, ref, runCleanups, setupDelivery, stored, track } from "../bug-report-helpers";
+import { bug, cleanup, gate, githubRoute, linkedIssue, ref, runCleanups, setupDelivery, stored, track } from "../bug-report-helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
   await runCleanups();
 });
 
-const github = (request: any, project = "acme/bugs"): BotFnIssueRoute[] => [{ app: "web", target: "github", project, client: { request } }];
+const github = (request: any, project = "acme/bugs"): BotFnIssueRoute[] => [githubRoute(request, project)];
 const signal = () => new AbortController().signal;
 const ids = async (rows: Promise<Array<{ id?: string; reportId?: string }>>, key: "id" | "reportId" = "id") => (await rows).map((row) => row[key]).sort();
 
