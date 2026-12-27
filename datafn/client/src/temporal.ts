@@ -86,7 +86,7 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   knownTimezoneChanges(): readonly DatafnTimezoneChangeRecord[] | undefined;
   /** Follows writes and syncs that can change the timezone changes. */
   handleEvent(event: DatafnEvent): void;
-  /** Lets go of the changes this client wrote, after its storage was cleared. */
+  /** Lets go of the changes this client wrote or loaded, after its storage was cleared. */
   forgetWrites(): void;
 } {
   let cachedChanges: DatafnTimezoneChangeRecord[] = [];
@@ -98,6 +98,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   let startedLoads = 0;
   // The load whose answer is kept; 0 while none has succeeded.
   let keptLoad = 0;
+  // The last load started before storage was cleared: up to it, answers may hold cleared rows.
+  let discardedLoads = 0;
   let changesWait: Promise<void> | undefined;
   // Changes this client has recorded, with the last load started before: its answer may lack them.
   const writtenChanges = new Map<string, { record: DatafnTimezoneChangeRecord; load: number }>();
@@ -158,7 +160,7 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
       select: ["id", "timezone", "effectiveFrom", "recordedAt", "source"],
       sort: ["effectiveFrom:asc"],
     } as any)) as { data?: Record<string, unknown>[] };
-    if (load > keptLoad) {
+    if (load > keptLoad && load > discardedLoads) {
       keptLoad = load;
       serverChanges = normalizeChanges(result.data ?? [])
         .filter(({ id }) => (deletedChanges.get(id) ?? 0) < load);
@@ -196,8 +198,10 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
         return { isComplete: false, changes: [] };
       });
       if (mayLoad && !stored.isComplete && !keptLoad) {
-        mayLoad = false;
+        const discarded = discardedLoads;
         await (changesWait ??= loadWithinLimit());
+        // Once, unless a clear discarded that load.
+        mayLoad = discarded !== discardedLoads;
       } else if (version === changesVersion) {
         cachedChanges = mergeKnownChanges(stored);
         hasReadChanges = true;
@@ -233,7 +237,11 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
     pendingWrites.clear();
     writtenChanges.clear();
     awaitedChanges.clear();
-    // The next query loads again, which brings those the server has.
+    // While the table loads, an answer also has the rows storage had. The next
+    // query loads again, which brings those the server has.
+    serverChanges = [];
+    discardedLoads = startedLoads;
+    changesWait = undefined;
     keptLoad = 0;
     readChangesAgain();
   };
@@ -243,9 +251,10 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
     const limit = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, CHANGES_WAIT_MS);
     });
+    const discarded = discardedLoads;
     const settle = () => {
       clearTimeout(timer);
-      changesWait = undefined;
+      if (discarded === discardedLoads) changesWait = undefined;
     };
     await Promise.race([loadServerChanges().then(settle, settle), limit]);
   };

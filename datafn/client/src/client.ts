@@ -602,6 +602,12 @@ type ClientLifecycle = {
   onTimezonesChanged?: () => void;
 };
 
+/** Whether a sync event tells that offline edits of timezone changes were repaired. */
+function isTimezoneRepair(context: unknown): boolean {
+  const { phase, resources } = (context ?? {}) as { phase?: unknown; resources?: unknown };
+  return phase === "reconcile" && Array.isArray(resources) && resources.includes(TIMEZONE_CHANGE_RESOURCE_NAME);
+}
+
 /** Builds a one-shot client used by the context-switching facade. */
 /** How many live clients use each storage adapter, so only the last one closes it. */
 const storageUsers = new WeakMap<object, number>();
@@ -1659,6 +1665,9 @@ function _buildRawClient<S extends DatafnSchema>(
       ) {
         // Every date is read in these. Other tabs follow it as a delete of the row.
         crossTabRelay!.broadcast({ ...event, type: "mutation_applied" });
+      } else if (event.type === "sync_applied" && isTimezoneRepair(event.context)) {
+        // The server's row may be back after such a delete.
+        crossTabRelay!.broadcast({ ...event, type: "mutation_applied", resource: TIMEZONE_CHANGE_RESOURCE_NAME });
       }
     });
   }

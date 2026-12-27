@@ -2291,14 +2291,20 @@ export class SyncEngine {
         }
         const updates: ChangelogUpdate[] = [];
         const refusedTimezones: DatafnChangelogEntry[] = [];
+        const laterEdits = async (entry: DatafnChangelogEntry) => (await this.readOutbox()).filter((later) =>
+          later.seq > entry.seq && targetKey(later) === targetKey(entry) && !later.settled && !later.repairPending);
         for (const entry of await liveBatch()) {
           const id = getChangelogMutationId(entry);
           if (!id || settled.has(id) || refused.has(id)) continue;
           const error = errors.get(id);
-          const isRefusedTimezone = error?.retryable === false && entry.mutation.resource === TIMEZONE_CHANGE_RESOURCE_NAME;
           const deletes = compacted.replacingDeleteIdsByMutationId.get(id) ?? [];
           const successors = compacted.supersedingWriteIdsByMutationId.get(id) ?? [];
           const superseded = [...deletes, ...successors].some((successor) => applied.has(successor));
+          const isRefusedTimezone = error?.retryable === false && !applied.has(id) && !superseded &&
+            entry.mutation.resource === TIMEZONE_CHANGE_RESOURCE_NAME;
+          if (isRefusedTimezone && ["insert", "merge", "replace"].includes(entry.mutation.operation as string)) {
+            refusedTimezones.push(entry);
+          }
           const cutoffIds = (candidate: string) => errors.get(candidate)?.retryable === false &&
             errors.get(candidate)?.message?.endsWith(LEGACY_RECEIPT_CUTOFF);
           if (applied.has(id) || superseded) {
@@ -2309,8 +2315,10 @@ export class SyncEngine {
               (entry.mutation.operation === "delete" && error?.retryable !== false &&
                 batchPending.some((later) => later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
                   applied.has(getChangelogMutationId(later)))) ||
-              // Only the server can tell which timezone change it has after a conflict or a refused edit.
-              (isRefusedTimezone && (error.code === "CONFLICT" || entry.mutation.operation !== "insert"))) {
+              // Only the server can tell which timezone change it has after a conflict or a refused edit,
+              // and a later edit may hold just some fields: it waits until the server's row is back.
+              (isRefusedTimezone && (error.code === "CONFLICT" || entry.mutation.operation !== "insert" ||
+                (await laterEdits(entry)).length > 0))) {
             // Preserve ambiguous compacted writes for repair. Replaying them
             // could resurrect a deleted record or delete a confirmed recreate.
             refused.add(id);
@@ -2319,19 +2327,16 @@ export class SyncEngine {
           } else if (error?.retryable === false) {
             settled.add(id);
             updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
-            if (isRefusedTimezone) refusedTimezones.push(entry);
           }
         }
-        // Every date is read in the stored timezone changes, so a refused one may not stay.
-        // First, as a settled entry is not looked at again after a restart.
+        // Every date is read in the stored timezone changes, so a refused one may not stay, not even
+        // until a repair has read the server's. First, as a settled entry is not looked at again
+        // after a restart.
         const refusedIds = refusedTimezones.map(({ mutation }) => mutation.id as string);
         for (const entry of refusedTimezones) {
           await this.storage.deleteRecord(TIMEZONE_CHANGE_RESOURCE_NAME, entry.mutation.id as string);
           // Later edits of it, made while the request was under way, are still to be sent.
-          for (const later of await this.readOutbox()) {
-            if (later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
-                !later.settled && !later.repairPending && !later.staging) await this.reapplyEdit(later);
-          }
+          for (const later of await laterEdits(entry)) if (!later.staging) await this.reapplyEdit(later);
         }
         await this.updateOutbox(updates);
         await this.clearSettledPrefix();
