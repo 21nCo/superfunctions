@@ -3272,15 +3272,19 @@ describe('upload completion fencing (FILE-19)', () => {
     /** A unique-enforcing db whose next files or fileVersions insert can be failed once. */
     function failableDb() {
       const shared = createUniqueEnforcingDb({});
-      let failModel: string | undefined;
+      let failure: { model: string; error?: Error } | undefined;
       const database = {
         ...shared,
         async create(params: Parameters<Adapter['create']>[0]) {
-          if (params.model === failModel) { failModel = undefined; throw new Error(`${params.model} insert failed`); }
+          if (failure?.model === params.model) {
+            const error = failure.error ?? new Error(`${params.model} insert failed`);
+            failure = undefined;
+            throw error;
+          }
           return shared.create(params);
         },
       } as Adapter;
-      return { shared, database, failNext: (model: string) => { failModel = model; } };
+      return { shared, database, failNext: (model: string, error?: Error) => { failure = { model, error }; } };
     }
     const currentOf = async (db: Adapter) => (await fileRows(db, CLIENT_ID))[0]?.currentVersionId;
     const sessionVersion = async (db: Adapter, id: string) => ((await rawSession(db, id)) as unknown as { completionVersionId: string }).completionVersionId;
@@ -3336,7 +3340,7 @@ describe('upload completion fencing (FILE-19)', () => {
         const v0 = await sessionVersion(shared, original.uploadSessionId);
         const rival1 = await p0.stage('user_a', CLIENT_ID, 'rival-1');
         const rival2 = await p0.stage('user_a', CLIENT_ID, 'rival-2');
-        failNext('files');
+        failNext('files', Object.assign(new Error('files insert failed'), { code: 'ADAPTER_DUPLICATE_KEY' }));
         await expect(original.complete()).rejects.toThrow('files insert failed');
         const claimC = (await rawSession(shared, original.uploadSessionId))!.completionClaim;
         expect((await rawSession(shared, original.uploadSessionId))!.status).toBe('publishing');
