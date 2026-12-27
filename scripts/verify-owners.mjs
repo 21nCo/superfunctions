@@ -936,8 +936,30 @@ export function repoFromEnv(env = process.env) {
   return env.OWNERS_REPO;
 }
 
-/** Disagreements between a checkout's manifests and its tree; `repo` defaults to the checkout's semantics. */
-export function verifyOwners({ root = REPO_ROOT, repo } = {}) {
+/**
+ * One diagnostic as one CI log line. A tracked path may hold a line break or runner command syntax, and the runner
+ * reads `::command::` at the start of a line (after spaces) and `##[command]` anywhere in it, so both are escaped.
+ */
+function logLine(message) {
+  return escapeControlCharacters(message).replace(/^(\s*):(?=:)/, "$1\\u003a").replaceAll("##[", "#\\u0023[");
+}
+
+/**
+ * Disagreements between a checkout's manifests and its tree; `repo` defaults to the checkout's semantics. Messages,
+ * returned or thrown, are log lines: a failing test prints them to the CI log just as the command line does.
+ * findOwnershipErrors returns them unescaped.
+ */
+export function verifyOwners(options) {
+  try {
+    return findCheckoutErrors(options).map(logLine);
+  } catch (error) {
+    // A new error, because the original's stack and details repeat the unescaped text.
+    const message = logLine(error.message);
+    throw error instanceof OwnersError ? new OwnersError(error.code, message) : new Error(message);
+  }
+}
+
+function findCheckoutErrors({ root = REPO_ROOT, repo } = {}) {
   const owners = loadOwners({ root });
   repo ??= owners.defaultRepo;
   if (!REPOS.includes(repo)) throw new OwnersError("invalid-repo", `--repo must be "public" or "next", not ${JSON.stringify(repo)}`, { repo });
@@ -967,14 +989,6 @@ function parseArgs(argv) {
   return options;
 }
 
-/**
- * One diagnostic as one CI log line. A tracked path may hold a line break or runner command syntax, and the runner
- * reads `::command::` at the start of a line (after spaces) and `##[command]` anywhere in it, so both are escaped.
- */
-function logLine(message) {
-  return escapeControlCharacters(message).replace(/^(\s*):(?=:)/, "$1\\u003a").replaceAll("##[", "#\\u0023[");
-}
-
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let errors;
   try {
@@ -987,7 +1001,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   if (errors.length > 0) {
     console.error(`Ownership manifest and tree disagree (${errors.length}):`);
-    for (const message of errors) console.error(logLine(`  ${message}`));
+    for (const message of errors) console.error(`  ${message}`);
     process.exit(1);
   }
   console.log("Ownership manifests match the tree.");

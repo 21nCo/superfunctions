@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST } from "./owners.mjs";
+import { inspect } from "node:util";
+import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST, loadOwners } from "./owners.mjs";
 import { gitBinary } from "./verify-package-lockfiles.mjs";
 import {
   REPOSITORY_GUARD,
@@ -13,6 +14,7 @@ import {
   REUSABLE_WORKFLOW_GUARD,
   REUSABLE_WORKFLOW_GUARD_ALWAYS,
   SHARED_WORKFLOWS,
+  findOwnershipErrors,
   hasRepositoryGuard,
   pyprojectName,
   repoFromEnv,
@@ -145,6 +147,30 @@ test("a tracked path cannot put a runner command into the log (SFNS-522)", (t) =
   const missingRoot = run("/nope\n::error::forged");
   assert.equal(missingRoot.status, 1);
   assert.match(missingRoot.stderr, /^error \(manifest-not-found\): [^\n]*\/nope\\u000a::error::forged[^\n]*\n$/);
+});
+
+test("verifyOwners reports log lines, so a failing test cannot print a runner command (SFNS-522)", (t) => {
+  const owners = manifest();
+  owners.paths[".depot"] = "public";
+  const file = ".depot/workflows/next-a\n##[error]forged.yml";
+  const reason = "next-*.yml Depot workflows are next-owned and must not be tracked in the public repository";
+  assert.deepEqual(verifyOwners({ root: fixture(t, { owners, files: { [file]: "name: Next\n" } }), repo: "public" }), [
+    `.depot/workflows/next-a\\u000a#\\u0023[error]forged.yml: ${reason}`,
+  ]);
+  const raw = findOwnershipErrors({ owners: loadOwners(), repo: "public", files: [file], releases: [], python: [] });
+  assert.ok(raw.includes(`${file}: ${reason}`));
+
+  const unreadable = fixture(t, { files: { "datafn/a\n##[error]forged/pyproject.toml": '[project]\nversion = "1"\n' } });
+  assert.throws(
+    () => verifyOwners({ root: unreadable, repo: "public" }),
+    (error) => {
+      assert.ok(error instanceof OwnersError);
+      assert.equal(error.code, "unreadable-pyproject");
+      assert.ok(error.message.startsWith("datafn/a\\u000a#\\u0023[error]forged/pyproject.toml: "), error.message);
+      assert.ok(!inspect(error).includes("##["));
+      return true;
+    },
+  );
 });
 
 test("a release whose path belongs to another owner fails", (t) => {
