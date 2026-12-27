@@ -128,9 +128,10 @@ function registryOf(names: readonly string[], known: readonly string[]): Credent
  * The registry's collect-then-scrub over one exchange: everything is collected first, then each field is emitted by
  * its own pass and the echo is scrubbed. A source the registry reports incomplete (it throws) keeps what it collected.
  *
- * The report boundary is not on dev, so with `report` its rule is the one the source's own `engineReport` helper
- * states: a collector that throws, a header map that is not all text, or a hop without its URL or Location withholds
- * every emitted field. What is withheld depends on the exchange alone, never on what the case expects.
+ * In report mode, a collector that throws, an incomplete header map, or a redirect missing its URL or Location
+ * triggers the source helper's withholding rule. The request URL, response body, and both fields of each redirect
+ * receive the marker even when missing. An absent request body, header map, exchange URL, response URL, sibling
+ * error, or echo remains absent.
  */
 function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, names: readonly string[], report = false): Record<string, unknown> {
   const { url, request, response, diagnostics = [], siblingError, echo } = exchange;
@@ -178,10 +179,19 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
     complete,
     emitted: exchange.emit === undefined ? undefined : withheld ? WITHHELD : redactBodyIn(exchange.emit, ctx, "application/json"),
     url: link(url),
-    request: request && { url: link(requestUrl), headers: fields(request.headers, requestUrl), body: body(request.body, request.headers) },
+    request: request && {
+      url: withheld ? WITHHELD : link(requestUrl),
+      headers: fields(request.headers, requestUrl),
+      body: body(request.body, request.headers),
+    },
     response: response && {
-      url: link(response.url), headers: fields(response.headers, finalUrl(requestUrl, response.redirects ?? [])), body: body(response.body, response.headers),
-      redirects: response.redirects?.map((hop) => ({ url: link(hop.url), location: link(hop.location, hop.url) })),
+      url: link(response.url),
+      headers: fields(response.headers, finalUrl(requestUrl, response.redirects ?? [])),
+      body: withheld ? WITHHELD : body(response.body, response.headers),
+      redirects: response.redirects?.map((hop) => ({
+        url: withheld ? WITHHELD : link(hop.url),
+        location: withheld ? WITHHELD : link(hop.location, hop.url),
+      })),
     },
     diagnostics: diagnostics.map(diagnostic),
     sibling: siblingError === undefined ? undefined : { error: diagnostic(siblingError) },

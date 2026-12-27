@@ -114,9 +114,12 @@ describe("ApiFn corpus cases", () => {
     expect(await parsed(["custom-count", value])).toEqual(["custom-count", "[REDACTED]"]);
   });
 
-  it("withholds present report fields, preserves missing fields, and accepts a withheld body for a within check", async () => {
-    const redirects = [{ status: 302, location: "/next" }];
-    const input = { request: {}, response: { body: '{"value":"test-body-value"}', redirects } };
+  it.each([
+    { state: "present", response: { body: '{"value":"test-body-value"}' } },
+    { state: "absent", response: {} },
+  ])("withholds required report fields and accepts the marker for a within check when the response body is $state", async ({ response }) => {
+    const redirects = [{ status: 302, location: "/next" }, { status: 302, url: "https://example.test/next" }];
+    const input = { request: {}, response: { ...response, redirects } };
     const testCase = apifnFamilyCases.find((entry) => entry.id === "apifn/families/0463-relative-hop-base")!;
     const run = await apifnDriver.run({
       ...testCase,
@@ -124,8 +127,16 @@ describe("ApiFn corpus cases", () => {
     }, input);
 
     expect(run.value).toMatchObject([{
-      request: { url: undefined, body: undefined },
-      response: { url: undefined, body: WITHHELD, redirects: [{ url: undefined, location: WITHHELD }] },
+      url: undefined,
+      request: { url: WITHHELD, headers: undefined, body: undefined },
+      response: {
+        url: undefined,
+        headers: undefined,
+        body: WITHHELD,
+        redirects: [{ url: WITHHELD, location: WITHHELD }, { url: WITHHELD, location: WITHHELD }],
+      },
+      sibling: undefined,
+      echo: undefined,
     }]);
     expect(run.details).toEqual({ member: true, withheld: false });
   });
