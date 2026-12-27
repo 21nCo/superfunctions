@@ -86,19 +86,9 @@ After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered li
 could not send.
 
 `sendfn` 0.0.8 does not accept `emailProviders`: in JavaScript, each email then fails with an error that
-no provider is configured. `npm view sendfn version` shows the version that `npm install sendfn` gives
-you. While that is 0.0.8, use one provider, as in
-[Cloudflare Email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md#email-cloudflare-email), or build the package from source:
-
-```sh
-git clone https://github.com/21nCo/superfunctions.git
-cd superfunctions
-npm ci
-npx turbo run build --filter=sendfn
-npm pack --workspace sendfn/typescript
-```
-
-The last command writes a `.tgz` file. Install it in your app with `npm install <path to the .tgz file>`.
+no provider is configured. Until a release has the list, use one provider, as in
+[Cloudflare Email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md#email-cloudflare-email), or build `sendfn` from the
+[source repository](https://github.com/21nCo/superfunctions).
 
 In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
 
@@ -165,8 +155,10 @@ recipient needs Workers Paid.
   A message that fails a check before the first provider is tried, such as one with an invalid address,
   throws an error without `attempts`.
 - With the database-backed client, a retry with the `idempotencyKey` of an interrupted send can end as
-  failed with `SENDFN_AMBIGUOUS_PENDING`, and no provider is called. Any `attempts` are then the ones
-  stored for the interrupted send. See [idempotency](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md).
+  failed with `SENDFN_AMBIGUOUS_PENDING`, and no provider is called. The call then either throws
+  `EmailProviderError` with that `code` or returns a failed transaction with it in
+  `metadata.failureCode`, so check both. Any `attempts` are the ones stored for the interrupted send.
+  See [idempotency](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md).
 - `sendfn/edge` refuses an `idempotencyKey` when the list has more than one provider.
 
 ## SMS (development only)
