@@ -41,6 +41,20 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 1. Every host of `@authfn/api-keys` adds five nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text), `enabled` (boolean; an integer on SQLite and D1), `rate_limit` and `rate_limit_window_seconds` (both integer), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` can leave plugin tables out and still record version 5, after which it reports the schema as up to date. Do not apply its output unless it adds the five columns; use your own migration tool instead. Existing keys need no backfill: they count as enabled and keep authenticating. A database that already ran an unreleased build with schema version 5 is reported as up to date, so add `rate_limit` and `rate_limit_window_seconds` to it with your own migration tool.
 2. A custom `schema` passed to `authFnApiKeyPlugin` gets the five columns added where it has none. Add the index to it yourself.
 
+## @authfn/oauth-provider 0.7.0
+
+- With `registration.metadataDocuments` on, the server accepts the Client ID Metadata Documents that Claude, Claude Code, VS Code and Codex publish. A document may list grants the server does not offer, such as the device code or JWT bearer grant: they are ignored, not stored, and the client cannot use them. It must still list `authorization_code`. Dynamic registration keeps its rules.
+- `registration.documentRedirectPolicy: { allowLocalhostLoopback: true }` lets metadata documents list `http://localhost` redirect URIs, which match on any port at authorization and byte for byte otherwise. It is off by default and applies to every metadata document client. Claude Code and Codex need it; Claude and VS Code do not. An authorization code stays bound to the exact redirect URI of its request, port included. Once the option is off, a stored `http://localhost` URI no longer authorizes and an unused code issued to one is not redeemed.
+- A metadata document that lists `token_endpoint_auth_methods_supported` must include `none` there.
+- A used authorization code presented for a metadata document client that does not resolve at that moment, with its exact `redirect_uri` and `code_verifier`, ends its grant. The answer is the one of the failed client authentication.
+- Redeeming an unspent device code asks for a configured client, as the device authorization endpoint does. Any other client gets `unauthorized_client`, and the code is not spent.
+
+See [Client registration](https://github.com/21nCo/superfunctions/blob/dev/authfn/oauth-provider/README.md#client-registration) in the package README.
+
+### Migration
+
+No schema change. A metadata document that lists only key-based authentication methods is refused; a client known from such a document becomes unknown when the document is next fetched.
+
 ## @authfn/client 0.6.2 and @authfn/svelte 0.5.4
 
 - `createAuthFnClient({ sessionReuse: { maxAgeMs } })` lets `getSession` calls share one request and use a recent signed-in answer again. Every sign-in, sign-out or other change sent through the client drops the answer. `getSession({ fresh: true })` always sends a request, and `client.invalidateSession()` makes the next call send one. When a caller gives up on a check through its `signal`, later calls send their own request instead of waiting for that check while it is still pending. Off by default: without the option every `getSession` call sends a request, as before. A regional client takes the option in `clientOptions`. See [Reusing a recent session check](../sdk/client#reusing-a-recent-session-check).

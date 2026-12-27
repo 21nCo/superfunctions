@@ -436,6 +436,10 @@ export async function exchangeDeviceCode(
     }
     throw deviceError('invalid_grant', 'Device code has already been used');
   }
+  // As at the device authorization endpoint: only a configured client.
+  if (!runtime.findClient(client.clientId)) {
+    throw new OAuthError('unauthorized_client', 'This client may not use the device authorization grant');
+  }
   if (record.expiresAt.getTime() <= now.getTime()) {
     throw deviceError('expired_token', 'Device code has expired');
   }
