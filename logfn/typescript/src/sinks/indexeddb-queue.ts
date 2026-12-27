@@ -4,9 +4,14 @@
 
 import type { LogEvent } from "../types.js";
 
-/** A stored event; `id` grows with every write and is never reused */
+/**
+ * A stored event. `id` grows with every write, but starts again when the
+ * database is deleted and created anew; `write` is random for each write, so
+ * both together name one stored event for good.
+ */
 export interface StoredEvent {
   id: number;
+  write: string;
   queue: string;
   event: LogEvent;
   /** Logged by a callback of the sink; a loss of it is not reported to that callback */
@@ -99,17 +104,20 @@ export class IndexedDbQueue {
     });
   }
 
-  /** Stores all events or none, then removes the oldest beyond the limit */
-  add(events: LogEvent[], diagnostics?: WeakSet<LogEvent>): Promise<{ evicted: number; size: number }> {
+  /** Stores all events or none, then removes the oldest beyond the limit; `ids` are those of the events, in order */
+  add(events: LogEvent[], diagnostics?: WeakSet<LogEvent>): Promise<{ evicted: number; size: number; ids: number[] }> {
     return this.run("readwrite", (store, decide) => {
+      const write = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const ids: number[] = [];
       for (const event of events) {
-        store.add({ queue: this.name, event, ...(diagnostics?.has(event) ? { diagnostic: true } : {}) });
+        const added = store.add({ queue: this.name, write, event, ...(diagnostics?.has(event) ? { diagnostic: true } : {}) });
+        added.onsuccess = () => ids.push(Number(added.result));
       }
       const index = store.index(INDEX);
       const count = index.count(this.name);
       count.onsuccess = () => {
         const evicted = Math.max(0, count.result - this.limit);
-        decide({ evicted, size: count.result - evicted });
+        decide({ evicted, size: count.result - evicted, ids });
         if (evicted === 0) return;
         const oldest = index.getAllKeys(this.name, evicted);
         oldest.onsuccess = () => {
@@ -152,9 +160,18 @@ export class IndexedDbQueue {
   /** Removes exactly these events; returns how many stay stored */
   acknowledge(events: StoredEvent[]): Promise<number> {
     return this.run("readwrite", (store, decide) => {
-      for (const { id } of events) store.delete(id);
+      let left = 0;
       const count = store.index(INDEX).count(this.name);
-      count.onsuccess = () => decide(count.result);
+      count.onsuccess = () => decide((left = count.result));
+      for (const { id, write } of events) {
+        const current = store.get(id);
+        current.onsuccess = () => {
+          // Another event can have this id in a database created anew.
+          if ((current.result as StoredEvent | undefined)?.write !== write) return;
+          store.delete(id);
+          decide(--left);
+        };
+      }
     });
   }
 

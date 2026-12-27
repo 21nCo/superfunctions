@@ -81,6 +81,27 @@ describe("IndexedDbQueue", () => {
     expect(messages(await b.batch(10))).toEqual(["new"]);
   });
 
+  it("does not acknowledge another event that got the same id in a database created anew", async () => {
+    const queue = openQueue("recreated");
+    await queue.add([event("sent")]);
+    const sent = await queue.batch(10);
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase("logfn-http-queue");
+      deletion.onsuccess = resolve;
+      deletion.onerror = reject;
+    });
+    await openQueue("other").add([event("of another queue")]);
+    await queue.add([event("fresh")]);
+    const [other] = await openQueue("other").batch(10);
+    expect(other.id).toBe(sent[0].id);
+    expect(await queue.acknowledge(sent)).toBe(1);
+    expect(messages(await openQueue("other").batch(10))).toEqual(["of another queue"]);
+    // The same writer's own later event is safe too, and exact events still go.
+    const fresh = await queue.batch(10);
+    expect(await queue.acknowledge(fresh.map((row) => ({ ...row, write: sent[0].write })))).toBe(1);
+    expect(await queue.acknowledge(fresh)).toBe(0);
+  });
+
   it("reads a range of ids of its own queue", async () => {
     const queue = openQueue("range");
     await openQueue("other").add([event("other")]);
@@ -200,6 +221,22 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     for (const [project, expected] of [["b", []], ["a", [["for a"]]]] as const) {
       const { fetch, requests } = collector();
       await offlineSink({ fetch, url: `${URL}?project=${project}`, offlineKey: "tenant" }).sink.close();
+      expect(requests).toEqual(expected);
+    }
+  });
+
+  it.each([
+    ["?project=a+b", "?project=a%20b"],
+    ["?project=%61", "?project=a"],
+    ["?project", "?project="],
+    ["?", ""],
+  ])("keeps the queues of the url queries %j and %j apart, which a collector can read differently", async (query, other) => {
+    const outage = offlineSink({ fetch: collector(() => 503).fetch, url: URL + query, offlineKey: "tenant" });
+    outage.sink([event("kept")]);
+    await expect(outage.sink.close()).rejects.toThrow("HTTP 503");
+    for (const [search, expected] of [[other, []], [query, [["kept"]]]] as const) {
+      const { fetch, requests } = collector();
+      await offlineSink({ fetch, url: URL + search, offlineKey: "tenant" }).sink.close();
       expect(requests).toEqual(expected);
     }
   });
@@ -476,6 +513,70 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     await Promise.all([first, second]);
     expect(requests).toEqual([["A"], ["B"]]);
     await sink.close();
+  });
+
+  it("flush neither fails nor waits for events logged after the call", async () => {
+    const answers = new Map<string, (status: number) => void>();
+    const { fetch, requests } = collector(([msg]) => new Promise<number>((resolve) => answers.set(msg, resolve)));
+    const { sink, errors } = offlineSink({ fetch, batch: 1 });
+    sink([event("A")]);
+    await vi.waitFor(() => expect(requests).toEqual([["A"]]));
+    const flushed = sink.flush();
+    sink([event("B")]);
+    await vi.waitFor(() => expect(sink.stats().queued).toBe(1));
+    answers.get("A")!(202);
+    await flushed;
+    await vi.waitFor(() => expect(requests).toEqual([["A"], ["B"]]));
+    answers.get("B")!(503);
+    await vi.waitFor(() => expect(errors).toEqual(["HTTP 503"]));
+    expect(messages(await sinkQueue().batch(10))).toEqual(["B"]);
+  });
+
+  it("flush covers an event but not a later one that shares its write and its delivery", async () => {
+    const answers = new Map<string, (status: number) => void>();
+    const { fetch, requests } = collector(([msg]) =>
+      msg === "first" ? 202 : new Promise<number>((resolve) => answers.set(msg, resolve))
+    );
+    const { sink, errors } = offlineSink({ fetch, batch: 1 });
+    sink([event("first")]);
+    const add = vi.spyOn(IndexedDbQueue.prototype, "add");
+    sink([event("A")]);
+    const flushed = sink.flush();
+    sink([event("B")]);
+    await vi.waitFor(() => expect(answers.has("A")).toBe(true));
+    expect(add.mock.calls.some(([events]) => events.length > 1)).toBe(true);
+    answers.get("A")!(202);
+    await vi.waitFor(() => expect(answers.has("B")).toBe(true));
+    await flushed; // B has no answer yet
+    answers.get("B")!(503);
+    await vi.waitFor(() => expect(errors).toEqual(["HTTP 503"]));
+    expect(requests).toEqual([["first"], ["A"], ["B"]]);
+  });
+
+  it("flush tries its own events after a delivery that failed on later ones", async () => {
+    const bad = Array.from({ length: 10 }, (_, index) => `bad ${index}`);
+    let refusing = true;
+    let answer!: (status: number) => void;
+    const { fetch, requests } = collector(([msg]) => {
+      if (msg === "later") return new Promise<number>((resolve) => (answer = resolve));
+      return refusing ? 422 : 202;
+    });
+    const { sink } = offlineSink({ fetch, batch: 1 });
+    // The next delivery goes on behind these ten and comes back to them last.
+    sink(bad.map((msg) => event(msg)));
+    await expect(sink.flush()).rejects.toThrow("HTTP 422");
+    await sink([event("later")]);
+    const later = sink.flush();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    vi.spyOn(IndexedDbQueue.prototype, "tail").mockResolvedValueOnce({ size: 11, lastId: 10 });
+    const flushed = sink.flush();
+    refusing = false;
+    requests.length = 0;
+    answer(503);
+    await expect(later).rejects.toThrow("HTTP 503");
+    await flushed;
+    expect(requests).toEqual(bad.map((msg) => [msg]));
+    expect(messages(await sinkQueue().batch(20))).toEqual(["later"]);
   });
 
   it("waits before it retries by itself, however many events arrive", async () => {
