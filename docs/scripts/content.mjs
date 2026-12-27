@@ -1,0 +1,163 @@
+import { readFile, readdir } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
+import matter from "gray-matter";
+import { exportEntries, literalTargets } from "../../scripts/architecture/package-exports.mjs";
+import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
+import { assertYamlFrontMatter } from "../../scripts/docs-site/front-matter.mjs";
+import { canonicalPythonName, loadOwners } from "../../scripts/owners.mjs";
+
+export async function readDocsContent(directory) {
+  const files = await readdir(directory, { recursive: true, withFileTypes: true });
+  return Object.fromEntries(await Promise.all(files
+    .filter((file) => file.isFile() && /\.(md|mdx|json|yaml|yml)$/.test(file.name))
+    .map(async (file) => {
+      const path = join(file.parentPath, file.name);
+      return [relative(directory, path).split(sep).join("/"), await readFile(path, "utf8")];
+    })));
+}
+
+export function readStatuses(readme) {
+  const functions = new Map();
+  let group = "";
+  let inStatusTable = false;
+  for (const line of readme.split(/\r?\n/)) {
+    if (line.startsWith("## ")) group = line.slice(3).trim();
+    if (/^\|\s*Function\s*\|\s*Status\s*\|\s*Description\s*\|$/.test(line)) {
+      inStatusTable = true;
+      continue;
+    }
+    if (!line.startsWith("|")) inStatusTable = false;
+    if (!inStatusTable) continue;
+    const [, label, status, description] = line.split(/(?<!\\)\|/).map((cell) => cell.trim());
+    const name = /^(?:\[)?([a-z]+fn)(?:\]|$)/i.exec(label)?.[1];
+    if (!name) continue;
+    const slug = name.toLowerCase();
+    if (!status || !description || functions.has(slug)) {
+      throw new Error(`Invalid or duplicate README status row for ${name}`);
+    }
+    functions.set(slug, {
+      slug, group, name: name[0].toUpperCase() + name.slice(1, -2) + "Fn",
+      status, description: description.split(/<br\s*\/?\s*>/i)[0],
+    });
+  }
+  return functions;
+}
+
+export function publicFunctionSites(products, publicPaths) {
+  return Object.entries(products).filter(([slug, product]) =>
+    product.hosts.live && product.directoryVisibility !== "hidden" && publicPaths.has(slug),
+  );
+}
+
+export function buildFunctionIndex(statuses, sites) {
+  const hosts = new Map(sites);
+  return Array.from(statuses.values()).filter(({ slug }) => hosts.has(slug)).map((entry) => ({
+    ...entry, href: `https://${hosts.get(entry.slug).hosts.live}/docs`,
+  }));
+}
+
+function renderFunctionIndex(functions, content) {
+  const sections = new Map();
+  for (const item of functions) {
+    if (!sections.has(item.group)) sections.set(item.group, []);
+    const primer = ["md", "mdx"].some((extension) => Object.hasOwn(content, `functions/${item.slug}.${extension}`));
+    const docs = primer
+      ? `[Primer](/docs/functions/${item.slug}) · [Docs](${item.href})`
+      : `[Docs](${item.href})`;
+    sections.get(item.group).push(`| ${item.name} | ${item.status} | ${item.description} | ${docs} |`);
+  }
+  return [
+    `Browse ${functions.length} functions with public documentation.`,
+    ...Array.from(sections, ([group, rows]) => [
+      `## ${group}`, "", "| Function | Status | Description | Documentation |",
+      "| --- | --- | --- | --- |", ...rows,
+    ].join("\n")),
+  ].join("\n\n");
+}
+
+export async function registryRelease(registry, name, fetchRegistry = fetch) {
+  const npm = registry === "npm";
+  const key = encodeURIComponent(name);
+  const endpoint = npm ? `https://registry.npmjs.org/${key}/latest` : `https://pypi.org/pypi/${key}/json`;
+  const url = npm ? `https://www.npmjs.com/package/${name}` : `https://pypi.org/project/${key}/`;
+  const response = await fetchRegistry(endpoint, { signal: AbortSignal.timeout(15_000) });
+  if (response.status === 404) return { url, version: null };
+  if (!response.ok) throw new Error(`Cannot read ${registry} metadata for ${name} (HTTP ${response.status})`);
+  const metadata = await response.json();
+  const version = npm ? metadata.version : metadata.info?.version;
+  if (typeof version !== "string" || !/^[\w.+!-]+$/.test(version)) {
+    throw new Error(`Missing or invalid published version for ${name} on ${registry}`);
+  }
+  return { url, version };
+}
+
+function packageRenderer({ releases, publicPython, readManifest, fetchRegistry }) {
+  const lookups = new Map();
+  return function facts(name, registry) {
+    const key = `${registry}:${name}`;
+    if (!lookups.has(key)) lookups.set(key, (async () => {
+      let exports = [];
+      let title = name;
+      if (registry === "npm") {
+        const release = releases.find((entry) => entry.name === name);
+        if (!release) throw new Error(`Unknown workspace package ${name}`);
+        const manifest = await readManifest(release.path);
+        if (manifest.name !== name) throw new Error(`Package manifest does not match ${name}`);
+        title = manifest.name;
+        const entries = manifest.exports === undefined ? { ".": manifest.main } : exportEntries(manifest.exports);
+        exports = Object.entries(entries).filter(([, target]) => literalTargets(target).length > 0)
+          .map(([entry]) => entry === "." ? name : `${name}/${entry.slice(2)}`);
+      } else if (registry !== "pypi" || !publicPython.has(canonicalPythonName(name))) {
+        throw new Error(`Unknown package ${name} on ${registry}`);
+      }
+      const { url, version } = await registryRelease(registry, title, fetchRegistry);
+      return {
+        title,
+        body: [
+          version === null ? "Status: Not published" : `Published version: [${version}](${url})`,
+          ...(exports.length ? ["## Package exports", exports.map((entry) => `- \`${entry}\``).join("\n")] : []),
+        ].join("\n\n"),
+      };
+    })());
+    return lookups.get(key);
+  };
+}
+
+export async function renderDocsContent(content, { functions, ...packages }) {
+  const visible = new Set(functions.map(({ slug }) => slug));
+  const publishedFacts = packageRenderer(packages);
+  const rendered = await Promise.all(Object.entries(content).map(async ([path, text]) => {
+    const primer = /^functions\/([^/]+)\.mdx?$/.exec(path);
+    if (primer && primer[1] !== "index" && !visible.has(primer[1])) return;
+    if (path === "functions/index.md") {
+      if (!text.includes("<!-- functions -->")) throw new Error("Function index must include its directory");
+      return [path, text.replace("<!-- functions -->", () => renderFunctionIndex(functions, content))];
+    }
+    if (!/\.mdx?$/.test(path)) return [path, text];
+    assertYamlFrontMatter(text, path);
+    const page = matter(text);
+    if (!Object.hasOwn(page.data, "package")) return [path, text];
+    const { package: name, registry = "npm", ...frontmatter } = page.data;
+    if (typeof name !== "string" || !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(name)) {
+      throw new Error(`Invalid package name in ${path}`);
+    }
+    if (!page.content.includes("<!-- package-facts -->")) throw new Error(`Missing package facts marker in ${path}`);
+    const { title, body } = await publishedFacts(name, registry);
+    return [path, matter.stringify(page.content.replace("<!-- package-facts -->", () => body), { ...frontmatter, title })];
+  }));
+  return Object.fromEntries(rendered.filter(Boolean));
+}
+
+export async function buildDocsContent(directory) {
+  const read = (path) => readFile(join(repoRoot, path), "utf8");
+  const { publicManifest } = loadOwners();
+  const [readme, catalog, content] = await Promise.all([
+    read("README.md"), read("release-packages.json"), readDocsContent(directory),
+  ]);
+  return renderDocsContent(content, {
+    functions: buildFunctionIndex(readStatuses(readme), publicFunctionSites(docsProducts, publicManifest.paths)),
+    releases: JSON.parse(catalog).filter(({ slug }) => publicManifest.releases.has(slug)),
+    publicPython: publicManifest.python,
+    readManifest: async (path) => JSON.parse(await read(join(path, "package.json"))),
+  });
+}

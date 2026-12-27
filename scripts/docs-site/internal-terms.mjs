@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { docsProducts } from "../cloudflare-docs/config.mjs";
 
 const ISSUE_PREFIXES = [
   "AF", "API", "AUTH", "BILL", "BOT", "CAT", "CLI", "DATA", "DEV", "DOC", "EXT", "FILE", "FLOW", "HOST",
@@ -78,9 +79,10 @@ async function* markdownFiles(dir) {
 /**
  * Every internal term in `text`, one finding per rule and line.
  * @param {string} text
+ * @param {{site?: string}} [options]
  * @returns {{ line: number, id: string, match: string, hint: string }[]}
  */
-export function findInternalTerms(text) {
+export function findInternalTerms(text, { site } = {}) {
   // Each line is read on its own. A phrase that a soft line break splits across two lines is not
   // caught; joining lines safely needs a Markdown block parser.
   const findings = [];
@@ -89,7 +91,8 @@ export function findInternalTerms(text) {
     const reported = new Set();
     for (const rule of INTERNAL_TERMS) {
       if (reported.has(rule.id)) continue;
-      const match = rule.pattern.exec(lines[index]);
+      const pattern = site === "superfunctions" && rule.id === "super-console" ? /\bSuperConsole\b/i : rule.pattern;
+      const match = pattern.exec(lines[index]);
       if (!match) continue;
       reported.add(rule.id);
       findings.push({ line: index + 1, id: rule.id, match: match[0], hint: rule.hint });
@@ -101,8 +104,9 @@ export function findInternalTerms(text) {
 /**
  * Scan content directories; returns the findings with their file paths.
  * @param {string[]} dirs
+ * @param {{site?: string}} [options]
  */
-export async function scanInternalTerms(dirs) {
+export async function scanInternalTerms(dirs, options) {
   const listDir = async (dir) => {
     const found = [];
     for await (const file of markdownFiles(dir)) found.push(file);
@@ -110,12 +114,12 @@ export async function scanInternalTerms(dirs) {
   };
   const files = (await Promise.all(dirs.map(listDir))).flat();
   const texts = await Promise.all(files.map((file) => readFile(file, "utf8")));
-  return files.flatMap((file, i) => findInternalTerms(texts[i]).map((finding) => ({ file, ...finding })));
+  return files.flatMap((file, i) => findInternalTerms(texts[i], options).map((finding) => ({ file, ...finding })));
 }
 
 /** Throws with a readable list when any content directory carries internal terms. */
-export async function assertNoInternalTerms(dirs, { cwd = process.cwd() } = {}) {
-  const findings = await scanInternalTerms(dirs);
+export async function assertNoInternalTerms(dirs, { cwd = process.cwd(), site } = {}) {
+  const findings = await scanInternalTerms(dirs, { site });
   if (findings.length === 0) return;
   const lines = findings.map((f) => `  ${relative(cwd, f.file)}:${f.line} [${f.id}] "${f.match}": ${f.hint}`);
   throw new Error(`Docs carry internal or maintainer text (${findings.length}):\n${lines.join("\n")}`);
@@ -123,9 +127,10 @@ export async function assertNoInternalTerms(dirs, { cwd = process.cwd() } = {}) 
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   let dirs = process.argv.slice(2);
+  let site;
   // --site <name> checks one product's docs, skipping a site that is still on PENDING_SITES.
   if (dirs[0] === "--site") {
-    const site = dirs[1] ?? "";
+    site = dirs[1] ?? "";
     if (!/^[a-z0-9-]+$/.test(site)) {
       console.error("usage: internal-terms.mjs --site <product>");
       process.exit(2);
@@ -134,7 +139,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       console.log(`${site}: not checked yet (listed in PENDING_SITES)`);
       process.exit(0);
     }
-    const dir = join(fileURLToPath(new URL("../..", import.meta.url)), site, "docs", "content");
+    const docsDir = Object.hasOwn(docsProducts, site) ? docsProducts[site].docsDir : join(site, "docs");
+    const dir = join(fileURLToPath(new URL("../..", import.meta.url)), docsDir, "content");
     if (!existsSync(dir)) {
       console.error(`${site}: no docs content at ${dir}`);
       process.exit(2);
@@ -151,7 +157,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(2);
   }
   try {
-    await assertNoInternalTerms(dirs);
+    await assertNoInternalTerms(dirs, { site });
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);

@@ -212,3 +212,10 @@ test("every docs site's packages can be worked out from the lockfile", () => {
     for (const at of [docsProducts[product].docsDir, "node_modules/turbo", "node_modules/wrangler"]) assert.ok(used.has(at), `${product}: ${at}`);
   }
 });
+
+test("the Superfunctions site can only deploy to the preview environment", async (t) => {
+  const { select } = await fixture(t);
+  assert.ok(JSON.parse((await select([], { EVENT_NAME: "schedule" })).products).includes("superfunctions"));
+  assert.ok(!JSON.parse((await select([], { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-live-1" })).products).includes("superfunctions"));
+  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site" });
+});
