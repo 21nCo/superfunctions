@@ -183,7 +183,7 @@ await bugReports.stop();
 - A route's `client` is a BotFn `GitHubClient` or `LinearClient`, or any object with the same `request` method. For Linear, `project` is the team ID. With several routes for one app, a report selects one with `integration: { target, project }`.
 - Several servers may share one database: each report is claimed by one worker. If a create fails, times out or loses its response, the report moves to `reconciliation` and is never created again automatically. `reconcileBugIssue` checks the issue's repository or team, its URL and the report marker before linking it.
 - If the report text contains an `@`, all of it is written into the GitHub issue body as a code block, so nobody is notified.
-- The envelope is stored, and its title, description, steps, severity and tags are sent to the issue, as received. Redaction is the reporting client's job.
+- The issue includes the reporter's title, description, steps, severity and tags. The rest of the envelope, including person, session and diagnostic details, stays in storage. Redaction of the reporter's text is the reporting client's job.
 - Everyone `authorize` admits can use every route and read any report's status. Serve one trusted application per router. `processBugIssues` and `reconcileBugIssue` have no HTTP route.
 
 ## Provenance and versions

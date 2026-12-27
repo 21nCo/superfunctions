@@ -68,16 +68,23 @@ describe("bug issue outbox", () => {
 
   it("deduplicates reports, stores the provider's link and never forwards context or saves credentials", async () => {
     const setup = await setupDelivery();
-    expect((await setup.ingest(bug())).status).toBe(202);
-    expect((await setup.ingest(bug())).status).toBe(202);
+    const report = { ...bug(), user: { name: "Test Reporter" }, sessionId: "test-checkout-session" };
+    expect((await setup.ingest(report)).status).toBe(202);
+    expect((await setup.ingest(report)).status).toBe(202);
     expect(await setup.envelopes()).toHaveLength(1);
     expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "pending", attempts: 0 });
     await setup.bugReports.processBugIssues();
     expect(setup.client.request).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(setup.client.request.mock.calls)).not.toContain("not for provider");
-    expect(await setup.envelopes()).toEqual([{ ...bug(), integration: { target: "github", project: "acme/bugs", ...linkedIssue } }]);
-    expect((await setup.ingest(bug())).status).toBe(202);
-    expect((await setup.ingest({ ...bug(), context: { changed: true } })).status).toBe(409);
+    const [, request] = setup.client.request.mock.calls[0];
+    const { title, body } = JSON.parse(request!.body as string);
+    expect(title).toBe("Broken checkout");
+    expect(body.replace(/\n\n<!-- watchfn-bug:[^>]+ -->$/, "")).toBe(
+      ["Details", "Steps:", "1. Open", "2. Pay", "Severity: high", "Tags: checkout"].join("\n\n"),
+    );
+    expect(await setup.envelopes()).toEqual([{ ...report, integration: { target: "github", project: "acme/bugs", ...linkedIssue } }]);
+    expect((await setup.ingest(report)).status).toBe(202);
+    expect((await setup.ingest({ ...report, context: { changed: true } })).status).toBe(409);
     expect(JSON.stringify(await setup.issues())).not.toMatch(/test-ingest-key|client/);
   });
 
