@@ -27,8 +27,7 @@ import {
 } from '@probefn/analyzers';
 import {
   BrowserRunner,
-  captureLayoutMetadata,
-  captureStylesMetadata,
+  createPageCheckpointSource,
   performPageAction,
   resolveSemanticTarget,
 } from '@probefn/browser-runner';
@@ -1434,17 +1433,7 @@ export async function createCheckpointFromSession(
       ),
       source: {
         ...(input.includeVideo ? { videoCaptureStream: (consume) => streamPageVideo(page, consume) } : {}),
-        url: () => page.url(),
-        viewportSize: () => page.viewportSize() ?? { width: 0, height: 0 },
-        screenshot: async () => page.screenshot({ fullPage: true }),
-        domSnapshot: async () => ({ html: await page.content() }),
-        accessibilitySnapshot: async () => ({
-          snapshot: await page.locator('body').ariaSnapshot({ mode: 'ai' } as never),
-        }),
-        layoutSnapshot: async () => captureLayoutMetadata(page),
-        ...(input.includeStyles
-          ? { stylesSnapshot: async () => captureStylesMetadata(page) }
-          : {}),
+        ...createPageCheckpointSource(page, { ariaMode: 'ai', includeStyles: input.includeStyles ?? false }),
       },
     });
     return createdCheckpoint;
