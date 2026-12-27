@@ -173,7 +173,7 @@ await client.getSession({ fresh: true }); // always sends a request
 client.invalidateSession();               // the next call sends a request
 ```
 
-- **Sharing.** Calls made while a check is in flight wait for that check. Each caller gets its own copy of the answer. A caller whose `signal` aborts settles at once; the shared request goes on, and reports one metric.
+- **Sharing.** Calls made while a check is in flight wait for that check. Each caller gets its own copy of the answer. A caller whose `signal` aborts settles at once; the shared request goes on, and reports one metric. Later calls skip a check that is still pending after a caller aborts, while callers without a signal wait as long as their check takes and can start a separate check with `fresh: true` or by calling `invalidateSession()` before retrying.
 - **Reuse.** A signed-in answer is used again until `maxAgeMs` after its request started, or until the session's `expiresAt` if that is sooner. "Signed out" answers and errors are never kept. `maxAgeMs` must be a finite number of 0 or more, or creating the client throws a `TypeError`; with `0`, only checks in flight are shared. The answer stays in the memory of this client: it is not stored or sent to other tabs.
 - **Account changes.** Every POST or DELETE sent through the client (sign-in, sign-out, code checks and so on, but not a region lookup) drops the answer, whether it succeeds or fails. An answer is also used only with the URL, bearer token and readable CSRF cookie it was asked with, so a `bearerToken` function runs on every `getSession` call and once more when an answer is kept. Pass credentials that change through `bearerToken`; if your own `fetch` changes them, call `invalidateSession()` each time they change, because the client cannot see it. A regional client takes the option in `clientOptions`; an operation in one region drops the answer of any other.
 - **A wrapped `fetch`.** Reuse works the same when a monitoring tool wraps the global `fetch`, and with your own `fetch` when `baseUrl` is a full URL. With a relative `baseUrl` (the default `/auth` is one) and your own `fetch`, nothing is shared or kept: only your `fetch` knows where the address leads, so every call sends its own request with the address unchanged. The same goes for a relative `baseUrl` with no page to resolve it against, as on a server.
@@ -185,6 +185,20 @@ With [`createRestorableSession`](#restorable-session), ask for a fresh check so 
 
 ```ts
 fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
+```
+
+## Listing API keys
+
+`listApiKeys()` returns the signed-in user's keys. It needs a cookie session; a bearer token gets a 401. `limit` and `cursor` need a TypeScript server with an `@authfn/api-keys` newer than 0.3.4, which returns at most 100 keys per page. Any other server ignores both and returns every key at once, and `nextCursor` is then absent. End a loop over pages when `nextCursor` is `null` or absent:
+
+```ts
+let cursor: string | undefined;
+do {
+  const page = await client.listApiKeys({ limit: 50, ...(cursor ? { cursor } : {}) });
+  if (!page.ok) break;
+  showKeys(page.data.keys);
+  cursor = page.data.nextCursor ?? undefined;
+} while (cursor);
 ```
 
 ## Browser social handoff

@@ -2,7 +2,7 @@ import { runCollection } from "../../../../../apifn/collections/src/runner/runne
 import type { Collection, HttpClientResponse } from "../../../../../apifn/collections/src/types.js";
 import { formDecode, percentDecode } from "../../../../../apifn/core/src/redact-keys.js";
 import {
-  REDACTED, WITHHELD, contextOf, createCredentialRegistry, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactTextIn, readHeaderMap, urlIn, walkJson,
+  REDACTED, WITHHELD, contextOf, createCredentialRegistry, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactText, redactTextIn, readHeaderMap, urlIn, walkJson,
   type Context, type CredentialRegistry,
 } from "../../../../../apifn/core/src/redact.js";
 import { workInputs, type Work } from "../cases/apifn-families.js";
@@ -372,12 +372,16 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     const outputs = scrubSequence(createCredentialRegistry(names), add, interleave, texts);
     return { output: flatten(outputs), value: outputs, details: facts(texts, outputs, options, hidden) };
   }
-  // The public entries are these emitters in a fresh context (redactText is redactTextIn(text, contextOf(options)), and so on).
+  // Standalone text uses the public entry, which also masks copies of values captured in the same text.
   const emit = emitter(testCase.entry, options);
   const shared = known.length || options.collected !== undefined ? registryOf(names, known) : undefined;
   if (options.collected !== undefined) shared!.collectResponse({ headers: { "content-type": "application/json" }, body: options.collected });
-  const redact = (one: unknown, index: number): unknown =>
-    emit(one, contextOf({ redactHeaders: names, registry: options.registers ? registryOf(names, options.registers[index]) : shared }));
+  const redact = (one: unknown, index: number): unknown => {
+    const registry = options.registers ? registryOf(names, options.registers[index]) : shared;
+    return testCase.entry === "apifn.redactText"
+      ? redactText(one as string, { redactHeaders: names, registry })
+      : emit(one, contextOf({ redactHeaders: names, registry }));
+  };
   // A parsed value is one input, a root array included.
   const rows = testCase.entry === "apifn.redactJsonValue" ? [input] : each<unknown>(input);
   const outputs = rows.map(redact);
@@ -418,6 +422,7 @@ function operation(testCase: RedactionCase, input: unknown, options: ApiFnOption
     };
   }
   const emit = emitter(testCase.entry, options);
+  if (testCase.entry === "apifn.redactText") return () => void redactText(input as string, { redactHeaders: names, registry });
   return () => void emit(input, contextOf({ redactHeaders: names, registry }));
 }
 
@@ -443,8 +448,8 @@ function linear(testCase: RedactionCase, options: ApiFnOptions, { sizes: [small,
 }
 
 /**
- * The ApiFn report redactor in `@apifn/core` (`apifn/core/src/redact.ts` on dev, unchanged since `linear/api-60` at
- * `93b96d34b`; unreleased, since `@apifn/core` 0.3.0 has no redaction), and the collection runner's own redactor
+ * The ApiFn report redactor in `@apifn/core` (`apifn/core/src/redact.ts` on dev, `linear/api-60` at `93b96d34b`
+ * with the API-80 repairs; unreleased, since `@apifn/core` 0.3.0 has no redaction), and the collection runner's own redactor
  * (`@apifn/collections` 0.0.8, unchanged on dev).
  */
 export const apifnDriver: Driver = {
@@ -454,7 +459,7 @@ export const apifnDriver: Driver = {
     "apifn.redactText", "apifn.redactUrl", "apifn.redactBody", "apifn.redactHeaders", "apifn.redactJsonValue",
     "apifn.collect", "apifn.collectThenScrub", "apifn.registry", "apifn.runCollection",
   ],
-  implementation: "@apifn/core 0.4.0 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b, unreleased) and @apifn/collections 0.0.8 (runner)",
+  implementation: "@apifn/core 0.4.1 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b with API-80, unreleased) and @apifn/collections 0.0.8 (runner)",
   available: async () => true,
   run: async (testCase, input) => {
     // Every run is synchronous; yield so a long floor run still answers the test runner between cases.

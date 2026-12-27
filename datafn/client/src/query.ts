@@ -14,6 +14,7 @@ import type {
   DatafnPlugin,
   DatafnSchema,
   DatafnTemporalConfig,
+  DatafnTimezoneChangeRecord,
   SchemaIndex,
 } from "@datafn/core";
 import {
@@ -39,6 +40,11 @@ import { createClientError } from "./errors.js";
 import { snapshotReadPayload, type RemoteReadSender } from "./remote/rate-limit-retry.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { executeLocalQuery } from "./offline/query.js";
+import {
+  createClientTemporalConfig,
+  nameQueryTimezones,
+  readsUserTimezone,
+} from "./temporalConfig.js";
 import { applyOptimisticMutationToStorage } from "./offline/mutate.js";
 import { MemoryStorageAdapter } from "./adapters/memoryStorage.js";
 import { runBeforeQuery, runAfterQuery } from "./plugins/run-hooks.js";
@@ -47,6 +53,9 @@ import {
   assertRemoteQueryAllowedForE2ee,
   type DatafnE2eeConfig,
 } from "./e2ee.js";
+
+/** Gives the recorded timezone changes; for a remote read, loads them when they are not known. */
+type GetTimezoneChanges = (forRemote: boolean) => Promise<readonly DatafnTimezoneChangeRecord[]>;
 
 type QueryMetadata = {
   includeTrashed?: boolean;
@@ -1382,6 +1391,7 @@ async function overlayLocalQueryResult(
   remoteResult: unknown,
   schemaIndex?: SchemaIndex,
   temporal?: DatafnTemporalConfig,
+  getTimezoneChanges?: GetTimezoneChanges,
 ): Promise<unknown> {
   const cursor = query.cursor;
   const hasActiveCursor =
@@ -1416,6 +1426,7 @@ async function overlayLocalQueryResult(
         localQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       ),
       listOutboxChanges(storage, query.resource),
     ]);
@@ -1433,6 +1444,7 @@ async function executeLocalBatchQuery(
   queries: unknown[],
   schemaIndex?: SchemaIndex,
   temporal?: DatafnTemporalConfig,
+  getTimezoneChanges?: GetTimezoneChanges,
 ): Promise<unknown[] | undefined> {
   const localQueries: Array<{
     query: Record<string, unknown>;
@@ -1475,6 +1487,7 @@ async function executeLocalBatchQuery(
         localQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       );
       return parseQueryResultDates(schema, resource, result);
     }),
@@ -1516,6 +1529,7 @@ export async function canQueryRunLocally(
  * @param sendRead - Optional sender that retries a rate-limited remote read
  * @param preparedQuery - What an earlier try of `q` gave `observeQuery`; it is
  *   run as it is, without the beforeQuery hooks
+ * @param getTimezoneChanges - Gives the recorded timezone changes for a read
  * @returns Query result(s)
  */
 export async function executeQuery<T = unknown>(
@@ -1531,6 +1545,7 @@ export async function executeQuery<T = unknown>(
   observeQuery?: (query: unknown) => void,
   sendRead?: RemoteReadSender,
   preparedQuery?: unknown,
+  getTimezoneChanges?: GetTimezoneChanges,
 ): Promise<T | T[]> {
   // One signal per query of a batch, so the wait ends once all are aborted.
   const signalsOf = (query: unknown): unknown =>
@@ -1559,9 +1574,19 @@ export async function executeQuery<T = unknown>(
   const normalizedQuery = snapshotReadPayload(metadataNormalizedQuery);
   // Lets a caller see the query the plugins produced without running them again.
   observeQuery?.(normalizedQuery);
+  // The server knows neither the client's temporal settings nor its device.
+  const nameRemoteTimezones = async (): Promise<unknown> => {
+    if (!temporal) return normalizedQuery;
+    const changes = readsUserTimezone(normalizedQuery, temporal)
+      ? await getTimezoneChanges?.(true)
+      : undefined;
+    return nameQueryTimezones(normalizedQuery, createClientTemporalConfig(temporal, changes));
+  };
+  let sentQuery: unknown = normalizedQuery;
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
-    const send = () => remote.query(normalizedQuery);
+    sentQuery = await nameRemoteTimezones();
+    const send = () => remote.query(sentQuery);
     return sendRead ? sendRead(send, [callerSignals, signalsOf(normalizedQuery)]) : send();
   };
 
@@ -1647,6 +1672,7 @@ export async function executeQuery<T = unknown>(
         normalizedQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       );
 
       if (localResult) {
@@ -1727,6 +1753,7 @@ export async function executeQuery<T = unknown>(
         localQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       )) as T;
       
       // Apply inbound date codec for local query results (CODEC-001)
@@ -1747,13 +1774,15 @@ export async function executeQuery<T = unknown>(
       // Apply inbound date codec (CODEC-001)
       if (schema) {
         result = parseQueryResultDates(schema, resource, result) as T;
+        // Local rows are added for the days the server was asked for.
         result = (await overlayLocalQueryResult(
           storage,
           schema,
-          query,
+          sentQuery as Record<string, unknown>,
           result,
           schemaIndex,
           temporal,
+          getTimezoneChanges,
         )) as T;
       }
       

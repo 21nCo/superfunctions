@@ -230,10 +230,150 @@
         }
       }
     },
+    "/auth/api-keys/{keyId}/rate-limit": {
+      "get": {
+        "operationId": "getApiKeyRateLimit",
+        "summary": "Get the rate limit of an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setApiKeyRateLimit",
+        "summary": "Set the rate limit of an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/{keyId}/rate-limit/status": {
+      "get": {
+        "operationId": "getApiKeyRateLimitStatus",
+        "summary": "Get the rate limit status of an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/auth/api-keys/{keyId}/rotate": {
       "post": {
         "operationId": "rotateApiKey",
         "summary": "Issue a replacement for an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/managed/{keyId}/rate-limit": {
+      "get": {
+        "operationId": "getManagedApiKeyRateLimit",
+        "summary": "Get the rate limit of an API key with a root key",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setManagedApiKeyRateLimit",
+        "summary": "Set the rate limit of an API key with a root key",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/managed/{keyId}/rate-limit/status": {
+      "get": {
+        "operationId": "getManagedApiKeyRateLimitStatus",
+        "summary": "Get the rate limit status of an API key with a root key",
         "tags": [
           "authfn"
         ],

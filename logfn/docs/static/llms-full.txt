@@ -19,7 +19,7 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
 | `@logfn/core/conformance/key-decision-events.json` | Key-decision event fixtures for producers and consumers |
-| `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package) |
+| `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python version in the repository, which is not released yet) |
 
 Each JavaScript entry (`@logfn/core`, `/browser` and `/server`) ships ESM (`.js`),
 CommonJS (`.cjs`) and type declarations. No
@@ -44,15 +44,14 @@ empty pipeline, so its console output isn't redacted until you add a stage such 
 before sending it whatever the pipeline holds. It has no runtime
 dependencies.
 
-**Status: not published yet.** The API on these pages is `@logfn/core` 0.1.2,
-which is not on npm yet. npm has 0.1.1, an older API without the `/browser` and
-`/server` entry points, so the examples here won't run against it. Use the
-scoped name `@logfn/core`: the unscoped `logfn` package on npm belongs to
-someone else. Python has an early `logfn` 0.0.1 on PyPI that these pages don't
-cover.
+**Status:** beta. Install it with `npm install @logfn/core`. These pages describe
+version 0.2.0 and later. Coming from 0.1? The
+[changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
+lists what to change. Use the scoped name `@logfn/core`: the unscoped `logfn`
+package on npm belongs to someone else. Python has an early `logfn` 0.0.1 on
+PyPI that these pages don't cover.
 
-Once 0.1.2 is released, install it with `npm install @logfn/core`. The
-[source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
+The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
 
 ## Pages
 
@@ -207,7 +206,7 @@ requestLog.info("request accepted"); // requestId and userId are top-level event
 > Log to the console, then ship redacted, sampled events to a collector.
 
 
-These examples need `@logfn/core` 0.1.2, which is [not on npm yet](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/index.md). The root import below works in any runtime; import from `@logfn/core/browser` or `@logfn/core/server` when you want only that runtime's helpers.
+These examples need `@logfn/core` 0.2.0 or later (`npm install @logfn/core`). The root import below works in any runtime; import from `@logfn/core/browser` or `@logfn/core/server` when you want only that runtime's helpers.
 
 ```typescript
 import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@logfn/core";
@@ -317,7 +316,7 @@ binary data, become `"[unserializable]"`. Any other object (class instances,
 string keys and `toJSON` is never called, so a `URL` becomes `{}`. Kinds are found by brand, not `instanceof`, so an error, date or buffer from another realm (a `vm` context, an iframe) is handled like a local one (an error is what `Error.isError` or the brand check accepts, so a `DOMException` stays an error on every engine; a foreign one, whose class sets its own tag, is read as a record).
 Tags are text: strings (also `String` wrappers) are kept, numbers and booleans written as text, and any other tag value becomes `"[unserializable]"` in sanitization and redaction alike: written out as JSON text, an object's keys would no longer be visible to redaction.
 
-Text rules are heuristics with known limits (the same in both runtimes):
+Text rules are heuristics with known limits:
 unquoted names with spaces (`pass word=x`), escaped whitespace before the
 separator (`\"token\"\n:` in serialized JSON), text after a closing bracket
 that ends an unquoted value (`password=abc}TAIL`), a quoted value right after
@@ -325,7 +324,8 @@ an unquoted marker (`password=[redacted]"X"`) and query strings encoded twice
 (`%253Ftoken%253D`) are not redacted. Log credentials as structured context
 under a credential key rather than inside free text.
 
-The rules are shared with the Python package through
+The rules are shared with the Python version in the repository, which is not
+released yet, through
 `conformance/redaction-vectors.json`; both test suites run every vector, and
 whenever `logfn/python` is present the TypeScript suite checks that its copy
 matches byte for byte. Rules JSON cannot express (dates, plain-data output

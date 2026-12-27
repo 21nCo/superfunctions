@@ -8,7 +8,7 @@ export interface GateLogReference {
   readonly digest: string;
 }
 
-type CompletedExecution = { readonly status: "completed"; readonly exitCode: number };
+export type CompletedExecution = { readonly status: "completed"; readonly exitCode: number };
 type InterruptedExecution = "not-run" | "timed-out" | "canceled" | "crashed" | "output-limited";
 
 /** Returned by the trusted execution adapter for a fresh execution attempt. */
@@ -24,7 +24,7 @@ export type LiveGateReceipt = {
   | { readonly terminal: { readonly status: InterruptedExecution; readonly exitCode?: number | null } }
 );
 
-type CompletedReceipt = Extract<LiveGateReceipt, { terminal: CompletedExecution }>;
+export type CompletedReceipt = Extract<LiveGateReceipt, { terminal: CompletedExecution }>;
 const verifiedGateProofToken = Symbol();
 
 /** Only the verifier can construct a proof. The raw arguments are available in memory for display conversion. */
@@ -55,7 +55,7 @@ type GateProofResult = { status: "verified"; proof: VerifiedGateProof } | { stat
 
 const failed = (reason: GateProofFailure): GateProofResult => ({ status: "failed", reason });
 
-function record(value: unknown): Record<string, unknown> | undefined {
+export function record(value: unknown): Record<string, unknown> | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;
 }
@@ -66,7 +66,7 @@ function matchesArgv(value: unknown, expected: readonly string[]): boolean {
   return expected.every((argument, index) => Object.hasOwn(value, index) && value[index] === argument);
 }
 
-function logReference(value: unknown, kind: "test-stdout" | "test-stderr"): GateLogReference | undefined {
+export function logReference(value: unknown, kind: "test-stdout" | "test-stderr"): GateLogReference | undefined {
   const reference = record(value);
   const id = reference?.id;
   const digest = reference?.digest;
@@ -74,9 +74,20 @@ function logReference(value: unknown, kind: "test-stdout" | "test-stderr"): Gate
   return Object.freeze({ id, digest });
 }
 
-async function logMatches(store: Pick<ArtifactStore, "get">, reference: GateLogReference): Promise<boolean> {
+export async function logMatches(store: Pick<ArtifactStore, "get">, reference: GateLogReference): Promise<boolean> {
   const bytes = await store.get(reference.id);
   return bytes instanceof Uint8Array && createHash("sha256").update(bytes).digest("hex") === reference.digest;
+}
+
+/** The completed terminal fields, copied, when `value` holds nothing but a completed execution. */
+export function completedExecution(value: unknown): CompletedExecution | undefined {
+  const terminal = record(value);
+  const exitCode = terminal?.exitCode;
+  if (terminal?.status !== "completed" || typeof exitCode !== "number" || !Number.isSafeInteger(exitCode) || exitCode < 0 ||
+      !Object.hasOwn(terminal, "status") || !Object.hasOwn(terminal, "exitCode") || Object.keys(terminal).length !== 2) {
+    return undefined;
+  }
+  return Object.freeze({ status: "completed", exitCode });
 }
 
 /** Bind the selected run and a fresh execution attempt, including on retry, before display conversion. */
@@ -98,24 +109,17 @@ export async function verifyLiveGateReceipt(
   const argv = Object.freeze([...gate.argv]);
   if (!matchesArgv(receipt.argv, argv)) return failed("argv-mismatch");
 
-  const terminal = record(receipt.terminal);
-  const exitCode = terminal?.exitCode;
-  switch (terminal?.status) {
+  const interrupted = record(receipt.terminal)?.status;
+  switch (interrupted) {
     case "not-run":
     case "timed-out":
     case "canceled":
     case "crashed":
     case "output-limited":
-      return failed(terminal.status);
-    case "completed":
-      if (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode) || exitCode < 0 ||
-          !Object.hasOwn(terminal, "status") || !Object.hasOwn(terminal, "exitCode") || Object.keys(terminal).length !== 2) {
-        return failed("invalid-receipt");
-      }
-      break;
-    default:
-      return failed("invalid-receipt");
+      return failed(interrupted);
   }
+  const terminal = completedExecution(receipt.terminal);
+  if (!terminal) return failed("invalid-receipt");
 
   const stdout = logReference(receipt.stdout, "test-stdout");
   const stderr = logReference(receipt.stderr, "test-stderr");
@@ -129,7 +133,7 @@ export async function verifyLiveGateReceipt(
   return {
     status: "verified",
     proof: new VerifiedGateProof(verifiedGateProofToken, Object.freeze({
-      kind: "live-gate-receipt", gateId, argv, commit, runId, attemptId, terminal: Object.freeze({ status: "completed", exitCode }), stdout, stderr,
+      kind: "live-gate-receipt", gateId, argv, commit, runId, attemptId, terminal, stdout, stderr,
     })),
   };
 }

@@ -15,14 +15,19 @@ import {
   createApiKey,
   createApiKeyCredentialPlacementSource,
   getApiKey,
+  getApiKeyRateLimit,
+  getApiKeyRateLimitStatus,
   issueRootApiKey,
   listApiKeys,
   readApiKeyRole,
   revokeApiKeyById,
   rotateApiKey,
   setApiKeyEnabled,
+  setApiKeyRateLimit,
   updateApiKey,
   verifyApiKey,
+  type ApiKeyRateLimit,
+  type ApiKeyRateLimitAccess,
   type RootApiKeyPrincipal,
   type RootApiKeyScope,
   type RotateApiKeyInput,
@@ -73,22 +78,23 @@ export function authFnApiKeyPlugin(
   }
   return {
     name: 'apiKey',
-    schema: () => (options.schema ? withIdentityFields(options.schema) : createApiKeySchema()),
+    schema: () => (options.schema ? withV5Fields(options.schema) : createApiKeySchema()),
     routes: (ctx) => createApiKeyRoutes(ctx, options),
     credentialPlacementSource: (runtimeConfig) => createApiKeyCredentialPlacementSource(runtimeConfig)
   };
 }
 
 /**
- * A schema override written for schema v4 or earlier has no external identity,
- * display prefix or enabled columns, and creating a key writes them. The
- * default definitions are added where the override has none; its own fields,
- * including custom column names, are kept.
+ * A schema override written for schema v4 or earlier has none of the columns
+ * of schema v5, and AuthFn writes them. The default definitions are added
+ * where the override has none; its own fields, including custom column names,
+ * are kept.
  */
-function withIdentityFields(schemas: AuthFnSchemaDefinition['schemas']): AuthFnSchemaDefinition['schemas'] {
-  const { externalIdentity, displayPrefix, enabled } = createApiKeySchema()[0]!.fields;
+function withV5Fields(schemas: AuthFnSchemaDefinition['schemas']): AuthFnSchemaDefinition['schemas'] {
+  const { externalIdentity, displayPrefix, enabled, rateLimit, rateLimitWindowSeconds } = createApiKeySchema()[0]!.fields;
+  const added = { externalIdentity, displayPrefix, enabled, rateLimit, rateLimitWindowSeconds } as typeof schemas[number]['fields'];
   return schemas.map((table) => table.modelName === 'api_keys'
-    ? { ...table, fields: { externalIdentity: externalIdentity!, displayPrefix: displayPrefix!, enabled: enabled!, ...table.fields } }
+    ? { ...table, fields: { ...added, ...table.fields } }
     : table);
 }
 
@@ -105,11 +111,14 @@ function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
           maxLength: AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH
         },
         name: { type: 'string', required: false, fieldName: 'name' },
-        // Nullable, like the two below: keys created before schema v5 have no value.
+        // Nullable, like displayPrefix, enabled and the rate limit: keys created before schema v5 have no value.
         externalIdentity: { type: 'string', required: false, fieldName: 'external_identity', maxLength: 255 },
         secretHash: { type: 'string', required: true, fieldName: 'secret_hash', maxLength: 255 },
         displayPrefix: { type: 'string', required: false, fieldName: 'display_prefix' },
         enabled: { type: 'boolean', required: false, fieldName: 'enabled' },
+        // Both or neither: a row with one of them has no limit of its own.
+        rateLimit: { type: 'number', required: false, fieldName: 'rate_limit' },
+        rateLimitWindowSeconds: { type: 'number', required: false, fieldName: 'rate_limit_window_seconds' },
         scopes: { type: 'json', required: false, fieldName: 'scopes' },
         metadata: { type: 'json', required: false, fieldName: 'metadata' },
         expiresAt: { type: 'date', required: false, fieldName: 'expires_at' },
@@ -184,7 +193,8 @@ function createApiKeyRoutes(
   const requireRootKey = async (request: Request): Promise<RootApiKeyPrincipal> => {
     const credential = readAuthorizationCredential(request);
     const root = credential && await authenticateRootApiKey(ctx.config, credential.secret, {
-      now: runtimeConfig.now
+      now: runtimeConfig.now,
+      requestId: eventRequestId(request)
     }).catch((error: unknown) => {
       if (error instanceof AuthFnApiKeyRevokedError) return null;
       throw error;
@@ -192,6 +202,39 @@ function createApiKeyRoutes(
     if (!root) throw new AuthFnUnauthenticatedError('A valid root key is required');
     return root;
   };
+
+  /** A key's rate limit, or where the key stands with it, for its owner's session or, under `managed/`, for a root key that covers it. */
+  const rateLimitRoute = (method: 'GET' | 'PUT', managed: boolean, status = false): Route => ({
+    method,
+    path: `/api-keys/${managed ? 'managed/' : ''}:keyId/rate-limit${status ? '/status' : ''}`,
+    meta: createAuthFnRouteMeta(
+      `${method === 'GET' ? 'get' : 'set'}${managed ? 'Managed' : ''}ApiKeyRateLimit${status ? 'Status' : ''}`,
+      `${method === 'GET' ? 'Get' : 'Set'} the rate limit ${status ? 'status ' : ''}of an API key ${managed ? 'with a root key' : 'of the current user'}`,
+      managed ? { mode: 'bearer' } : { mode: 'cookie-session', ...(method === 'PUT' ? { csrf: true } : {}) }
+    ),
+    handler: async (request, context) => {
+      let access: ApiKeyRateLimitAccess;
+      if (managed) {
+        access = await requireRootKey(request);
+      } else {
+        const state = await requireCookieSession(ctx.config, request);
+        if (method === 'PUT') {
+          assertValidCsrf(request, state);
+          assertRecentAuthentication(state.sessionRecord, config, runtimeConfig.now?.() ?? new Date());
+        }
+        access = { userId: state.user.id };
+      }
+      const { keyId } = context.params;
+      const detail = status
+        ? { rateLimit: await getApiKeyRateLimitStatus(ctx.config, access, keyId) }
+        : method === 'GET'
+        ? await getApiKeyRateLimit(ctx.config, access, keyId)
+        : await setApiKeyRateLimit(ctx.config, access, keyId, await readRateLimit(request), {
+            now: runtimeConfig.now, requestId: eventRequestId(request)
+          });
+      return jsonSuccess(request, detail, { headers: { 'cache-control': 'no-store' } });
+    }
+  });
 
   return [
     {
@@ -372,6 +415,12 @@ function createApiKeyRoutes(
     },
     enabledRoute(false),
     enabledRoute(true),
+    rateLimitRoute('GET', false),
+    rateLimitRoute('PUT', false),
+    rateLimitRoute('GET', true),
+    rateLimitRoute('PUT', true),
+    rateLimitRoute('GET', false, true),
+    rateLimitRoute('GET', true, true),
     {
       method: 'POST',
       path: '/api-keys/:keyId/rotate',
@@ -498,6 +547,15 @@ async function readCandidateSecret(request: Request): Promise<string> {
     return body.secret;
   }
   throw new AuthFnValidationError('The body must be { "secret": "<the API key to verify>" }');
+}
+
+/** The new setting, or null to remove it. An empty body is refused, not taken as null; the core call checks the setting. */
+async function readRateLimit(request: Request): Promise<ApiKeyRateLimit | null> {
+  try {
+    return await request.json() as ApiKeyRateLimit | null;
+  } catch {
+    throw new AuthFnValidationError('The body must be { "limit", "windowSeconds" } or null');
+  }
 }
 
 /** Anything but digits becomes NaN, which `listApiKeys` rejects with HTTP 400. */

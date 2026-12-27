@@ -21,6 +21,10 @@ import { findUserById } from '../core/users.js';
 import { assertAuthRequestBodyLimit, getOAuthBodyPolicy } from './body-limit.js';
 import { jsonError, jsonSuccess } from './envelopes.js';
 
+const ROOT_KEY_OPERATIONS = new Set([
+  'verifyApiKey', 'getManagedApiKeyRateLimit', 'setManagedApiKeyRateLimit', 'getManagedApiKeyRateLimitStatus'
+]);
+
 export function createAuthFnRouter(
   config: AuthFnRuntimeConfig,
   _hooks: Partial<AuthFnHooks>,
@@ -39,8 +43,8 @@ export function createAuthFnRouter(
     const observeOnServer = createObservabilityMiddleware({ observability, serverTiming: false, headers: false });
     return (request, context, next) => {
       const route = router.match(request.method, new URL(request.url).pathname)?.route;
-      // How many queries a machine verification took tells a refused root key from an unknown one.
-      return (route?.meta?.openapi?.operationId === 'verifyApiKey' ? observeOnServer : observe)(request, context, next);
+      // How many queries a call with a root key took tells a refused root key from an unknown one.
+      return (ROOT_KEY_OPERATIONS.has(route?.meta?.openapi?.operationId ?? '') ? observeOnServer : observe)(request, context, next);
     };
   }
   const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config, hasRouteBodyLimit);

@@ -12,7 +12,7 @@ about 60 more) for React, Svelte and Solid. Each framework has two packages:
   `@uifn/components-solid`) that wraps the headless parts and works with one shared stylesheet,
   `@uifn/components/styles.css`.
 
-**Status:** early (0.0.x). The component API can still change between releases; pin exact
+**Status:** beta (0.0.x). The component API can still change between releases; pin exact
 versions and read the release notes before upgrading. See [Versions and status](/docs/versioning).
 
 ## Start here

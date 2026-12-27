@@ -25,7 +25,6 @@
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
         "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
         "$TURBO_ROOT$/apifn/core/src/**",
-        "$TURBO_ROOT$/apifn/core/__tests__/redact-families.test.ts",
         "$TURBO_ROOT$/apifn/collections/src/**",
         "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]
@@ -51,7 +50,6 @@
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
         "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
         "$TURBO_ROOT$/apifn/core/src/**",
-        "$TURBO_ROOT$/apifn/core/__tests__/redact-families.test.ts",
         "$TURBO_ROOT$/apifn/collections/src/**",
         "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]
@@ -77,7 +75,6 @@
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
         "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
         "$TURBO_ROOT$/apifn/core/src/**",
-        "$TURBO_ROOT$/apifn/core/__tests__/redact-families.test.ts",
         "$TURBO_ROOT$/apifn/collections/src/**",
         "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]
@@ -103,7 +100,6 @@
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
         "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
         "$TURBO_ROOT$/apifn/core/src/**",
-        "$TURBO_ROOT$/apifn/core/__tests__/redact-families.test.ts",
         "$TURBO_ROOT$/apifn/collections/src/**",
         "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]

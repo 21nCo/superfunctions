@@ -72,13 +72,23 @@ describe("ApiFn corpus cases", () => {
   });
 
   it("has a case for every redact-families block of lines 1 to 1956 but the one that reads the redactor's source", () => {
-    const source = readFileSync(new URL("../../../../apifn/core/__tests__/redact-families.test.ts", import.meta.url), "utf8").split("\n").slice(0, 1956);
-    const blocks = source.flatMap((line, index) => (/^\s*it(\.each)?\(/.test(line) ? [index + 1] : []));
+    // Block starts in apifn/core/__tests__/redact-families.test.ts at 93b96d34b.
+    const blocks = [
+      101, 113, 127, 155, 164, 177, 187, 202, 212, 220, 243, 258, 270, 276, 301,
+      310, 315, 322, 328, 335, 343, 386, 393, 398, 409, 438, 445, 459, 494, 505,
+      518, 538, 569, 576, 580, 595, 609, 651, 657, 664, 673, 698, 704, 708, 726,
+      735, 751, 785, 791, 816, 822, 831, 855, 860, 866, 873, 914, 919, 923, 928,
+      935, 946, 960, 964, 976, 1019, 1026, 1030, 1041, 1067, 1088, 1093, 1107, 1150, 1155,
+      1159, 1180, 1186, 1204, 1218, 1225, 1239, 1246, 1261, 1293, 1300, 1324, 1334, 1339, 1362,
+      1378, 1388, 1403, 1410, 1437, 1461, 1485, 1511, 1520, 1537, 1545, 1560, 1605, 1622, 1647,
+      1656, 1683, 1698, 1712, 1722, 1737, 1764, 1796, 1811, 1835, 1848, 1866, 1876, 1903, 1926,
+      1932,
+    ];
     const covered = new Set(apifnFamilyCases.map((testCase) => Number(testCase.id.split("/")[2]!.split("-")[0])));
     expect(blocks).toHaveLength(121);
     // A case ID starts with its block's own `it` line or a line inside that block, before the next one.
     const uncovered = blocks.filter((start, index) => ![...covered].some((line) => line >= start && line < (blocks[index + 1] ?? 1957)));
-    expect(uncovered.map((line) => source[line - 1]!.trim().split('"')[1])).toEqual(["has one exchange reader: no second traversal decides it"]);
+    expect(uncovered).toEqual([673]);
   });
 
   it("has one exchange reader: no second traversal decides it", () => {

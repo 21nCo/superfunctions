@@ -619,6 +619,19 @@ export interface ConditionalKVStoreAdapterFactory<TConfig = unknown> {
 /** Atomic KV store with conditional writes and counters. */
 export interface AtomicKVStoreAdapter extends ConditionalKVStoreAdapter {
   incr(input: { key: string; by?: number; ttlSeconds?: number }): Promise<{ value: number }>;
+  /**
+   * Adds `by` in one atomic step only when the new total is at most `max`.
+   * Otherwise changes nothing, expiry included. `value` is the total afterwards,
+   * 0 for an absent counter. `by` is a positive safe integer; `max` and the
+   * stored count are non-negative ones. A store that cannot do this in one step
+   * must leave the method out, so callers can tell.
+   */
+  incrIfAtMost?(input: {
+    key: string;
+    by: number;
+    max: number;
+    ttlSeconds?: number;
+  }): Promise<{ applied: boolean; value: number }>;
   isHealthy?(): Promise<boolean>;
   close?(): Promise<void>;
 }

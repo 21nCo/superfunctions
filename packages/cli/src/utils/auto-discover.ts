@@ -1,11 +1,11 @@
 /**
  * Auto-discover library initialization files in codebase
- * 
+ *
  * Scans the codebase using glob patterns to find files containing
  * library initialization calls, without requiring explicit file paths.
  */
 
-import { glob } from 'glob';
+import { DEFAULT_EXCLUDE, DEFAULT_PATTERNS, walkFiles } from '@superfunctions/project/files';
 import path from 'node:path';
 import { parseLibraryInitializations } from './parse-library-init.js';
 import type { PackageRegistry } from './discover-packages.js';
@@ -15,29 +15,7 @@ export interface AutoDiscoverOptions {
   exclude?: string[];
 }
 
-/**
- * Default patterns to scan for library initializations
- */
-export const DEFAULT_PATTERNS = [
-  'src/**/*.{ts,tsx,js,jsx,mjs}',
-  'lib/**/*.{ts,tsx,js,jsx,mjs}',
-  'server/**/*.{ts,tsx,js,jsx,mjs}',
-  'app/**/*.{ts,tsx,js,jsx,mjs}',
-];
-
-/**
- * Default exclusion patterns
- */
-export const DEFAULT_EXCLUDE = [
-  '**/node_modules/**',
-  '**/dist/**',
-  '**/build/**',
-  '**/.next/**',
-  '**/*.test.*',
-  '**/*.spec.*',
-  '**/__tests__/**',
-  '**/__mocks__/**',
-];
+export { DEFAULT_EXCLUDE, DEFAULT_PATTERNS };
 
 /**
  * Auto-discover files containing library initializations
@@ -58,12 +36,7 @@ export async function autoDiscoverLibraryFiles(
     : DEFAULT_EXCLUDE;
 
   // Find all matching files
-  const files = await glob(patterns, {
-    cwd,
-    ignore: exclude,
-    absolute: true,
-    nodir: true,
-  });
+  const files = await walkFiles(cwd, { patterns, exclude });
 
   // Parse each file and keep only those with library initializations
   const filesWithInits: string[] = [];

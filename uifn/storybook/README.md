@@ -2,7 +2,7 @@
 
 The release-blocking Storybook preset, compatibility panel, and public-package workbenches for uifn.
 
-Status: `ga-candidate`. Storybook is optional at application runtime and mandatory for stable-lane release validation.
+Status: `beta`. Storybook is optional at application runtime and mandatory for stable-lane release validation.
 
 ## What is proven
 
