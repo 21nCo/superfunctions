@@ -15,6 +15,12 @@ SQL would search the stored form. Prisma, `upsert` and `deleteManyReturning` thr
 before any query runs. On D1, a value is limited to 48 bytes, less one for each
 LIKE wildcard in it. `contains` is unchanged.
 
+The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,
+SQLite/D1 and MySQL, reported by `operations.whereGroups`. `upsert` and
+`deleteManyReturning` still throw `OperationNotSupportedError` for groups. In
+SQL, `not` around a comparison leaves out rows where the compared field is
+`NULL`.
+
 ## 0.4.5
 
 Accept nested `and`, `or` and `not` groups wherever a where list is accepted,

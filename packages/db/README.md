@@ -333,12 +333,17 @@ const tasks = await adapter.findMany({
   have no limit.
 - `update` and `delete` refuse a tree without clauses that selects every row, as
   they refuse an empty list.
+- In SQL a comparison with a `NULL` field is neither true nor false, so `not`
+  around it leaves out that row. The memory adapter returns it. Name the `NULL`
+  case yourself when it matters. `icontains`, and `eq_exact` on SQLite, are false
+  for `NULL`, so `not` around them returns the row in SQL too.
 - The row-level namespace wrapper joins the namespace to the whole tree with AND.
   A group that filters on the namespace column is rejected with a `TypeError`.
 
 Check `adapter.capabilities.operations.whereGroups === true` before using
-groups. Only the memory adapter supports them; Drizzle, Kysely and Prisma throw
-`OperationNotSupportedError`. A custom adapter that handles only flat lists can
+groups. The memory and Drizzle adapters support them; Kysely and Prisma throw
+`OperationNotSupportedError`. With Drizzle, `upsert` and `deleteManyReturning`
+still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
 narrows the list to `WhereClause[]`.
 

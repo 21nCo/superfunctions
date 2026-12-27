@@ -12,7 +12,6 @@ import {
   wrapWithSchema,
 } from '../index.js';
 import { wrapDeleteManyReturning } from '../adapter/factory.js';
-import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { memoryAdapter } from '../adapters/memory/index.js';
 import { prismaAdapter } from '../adapters/prisma/index.js';
@@ -274,7 +273,6 @@ describe('adapters without where group support', () => {
     ['prisma', prismaAdapter({ provider: 'postgresql', prisma: { items: connection }, modelMap: { items: 'items' } })],
     ['kysely', kyselyAdapter({ db: { selectFrom: () => connection, updateTable: () => ({ set: () => connection }),
       deleteFrom: () => connection } as never, dialect: 'postgres', schema: { items: 'items' } })],
-    ['drizzle', drizzleAdapter({ db: { _: { fullSchema: { items: {} } } }, dialect: 'postgres' })],
   ])('%s rejects groups in every operation', async (id, db) => {
     expect(db.capabilities.operations.whereGroups).toBeFalsy();
     const params = { model, where: [eq('a', 1), or(eq('b', 1))] };

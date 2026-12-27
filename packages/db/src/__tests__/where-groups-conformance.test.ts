@@ -9,7 +9,6 @@ import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   type Adapter,
-  OperationNotSupportedError,
   type OrderBy,
   type WhereClause,
   type WhereGroup,
@@ -65,6 +64,7 @@ const vectors: Array<[name: string, where: WhereNode[], ids: string[], orderBy?:
   ['NULL named beside a comparison', [or(eq('b', 1), eq('b', null))], ['r1', 'r4', 'r6']],
   ['NOT with an explicit NULL branch', [or(not(eq('b', 1)), eq('b', null))], ['r2', 'r3', 'r5', 'r6']],
   ['NOT (b IS NULL)', [not(eq('b', null))], ['r1', 'r2', 'r3', 'r4', 'r5']],
+  ['NOT around icontains on NULL', [not(clause('__ns', 'icontains', 'x'))], all],
   ['NOT around LIKE and lists', [not(or(clause('id', 'ends_with', '1'), clause('id', 'in', ['r2', 'r3'])))], ['r4', 'r5', 'r6']],
   ['an empty and', [and()], all],
   ['an empty or', [or()], []],
@@ -126,6 +126,11 @@ describe.each([['memory', openMemory] as (typeof drizzleFixtures)[number], ...dr
   it.each(vectors)('selects the same rows for %s', async (_case, where, ids, orderBy) => {
     expect(await findIds(db, where, orderBy)).toEqual(ids);
     expect(await db.count({ model, where })).toBe(ids.length);
+  });
+
+  it('finds one row with a group', async () => {
+    expect(await db.findOne({ model, where: [eq('a', 1), or(eq('c', 1), eq('id', 'none'))] })).toMatchObject({ id: 'r2' });
+    expect(await db.findOne({ model, where: [and(eq('a', 0), eq('c', 9))] })).toBeNull();
   });
 
   it('applies groups to single and bulk writes', async () => {
@@ -192,7 +197,7 @@ describe.each(drizzleFixtures)('SQL-only behaviour on %s', (_name, open) => {
 
   it('refuses groups in upsert, which cannot apply a filter', async () => {
     await expect(fixture.adapter.upsert({ model, where: [or(eq('id', 'r1'))], create: { id: 'r1' }, update: { a: 9 } }))
-      .rejects.toBeInstanceOf(OperationNotSupportedError);
+      .rejects.toMatchObject({ name: 'OperationNotSupportedError', message: expect.stringContaining('drizzle') });
     expect(await findIds(fixture.adapter, [eq('a', 9)])).toEqual([]);
   });
 });
