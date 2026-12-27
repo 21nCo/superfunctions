@@ -218,6 +218,7 @@
   { "slug": "uifn-design", "path": "uifn/design", "name": "@uifn/design" },
   { "slug": "langfn", "path": "langfn/typescript", "name": "langfn" },
   { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" },
+  { "slug": "logfn-core", "path": "logfn/typescript", "name": "@logfn/core" },
   { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" },
   { "slug": "iconfn-cli", "path": "iconfn/cli", "name": "@iconfn/cli" },
   { "slug": "probefn-cli", "path": "probefn/bare", "name": "@probefn/cli" },
