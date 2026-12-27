@@ -4,7 +4,7 @@ import { ARROW_CHOICES, ARROW_FRUITS } from '../selection-arrows';
 
 const choices = ARROW_CHOICES.map((choice) => (
   <RadioGroup.Item key={choice.value} value={choice.value}>
-    <RadioGroup.ItemControl value={choice.value} aria-label={choice.label} />
+    <RadioGroup.ItemControl value={choice.value} aria-label={choice.label} disabled={choice.nativeDisabled} />
   </RadioGroup.Item>
 ));
 

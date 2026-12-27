@@ -15,7 +15,7 @@
 </Listbox.Root>
 {#snippet choices()}
   {#each ARROW_CHOICES as choice (choice.value)}
-    <RadioGroup.Item value={choice.value}><RadioGroup.ItemControl value={choice.value} aria-label={choice.label} /></RadioGroup.Item>
+    <RadioGroup.Item value={choice.value}><RadioGroup.ItemControl value={choice.value} aria-label={choice.label} disabled={choice.nativeDisabled} /></RadioGroup.Item>
   {/each}
 {/snippet}
 <section aria-label="Size">

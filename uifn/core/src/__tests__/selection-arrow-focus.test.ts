@@ -35,7 +35,7 @@ function setup(name: GroupName, inputs: Parameters<typeof createListboxControlle
   const focused: string[] = ['apple'];
   const keys = (props.items as typeof FRUITS).map(({ id }) => id);
   const elements = () => keys.map((key) => ({ id: item(key).id, getAttribute: () => key, focus: () => { focused.push(key); } }));
-  const currentTarget = { getRootNode: () => ({ querySelectorAll: elements }) };
+  const currentTarget = { getRootNode: () => ({ querySelectorAll: (selector: string) => selector === '[data-value]' ? elements() : [] }) };
   return {
     controller,
     item,
@@ -164,15 +164,23 @@ describe.each(['RadioGroup', 'SegmentGroup'] as const)('%s arrow keys and the ch
   });
 });
 
-it.each([false, true])('restores focus to a replaced radio unless the app moved it (%s)', (moveOutside) => {
+it.each([
+  { deferred: false, moveOutside: false },
+  { deferred: false, moveOutside: true },
+  { deferred: true, moveOutside: false },
+  { deferred: true, moveOutside: true },
+])('restores a replaced radio depending on focus ownership (%o)', async ({ deferred, moveOutside }) => {
   const body = {};
   const outside = {};
-  const root = { activeElement: body, body, querySelectorAll: () => [radio] };
-  const onValueChange = () => {
+  const root = { activeElement: body, body, querySelectorAll: (selector: string) => selector === '[data-value]' ? [radio] : [] };
+  const accept = () => {
+    if (moveOutside) root.activeElement = outside;
+    controller.actions.syncValue('banana');
     radio.isConnected = false;
     radio = newRadio();
-    root.activeElement = moveOutside ? outside : body;
+    if (!moveOutside) root.activeElement = body;
   };
+  const onValueChange = () => { if (!deferred) accept(); };
   const { controller, item, press } = setup('RadioGroup', { value: 'apple', onValueChange });
   const newRadio = () => ({
     id: item('banana').id,
@@ -182,8 +190,25 @@ it.each([false, true])('restores focus to a replaced radio unless the app moved 
   });
   let radio = newRadio();
   press('ArrowDown', { currentTarget: { getRootNode: () => root, ownerDocument: root } });
+  if (deferred) accept();
+  await Promise.resolve();
   expect(root.activeElement).toBe(moveOutside ? outside : radio);
   controller.destroy();
+});
+
+it('keeps Select option arrows on the headless navigation path', () => {
+  const select = createSelectController({ items: FRUITS, defaultOpen: true, multiple: true }, { scopeId: 'select-arrows' });
+  const focus = vi.fn();
+  const target = { id: select.parts.item.getProps('banana').id, focus };
+  const preventDefault = vi.fn();
+  select.parts.item.getProps('apple').on?.keydown?.({
+    type: 'keydown', key: 'ArrowDown', preventDefault,
+    currentTarget: { getRootNode: () => ({ getElementById: () => target }) },
+  });
+  expect(select.state.highlightedItem).toBe('banana');
+  expect(preventDefault).not.toHaveBeenCalled();
+  expect(focus).not.toHaveBeenCalled();
+  select.destroy();
 });
 
 it.each(['Listbox', 'ToggleGroup', 'CheckboxGroup'] as const)('the arrow keys choose nothing in a %s', (name) => {

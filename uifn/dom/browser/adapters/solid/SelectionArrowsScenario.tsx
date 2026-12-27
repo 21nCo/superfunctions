@@ -7,7 +7,7 @@ function Choices() {
     <For each={ARROW_CHOICES}>
       {(choice) => (
         <RadioGroup.Item value={choice.value}>
-          <RadioGroup.ItemControl value={choice.value} aria-label={choice.label} />
+          <RadioGroup.ItemControl value={choice.value} aria-label={choice.label} disabled={choice.nativeDisabled} />
         </RadioGroup.Item>
       )}
     </For>
@@ -34,7 +34,7 @@ export function SelectionArrowsScenario() {
         </RadioGroup.Root>
       </section>
       <section aria-label="Controlled size">
-        <RadioGroup.Root items={ARROW_CHOICES} value={value()} onValueChange={(next) => setValue(String(next))}>
+        <RadioGroup.Root items={ARROW_CHOICES} value={value()} onValueChange={(next) => setTimeout(() => setValue(String(next)), 50)}>
           <Choices />
         </RadioGroup.Root>
       </section>

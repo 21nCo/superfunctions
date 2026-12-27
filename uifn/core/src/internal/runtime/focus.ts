@@ -16,6 +16,11 @@ interface UIFnFocusableItem extends UIFnFocusableTarget {
   getAttribute?: (name: string) => string | null;
 }
 
+export interface UIFnItemFocus {
+  isFocused(): boolean;
+  restore(): void;
+}
+
 interface UIFnFocusableCurrentTarget {
   ownerDocument?: UIFnFocusableRoot & {
     readonly body?: unknown;
@@ -40,6 +45,12 @@ function resolveTarget(
   return null;
 }
 
+export function getUIFnNativeDisabledIds(event: UIFnPartEvent | undefined): ReadonlySet<string | undefined> {
+  const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
+  const root = currentTarget?.getRootNode?.() ?? currentTarget?.ownerDocument;
+  return new Set(Array.from(root?.querySelectorAll?.(':disabled[id]') ?? [], (element) => element.id));
+}
+
 /**
  * Moves native focus to the item part with this id and key. An app can give two items the same id; the key each item
  * part carries in `data-value` tells them apart. An app can replace that attribute too; the id alone then finds the item.
@@ -48,7 +59,7 @@ export function focusUIFnItem(
   event: UIFnPartEvent | undefined,
   id: string,
   key: string,
-  afterFocus?: () => boolean,
+  afterFocus?: (focus: UIFnItemFocus | undefined) => boolean,
 ): void {
   const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
   const ownerDocument = currentTarget?.ownerDocument;
@@ -59,11 +70,22 @@ export function focusUIFnItem(
     ?? ownerDocument?.getElementById?.(id);
   const item = findItem();
   item?.focus?.();
-  const tookFocus = item != null && item === root?.activeElement;
-  if (!afterFocus?.() || !tookFocus || item.isConnected !== false) return;
-  // A controlled selection can synchronously replace the focused node. Use the original root to find its replacement,
-  // leaving focus alone when an app handler moved it elsewhere.
-  if (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body) findItem()?.focus?.();
+  if (!afterFocus) return;
+  // Headless bindings need no DOM focus repair. In a browser, choose only an item that actually took focus.
+  if (!root || !('activeElement' in root)) {
+    afterFocus(undefined);
+    return;
+  }
+  if (!item || item !== root.activeElement) return;
+  const focus = {
+    isFocused: () => root.activeElement === item,
+    restore() {
+      // Use the original root after a replacement, leaving focus alone when an app handler moved it elsewhere.
+      if (item.isConnected !== false) return;
+      if (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body) findItem()?.focus?.();
+    },
+  };
+  if (afterFocus(focus)) focus.restore();
 }
 
 /**

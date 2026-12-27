@@ -15,7 +15,7 @@ import {
   normalizeUIFnIdToken,
   type UIFnEnvironment,
 } from '../environment';
-import { focusUIFnItem } from '../internal/runtime/focus';
+import { focusUIFnItem, getUIFnNativeDisabledIds, type UIFnItemFocus } from '../internal/runtime/focus';
 import { createStateChannel } from '../internal/runtime/state-channel';
 import { EMPTY_UIFN_TYPEAHEAD } from './navigation';
 import {
@@ -325,7 +325,8 @@ function createIds(
   ids.baseId = rootId;
   const itemToken = (key: string) => normalizeUIFnIdToken(key) || 'item';
   let indexed: readonly UIFnNormalizedSelectionItem[] | undefined;
-  let keysByToken = new Map<string, string[]>();
+  // A null entry means at least two distinct keys share that token.
+  let keysByToken = new Map<string, string | null>();
   // Whether another item's key gives the same token: tokens drop every character but Latin letters and digits.
   const sharesToken = (token: string, key: string): boolean => {
     const items = currentItems();
@@ -334,10 +335,11 @@ function createIds(
       keysByToken = new Map();
       for (const { id } of items) {
         const itsToken = itemToken(id);
-        keysByToken.set(itsToken, [...(keysByToken.get(itsToken) ?? []), id]);
+        keysByToken.set(itsToken, keysByToken.has(itsToken) ? null : id);
       }
     }
-    return keysByToken.get(token)?.some((other) => other !== key) ?? false;
+    const indexedKey = keysByToken.get(token);
+    return indexedKey !== undefined && indexedKey !== key;
   };
   return Object.freeze({
     rootId,
@@ -423,6 +425,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // the filter is not called again and nothing more is published. A call made after destroy() is still refused by the
   // controller itself.
   let torndown = false;
+  let pendingRadioFocus: { key: string; sequence: number; focus: UIFnItemFocus } | undefined;
   const currentFilter = (): UIFnSelectionFilter | undefined => {
     // Once torn down nothing is shown, without reading the live filter or building a locale matcher.
     if (torndown) return matchNothing;
@@ -624,6 +627,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return;
     }
     const nextKeys = controlled ? normalizeSelectionValue(value, mode) : validKeys(normalizeSelectionValue(value, mode));
+    const pending = pendingRadioFocus;
+    pendingRadioFocus = undefined;
+    const restore = pending && pending.sequence === sequence && nextKeys.includes(pending.key) && pending.focus.isFocused();
     patch({
       selectedKeys: nextKeys,
       requestedValue: undefined,
@@ -631,6 +637,15 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       lastErrorCode: null,
       lastError: null,
     });
+    if (restore && pending) {
+      // The framework can render the accepted value after update() returns. Restore only if that request still owns focus.
+      queueMicrotask(() => {
+        const current = store.getQueuedState();
+        if (reached(pending.key) && current.pendingSequence === sequence && current.selectedKeys.includes(pending.key)) {
+          pending.focus.restore();
+        }
+      });
+    }
   };
 
   // A controlled input shows what was typed until its owner answers, so the caret stays put. An owner that keeps its
@@ -720,11 +735,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     return next === state.focusedItem && next === state.highlightedItem ? {} : { focusedItem: next, highlightedItem: next };
   }
 
-  const collection = () => createListCollection({
+  const collection = (isDisabled?: (key: string) => boolean) => createListCollection({
     items: items.filter((item) => store.getState().visibleItems.includes(item.id)),
     getKey: (item) => item.id,
     getTextValue: (item) => item.textValue,
-    isDisabled: (item) => item.disabled,
+    isDisabled: (item) => item.disabled || (isDisabled?.(item.id) ?? false),
   });
 
   // What was typed at a list without a text field. Choosing, closing or moving with another key starts it afresh.
@@ -793,6 +808,18 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // reset all go through the controller, and each change is reported once.
   const labelledChoice = config.primitive === 'Checkbox' || config.primitive === 'RadioGroup';
 
+  const moveHighlight = (key: string, currentKey: string | null, isDisabled?: (key: string) => boolean) => {
+    const { orientation, direction } = store.getState();
+    const next = getNextCollectionKey({
+      collection: collection(isDisabled), key, currentKey, orientation, direction, loop: inputs.loop ?? true,
+    });
+    if (next !== currentKey) {
+      typeahead = EMPTY_UIFN_TYPEAHEAD;
+      patch({ focusedItem: next, highlightedItem: next });
+    }
+    return next;
+  };
+
   const actions: UIFnSelectionActions<TItem> = {
     select(key, modality) {
       const committedInput = config.editable && mode === 'single'
@@ -855,19 +882,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         setOpen(false);
         return currentKey ?? null;
       }
-      const next = getNextCollectionKey({
-        collection: collection(),
-        key,
-        currentKey: currentKey ?? null,
-        orientation: state.orientation,
-        direction: state.direction,
-        loop: inputs.loop ?? true,
-      });
-      if (next !== currentKey) {
-        typeahead = EMPTY_UIFN_TYPEAHEAD;
-        patch({ focusedItem: next, highlightedItem: next });
-      }
-      return next;
+      return moveHighlight(key, currentKey ?? null);
     },
     setItems(nextItems) {
       const state = store.getQueuedState();
@@ -1051,11 +1066,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // An arrow key, Home or End pressed at an item that is a Tab stop. Focus moves with the highlight, which also scrolls
   // the item into view. As in a native radio group, all four arrow keys work in a group of radios and choose the item
   // they reach; Home and End only move there.
+  const movesDOMFocus = ['Listbox', 'RadioGroup', 'SegmentGroup', 'CheckboxGroup', 'ToggleGroup'].includes(config.primitive);
   const moveEvent = (event: UIFnPartEvent | undefined, currentKey: string | null, itemPart: string): boolean => {
     const key = event?.key ?? '';
     const state = store.getState();
     const arrow = /^Arrow(?:Up|Down|Left|Right)$/.test(key);
-    if (!currentKey || state.disabled || config.editable || config.booleanAlias) return false;
+    if (!movesDOMFocus || !currentKey || state.disabled) return false;
     if (!arrow && key !== 'Home' && key !== 'End') return false;
     const radio = config.itemRole === 'radio';
     const horizontal = state.orientation === 'horizontal';
@@ -1070,11 +1086,18 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (horizontal) move = forward === (state.direction === 'rtl') ? 'ArrowLeft' : 'ArrowRight';
       else move = forward ? 'ArrowDown' : 'ArrowUp';
     }
-    const next = actions.handleKeyDown(move, currentKey);
+    if (state.composing) return true;
+    const disabledIds = radio ? getUIFnNativeDisabledIds(event) : undefined;
+    const next = moveHighlight(move, currentKey, disabledIds?.size ? (key) => disabledIds.has(ids.item(itemPart, key)) : undefined);
+    if (next !== currentKey) pendingRadioFocus = undefined;
     if (!next || next === currentKey || !reached(next)) return true;
-    focusUIFnItem(event, ids.item(itemPart, next), next, radio && arrow ? () => {
+    focusUIFnItem(event, ids.item(itemPart, next), next, radio && arrow ? (focus) => {
       // A focus handler of the app can disable or destroy the group too.
-      if (!reached(next) || store.getQueuedState().readOnly) return false;
+      const current = store.getQueuedState();
+      if (!reached(next) || current.readOnly) return false;
+      if (controlled && focus && !current.selectedKeys.includes(next)) {
+        pendingRadioFocus = { key: next, sequence: current.pendingSequence + 1, focus };
+      }
       actions.select(next, 'keyboard');
       return reached(next);
     } : undefined);
@@ -1515,6 +1538,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     },
     destroy() {
       torndown = true;
+      pendingRadioFocus = undefined;
       clearOpenRequest();
       clearInputSync();
       store.destroy();

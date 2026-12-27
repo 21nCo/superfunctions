@@ -33,10 +33,12 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect(radio('Medium')).toHaveAttribute('aria-checked', 'true');
     await expect(radio('Small')).toHaveAttribute('aria-checked', 'false');
     await expect(reports).toHaveText('medium');
-    // Large is disabled.
+    // Large is disabled in the collection. Extra large is disabled only on its button.
+    await expect(radio('Extra large')).toBeDisabled();
     await page.keyboard.press('ArrowDown');
     await expect(radio('Huge')).toBeFocused();
     await expect(radio('Huge')).toHaveAttribute('aria-checked', 'true');
+    await expect(radio('Extra large')).toHaveAttribute('aria-checked', 'false');
     await expect(reports).toHaveText('medium huge');
     await unmountAdapterScenario(page);
   });
@@ -49,8 +51,8 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect(page.locator('[data-scenario-value]')).toHaveText('medium');
     await expect(radio('Medium')).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await expect(radio('Huge')).toBeFocused();
     await expect(page.locator('[data-scenario-value]')).toHaveText('huge');
+    await expect(radio('Huge')).toBeFocused();
     await unmountAdapterScenario(page);
   });
 }
