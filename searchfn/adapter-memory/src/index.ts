@@ -36,6 +36,8 @@ interface ResourceEngine {
   pipeline: PipelineEngine;
   indexer: Indexer;
   statsManager: DocumentStatsManager;
+  /** The number of tokens in each field, per doc key. */
+  fieldLengths: Map<string, Map<string, number>>;
   postings: Map<string, Map<string, PostingInfo>>;
   docIds: Map<string, DocId>;
   docMetadata: Map<string, Record<string, string | number | boolean | null>>;
@@ -83,6 +85,7 @@ export class MemoryAdapter implements SearchAdapter {
       pipeline,
       indexer: new Indexer(pipeline),
       statsManager: new DocumentStatsManager(),
+      fieldLengths: new Map(),
       postings: new Map(),
       docIds: new Map(),
       docMetadata: new Map(),
@@ -113,6 +116,7 @@ export class MemoryAdapter implements SearchAdapter {
 
     const docKey = this.toKey(docId);
     engine.statsManager.addDocument(docKey, ingest.totalLength);
+    engine.fieldLengths.set(docKey, ingest.fieldLengths);
     engine.docIds.set(docKey, docId);
     if (metadata) {
       engine.docMetadata.set(docKey, metadata);
@@ -150,6 +154,7 @@ export class MemoryAdapter implements SearchAdapter {
       }
     }
     engine.statsManager.removeDocument(docKey);
+    engine.fieldLengths.delete(docKey);
     engine.docIds.delete(docKey);
     engine.docMetadata.delete(docKey);
   }
@@ -250,12 +255,18 @@ export class MemoryAdapter implements SearchAdapter {
     query: string,
     fields: string[],
     fuzzyDistance?: number,
-    prefix?: boolean
+    prefix?: boolean,
+    scope?: ReadonlyMap<string, number>
   ): Array<{ field: string; term: string; boost: number }> {
     const tokenMap = new Map<
       string,
       { field: string; term: string; boost: number }
     >();
+
+    // In a scope, only its own words count, in an order that does not depend on the order of writes.
+    const words = (terms: Iterable<string>) => scope
+      ? Array.from(terms).filter((term) => this.isWordInScope(engine, term, fields, scope)).sort()
+      : terms;
 
     for (const field of fields) {
       const rawTokens = engine.pipeline.run(field, query);
@@ -267,18 +278,17 @@ export class MemoryAdapter implements SearchAdapter {
       for (const token of tokens) {
         if (prefix) {
           // Prefix mode: vocabulary scan — find all indexed terms that start with this token value
-          for (const vocabTerm of engine.vocabulary) {
-            if (vocabTerm.startsWith(token.value)) {
-              const key = this.postingKey(field, vocabTerm);
-              if (!tokenMap.has(key)) {
-                const boost = vocabTerm === token.value ? 1.0 : 0.9;
-                tokenMap.set(key, { field, term: vocabTerm, boost });
-              }
+          const matching = Array.from(engine.vocabulary).filter((vocabTerm) => vocabTerm.startsWith(token.value));
+          for (const vocabTerm of words(matching)) {
+            const key = this.postingKey(field, vocabTerm);
+            if (!tokenMap.has(key)) {
+              const boost = vocabTerm === token.value ? 1.0 : 0.9;
+              tokenMap.set(key, { field, term: vocabTerm, boost });
             }
           }
         } else {
           const terms = fuzzyDistance
-            ? this.getCachedFuzzyExpansion(engine, token.value, fuzzyDistance)
+            ? words(this.getCachedFuzzyExpansion(engine, token.value, fuzzyDistance))
             : [token.value];
 
           for (const term of terms) {
@@ -295,11 +305,48 @@ export class MemoryAdapter implements SearchAdapter {
     return Array.from(tokenMap.values());
   }
 
+  /** The documents the filters allow with text in the searched fields, each with the length of these fields. */
+  private resolveScope(engine: ResourceEngine, params: SearchParams): Map<string, number> {
+    const scope = new Map<string, number>();
+    const fields = params.fields && new Set(params.fields);
+    for (const [docKey, fieldLengths] of engine.fieldLengths) {
+      if (!this.matchesMetadataFilters(engine, docKey, params)) continue;
+      let length = 0;
+      for (const [field, fieldLength] of fieldLengths) {
+        if (!fields || fields.has(field)) length += fieldLength;
+      }
+      if (length > 0) scope.set(docKey, length);
+    }
+    return scope;
+  }
+
+  /** True when a document in the scope has the whole term, not only a piece of a word, in one of the fields. */
+  private isWordInScope(
+    engine: ResourceEngine,
+    term: string,
+    fields: string[],
+    scope: ReadonlyMap<string, number>
+  ): boolean {
+    return fields.some((field) => {
+      for (const [docKey, posting] of engine.postings.get(this.postingKey(field, term)) ?? []) {
+        if (scope.has(docKey) && posting.metadata?.["isPrefix"] !== true) return true;
+      }
+      return false;
+    });
+  }
+
   private executeDetailedSearch(
     engine: ResourceEngine,
     params: SearchParams
   ): Array<{ docId: DocId; score: number }> {
-    const fields = params.fields ?? Array.from(engine.fieldNames);
+    // With `fields` or a filter, scores are computed from the matching documents and the searched fields only.
+    const scope = params.fields || params.namespaceFilter?.length || params.regionFilter?.length
+      ? this.resolveScope(engine, params)
+      : undefined;
+    if (scope?.size === 0) return [];
+    const fields = params.fields ?? (scope
+      ? Array.from(new Set(Array.from(scope.keys()).flatMap((docKey) => [...engine.fieldLengths.get(docKey)!.keys()]))).sort()
+      : Array.from(engine.fieldNames));
     if (fields.length === 0) return [];
 
     const fuzzyDistance = this.getFuzzyDistance(params.fuzzy);
@@ -308,7 +355,8 @@ export class MemoryAdapter implements SearchAdapter {
       params.query,
       fields,
       fuzzyDistance,
-      params.prefix
+      params.prefix,
+      scope
     );
     if (tokens.length === 0) return [];
 
@@ -321,13 +369,13 @@ export class MemoryAdapter implements SearchAdapter {
 
       const fieldBoost = params.fieldBoosts?.[token.field] ?? 1.0;
 
-      const postingsArray: TermPosting[] = Array.from(docMap.entries()).map(
-        ([docId, info]) => ({
+      const postingsArray: TermPosting[] = Array.from(docMap.entries())
+        .filter(([docKey]) => !scope || scope.has(docKey))
+        .map(([docId, info]) => ({
           docId,
           termFrequency: info.frequency * token.boost * fieldBoost,
           metadata: info.metadata
-        })
-      );
+        }));
 
       postings.push({
         field: token.field,
@@ -341,7 +389,9 @@ export class MemoryAdapter implements SearchAdapter {
     if (postings.length === 0) return [];
 
     const averageDocLength = Math.max(
-      engine.statsManager.getAverageLength(),
+      scope
+        ? Array.from(scope.values()).reduce((sum, length) => sum + length, 0) / scope.size
+        : engine.statsManager.getAverageLength(),
       1
     );
     const docLengths = new Map<DocId, number>();
@@ -352,7 +402,7 @@ export class MemoryAdapter implements SearchAdapter {
         if (!docLengths.has(docId)) {
           docLengths.set(
             docId,
-            engine.statsManager.getLength(docId) ?? averageDocLength
+            scope?.get(String(docId)) ?? engine.statsManager.getLength(docId) ?? averageDocLength
           );
         }
       }
@@ -366,7 +416,6 @@ export class MemoryAdapter implements SearchAdapter {
 
     const limit = Math.max(1, params.limit ?? 10);
     return scored
-      .filter((entry) => this.matchesMetadataFilters(engine, String(entry.docId), params))
       .slice(0, limit)
       .map((entry) => ({
         docId: engine.docIds.get(String(entry.docId)) ?? entry.docId,
