@@ -26,6 +26,8 @@ const memory = memoryfn({ storage: { kind: 'pg', database } });
 // memory.close() does not close this caller-owned client.
 ```
 
+For `storage.database`, disable plugins and driver options that rename keys inside JSON results or parse text that looks like JSON, including Kysely's `CamelCasePlugin` and `ParseJSONResultsPlugin`. MemoryFn writes through `rawSql` without table information, so the app's Drizzle cache keeps its entries after a write. Bypass that cache for MemoryFn tables or clear it after MemoryFn writes.
+
 **Deprecated, still supported:** a Drizzle database given to `new PostgresAdapter(...)`. It works as before; use `storage.database` in new code.
 
 ```ts
