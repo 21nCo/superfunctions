@@ -207,6 +207,24 @@ describe.each(['RadioGroup', 'SegmentGroup'] as const)('%s arrow keys and the ch
     controller.destroy();
   });
 
+  it('keeps the newest choice pending when an older answer has the same value', () => {
+    const onValueChange = vi.fn();
+    const { controller, press } = setup(name, { value: 'apple', onValueChange });
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp']) press(key);
+    controller.actions.syncValue('banana');
+    expect(controller.state.requestedValue).toBe('banana');
+    controller.actions.syncValue('date');
+    expect(controller.state.requestedValue).toBe('banana');
+
+    press('ArrowDown');
+    expect(onValueChange.mock.calls).toEqual([['banana'], ['date'], ['banana'], ['date']]);
+    controller.actions.syncValue('banana');
+    expect(controller.state.requestedValue).toBe('date');
+    controller.actions.syncValue('date');
+    expect(controller.state.requestedValue).toBeUndefined();
+    controller.destroy();
+  });
+
   it('leaves nothing pending when the app answers a reset that replaced an arrow request', () => {
     const { controller, press } = setup(name, { value: 'apple', defaultValue: 'date' });
     press('ArrowDown');

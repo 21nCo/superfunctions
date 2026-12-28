@@ -1,9 +1,52 @@
 import * as React from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Combobox, RadioGroup, Select } from '../index';
 
 afterEach(() => cleanup());
+
+it.each(['delayed remount', 'blur handler'] as const)('keeps focus outside the radio group after a %s', async (cause) => {
+  const choices = ['Apple', 'Banana'];
+  let show!: (visible: boolean) => void;
+  function App() {
+    const [visible, setVisible] = React.useState(true);
+    const [touched, setTouched] = React.useState(false);
+    show = setVisible;
+    return (
+      <RadioGroup.Root items={choices} defaultValue={choices[0]}>
+        {visible && choices.map((value) => (
+          <RadioGroup.Item value={value} key={`${value}-${touched}`}>
+            <RadioGroup.ItemControl value={value} aria-label={value}
+              onBlur={cause === 'blur handler' ? () => setTouched(true) : undefined} />
+          </RadioGroup.Item>
+        ))}
+      </RadioGroup.Root>
+    );
+  }
+
+  const { getByRole } = render(<App />);
+  const apple = getByRole('radio', { name: 'Apple' });
+  apple.focus();
+  fireEvent.keyDown(apple, { key: 'ArrowDown' });
+  const original = getByRole('radio', { name: 'Banana' });
+  expect(original).toHaveFocus();
+
+  if (cause === 'delayed remount') {
+    await act(async () => show(false));
+    expect(document.body).toHaveFocus();
+    await act(async () => show(true));
+  } else {
+    // Let React schedule its native blur update before the adapter's deferred focus check.
+    const blurred = Promise.resolve().then(() => original.blur());
+    await waitFor(async () => {
+      await blurred;
+      expect(original).not.toBeInTheDocument();
+    });
+  }
+
+  expect(getByRole('radio', { name: 'Banana' })).not.toBe(original);
+  expect(document.body).toHaveFocus();
+});
 
 describe.each([
   ['Select', Select],
