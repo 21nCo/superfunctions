@@ -106,8 +106,9 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it. The sweep deletes and aborts nothing of a
-session whose storage target it cannot confirm: its policy is missing or changed
+target answers `NoSuchUpload` for it. The sweep uses the bucket recorded for each proxy stitch, even if the
+policy has changed or been removed. For other upload objects and legacy
+stitches, it skips deletes and aborts when it cannot confirm the target: its policy is missing or changed
 target while the sweep ran, or another policy moved onto or off that target
 meanwhile. It keeps the session and its part rows for the next sweep, logs one
 warning with the session ID and the policy name, and never uses the default
