@@ -9608,9 +9608,12 @@ and bucket and map later retake nonces to buckets. The `completionClaim` keeps
 its earlier format. In the publication, `unusedKeyTargets` maps unused stitch
 keys to their saved buckets, including after file deletion.
 
-For legacy stitches without a saved bucket and for temporary proxy parts,
-the sweep uses the policy's target when it can confirm it. A saved null means
-the adapter used an unknown default. The sweep logs a warning and keeps that
+The ordinary sweep uses a confirmed policy target for temporary proxy parts
+and legacy stitches without a saved bucket.
+After file deletion, if an earlier server already removed the publication's
+part rows, the sweep recovers only unused stitches with a saved bucket name
+and keeps the other unused keys in the journal. A saved null means the
+adapter used an unknown default. The sweep logs a warning and keeps that
 stitch and the session even if the policy returns.
 
 Indexes:
@@ -10544,13 +10547,13 @@ adapter's default bucket was unknown, the sweep logs a warning and keeps the
 stitch and its session even after the policy returns. If the bucket record is
 unreadable, the sweep logs the session ID and leaves that session and its
 objects in place while it processes the other sessions. After file deletion,
-the sweep can still recover saved buckets for unused stitches named in an
-earlier server's publication, even when that server already removed the part
-rows.
+if an earlier server already removed the part rows for its publication, the
+sweep can recover only unused stitches with a saved bucket name. It leaves
+the other unused keys in the publication even if the policy target is known.
 
-For temporary proxy parts, other upload objects, and legacy stitches without a
-saved bucket, the sweep uses the policy's target when it can confirm it. It
-skips deletes and aborts when the policy is missing or changed
+For temporary proxy parts, other upload objects, and the remaining legacy
+stitches without a saved bucket, the sweep uses the policy's target when it
+can confirm it. It skips deletes and aborts when the policy is missing or changed
 target while the sweep ran, or another policy moved onto or off that target
 meanwhile. It keeps the session and its part rows for the next sweep, logs one
 warning with the session ID and the policy name, and never uses the default

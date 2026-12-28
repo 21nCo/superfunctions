@@ -40,9 +40,12 @@ and bucket and map later retake nonces to buckets. The `completionClaim` keeps
 its earlier format. In the publication, `unusedKeyTargets` maps unused stitch
 keys to their saved buckets, including after file deletion.
 
-For legacy stitches without a saved bucket and for temporary proxy parts,
-the sweep uses the policy's target when it can confirm it. A saved null means
-the adapter used an unknown default. The sweep logs a warning and keeps that
+The ordinary sweep uses a confirmed policy target for temporary proxy parts
+and legacy stitches without a saved bucket.
+After file deletion, if an earlier server already removed the publication's
+part rows, the sweep recovers only unused stitches with a saved bucket name
+and keeps the other unused keys in the journal. A saved null means the
+adapter used an unknown default. The sweep logs a warning and keeps that
 stitch and the session even if the policy returns.
 
 Indexes:

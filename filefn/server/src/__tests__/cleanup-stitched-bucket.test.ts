@@ -67,6 +67,15 @@ async function setup() {
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
 
+function withPersistedBuckets(database: Fixture['database']) {
+  return wrapWithSchema(database, {
+    uploadSessions: {
+      modelName: 'uploadSessions',
+      fields: { completionStitchBuckets: { type: 'json', jsonStorageType: 'json-text' } },
+    },
+  });
+}
+
 function failStitchStats({ storage, key }: Fixture, onStitch: (key: string) => void | Promise<void>) {
   const stat = storage.statObject.bind(storage);
   return vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
@@ -625,12 +634,7 @@ describe('cleanup of proxy stitches across buckets', () => {
     const before = await readSession();
     const warn = vi.fn();
     const sweepingApp = createFileFn({
-      database: wrapWithSchema(database, {
-        uploadSessions: {
-          modelName: 'uploadSessions',
-          fields: { completionStitchBuckets: { type: 'json', jsonStorageType: 'json-text' } },
-        },
-      }),
+      database: withPersistedBuckets(database),
       storage,
       policies: [{ ...DOCS_POLICY, storageTarget: firstBucket }],
       observability: { logger: { warn } },
@@ -644,6 +648,35 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining('cleanup record could not be read'), expect.objectContaining({ uploadSessionId }),
     );
+  });
+
+  it('resumes the bounded legacy key scan past unreadable sessions on the next sweep', async () => {
+    const { database, storage, readSession } = fixture;
+    const { id: _id, ...session } = (await readSession())! as UploadSession & { id: string };
+    const table = { model: 'uploadSessions', namespace: 'filefn' };
+    const expired = { ...session, expiresAt: new Date(0).toISOString(), status: 'completed', idempotencyPayloadHash: 'test-payload' };
+    // Fill the first sweep's ten batches of 90 with unreadable rows.
+    await database.createMany({
+      ...table,
+      data: Array.from({ length: 900 }, (_, i) => ({
+        ...expired,
+        uploadSessionId: `test-a-${i}`,
+        idempotencyKey: `test-key-${i}`,
+        completionStitchBuckets: '{',
+      })),
+    });
+    const healthy = { ...table, where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: 'test-z-healthy' }] };
+    await database.create({
+      ...table,
+      data: { ...expired, uploadSessionId: 'test-z-healthy', idempotencyKey: 'test-healthy-key' },
+    });
+    const sweep = createFileFn({ database: withPersistedBuckets(database), storage, policies: [DOCS_POLICY] });
+
+    await sweep.cleanupExpiredSessions();
+    expect(await database.findOne(healthy)).toMatchObject({ idempotencyKey: 'test-healthy-key' });
+    await sweep.cleanupExpiredSessions();
+    expect(await database.findOne(healthy)).toMatchObject({ idempotencyKey: null, idempotencyPayloadHash: null });
+    expect(await database.findMany({ ...table, where: [{ field: 'idempotencyKey', operator: 'ne', value: null }] })).toHaveLength(900);
   });
 
   it('describes unconfirmed legacy cleanup during a live abort', async () => {
@@ -660,7 +693,7 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(await objects(firstBucket)).toContain(key);
   });
 
-  it('recovers an earlier publisher’s unused stitches after file deletion without part rows', async () => {
+  it.each([false, true])('recovers an earlier publisher’s unused stitches after file deletion (referenced copy: %s)', async (referenced) => {
     const { app, database, storage, key, uploadSessionId, move, complete, put, readSession, updateSession, objects } = fixture;
     const failedStats = failStitchStats(fixture, () => undefined);
     const failedDelete = vi.spyOn(storage, 'deleteObject').mockRejectedValue(new Error('test delete failure'));
@@ -690,9 +723,22 @@ describe('cleanup of proxy stitches across buckets', () => {
     move(currentBucket);
     await put(currentBucket, key);
     await put(currentBucket, unusedRetry);
+    if (referenced) {
+      const live = await app.completeUploadSession({ uploadSessionId: await stage(app) }, owner);
+      const version = await app.services.files.getVersion(live.fileId, live.versionId, owner);
+      const query = {
+        model: 'fileVersions', namespace: 'filefn',
+        where: [{ field: 'versionId', operator: 'eq' as const, value: live.versionId }],
+      };
+      await database.update({ ...query, data: { storageKey: key } });
+      expect(await app.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+      expect(await objects(firstBucket)).toContain(key);
+      expect(await objects(retryBucket)).not.toContain(unusedRetry);
+      expect(await readSession()).toMatchObject({ completionClaim: 'file-deleted', completionPublication: { unusedKeys: [key] } });
+      await database.update({ ...query, data: { storageKey: version.storageKey } });
+    }
 
     expect(await app.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
-
     expect(await objects(firstBucket)).not.toContain(key);
     expect(await objects(retryBucket)).not.toContain(unusedRetry);
     expect(await objects(currentBucket)).toEqual(expect.arrayContaining([key, unusedRetry]));

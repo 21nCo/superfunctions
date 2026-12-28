@@ -331,8 +331,8 @@ function hashPayload(
 // admitOwnKey): this server never gives it to a replay. Its key and payload
 // hash are stored as for an admitted session.
 const PENDING_ADMISSION = 'pending';
-// How many expired keys of earlier servers one sweep clears: batches of at most
-// 90 session IDs (D1 binds at most 100 parameters), two queries each.
+// Bound one sweep's scan of expired keys from earlier servers to batches of
+// at most 90 session IDs (D1 binds at most 100 parameters).
 const LEGACY_KEY_BATCH = 90;
 const LEGACY_KEY_BATCHES = 10;
 
@@ -545,6 +545,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     generateId = generateDefaultId,
     databaseIdentity = db,
   } = config;
+
+  let legacyKeyCursor: string | undefined;
 
   // The per-fileId commit key. A holder stuck forever (for example a Workers
   // request cancelled when its client disconnected) stops blocking it where an
@@ -1395,21 +1397,22 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // false when an unfinished import claims one, or when a delete failed, unless
   // storage answered that the object is gone.
   async function deleteUnreferenced(
-    session: UploadSession, attempts: StitchAttempt[], fallback: ReferenceCheck, canRetry = true,
+    session: UploadSession, attempts: StitchAttempt[], fallback: ReferenceCheck,
+    { canRetry = true, removedKeys }: { canRetry?: boolean; removedKeys?: Set<string> } = {},
   ): Promise<boolean> {
     if (!storage.deleteObject) return true;
-    let allDeleted = true;
+    let resolved = true;
     for (const attempt of attempts) {
       const { key } = attempt;
       if (!isUploadKey(key)) continue;
       const check = stitchCheck(session, attempt, fallback);
       if (!check || !isConfirmed(check)) {
-        allDeleted = false;
+        resolved = false;
         continue;
       }
       const use = objectUse(check, key);
       if (use !== 'unused') {
-        if (use === 'claimed') allDeleted = false;
+        if (use === 'claimed') resolved = false;
         continue;
       }
       try {
@@ -1425,11 +1428,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
               warnStitchDeleteFailed(session);
             }
           }
-          allDeleted = false;
+          resolved = false;
+          continue;
         }
       }
+      removedKeys?.add(key);
     }
-    return allDeleted;
+    return resolved;
   }
 
   // Deletes what a refused session uploaded: its proxy part objects, its own
@@ -2203,7 +2208,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     // Outside the sweep the part objects are deleted where the policy says now,
     // not on the target the completion wrote its object to.
     const partsDeleted = (!partsTarget || isConfirmed(partsTarget)) && await deleteProxyTempPartObjects(session, partsTarget);
-    const unusedDeleted = await deleteUnreferenced(session, unused, check, session.totalParts > 0);
+    const unusedDeleted = await deleteUnreferenced(session, unused, check, { canRetry: session.totalParts > 0 });
     // Recheck even after a delete fails so a moved policy is logged.
     return (!partsTarget || isConfirmed(partsTarget)) && partsDeleted && unusedDeleted;
   }
@@ -3780,7 +3785,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             session.uploadMode !== 'proxy' && ownsFinalObject(session);
         const candidateRefs = new Set<string>();
         // The completed sessions to clean up: those finished above, and those
-        // whose failed cleanup kept their part rows (see deleteCompletedUploads).
+        // whose failed cleanup kept their part rows (see deleteCompletedUploadObjects).
         const partRows = await db.findMany<{ uploadSessionId: string }>({
             model: 'uploadParts',
             where: [],
@@ -4006,8 +4011,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 });
             }
             const unused = savedAfterDelete.get(session);
-            if (!publication || !unused || !(await deleteUnreferenced(session, unused, { target: undefined, use }))) continue;
-            const drained = new Set(unused.map(({ key }) => key));
+            if (!publication || !unused) continue;
+            // A reference can protect a copy in another bucket. Retire only
+            // the keys storage confirmed removed or absent in the saved bucket.
+            const removedKeys = new Set<string>();
+            await deleteUnreferenced(session, unused, { target: undefined, use }, { removedKeys });
+            if (removedKeys.size === 0) continue;
             await db.updateMany({
                 model: 'uploadSessions', namespace,
                 where: [
@@ -4015,7 +4024,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                     { field: 'completionClaim', operator: 'eq', value: FILE_DELETED_CLAIM },
                 ],
                 data: { completionPublication: {
-                    ...publication, unusedKeys: publication.unusedKeys.filter((key) => !drained.has(key)),
+                    ...publication, unusedKeys: publication.unusedKeys.filter((key) => !removedKeys.has(key)),
                 } },
             }).catch(() => {
                 logger?.warn('Could not record cleaned stitches for a deleted file; the next sweep retries it', {
@@ -4038,10 +4047,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // row stays, as every completed session's does: a completion call
         // resuming late and a running file delete still read it. Last and in
         // bounded batches, since an upgraded app has all its old rows at once;
-        // a cleared row leaves the selection, so the next sweep goes on.
-        // Advance past unreadable rows within this sweep without changing them.
+        // carry the cursor across sweeps on this server so unreadable rows
+        // cannot fill every batch. Start again at the beginning after the end.
         try {
-            let after: string | undefined;
+            const start = legacyKeyCursor;
+            let after = start;
             const eligible: WhereClause[] = [
                 { field: 'expiresAt', operator: 'lt', value: now },
                 { field: 'status', operator: 'eq', value: 'completed' },
@@ -4058,7 +4068,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                     limit: LEGACY_KEY_BATCH,
                     namespace,
                 });
-                if (rows.length === 0) break;
+                if (rows.length === 0) {
+                    after = undefined;
+                    break;
+                }
                 const ids = rows.map(({ uploadSessionId }) => uploadSessionId).filter((id) => !unreadable.has(id));
                 const sessions = ids.length === 0 ? [] : await findForSweep([
                     ...eligible, { field: 'uploadSessionId', operator: 'in', value: ids },
@@ -4073,9 +4086,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                         namespace,
                     });
                 }
-                if (rows.length < LEGACY_KEY_BATCH) break;
+                if (rows.length < LEGACY_KEY_BATCH) {
+                    after = undefined;
+                    break;
+                }
                 after = rows[rows.length - 1].uploadSessionId;
             }
+            if (legacyKeyCursor === start) legacyKeyCursor = after;
         } catch (err) {
             logger?.warn('Expired idempotency keys of earlier servers not cleared; the next sweep retries it', {
                 error: err instanceof Error ? err.message : String(err),
