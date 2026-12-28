@@ -3806,10 +3806,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const savedAfterDelete = new Map<UploadSession, StitchAttempt[]>();
         for (const session of deletedPublications) {
             const publication = session.completionPublication;
-            if (!storage.deleteObject || !publication?.unusedKeys?.length || publication.unusedKeyTargets ||
-                completedIds.has(session.uploadSessionId)) continue;
-            // Older publishers cleared their part rows before trying unused
-            // stitches. The delete marker still carries any recoverable buckets.
+            if (!storage.deleteObject || !publication?.unusedKeys?.length || completedIds.has(session.uploadSessionId)) continue;
+            // With no part rows to drive cleanup, use the targets saved in
+            // the publication or the bucket snapshot linked to it.
             const unused = unusedStitches(session, publication).filter(({ target }) => target !== undefined);
             if (!unused.length) continue;
             savedAfterDelete.set(session, unused);

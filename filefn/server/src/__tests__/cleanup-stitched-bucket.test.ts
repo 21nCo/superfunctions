@@ -749,16 +749,18 @@ describe('cleanup of proxy stitches across buckets', () => {
   });
 
   it.each(['storage delete', 'part lookup'] as const)('names the unused zero-byte dedup stitch after a failed %s', async (failure) => {
-    const { start, storage, database, objects, warn } = fixture;
+    const { start, storage, database, objects, put, warn } = fixture;
     const app = start(firstBucket, storage, true);
     const upload = { policy: name, fileName: 'empty.txt', size: 0, mimeType: 'text/plain' };
     const first = await app.createUploadSession(upload, owner);
     const existing = await app.completeUploadSession(first, owner);
     const second = await app.createUploadSession(upload, owner);
-    const session = (await database.findOne<UploadSession>({
+    const sessionQuery = {
       model: 'uploadSessions', namespace: 'filefn',
-      where: [{ field: 'uploadSessionId', operator: 'eq', value: second.uploadSessionId }],
-    }))!;
+      where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: second.uploadSessionId }],
+    };
+    const readSecondSession = () => database.findOne<UploadSession>(sessionQuery);
+    const session = (await readSecondSession())!;
     if (failure === 'storage delete') {
       vi.spyOn(storage, 'deleteObject').mockRejectedValue(new Error('test delete failure'));
     } else {
@@ -781,5 +783,24 @@ describe('cleanup of proxy stitches across buckets', () => {
     const keys = failure === 'storage delete' ? { key: session.storageKey } : { keys: [session.storageKey] };
     expect(warn).toHaveBeenCalledWith(message, expect.objectContaining({ uploadSessionId: second.uploadSessionId, ...keys }));
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('expiry sweep retries'), expect.anything());
+
+    vi.restoreAllMocks();
+    await app.deleteFile({ fileId: completion.fileId }, owner);
+    expect(await readSecondSession()).toMatchObject({
+      completionClaim: 'file-deleted',
+      completionPublication: { unusedKeys: [session.storageKey], unusedKeyTargets: { [session.storageKey]: firstBucket } },
+    });
+    expect(await database.findMany({ ...sessionQuery, model: 'uploadParts' })).toHaveLength(0);
+
+    app.definePolicy(name, { ...policy, storageTarget: currentBucket });
+    await put(currentBucket, session.storageKey);
+    await app.cleanupExpiredSessions();
+
+    expect(await objects(firstBucket)).not.toContain(session.storageKey);
+    expect(await objects(firstBucket)).toContain(original.storageKey);
+    expect(await objects(currentBucket)).toContain(session.storageKey);
+    expect(await readSecondSession()).toMatchObject({
+      completionClaim: 'file-deleted', completionPublication: { unusedKeys: [] },
+    });
   });
 });
