@@ -12,6 +12,8 @@ import {
 import {
   assertApiKeyLifetime,
   authenticateRootApiKey,
+  cancelApiKeyUsage,
+  commitApiKeyUsage,
   createApiKey,
   createApiKeyCredentialPlacementSource,
   getApiKey,
@@ -203,6 +205,23 @@ function createApiKeyRoutes(
     return root;
   };
 
+  /** Counts, or gives back, what a verification reserved. Every outcome answers 200 with its code, as a verification does. */
+  const settleRoute = (action: 'commit' | 'cancel'): Route => ({
+    method: 'POST',
+    path: `/api-keys/usage/${action}`,
+    meta: createAuthFnRouteMeta(
+      `${action}ApiKeyUsage`,
+      `${action === 'commit' ? 'Count' : 'Give back'} the reserved usage of a verified API key with a root key`,
+      { mode: 'bearer' }
+    ),
+    handler: async (request) => {
+      const root = await requireRootKey(request);
+      const { keyId, reservationId } = await readTexts(request, ['keyId', 'reservationId']);
+      const settle = action === 'commit' ? commitApiKeyUsage : cancelApiKeyUsage;
+      return jsonSuccess(request, await settle(ctx.config, root, { keyId, reservationId }), { headers: { 'cache-control': 'no-store' } });
+    }
+  });
+
   /** A key's rate limit, or where the key stands with it, for its owner's session or, under `managed/`, for a root key that covers it. */
   const rateLimitRoute = (method: 'GET' | 'PUT', managed: boolean, status = false): Route => ({
     method,
@@ -338,15 +357,18 @@ function createApiKeyRoutes(
       meta: createAuthFnRouteMeta('verifyApiKey', 'Verify an API key with a root key', { mode: 'bearer' }),
       handler: async (request) => {
         const root = await requireRootKey(request);
-        const secret = await readCandidateSecret(request);
+        const { secret, operationKey } = await readVerification(request);
         // Emits the event, and answers `invalid` for a key outside the root key's scope.
         const verification = await verifyApiKey(ctx.config, root, secret, {
           now: runtimeConfig.now,
-          requestId: eventRequestId(request)
+          requestId: eventRequestId(request),
+          operationKey
         });
         return jsonSuccess(request, verification, { headers: { 'cache-control': 'no-store' } });
       }
     },
+    settleRoute('commit'),
+    settleRoute('cancel'),
     {
       method: 'GET',
       path: '/api-keys',
@@ -537,16 +559,24 @@ function readRootKeyRequest(body: unknown): {
 }
 
 /**
- * The key to verify, from a body of exactly `{ secret }`. The error is always
+ * The key to verify and the client's operation key, if any. The error is always
  * the same: the parser's message or an unknown field's name can hold the key.
  */
-async function readCandidateSecret(request: Request): Promise<string> {
+const readVerification = (request: Request) => readTexts(request, ['secret'], ['operationKey']);
+
+/** Reads a body that has exactly these fields, all of them text; the `optional` ones may be left out. */
+async function readTexts<Field extends string, Optional extends string = never>(
+  request: Request,
+  fields: Field[],
+  optional: Optional[] = []
+): Promise<Record<Field, string> & Partial<Record<Optional, string>>> {
   const body: unknown = await request.json().catch(() => null);
-  if (typeof body === 'object' && body !== null && Object.keys(body).length === 1
-    && 'secret' in body && typeof body.secret === 'string') {
-    return body.secret;
+  if (typeof body === 'object' && body !== null && !Array.isArray(body)
+    && fields.every((field) => Object.keys(body).includes(field))
+    && Object.entries(body).every(([field, value]) => [...fields, ...optional].includes(field as Field) && typeof value === 'string')) {
+    return body as Record<Field, string> & Partial<Record<Optional, string>>;
   }
-  throw new AuthFnValidationError('The body must be { "secret": "<the API key to verify>" }');
+  throw new AuthFnValidationError(`The body must be an object with ${fields.join(' and ')}${optional.length ? `, and optionally ${optional.join()},` : ''} as text`);
 }
 
 /** The new setting, or null to remove it. An empty body is refused, not taken as null; the core call checks the setting. */
