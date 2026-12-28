@@ -788,7 +788,7 @@ function readApiKeyColumns(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
   select: string[],
-  within: ReturnType<typeof filterOfRootScope> = []
+  within: WhereClause[] = []
 ): Promise<AuthFnApiKeyRecord | null> {
   return keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
