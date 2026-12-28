@@ -1259,6 +1259,44 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     expect(app.generated()).toEqual([]);
   });
 
+  it('runs a second file that a wrapper triggers only when its getters asked FileFn for that file', async () => {
+    const host = wrappedService('passes both arguments on', false);
+    const { app, files, inner, service, process, settle, rows } = host;
+    const source = await app.source(alice, 'src/one.txt');
+    const second = await app.source(alice, 'src/two.txt');
+    const passOn = service.triggerProcessing;
+    service.triggerProcessing = async (input, ctx) => {
+      await inner.triggerProcessing({ ...input, ...second, storageKey: 'src/two.txt' }, ctx);
+      return passOn(input, ctx);
+    };
+    const refused = await process(source.fileId, true);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({
+      error: { code: 'FILEFN_PROCESSING_NOT_AUTHORIZED', message: expect.stringContaining('canReadFile, canWriteFile or getFile') },
+    });
+    await settle();
+    expect(app.generated()).toEqual([]);
+
+    const authorize = service.getWritableVersionForFile;
+    service.getWritableVersionForFile = async (...args) => {
+      expect(await files.canWriteFile(second.fileId, alice)).toBe(true);
+      return authorize(...args);
+    };
+    expect((await process(source.fileId, true)).status).toBe(200);
+    await settle();
+    expect((await rows('ocr-text')).map((row) => row.fileId).sort()).toEqual([source.fileId, second.fileId].sort());
+  });
+
+  it('runs a direct call to the public trigger for the file as it is stored at that moment', async () => {
+    const { app, inner, settle, rows } = wrappedService('passes both arguments on', false);
+    const source = await app.source(alice, 'src/one.txt');
+    await app.deleteFile(alice, source);
+    expect(await app.source(bob, 'src/one.txt')).toEqual(source);
+    await inner.triggerProcessing({ ...source, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin' }, alice);
+    await settle();
+    expect(await rows('ocr-text')).toEqual([expect.objectContaining({ ...source, generationId: await markOf(app.database, source.versionId) })]);
+  });
+
   it('runs for a version FileFn stores no rows for when the wrapper authorizes it', async () => {
     const { app, process, settle } = wrappedService('passes both arguments on', false, () => async (fileId) => ({
       file: { fileId, currentVersionId: 'ver_host', ownerId: 'alice', tenantId: 'tenant-a', visibility: 'private', policy: '', name: 'one.txt', mimeType: 'text/plain', size: 3 },

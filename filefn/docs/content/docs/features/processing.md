@@ -166,6 +166,8 @@ The operation changes no file, version or original object, and is safe to stop a
 
 With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. To re-run processors that already finished for a version, send `{ "force": true }`: it needs write access to the file, runs every processor again and replaces client-supplied artifacts of the kinds they emit. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
 
+A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out in that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A trigger you send later from your own worker is a call of its own, for the file as it is stored then, so check the file there again.
+
 ## Events
 
 ```ts

@@ -2163,7 +2163,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return matchesFileGeneration(mark, found.file.generationId) ? fileVersionGeneration(found.file, found.version) : null;
     }
     if (upload) return undefined;
-    logger?.error('processing refused: the file was not read or authorized through FileFn during this request', { fileId, versionId });
+    logger?.error('processing refused: ask FileFn for the file (canReadFile, canWriteFile or getFile) in the same request', { fileId });
     throw errors.processingNotAuthorized();
   }
 

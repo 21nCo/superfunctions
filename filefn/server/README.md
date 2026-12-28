@@ -80,5 +80,7 @@ processing only with `processing.enabled`, a host quota only with `quota`, and p
 `rateLimit`. The schema always has every table. The canonical OpenAPI 3.1 contract is [filefn-client-v1.openapi.json](./contracts/filefn-client-v1.openapi.json).
 <!-- endregion:usage -->
 
+A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out in that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A trigger you send later from your own worker is a call of its own, for the file as it is stored then, so check the file there again.
+
 See the [FileFn documentation](../docs/content/docs/index.md), starting with
 [getting started](../docs/content/docs/getting-started.md).

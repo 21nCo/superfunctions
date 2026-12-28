@@ -244,7 +244,7 @@ export function processingEnqueueFailed(): FileFnError {
 export function processingNotAuthorized(): FileFnError {
   return new FileFnError(
     ErrorCodes.PROCESSING_NOT_AUTHORIZED,
-    'Processing needs the file to be read or authorized through FileFn in the same request',
+    'To process a stored file from your own processing service, ask FileFn for the file (canReadFile, canWriteFile or getFile) in the same request',
     409
   );
 }
