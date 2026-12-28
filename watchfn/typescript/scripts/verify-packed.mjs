@@ -10,12 +10,14 @@
 // or build its native binding. `--keep` keeps the temp directory.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(packageDir, "../..");
+const require = createRequire(import.meta.url);
 const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), "watchfn-packed-")));
 const keep = process.argv.includes("--keep");
 
@@ -26,7 +28,13 @@ function run(command, args, cwd) {
 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
-const rootVersion = (name) => readJson(path.join(repoRoot, "node_modules", name, "package.json")).version;
+function installedVersion(name) {
+  const manifest = require.resolve.paths(name)
+    .map(directory => path.join(directory, name, "package.json"))
+    .find(file => existsSync(file));
+  if (!manifest) throw new Error(`Missing installed dependency ${name}`);
+  return readJson(manifest).version;
+}
 
 // Workspace packages @watchfn/core needs at run time, packed from this checkout
 // because their current versions are not on the registry.
@@ -185,8 +193,8 @@ try {
       "--no-audit",
       "--no-fund",
       ...tarballs,
-      `better-sqlite3@${rootVersion("better-sqlite3")}`,
-      `drizzle-orm@${rootVersion("drizzle-orm")}`,
+      `better-sqlite3@${installedVersion("better-sqlite3")}`,
+      `drizzle-orm@${installedVersion("drizzle-orm")}`,
       "@types/node@20",
     ],
     consumer
@@ -218,7 +226,7 @@ try {
       include: ["src"],
     })
   );
-  run(process.execPath, [path.join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json"], consumer);
+  run(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.json"], consumer);
   console.log(`PACKED_CONSUMER_OK ${path.basename(tarballs[0])} in ${consumer}`);
 } finally {
   if (!keep) rmSync(workdir, { recursive: true, force: true });
