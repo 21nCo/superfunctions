@@ -28,6 +28,10 @@
   month. Reserve and commit where the limit must
   hold; `billfn.recordUsage()` only counts. Do not give a refill
   rule to a resource that FileFn charges: FileFn uses both calls.
+- `billfn.getUsageQuota({ subject, resource })` answers limit, use, holds, refill
+  rule and current period of one usage limit in one server call, or `null` when
+  the subject has no quota to use. It is a reading: only `reserveUsage()` admits
+  work.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
   expires after 15 minutes unless you set `ttlSeconds`.
