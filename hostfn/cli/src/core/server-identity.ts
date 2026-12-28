@@ -124,7 +124,14 @@ export class ServerIdentity {
       this.checkRevocation(key);
       const active = known.filter(entry => !entry.revoked);
       const conflicting = active.filter(entry => !entry.key.equals(key));
-      if (conflicting.length > 0) throw this.changed(key, conflicting);
+      if (conflicting.length > 0) {
+        throw new ServerIdentityError(
+          `The identity recorded for ${this.name} has changed during confirmation. Nothing was sent.\n` +
+          `  Shown: ${describe(key)}\n` +
+          conflicting.map(entry => `  Pinned: ${describe(entry.key)} (${entry.file}, line ${entry.line})\n`).join('') +
+          'Review the known_hosts entries before trying again.'
+        );
+      }
       return active.length === 0;
     });
     this.approved = undefined;

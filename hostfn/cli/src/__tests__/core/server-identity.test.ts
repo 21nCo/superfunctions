@@ -4,6 +4,7 @@ import { createRequire } from 'module';
 import { createServer, type AddressInfo } from 'net';
 import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { findKnownHosts } from '../../core/known-hosts.js';
 import { checkServerIdentities, createSSHConnection, readServerIdentity } from '../../core/ssh.js';
 import { makeHome, makeKey, startServer, type TestHome, type TestKey, type TestServer } from './helpers.js';
 
@@ -112,6 +113,17 @@ describe('at the terminal', () => {
   });
 
   it.each([
+    ['an invalid base64 character', (encoded: string) => `!${encoded}`],
+    ['extra base64 padding', (encoded: string) => `${encoded}=`],
+    ['trailing bytes', (encoded: string) =>
+      Buffer.concat([Buffer.from(encoded, 'base64'), Buffer.from('extra')]).toString('base64')],
+    ['a truncated key', (encoded: string) => Buffer.from(encoded, 'base64').subarray(0, -1).toString('base64')],
+  ])('ignores public-key fields with %s', (_label, malformed) => {
+    const [type, encoded] = first.line.split(' ');
+    expect(findKnownHosts(`${name()} ${type} ${malformed(encoded)}`, name())).toEqual([]);
+  });
+
+  it.each([
     [20, 0],
     [19, 1],
   ])('only trusts hashed names with an OpenSSH salt (%i bytes)', async (saltLength, prompts) => {
@@ -184,6 +196,18 @@ describe('at the terminal', () => {
       return { accept: true };
     });
     await connect();
+    expect(existsSync(home.hostfnFile)).toBe(false);
+  });
+
+  it('does not suggest removing entries if the confirmed key was pinned alongside another key', async () => {
+    const alternate = makeKey(home.path, 'alternate', 'ecdsa');
+    ask.mockImplementation(async () => {
+      home.writeUserFile(`${name()} ${first.line}\n${name()} ${alternate.line}\n`);
+      return { accept: true };
+    });
+    const message = await refusal();
+    expect(message).toContain('Review the known_hosts entries');
+    expect(message).not.toMatch(/remove|ssh-keygen/);
     expect(existsSync(home.hostfnFile)).toBe(false);
   });
 

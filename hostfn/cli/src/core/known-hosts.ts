@@ -1,7 +1,8 @@
-import { createHash, createHmac } from 'crypto';
+import { createHash, createHmac, createPublicKey } from 'crypto';
 import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
+import ssh2 from 'ssh2';
 import { DEFAULT_SSH_PORT } from './server-address.js';
 
 /** One usable line of a known_hosts file (see sshd(8), SSH_KNOWN_HOSTS FILE FORMAT) */
@@ -53,12 +54,32 @@ export function knownHostLine(name: string, key: Buffer): string {
   return `${name} ${keyType(key)} ${key.toString('base64')}`;
 }
 
+function decodeBase64(encoded: string): Buffer | undefined {
+  // Buffer accepts stray characters and noncanonical padding by default.
+  if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return undefined;
+  const decoded = Buffer.from(encoded, 'base64');
+  return decoded.toString('base64') === encoded ? decoded : undefined;
+}
+
+function decodeHostKey(type: string, encoded: string): Buffer | undefined {
+  const key = decodeBase64(encoded);
+  if (!key || keyType(key) !== type) return undefined;
+  try {
+    const parsed = ssh2.utils.parseKey(key);
+    // The public-key parser can ignore surplus bytes. Require the complete wire key.
+    if (parsed instanceof Error || !parsed.getPublicSSH().equals(key)) return undefined;
+    createPublicKey(parsed.getPublicPEM());
+    return key;
+  } catch {
+    return undefined;
+  }
+}
+
 function matchesHashedName(field: string, name: string): boolean {
   const [, version, encodedSalt, hash, extra] = field.split('|');
   if (version !== '1' || !encodedSalt || !hash || extra !== undefined) return false;
-  const salt = Buffer.from(encodedSalt, 'base64');
-  // Buffer's decoder accepts characters and padding OpenSSH rejects.
-  return salt.length === 20 && salt.toString('base64') === encodedSalt &&
+  const salt = decodeBase64(encodedSalt);
+  return salt?.length === 20 &&
     createHmac('sha1', salt).update(name).digest('base64') === hash;
 }
 
@@ -93,8 +114,9 @@ export function findKnownHosts(text: string, name: string, file?: string): Known
     const marker = fields[0].startsWith('@') ? fields.shift() : undefined;
     const [patterns, type, encoded] = fields;
     if (!encoded || patterns.startsWith('#') || (marker && marker !== '@revoked')) return;
-    const key = Buffer.from(encoded, 'base64');
-    if (keyType(key) !== type || !matchesName(patterns, name)) return;
+    if (!matchesName(patterns, name)) return;
+    const key = decodeHostKey(type, encoded);
+    if (!key) return;
     found.push({ file, line: index + 1, key, revoked: marker !== undefined, shared: /[*?,]/.test(patterns) });
   });
   return found;
