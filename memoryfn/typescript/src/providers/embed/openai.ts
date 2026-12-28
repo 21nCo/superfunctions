@@ -1,4 +1,3 @@
-import type { OpenAIEmbeddings } from 'langfn/rag';
 import { openAIRequestOptions, requestOpenAI } from '../langfn';
 import type { Embedder } from '../types';
 
@@ -23,7 +22,6 @@ function utf8Length(text: string): number {
 }
 
 export class OpenAIEmbedder implements Embedder {
-  private client?: Promise<OpenAIEmbeddings>;
   private readonly options;
   private readonly batchSize: number;
 
@@ -45,10 +43,9 @@ export class OpenAIEmbedder implements Embedder {
   }
 
   private async embedRequest(batch: string[]): Promise<number[][]> {
-    this.client ??= import('langfn/rag').then(({ OpenAIEmbeddings }) => new OpenAIEmbeddings(this.options));
-    const client = await this.client;
+    const { OpenAIEmbeddings } = await import('langfn/rag');
     try {
-      return await requestOpenAI(() => client.embedDocuments(batch));
+      return await requestOpenAI(fetchImpl => new OpenAIEmbeddings({ ...this.options, fetchImpl }).embedDocuments(batch));
     } catch (error) {
       const { ProviderError } = await import('langfn');
       // LANG-12 validates count and indices in LangFn, with both counts in metadata.

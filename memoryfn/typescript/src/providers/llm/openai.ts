@@ -17,8 +17,9 @@ export class OpenAILLM implements LLMProvider {
 
   private async chat(messages: Message[], responseFormat?: OpenAIConfig['responseFormat']): Promise<string> {
     const { OpenAIChatModel } = await import('langfn/models');
-    const model = new OpenAIChatModel({ ...this.options, responseFormat });
-    const response = await requestOpenAI(() => model.chat({ messages }));
+    const response = await requestOpenAI(fetchImpl =>
+      new OpenAIChatModel({ ...this.options, responseFormat, fetchImpl }).chat({ messages }),
+    );
     return response.message.content;
   }
 

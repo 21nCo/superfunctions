@@ -208,4 +208,67 @@ describe('memoryfn OpenAI settings', () => {
     await check;
     expect(fetchProvider).toHaveBeenCalledTimes(3);
   });
+
+  it('rejects both OpenAI providers at construction in a browser window', () => {
+    vi.stubGlobal('window', { document: {} });
+    vi.stubGlobal('navigator', {});
+
+    expect(() => new OpenAIEmbedder({ apiKey: 'test-key' })).toThrow('cannot run in a browser');
+    expect(() => new OpenAILLM({ apiKey: 'test-key' })).toThrow('cannot run in a browser');
+    expect(fetchProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['  https://test-openai.example/v1/  ', 'https://test-openai.example/v1/embeddings'],
+    [' \t ', 'https://api.openai.com/v1/embeddings'],
+  ])('normalizes OPENAI_BASE_URL %j', async (envValue, expectedUrl) => {
+    vi.stubEnv('OPENAI_BASE_URL', envValue);
+    await memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
+    expect(fetchProvider.mock.calls[0][0]).toBe(expectedUrl);
+  });
+
+  function disconnectedResponse(status: number) {
+    const body = new ReadableStream({
+      pull(controller) { controller.error(new TypeError('connection closed during body read')); },
+    });
+    return new Response(body, { status });
+  }
+
+  it.each([[503, 3], [400, 1]])('keeps HTTP %i when the body disconnects, with %i attempt(s)', async (status, attempts) => {
+    createCompletion.mockImplementation(() => disconnectedResponse(status));
+    vi.useFakeTimers();
+    const result = memoryWithOpenAI().add({ ...scope, content: 'Extract a fact.' });
+    const check = expect(result).rejects.toMatchObject({ name: 'ProviderError', status });
+    await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledTimes(attempts));
+    await check;
+  });
+
+  it('keeps a terminal HTTP status when reading its body times out', async () => {
+    createCompletion.mockResolvedValue(new Response(new ReadableStream({}), { status: 400 }));
+    vi.useFakeTimers();
+    const result = memoryWithOpenAI().add({ ...scope, content: 'Extract a fact.' });
+    const check = expect(result).rejects.toMatchObject({ name: 'ProviderError', status: 400 });
+    await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(601_000);
+    await check;
+    expect(fetchProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries an interrupted successful response', async () => {
+    createEmbedding.mockResolvedValueOnce(disconnectedResponse(200));
+    vi.useFakeTimers();
+    const result = memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
+    const check = expect(result).resolves.toBeDefined();
+    await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledTimes(2));
+    await check;
+  });
+
+  it('uses normal backoff for an excessive Retry-After', async () => {
+    createEmbedding.mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'Retry-After': '3600' } }));
+    vi.useFakeTimers();
+    const result = memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
+    const check = expect(result).resolves.toBeDefined();
+    await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledTimes(2));
+    await check;
+  });
 });
