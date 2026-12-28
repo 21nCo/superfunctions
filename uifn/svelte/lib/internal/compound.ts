@@ -713,12 +713,15 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    * The trees that hold this primitive's mounted parts; null before mount. A
    * mounted portal inside a container the app has yet to attach counts that
    * tree. A part removed from its container does not count, so references to
-   * it are pruned.
+   * it are pruned. A Switch mounted into a detached container also needs to
+   * prune its references before that container is attached.
    */
   private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
     if (this.idReferenceRoots === undefined) {
       const roots = new Set<IdReferenceRoot>();
       const detachedTops = new Set<Node>();
+      const switchRoot = this.definition.name === 'Switch' ? this.getElement(this.definition.rootPart) : null;
+      if (switchRoot && !switchRoot.isConnected) detachedTops.add(switchRoot.getRootNode());
       for (const { element } of this.elements.values()) {
         if (element.isConnected) {
           roots.add(element.ownerDocument);

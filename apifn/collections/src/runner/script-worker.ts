@@ -1,8 +1,10 @@
 import { types } from "node:util";
+import { serialize } from "node:v8";
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 import type { AssertionResult, CookieJar } from "../types.js";
 import { executePreRequestScript, executeTestScript, type ScriptRequestContext, type ScriptResponseContext } from "./script-sandbox.js";
 import {
+  COOKIE_REPLIES_EXHAUSTED,
   LATE_COOKIE_CALL,
   boundedTestError,
   decodeScriptRequest,
@@ -10,11 +12,14 @@ import {
   encodeScriptRequest,
   scriptErrorMessage,
   type CookieReply,
+  type ScriptCookieCall,
   type ScriptWorkerInput,
   type ScriptWorkerMessage,
+  type TestEditFrame,
   type TestWorkerFeedMessage,
   type TestWorkerInput,
 } from "./script-worker-protocol.js";
+import type { CollectedEdits } from "./response-transport.js";
 
 if (!parentPort) throw new Error("Collection script workers require a parent port");
 const port = parentPort;
@@ -33,18 +38,31 @@ function cookieError(reply: Extract<CookieReply, { error: string }>): Error {
   return error;
 }
 
-function createCookieProxy(signal: Int32Array, deadline: number): CookieJar {
+interface CookieFrames {
+  encode(call: ScriptCookieCall): Uint8Array;
+  decode(payload: Uint8Array): CookieReply;
+}
+
+function createCookieProxy(signal: Int32Array, deadline: number, frames?: CookieFrames): CookieJar {
+  let repliesExhausted = false;
   function call<K extends keyof CookieJar>(method: K, ...args: Parameters<CookieJar[K]>): ReturnType<CookieJar[K]> {
     // The port closes after the result, so the host could not answer and the wait would last until the deadline.
     if (finished) throw cookieError(LATE_COOKIE_CALL);
+    if (repliesExhausted) throw cookieError(COOKIE_REPLIES_EXHAUSTED);
+    const request: ScriptCookieCall = { kind: "cookie", method, args: args.map(encodeScriptArgument) };
+    const message: ScriptWorkerMessage = frames ? { kind: "cookie-frame", payload: frames.encode(request) } : request;
     Atomics.store(signal, 0, 0);
-    port.postMessage({ kind: "cookie", method, args: args.map(encodeScriptArgument) } satisfies ScriptWorkerMessage);
+    port.postMessage(message);
     if (Atomics.wait(signal, 0, 0, Math.max(0, deadline - performance.now())) === "timed-out") {
       throw new Error("Script deadline elapsed while calling the cookie jar");
     }
-    const reply = receiveMessageOnPort(port)?.message as CookieReply | undefined;
-    if (!reply) throw new Error("Missing reply from the collection cookie jar");
-    if ("error" in reply) throw cookieError(reply);
+    const received = receiveMessageOnPort(port);
+    if (!received) throw new Error("Missing reply from the collection cookie jar");
+    const reply = frames ? frames.decode(received.message) : received.message as CookieReply;
+    if ("error" in reply) {
+      repliesExhausted = frames !== undefined && reply.code === COOKIE_REPLIES_EXHAUSTED.code;
+      throw cookieError(reply);
+    }
     return ("returnsJar" in reply ? proxy : reply.value) as ReturnType<CookieJar[K]>;
   }
 
@@ -52,10 +70,10 @@ function createCookieProxy(signal: Int32Array, deadline: number): CookieJar {
     get: (...args) => call("get", ...args),
     set: (...args) => call("set", ...args),
     delete: (...args) => call("delete", ...args),
-    clear: () => call("clear"),
+    clear: (...args) => frames ? call("clear", ...args) : call("clear"),
     getCookieHeader: (...args) => call("getCookieHeader", ...args),
     storeFromResponse: (...args) => call("storeFromResponse", ...args),
-    toJSON: () => call("toJSON"),
+    toJSON: (...args) => frames ? call("toJSON", ...args) : call("toJSON"),
   };
   return proxy;
 }
@@ -70,7 +88,7 @@ async function run(): Promise<void> {
   finish({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error });
 }
 
-async function receiveGraph(): Promise<unknown[]> {
+async function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> {
   const { applyTransportOps, resolveTransportValue } = await import("./response-transport.js");
   const objects: object[] = [];
   const texts: string[][] = [];
@@ -83,7 +101,7 @@ async function receiveGraph(): Promise<unknown[]> {
         }
         if (message.kind !== "end" || message.roots.length !== 4) throw new TypeError("Invalid test script input");
         port.off("message", receive);
-        resolve(message.roots.map((root) => resolveTransportValue(objects, root, texts)));
+        resolve({ objects, roots: message.roots.map((root) => resolveTransportValue(objects, root, texts)) });
       } catch (error) {
         port.off("message", receive);
         reject(error);
@@ -93,15 +111,72 @@ async function receiveGraph(): Promise<unknown[]> {
   });
 }
 
-async function runTests({ code, timeoutMs, tests }: TestWorkerInput): Promise<void> {
-  const { assertionFrames } = await import("./assertion-transport.js");
-  const [headers, body, req, env] = await receiveGraph();
+async function runTests({ code, timeoutMs, tests, cookieSignal, deadline }: TestWorkerInput & Pick<ScriptWorkerInput, "cookieSignal">): Promise<void> {
+  const { assertionFrames, encodeCookieFrame, decodeCookieFrame } = await import("./assertion-transport.js");
+  const { chunkOps, createMeter, snapshotGraph, TRANSPORT_CHUNK_BYTES } = await import("./response-transport.js");
+  const { objects, roots: [headers, body, req, env] } = await receiveGraph();
+  const traffic = createMeter("Cookie requests");
+  const cookies = cookieSignal && createCookieProxy(cookieSignal, deadline, {
+    encode: (call) => encodeCookieFrame(call, traffic),
+    decode: decodeCookieFrame<CookieReply>,
+  });
+  const captureEdits = (only?: object): (() => CollectedEdits) => {
+    try {
+      return snapshotGraph(objects, only);
+    } catch (error) {
+      // A refused snapshot still lets the script run and return its assertions.
+      return () => { throw error; };
+    }
+  };
+  const environment = env as Record<string, string>;
+  const collectEnvEdits = captureEdits(environment);
+  const collectEdits = captureEdits();
   const assertionResults: AssertionResult[] = [];
   const res: ScriptResponseContext = { ...tests, headers: headers as ScriptResponseContext["headers"], body };
   const { error } = await executeTestScript({
-    code, timeoutMs, res, req: req as ScriptRequestContext, env: env as Record<string, string>, assertionResults,
+    code, timeoutMs, res, req: req as ScriptRequestContext, env: environment, cookies, assertionResults,
   });
   if (testFailed) return;
+  const replayBudget = createMeter("Replay traffic");
+  const stageEdits = (collect: () => CollectedEdits, target?: "env"): TestEditFrame[] => {
+    const { edits, skipped } = collect();
+    const frames: TestEditFrame[] = [];
+    let bytes = 0;
+    for (const ops of chunkOps(edits)) {
+      const frame: TestEditFrame = { kind: "edits", ops, target };
+      const size = serialize(frame).byteLength;
+      if (size > TRANSPORT_CHUNK_BYTES) throw new RangeError("An edit frame exceeds the script transport chunk limit");
+      bytes += size;
+      replayBudget.reserve(bytes);
+      frames.push(frame);
+    }
+    replayBudget.spend(bytes);
+    if (skipped) assertionResults.push({
+      name: target === "env" ? "script environment edits" : "script response edits",
+      passed: false,
+      error: `${skipped} edit(s) were not applied because the assigned value cannot be carried back`,
+    });
+    return frames;
+  };
+  let editFrames: TestEditFrame[] = [];
+  try {
+    editFrames = stageEdits(collectEdits);
+  } catch (editError) {
+    assertionResults.push({
+      name: "script response edits", passed: false,
+      error: `Response edits were discarded: ${boundedTestError(scriptErrorMessage(editError))}. ` +
+        "Any environment edits that fit still apply wherever the environment object is shared.",
+    });
+    try {
+      editFrames = stageEdits(collectEnvEdits, "env");
+    } catch (envError) {
+      assertionResults.push({
+        name: "script environment edits", passed: false,
+        error: `Environment edits were discarded: ${boundedTestError(scriptErrorMessage(envError))}`,
+      });
+    }
+  }
+  for (const frame of editFrames) port.postMessage(frame);
   for (const assertions of assertionFrames(assertionResults)) {
     port.postMessage({ kind: "assertions", assertions } satisfies ScriptWorkerMessage);
   }
