@@ -17,6 +17,12 @@ function Choices(props: { choices?: typeof ARROW_CHOICES }) {
 export function SelectionArrowsScenario() {
   const [value, setValue] = createSignal('small');
   const [refreshed, setRefreshed] = createSignal({ choices: ARROW_CHOICES, value: 'small' });
+  // Solid passes on only inputs whose content changed, so every answer also brings a new stock count.
+  let stock = 0;
+  const refresh = (next: string) => {
+    stock += 1;
+    setRefreshed({ choices: ARROW_CHOICES.map((choice) => ({ ...choice, stock })), value: next });
+  };
   const [reports, setReports] = createSignal<string[]>([]);
   return (
     <>
@@ -43,7 +49,7 @@ export function SelectionArrowsScenario() {
         <RadioGroup.Root
           items={refreshed().choices}
           value={refreshed().value}
-          onValueChange={(next) => setTimeout(() => setRefreshed({ choices: ARROW_CHOICES.map((choice) => ({ ...choice })), value: String(next) }), 50)}
+          onValueChange={(next) => setTimeout(() => refresh(String(next)), 50)}
         >
           <Choices choices={refreshed().choices} />
         </RadioGroup.Root>
