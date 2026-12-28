@@ -1062,6 +1062,143 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     expect(triggerProcessing).toHaveBeenCalledWith(expect.objectContaining({ ...source, force }), expect.objectContaining(alice));
   });
 
+  type Trigger = ProcessingService['triggerProcessing'];
+  /** How a host's wrapper may pass a trigger on to the service it wraps. */
+  const wrappers: Record<string, (host: ProcessingService) => Trigger> = {
+    'passes both arguments on': (host) => (input, ctx) => host.triggerProcessing(input, ctx),
+    'rebuilds the input and the context': (host) => ({ fileId, versionId, storageKey, mimeType, size, fileName, force }, { principalId, tenantId }) =>
+      host.triggerProcessing({ fileId, versionId, storageKey, mimeType, size, fileName, force }, { principalId, tenantId }),
+    'triggers after a timer': (host) => async (input, ctx) => {
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+      return host.triggerProcessing(input, ctx);
+    },
+    'runs the processors itself': (host) => async ({ force, owner, ...input }, ctx) => {
+      await host.runProcessing(input, ctx, { force, owner });
+      return { enqueued: false };
+    },
+  };
+
+  /** Wraps FileFn's own service; `beforeTrigger` runs between the authorization and the trigger it passes on. */
+  function wrappedService(wrapper: string, queued: boolean) {
+    const overtakenApp = overtaken();
+    const { app, scheduled } = overtakenApp;
+    // One kind a client may supply too, and one only a processor makes.
+    const preview = proposing('preview', () => ['out/a.png', 'out/a.txt'], (index) => ['thumbnail-small', 'ocr-text'][index]);
+    const inner = createProcessingService({
+      db: app.database, storage: app.storage, events: createEventEmitter(), namespace: NAMESPACE,
+      processors: [{
+        ...preview,
+        process: async (...args) => {
+          const result = await preview.process(...args);
+          result.artifacts[0].mimeType = 'image/png';
+          return result;
+        },
+      }],
+      background: { schedule: (task) => { scheduled.push(task); }, track: () => {} },
+      ...(queued ? { flowFn: { getQueue: () => ({ name: 'filefn.processing', add: async (job: unknown) => ({ jobId: `job-${app.jobs.push(job)}` }) }) } } : {}),
+    });
+    const hooks = { beforeTrigger: async () => {} };
+    const passOn = wrappers[wrapper](inner);
+    const service: ProcessingService = {
+      ...inner,
+      triggerProcessing: async (...args) => {
+        await hooks.beforeTrigger();
+        return passOn(...args);
+      },
+    };
+    const routes = createProcessingRoutes({ service, auth: { resolveSession: async () => alice } });
+    return {
+      ...overtakenApp, hooks, service,
+      process: (fileId: string, force: boolean) => routes.triggerProcessing(new Request('https://files.example.test/process', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force }),
+      }), fileId),
+      /** Runs what the trigger queued or deferred. */
+      async settle() {
+        for (const job of app.jobs) await inner.processJob(job, { attempts: 1, finalAttempt: true });
+        for (const run of scheduled) await run();
+      },
+    };
+  }
+
+  const wrapped = Object.keys(wrappers).flatMap((wrapper) => [false, true].map((queued) => [wrapper, queued] as const));
+  const forced = wrapped.flatMap((row) => [false, true].map((force) => [...row, force] as const));
+
+  it.each(forced)('the process route through a wrapper that %s leaves a file imported again after the authorization alone (queue: %s, force: %s)', async (wrapper, queued, force) => {
+    const { app, hooks, process, settle, rows } = wrappedService(wrapper, queued);
+    const source = await app.source(alice, 'src/one.txt');
+    let own: FileArtifactRecord | undefined;
+    hooks.beforeTrigger = async () => {
+      await app.deleteFile(alice, source);
+      expect(await app.source(bob, 'src/one.txt')).toEqual(source);
+      own = await app.processing.attachClientArtifact({ ...source, kind: 'thumbnail-small', mimeType: 'image/png', body: new Uint8Array([7]) }, bob);
+    };
+    expect((await process(source.fileId, force)).status).toBe(200);
+    await settle();
+
+    expect((await rows('thumbnail-small')).map((row) => row.storageKey)).toEqual([own!.storageKey]);
+    expect(await rows('ocr-text')).toEqual([]);
+    expect(app.objects.get(own!.storageKey)).toEqual(new Uint8Array([7]));
+    expect(app.generated()).toEqual([]);
+  });
+
+  it.each(forced)('the process route through a wrapper that %s processes a file that stays (queue: %s, force: %s)', async (wrapper, queued, force) => {
+    const { app, process, settle, rows } = wrappedService(wrapper, queued);
+    const source = await app.source(alice, 'src/one.txt');
+    expect((await process(source.fileId, force)).status).toBe(200);
+    await settle();
+
+    expect(await rows('ocr-text')).toEqual([expect.objectContaining(source)]);
+    expect(app.generated()).toHaveLength(2);
+  });
+
+  it('keeps the first authorization when a wrapper asks for the version again after the file was replaced', async () => {
+    const { app, hooks, service, process, settle } = wrappedService('passes both arguments on', false);
+    const source = await app.source(alice, 'src/one.txt');
+    hooks.beforeTrigger = async () => {
+      await app.deleteFile(alice, source);
+      await app.source(bob, 'src/one.txt');
+      await service.getReadableVersionForFile(source.fileId, bob);
+    };
+    await process(source.fileId, true);
+    await settle();
+    expect(app.generated()).toEqual([]);
+  });
+
+  it.each(wrapped)('an upload whose wrapped service %s runs only for the stored version it published (queue: %s)', async (wrapper, queued) => {
+    const { app, service, settle } = wrappedService(wrapper, queued);
+    const source = await app.source(alice, 'src/one.txt');
+    const mark = await markOf(app.database, source.versionId);
+    const input = { ...source, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin' };
+
+    await triggerStoredProcessing(service, input, alice, { file: 'gen_earlier', version: 'gen_earlier' });
+    await triggerStoredProcessing(service, input, alice, null);
+    await settle();
+    expect(app.generated()).toEqual([]);
+
+    await triggerStoredProcessing(service, input, alice, { file: mark, version: mark });
+    await settle();
+    expect(app.generated()).toHaveLength(2);
+  });
+
+  it('binds only the handed-off trigger, not one a processor or listener makes from its run', async () => {
+    const { app, service, scheduled } = wrappedService('passes both arguments on', false);
+    const source = await app.source(alice, 'src/one.txt');
+    const input = { ...source, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin' };
+    const later: Promise<unknown>[] = [];
+    const events = createEventEmitter();
+    events.on('processing.started', () => {
+      if (later.length === 0) later.push(service.triggerProcessing(input, alice));
+    });
+    const outer = createProcessingService({
+      db: app.database, storage: app.storage, events, namespace: NAMESPACE, processors: [proposing('stamp', () => ['out/a.txt'])],
+      background: { schedule: () => {}, track: () => {} },
+    });
+    await triggerStoredProcessing({ ...outer }, input, alice, { file: 'gen_earlier', version: 'gen_earlier' });
+    await Promise.all(later);
+    for (const run of scheduled) await run();
+    expect(app.generated()).toHaveLength(2);
+  });
+
   it('processes the current version when the version ID is empty', async () => {
     const { app } = overtaken();
     const source = await app.source(alice, 'src/one.txt');

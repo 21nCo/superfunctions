@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Adapter } from '@superfunctions/db';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
@@ -390,6 +391,29 @@ type FileTrigger = (
 const storedTriggers = new WeakMap<object, { stored: StoredTrigger; forFile: FileTrigger }>();
 
 /**
+ * The marks of the versions authorized for a trigger that goes through a
+ * host's service, by file and version ID. The public methods neither return
+ * nor take marks, and a wrapper may rebuild what it passes on, so they travel
+ * with the call instead: FileFn's `get*VersionForFile` note them, and its
+ * `triggerProcessing` and `runProcessing` run only for them.
+ */
+const handoffs = new AsyncLocalStorage<Map<string, RunBinding> | undefined>();
+
+const handoffKey = ({ fileId, versionId }: { fileId: string; versionId: string }) => JSON.stringify([fileId, versionId]);
+
+/** Notes an authorized version. The first one stays: marks are never reused, so a later one means the file was replaced. */
+function noteAuthorized(file: FileRecord, version: FileVersionRecord): void {
+  const authorized = handoffs.getStore();
+  const key = handoffKey(version);
+  if (authorized && !authorized.has(key)) authorized.set(key, fileVersionGeneration(file, version));
+}
+
+/** What a run of these IDs is bound to by the hand-off it is part of, or undefined outside one. */
+function handedOff(input: { fileId: string; versionId: string }): RunBinding | undefined {
+  return handoffs.getStore()?.get(handoffKey(input));
+}
+
+/**
  * Triggers processing for an upload, which already has the authorized
  * version's marks. A host's own service gets its public `triggerProcessing`.
  */
@@ -400,7 +424,8 @@ export function triggerStoredProcessing(
   binding: RunBinding,
 ): Promise<{ enqueued: boolean; jobId?: string }> {
   const triggers = storedTriggers.get(service);
-  return triggers ? triggers.stored(input, ctx, binding) : service.triggerProcessing(input, ctx);
+  if (triggers) return triggers.stored(input, ctx, binding);
+  return handoffs.run(new Map([[handoffKey(input), binding]]), () => service.triggerProcessing(input, ctx));
 }
 
 /**
@@ -415,10 +440,12 @@ export async function triggerFileProcessing(
 ): Promise<{ enqueued: boolean; jobId?: string }> {
   const triggers = storedTriggers.get(service);
   if (triggers) return triggers.forFile(fileId, ctx, versionId, force, routeContext);
-  const { file, version } = force
-    ? await service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
-    : await service.getReadableVersionForFile(fileId, ctx, versionId);
-  return service.triggerProcessing(fileTriggerInput(file, version, ctx, force), ctx);
+  return handoffs.run(new Map(), async () => {
+    const { file, version } = force
+      ? await service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
+      : await service.getReadableVersionForFile(fileId, ctx, versionId);
+    return service.triggerProcessing(fileTriggerInput(file, version, ctx, force), ctx);
+  });
 }
 
 function fileTriggerInput(file: FileRecord, version: FileVersionRecord, ctx: FileProviderContext, force: boolean): ProcessingTriggerInput {
@@ -1052,6 +1079,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
     const file = await requireReadableFile(fileId, ctx);
     const version = await getVersionChecked(file, versionId || file.currentVersionId);
+    noteAuthorized(file, version);
     return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
   }
 
@@ -2314,9 +2342,15 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
     async triggerProcessing(input: ProcessingTriggerInput, ctx: FileProviderContext) {
       if (!enabled || processors.length === 0) return { enqueued: false };
-      // Read before anything is deferred, so the run never binds to a file imported meanwhile.
-      const found = await findVersion(input.fileId, input.versionId);
-      return scheduleProcessing(input, ctx, found ? fileVersionGeneration(found.file, found.version) : 'unstored');
+      let binding = handedOff(input);
+      if (binding === undefined) {
+        // Read before anything is deferred, so the run never binds to a file imported meanwhile.
+        const found = await findVersion(input.fileId, input.versionId);
+        binding = found ? fileVersionGeneration(found.file, found.version) : 'unstored';
+      }
+      const managed = binding;
+      // Listeners and processors are no part of the hand-off.
+      return handoffs.run(undefined, () => scheduleProcessing(input, ctx, managed));
     },
 
     /**
@@ -2331,7 +2365,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       ctx: FileProviderContext,
       options: { force?: boolean; owner?: ArtifactOwner } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
-      const { artifactsCreated, errors } = await runVersion(input, ctx, { force: options.force, owner: options.owner });
+      const managed = handedOff(input);
+      const { artifactsCreated, errors } = await handoffs.run(undefined, () =>
+        runVersion(input, ctx, { force: options.force, owner: options.owner }, managed));
       return { artifactsCreated, errors };
     },
 
@@ -2646,6 +2682,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
       const file = await requireWritableFile(fileId, ctx);
       const version = await getVersionChecked(file, versionId || file.currentVersionId);
+      noteAuthorized(file, version);
       return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
     },
 
