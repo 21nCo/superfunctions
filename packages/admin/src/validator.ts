@@ -992,9 +992,14 @@ export function validateAdminCapabilityManifest(
     }
     const allowOutputFields = operation.redaction?.allowOutputFields;
     if (allowOutputFields !== undefined) {
-      // Array.from turns a hole into undefined, which array callbacks would skip.
+      // A hole becomes undefined and is refused, also when an inherited index would fill it.
       const lists = Object.entries(allowOutputFields ?? {}).map(
-        ([target, fields]) => [target, Array.isArray(fields) ? Array.from<unknown>(fields) : []] as const,
+        ([target, fields]) => [
+          target,
+          Array.isArray(fields)
+            ? Array.from<unknown, unknown>(fields, (field, position) => Object.hasOwn(fields, position) ? field : undefined)
+            : [],
+        ] as const,
       );
       const path = `$.operations[${index}].redaction.allowOutputFields`;
       if (lists.length === 0 || lists.some(([, fields]) => fields.length === 0))
