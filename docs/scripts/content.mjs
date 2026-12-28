@@ -3,6 +3,7 @@ import { join, relative, sep } from "node:path";
 import matter from "gray-matter";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
 import { assertYamlFrontMatter } from "../../scripts/docs-site/front-matter.mjs";
+import { findInternalTerms } from "../../scripts/docs-site/internal-terms.mjs";
 
 const read = (path) => readFile(join(repoRoot, path), "utf8");
 const pythonKey = (name) => name.toLowerCase().replaceAll(/[-_.]+/g, "-");
@@ -155,7 +156,11 @@ export async function renderDocsContent(content, { functions, ...packages }) {
     if (primer && primer[1] !== "index" && !visible.has(primer[1])) return;
     if (path === "functions/index.md") {
       if (!text.includes("<!-- functions -->")) throw new Error("Function index must include its directory");
-      return [path, text.replace("<!-- functions -->", () => renderFunctionIndex(functions, content))];
+      const index = text.replace("<!-- functions -->", () => renderFunctionIndex(functions, content));
+      // The deploy check reads the pages before the README's descriptions are in them.
+      const [term] = findInternalTerms(index, { site: "superfunctions" });
+      if (term) throw new Error(`The function index carries internal text from README.md: "${term.match}" (${term.hint})`);
+      return [path, index];
     }
     if (!/\.mdx?$/.test(path)) return [path, text];
     assertYamlFrontMatter(text, path);

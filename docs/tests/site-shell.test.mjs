@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { buildLlmsTxtArtifacts, buildManifest, buildSearchIndex } from "@docsfn/core";
 import { FsContentProvider } from "@docsfn/provider-fs";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
-import { findInternalTerms } from "../../scripts/docs-site/internal-terms.mjs";
 import docsConfig from "../docsfn.config.mjs";
 import {
   buildFunctionIndex, publicFunctionSites, readDocsContent, readPublicOwners, readPublicReleases, readStatuses,
@@ -68,8 +67,8 @@ test("the README covers each required live docs site and is the source of the pu
   const changedReadme = readme.replace(new RegExp(`^(\\| \\[?authFn\\b[^|]*\\| )${entry.status} \\|`, "m"), `$1${changedStatus} |`);
   assert.notEqual(changedReadme, readme);
   assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn | ${changedStatus} |`));
-  // The deploy check reads the pages before the README's descriptions are in them.
-  assert.deepEqual(findInternalTerms(rendered, { site: "superfunctions" }), []);
+  const internal = new Map(statuses).set("authfn", { ...statuses.get("authfn"), description: "See SFNS-1." });
+  await assert.rejects(render(internal), /internal text from README\.md: "SFNS-1"/);
 });
 
 test("a new section is found automatically and removing a function also removes its primer and discovery entries", async (t) => {
