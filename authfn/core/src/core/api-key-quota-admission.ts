@@ -165,13 +165,15 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     }
   };
   const readQuota: ApiKeyAdmission['readQuota'] = async (key) => {
+    const start = performance.now();
     const payer = await findPayer(rules, copyKey(key));
+    assertInTime(start);
     return payer && { resource: payer.resource, quota: await ask.getUsageQuota(payer) };
   };
   return Object.assign(admit, { settle, readQuota });
 }
 
-/** Before BillFn is asked: a check or settlement that has failed for its time by now must not hold, count or free units. */
+/** Before BillFn is asked: a call that has failed for its time by now must not hold, count or free units, or read them. */
 function assertInTime(start: number): void {
   if (performance.now() - start >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('The check took too long');
 }

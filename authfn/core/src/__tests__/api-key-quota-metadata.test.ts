@@ -202,6 +202,7 @@ describe('the quota', () => {
   it.each<[string, Partial<ApiKeyQuota>, object]>([
     ['no refill time when BillFn does not know it', { period: { start: DECEMBER, end: null } }, { state: 'limited', limit: 10, used: 3, reserved: 1, remaining: 6 }],
     ['whole units when usage has a fraction', { used: 3.5 }, { state: 'limited', limit: 10, used: 3.5, reserved: 1, remaining: 5, refillsAt: DECEMBER }],
+    ['the last unit that BillFn grants of a limit with a fraction', { limit: 1.4, used: 0.4, reserved: 0 }, { state: 'limited', limit: 1.4, used: 0.4, reserved: 0, remaining: 1, refillsAt: DECEMBER }],
     ['nothing left of a limit of 0', { limit: 0 }, { state: 'limited', limit: 0, used: 3, reserved: 1, remaining: 0, refillsAt: DECEMBER }],
     ['no field that it does not know', { note: 'test-private-detail' } as never, { state: 'limited', limit: 10, used: 3, reserved: 1, remaining: 6, refillsAt: DECEMBER }]
   ])('has %s', async (_name, change, expected) => {
@@ -273,6 +274,22 @@ describe('the quota', () => {
     await waiting;
     await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
     await failed;
+  });
+
+  it('does not ask BillFn any more when finding the payer took too long', async () => {
+    let found = (_name: string) => {};
+    let asked = () => {};
+    const waiting = new Promise<void>((resolve) => { asked = resolve; });
+    const { read, env } = await quotaServer({ resource: () => { asked(); return new Promise<string>((resolve) => { found = resolve; }); } });
+    env.calls.mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const failed = expect(read()).rejects.toMatchObject(UNREADABLE);
+    await waiting;
+    await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
+    await failed;
+    found(resource);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(env.calls).not.toHaveBeenCalled();
   });
 
   it('gives the functions of the host a copy of the stored key each, as a check does', async () => {
@@ -484,6 +501,8 @@ describe('who may read it', () => {
   it('can read a covered key that is revoked, expired or disabled, whose payer may have other keys', async () => {
     const { config, read, keyId } = await quotaServer();
     await setApiKeyEnabled(config, OPERATOR, keyId, false, { now });
+    expect(await read()).toMatchObject({ limit: 10 });
+    await config.database.update({ model: 'api_keys', where: [{ field: 'id', operator: 'eq', value: keyId }], data: { expiresAt: new Date(0) }, namespace: 'authfn' });
     expect(await read()).toMatchObject({ limit: 10 });
     await revokeApiKeyById(config, keyId, { now });
     expect(await read()).toMatchObject({ limit: 10 });
