@@ -66,6 +66,16 @@ await watch.start(); // creates the watchfn_events table and its indexes if they
 
 By default, `open()` runs `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` for the `watchfn_events` table. To manage the schema yourself, pass `ensureSchema: false` and apply the statements exported as `SQLITE_SCHEMA`.
 
+To read the table's description without a database, call `getSchema()`. It returns `{ version, schemas }` with the columns and indexes of `watchfn_events`:
+
+```ts
+import { getSchema } from "@watchfn/core/sqlite";
+
+const { version, schemas } = getSchema();
+```
+
+The description is for tools and apps that inspect the table. Do not create the table from it: `seq` appears as a plain number, but it is really `INTEGER PRIMARY KEY AUTOINCREMENT`. Only `open()` and `SQLITE_SCHEMA` create it correctly.
+
 Each write, whether one event or a batch, runs in a transaction the storage begins (`BEGIN IMMEDIATE`) and commits itself. The receipt arrives only after `COMMIT` succeeds. If the insert or the commit fails, the storage rolls back its own transaction and the receipt is `storage_failed`. How durable the commit is depends on the connection's `journal_mode` and `synchronous` settings. With the better-sqlite3 defaults, a commit is synced to disk.
 
 The storage borrows your connection, so it guards your work:
