@@ -488,6 +488,13 @@
     z-index: 60;
   }
 
+  :where([data-uifn-component="tooltip"][data-uifn-part="positioner"][data-uifn-tooltip-layer] kbd) {
+    margin-inline-start: var(--uifn-space-1, .25rem);
+    color: var(--uifn-component-fg-muted);
+    font-family: var(--uifn-typography-family-mono, monospace);
+    font-size: var(--uifn-typography-size-xs, inherit);
+  }
+
   :where([data-uifn-component="context-menu"][data-uifn-part="positioner"]:has([data-uifn-context-menu-scroll])) {
     inline-size: max-content;
     max-inline-size: min(
@@ -685,7 +692,11 @@
 
   /* A dangerous item keeps its colour at rest and fills with it when it is about to be chosen. */
   :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
-    color: var(--uifn-color-danger-emphasis, color-mix(in srgb, var(--uifn-component-danger) 55%, var(--uifn-component-fg)));
+    color: color-mix(in srgb, var(--uifn-component-danger) 70%, var(--uifn-component-fg));
+  }
+
+  :where(a[data-uifn-component="menu"][data-uifn-part="item"]) {
+    text-decoration: none;
   }
 
   :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]:is(:hover, :active, [data-highlighted]:not([data-highlighted="false"])):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {

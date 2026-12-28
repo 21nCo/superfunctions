@@ -8344,10 +8344,6 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-color-danger-emphasis",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-surface-overlay",
         "scope": "shared"
       },
@@ -17227,7 +17223,15 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-typography-family-mono",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-typography-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xs",
         "scope": "shared"
       }
     ],

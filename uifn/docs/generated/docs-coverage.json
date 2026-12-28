@@ -23475,8 +23475,8 @@
         "menu-solid-package",
         "menu-solid-source"
       ],
-      "markdownSha256": "63dfa005687f1422abeca4c1a042a73ae382462e520b31f2a42e43e5804abddb",
-      "htmlSha256": "b6b023fe3d9b5155cce0216f6c231cbb281baf2576aae9b81b68a30c2aa357ec"
+      "markdownSha256": "fb219c617eb3de8b279152b6d0af66ae26a718a73e744946b63d17dbe1c86d77",
+      "htmlSha256": "5daed9181931a9817dd210ed50c92bda301e6f6eeb089edce42ea9d356b8c904"
     },
     {
       "primitive": "menubar",
@@ -46035,8 +46035,8 @@
         "tooltip-solid-package",
         "tooltip-solid-source"
       ],
-      "markdownSha256": "ea7a2bb1a545491df39f46b0812d0696e8e3fbe1dee4328322f622abd3dd1aed",
-      "htmlSha256": "198004da767b38804b2b5ab93380d33c1e904e832fb00286c5253212dc1fbb17"
+      "markdownSha256": "04ec1aa9a94348de35cc0426e69bed5e0b43dba8bee5792ae0e1e79320d47a19",
+      "htmlSha256": "761edbaf01e2e06404f8710cfdb7b67803186574902b8ef6a65531ba5b6adabc"
     },
     {
       "primitive": "tour",
