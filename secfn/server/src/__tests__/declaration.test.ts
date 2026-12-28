@@ -11,7 +11,7 @@ it("imports and describes SecFn with an empty environment and no network or data
     const app = secfn();
     const schema = app.getSchema();
 
-    expect(app).toHaveProperty([Symbol.for("superfunctions.app")], {
+    expect(Reflect.get(app, Symbol.for("superfunctions.app"))).toEqual({
       libraryName: "secfn",
       packageName: "@secfn/server",
     });
