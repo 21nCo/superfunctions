@@ -95,6 +95,7 @@ class SessionState:
     session_record: Optional[Dict[str, Any]] = None
     user: Optional[Dict[str, Any]] = None
     failure_reason: Optional[str] = None
+    disabled: bool = False
 
 
 def resolve_request_id(request: Any) -> str:
@@ -270,9 +271,14 @@ async def get_cookie_session_state(
         state.failure_reason = "missing"
         return state
 
+    state.session_record = record
+    state.user = user
+    if is_authfn_user_disabled(user):
+        state.failure_reason = "revoked"
+        state.disabled = True
+        return state
+
     if not touch:
-        state.session_record = record
-        state.user = user
         state.session = _build_user_session(record, user, runtime.region_id)
         return state
 
@@ -285,7 +291,6 @@ async def get_cookie_session_state(
     )
     record = updated or {**record, "lastAuthenticatedAt": now, "updatedAt": now}
     state.session_record = record
-    state.user = user
     state.session = _build_user_session(record, user, runtime.region_id)
     return state
 
@@ -858,7 +863,7 @@ async def _handle_sign_out(config: AuthFnConfig, request: Any, _context: RouteCo
     body = await _read_json(request)
     all_sessions = bool(body.get("allSessions"))
     cookies = clear_session_cookies(state.cookie_policy)
-    if state.session is None or state.session_record is None or state.user is None:
+    if state.session_record is None or state.user is None or (state.session is None and not state.disabled):
         return json_success(request, {"revoked": False, "allSessions": all_sessions}, cookies=cookies)
 
     _assert_valid_csrf(request, state)
@@ -880,7 +885,7 @@ async def _handle_sign_out(config: AuthFnConfig, request: Any, _context: RouteCo
     else:
         await config.database.update(
             model="sessions",
-            where=[{"field": "id", "operator": "eq", "value": state.session.id}],
+            where=[{"field": "id", "operator": "eq", "value": state.session_record["id"]}],
             data={"revokedAt": _utcnow(), "updatedAt": _utcnow()},
             namespace=config.namespace,
         )
@@ -1059,6 +1064,8 @@ async def _handle_social_callback(config: AuthFnConfig, request: Any, context: R
     )
     if user is None:
         raise InternalError("OAuth callback linked a missing authfn user", {"provider": provider, "userId": user_id})
+    if is_authfn_user_disabled(user):
+        raise SessionRevokedError("User is disabled")
 
     method = f"oauth-{provider}"
     challenge = await _maybe_begin_two_factor(config, request, user_id, method)
