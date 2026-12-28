@@ -271,4 +271,36 @@ describe('memoryfn OpenAI settings', () => {
     await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledTimes(2));
     await check;
   });
+
+  it.each([
+    [503, 'seconds'],
+    [503, 'HTTP date'],
+    [429, 'milliseconds'],
+  ])('retries HTTP %i from the headers using %s', async (status, format) => {
+    vi.useFakeTimers();
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    let retryAt = 0;
+    createEmbedding.mockImplementationOnce(() => {
+      const now = Date.now();
+      retryAt = now + 2_000;
+      const headers = new Headers({ 'Retry-After': '2' });
+      if (format === 'HTTP date') {
+        retryAt = Math.floor(retryAt / 1_000) * 1_000;
+        headers.set('Retry-After', new Date(retryAt).toUTCString());
+      } else if (format === 'milliseconds') {
+        headers.set('Retry-After', '30');
+        headers.set('retry-after-ms', '2000');
+      }
+      return new Response(new ReadableStream({ cancel }), { status, headers });
+    });
+
+    const result = memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
+    const check = expect(result).resolves.toBeDefined();
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(retryAt - Date.now() - 100);
+    expect(createEmbedding).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200);
+    await check;
+    expect(createEmbedding).toHaveBeenCalledTimes(2);
+  });
 });

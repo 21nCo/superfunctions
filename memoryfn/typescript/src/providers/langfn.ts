@@ -1,7 +1,18 @@
 const REQUEST_TIMEOUT_MS = 600_000;
+const MAX_ATTEMPTS = 3;
 const MAX_RETRY_AFTER_SECONDS = 60;
 const CONNECTION_ERROR = 'MEMORY_OPENAI_CONNECTION_ERROR';
-const RETRYABLE_HTTP_ERROR = 'MEMORY_OPENAI_RETRYABLE_HTTP_ERROR';
+
+function openAIRetryAfter(headers: Headers): number | undefined {
+  const milliseconds = Number(headers.get('retry-after-ms')?.trim() || NaN);
+  const retryAfter = headers.get('retry-after')?.trim();
+  let seconds = milliseconds / 1_000;
+  if (!Number.isFinite(seconds) && retryAfter) {
+    seconds = Number(retryAfter);
+    if (!Number.isFinite(seconds)) seconds = (Date.parse(retryAfter) - Date.now()) / 1_000;
+  }
+  return seconds > 0 && seconds < MAX_RETRY_AFTER_SECONDS ? seconds : undefined;
+}
 
 export function openAIRequestOptions(apiKey: string) {
   if (typeof window !== 'undefined' && typeof window.document !== 'undefined' && typeof navigator !== 'undefined') {
@@ -21,51 +32,50 @@ export async function requestOpenAI<T>(request: (fetchImpl: typeof fetch) => Pro
   const { LangFnError, ProviderError, RateLimitError, utils: { retryAsync } } = await import('langfn');
   const connectionError = (cause: unknown) =>
     new LangFnError('OpenAI connection failed', { code: CONNECTION_ERROR, provider: 'openai', cause });
-  try {
-    return await retryAsync(async () => {
-      // Each attempt has its own response state, including when callers share a provider.
-      let response: Response | undefined;
-      const fetchImpl: typeof fetch = async (input, init) => {
-        try {
-          response = await globalThis.fetch(input, init);
-          return response;
-        } catch (cause) {
-          if (init?.signal?.aborted) throw init.signal.reason;
-          if (cause instanceof LangFnError) throw cause;
-          throw connectionError(cause);
-        }
-      };
+  let attempt = 0;
+  return retryAsync(async () => {
+    attempt += 1;
+    // Each attempt has its own response state, including when callers share a provider.
+    let response: Response | undefined;
+    const fetchImpl: typeof fetch = async (input, init) => {
       try {
-        return await request(fetchImpl);
+        response = await globalThis.fetch(input, init);
       } catch (cause) {
-        let error = cause;
-        // LangFn reads error bodies before classifying HTTP failures. Keep the status if that read fails.
-        if (response && !response.ok && (!(error instanceof LangFnError) || error.metadata.status !== response.status)) {
-          const { status } = response;
-          error = new ProviderError(`OpenAI request failed (${status})`, { provider: 'openai', metadata: { status }, cause });
-        } else if (response?.ok && error instanceof TypeError) {
-          // Fetch surfaces an interrupted response body as a TypeError.
-          error = connectionError(cause);
-        }
-        if (!(error instanceof LangFnError)) throw error;
-        const { status } = error.metadata;
-        if (typeof status !== 'number') throw error;
-        const httpError = Object.assign(error, { status });
-        const useBackoffForRateLimit = status === 429 && (
-          !(error instanceof RateLimitError) || (error.retryAfter ?? 0) >= MAX_RETRY_AFTER_SECONDS
-        );
-        // This wrapper gets LangFn's normal backoff and keeps the original error for the caller.
-        if (useBackoffForRateLimit || status === 408 || status === 409 || (status >= 500 && status < 600)) {
-          throw new LangFnError(error.message, { code: RETRYABLE_HTTP_ERROR, cause: httpError });
-        }
-        throw httpError;
+        if (init?.signal?.aborted) throw init.signal.reason;
+        if (cause instanceof LangFnError) throw cause;
+        throw connectionError(cause);
       }
-    }, {
-      maxAttempts: 3,
-      retryOnCodes: ['PROVIDER_RATE_LIMIT', 'PROVIDER_TIMEOUT', CONNECTION_ERROR, RETRYABLE_HTTP_ERROR],
-    });
-  } catch (error) {
-    if (error instanceof LangFnError && error.code === RETRYABLE_HTTP_ERROR) throw error.cause;
-    throw error;
-  }
+      const { status } = response;
+      if (attempt < MAX_ATTEMPTS && (status === 408 || status === 409 || status === 429 || (status >= 500 && status < 600))) {
+        // Retry from the headers. LangFn reads and classifies the final response as usual.
+        void response.body?.cancel().catch(() => {});
+        throw new RateLimitError(`Retrying OpenAI request after HTTP ${status}`, {
+          provider: 'openai',
+          metadata: { status },
+          retryAfter: openAIRetryAfter(response.headers),
+        });
+      }
+      return response;
+    };
+    try {
+      return await request(fetchImpl);
+    } catch (cause) {
+      let error = cause;
+      // LangFn reads error bodies before classifying HTTP failures. Keep the status if that read fails.
+      if (response && !response.ok && (!(error instanceof LangFnError) || error.metadata.status !== response.status)) {
+        const { status } = response;
+        error = new ProviderError(`OpenAI request failed (${status})`, { provider: 'openai', metadata: { status }, cause });
+      } else if (response?.ok && error instanceof TypeError) {
+        // Fetch surfaces an interrupted response body as a TypeError.
+        error = connectionError(cause);
+      }
+      if (error instanceof LangFnError && typeof error.metadata.status === 'number') {
+        Object.assign(error, { status: error.metadata.status });
+      }
+      throw error;
+    }
+  }, {
+    maxAttempts: MAX_ATTEMPTS,
+    retryOnCodes: ['PROVIDER_RATE_LIMIT', 'PROVIDER_TIMEOUT', CONNECTION_ERROR],
+  });
 }
