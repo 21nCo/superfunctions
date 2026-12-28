@@ -3,8 +3,10 @@ import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, FOR_TENANT, isPlainObjectWith, isReservationId, type ApiKeyAdmission, type VerifiedApiKey
 } from './api-keys.js';
 import { QUOTA_HOLD } from './api-key-usage-handle.js';
-import { isIsoTime } from './api-key-rate-limits.js';
+import { isName, readApiKeyQuota, type ApiKeyQuota } from './api-key-quotas.js';
 import { AuthFnConfigError } from './errors.js';
+
+export type { ApiKeyQuota } from './api-key-quotas.js';
 
 /**
  * Whose BillFn account pays: a plain object with at least one ID,
@@ -18,27 +20,6 @@ export interface ApiKeyQuotaSubject {
   principalId?: string;
   tenantId?: string;
   organizationId?: string;
-}
-
-/** A usage limit as BillFn reads it. A reading, not a promise: others can use the room meanwhile. */
-export interface ApiKeyQuota {
-  billingAccountId: string;
-  /** The meter. */
-  resource: string;
-  /** Below 0: unlimited. */
-  limit: number;
-  /** Used in the current period, or in total when the limit never refills. */
-  used: number;
-  /** Held by open reservations. */
-  reserved: number;
-  /** `never`, or BillFn's rule, such as `calendar_month`. */
-  refill: string;
-  /**
-   * Null when the limit never refills. Otherwise the current period, up to but
-   * not including `end`, when the limit refills; `end` is null when BillFn does
-   * not know that moment.
-   */
-  period: { start: string; end: string | null } | null;
 }
 
 /** The part of BillFn that reads a quota: what `createBillFn` of `@billfn/core` returns has it. */
@@ -82,7 +63,7 @@ export interface ApiKeyQuotaOptions {
 }
 
 export interface ApiKeyQuotaAdmissionOptions extends Omit<ApiKeyQuotaOptions, 'billing'> {
-  billing: ApiKeyUsageReserver;
+  billing: ApiKeyQuotaSource & ApiKeyUsageReserver;
   /**
    * How many units a request takes: a whole number from 1 to 2^31 - 1, and 1
    * without this function. Any other answer fails the check.
@@ -118,9 +99,8 @@ export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: Verif
   const payer = await findPayer(rules, stored);
   if (!payer) return { state: 'not_configured' };
   const { subject, resource } = payer;
-  const quota: unknown = await ask.getUsageQuota({ subject: { ...subject }, resource });
-  if (quota === null) return { state: 'not_entitled', subject, resource };
-  return { state: 'quota', quota: readQuota(quota, resource) };
+  const quota = readApiKeyQuota(await ask.getUsageQuota({ subject: { ...subject }, resource }), resource);
+  return quota ? { state: 'quota', quota } : { state: 'not_entitled', subject, resource };
 }
 
 /**
@@ -132,10 +112,10 @@ export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: Verif
  * again and nothing is counted. A request with an `operationKey` whose earlier
  * request still holds its units or was counted is refused with
  * `operation_repeated`. When BillFn cannot say, the step throws, so the check
- * fails and is never allowed.
+ * fails and is never allowed. Its `readQuota` reserves nothing, for `getApiKeyQuota`.
  */
 export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions): ApiKeyAdmission {
-  const { ask, units, holdSeconds, ...rules } = readOptions(options, 'reserveUsage', 'commitUsage', 'releaseUsage');
+  const { ask, units, holdSeconds, ...rules } = readOptions(options, 'reserveUsage', 'commitUsage', 'releaseUsage', 'getUsageQuota');
   const admit: ApiKeyAdmission = async ({ key, root, operation }) => {
     const start = performance.now();
     const check = { key: copyKey(key), root: { keyId: root.keyId, rootScope: { ...root.rootScope } } };
@@ -184,7 +164,11 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
       throw error;
     }
   };
-  return Object.assign(admit, { settle });
+  const readQuota: ApiKeyAdmission['readQuota'] = async (key) => {
+    const payer = await findPayer(rules, copyKey(key));
+    return payer && { resource: payer.resource, quota: await ask.getUsageQuota(payer) };
+  };
+  return Object.assign(admit, { settle, readQuota });
 }
 
 /** Before BillFn is asked: a check or settlement that has failed for its time by now must not hold, count or free units. */
@@ -276,10 +260,6 @@ function copyKey({ keyId, userId, externalIdentity, expiresAt }: VerifiedApiKey)
   return { keyId, userId, externalIdentity, expiresAt: expiresAt && new Date(expiresAt) };
 }
 
-function isName(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== '';
-}
-
 /** What each field of a subject must be. BillFn's own subject has the same fields; a test compares the two. */
 const SUBJECT_FIELDS: Record<keyof ApiKeyQuotaSubject, (value: unknown) => boolean> = {
   actorId: isName,
@@ -308,45 +288,4 @@ function readSubject(value: unknown): ApiKeyQuotaSubject {
   }
   if (Object.keys(subject).every((field) => field === 'actorType')) throw new TypeError('The quota subject of an API key names nobody');
   return subject;
-}
-
-/**
- * The known fields of a BillFn answer, each in its range.
- * An answer for another meter, or outside a range, decides nothing.
- * - `limit`: any finite number, as BillFn takes the one in the plan unchecked. Below 0 is unlimited.
- * - `used`: 0 to 2^53 - 1. Usage from BillFn's older calls can have a fraction. They can also take the total
- *   past this range, where a count is no longer exact, so such a total is refused: the check fails and never allows.
- * - `reserved`: whole units in the same range.
- * - `period`: exactly for a limit that refills, with times as `toISOString` writes them and an end after the start.
- */
-function readQuota(value: unknown, asked: string): ApiKeyQuota {
-  const { billingAccountId, resource, limit, used, reserved, refill, period } = (value ?? {}) as Record<keyof ApiKeyQuota, unknown>;
-  if (
-    !isName(billingAccountId) || resource !== asked || !isName(refill)
-    || !Number.isFinite(limit) || !isUse(used) || !isUse(reserved) || !Number.isInteger(reserved)
-    || (refill === 'never') !== (period === null)
-  ) {
-    throw new TypeError('Unknown quota');
-  }
-  return {
-    billingAccountId,
-    resource: asked,
-    limit: limit as number,
-    used,
-    reserved,
-    refill,
-    period: period === null ? null : readPeriod(period)
-  };
-}
-
-function isUse(value: unknown): value is number {
-  return typeof value === 'number' && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
-}
-
-function readPeriod(value: unknown): NonNullable<ApiKeyQuota['period']> {
-  const { start, end } = (value ?? {}) as Record<'start' | 'end', unknown>;
-  if (!isIsoTime(start) || (end !== null && !(isIsoTime(end) && Date.parse(end) > Date.parse(start)))) {
-    throw new TypeError('Unknown quota period');
-  }
-  return { start, end };
 }
