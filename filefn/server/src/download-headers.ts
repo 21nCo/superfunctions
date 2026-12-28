@@ -8,8 +8,9 @@
 
 import type { FileProviderContext } from '@superfunctions/files';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
-import type { createFileServiceWithDownloadReader, FileService } from './files/service.js';
+import type { createFileServiceWithDownloadReader } from './files/service.js';
 import { requireVersionStorageTarget } from './files/versions.js';
+import { withoutFileGeneration } from './ids.js';
 import type { Logger } from './observability/logger.js';
 import type { PolicyRegistry } from './policies.js';
 
@@ -299,15 +300,15 @@ export interface DownloadMountFiles<Ctx> {
  * `source`, and reads capabilities for the version's storage target: a routed
  * adapter has every method even when that target cannot stream or sign.
  */
-export function createFileDownloads(config: {
-  service: Pick<FileService, 'getFile'>;
-  readVersionForDownload: ReturnType<typeof createFileServiceWithDownloadReader>['readVersionForDownload'];
+export function createFileDownloads(config: Pick<
+  ReturnType<typeof createFileServiceWithDownloadReader>, 'readFileForDownload' | 'readVersionForDownload'
+> & {
   storage: StorageAdapter;
   policies: Pick<PolicyRegistry, 'get'>;
   logger?: Logger;
   signedUrlTtlSeconds?: number;
 }): DownloadMountFiles<FileProviderContext> {
-  const { service, readVersionForDownload, storage, policies, logger, signedUrlTtlSeconds = 900 } = config;
+  const { readFileForDownload, readVersionForDownload, storage, policies, logger, signedUrlTtlSeconds = 900 } = config;
 
   /** The authorised version (the current one by default) and what its storage target can do. */
   async function resolveVersion(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
@@ -326,7 +327,9 @@ export function createFileDownloads(config: {
   }
 
   return {
-    getFile: (fileId, ctx) => service.getFile(fileId, ctx),
+    async getFile(fileId, ctx) {
+      return withoutFileGeneration(await readFileForDownload(fileId, ctx));
+    },
     async getVersion(fileId, versionId, ctx) {
       const version = await resolveVersion(fileId, versionId, ctx);
       return {

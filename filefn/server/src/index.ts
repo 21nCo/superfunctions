@@ -315,7 +315,7 @@ function startFileFn(
   const legacyGlobalRateLimit = Boolean(rateLimiter && !rateLimit);
 
   // Create file service first so we can use it for authorization checks
-  const { files: fileService, readVersionForDownload } = createFileServiceWithDownloadReader({
+  const { files: fileService, readFileForDownload, readVersionForDownload } = createFileServiceWithDownloadReader({
     db: observedDb,
     storage: observedStorage,
     policies: policyRegistry,
@@ -537,7 +537,7 @@ function startFileFn(
     services: {
       files: fileService,
       downloads: createFileDownloads({
-        service: fileService,
+        readFileForDownload,
         readVersionForDownload,
         storage: observedStorage,
         policies: policyRegistry,

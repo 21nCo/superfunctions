@@ -133,6 +133,9 @@ describe('download mount over FileFn services', () => {
     } : query);
 
     const requested = { fileId: file.fileId, versionId: file.versionId, [field]: id };
+    if (field === 'fileId') {
+      await expect.soft(files.getFile(requested.fileId, caller)).rejects.toMatchObject({ status: 404 });
+    }
     await expect.soft(files.getVersion(requested.fileId, requested.versionId, caller)).rejects.toMatchObject({ status: 404 });
     await expect.soft(files.getDownloadUrl(requested.fileId, requested.versionId, caller)).rejects.toMatchObject({ status: 404 });
     await expect.soft(files.getDownloadStream(requested.fileId, requested.versionId, caller)).rejects.toMatchObject({ status: 404 });

@@ -410,7 +410,7 @@ export function createFileService(config: FileServiceConfig) {
   return createFileServiceWithDownloadReader(config).files;
 }
 
-/** The FileService and its internal reader for version-bound downloads. */
+/** The FileService and its internal readers for downloads. */
 export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
   const {
     db,
@@ -1162,8 +1162,12 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
     return version;
   }
 
+  function readFileForDownload(fileId: string, ctx: FileProviderContext) {
+    return readFile(fileId, ctx, { requireExactId: true });
+  }
+
   async function readVersionForDownload(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
-    const file = await readFile(fileId, ctx, { requireExactId: true });
+    const file = await readFileForDownload(fileId, ctx);
     const targetVersionId = versionId === undefined ? file.currentVersionId : versionId;
     if (!targetVersionId) throw errors.notFound('Version');
     const version = await getVersionChecked(file, targetVersionId);
@@ -1945,7 +1949,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
     },
   };
 
-  return { files, readVersionForDownload };
+  return { files, readFileForDownload, readVersionForDownload };
 }
 
 export type FileService = ReturnType<typeof createFileService>;
