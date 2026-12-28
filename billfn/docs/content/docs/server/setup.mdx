@@ -165,7 +165,7 @@ subject, and the exact target: `billingAccountId`, `subscriptionId`,
 `providerSubscriptionId`, `providerChargeId`, `mode` (default `full`),
 `amount` (minor units of `currency`), `currency` (that of the price the charge
 paid, or of the subscription's present price when BillFn does not know the paid
-one; BillFn records the refund in it) and `reason`. When the subscription has no charge id, Apple refunds
+one or it has left the catalog; BillFn records the refund in it) and `reason`. When the subscription has no charge id, Apple refunds
 by its subscription reference (it revokes the original transaction); Dodo
 needs a charge id and answers `400 BILLFN_VALIDATION_ERROR` without one, even
 after the hook approved. Anything

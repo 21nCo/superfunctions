@@ -4716,7 +4716,7 @@ async function applyVerificationState(
       if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
         await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, [purchasedAt], writeTime);
       }
-      if (chargePrice && chargePrice !== storedChargePrice) {
+      if (chargePrice?.priceId && chargePrice !== storedChargePrice) {
         await attestSubscriptionFact(deps, row, CHARGE_PRICE_ATTESTATION, chargePriceFacts(chargePrice), writeTime);
       }
       return {

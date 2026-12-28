@@ -688,6 +688,25 @@ describe('account subscriptions', () => {
     expect(authorize.mock.lastCall?.[0]).toMatchObject({ planKey: 'pro', priceId: 'price-yearly', priceKind: 'one_time', interval: 'year' });
   });
 
+  it('gives access back at once when the price of a charge is unknown and cannot be recorded', async () => {
+    const { db, billfn, checkout, verify, event, refund, list, setTime, authorize, sellPlus } = setup();
+    const purchase = await verify(await checkout());
+    sellPlus();
+    const create = db.create.bind(db);
+    vi.spyOn(db, 'create').mockImplementation(async (args) => {
+      if ((args.data as { type?: unknown }).type === 'billfn.charge_price.attested') throw new Error('billing events cannot be written');
+      return create(args);
+    });
+    setTime(second);
+    await event(purchase, 'event-expired', second, { subscriptionStatus: 'expired' }, 'price-plus');
+    setTime(third);
+    await event(purchase, 'event-active', third, {}, 'price-plus');
+    expect(await list()).toMatchObject([{ status: 'active', priceId: 'price-plus' }]);
+    expect(await billfn.getEntitlements(subject)).toMatchObject({ data: { entitlements: { status: 'active' } } });
+    expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
+    expectNoPrice(authorize.mock.lastCall?.[0], purchase);
+  });
+
   it('names no price for a charge whose stored price lost its proof, also after later plan changes', async () => {
     const { db, checkout, verify, event, refund, setTime, authorize, sellPlus } = setup();
     const purchase = await verify(await checkout());

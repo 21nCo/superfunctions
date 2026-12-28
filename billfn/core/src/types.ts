@@ -745,8 +745,8 @@ export interface BillFnRefundChargeInput {
   amount?: number;
   /**
    * The currency `amount` is in and the refund is recorded in: that of the price the charge paid, or of the
-   * subscription's present price when BillFn does not know the paid one. A provider refunds a partial amount only
-   * when it is the currency the charge was paid in.
+   * subscription's present price when BillFn does not know the paid one or it has left the catalog. A provider
+   * refunds a partial amount only when it is the currency the charge was paid in.
    */
   currency?: string;
   reason?: string;
@@ -1271,7 +1271,7 @@ export interface BillFnRefundAuthorizationInput extends Partial<Pick<BillFnAccou
   amount?: number;
   /**
    * The currency BillFn records the refund in: that of the price the charge paid, or of the subscription's present
-   * price when BillFn does not know the paid one.
+   * price when BillFn does not know the paid one or it has left the catalog.
    */
   currency: string;
   reason?: string;
