@@ -2256,7 +2256,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         // One version covers no other, unless FileFn has just authorized the caller for that one.
         : (!version || own) && mark !== undefined && matchesFileGeneration(mark, found.file.generationId);
       if (same) return exact ? exact.binding : fileVersionGeneration(found.file, found.version);
-    } else if (version?.binding === 'unstored' || (!version && mark === null && (await isStoredUnmarked(fileId)))) {
+    } else if (exact?.binding === 'unstored' || (!version && mark === null && (await isStoredUnmarked(fileId)))) {
       return 'unstored';
     }
     return deferred || ended ? refuse() : null;
@@ -2473,15 +2473,17 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
     async triggerProcessing(input: ProcessingTriggerInput, ctx: FileProviderContext) {
       if (!enabled || processors.length === 0) return { enqueued: false };
+      // What is checked here is what runs later, whatever the host changes in its input meanwhile.
+      const given = { ...input, ...(input.owner && { owner: { ...input.owner } }) };
       let binding = await handedOff(input);
       if (binding === undefined) {
         // Read before anything is deferred, so the run never binds to a file imported meanwhile.
-        const found = await findVersion(input.fileId, input.versionId);
+        const found = await findVersion(given.fileId, given.versionId);
         binding = found ? fileVersionGeneration(found.file, found.version) : 'unstored';
       }
       const managed = binding;
       // Listeners and processors are no part of the hand-off.
-      return withoutHandoff(() => scheduleProcessing(input, ctx, managed, this));
+      return withoutHandoff(() => scheduleProcessing(given, ctx, managed, this));
     },
 
     /**
@@ -2496,10 +2498,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       ctx: FileProviderContext,
       options: { force?: boolean; owner?: ArtifactOwner } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
+      const given = { ...input };
       const managed = await handedOff(input);
       const handoff = currentHandoff(input)?.handoff;
       const { artifactsCreated, errors, dropped } = await withoutHandoff(() =>
-        runVersion(input, ctx, { force: options.force, owner: options.owner }, managed));
+        runVersion(given, ctx, { force: options.force, owner: options.owner }, managed));
       if (handoff && dropped) handoff.dropped = true;
       return { artifactsCreated, errors };
     },
