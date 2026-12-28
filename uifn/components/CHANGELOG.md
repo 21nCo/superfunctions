@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.32
+
+- On devices whose main pointer is a finger, text in inputs, text areas, native selects and date segments is at least 16px in every size, so focusing a field on an iPhone does not zoom the page. A theme with larger text keeps it, and nothing changes with a mouse.
+
 ## 0.0.31
 
 - Cap application-composed context menu content to the viewport while it scrolls, without restyling its rows.

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.46
+## 0.0.47
 
 - `Switch.Control` carries `aria-labelledby` naming the `Switch.Label` part, so the label's text names the `role="switch"` control. An explicit `aria-label` or `aria-labelledby` on the control wins. `Switch.Label`, which renders as a `span`, no longer carries a `for`.
+
+## 0.0.46
+
+- Release version alignment with the touch text size of fields.
 
 ## 0.0.45
 

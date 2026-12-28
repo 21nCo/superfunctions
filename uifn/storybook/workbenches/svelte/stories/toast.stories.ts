@@ -9,7 +9,7 @@ const meta = {
   component: StoryHarness,
   tags: ['autodocs'],
   args: { Root: ToastViewport, parts, primitive: "toast", scenario: 'default', rootId: "viewport", rootElement: "div", rootProps: {}, rootVoid: false },
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"toast","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"1992cbb17d51a96bc938a31b8a486d05f0c4ddb56947c6c3d3efd6653284ba06","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"toast","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"c19a36166887516759fc6ae2f913aa0ccff104be79076393f6b99d49a4bf95e1","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

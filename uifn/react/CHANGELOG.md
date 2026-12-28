@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.47
+## 0.0.48
 
 - Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.47
+
+- Update exact UIfn dependency pins for the touch text size of fields.
 
 ## 0.0.46
 
