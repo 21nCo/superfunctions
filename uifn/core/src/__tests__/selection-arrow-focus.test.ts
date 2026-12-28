@@ -270,12 +270,14 @@ it.each([
   controller.destroy();
 });
 
-describe.each(['syncValue', 'items and value', 'items only'] as const)('a radio replaced after an app sends %s', (answer) => {
+describe.each(['syncValue', 'items and value', 'items only', 'item repair'] as const)('a radio replaced after an app sends %s', (answer) => {
   it.each([
-    { accepts: 'banana', presses: 1, moveOutside: false },
-    { accepts: 'banana', presses: 1, moveOutside: true },
-    { accepts: 'banana', presses: 2, moveOutside: false },
-  ])('keeps focus on the reached radio unless focus left (%o)', async ({ accepts, presses, moveOutside }) => {
+    { nextKey: null, departure: null },
+    { nextKey: null, departure: 'outside' },
+    { nextKey: 'ArrowDown', departure: null },
+    { nextKey: 'End', departure: null },
+    { nextKey: null, departure: 'blur' },
+  ])('keeps focus on the reached radio unless focus left (%o)', async ({ nextKey, departure }) => {
     const body = {};
     const outside = {};
     const root = { activeElement: body as unknown, body, querySelectorAll: () => radios };
@@ -290,25 +292,39 @@ describe.each(['syncValue', 'items and value', 'items only'] as const)('a radio 
     let radios = newRadios();
     const currentTarget = { getRootNode: () => root, ownerDocument: root };
     press('ArrowDown', { currentTarget });
-    if (presses === 2) item('banana').on?.keydown?.({ type: 'keydown', key: 'ArrowDown', currentTarget, preventDefault() {} });
-    const reachedKey = presses === 2 ? 'date' : 'banana';
-    expect(root.activeElement).toBe(radios.find((radio) => radio.getAttribute() === reachedKey));
-    if (moveOutside) root.activeElement = outside;
+    if (nextKey) item('banana').on?.keydown?.({ type: 'keydown', key: nextKey, currentTarget, preventDefault() {} });
+    const reachedKey = nextKey ? 'date' : 'banana';
+    const reachedRadio = radios.find((radio) => radio.getAttribute() === reachedKey);
+    expect(root.activeElement).toBe(reachedRadio);
+    if (departure === 'outside') root.activeElement = outside;
 
     const published = vi.fn();
     controller.subscribe(published, { emitInitial: false });
-    if (answer === 'syncValue') controller.actions.syncValue(accepts);
-    else controller.update({ items: FRUITS.map((fruit) => ({ ...fruit })), value: controlled ? accepts : undefined });
+    if (answer === 'syncValue') controller.actions.syncValue('banana');
+    else controller.update({
+      items: FRUITS.map((fruit) => ({
+        ...fruit,
+        textValue: `${fruit.textValue} updated`,
+        disabled: fruit.disabled || (answer === 'item repair' && fruit.id === 'apple'),
+      })),
+      value: answer === 'items and value' ? 'banana' : undefined,
+    });
     // The framework renders new buttons for the new items, and the browser drops focus to the body.
     for (const radio of radios) radio.isConnected = false;
     radios = newRadios();
-    if (!moveOutside) root.activeElement = body;
+    if (departure !== 'outside') root.activeElement = body;
+    if (departure === 'blur') {
+      // An app's blur handler can render the replacement before the core handler receives the same blur.
+      item(reachedKey).on?.blur?.({ type: 'blur', currentTarget: reachedRadio });
+    }
     await Promise.resolve();
 
     expect(published).toHaveBeenCalledOnce();
-    expect(controller.state.value).toBe(controlled ? accepts : reachedKey);
-    expect(controller.state.requestedValue).toBe(controlled && presses === 2 ? 'date' : undefined);
-    expect(root.activeElement).toBe(moveOutside ? outside : radios.find((radio) => radio.getAttribute() === reachedKey));
+    expect(controller.state.value).toBe(answer === 'item repair' ? 'apple' : controlled || nextKey === 'End' ? 'banana' : reachedKey);
+    expect(controller.state.requestedValue).toBe(answer === 'item repair' ? null : controlled && nextKey === 'ArrowDown' ? 'date' : undefined);
+    const expectedFocus = departure === 'outside' ? outside
+      : departure === 'blur' ? body : radios.find((radio) => radio.getAttribute() === reachedKey);
+    expect(root.activeElement).toBe(expectedFocus);
     controller.destroy();
   });
 });
@@ -325,13 +341,13 @@ it('finds a replacement by id in the original shadow root after the event target
     root.innerHTML = radio;
     focus.restore();
 
-    expect(root.activeElement).toBe(root.firstElementChild);
+    expect(root.activeElement?.id).toBe('banana');
   } finally {
     window.close();
   }
 });
 
-it('keeps focus when the app sends its answer again with a sequence and replaces the radio', async () => {
+it.each([false, true])('keeps focus across a sequenced answer and new items (same update: %s)', async (together) => {
   const body = {};
   const root = { activeElement: body as unknown, body, querySelectorAll: () => [radio] };
   const { controller, item, press } = setup('RadioGroup', { value: 'apple' });
@@ -343,14 +359,34 @@ it('keeps focus when the app sends its answer again with a sequence and replaces
   });
   let radio = newRadio();
   press('ArrowDown', { currentTarget: { getRootNode: () => root, ownerDocument: root } });
-  controller.actions.syncValue('banana');
-  await Promise.resolve();
-  controller.actions.syncValue('banana', controller.state.pendingSequence);
+  const syncSequence = controller.state.pendingSequence;
+  if (together) controller.update({ items: FRUITS, value: 'apple', syncSequence });
+  else {
+    controller.actions.syncValue('banana', syncSequence);
+    await Promise.resolve();
+    controller.update({ items: FRUITS });
+  }
   radio.isConnected = false;
   radio = newRadio();
   root.activeElement = body;
   await Promise.resolve();
+  expect(controller.state.requestedValue).toBeUndefined();
   expect(root.activeElement).toBe(radio);
+  controller.destroy();
+});
+
+it('settles a different controlled value after focus left the radio group', () => {
+  const onValueChange = vi.fn();
+  const { controller, item, press } = setup('RadioGroup', { value: 'apple', onValueChange });
+  const outside = {};
+  const root = { activeElement: outside as unknown, querySelectorAll: () => [radio] };
+  const radio = { id: item('banana').id, getAttribute: () => 'banana', focus() { root.activeElement = this; } };
+  press('ArrowDown', { currentTarget: { getRootNode: () => root } });
+  root.activeElement = outside;
+  item('banana').on?.blur?.({ type: 'blur', currentTarget: radio, relatedTarget: outside });
+  controller.actions.syncValue('date');
+  expect(controller.state.requestedValue).toBeUndefined();
+  expect(onValueChange.mock.calls).toEqual([['banana']]);
   controller.destroy();
 });
 

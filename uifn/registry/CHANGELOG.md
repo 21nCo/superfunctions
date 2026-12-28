@@ -2,7 +2,7 @@
 
 ## 0.0.47
 
-- Refresh the catalog for the arrow-key focus and item id fixes in @uifn/core.
+- Refresh the catalog for the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.46
 

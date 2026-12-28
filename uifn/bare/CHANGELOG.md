@@ -2,7 +2,7 @@
 
 ## 0.0.47
 
-- Align the front door with the arrow-key focus and item id fixes in @uifn/core.
+- Align the front door with the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.46
 

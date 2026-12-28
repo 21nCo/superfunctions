@@ -2,7 +2,7 @@
 
 ## 0.1.0-experimental.9
 
-- Update dependency pins for the arrow-key focus and item id fixes in @uifn/core.
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
 
 ## 0.1.0-experimental.8
 

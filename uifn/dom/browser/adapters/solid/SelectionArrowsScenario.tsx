@@ -16,11 +16,8 @@ function Choices(props: { choices?: typeof ARROW_CHOICES }) {
 
 function RefreshedRadioGroup(props: { controlled: boolean }) {
   const [refreshed, setRefreshed] = createSignal({ choices: ARROW_CHOICES, value: 'small' });
-  // Solid passes on only inputs whose content changed, so every answer also brings a new stock count.
-  let stock = 0;
   const refresh = (next: string) => {
-    stock += 1;
-    setRefreshed({ choices: ARROW_CHOICES.map((choice) => ({ ...choice, stock })), value: next });
+    setRefreshed({ choices: ARROW_CHOICES.map((choice) => ({ ...choice })), value: next });
   };
   return (
     <RadioGroup.Root

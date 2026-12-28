@@ -86,7 +86,7 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
         blurred(event) {
           // Removing the item can fire blur before the node disconnects. Check after the DOM update to distinguish that
           // from an ordinary blur that leaves the original item in the group.
-          if (event?.relatedTarget) item = undefined;
+          if (event?.relatedTarget || item?.isConnected === false) item = undefined;
           else queueMicrotask(() => { if (!owned()) item = undefined; });
         },
         restore() {

@@ -406,8 +406,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // the filter is not called again and nothing more is published. A call made after destroy() is still refused by the
   // controller itself.
   let torndown = false;
-  // The radio reached by an arrow key. Keep it while it owns focus so item updates can replace its button.
-  let pendingRadio: UIFnItemFocus | undefined;
+  // Focus can outlive the selection request, and Home and End move it without asking for a value.
+  let radioFocus: UIFnItemFocus | undefined;
+  let arrowRequest = false;
   const currentFilter = (): UIFnSelectionFilter | undefined => {
     // Once torn down nothing is shown, without reading the live filter or building a locale matcher.
     if (torndown) return matchNothing;
@@ -550,7 +551,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     requestedKeys: readonly string[],
     reason: string,
     committedInput?: string,
-    radioFocus?: UIFnItemFocus,
+    arrow = false,
   ) => {
     if (!ensureInteractive()) return false;
     const state = getState();
@@ -559,7 +560,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const nextValue = selectionValue(nextKeys, mode);
     // A new arrow movement can retry a refused choice or reverse a request back to the committed choice.
     const selectionChanged = !equalKeys(state.selectedKeys, nextKeys)
-      || (radioFocus && state.requestedValue !== undefined && state.requestedValue !== nextValue);
+      || (arrow && state.requestedValue !== undefined && state.requestedValue !== nextValue);
     const inputChanged = committedInput !== undefined
       && (inputControlled ? state.draftValue !== committedInput : state.inputValue !== committedInput);
     if (!selectionChanged && !inputChanged) return false;
@@ -569,10 +570,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       lastError: null,
     };
     if (selectionChanged) {
-      pendingRadio = radioFocus;
       if (controlled) {
         partial.requestedValue = nextValue;
         partial.pendingSequence = state.pendingSequence + 1;
+        arrowRequest = arrow;
       } else {
         partial.selectedKeys = nextKeys;
         partial.requestedValue = undefined;
@@ -606,28 +607,27 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     return true;
   };
 
-  // The state a supplied value settles, together with the last radio arrow request. Call it before that value goes out,
-  // since publishing can replace the focused radio, and call `restore` after.
+  const ownedRadio = () => radioFocus?.owned() ? radioFocus : undefined;
+  const restoreRadio = (focus: UIFnItemFocus | undefined) => {
+    // The framework can render after update() returns. Restore only if no later keyboard move took over.
+    if (focus) queueMicrotask(() => {
+      if (radioFocus === focus && reached(focus.key)) focus.restore();
+    });
+  };
+
+  // Capture focus before publishing a supplied value, since subscribers can replace the focused radio.
   const settleSelection = (selectedKeys: readonly string[], sequence: number, syncSequence?: number) => {
-    const pending = pendingRadio;
-    const explicit = syncSequence !== undefined;
-    const matches = selectedKeys[0] === pending?.key;
-    const owned = pending?.owned();
-    // Even a matching value-only update can belong to an earlier arrow. Keep the anchor while it owns focus.
-    if (explicit || (matches && !owned)) pendingRadio = undefined;
+    const focus = ownedRadio();
+    // A different unsequenced answer can belong to an earlier arrow while the group still owns focus.
+    arrowRequest = Boolean(arrowRequest && focus && syncSequence === undefined
+      && selectedKeys[0] !== getQueuedState().requestedValue);
     return {
+      focus,
       settled: {
         selectedKeys,
         lastErrorCode: null,
         lastError: null,
-        // Another value answers an earlier arrow, so the last request stays open.
-        ...(pending && !explicit && !matches ? {} : { requestedValue: undefined, settledSequence: sequence }),
-      },
-      restore() {
-        // The framework can render the accepted value after update() returns. Restore only if no newer arrow took over.
-        if (pending && owned && (matches || !explicit)) queueMicrotask(() => {
-          if (reached(pending.key) && (pendingRadio ?? pending) === pending) pending.restore();
-        });
+        ...(arrowRequest ? {} : { requestedValue: undefined, settledSequence: sequence }),
       },
     };
   };
@@ -640,9 +640,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return;
     }
     const nextKeys = controlled ? normalizeSelectionValue(value, mode) : validKeys(normalizeSelectionValue(value, mode));
-    const { settled, restore } = settleSelection(nextKeys, sequence, syncSequence);
+    const { settled, focus } = settleSelection(nextKeys, sequence, syncSequence);
     patch(settled);
-    restore();
+    restoreRadio(focus);
   };
 
   // The state for a value supplied in the same update as new items, when it stands as it is: not older than the last
@@ -680,30 +680,30 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const selection = suppliedSelection(supplied);
     if (selection) {
       const queued = getQueuedState();
-      const focus = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
-      const { settled, restore } = settleSelection(selection.keys, selection.sequence, supplied?.syncSequence);
-      const accepted = materialize({ ...queued, ...settled, nullable: selection.nullable, ...focus });
+      const highlight = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
+      const { settled, focus } = settleSelection(selection.keys, selection.sequence, supplied?.syncSequence);
+      const accepted = materialize({ ...queued, ...settled, nullable: selection.nullable, ...highlight });
       if (torndown) return false;
       // The app's filter ran once more for that state. A request it made is newer: it stays, and update() then syncs the
       // value against it.
       if (getQueuedState().pendingSequence !== queued.pendingSequence) {
-        patch(focus);
+        patch(highlight);
         return false;
       }
       store.setState(accepted);
-      restore();
+      restoreRadio(focus);
       return true;
     }
+    const focus = ownedRadio();
     if (controlled && !equalKeys(repaired, state.selectedKeys)) {
       const requested = selectionValue(repaired, mode);
-      pendingRadio = undefined;
+      arrowRequest = false;
       patch({ focusedItem: repairedFocus, highlightedItem: repairedFocus, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
       if (!torndown) inputs.onValueChange?.(requested);
     } else {
-      const restore = pendingRadio && settleSelection(repaired, state.pendingSequence).restore;
       patch({ selectedKeys: repaired, focusedItem: repairedFocus, highlightedItem: repairedFocus });
-      restore?.();
     }
+    restoreRadio(focus);
     return false;
   };
 
@@ -1049,7 +1049,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const changed = !equalKeys(state.selectedKeys, resetKeys) || state.indeterminate !== indeterminate;
       if (controlled) {
         const requested = selectionValue(resetKeys, mode);
-        pendingRadio = undefined;
+        arrowRequest = false;
         patch({ requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
         // A subscriber can destroy the controller on that request; the reset then stops.
         if (torndown) return;
@@ -1108,8 +1108,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (!next || next === currentKey || !reached(next)) return true;
     const focus = targets.focus(ids.item(itemPart, next), next);
     // Choose only an item that took focus. A focus handler of the app can disable or destroy the group too.
-    if (radio && arrow && focus.taken && reached(next) && !getQueuedState().readOnly
-      && requestSelection(selectRequest(next), 'select', undefined, focus) && reached(next)) focus.restore();
+    if (radio && focus.taken && reached(next)) {
+      radioFocus = focus;
+      if (arrow && !getQueuedState().readOnly
+        && requestSelection(selectRequest(next), 'select', undefined, true)
+        && radioFocus === focus && reached(next)) focus.restore();
+    }
     return true;
   };
 
@@ -1349,7 +1353,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || itemDisabled,
       },
       on: {
-        blur: config.itemRole === 'radio' ? (event) => pendingRadio?.blurred(event) : undefined,
+        blur: config.itemRole === 'radio' ? (event) => radioFocus?.blurred(event) : undefined,
         click: (event) => {
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input

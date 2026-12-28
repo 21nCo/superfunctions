@@ -241,6 +241,10 @@ function equalInput(left: unknown, right: unknown, depth = 0): boolean {
 }
 
 function inputChanged(key: string, previous: unknown, next: unknown): boolean {
+  // Solid's keyed lists can remount an item when its record identity changes.
+  if (key === 'items' && Array.isArray(previous) && Array.isArray(next) && previous !== next) {
+    return previous.length !== next.length || previous.some((item, index) => !Object.is(item, next[index]));
+  }
   if (typeof previous === 'function' || typeof next === 'function') {
     return !/^on[A-Z]/.test(key) && !Object.is(previous, next);
   }
