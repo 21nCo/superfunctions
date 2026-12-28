@@ -7,6 +7,7 @@ import { Logger } from '../../utils/logger.js';
 import { ConfigLoader } from '../../config/loader.js';
 import { RuntimeRegistry } from '../../runtimes/registry.js';
 import { createSSHConnection, type SSHConnection } from '../../core/ssh.js';
+import { ServerIdentityError } from '../../core/server-identity.js';
 import { validateSSHConnection, parsePort, validateNodeVersion } from '../../utils/validation.js';
 
 interface SetupOptions {
@@ -112,6 +113,7 @@ export async function serverSetupCommand(
     // Connect to server
     ssh = await createSSHConnection(host, {
       password: options.password,
+      spinner: connectSpinner,
     });
 
     connectSpinner.succeed('Connected to server');
@@ -207,9 +209,11 @@ export async function serverSetupCommand(
     Logger.error(error instanceof Error ? error.message : String(error));
     Logger.br();
     Logger.info('Setup script saved at: ' + scriptPath);
-    Logger.info('You can try running it manually:');
-    Logger.command(`scp ${quotedScriptPath} ${host}:~/hostfn-setup.sh`);
-    Logger.command(`ssh ${host} 'bash ~/hostfn-setup.sh'`);
+    if (!(error instanceof ServerIdentityError)) {
+      Logger.info('You can try running it manually:');
+      Logger.command(`scp ${quotedScriptPath} ${host}:~/hostfn-setup.sh`);
+      Logger.command(`ssh ${host} 'bash ~/hostfn-setup.sh'`);
+    }
     process.exitCode = 1;
   } finally {
     if (ssh && remoteDirectory) {

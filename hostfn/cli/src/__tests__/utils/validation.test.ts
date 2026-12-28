@@ -28,6 +28,20 @@ describe('Validation Utilities', () => {
       expect(validateSSHConnection('user@host:2222')).toBe(true);
     });
 
+    it.each(['user@[2001:db8::1]', 'user@[2001:db8::1]:2222', 'user@2001:db8::1'])(
+      'should accept the IPv6 address in %s',
+      value => {
+        expect(validateSSHConnection(value)).toBe(true);
+      },
+    );
+
+    it.each([
+      'user@-oProxyCommand=x', '-l@host', 'user@a/b', 'us:er@host', 'user@a,b', 'user@a b', 'user@*',
+      'user@[host]:22', 'user@host:0', 'user@host:65536', 'user@host\nother',
+    ])('should reject %j', value => {
+      expect(validateSSHConnection(value)).toBe(false);
+    });
+
     it('should reject invalid SSH connection strings', () => {
       expect(validateSSHConnection('invalid')).toBe(false);
       expect(validateSSHConnection('user')).toBe(false);

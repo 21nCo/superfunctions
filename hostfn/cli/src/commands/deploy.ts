@@ -4,7 +4,8 @@ import { join } from 'path';
 import { mkdtempSync, rmSync, cpSync, existsSync } from 'fs';
 import { Logger } from '../utils/logger.js';
 import { ConfigLoader } from '../config/loader.js';
-import { createSSHConnection, SSHConnection } from '../core/ssh.js';
+import { checkServerIdentities, createSSHConnection, SSHConnection } from '../core/ssh.js';
+import type { VerifiedServer } from '../core/server-identity.js';
 import { LocalExecutor } from '../core/local.js';
 import { FileSync } from '../core/sync.js';
 import { HealthCheck } from '../core/health.js';
@@ -167,6 +168,13 @@ async function deployMultiService(
   Logger.kv('Environment', environment);
   Logger.kv('Services to deploy', servicesToDeploy.join(', '));
   Logger.br();
+
+  if (!options.local && !options.dryRun) {
+    await checkServerIdentities(
+      servicesToDeploy.map(name => options.host || services[name].server || envConfig.server),
+      { ci: options.ci }
+    );
+  }
 
   const results: { service: string; success: boolean; error?: string }[] = [];
 
@@ -332,6 +340,7 @@ async function deploySingleService(
   const serviceName = `${config.name}-${environment}`;
 
   let ssh: SSHConnection | LocalExecutor | null = null;
+  let server: VerifiedServer | null = null;
   let backupPath: string | null = null;
   let lockManager: LockManager | null = null;
   let bundleDir: string | null = null;
@@ -366,7 +375,13 @@ async function deploySingleService(
 
       // Connect to server
       const connectSpinner = ora('Connecting to server...').start();
-      ssh = await createSSHConnection(host);
+      const connection = await createSSHConnection(host, { ci: options.ci, spinner: connectSpinner })
+        .catch(error => {
+          connectSpinner.fail('Could not connect to server');
+          throw error;
+        });
+      ssh = connection;
+      server = connection.server;
       connectSpinner.succeed('Connected to server');
     }
 
@@ -467,7 +482,7 @@ async function deploySingleService(
     Logger.section('Syncing Files');
     Logger.br();
 
-    if (options.local) {
+    if (!server) {
       // Local mode: use rsync locally so include/exclude behavior stays aligned
       // with the remote deploy path.
       const syncSpinner = ora('Copying files locally...').start();
@@ -511,7 +526,7 @@ async function deploySingleService(
       await FileSync.sync(
         actualSourceDir,
         remoteDir,
-        host,
+        server,
         {
           exclude: syncExcludes,
           include: config.sync?.include,

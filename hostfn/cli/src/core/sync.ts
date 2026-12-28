@@ -1,5 +1,13 @@
 import { execa } from 'execa';
-import { Logger } from '../utils/logger.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve } from 'path';
+import { knownHostLine } from './known-hosts.js';
+import { bracketIPv6 } from './server-address.js';
+import type { VerifiedServer } from './server-identity.js';
+
+/** The name the verified key is filed under for rsync's ssh */
+const HOST_KEY_ALIAS = 'hostfn-verified-server';
 
 export interface SyncOptions {
   exclude?: string[];
@@ -38,47 +46,61 @@ export class FileSync {
   }
 
   /**
-   * Sync local directory to remote server
+   * The ssh command for rsync. It accepts exactly the key the server proved to
+   * hold on HostFn's own connection, whatever the user's ssh config says.
+   */
+  private static sshCommand(server: VerifiedServer, directory: string): string {
+    writeFileSync(join(directory, 'known_hosts'), `${knownHostLine(HOST_KEY_ALIAS, server.hostKey)}\n`, { mode: 0o600 });
+    const command = ['ssh', '-p', String(server.port)];
+
+    // CI/CD mode: the key comes base64-encoded from the environment. Without it,
+    // ssh uses ~/.ssh/config and the ssh-agent.
+    if (process.env.HOSTFN_SSH_KEY) {
+      writeFileSync(join(directory, 'id'), Buffer.from(process.env.HOSTFN_SSH_KEY, 'base64'), { mode: 0o600 });
+      command.push('-i', 'id');
+    }
+
+    for (const option of [
+      'StrictHostKeyChecking=yes',
+      'UserKnownHostsFile=known_hosts',
+      'GlobalKnownHostsFile=/dev/null',
+      `HostKeyAlias=${HOST_KEY_ALIAS}`,
+      'CheckHostIP=no',
+      'VerifyHostKeyDNS=no',
+      'UpdateHostKeys=no',
+      // A shared connection would skip the check
+      'ControlMaster=no',
+      'ControlPath=none',
+      'BatchMode=yes',
+    ]) {
+      command.push('-o', option);
+    }
+    return command.join(' ');
+  }
+
+  /**
+   * Sync local directory to a server whose identity was checked
    */
   static async sync(
     localPath: string,
     remotePath: string,
-    sshConnection: string, // user@host
+    server: VerifiedServer,
     options: SyncOptions = {}
   ): Promise<void> {
     const args = this.buildBaseArgs(options);
+    const source = resolve(localPath);
+    const destination = `${server.username}@${bracketIPv6(server.host)}:${remotePath}`;
 
-    // Handle SSH authentication for CI/CD mode
-    let tempKeyPath: string | undefined;
-    if (process.env.HOSTFN_SSH_KEY) {
-      // CI/CD mode: create temporary key file from base64-encoded env var
-      const { writeFileSync, mkdtempSync } = await import('fs');
-      const { join } = await import('path');
-      const { tmpdir } = await import('os');
-      
-      const tempDir = mkdtempSync(join(tmpdir(), 'hostfn-ssh-'));
-      tempKeyPath = join(tempDir, 'id_rsa');
-      
-      // Decode and write the SSH key
-      const keyBuffer = Buffer.from(process.env.HOSTFN_SSH_KEY, 'base64');
-      writeFileSync(tempKeyPath, keyBuffer, { mode: 0o600 });
-      
-      // Build SSH command with the temporary key
-      const sshCmd = `ssh -i ${tempKeyPath} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes`;
-      args.push('-e', sshCmd);
-    } else {
-      // Local mode: use default SSH config (respects ~/.ssh/config and ssh-agent)
-      args.push('-e', 'ssh -o StrictHostKeyChecking=no -o BatchMode=yes');
-    }
-
-    // Ensure trailing slash on source (rsync behavior)
-    const source = localPath.endsWith('/') ? localPath : `${localPath}/`;
-    const destination = `${sshConnection}:${remotePath}`;
-
-    args.push(source, destination);
+    // rsync runs in this private directory, so the ssh command can name the files
+    // in it without quoting a path.
+    const directory = mkdtempSync(join(tmpdir(), 'hostfn-ssh-'));
 
     try {
+      args.push('-e', this.sshCommand(server, directory));
+      // Ensure trailing slash on source (rsync behavior)
+      args.push(source.endsWith('/') ? source : `${source}/`, destination);
       const result = await execa('rsync', args, {
+        cwd: directory,
         stdio: options.verbose ? 'inherit' : 'pipe',
       });
 
@@ -100,17 +122,7 @@ export class FileSync {
       }
       throw error;
     } finally {
-      // Cleanup temporary key file if it was created
-      if (tempKeyPath) {
-        try {
-          const { unlinkSync, rmdirSync } = await import('fs');
-          const { dirname } = await import('path');
-          unlinkSync(tempKeyPath);
-          rmdirSync(dirname(tempKeyPath));
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
+      rmSync(directory, { recursive: true, force: true });
     }
   }
 

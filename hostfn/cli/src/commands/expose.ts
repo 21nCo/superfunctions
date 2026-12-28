@@ -41,7 +41,7 @@ export async function exposeCommand(environment: string, options: {
   try {
     // Connect to server
     const connectSpinner = ora('Connecting to server...').start();
-    ssh = await createSSHConnection(host);
+    ssh = await createSSHConnection(host, { spinner: connectSpinner });
     connectSpinner.succeed('Connected to server');
     Logger.br();
 

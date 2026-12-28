@@ -1,0 +1,268 @@
+import { createHmac } from 'crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkServerIdentities, createSSHConnection, readServerIdentity } from '../../core/ssh.js';
+import { makeHome, makeKey, startServer, type TestHome, type TestKey, type TestServer } from './helpers.js';
+
+const { ask, homeFolder } = vi.hoisted(() => ({ ask: vi.fn(), homeFolder: vi.fn() }));
+// Setting HOME does not reach homedir() in a worker thread; without this the
+// tests would write to the real home folder.
+vi.mock('os', async load => ({ ...(await load<typeof import('os')>()), homedir: homeFolder }));
+vi.mock('inquirer', () => ({ default: { createPromptModule: () => ask, prompt: ask } }));
+
+let home: TestHome;
+let first: TestKey;
+let second: TestKey;
+let server: TestServer;
+let shown: string;
+
+function terminal(present: boolean) {
+  for (const stream of [process.stdin, process.stdout, process.stderr]) {
+    Object.defineProperty(stream, 'isTTY', { value: present, configurable: true });
+  }
+}
+
+const target = (port = server.port) => `test-user@127.0.0.1:${port}`;
+const name = (port = server.port) => `[127.0.0.1]:${port}`;
+
+/** Connect, then hang up. Resolves only when HostFn signed in. */
+async function connect(to = target(), options: { ci?: boolean } = {}) {
+  const ssh = await createSSHConnection(to, options);
+  ssh.disconnect();
+  return ssh;
+}
+
+async function refusal(to = target(), options: { ci?: boolean } = {}): Promise<string> {
+  const outcome = await connect(to, options).then(() => 'connected', (error: Error) => error.message);
+  expect(outcome).not.toBe('connected');
+  expect(server.signIns).toEqual([]);
+  return outcome;
+}
+
+const streams = [process.stdin, process.stdout, process.stderr];
+const ttys = streams.map(stream => Object.getOwnPropertyDescriptor(stream, 'isTTY'));
+
+beforeEach(async () => {
+  home = makeHome();
+  first = makeKey(home.path, 'first');
+  second = makeKey(home.path, 'second');
+  server = await startServer([first]);
+  homeFolder.mockReset().mockReturnValue(home.path);
+  vi.stubEnv('CI', '');
+  vi.stubEnv('HOSTFN_HOST', '');
+  vi.stubEnv('HOSTFN_SSH_KEY', '');
+  vi.stubEnv('HOSTFN_SSH_PASSWORD', 'test-password');
+  vi.stubEnv('HOSTFN_KNOWN_HOSTS', '');
+  shown = '';
+  const capture = (text: unknown) => { shown += String(text); return true; };
+  vi.spyOn(process.stderr, 'write').mockImplementation(capture as typeof process.stderr.write);
+  ask.mockReset();
+  ask.mockResolvedValue({ accept: true });
+  terminal(true);
+});
+
+afterEach(async () => {
+  vi.mocked(process.stderr.write).mockRestore();
+  vi.unstubAllEnvs();
+  streams.forEach((stream, index) => {
+    const original = ttys[index];
+    if (original) Object.defineProperty(stream, 'isTTY', original);
+    else delete (stream as { isTTY?: boolean }).isTTY;
+  });
+  await server.close();
+  home.remove();
+});
+
+describe('at the terminal', () => {
+  it('shows an unknown server, asks once and remembers the yes', async () => {
+    await connect();
+    expect(ask).toHaveBeenCalledTimes(1);
+    for (const part of ['127.0.0.1', String(server.port), 'ssh-ed25519', first.fingerprint]) expect(shown).toContain(part);
+    expect(server.signIns.length).toBeGreaterThan(0);
+    expect(readFileSync(home.hostfnFile, 'utf-8')).toBe(`${name()} ${first.line}\n`);
+    expect(statSync(home.hostfnFile).mode & 0o777).toBe(0o600);
+    expect(existsSync(home.userFile)).toBe(false);
+
+    await connect();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops on a no before any sign-in, and does not ask again in the same run', async () => {
+    ask.mockResolvedValue({ accept: false });
+    expect(await refusal()).toContain('not accepted');
+    expect(await refusal()).toContain('not accepted');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(existsSync(home.hostfnFile)).toBe(false);
+  });
+
+  it('accepts the identity in the user\'s own known_hosts without asking or writing', async () => {
+    home.writeUserFile(`# my servers\n${name()} ${first.line} a comment\n`);
+    await connect();
+    expect(ask).not.toHaveBeenCalled();
+    expect(existsSync(home.hostfnFile)).toBe(false);
+  });
+
+  it('reads hashed names', async () => {
+    const salt = Buffer.from('test salt');
+    const hash = createHmac('sha1', salt).update(name()).digest('base64');
+    home.writeUserFile(`|1|${salt.toString('base64')}|${hash} ${first.line}\n`);
+    await connect();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each(['user', 'hostfn'] as const)('stops when the identity in the %s file has changed', async which => {
+    const file = which === 'user' ? home.userFile : home.hostfnFile;
+    mkdirSync(dirname(file), { recursive: true });
+    const text = `other.example.test ${first.line}\n${name()} ${second.line}\n`;
+    writeFileSync(file, text);
+
+    const message = await refusal();
+    expect(message).toContain('has changed');
+    expect(message).toContain(first.fingerprint);
+    expect(message).toContain(second.fingerprint);
+    expect(message).toContain(`ssh-keygen -R '${name()}' -f '${file}'`);
+    expect(ask).not.toHaveBeenCalled();
+    expect(readFileSync(file, 'utf-8')).toBe(text);
+  });
+
+  it('stops for a revoked key even when another line accepts it', async () => {
+    home.writeUserFile(`${name()} ${first.line}\n@revoked * ${first.line}\n`);
+    expect(await refusal()).toContain('revoked');
+  });
+
+  it('does not take the identity of one port for another', async () => {
+    home.writeUserFile(`127.0.0.1 ${second.line}\n[127.0.0.1]:1 ${second.line}\n`);
+    await connect();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks the server for the kind of key it remembers', async () => {
+    const rsa = makeKey(home.path, 'rsa', 'rsa');
+    const both = await startServer([first, rsa]);
+    try {
+      home.writeUserFile(`${name(both.port)} ${rsa.line}\n`);
+      await connect(target(both.port));
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      await both.close();
+    }
+  });
+
+  it('stops when a different server answers after the yes', async () => {
+    ask.mockImplementation(async () => {
+      const { port } = server;
+      await server.close();
+      server = await startServer([second], port);
+      return { accept: true };
+    });
+    const message = await refusal();
+    expect(message).toContain('has changed');
+    expect(message).toContain(second.fingerprint);
+  });
+
+  it('adds to its own file without touching what is there', async () => {
+    mkdirSync(dirname(home.hostfnFile), { recursive: true });
+    writeFileSync(home.hostfnFile, `other.example.test ${second.line}`);
+    await connect();
+    expect(readFileSync(home.hostfnFile, 'utf-8')).toBe(
+      `other.example.test ${second.line}\n${name()} ${first.line}\n`,
+    );
+  });
+
+  it('connects to an IPv6 address', async () => {
+    const six = await startServer([first], 0, '::1');
+    try {
+      await connect(`test-user@[::1]:${six.port}`);
+      expect(readFileSync(home.hostfnFile, 'utf-8')).toBe(`[::1]:${six.port} ${first.line}\n`);
+      await connect(`test-user@[0:0:0:0:0:0:0:1]:${six.port}`);
+      expect(ask).toHaveBeenCalledTimes(1);
+    } finally {
+      await six.close();
+    }
+  });
+});
+
+describe('in an automatic run', () => {
+  const ways: [string, () => { ci?: boolean }][] = [
+    ['without a terminal', () => { terminal(false); return {}; }],
+    ['with --ci', () => ({ ci: true })],
+    ['with CI set', () => { vi.stubEnv('CI', 'true'); return {}; }],
+  ];
+
+  it.each(ways)('stops %s when the setting is missing, whatever this machine remembers', async (_way, start) => {
+    home.writeUserFile(`${name()} ${first.line}\n`);
+    const message = await refusal(target(), start());
+    expect(message).toContain('HOSTFN_KNOWN_HOSTS');
+    expect(message).toContain(`hostfn server identity ${target()}`);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each(ways)('connects %s when the setting has the identity', async (_way, start) => {
+    vi.stubEnv('HOSTFN_KNOWN_HOSTS', `other.example.test ${second.line}\n${name()} ${first.line}`);
+    await connect(target(), start());
+    expect(server.signIns.length).toBeGreaterThan(0);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('stops when the setting has another identity', async () => {
+    vi.stubEnv('HOSTFN_KNOWN_HOSTS', `${name()} ${second.line}`);
+    const message = await refusal(target(), { ci: true });
+    for (const part of ['HOSTFN_KNOWN_HOSTS', first.fingerprint, second.fingerprint, 'hostfn server identity']) {
+      expect(message).toContain(part);
+    }
+  });
+
+  it('stops when the setting only has another port', async () => {
+    vi.stubEnv('HOSTFN_KNOWN_HOSTS', `127.0.0.1 ${first.line}`);
+    expect(await refusal(target(), { ci: true })).toContain(`no entry for ${name()}`);
+  });
+});
+
+describe('before a deploy to several servers', () => {
+  let other: TestServer;
+
+  beforeEach(async () => {
+    other = await startServer([second]);
+  });
+  afterEach(() => other.close());
+
+  it('stops before the first server when a later one is not known', async () => {
+    vi.stubEnv('HOSTFN_KNOWN_HOSTS', `${name()} ${first.line}`);
+    await expect(checkServerIdentities([target(), target(other.port)], { ci: true }))
+      .rejects.toThrow(`no entry for ${name(other.port)}`);
+    expect([...server.signIns, ...other.signIns]).toEqual([]);
+  });
+
+  it('asks about each new server once, without signing in', async () => {
+    await checkServerIdentities([target(), target(other.port), target()]);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect([...server.signIns, ...other.signIns]).toEqual([]);
+  });
+
+  it('leaves a server that cannot be reached to its own deploy step', async () => {
+    const { port } = other;
+    vi.stubEnv('HOSTFN_KNOWN_HOSTS', `${name()} ${first.line}\n${name(port)} ${second.line}`);
+    await other.close();
+    await checkServerIdentities([target(), target(port)], { ci: true });
+  });
+});
+
+describe('hostfn server identity', () => {
+  it('gives a value that the setting accepts, without signing in', async () => {
+    const identity = await readServerIdentity(target());
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(server.signIns).toEqual([]);
+    vi.stubEnv('HOSTFN_KNOWN_HOSTS', identity.settingValue);
+    await connect(target(), { ci: true });
+  });
+});
+
+it('opens SSH connections in one place only', () => {
+  const root = join(__dirname, '../..');
+  const files = (readdirSync(root, { recursive: true }) as string[])
+    .filter(file => file.endsWith('.ts') && !file.includes('__tests__'));
+  const using = (text: RegExp) => files.filter(file => text.test(readFileSync(join(root, file), 'utf-8')));
+  expect(using(/from 'ssh2'|import\('ssh2'\)/)).toEqual([join('core', 'ssh.ts')]);
+  expect(using(/StrictHostKeyChecking/)).toEqual([join('core', 'sync.ts')]);
+});
