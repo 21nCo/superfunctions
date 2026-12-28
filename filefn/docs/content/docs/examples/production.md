@@ -91,13 +91,14 @@ export const adapter = drizzleAdapter({
 });
 ```
 
-`src/index.ts` starts the FileFn server from the same `fileApp` declaration:
+`src/index.ts` starts the FileFn server from the same `fileApp` declaration (excerpt — see `filefn/examples/production/server/src/index.ts` for the full setup of `storage`, `demoMode`, and `createThumbnailProcessor`):
 
 ```ts
-// src/index.ts
+// src/index.ts (excerpt — see filefn/examples/production/server/src/index.ts for full setup)
 import { adapter } from "./db.js";
 import { fileApp } from "./filefn-app.js";
 
+// storage, demoMode, and createThumbnailProcessor are configured earlier in src/index.ts.
 const fileFn = fileApp.createServer({
   database: adapter,
   storage,
@@ -142,7 +143,15 @@ app.all("/filefn/*", async (c) => {
 
 `bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every filefn table plus indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). Idempotent — safe to run on every boot.
 
-For real production, prefer your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations) over `bootstrap()`. If you generate PostgreSQL Drizzle table definitions from the `fileApp` declaration with the Superfunctions CLI instead of keeping `src/schema.ts` as-is, retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (which `src/schema.ts` defines as `filefn_parts_unique`) before generating migrations so overlapping part completions cannot write duplicate rows. Follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations).
+Before serving uploads, align both the Drizzle table mapping (`src/schema.ts`) and your physical PostgreSQL tables with the current `fileApp.getSchema()` declaration — the checked-in `src/schema.ts` and `bootstrap()` DDL omit columns the current server requires, including `uploadSessions.completionClaim` (used by every upload completion) and `uploadSessions.scopedIdempotencyKey` (used by keyed upload initialization).
+
+For real production, prefer your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations) over `bootstrap()`. When you generate PostgreSQL Drizzle table definitions from the `fileApp` declaration with the Superfunctions CLI:
+
+- Retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (defined as `filefn_parts_unique` in `src/schema.ts`) before generating migrations so overlapping part completions cannot write duplicate rows.
+- Keep `src/db.ts` imports aligned with the generated module: the CLI exports each FileFn table individually rather than a named `schema` aggregate or `__superfunctions_schema_versions`, so either merge the generated tables into your host `src/schema.ts` (preserving `schema` and `__superfunctions_schema_versions`) or update `src/db.ts` to namespace-import the generated tables, include `__superfunctions_schema_versions` in the Drizzle schema object, and pass it as `schemaVersionsTable`.
+- Preserve existing physical column mappings when upgrading an existing database: the CLI emits FileFn's declared camelCase column names (for example, `uploadSessionId`) instead of the example's snake_case names (`upload_session_id`).
+
+Follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations) and the [schema reference](../reference/schema).
 
 ## Auth
 
