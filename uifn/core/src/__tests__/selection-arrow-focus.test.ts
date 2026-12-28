@@ -348,9 +348,9 @@ describe.each(['syncValue', 'items and value', 'items only', 'item repair'] as c
 });
 
 it('finds a replacement by id in the original shadow root after the event target disconnects', () => {
-  const { window } = new JSDOM('<div></div>');
+  const dom = new JSDOM('<div></div>');
   try {
-    const root = window.document.body.firstElementChild!.attachShadow({ mode: 'open' });
+    const root = dom.window.document.body.firstElementChild!.attachShadow({ mode: 'open' });
     const radio = '<button id="banana" data-value="custom-banana">Banana</button>';
     root.innerHTML = '<button>Apple</button>' + radio;
     const focus = getUIFnItemTargets({ type: 'keydown', currentTarget: root.firstElementChild }).focus('banana', 'banana');
@@ -361,7 +361,7 @@ it('finds a replacement by id in the original shadow root after the event target
 
     expect(root.activeElement?.id).toBe('banana');
   } finally {
-    window.close();
+    dom.window.close();
   }
 });
 
@@ -430,11 +430,11 @@ it.each(['Enter', ' '])('reports one controlled segment choice when %j activates
 });
 
 it('chooses the reached radio when its focus handler synchronously replaces its button', () => {
-  const { window } = new JSDOM('<button>Apple</button><button>Banana</button>');
+  const dom = new JSDOM('<button>Apple</button><button>Banana</button>');
   const onValueChange = vi.fn();
   const { controller, item, press } = setup('RadioGroup', { onValueChange });
   try {
-    const [apple, original] = Array.from(window.document.querySelectorAll('button'));
+    const [apple, original] = Array.from(dom.window.document.querySelectorAll('button'));
     original!.id = item('banana').id!;
     const replacement = original!.cloneNode(true);
     original!.addEventListener('focus', () => {
@@ -445,11 +445,11 @@ it('chooses the reached radio when its focus handler synchronously replaces its 
     press('ArrowDown', { currentTarget: apple });
 
     expect(controller.state.value).toBe('banana');
-    expect(window.document.activeElement === replacement).toBe(true);
+    expect(dom.window.document.activeElement === replacement).toBe(true);
     expect(onValueChange.mock.calls).toEqual([['banana']]);
   } finally {
     controller.destroy();
-    window.close();
+    dom.window.close();
   }
 });
 
