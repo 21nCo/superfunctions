@@ -153,6 +153,8 @@ When you generate PostgreSQL Drizzle table definitions from the `fileApp` declar
 - Keep `src/db.ts` imports aligned with the generated module: the CLI exports each FileFn table individually rather than a named `schema` aggregate or `__superfunctions_schema_versions`, so either merge the generated tables into your host `src/schema.ts` (preserving `schema` and `__superfunctions_schema_versions`) or update `src/db.ts` to namespace-import the generated tables, include `__superfunctions_schema_versions` in the Drizzle schema object, and pass it as `schemaVersionsTable`.
 - Preserve existing physical column mappings when upgrading an existing database: the CLI emits FileFn's declared camelCase column names (for example, `uploadSessionId`) instead of the example's snake_case names (`upload_session_id`).
 
+Before you add the unique index on `idempotencyKey` to an existing database, list and resolve duplicate keys as described in [Upgrade to schema version 2](../reference/schema#upgrade-to-schema-version-2), using that database's physical table and column names (the example uses snake_case). For the 0.9.0 upgrade, follow [Upgrade to schema version 3](../reference/schema#upgrade-to-schema-version-3): pause uploads and stop older servers before you migrate.
+
 Follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations) and the [schema reference](../reference/schema).
 
 ## Auth
