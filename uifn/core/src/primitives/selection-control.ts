@@ -604,6 +604,30 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     return true;
   };
 
+  // Settles the last radio arrow request with a supplied value. Call it before that value goes out, since publishing can
+  // replace the focused radio, and call `restore` after.
+  const settleRadio = (nextKeys: readonly string[], sequence: number, syncSequence?: number) => {
+    const { requestedValue, settledSequence } = store.getQueuedState();
+    const pending = pendingRadio?.sequence === sequence ? pendingRadio : undefined;
+    const matchesRequest = pending !== undefined && nextKeys.includes(pending.key);
+    const waiting = pending !== undefined && syncSequence === undefined && !matchesRequest;
+    const ownsFocus = pending?.focus?.ownsFocus();
+    // Even a matching value-only update can belong to an earlier arrow. Keep the anchor while it owns focus.
+    if (!waiting && (syncSequence !== undefined || !ownsFocus)) pendingRadio = undefined;
+    return {
+      stillRequested: waiting ? { requestedValue, settledSequence } : {},
+      restore() {
+        if (!pending || !ownsFocus || (syncSequence !== undefined && !matchesRequest)) return;
+        // The framework can render the accepted value after update() returns. Restore only if that request still owns focus.
+        queueMicrotask(() => {
+          const current = store.getQueuedState();
+          if (reached(pending.key) && current.pendingSequence === sequence
+            && (pendingRadio === pending || current.selectedKeys.includes(pending.key))) pending.focus?.restore();
+        });
+      },
+    };
+  };
+
   const syncSelection = (value: UIFnSelectionValue, syncSequence?: number) => {
     const state = store.getState();
     const sequence = syncSequence ?? state.pendingSequence;
@@ -612,30 +636,16 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return;
     }
     const nextKeys = controlled ? normalizeSelectionValue(value, mode) : validKeys(normalizeSelectionValue(value, mode));
-    const pending = pendingRadio?.sequence === sequence ? pendingRadio : undefined;
-    const matchesRequest = pending !== undefined && nextKeys.includes(pending.key);
-    const waiting = pending !== undefined && syncSequence === undefined && !matchesRequest;
-    const ownsFocus = pending?.focus?.ownsFocus();
-    // Even a matching value-only update can belong to an earlier arrow. Keep the anchor while it owns focus.
-    if (!waiting && (syncSequence !== undefined || !ownsFocus)) pendingRadio = undefined;
-    const restore = (syncSequence === undefined || matchesRequest) && ownsFocus;
+    const radio = settleRadio(nextKeys, sequence, syncSequence);
     patch({
       selectedKeys: nextKeys,
-      requestedValue: waiting ? state.requestedValue : undefined,
-      settledSequence: waiting ? state.settledSequence : sequence,
+      requestedValue: undefined,
+      settledSequence: sequence,
       lastErrorCode: null,
       lastError: null,
+      ...radio.stillRequested,
     });
-    if (restore && pending) {
-      // The framework can render the accepted value after update() returns. Restore only if that request still owns focus.
-      queueMicrotask(() => {
-        const current = store.getQueuedState();
-        if (reached(pending.key) && current.pendingSequence === sequence
-          && (pendingRadio === pending || current.selectedKeys.includes(pending.key))) {
-          pending.focus?.restore();
-        }
-      });
-    }
+    radio.restore();
   };
 
   // The state for a value supplied in the same update as new items, when it stands as it is: not older than the last
@@ -676,7 +686,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (selection) {
       const queued = store.getQueuedState();
       const focus = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
-      const accepted = materialize({ ...queued, ...selection, ...focus });
+      const radio = settleRadio(selection.selectedKeys!, selection.settledSequence!, supplied?.syncSequence);
+      const accepted = materialize({ ...queued, ...selection, ...radio.stillRequested, ...focus });
       if (torndown) return false;
       // The app's filter ran once more for that state. A request it made is newer: it stays, and update() then syncs the
       // value against it.
@@ -685,6 +696,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         return false;
       }
       store.setState(accepted);
+      radio.restore();
       return true;
     }
     if (controlled && !equalKeys(repaired, state.selectedKeys)) {

@@ -79,3 +79,18 @@ for (const reversal of [false, true]) {
     await unmountAdapterScenario(page);
   });
 }
+
+test('Solid controlled RadioGroup keeps focus when the app accepts the choice together with new items', async ({ page }) => {
+  await mountAdapterScenario(page, 'solid', 'selection-arrows');
+  const radio = (name: string) => page.getByRole('region', { name: 'Refreshed size' }).getByRole('radio', { name });
+  await radio('Small').focus();
+  for (const name of ['Medium', 'Huge']) {
+    const before = await radio(name).elementHandle();
+    await page.keyboard.press('ArrowDown');
+    await expect(radio(name)).toHaveAttribute('aria-checked', 'true');
+    // The accepted update replaced the button, so focus had to follow it.
+    expect(await before!.evaluate((element) => element.isConnected)).toBe(false);
+    await expect(radio(name)).toBeFocused();
+  }
+  await unmountAdapterScenario(page);
+});

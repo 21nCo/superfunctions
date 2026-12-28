@@ -257,6 +257,48 @@ it.each([
   controller.destroy();
 });
 
+describe.each(['syncValue', 'items and value'] as const)('a radio replaced after an app answers with %s', (answer) => {
+  it.each([
+    { accepts: 'banana', presses: 1, moveOutside: false },
+    { accepts: 'banana', presses: 1, moveOutside: true },
+    { accepts: 'banana', presses: 2, moveOutside: false },
+  ])('keeps focus on the reached radio unless focus left (%o)', async ({ accepts, presses, moveOutside }) => {
+    const body = {};
+    const outside = {};
+    const root = { activeElement: body as unknown, body, querySelectorAll: () => radios };
+    const { controller, item, press } = setup('RadioGroup', { value: 'apple' });
+    const newRadios = () => FRUITS.map(({ id }) => ({
+      id: item(id).id,
+      isConnected: true,
+      getAttribute: () => id,
+      focus() { root.activeElement = this; },
+    }));
+    let radios = newRadios();
+    const currentTarget = { getRootNode: () => root, ownerDocument: root };
+    press('ArrowDown', { currentTarget });
+    if (presses === 2) item('banana').on?.keydown?.({ type: 'keydown', key: 'ArrowDown', currentTarget, preventDefault() {} });
+    const reachedKey = presses === 2 ? 'date' : 'banana';
+    expect(root.activeElement).toBe(radios.find((radio) => radio.getAttribute() === reachedKey));
+    if (moveOutside) root.activeElement = outside;
+
+    const published = vi.fn();
+    controller.subscribe(published, { emitInitial: false });
+    if (answer === 'syncValue') controller.actions.syncValue(accepts);
+    else controller.update({ items: FRUITS.map((fruit) => ({ ...fruit })), value: accepts });
+    // The framework renders new buttons for the new items, and the browser drops focus to the body.
+    for (const radio of radios) radio.isConnected = false;
+    radios = newRadios();
+    if (!moveOutside) root.activeElement = body;
+    await Promise.resolve();
+
+    expect(published).toHaveBeenCalledOnce();
+    expect(controller.state.value).toBe(accepts);
+    expect(controller.state.requestedValue).toBe(presses === 2 ? 'date' : undefined);
+    expect(root.activeElement).toBe(moveOutside ? outside : radios.find((radio) => radio.getAttribute() === reachedKey));
+    controller.destroy();
+  });
+});
+
 it('keeps Select option arrows on the headless navigation path', () => {
   const select = createSelectController({ items: FRUITS, defaultOpen: true, multiple: true }, { scopeId: 'select-arrows' });
   const focus = vi.fn();
