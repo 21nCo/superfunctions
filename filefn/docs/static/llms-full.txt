@@ -3000,6 +3000,10 @@ You also frequently want artifacts (thumbnails, PDF previews, OCR text) to land 
 
 Read with `resolveStorageTarget(policy)` and `resolveArtifactStorageTarget(policy)` in code.
 
+FileFn records the target of each uploaded or imported version. A replacement can use a different target while the file keeps its original policy. Downloads, processing, object reuse, and deletion use the version's recorded target.
+
+Versions stored before [schema version 3](../reference/schema#upgrade-to-schema-version-3) keep following the file policy while their target is null. Before changing a policy's target, fill in the old target for those versions wherever you know where their objects are stored. Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
+
 ## How the adapter sees it
 
 The storage adapter's `put(key, payload, { target })` and `getSignedUrl(key, { target })` both receive the resolved `target`. It's up to the adapter to map `"durable"` to a particular bucket, prefix, or storage class. Adapters that don't need targeting can ignore the field — they'll just see one bucket.
@@ -8910,6 +8914,7 @@ Use `canWriteFile` for a forced run. Without it a trigger for a stored file is r
 
 ## 0.9.0
 
+- **Breaking (schema version 3, file version storage):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `storageTarget` on `filefn_file_versions`. Downloads, processing, deduplication and deletion use the target recorded when each version was uploaded or imported. Older rows with a null target follow the file policy. Deduplication reuses equal content only when the object is in the upload's store. A version whose recorded target is missing returns `500 FILEFN_STORAGE_TARGET_NOT_CONFIGURED` on download, and file deletion stops until that target is configured again. The server log names the target. When a version is processed again after its policy's artifact target changed, the object in the earlier target stays recorded. FileFn now writes an error to the next lower level of a host logger that has no working `error` method.
 - **Breaking (schema version 3):** FileFn server 0.9.0 requires the [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) before serving traffic: a nullable `scopedIdempotencyKey` column on the upload sessions table and its unique index. New sessions store their idempotency key there, so a key stored by an earlier server never blocks or answers another caller's key, and a retry of an upload from 0.6 or earlier finds its session even when the key looks like a hashed one, unless a 0.7 or 0.8 server already started another session for it. Keys of earlier servers still replay for their own owner and tenant until their session expires. Stop all older servers before the first 0.9.0 server takes uploads, and stop all 0.9.0 servers before an older one starts again, so uploads pause during the change. If both run at the same time, a file can end up pointing to a version that no longer exists, and a retry that reaches an older server starts a second session.
 - **Breaking (schema version 3, proxy uploads):** The same upgrade adds the nullable `completionStitchBuckets` column. Each proxy completion records its bucket before writing, so cleanup can find the stitch after a policy moves or goes away. A retake records the first plain stitch in the new column, so the earlier claim format still lists only the suffixed stitches. A stitch written through an unidentifiable adapter default is cleaned up by the call that wrote it. If that cleanup fails, a later sweep keeps its record and logs the unresolved target.
 - **Breaking (schema version 3, replacement uploads):** `@filefn/server` gives each stored file an internal generation mark, so deleting and re-importing the same storage location gives the new file a distinct mark even when its IDs are reused. The same upgrade adds the three nullable `generationId` columns; leave them empty for existing rows. A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
@@ -9347,6 +9352,7 @@ Wire-format envelope:
 | `FILEFN_UPLOAD_SIZE_MISMATCH` | 409 | Sum of part sizes ≠ `size` declared at init. | Re-check declared size before init. |
 | `FILEFN_NO_SUPPORTED_UPLOAD_MODE` | 500 | Adapter doesn't support multipart and proxy is disabled. | Use a multipart-capable adapter (S3, GCS, R2, MinIO, Azure). |
 | `FILEFN_STORAGE_STAT_UNAVAILABLE` | 500 | Init requires a storage adapter that implements `statObject`. Completion returns this code if a required stat cannot verify the uploaded object or its parts. The message is `Upload size cannot be verified`. | Check adapter support and availability, then retry. |
+| `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` | 500 | A version's recorded target is missing from the routed storage adapter. The response identifies the version and the server log identifies the target. A refused delete keeps the file and its versions. | Restore the target in the storage adapter, then retry. |
 | `FILEFN_STORAGE_PATH_NOT_PER_VERSION` | 500 | The key the policy's `storagePath` returned does not contain the session's full `versionId`, so two upload sessions could write one object. Refused at init before any session row or storage upload is created. | Include the whole `versionId`, unshortened, in the key your `storagePath` returns. |
 | `FILEFN_INVALID_FILE_ID` | 400 | The `fileId` sent to `POST /upload/init` does not match `file_[A-Za-z0-9_-]{8,64}` (or is not a string). Refused before any session row or storage upload is created. | Send an ID in that grammar, such as `generateFileId()` output, or omit `fileId` to let the server generate one. |
 | `FILEFN_OFFLINE_UNSUPPORTED` | 400 | Client requested OPFS but the runtime doesn't support it. | Skip OPFS, upload directly. |
@@ -9643,9 +9649,13 @@ Indexes:
 - Unique `<namespace>_sessions_scoped_idem_idx` on `scopedIdempotencyKey`, declared the same way.
 - `(expiresAt)` for sweepers.
 
+On the move to `publishing`, the `completionPublication` journal also records the verified `storageTarget` when known. A resumed completion uses that value even if the policy target has changed.
+
 ### Upgrade to schema version 3
 
 `@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
+
+The migration also adds nullable `storageTarget` on `filefn_file_versions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the `storageTarget` statement for your database and update the adapter bindings before starting the new server.
 
 The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
 
@@ -9656,6 +9666,7 @@ ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "completionStitchBuc
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "storageTarget" TEXT;
 ALTER TABLE filefn_file_artifacts ADD COLUMN IF NOT EXISTS "generationId" TEXT;
 COMMIT;
 ```
@@ -9668,6 +9679,7 @@ ALTER TABLE filefn_upload_sessions ADD COLUMN "completionStitchBuckets" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN "storageTarget" TEXT;
 ALTER TABLE filefn_file_artifacts ADD COLUMN "generationId" TEXT;
 ```
 
@@ -9679,10 +9691,13 @@ ALTER TABLE filefn_upload_sessions ADD COLUMN completionStitchBuckets JSON NULL;
 CREATE UNIQUE INDEX filefn_sessions_scoped_idem_idx ON filefn_upload_sessions (scopedIdempotencyKey);
 ALTER TABLE filefn_files ADD COLUMN generationId VARCHAR(80) NULL;
 ALTER TABLE filefn_file_versions ADD COLUMN generationId VARCHAR(80) NULL;
+ALTER TABLE filefn_file_versions ADD COLUMN storageTarget TEXT NULL;
 ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
 ```
 
 Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
+
+Include `storageTarget` in the regenerated definitions and leave it null on existing rows. Before moving a policy to another target, fill in the old target on versions with a null column wherever you know where their bytes are stored. Otherwise those versions follow the policy. Rolling back needs no schema change. The older server ignores `storageTarget` and reads replacements from the file policy's target again.
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
@@ -9898,6 +9913,7 @@ Indexes: `(ownerId)`, `(tenantId)`.
 | `versionId` | string (PK) | |
 | `fileId` | string | |
 | `generationId` | string? | Internal mark of the file row this version was published into. |
+| `storageTarget` | string? | Internal name of the target that holds this version's object. A null value uses the file policy's target. Added in [schema version 3](#upgrade-to-schema-version-3). |
 | `storageKey` | string | |
 | `mimeType` | string | |
 | `size` | number | |
