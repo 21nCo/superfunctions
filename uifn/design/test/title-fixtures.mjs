@@ -28,6 +28,13 @@ export const titleComponents = {
     select({ value: 'other' }, { valueText: [] }),
     select({ items: ['Apple'] }, { native: [] }),
     select({ value: '' }, { native: [] }),
+    // A select without a selection starts on its first enabled item, and an item with an empty label shows its key.
+    select({ value: null }, { valueText: [] }),
+    select({ value: [] }, { valueText: [] }),
+    select({ multiple: true, value: [] }, { valueText: [] }),
+    select({ items: [{ value: 'a', label: '' }] }, { valueText: [] }),
+    select({ items: [{ value: 'a', label: '' }] }, { native: [] }),
+    select({ items: [{ value: 'a', label: 'Apple', disabled: true }, { value: 'b', label: 'Pear' }], defaultValue: 'a' }, { valueText: [] }),
     select({ value: ['a', 'b'] }, { valueText: [] }),
     select({ defaultValue: ['other', 'b'] }, { valueText: [] }),
     select({ multiple: true, value: ['b', 'a'] }, { valueText: [] }),

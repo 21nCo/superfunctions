@@ -67,16 +67,16 @@ function selectLabels({ items, value, defaultValue, multiple }: Record<string, u
   const options = (Array.isArray(items) ? items : []).map((item) => {
     const { id, value: own, label, textValue, disabled } = typeof item === 'object' && item !== null ? item : { value: item } as Record<string, unknown>;
     const key = id ?? own;
-    return { key, label: label || textValue || key, text: (textValue ?? label) || key, disabled };
+    return { key, label: label || textValue || key, text: (textValue ?? label) || key, disabled: Boolean(disabled) };
   });
-  const enabled = options.filter(({ disabled }) => !disabled);
+  const byKey = new Map(options.map((option) => [option.key, option]));
   // Only a controlled select keeps a value that no enabled item has. Without a selection it starts on the first enabled item.
   let selected = [...new Set([(value === undefined ? defaultValue : value) ?? []].flat())];
   if (multiple !== true) selected = selected.slice(0, 1);
-  if (value === undefined) selected = selected.filter((key) => enabled.some((option) => option.key === key));
-  if (selected.length === 0) selected = enabled.slice(0, 1).map(({ key }) => key);
+  if (value === undefined) selected = selected.filter((key) => byKey.get(key)?.disabled === false);
+  if (selected.length === 0) selected = options.filter(({ disabled }) => !disabled).slice(0, 1).map(({ key }) => key);
   return {
-    valueText: selected.map((key) => options.find((option) => option.key === key)?.text ?? key).join(', '),
+    valueText: selected.map((key) => byKey.get(key)?.text ?? key).join(', '),
     native: options.map(({ label }) => label),
   };
 }
