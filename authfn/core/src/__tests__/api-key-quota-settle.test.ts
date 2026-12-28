@@ -175,17 +175,18 @@ describe('settling', () => {
   });
 
   it.each([commitApiKeyUsage, cancelApiKeyUsage])('does not show that a foreign key exists when its row cannot be decoded: %o', async (settle) => {
-    const { config, ada, ask } = await quotaServer();
-    const held = heldOf(await ask());
+    const { config, ada, ask, issue } = await quotaServer();
+    const held = heldOf(await ask(undefined, (await issue(ada.id, 'org_one')).secret));
     const { secret } = await issueRootApiKey(config, OPERATOR, {
-      name: 'test-tenant-root', rootScope: { type: 'tenant', userId: ada.id, externalIdentity: 'org_other' }
+      name: 'test-tenant-root', rootScope: { type: 'tenant', userId: ada.id, externalIdentity: 'ORG_ONE' }
     });
     const outside = (await authenticateRootApiKey(config, secret, { now }))!;
-    // An adapter that fails for a stored date it cannot read, as soon as it decodes the row.
+    // A database that compares without case, and an adapter that fails for a stored date it cannot read when it decodes the row.
     const database = new Proxy(config.database, {
       get: (target, property) => property !== 'findOne' ? Reflect.get(target, property)
-        : async (params: { select?: string[] }) => {
-          const row = await target.findOne<{ id: string }>(params as never);
+        : async (params: { select?: string[]; where: { field: string }[] }) => {
+          const where = params.where.filter(({ field }) => field !== 'externalIdentity');
+          const row = await target.findOne<{ id: string }>({ ...params, where } as never);
           if (row?.id === held.keyId && params.select?.includes('expiresAt')) throw new TypeError('Invalid date');
           return row;
         }

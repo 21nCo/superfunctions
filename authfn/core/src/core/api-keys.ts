@@ -1105,8 +1105,12 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
   ...[config, { rootScope }, { keyId, reservationId }]: SettleInput
 ): Promise<Code | 'not_found'> {
   if (!isStorableText(keyId)) return 'not_found';
+  const isCovered = (key: AuthFnApiKeyRecord | null): key is AuthFnApiKeyRecord =>
+    key !== null && key.id === keyId && readApiKeyRole(key) !== 'root' && coversApiKey(rootScope, key);
+  // Only what decides the scope: decoding the expiry of a foreign row could fail, and show that it exists.
+  if (!isCovered(await readRateLimitRow(config, keyId, []))) return 'not_found';
   const record = await readRateLimitRow(config, keyId, ['expiresAt'], filterOfRootScope(rootScope));
-  if (!record || record.id !== keyId || readApiKeyRole(record) === 'root' || !coversApiKey(rootScope, record)) return 'not_found';
+  if (!isCovered(record)) return 'not_found';
   const failed = 'The API key usage could not be settled';
   const held = await askInTime(() => openUsageHandle(record, reservationId), failed);
   if (held === null) return 'not_found';
@@ -1548,7 +1552,7 @@ function findApiKeyOwner(
   return keepRowOutOfErrors(() => findActiveApiKeyOwner(config, userId), 'The API key owner could not be read');
 }
 
-/** Leaves a tenant's foreign rows out of a query, so that none of them is decoded; `coversApiKey` still decides. */
+/** Leaves a tenant's foreign rows out of a query, as far as the database compares exactly; `coversApiKey` decides. */
 function filterOfRootScope(scope: RootApiKeyScope | undefined) {
   return scope?.type === 'tenant'
     ? [
