@@ -21,7 +21,7 @@ The factory rejects unsupported provider values and missing API keys at initiali
 
 MemoryFn uses LangFn for OpenAI embeddings and chat completions. It reads `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, and `OPENAI_PROJECT_ID` when you create the configured providers. Each request has a ten-minute timeout and is retried up to twice after a timeout, connection failure, or HTTP 408, 409, 429, or 5xx response. MemoryFn skips retries when OpenAI sends `x-should-retry: false` and uses `Retry-After` when `retry-after-ms` is zero and the resulting delay is positive and under 60 seconds.
 
-OpenAI request failures now throw LangFn errors. If your app checks for an error class from the `openai` package, update that check. HTTP errors still expose the numeric `status` field. The OpenAI SDK's debug logging is no longer available.
+Classified OpenAI request failures throw LangFn errors. A successful chat response with malformed JSON can throw a `SyntaxError`. If your app checks for an error class from the `openai` package, update that check. HTTP errors still expose the numeric `status` field. The OpenAI SDK's debug logging is no longer available.
 
 Without an LLM, `add()` stores supplied content as one memory. With an LLM, it extracts facts, embeds them, checks for vector duplicates, and may resolve updates or relationships. The deduplication threshold is 0.95. Extracted tags are descriptive metadata; they never replace caller scope.
 
