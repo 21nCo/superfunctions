@@ -11,6 +11,7 @@ import {
   findNearestManifestDir,
   manifestExists,
 } from "./ci-utils.mjs";
+import { parsePnpmLockDocuments, PNPM_FILES } from "./workspace-lock.mjs";
 
 const repoRoot = process.cwd();
 
@@ -20,11 +21,12 @@ const PLAN_MODE = process.env.CI_PLAN_MODE === "full" ? "full" : "affected";
 
 // The root lockfile. A change that only touches workspace packages' own entries (a version bump or an internal pin)
 // selects those packages; any other change (an external package, the root entry, a top-level field) is global.
-const LOCKFILE = "package-lock.json";
+const NPM_LOCKFILE = "package-lock.json";
+const [PNPM_LOCKFILE] = PNPM_FILES;
 
 const JS_GLOBAL_PATTERNS = [
   /^package\.json$/,
-  /^pnpm-(?:lock|workspace)\.yaml$/,
+  /^pnpm-workspace\.yaml$/,
   /^\.pnpmfile\.cjs$/,
   /^turbo\.json$/,
   /^vitest\.config\.[cm]?[jt]s$/,
@@ -327,12 +329,17 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
-function readLockfileAt(commitish) {
+function readLockfileAt(commitish, lockfile) {
   try {
+    const source = git(["show", `${commitish}:${lockfile}`], { maxBuffer: 256 * 1024 * 1024 });
+    if (lockfile === PNPM_LOCKFILE) {
+      const documents = parsePnpmLockDocuments(source);
+      const { importers, ...shared } = documents.at(-1);
+      return { importers, shared, bootstrap: documents.slice(0, -1) };
+    }
     // git() trims its output. npm ends the file with one newline; any other trimmed whitespace makes the file
     // unreadable here (a full run) rather than letting trimming turn malformed JSON into valid JSON.
-    const source = git(["show", `${commitish}:${LOCKFILE}`], { maxBuffer: 256 * 1024 * 1024 });
-    const size = Number(git(["cat-file", "-s", `${commitish}:${LOCKFILE}`]));
+    const size = Number(git(["cat-file", "-s", `${commitish}:${lockfile}`]));
     if (Buffer.byteLength(source, "utf8") + 1 !== size) {
       return null;
     }
@@ -343,6 +350,37 @@ function readLockfileAt(commitish) {
 }
 
 const HOISTED_ENTRY = /^node_modules\/(?:@[^/]+\/)?[^/]+$/;
+
+function classifyPnpmLockfileChange(before, after, workspaceDirs, workspaceNames) {
+  const dirs = new Set();
+  const global = (reason) => ({ global: true, reason, dirs });
+  if (!before || !after) return global("the lockfile is missing or unreadable on one side");
+  if (canonicalJson(before.bootstrap) !== canonicalJson(after.bootstrap)
+    || canonicalJson(before.shared) !== canonicalJson(after.shared)) {
+    return global("shared pnpm lockfile data changed");
+  }
+  for (const dir of new Set([...Object.keys(before.importers), ...Object.keys(after.importers)])) {
+    const previous = before.importers[dir];
+    const next = after.importers[dir];
+    if (canonicalJson(previous) === canonicalJson(next)) continue;
+    if (!workspaceDirs.has(dir) || !next) return global(`the pnpm importer for ${dir} changed globally`);
+
+    const external = (importer) => {
+      const data = { ...importer };
+      for (const group of ["dependencies", "devDependencies", "optionalDependencies"]) {
+        delete data[group];
+        const entries = Object.entries(importer?.[group] ?? {}).filter(([name]) => !workspaceNames.has(name));
+        if (entries.length) data[group] = Object.fromEntries(entries);
+      }
+      return data;
+    };
+    if (canonicalJson(external(previous)) !== canonicalJson(external(next))) {
+      return global(`external dependencies changed for ${dir}`);
+    }
+    dirs.add(dir);
+  }
+  return { global: false, dirs };
+}
 
 // Which workspace packages a lockfile change touches, or global when it touches anything else. A workspace's own
 // entry is keyed by its directory, published copies of workspace packages installed for it alone by
@@ -944,12 +982,13 @@ for (const entry of changedEntries) {
       }
     }
 
-    if (changedPath === LOCKFILE) {
+    if (changedPath === NPM_LOCKFILE || changedPath === PNPM_LOCKFILE) {
       // The diff compares HEAD with the merge base (base...HEAD), so the lockfile is read at the same two commits.
       const lockfileBase = mergeBaseWith(baseRef) || baseRef;
-      lockfile = classifyLockfileChange(
-        readLockfileAt(lockfileBase),
-        readLockfileAt("HEAD"),
+      const classify = changedPath === PNPM_LOCKFILE ? classifyPnpmLockfileChange : classifyLockfileChange;
+      lockfile = classify(
+        readLockfileAt(lockfileBase, changedPath),
+        readLockfileAt("HEAD", changedPath),
         jsDirs,
         new Set(jsPackages.map((manifest) => manifest.name))
       );

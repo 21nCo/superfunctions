@@ -206,7 +206,8 @@ jobs:
           DIGEST: ${{ steps.exact.outputs.digest }}
           AGENT_CHECK_USER: agent-check
           # The dependency setup the steps above run for the package selection, run here as the isolated user.
-          AGENT_CHECK_SETUP: '[["corepack","pnpm","install","--frozen-lockfile","--ignore-scripts"],["corepack","pnpm","--recursive","rebuild","esbuild","better-sqlite3"]]'
+          # The isolated launcher puts node_modules/.bin on the exact command's PATH.
+          AGENT_CHECK_SETUP: '[["corepack","pnpm","install","--frozen-lockfile","--ignore-scripts"],["corepack","enable","--install-directory","node_modules/.bin","pnpm"],["corepack","pnpm","--recursive","rebuild","esbuild","better-sqlite3"]]'
           CHECKOUT_TOKEN: ${{ github.token }}
         run: exec bash "$SHARED_SCRIPT" run
 

@@ -57,11 +57,11 @@ npm install hostfn
 
 ```bash
 # From the superfunctions repository root
-npm ci --workspace @hostfn/cloudflare --workspace ./hostfn/cli
-npm run build --workspace @hostfn/cloudflare
+pnpm install --frozen-lockfile --filter @hostfn/cloudflare... --filter @hostfn/cli...
+pnpm --filter @hostfn/cloudflare run build
 # Build the CLI and operator artifacts
-npm run build --workspace ./hostfn/cli
-npm link --workspace ./hostfn/cli
+pnpm --filter @hostfn/cli run build
+(cd hostfn/cli && npm link)
 ```
 
 ### Using the CLI

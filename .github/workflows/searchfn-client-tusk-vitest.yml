@@ -32,6 +32,7 @@ jobs:
           ref: ${{ github.event.inputs.commitSha }}
 
       - name: Set up pnpm
+        if: hashFiles('pnpm-lock.yaml') != ''
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
           standalone: true
@@ -40,11 +41,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20.x"
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
+          cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
+          cache-dependency-path: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm-lock.yaml' || 'package-lock.json' }}
 
-      - name: Install dependencies
+      - name: Install pnpm dependencies
+        if: hashFiles('pnpm-lock.yaml') != ''
         run: pnpm install --frozen-lockfile
+
+      - name: Install npm dependencies
+        if: hashFiles('pnpm-lock.yaml') == ''
+        run: npm ci
 
       - name: Start runner
         uses: Use-Tusk/test-runner@c83efabca725843d6cdb5d3e9c4083baf7c8282e
@@ -56,6 +62,6 @@ jobs:
           appDir: "searchfn/client"
           testFramework: "Vitest"
           testFileRegex: 'searchfn/client/__tests__/.*\.test\.ts$'
-          lintScript: 'pnpm exec prettier --write {{file}} && pnpm exec eslint --fix {{file}}'
-          testScript: 'pnpm exec vitest run {{file}}'
+          lintScript: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm exec prettier --write {{file}} && pnpm exec eslint --fix {{file}}' || 'npx prettier --write {{file}} && npx eslint --fix {{file}}' }}
+          testScript: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm exec vitest run {{file}}' || 'npx vitest run {{file}}' }}
           runnerIndex: ${{ matrix.runnerIndex }}

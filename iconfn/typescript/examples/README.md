@@ -30,7 +30,7 @@ npx @iconfn/cli generate --config ./examples/svelte/iconfn.config.json
 | [Sprite React](sprite/example.tsx) and [Sprite Svelte](sprite/Example.svelte) | Serve the `generated` directory alongside the page and render either wrapper with its typed icon names. |
 
 From a repository checkout, the packed consumer runs generation, `--check`, and
-framework validation for these examples, plus the React and Svelte source checks. Run it after `npm ci`.
+framework validation for these examples, plus the React and Svelte source checks. Run it after `pnpm install --frozen-lockfile`.
 
 ```sh
 node iconfn/typescript/scripts/packed-consumer.mjs

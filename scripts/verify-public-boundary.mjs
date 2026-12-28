@@ -1005,7 +1005,7 @@ function aliasTarget(range) {
   return at === -1 ? spec : spec.slice(0, at);
 }
 
-/** Package names a package.json depends on, each with the field naming it (aliases count by both names). */
+/** Package names a manifest depends on, each with the field naming it (aliases count by both names). */
 export function dependencyNames(manifest) {
   const found = [];
   if (!isPlainObject(manifest)) return found;
@@ -1032,6 +1032,13 @@ export function dependencyNames(manifest) {
     }
   };
   overrides(manifest.overrides, "overrides");
+  if (isPlainObject(manifest.packageExtensions)) {
+    for (const [selector, extension] of Object.entries(manifest.packageExtensions)) {
+      for (const { name, field } of dependencyNames(extension)) {
+        found.push({ name, field: `packageExtensions.${selector}.${field}` });
+      }
+    }
+  }
   return found;
 }
 
@@ -1234,7 +1241,7 @@ function fnDependencyFindings({ files, publicPackages, publicPython, allowed, re
       continue;
     }
     if (isManifest) {
-      for (const { name, field } of dependencyNames(isWorkspaceConfig ? { overrides: readWorkspaceConfig(content.absolute).overrides } : readJson(file))) {
+      for (const { name, field } of dependencyNames(isWorkspaceConfig ? readWorkspaceConfig(content.absolute) : readJson(file))) {
         if (!isAllowed(name, file)) findings.push(finding(file, RULES.fnDependency, `${field} depends on ${notAllowed(name)}`));
       }
       continue;

@@ -6,16 +6,20 @@ import { fileURLToPath } from "node:url";
 export const PNPM_FILES = ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs"];
 const require = createRequire(import.meta.url);
 
-export function parsePnpmLock(source, parseAllDocuments = require("yaml").parseAllDocuments) {
-  const documents = parseAllDocuments(source);
-  for (const doc of documents) {
+export function parsePnpmLockDocuments(source, parseAllDocuments = require("yaml").parseAllDocuments) {
+  const documents = parseAllDocuments(source).map((doc) => {
     if (doc.errors.length) throw doc.errors[0];
-  }
-  const lock = documents.at(-1)?.toJS();
+    return doc.toJS();
+  });
+  const lock = documents.at(-1);
   if (!lock?.importers?.["."] || !lock.packages || !lock.snapshots) {
     throw new Error("pnpm-lock.yaml is missing its root importer, packages or snapshots");
   }
-  return lock;
+  return documents;
+}
+
+export function parsePnpmLock(source, parseAllDocuments) {
+  return parsePnpmLockDocuments(source, parseAllDocuments).at(-1);
 }
 
 export function readPnpmLock(root, parseAllDocuments) {

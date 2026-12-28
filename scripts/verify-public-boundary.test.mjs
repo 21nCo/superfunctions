@@ -794,6 +794,24 @@ test("npm aliases in overrides, including nested ones, count as dependencies on 
   );
 });
 
+test("pnpm package extensions count direct dependencies and npm aliases", () => {
+  assert.deepEqual(
+    dependencyNames({
+      packageExtensions: {
+        "next@15": {
+          dependencies: { "flowfn": "1.0.0" },
+          optionalDependencies: { plugin: "npm:@flowfn/core@1" },
+        },
+      },
+    }).map(({ name, field }) => [name, field]),
+    [
+      ["flowfn", "packageExtensions.next@15.dependencies"],
+      ["plugin", "packageExtensions.next@15.optionalDependencies"],
+      ["@flowfn/core", "packageExtensions.next@15.optionalDependencies.plugin (npm alias)"],
+    ],
+  );
+});
+
 test("a malformed allow file or workspace pattern fails closed", () => {
   const bad = [
     [],

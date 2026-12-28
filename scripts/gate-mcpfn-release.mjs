@@ -680,16 +680,19 @@ try {
     "scripts/test-mcpfn-isolated-release.mjs",
   ], { timeout: 900_000 });
 
-  const packageNames = ["@mcpfn/core", "@mcpfn/client", "@mcpfn/auth", "@mcpfn/testing", "@mcpfn/inspector", "@mcpfn/datafn", "@mcpfn/cli"];
-  run("packages:esm-import", process.execPath, [
-    "--input-type=module",
-    "-e",
-    `for (const name of ${JSON.stringify(packageNames)}) { const loaded = await import(name); if (Object.keys(loaded).length === 0) throw new Error(name + " has no ESM exports"); }`,
-  ]);
-  run("packages:cjs-require", process.execPath, [
-    "-e",
-    `for (const name of ${JSON.stringify(packageNames)}) { const loaded = require(name); if (Object.keys(loaded).length === 0) throw new Error(name + " has no CJS exports"); }`,
-  ]);
+  for (const name of ["core", "client", "auth", "testing", "inspector", "datafn", "cli"]) {
+    const cwd = path.join(repoRoot, "mcpfn", name);
+    const specifier = JSON.stringify(`@mcpfn/${name}`);
+    // Each package resolves its own exports without relying on a link at the workspace root.
+    run(`packages:esm-import:${name}`, process.execPath, [
+      "--input-type=module", "-e",
+      `if (!Object.keys(await import(${specifier})).length) throw new Error(${specifier} + " has no ESM exports");`,
+    ], { cwd });
+    run(`packages:cjs-require:${name}`, process.execPath, [
+      "-e",
+      `if (!Object.keys(require(${specifier})).length) throw new Error(${specifier} + " has no CJS exports");`,
+    ], { cwd });
+  }
   const testingSubpaths = ["@mcpfn/testing/auth", "@mcpfn/testing/playwright"];
   run("testing-subpaths:esm-import", process.execPath, [
     "--input-type=module",

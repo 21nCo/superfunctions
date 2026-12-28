@@ -511,13 +511,21 @@ jobs:
           # Lifecycle scripts (the caller's and its dependencies', prepare included) run only when the caller sets
           # allow_install_scripts: true; anything else installs with them off. Either install runs in this read-only
           # job, and the tree and HEAD checks around it fail closed.
-          if [ "$GITHUB_REPOSITORY" == "21nCo/superfunctions" ] && [ -f pnpm-lock.yaml ] &&
-            [ "$(pwd -P)" == "$(cd "$GITHUB_WORKSPACE" && pwd -P)" ]; then
+          caller_uses_pnpm=false
+          if [ "$GITHUB_REPOSITORY" == "21nCo/superfunctions" ] && [ -f "$GITHUB_WORKSPACE/pnpm-lock.yaml" ]; then
+            workspace_projects="$(cd "$GITHUB_WORKSPACE" && pnpm --recursive list --depth -1 --json)"
+            caller_uses_pnpm="$(node -e '
+              const { realpathSync } = require("node:fs");
+              const projects = JSON.parse(process.argv[1]);
+              console.log(projects.some(({ path }) => realpathSync(path) === process.cwd()));
+            ' "$workspace_projects")"
+          fi
+          if [ "$caller_uses_pnpm" == "true" ]; then
             if [ "$ALLOW_INSTALL_SCRIPTS" == "true" ]; then
-              pnpm install --frozen-lockfile --ignore-scripts=false
-              pnpm --recursive rebuild --pending
+              pnpm --dir "$GITHUB_WORKSPACE" install --frozen-lockfile --ignore-scripts=false
+              pnpm --dir "$GITHUB_WORKSPACE" --recursive rebuild --pending
             else
-              pnpm install --frozen-lockfile --ignore-scripts
+              pnpm --dir "$GITHUB_WORKSPACE" install --frozen-lockfile --ignore-scripts
             fi
           elif [ "$ALLOW_INSTALL_SCRIPTS" == "true" ]; then
             echo "allow_install_scripts is true: npm ci runs the lifecycle scripts (npm $(npm --version))."

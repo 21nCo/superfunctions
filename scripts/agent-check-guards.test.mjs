@@ -15,6 +15,7 @@ const steps = text.split(/^ {6}- /m).slice(1).map((block) => ({
 }));
 const PRESENT_FALSE = "steps.exact.outputs.present == 'false'";
 const EXPECTED = new Map([
+  ['Configure the pnpm store', ''],
   ['Checkout', ''],
   ['Setup Node.js', ''],
   ['Restore pnpm store', ''],
