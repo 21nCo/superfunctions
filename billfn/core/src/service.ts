@@ -4637,16 +4637,26 @@ async function applyVerificationState(
       ? storedPriceKind(baseSubscription)
       : undefined;
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
-    const previousPurchaseTime = await readPurchaseTime(deps, baseSubscription);
-    const purchasedAt = purchaseTimeForWrite(provider, input, baseSubscription, previousPurchaseTime, observing, writeTime);
     const providerChargeId = (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId;
-    const chargePrice = await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
+    const stored = baseSubscription?.metadata;
+    // Taking access away does not wait for unreadable attestations: the stored facts then stay and none is added.
+    const facts = await Promise.all([
+      readPurchaseTime(deps, baseSubscription),
+      chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId })
+    ]).catch((error: unknown) => {
+      if (reducesAccess(input.state)) return null;
+      throw error;
+    });
+    const [previousPurchaseTime, chargePrice] = facts ?? [];
+    const purchasedAt = facts ? purchaseTimeForWrite(input, baseSubscription, previousPurchaseTime, observing, writeTime) : undefined;
+    const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
     const metadata = {
       ...mergedMetadata,
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
       [PRICE_KIND_METADATA_KEY]: previousKind ?? input.price?.kind,
-      [PURCHASED_AT_METADATA_KEY]: purchasedAt === undefined ? undefined : { subscriptionId, purchasedAt },
+      [PURCHASED_AT_METADATA_KEY]: purchasedAt === undefined ? undefined : { subscriptionId, purchasedAt, status },
       [CHARGE_PRICE_METADATA_KEY]: chargePrice,
+      ...(facts ? {} : { [PURCHASED_AT_METADATA_KEY]: stored?.[PURCHASED_AT_METADATA_KEY], [CHARGE_PRICE_METADATA_KEY]: stored?.[CHARGE_PRICE_METADATA_KEY] }),
       ...(providerStateAt
         ? {
             [PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY]: providerStateAt,
@@ -4682,7 +4692,7 @@ async function applyVerificationState(
     if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
       await attestPurchaseTime(deps, record, purchasedAt, writeTime);
     }
-    if (chargePrice && chargePrice !== baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY]) {
+    if (chargePrice && chargePrice !== stored?.[CHARGE_PRICE_METADATA_KEY]) {
       await attestSubscriptionFact(deps, record, CHARGE_PRICE_ATTESTATION, chargePriceFacts(chargePrice), writeTime);
     }
 
@@ -4839,6 +4849,8 @@ async function readPurchaseTime(deps: ServiceDeps, subscription: BillFnSubscript
   if (!tracking || tracking.subscriptionId !== subscription.id) return undefined;
   const { purchasedAt } = tracking;
   if (purchasedAt !== null && typeof purchasedAt !== 'string') return undefined;
+  // An older process can move a tracked unpaid row to active without storing its paid time, which stays unknown.
+  if (purchasedAt === null && subscription.status === 'active' && tracking.status !== 'active') return undefined;
   return await isSubscriptionFactAttested(deps, subscription, PURCHASE_TIME_ATTESTATION, [purchasedAt]) ? purchasedAt : undefined;
 }
 
@@ -4880,21 +4892,19 @@ async function chargePriceForWrite(
     : { providerChargeId };
 }
 
-type PaymentState = Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId' | 'subscriptionStatus' | 'paymentConfirmed'>;
+type PaymentState = Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId' | 'subscriptionStatus' | 'paymentConfirmed' | 'raw'>;
 
 /**
- * An active purchase counts as paid unless the adapter says it is not, as in a trial. A later state needs the
- * adapter's proof: a charge id says nothing about its outcome. So does every Apple state: the Apple package reports
- * a free trial as active.
+ * Only the adapter's proof counts as a payment. `active` does not: a provider can report it once the customer
+ * authorized later charges, before the first one succeeds. A record that names another billing account proves nothing.
  */
-function provesPayment(provider: BillingProviderName, { subscriptionStatus, providerChargeId, paymentConfirmed }: PaymentState) {
+function provesPayment(billingAccountId: string, { subscriptionStatus, paymentConfirmed, raw }: PaymentState) {
   if (subscriptionStatus === 'pending' || subscriptionStatus === 'failed' || subscriptionStatus === 'trialing') return false;
-  if (subscriptionStatus === 'active' && provider !== 'apple') return paymentConfirmed !== false;
-  return Boolean(providerChargeId && paymentConfirmed === true);
+  const named = readString(asRecord(asRecord(raw)?.metadata) ?? {}, BILLING_ACCOUNT_METADATA_KEY);
+  return paymentConfirmed === true && (!named || named === billingAccountId);
 }
 
 function purchaseTimeForWrite(
-  provider: BillingProviderName,
   input: ApplyVerificationStateInput | RetiredPriceStateInput,
   subscription: BillFnSubscription | null,
   purchasedAt: string | null | undefined,
@@ -4902,18 +4912,17 @@ function purchaseTimeForWrite(
   now: Date
 ) {
   if (typeof purchasedAt === 'string') return purchasedAt;
-  // Null tracks a row first seen unpaid by this version. A missing key is legacy or imported history.
-  // A previous version can move a tracked row to active without knowing how to store its paid time.
-  if (input.importReference || subscription?.status === 'active' || (subscription && purchasedAt === undefined)) {
-    return undefined;
-  }
-  return !observing && provesPayment(provider, input.state) ? toIsoString(now) : null;
+  // Null tracks a row this version stored as not yet paid. A missing key is legacy or imported history.
+  if (input.importReference || (subscription && purchasedAt === undefined)) return undefined;
+  const paid = !observing && provesPayment(input.billingAccount.id, input.state) &&
+    (!subscription || describesPurchase(subscription, input.state));
+  return paid ? toIsoString(now) : null;
 }
 
-/** Whether the state is about this purchase: every provider reference both of them name is the same, and at least one is. */
+/** Whether the state is about this purchase: its subscription when both name one, whichever charge it is, else its charge. */
 function describesPurchase(subscription: BillFnSubscription, state: PaymentState) {
-  const shared = (['providerSubscriptionId', 'providerChargeId'] as const).filter((field) => subscription[field] && state[field]);
-  return shared.length > 0 && shared.every((field) => subscription[field] === state[field]);
+  const field = subscription.providerSubscriptionId && state.providerSubscriptionId ? 'providerSubscriptionId' : 'providerChargeId';
+  return Boolean(state[field]) && subscription[field] === state[field];
 }
 
 /**
@@ -4921,7 +4930,7 @@ function describesPurchase(subscription: BillFnSubscription, state: PaymentState
  * `subscription` is the row as the caller writes it, with any reference that write adds.
  */
 async function metadataWithLatePurchaseTime(deps: ServiceDeps, subscription: BillFnSubscription, state: PaymentState, now: Date) {
-  if (subscription.status === 'active' || !describesPurchase(subscription, state) || !provesPayment(subscription.provider, state) ||
+  if (!describesPurchase(subscription, state) || !provesPayment(subscription.billingAccountId, state) ||
     await readPurchaseTime(deps, subscription) !== null) return undefined;
   const purchasedAt = toIsoString(now);
   await attestPurchaseTime(deps, subscription, purchasedAt, now);

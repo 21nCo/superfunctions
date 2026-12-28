@@ -45,7 +45,8 @@ function setup(providerName: 'dodo' | 'apple' = 'dodo') {
     currentPeriodStart: termStart,
     autoRenew: price.kind === 'subscription',
     providerSubscriptionId: price.kind === 'subscription' ? `sub-${checkoutSession.checkoutSessionId}` : undefined,
-    providerChargeId: `charge-${checkoutSession.checkoutSessionId}`
+    providerChargeId: `charge-${checkoutSession.checkoutSessionId}`,
+    paymentConfirmed: true
   }));
   const refundCharge = vi.fn<NonNullable<BillFnProviderAdapter['refundCharge']>>(async ({ mode }) => ({
     operationStatus: 'applied',
@@ -104,6 +105,7 @@ function setup(providerName: 'dodo' | 'apple' = 'dodo') {
     if (!response.ok) throw new Error('verification failed');
     return response.data.subscription;
   }
+  /** Delivers an event about the subscription: a proven payment, unless the state names another status. */
   async function event(
     subscription: BillFnSubscription, id: string, occurredAt: string, state: Partial<BillFnVerifiedBillingState>, priceId?: string
   ) {
@@ -112,6 +114,7 @@ function setup(providerName: 'dodo' | 'apple' = 'dodo') {
       billingState: {
         subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true,
         providerSubscriptionId: subscription.providerSubscriptionId, providerChargeId: subscription.providerChargeId,
+        ...(state.subscriptionStatus ? {} : { paymentConfirmed: true }),
         ...state
       },
       raw: {}
@@ -266,7 +269,7 @@ describe('account subscriptions', () => {
     expect((await list())[0]).not.toHaveProperty('purchasedAt');
   });
 
-  it('records late payment proof only for the bound charge and keeps the newer terminal state', async () => {
+  it('records late payment proof only for the bound subscription and keeps the newer terminal state', async () => {
     const { db, checkout, verify, event, list, setTime, changeStatus } = setup();
     changeStatus.mockResolvedValueOnce({
       subscriptionStatus: 'pending', checkoutStatus: 'pending',
@@ -277,7 +280,7 @@ describe('account subscriptions', () => {
     await event(unpaid, 'event-canceled', third, { subscriptionStatus: 'canceled', checkoutStatus: 'failed' });
 
     setTime(fourth);
-    await event(unpaid, 'unrelated-payment', second, { providerChargeId: 'another-charge' });
+    await event(unpaid, 'unrelated-payment', second, { providerSubscriptionId: 'another-subscription' });
     expect((await list())[0]).not.toHaveProperty('purchasedAt');
     await event(unpaid, 'event-paid', second, {});
     await event(unpaid, 'event-paid', second, {});
@@ -353,13 +356,13 @@ describe('account subscriptions', () => {
     setTime(second);
     changeStatus.mockImplementationOnce(async () => {
       await event(waiting, 'event-canceled', third, { subscriptionStatus: 'canceled' });
-      return { ...binding, subscriptionStatus: 'active', checkoutStatus: 'succeeded', providerChargeId: 'first-charge' };
+      return { ...binding, subscriptionStatus: 'active', checkoutStatus: 'succeeded', providerChargeId: 'first-charge', paymentConfirmed: true };
     });
     expect(await verify(input)).toMatchObject({ status: 'canceled', providerChargeId: 'first-charge' });
     expect(await list()).toMatchObject([{ id: waiting.id, status: 'canceled', purchasedAt: second }]);
   });
 
-  it.each(['pending', 'trialing', 'paused'] as const)('dates a %s purchase that a plan change first stores as paid', async (status) => {
+  it.each(['pending', 'trialing', 'paused'] as const)('dates a %s purchase that a plan change makes active from its next proven payment', async (status) => {
     const { checkout, verify, event, list, setTime, changeStatus, sellPlus } = setup();
     changeStatus.mockResolvedValueOnce({
       subscriptionStatus: status, checkoutStatus: 'pending', providerSubscriptionId: 'subscription-waiting'
@@ -370,7 +373,7 @@ describe('account subscriptions', () => {
     await changeToPlus(unpaid);
     setTime(third);
     await event(unpaid, 'event-renewed', third, { providerChargeId: 'renewal-charge' });
-    expect(await list()).toMatchObject([{ id: unpaid.id, status: 'active', priceId: 'price-plus', purchasedAt: second }]);
+    expect(await list()).toMatchObject([{ id: unpaid.id, status: 'active', priceId: 'price-plus', purchasedAt: third }]);
   });
 
   it('dates a plan change that answers with a proven payment and leaves one without proof unknown', async () => {
@@ -396,25 +399,76 @@ describe('account subscriptions', () => {
     }
   });
 
-  it('leaves an active purchase undated while the provider package says it is not paid, and dates one it says nothing about', async () => {
+  it('leaves an active trial undated and dates it from its first proven charge, which later payments keep', async () => {
     const { checkout, verify, event, list, setTime, changeStatus } = setup();
     changeStatus.mockResolvedValueOnce({
-      subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true, providerSubscriptionId: 'sub-trial', paymentConfirmed: false
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true, providerSubscriptionId: 'sub-trial', providerChargeId: 'charge-of-zero'
     });
     const trial = await verify(await checkout());
     expect(await list()).toMatchObject([{ id: trial.id, status: 'active', autoRenew: true }]);
     setTime(second);
-    await event(trial, 'event-after-trial', second, { providerChargeId: 'charge-after-trial' });
-    expect((await list())[0]).toMatchObject({ id: trial.id, status: 'active' });
+    await event(trial, 'event-updated', second, { paymentConfirmed: undefined });
     expect((await list())[0]).not.toHaveProperty('purchasedAt');
-    const paid = await verify(await checkout('year'));
-    expect((await list()).find(({ id }) => id === paid.id)).toMatchObject({ status: 'active', purchasedAt: second });
+    setTime(third);
+    await event(trial, 'event-after-trial', third, { providerChargeId: 'charge-after-trial' });
+    setTime(fourth);
+    await event(trial, 'event-after-trial', third, { providerChargeId: 'charge-after-trial' });
+    await event(trial, 'event-renewed', fourth, { providerChargeId: 'charge-of-renewal' });
+    expect(await list()).toMatchObject([{ id: trial.id, status: 'active', purchasedAt: third }]);
+  });
+
+  it('dates an active purchase from an older payment event that arrives after a newer one', async () => {
+    const { checkout, verify, event, list, setTime, changeStatus } = setup();
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded', providerSubscriptionId: 'sub-waiting', providerChargeId: 'charge-of-zero'
+    });
+    const waiting = await verify(await checkout());
+    await event(waiting, 'event-updated', third, { paymentConfirmed: undefined });
+    setTime(fourth);
+    await event(waiting, 'event-paid', second, { providerChargeId: 'first-charge' });
+    expect(await list()).toMatchObject([{ id: waiting.id, status: 'active', purchasedAt: fourth }]);
+  });
+
+  it.each([
+    ['another subscription', { providerSubscriptionId: 'another-subscription' }],
+    ['another customer', { raw: { metadata: { billfn_billing_account_id: 'another-account' } } }]
+  ])('gives an active purchase no time from the payment of %s', async (_name, state) => {
+    const { checkout, verify, event, list, changeStatus } = setup();
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded', providerSubscriptionId: 'sub-waiting', providerChargeId: 'charge-waiting'
+    });
+    const waiting = await verify(await checkout());
+    await event(waiting, 'event-older', '2026-10-01T00:00:00.000Z', state);
+    await event(waiting, 'event-newer', second, state);
+    expect(await list()).toMatchObject([{ id: waiting.id, status: 'active' }]);
+    expect((await list())[0]).not.toHaveProperty('purchasedAt');
+  });
+
+  it.each(['canceled', 'expired'] as const)('ends the access with the first %s event while billing events cannot be read', async (status) => {
+    const { db, billfn, checkout, verify, event, list, setTime } = setup();
+    const purchase = await verify(await checkout());
+    const attested = async () => (await db.findMany<{ type: string }>({ model: 'billingEvents', where: [], namespace: 'billfn' }))
+      .filter(({ type }) => type.endsWith('.attested')).length;
+    const before = await attested();
+    const findOne = db.findOne.bind(db);
+    const read = vi.spyOn(db, 'findOne').mockImplementation(async (args) => {
+      if (args.model === 'billingEvents') throw new Error('billing events cannot be read');
+      return findOne(args);
+    });
+    setTime(second);
+    await expect(event(purchase, 'event-renewed', second, { providerChargeId: 'renewal-charge' })).rejects.toThrow('cannot be read');
+    await event(purchase, 'event-ended', third, { subscriptionStatus: status, paymentConfirmed: true });
+    read.mockRestore();
+    expect(await billfn.getEntitlements(subject)).toMatchObject({ data: { entitlements: { status: 'inactive' } } });
+    expect(await list()).toMatchObject([{ id: purchase.id, status, purchasedAt: first }]);
+    expect(await attested()).toBe(before);
   });
 
   it.each([
     ['apple', undefined, undefined],
     ['apple', true, first],
-    ['dodo', undefined, first]
+    ['dodo', undefined, undefined],
+    ['dodo', true, first]
   ] as const)('dates an active %s purchase with paymentConfirmed %s as %s', async (provider, paymentConfirmed, purchasedAt) => {
     const { checkout, verify, list, changeStatus } = setup(provider);
     changeStatus.mockResolvedValueOnce({
@@ -438,7 +492,7 @@ describe('account subscriptions', () => {
     await event(waiting, 'event-expired', third, { subscriptionStatus: 'expired' });
     if (!sold) config.catalog.plans[0].prices.shift();
     setTime(fourth);
-    await event(waiting, 'event-active', second, {});
+    await event(waiting, 'event-active', second, { paymentConfirmed: undefined });
     expect((await list())[0]).toMatchObject({ status: 'expired' });
     expect((await list())[0]).not.toHaveProperty('purchasedAt');
     await event(waiting, 'event-proven', second, { paymentConfirmed: true });
@@ -450,7 +504,7 @@ describe('account subscriptions', () => {
     const input = await checkout();
     const paidState = {
       providerSubscriptionId: 'race-subscription', providerChargeId: 'race-charge',
-      subscriptionStatus: 'active', checkoutStatus: 'succeeded'
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded', paymentConfirmed: true
     } as const;
     changeStatus.mockResolvedValueOnce({ ...paidState, subscriptionStatus: 'pending', checkoutStatus: 'pending' });
     const pending = await verify(input);
@@ -684,6 +738,7 @@ describe('account subscriptions', () => {
     );
     setTime(second);
     await event(purchase, 'event-renewed', second, { providerChargeId: 'renewal-charge' });
+    authorize.mockClear();
     await refund(body);
     expect(authorize).toHaveBeenLastCalledWith(expect.objectContaining({ planKey: 'pro', priceId: 'price-monthly', purchasedAt: first }));
   });

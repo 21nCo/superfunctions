@@ -519,10 +519,9 @@ export interface BillFnVerifiedBillingState {
   providerSubscriptionId?: string;
   providerChargeId?: string;
   /**
-   * Set only when the adapter read a succeeded payment above zero for `providerChargeId` and checked that it belongs
-   * to this purchase. It dates a purchase that had already ended when BillFn first stored it. Set false when an
-   * `active` state does not mean paid, such as a running trial; leave it out otherwise. An Apple purchase is dated
-   * only with true.
+   * Set true only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
+   * proof BillFn dates a purchase from (`purchasedAt`): no status counts as one, `active` included. A provider package
+   * that never sets it leaves its purchases without a paid time.
    */
   paymentConfirmed?: boolean;
   /**

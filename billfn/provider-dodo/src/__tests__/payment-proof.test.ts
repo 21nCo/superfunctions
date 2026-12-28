@@ -8,6 +8,8 @@ import recorded from './fixtures/dodo-api-v1.124.0.json';
 const session = recorded.getCheckoutSession.response;
 const subscriptionId = recorded.getSubscription.response.subscription_id;
 const firstVerifiedAt = '2026-12-20T00:00:00.000Z';
+const day21 = '2026-12-21T00:00:00.000Z';
+const day22 = '2026-12-22T00:00:00.000Z';
 const subject = { principalId: 'user_123' };
 const webhookSecret = Buffer.from('test-webhook-secret');
 
@@ -16,6 +18,7 @@ type Patch = Record<string, unknown>;
 /** BillFn over Dodo's recorded answers, changed by the patches and carrying the metadata of the checkout BillFn created. */
 function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch }) {
   let metadata: Patch = {};
+  let now: string = firstVerifiedAt;
   const answer = (body: Patch, patch?: Patch) => Response.json({ ...body, metadata, ...patch });
   const reads: Record<string, () => Response> = {
     [`/checkouts/${session.id}`]: () => Response.json({ ...session, ...patches.session }),
@@ -39,7 +42,7 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
   const price = { provider: 'dodo', currency: 'USD', amount: 1200 } as const;
   const billfn = createBillFn({
     db: memoryAdapter({ debug: false }),
-    now: () => new Date(firstVerifiedAt),
+    now: () => new Date(now),
     providers: { dodo },
     catalog: {
       plans: [{
@@ -71,13 +74,14 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
       return read(await checkout(interval), payload);
     },
     /** Delivers a signed event about the purchase and returns the account's purchases. */
-    async webhook(type: 'subscription.active' | 'payment.succeeded', patch: Patch = {}, occurredAt = firstVerifiedAt) {
+    async webhook(type: 'subscription.active' | 'subscription.renewed' | 'payment.succeeded' | 'payment.failed', patch: Patch = {}, occurredAt: string = firstVerifiedAt) {
+      now = occurredAt;
       const { paymentSucceededForSubscription, paymentSucceededOneTime } = recorded.webhooks;
-      const record = type === 'payment.succeeded'
-        ? (metadata.billfn_product_id === 'pdt_nucleus_lifetime' ? paymentSucceededOneTime : paymentSucceededForSubscription).data
+      const record = type.startsWith('payment.')
+        ? { customer: recorded.getSubscription.response.customer, ...(metadata.billfn_product_id === 'pdt_nucleus_lifetime' ? paymentSucceededOneTime : paymentSucceededForSubscription).data }
         : { ...recorded.getSubscription.response, payload_type: 'Subscription' };
       const rawBody = JSON.stringify({ type, timestamp: occurredAt, data: { ...record, metadata, ...patch } });
-      const id = `event-${type}`;
+      const id = `event-${type}-${occurredAt}`;
       const timestamp = String(Math.floor(Date.now() / 1000));
       const signature = createHmac('sha256', webhookSecret).update(`${id}.${timestamp}.${rawBody}`).digest('base64');
       const headers = new Headers({ 'webhook-id': id, 'webhook-timestamp': timestamp, 'webhook-signature': `v1,${signature}` });
@@ -155,31 +159,67 @@ describe('Dodo payment proof', () => {
     });
 
     it.each([
-      ['subscription.active', trial, 'payment.succeeded', {}],
-      ['payment.succeeded', free, 'subscription.active', trial]
-    ] as const)('has no paid time when its trial starts with %s, nor after a later event', async (type, patch, laterType, laterPatch) => {
+      ['subscription.active', trial],
+      ['payment.succeeded', free]
+    ] as const)('that starts unpaid with %s is dated by its first charge above zero and by no later one', async (type, patch) => {
       const { checkout, webhook } = store({});
       await checkout();
       const started = await webhook(type, patch);
       expect(started).toMatchObject([{ status: 'active', autoRenew: true }]);
       expect(started[0]).not.toHaveProperty('purchasedAt');
-      const [purchase] = await webhook(laterType, laterPatch, '2026-12-21T00:00:00.000Z');
+      expect((await webhook('subscription.renewed', trial, day21))[0]).not.toHaveProperty('purchasedAt');
+      const charge = { payment_id: 'pay_first_charge' };
+      expect(await webhook('payment.succeeded', charge, day22)).toMatchObject([{ status: 'active', purchasedAt: day22 }]);
+      await webhook('payment.succeeded', charge, day22);
+      const purchases = await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, '2026-12-23T00:00:00.000Z');
+      expect(purchases).toMatchObject([{ status: 'active', purchasedAt: day22 }]);
+    });
+
+    it('has no paid time when its first charge fails after the activation', async () => {
+      const { checkout, webhook } = store({});
+      await checkout();
+      await webhook('subscription.active');
+      const [purchase] = await webhook('payment.failed', { status: 'failed' }, day21);
       expect(purchase).toMatchObject({ status: 'active' });
       expect(purchase).not.toHaveProperty('purchasedAt');
     });
 
-    it.each(['subscription.active', 'payment.succeeded'] as const)('without a trial is dated at once by %s', async (type) => {
-      const { checkout, webhook } = store({});
-      await checkout();
-      expect(await webhook(type)).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
+    it('that is verified while its payment is open is dated by the payment event', async () => {
+      const { verify, webhook } = store({ payment: { status: 'processing' } });
+      expect((await verify())[0]).not.toHaveProperty('purchasedAt');
+      expect(await webhook('payment.succeeded', {}, day21)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
     });
 
-    it.each<[string, Patch, Patch]>([
-      ['without a trial is dated at once at checkout', {}, {}],
-      ['without a trial is dated at checkout when its payment is no proof for another reason', {}, { is_multi_subscription: true }],
-      ['with a trial is dated by its proven payment', trial, {}]
-    ])('%s', async (_name, subscription, payment) => {
-      expect(await store({ subscription, payment }).verify()).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
+    it('that is verified with a known subscription id is dated by the payment event', async () => {
+      const { verify, webhook } = store({});
+      expect((await verify('month', { subscription_id: subscriptionId }))[0]).not.toHaveProperty('purchasedAt');
+      expect(await webhook('payment.succeeded', {}, day21)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
+    });
+
+    it.each<[string, Patch]>([
+      ['of zero', free],
+      ['of another billing account', { metadata: { billfn_billing_account_id: 'ba_other' } }],
+      ['that names no customer', { customer: null }],
+      ['that also charges another subscription', { subscription_ids: [subscriptionId, 'sub_other'] }],
+      ['for several subscriptions', { is_multi_subscription: true }],
+      ['of another subscription', { subscription_id: 'sub_other', subscription_ids: ['sub_other'], metadata: {}, checkout_session_id: null }]
+    ])('has no paid time from the event of a payment %s', async (_name, patch) => {
+      const { checkout, webhook } = store({});
+      await checkout();
+      await webhook('subscription.active');
+      const [purchase] = await webhook('payment.succeeded', patch, day21);
+      expect(purchase).toMatchObject({ status: 'active' });
+      expect(purchase).not.toHaveProperty('purchasedAt');
+    });
+
+    it.each<[string, Patch, Patch, string | undefined]>([
+      ['is dated by its proven payment at checkout', {}, {}, firstVerifiedAt],
+      ['has no paid time at checkout when its payment charges several subscriptions', {}, { is_multi_subscription: true }, undefined],
+      ['with a trial is dated by its proven payment', trial, {}, firstVerifiedAt]
+    ])('%s', async (_name, subscription, payment, purchasedAt) => {
+      const [purchase] = await store({ subscription, payment }).verify();
+      expect(purchase).toMatchObject({ status: 'active' });
+      expect(purchase.purchasedAt).toBe(purchasedAt);
     });
 
     it.each(['processing', 'failed', 'requires_customer_action', 'example_unknown_status'])(
