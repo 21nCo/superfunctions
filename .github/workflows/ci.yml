@@ -312,7 +312,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && 'npm' || '' }}
+          cache: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && 'pnpm' || '' }}
 
       - name: Verify UIFn canvas catalog on Node.js 22
         if: matrix.part.checks
@@ -588,7 +588,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && 'npm' || '' }}
+          cache: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && 'pnpm' || '' }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts

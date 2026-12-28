@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SHIM_FILE, TEMPLATE, bareKind, checkPackedBare, gitFile } from './assert-bare-release.mjs';
@@ -79,18 +81,23 @@ const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 // Tarball publication reads its embedded manifest outside the Git checkout.
 // Preserve commit lineage in that artifact without leaving source mutations.
 const gitHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-let packed;
 try {
   await writeFile(manifestFile, `${JSON.stringify({ ...manifest, gitHead }, null, 2)}\n`);
-  packed = JSON.parse(execFileSync(pnpm, ['pack', '--json', '--pack-destination', destination], { cwd, encoding: 'utf8' }));
+  execFileSync(pnpm, ['pack', '--pack-destination', destination], { cwd, stdio: 'inherit' });
 } finally {
   await writeFile(manifestFile, manifestSource);
 }
-if (packed.name !== target.name || packed.version !== target.version || !packed.filename || !packed.integrity) {
+// Lifecycle hooks can write arbitrary output. Validate the artifact the pack command actually wrote.
+const archives = (await readdir(destination, { withFileTypes: true })).filter(entry => entry.isFile() && entry.name.endsWith('.tgz'));
+if (archives.length !== 1) throw new Error('Expected one packed artifact in the pack directory');
+const tarball = path.join(destination, archives[0].name);
+const packedManifest = JSON.parse(execFileSync('tar', ['-xOf', tarball, 'package/package.json'], { encoding: 'utf8' }));
+if (packedManifest.name !== target.name || packedManifest.version !== target.version || packedManifest.gitHead !== gitHead) {
   throw new Error('Packed artifact identity does not match resolved release target');
 }
-const tarball = path.resolve(destination, packed.filename);
-if (path.dirname(tarball) !== destination) throw new Error('Packed artifact must be in the pack directory');
+const hash = createHash('sha512');
+for await (const chunk of createReadStream(tarball)) hash.update(chunk);
+const integrity = `sha512-${hash.digest('base64')}`;
 // A bare package's tarball must still hold what assert-bare-release.mjs checked at the tag commit, whatever the
 // install, build and pack scripts did to the checkout since: whether the slug is bare, its path, its manifest and the
 // shim template all come from the commit, not the working tree.
@@ -106,4 +113,4 @@ if (committed.kind === 'bare') {
   });
 }
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `tarball=${tarball}\n`);
-console.log(JSON.stringify({ ...target, gitHead, tarball, integrity: packed.integrity }, null, 2));
+console.log(JSON.stringify({ ...target, gitHead, tarball, integrity }, null, 2));

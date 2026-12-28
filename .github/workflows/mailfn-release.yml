@@ -43,14 +43,4 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # npm can omit platform-specific optional packages from a lockfile written
-      # on another OS (npm/cli#4828). Restore the exact Rollup native binary
-      # selected by the installed Rollup package before tsup runs on Linux.
-      - name: Restore Rollup Linux native binary
-        run: |
-          ROLLUP_NATIVE_VERSION="$(node -p "require('./node_modules/rollup/package.json').version")"
-          ROLLUP_NATIVE_TARBALL="$(npm pack --silent "@rollup/rollup-linux-x64-gnu@${ROLLUP_NATIVE_VERSION}")"
-          mkdir -p node_modules/@rollup/rollup-linux-x64-gnu
-          tar -xzf "${ROLLUP_NATIVE_TARBALL}" --strip-components=1 -C node_modules/@rollup/rollup-linux-x64-gnu
-          rm -- "${ROLLUP_NATIVE_TARBALL}"
       - run: npm run gate:mailfn-release

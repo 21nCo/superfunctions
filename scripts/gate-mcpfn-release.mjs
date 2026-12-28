@@ -115,11 +115,9 @@ function verifyMcpSdkSecurityPolicy() {
   const mismatches = Object.entries(resolvedVersions).filter(
     ([packagePath, version]) => version !== expectedVersions[packagePath],
   );
-  const rootManifest = JSON.parse(
-    readFileSync(path.join(repoRoot, "package.json"), "utf8"),
-  );
+  const { overrides } = readPnpmLock(repoRoot);
   const resolvedOverrides = Object.fromEntries(
-    Object.keys(expectedOverrides).map((name) => [name, rootManifest.overrides?.[name]]),
+    Object.keys(expectedOverrides).map((name) => [name, overrides?.[name]]),
   );
   const overrideMismatches = Object.entries(expectedOverrides).filter(
     ([name, version]) => resolvedOverrides[name] !== version,

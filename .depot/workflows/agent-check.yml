@@ -37,9 +37,11 @@ jobs:
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 45
     env:
-      pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
       TURBO_CACHE: local:rw
     steps:
+      - name: Configure the pnpm store
+        run: echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

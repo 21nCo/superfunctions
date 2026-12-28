@@ -370,7 +370,7 @@ class McpTestClient {
 
   public static async start(): Promise<McpTestClient> {
     const transport = new StdioClientTransport({
-      command: path.resolve(fixtureSourceRoot, '../node_modules/.bin/jiti'),
+      command: path.resolve(fixtureSourceRoot, 'node_modules/.bin/jiti'),
       args: [
         path.join(fixtureSourceRoot, 'apps/cli/src/index.ts'),
         'mcp',
