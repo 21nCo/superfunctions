@@ -64,7 +64,7 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
    */
   const find = (id: string, key: string): UIFnFocusableTarget | undefined =>
     query('[data-value]').find((item) => item.id === id && item.getAttribute?.('data-value') === key)
-      ?? resolveTarget(event, id);
+      ?? root?.getElementById?.(id) ?? ownerDocument?.getElementById?.(id) ?? undefined;
   return {
     /** The ids of natively disabled controls are read once, so a list without any looks up no item. */
     nativeDisabled(): (id: string, key: string) => boolean {

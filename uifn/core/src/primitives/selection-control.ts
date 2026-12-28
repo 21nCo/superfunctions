@@ -406,7 +406,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // the filter is not called again and nothing more is published. A call made after destroy() is still refused by the
   // controller itself.
   let torndown = false;
-  // The radio an arrow key asked a controlled app for. It outlives the app's answer while it has focus.
+  // The radio reached by an arrow key. Keep it while it owns focus so item updates can replace its button.
   let pendingRadio: UIFnItemFocus | undefined;
   const currentFilter = (): UIFnSelectionFilter | undefined => {
     // Once torn down nothing is shown, without reading the live filter or building a locale matcher.
@@ -569,10 +569,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       lastError: null,
     };
     if (selectionChanged) {
+      pendingRadio = radioFocus;
       if (controlled) {
         partial.requestedValue = nextValue;
         partial.pendingSequence = state.pendingSequence + 1;
-        pendingRadio = radioFocus;
       } else {
         partial.selectedKeys = nextKeys;
         partial.requestedValue = undefined;
@@ -700,7 +700,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       patch({ focusedItem: repairedFocus, highlightedItem: repairedFocus, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
       if (!torndown) inputs.onValueChange?.(requested);
     } else {
+      const restore = pendingRadio && settleSelection(repaired, state.pendingSequence).restore;
       patch({ selectedKeys: repaired, focusedItem: repairedFocus, highlightedItem: repairedFocus });
+      restore?.();
     }
     return false;
   };

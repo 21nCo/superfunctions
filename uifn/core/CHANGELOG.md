@@ -4,6 +4,7 @@
 
 - Listbox: the arrow keys, Home and End move focus with the highlight, so the keyboard reaches every item and the item scrolls into view. CheckboxGroup, SegmentGroup and ToggleGroup do the same.
 - RadioGroup and SegmentGroup: an arrow key moves focus to the next enabled item and chooses it, as in a native radio group, and reports the new value once. All four arrow keys work whatever the orientation. A read-only group moves focus only. Home and End move focus without choosing.
+- Focus follows the replacement radio when the app refreshes the items after an arrow choice, including inside a shadow root.
 - These keys no longer scroll the page as well, and with Control, Alt or Meta held they are left to the browser.
 - Typing in a Listbox moves focus only while the list is still enabled and not destroyed after the highlight moves.
 

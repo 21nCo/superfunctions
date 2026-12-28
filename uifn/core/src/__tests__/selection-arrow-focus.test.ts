@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { getUIFnItemTargets } from '../internal/runtime/focus';
 import type { UIFnPartEvent } from '../parts';
@@ -313,26 +314,21 @@ describe.each(['syncValue', 'items and value', 'items only'] as const)('a radio 
 });
 
 it('finds a replacement by id in the original shadow root after the event target disconnects', () => {
-  const body = {};
-  const ownerDocument = { body, activeElement: body as unknown };
-  const root = { activeElement: null as unknown, getElementById: () => radio };
-  const newRadio = () => ({
-    isConnected: true,
-    getRootNode() { return this.isConnected ? root : this; },
-    ownerDocument,
-    focus() { root.activeElement = this; ownerDocument.activeElement = root; },
-  });
-  const origin = newRadio();
-  let radio = origin;
-  const focus = getUIFnItemTargets({ type: 'keydown', currentTarget: origin }).focus('radio-id', 'customized-value');
-  origin.isConnected = false;
-  ownerDocument.activeElement = body;
-  root.activeElement = null;
-  radio = newRadio();
+  const { window } = new JSDOM('<div></div>');
+  try {
+    const root = window.document.body.firstElementChild!.attachShadow({ mode: 'open' });
+    const radio = '<button id="banana" data-value="custom-banana">Banana</button>';
+    root.innerHTML = '<button>Apple</button>' + radio;
+    const focus = getUIFnItemTargets({ type: 'keydown', currentTarget: root.firstElementChild }).focus('banana', 'banana');
+    expect(focus.taken).toBe(true);
 
-  focus.restore();
+    root.innerHTML = radio;
+    focus.restore();
 
-  expect(root.activeElement).toBe(radio);
+    expect(root.activeElement).toBe(root.firstElementChild);
+  } finally {
+    window.close();
+  }
 });
 
 it('keeps focus when the app sends its answer again with a sequence and replaces the radio', async () => {
