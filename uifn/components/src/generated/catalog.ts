@@ -3813,6 +3813,14 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-context-menu-viewport-block-insets",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-context-menu-viewport-scale",
+        "scope": "component"
+      },
+      {
         "name": "--uifn-control-gap-lg",
         "scope": "shared"
       },

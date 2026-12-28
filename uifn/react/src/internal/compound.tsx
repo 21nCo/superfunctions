@@ -457,7 +457,10 @@ function useDomOwnership<TInputs extends object>(bridge: ReactPrimitiveBridge<TI
     }
     const portalManagedExternally = bridge.getElement('portal') !== null || AUTOMATIC_PORTAL_PRIMITIVES.has(bridge.definition.name);
     for (const install of bridge.definition.domBindings ?? []) {
-      install({ bridge, controller, platform: lease.platform, root, portalManagedExternally, add: (binding) => bindings.push(binding) });
+      install({
+        bridge, controller, platform: lease.platform, root, portalManagedExternally,
+        contextMenuViewport: true, add: (binding) => bindings.push(binding),
+      });
     }
     bridge.recordDomBindingAcquire();
     return () => {
