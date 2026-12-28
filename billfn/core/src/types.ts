@@ -155,6 +155,19 @@ export interface BillFnSubscription {
   updatedAt: string;
 }
 
+/** A server-side account subscription or purchase, without provider references or raw metadata. */
+export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
+  'id' | 'planKey' | 'priceId' | 'provider' | 'status' | 'autoRenew' |
+  'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAt' | 'canceledAt' | 'createdAt'
+> {
+  /** The sold kind, when known. Older rows may need the corresponding catalog price. */
+  priceKind?: BillingPriceKind;
+  /** The current catalog price's interval, when the price is still configured. */
+  interval?: BillingInterval;
+  /** When BillFn first stored a one-time purchase as paid, when known. A subscription has none. */
+  purchasedAt?: string;
+}
+
 export interface BillFnCheckoutSession {
   checkoutSessionId: string;
   billingAccountId: string;
@@ -526,6 +539,17 @@ export interface BillFnVerifiedBillingState {
   providerSubscriptionId?: string;
   providerChargeId?: string;
   /**
+   * Set true only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
+   * proof BillFn dates a one-time purchase from (`purchasedAt`): no status counts as one, `active` included. A provider
+   * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
+   */
+  paymentConfirmed?: boolean;
+  /**
+   * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
+   * another account than the purchase's proves nothing.
+   */
+  billfnBillingAccountId?: string;
+  /**
    * The catalog price or provider product id the provider record names, set
    * by an adapter whose record carries it in a form BillFn cannot read from
    * `raw` (Apple's signed transaction). BillFn reads it before `raw`. A
@@ -720,8 +744,9 @@ export interface BillFnRefundChargeInput {
   mode: BillFnRefundMode;
   amount?: number;
   /**
-   * The currency `amount` is in and the refund is recorded in: the subscription's catalog price currency. A
-   * provider refunds a partial amount only when it is the currency the charge was paid in.
+   * The currency `amount` is in and the refund is recorded in: that of the price the charge paid, or of the
+   * subscription's present price when BillFn does not know the paid one or it has left the catalog. A provider
+   * refunds a partial amount only when it is the currency the charge was paid in.
    */
   currency?: string;
   reason?: string;
@@ -1231,7 +1256,9 @@ export interface BillFnRefundChargeRequest {
  * charge the request named, or the account's active subscription and its
  * latest charge), so an approval cannot apply to another charge.
  */
-export interface BillFnRefundAuthorizationInput {
+export interface BillFnRefundAuthorizationInput extends Partial<Pick<BillFnAccountSubscription,
+  'planKey' | 'priceId' | 'priceKind' | 'interval' | 'purchasedAt'
+>> {
   request: Request;
   /** The subject the router resolved for the request. */
   subject: BillableSubject;
@@ -1246,7 +1273,10 @@ export interface BillFnRefundAuthorizationInput {
   mode: BillFnRefundMode;
   /** For a partial refund: the amount in minor units of `currency`. */
   amount?: number;
-  /** The currency BillFn records the refund in: that of the subscription's catalog price. */
+  /**
+   * The currency BillFn records the refund in: that of the price the charge paid, or of the subscription's present
+   * price when BillFn does not know the paid one or it has left the catalog.
+   */
   currency: string;
   reason?: string;
   /**
@@ -1525,6 +1555,8 @@ export interface BillFnInstance {
   /** Operator services; none of them is exposed as a public route. */
   services: {
     subscriptions: {
+      /** Lists the subject's subscriptions and purchases in every state, most recently updated first. */
+      list(input: { subject: BillableSubject }): Promise<BillFnAccountSubscription[]>;
       /**
        * Binds an existing provider subscription to a billing account, syncs its
        * state from the provider and replays its unlinked webhook events. Idempotent

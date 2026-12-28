@@ -13,7 +13,7 @@
     "@probefn/contracts": "0.0.0",
     "@probefn/session-reporter": "0.0.0",
     "@probefn/storage": "0.0.0",
-    "parse5": "^7.3.0"
+    "parse5": "8.1.1"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -47,6 +47,7 @@ export interface GateStageRequest {
   readonly execution: GateExecutionAdapter;
   readonly artifacts: Pick<ArtifactStore, "get">;
   readonly signal?: AbortSignal;
+  /** The values from `runSecrets`, hidden in the logs, receipts and findings. */
   readonly secrets?: readonly string[];
   readonly perGateTimeoutMs?: number;
   readonly abortGraceMs?: number;
