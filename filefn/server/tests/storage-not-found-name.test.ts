@@ -66,6 +66,8 @@ const s3Cases = [
   { label: 'the requested object is missing', status: 404, body: '<?xml version="1.0"?>\n' + s3Error('NoSuchKey', key), namedKey: key },
   { label: 'the object-specific response omits Key', status: 404, body: s3Error('NoSuchKey'), r2NamedKey: key },
   { label: 'the response names another object', status: 404, body: s3Error('NoSuchKey', 'test-other-key') },
+  { label: 'the response names the same key in another bucket', status: 404, body: `<Error><Code>NoSuchKey</Code><Key>${key}</Key><BucketName>test-other-bucket</BucketName></Error>` },
+  { label: 'the error envelope has a Code attribute', status: 404, body: `<Error Code="NoSuchKey"><Code>NoSuchKey</Code><Key>${key}</Key></Error>` },
   { label: 'the bucket is missing', status: 404, body: s3Error('NoSuchBucket') },
   { label: 'the error document contains conflicting codes', status: 404, body: `<Error><Code>NoSuchBucket</Code>${s3Error('NoSuchKey', key)}</Error>` },
   { label: 'a bucket miss includes an object miss in a comment', status: 404, body: '<Error><!--<Code>NoSuchKey</Code>--><Code>NoSuchBucket</Code></Error>' },
@@ -98,7 +100,24 @@ describe.each(s3Adapters)('%s stat', (name, createAdapter) => {
     });
 
     await expectMissing(createAdapter(endpoint).statObject({ key }), namedKey ?? (name === 'R2 S3' ? r2NamedKey : undefined));
-    expect(requests).toEqual([['HEAD', undefined], ['GET', 'bytes=0-0']]);
+    const repeatsHead = status === 200 || status === 206 || status === 416;
+    expect(requests).toEqual([
+      ['HEAD', undefined], ['GET', 'bytes=0-0'], ...(repeatsHead ? [['HEAD', undefined]] : []),
+    ]);
+  });
+
+  it('uses a repeated HEAD when a 416 probe contains no object metadata', async () => {
+    const methods: Array<string | undefined> = [];
+    const endpoint = await serve((request, response) => {
+      methods.push(request.method);
+      if (methods.length === 1) response.writeHead(404).end();
+      else if (request.method === 'GET') response.writeHead(416).end();
+      else response.writeHead(200, { 'content-length': '27', etag: '"test-head-etag"' }).end();
+    });
+    await expect(createAdapter(endpoint).statObject({ key })).resolves.toMatchObject({
+      key, size: 27, etag: '"test-head-etag"',
+    });
+    expect(methods).toEqual(['HEAD', 'GET', 'HEAD']);
   });
 
   it('keeps the original key when a caller reuses the input during HEAD', async () => {
@@ -118,31 +137,29 @@ describe.each(s3Adapters)('%s stat', (name, createAdapter) => {
     expect(paths).toEqual([expectedPath, expectedPath]);
   });
 
-  it('recovers an empty object from a verified unsatisfied range', async () => {
+  it.each([
+    { source: 'an unsatisfied range header', range: 'bytes */0', body: s3Error('InvalidRange') },
+    { source: 'an S3 error document', body: '<Error><Code>InvalidRange</Code><ActualObjectSize>0</ActualObjectSize></Error>' },
+  ])('takes the size from HEAD when $source claims zero', async ({ range, body }) => {
+    const methods: Array<string | undefined> = [];
     const endpoint = await serve((request, response) => {
-      if (request.method === 'HEAD') response.writeHead(404).end();
-      else response.writeHead(416, {
-        'content-range': 'bytes */0',
+      methods.push(request.method);
+      if (methods.length === 1) response.writeHead(404).end();
+      else if (request.method === 'GET') response.writeHead(416, {
+        ...(range && { 'content-range': range }),
         'content-type': 'application/xml',
         'x-amz-request-id': 'test-request-id',
-      }).end(s3Error('InvalidRange'));
+      }).end(body);
+      else response.writeHead(200, { 'content-length': '42' }).end();
     });
-    await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({ key, size: 0 });
+    await expect(createAdapter(endpoint).statObject({ key })).resolves.toMatchObject({ key, size: 42 });
+    expect(methods).toEqual(['HEAD', 'GET', 'HEAD']);
   });
 
-  it.skipIf(name === 'R2 S3')('recovers an empty object from the completed S3 error document', async () => {
+  it.skipIf(name === 'R2 S3')('keeps the miss unnamed when HEAD after an interrupted 416 body also returns 404', async () => {
+    const methods: Array<string | undefined> = [];
     const endpoint = await serve((request, response) => {
-      if (request.method === 'HEAD') response.writeHead(404).end();
-      else response.writeHead(416, {
-        'content-type': 'application/xml',
-        'x-amz-request-id': 'test-request-id',
-      }).end('<Error><Code>InvalidRange</Code><ActualObjectSize>0</ActualObjectSize></Error>');
-    });
-    await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({ key, size: 0 });
-  });
-
-  it.skipIf(name === 'R2 S3')('keeps the miss unnamed when an empty-range response body is interrupted', async () => {
-    const endpoint = await serve((request, response) => {
+      methods.push(request.method);
       if (request.method === 'HEAD') {
         response.writeHead(404).end();
         return;
@@ -154,31 +171,42 @@ describe.each(s3Adapters)('%s stat', (name, createAdapter) => {
       }).write('<Error>', () => setTimeout(() => response.destroy(), 25));
     });
     await expectMissing(createAdapter(endpoint).statObject({ key }));
+    expect(methods).toEqual(['HEAD', 'GET', 'HEAD']);
   });
 
-  it.each(['HEAD', 'ranged GET', 'full S3 GET'])('returns full metadata from a %s', async (result) => {
+  it.each(['HEAD', 'ranged GET', 'full S3 GET'])('returns full HEAD metadata after %s', async (result) => {
     const requests: Array<[string | undefined, string | undefined]> = [];
     const endpoint = await serve((request, response) => {
       requests.push([request.method, request.headers.range]);
-      if (result !== 'HEAD' && request.method === 'HEAD') {
+      if (result !== 'HEAD' && requests.length === 1) {
         response.writeHead(404).end();
         return;
       }
-      const ranged = result === 'ranged GET';
-      response.writeHead(ranged ? 206 : 200, {
-        'content-length': ranged ? '1' : '12',
-        ...(ranged && { 'content-range': 'bytes 0-0/12' }),
-        ...(result !== 'HEAD' && { 'x-amz-request-id': 'test-request-id' }),
+      const ranged = request.method === 'GET' && result === 'ranged GET';
+      if (request.method === 'GET') {
+        response.writeHead(ranged ? 206 : 200, {
+          'content-length': ranged ? '1' : '5',
+          ...(ranged && { 'content-range': 'bytes 0-0/5' }),
+          'content-type': 'application/octet-stream',
+          etag: '"test-probe-etag"',
+          'last-modified': 'Thu, 02 Jan 2025 00:00:00 GMT',
+        }).end(ranged ? 'x' : 'probe');
+        return;
+      }
+      response.writeHead(200, {
+        'content-length': '12',
         'content-type': 'text/plain',
         etag: '"test-etag"',
         'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT',
-      }).end(ranged ? 'x' : result === 'full S3 GET' ? 'test content' : undefined);
+      }).end();
     });
 
     await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({
       key, size: 12, contentType: 'text/plain', etag: '"test-etag"', lastModifiedAt: '2025-01-01T00:00:00.000Z',
     });
-    expect(requests).toEqual(result === 'HEAD' ? [['HEAD', undefined]] : [['HEAD', undefined], ['GET', 'bytes=0-0']]);
+    expect(requests).toEqual(result === 'HEAD' ? [['HEAD', undefined]] : [
+      ['HEAD', undefined], ['GET', 'bytes=0-0'], ['HEAD', undefined],
+    ]);
   });
 });
 
@@ -202,18 +230,21 @@ it('names an R2 S3 miss with the Workers fetch redirect modes', async () => {
   ]);
 });
 
-it.each([true, false])('checks the R2 response origin when the request ID is absent (same URL: %s)', async (sameUrl) => {
+it.each([true, false])('uses the repeated R2 HEAD after a 206 without a request ID (same URL: %s)', async (sameUrl) => {
   const fetch = vi.fn<R2Fetch>(async (url, init) => {
-    if (init.method === 'HEAD') return new Response(null, { status: 404 });
+    if (init.method === 'HEAD') {
+      return fetch.mock.calls.length === 1
+        ? new Response(null, { status: 404 })
+        : new Response(null, { headers: { 'content-length': '34' } });
+    }
     const response = new Response('x', { status: 206, headers: { 'content-range': 'bytes 0-0/12' } });
     vi.spyOn(response, 'url', 'get').mockReturnValue(sameUrl ? url : 'https://test-proxy.local/fallback');
     return response;
   });
   const stat = createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key });
-  if (sameUrl) await expect(stat).resolves.toMatchObject({ key, size: 12 });
-  else await expectMissing(stat);
+  await expect(stat).resolves.toMatchObject({ key, size: 34 });
   expect(fetch.mock.calls.map(([, init]) => [init.method, new Headers(init.headers).get('range')])).toEqual([
-    ['HEAD', null], ['GET', 'bytes=0-0'],
+    ['HEAD', null], ['GET', 'bytes=0-0'], ['HEAD', null],
   ]);
 });
 
@@ -249,6 +280,19 @@ it('finishes an oversized R2 probe while a second branch of its body is unread',
     await unread.cancel();
   }
 });
+
+it.each([206, 503])('finishes an R2 %s probe when body cancellation stays pending', async (status) => {
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  const send = vi.fn<R2Fetch>().mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status }))
+    .mockResolvedValueOnce(new Response(null, { headers: { 'content-length': '17' } }));
+  const adapter = createR2StorageAdapter({ ...r2Config, fetch: send });
+  const stat = adapter.statObject({ key });
+  if (status === 206) await expect(stat).resolves.toMatchObject({ key, size: 17 });
+  else await expectMissing(stat);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(send.mock.calls.map(([, init]) => init.method)).toEqual(status === 206 ? ['HEAD', 'GET', 'HEAD'] : ['HEAD', 'GET']);
+}, 1000);
 
 it('names a missing R2 binding object and only calls head', async () => {
   const head = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({

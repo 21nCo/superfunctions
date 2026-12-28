@@ -2,4 +2,4 @@
 
 ## Unreleased
 
-A binding miss or a `NoSuchKey` confirmation from a single ranged read adds the object key to `statObject` errors.
+A binding miss or a confirmed S3 `NoSuchKey` adds `Key` to `statObject` errors, while a 2xx or 416 from the ranged GET triggers another HEAD for metadata.

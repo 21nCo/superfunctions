@@ -7,7 +7,6 @@ import {
   HeadObjectCommand,
   PutObjectCommand,
   UploadPartCommand,
-  type GetObjectCommandOutput,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type {
@@ -22,7 +21,7 @@ import {
   createNotFoundError,
   isNotFoundError,
 } from './errors.js';
-import { readS3ProbeBody } from './s3-probe-body.js';
+import { isMissingObjectResponse, type ProbeBody } from './s3-probe-body.js';
 
 interface S3LikeClient {
   send(command: unknown): Promise<any>;
@@ -55,72 +54,39 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     downloadNotFoundErrorNames = ['NoSuchKey'],
   } = config;
 
-  async function probeMissingObject(key: string): Promise<StorageObjectStat> {
+  async function probeMissingObject(key: string): Promise<void> {
     const command = new GetObjectCommand({ Bucket: bucket, Key: key, Range: 'bytes=0-0' });
     // This probe is a single read, even when the SDK would normally retry a failure.
     command.middlewareStack.add((next) => next, {
       name: 'retryMiddleware', step: 'finalizeRequest', priority: 'high', override: true,
     });
-    let s3ErrorDocument = false;
-    let emptySizeDocument = false;
-    let hasS3RequestId = false;
-    let emptyObject = false;
-    // The SDK extracts the code after discarding the XML root. Bound the
-    // original body before checking the envelope and returning it to the SDK.
+    let status: number | undefined;
+    let confirmed = false;
     command.middlewareStack.add((next) => async (args) => {
       const result = await next(args);
-      const response = result.response as {
+      const { statusCode, body } = result.response as {
         statusCode: number;
-        headers: Record<string, string>;
-        body?: Parameters<typeof readS3ProbeBody>[0];
+        body?: ProbeBody;
       };
-      hasS3RequestId = Boolean(response.headers['x-amz-request-id']);
-      if (response.statusCode >= 300 && response.body) {
-        const bytes = await readS3ProbeBody(response.body);
-        if (!bytes) throw createNotFoundError();
-        response.body = bytes;
-        if (response.statusCode === 404 || response.statusCode === 416) {
-          const xml = new TextDecoder().decode(bytes).trim();
-          const envelope = /^(?:<\?xml\s[^?]*\?>\s*)?<([\w.-]+:|)Error(?:\s[^>]*)?>([\s\S]*)<\/\1Error\s*>$/.exec(xml);
-          // Check the original fields before relying on the SDK's error details.
-          const tags = /<!--[\s\S]*?-->|<(?:[\w.-]+:)?(Code|Key|Error|ActualObjectSize)(?=[\s/>])/g;
-          const fields = [...(envelope?.[2] ?? '').matchAll(tags)].map((match) => match[1]);
-          const oneCode = fields.filter((field) => field === 'Code').length === 1 && !fields.includes('Error');
-          s3ErrorDocument = oneCode && fields.filter((field) => field === 'Key').length === 1;
-          emptySizeDocument = oneCode && fields.filter((field) => field === 'ActualObjectSize').length === 1;
-        }
+      if (statusCode === 404 && body) {
+        confirmed = await isMissingObjectResponse(body, bucket, key);
+      } else if (body && 'cancel' in body) {
+        void body.cancel().catch(() => undefined);
+      } else if (body && 'destroy' in body && typeof body.destroy === 'function') {
+        body.destroy();
       }
-      emptyObject = hasS3RequestId && response.statusCode === 416 && response.headers['content-range'] === 'bytes */0';
+      status = statusCode;
+      // The original response is sufficient. Skip SDK error deserialization.
+      if (statusCode >= 300) throw createNotFoundError();
       return result;
     }, { name: 'inspectObjectProbeResponse', step: 'deserialize', priority: 'low' });
-    let response: GetObjectCommandOutput;
     try {
-      response = await client.send(command);
-      await response.Body?.transformToWebStream().cancel();
-    } catch (error) {
-      const miss = error as { name?: string; Key?: unknown; ActualObjectSize?: unknown; $metadata?: { httpStatusCode?: number } } | null;
-      const confirmedEmptySize = hasS3RequestId && emptySizeDocument && miss?.$metadata?.httpStatusCode === 416 &&
-        miss.name === 'InvalidRange' && (miss.ActualObjectSize === '0' || miss.ActualObjectSize === 0);
-      if (emptyObject || confirmedEmptySize) return { key, size: 0 };
-      const confirmed = s3ErrorDocument && miss?.$metadata?.httpStatusCode === 404 && miss.name === 'NoSuchKey' && miss.Key === key;
-      throw createNotFoundError(undefined, confirmed ? key : undefined);
+      await client.send(command);
+    } catch {
+      // If the read failed before classification, there is no evidence to name the miss.
     }
-    const contentRange = /^bytes 0-0\/([1-9]\d*)$/.exec(response.ContentRange ?? '');
-    const { httpStatusCode } = response.$metadata;
-    // A proxy can return its own ETag and honor Range on a fallback page.
-    if (!hasS3RequestId) throw createNotFoundError();
-    if (httpStatusCode === 206 && response.ContentLength !== undefined && response.ContentLength !== 1) throw createNotFoundError();
-    const size = httpStatusCode === 206
-      ? Number(contentRange?.[1])
-      : httpStatusCode === 200 && response.ETag ? response.ContentLength : undefined;
-    if (size === undefined || size < 0 || !Number.isSafeInteger(size)) throw createNotFoundError();
-    return {
-      key,
-      size,
-      contentType: response.ContentType,
-      etag: response.ETag,
-      lastModifiedAt: response.LastModified?.toISOString(),
-    };
+    if (status === 416 || (status !== undefined && status >= 200 && status < 300)) return;
+    throw createNotFoundError(undefined, confirmed ? key : undefined);
   }
 
   return {
@@ -128,14 +94,13 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     capabilities,
 
     async statObject({ key }): Promise<StorageObjectStat> {
+      const head = () => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
       try {
-        const response = await client.send(
-          new HeadObjectCommand({
-            Bucket: bucket,
-            Key: key,
-          })
-        );
-
+        const response = await head().catch(async (error: unknown) => {
+          if (!isNotFoundError(error, { statusCode: 404 })) throw error;
+          await probeMissingObject(key);
+          return head();
+        });
         return {
           key,
           size: response.ContentLength ?? 0,
@@ -144,10 +109,7 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
           lastModifiedAt: response.LastModified?.toISOString(),
         };
       } catch (err: unknown) {
-        if (isNotFoundError(err, { statusCode: 404 })) {
-          return probeMissingObject(key);
-        }
-        if (isNotFoundError(err, { names: statNotFoundErrorNames })) {
+        if (isNotFoundError(err, { names: statNotFoundErrorNames, statusCode: 404 })) {
           throw createNotFoundError();
         }
         throw err;

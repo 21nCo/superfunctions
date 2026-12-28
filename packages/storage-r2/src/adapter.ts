@@ -3,7 +3,8 @@ import {
   assertValidSignedUrlExpiry,
   createNotFoundError,
   createStorageError,
-  readS3ProbeBody,
+  decodeXml,
+  isMissingObjectResponse,
 } from '@superfunctions/storage/internal/errors';
 import type {
   SignedUrlConstraints,
@@ -103,19 +104,6 @@ const CAPABILITIES: StorageAdapterCapabilities = {
   proxyStreamingDownload: true,
 };
 
-const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-
-function decodeXml(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, entity: string) => {
-    if (entity.startsWith('#')) {
-      const hex = entity[1] === 'x' || entity[1] === 'X';
-      const codePoint = hex ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
-      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
-    }
-    return XML_ENTITIES[entity.toLowerCase()] ?? match;
-  });
-}
-
 const XML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
 
 function escapeXml(value: string): string {
@@ -137,49 +125,6 @@ function xmlRootName(xml: string): string | undefined {
   // doctype and whitespace (S3 pads slow completions with spaces).
   const body = xml.replace(/^\uFEFF?(?:\s|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
   return /^<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)[\s/>]/.exec(body)?.[1];
-}
-
-function isMissingObjectResponse(xml: string, key: string): boolean {
-  // Consume each prolog item once. A repeated comment regex can backtrack
-  // across multiple possible closing delimiters.
-  const space = /\s*/y;
-  const declaration = /<\?xml\s[^?]*\?>/y;
-  let offset = 0;
-  while (true) {
-    space.lastIndex = offset;
-    space.exec(xml);
-    offset = space.lastIndex;
-    if (xml.startsWith('<!--', offset)) {
-      const end = xml.indexOf('-->', offset + 4);
-      if (end === -1) return false;
-      offset = end + 3;
-    } else {
-      declaration.lastIndex = offset;
-      if (!declaration.exec(xml)) break;
-      offset = declaration.lastIndex;
-    }
-  }
-  const envelope = /^<((?:[A-Za-z_][\w.-]*:)?Error)(?:\s[^<>]*)?>([\s\S]*)<\/\1\s*>\s*$/.exec(xml.slice(offset));
-  if (!envelope) return false;
-
-  // NoSuchKey has flat fields. Read them in order so a nested tag or a
-  // comment cannot impersonate a Code or Key field of the Error element.
-  const body = envelope[2].trim();
-  const field = /\s*(?:<!--[\s\S]*?-->|<((?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*))(?:\s[^<>]*)?>([^<]*)<\/\1\s*>)/y;
-  let code: string | undefined;
-  let reportedKey: string | undefined;
-  while (field.lastIndex < body.length) {
-    const match = field.exec(body);
-    if (!match) return false;
-    if (match[2] === 'Code') {
-      if (code !== undefined) return false;
-      code = decodeXml(match[3]);
-    } else if (match[2] === 'Key') {
-      if (reportedKey !== undefined) return false;
-      reportedKey = decodeXml(match[3]);
-    }
-  }
-  return code === 'NoSuchKey' && (reportedKey === undefined || reportedKey === key);
 }
 
 // S3 error codes worth retrying whatever the HTTP status (the SDK's throttling
@@ -387,16 +332,14 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     readBody?: boolean;
     /** Also retry a 200 whose body is an S3 error document with a retryable code. Implies `readBody`. */
     inspectOkBody?: boolean;
-    /** One probe of the original object URL, without retries or redirects. */
-    singleAttempt?: boolean;
   }
 
   interface SendResult {
     response: Response;
     /**
-     * The body, read inside the retry loop for non-2xx responses and when
-     * `readBody` or `inspectOkBody` is set. A single-attempt object probe only
-     * reads a bounded 404 body.
+     * The body, read inside the retry loop. Set for every non-2xx response and
+     * for a 2xx response when `readBody` or `inspectOkBody` is set; otherwise
+     * the body is left unread for the caller.
      */
     text?: string;
   }
@@ -430,28 +373,15 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     const inspectOkBody = options.inspectOkBody ?? false;
     const readOkBody = inspectOkBody || (options.readBody ?? false);
     for (let attempt = 1; ; attempt += 1) {
-      const lastAttempt = options.singleAttempt || attempt >= retry.maxAttempts;
+      const lastAttempt = attempt >= retry.maxAttempts;
       // Sign each attempt so a retry after a long backoff carries a fresh date.
       const headers = await signRequest(credentials, scope, { method, url, headers: options.headers, payloadHash });
       let response: Response;
       let text: string | undefined;
       try {
-        response = await doFetch(url, {
-          method,
-          headers,
-          body: options.body,
-          ...(options.singleAttempt && { redirect: 'manual' }),
-        });
-        if (options.singleAttempt && !response.ok) {
-          if (response.status === 404 && response.body) {
-            const bytes = await readS3ProbeBody(response.body);
-            if (bytes) text = new TextDecoder().decode(bytes);
-          } else {
-            await response.body?.cancel();
-          }
-        } else if (readOkBody || !response.ok) {
-          text = await response.text();
-        }
+        response = await doFetch(url, { method, headers, body: options.body });
+        // Error documents and the results the adapter parses are small.
+        if (readOkBody || !response.ok) text = await response.text();
       } catch (error) {
         if (lastAttempt || isAbortError(error)) throw error;
         await backoff(attempt);
@@ -489,17 +419,21 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     return headers;
   }
 
-  async function probeMissingObject(url: string, key: string): Promise<Response> {
-    let result;
+  async function probeMissingObject(url: string, key: string): Promise<void> {
+    let confirmed = false;
     try {
-      result = await send('GET', url, { headers: { range: 'bytes=0-0' }, singleAttempt: true });
-      if (result.response.ok) await result.response.body?.cancel();
+      const method = 'GET';
+      const headers = await signRequest(credentials, scope, { method, url, headers: { range: 'bytes=0-0' } });
+      const response = await doFetch(url, { method, headers, redirect: 'manual' });
+      if (response.status === 404 && response.body) {
+        confirmed = await isMissingObjectResponse(response.body, bucket, key, true);
+      } else {
+        void response.body?.cancel().catch(() => undefined);
+        if (response.ok || response.status === 416) return;
+      }
     } catch {
-      throw createNotFoundError();
+      // A failed probe leaves the original miss unnamed.
     }
-    const { response, text = '' } = result;
-    if (response.ok || response.status === 416) return response;
-    const confirmed = response.status === 404 && isMissingObjectResponse(text, key);
     throw createNotFoundError(undefined, confirmed ? key : undefined);
   }
 
@@ -509,37 +443,23 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
 
     async statObject({ key }): Promise<StorageObjectStat> {
       const url = objectUrl(key);
-      const head = await send('HEAD', url);
-      const probed = head.response.status === 404;
-      const response = probed ? await probeMissingObject(url, key) : head.response;
-      if (!probed && !response.ok) {
-        throw toError('HeadObject', response, head.text ?? '');
+      let head = await send('HEAD', url);
+      if (head.response.status === 404) {
+        await probeMissingObject(url, key);
+        head = await send('HEAD', url);
       }
-      const length = response.headers.get('content-length');
-      const etag = response.headers.get('etag') ?? undefined;
-      let size = Number(length ?? 0);
-      if (probed) {
-        // Cloudflare documents the R2 S3 origin and range response, but does
-        // not promise an AWS request ID. Other endpoints need S3 metadata.
-        const requestUrl = new URL(url);
-        const directR2Response = response.url === requestUrl.href && requestUrl.protocol === 'https:' &&
-          /^[a-z0-9-]+(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com$/.test(requestUrl.hostname);
-        if (!directR2Response && !response.headers.get('x-amz-request-id')) throw createNotFoundError();
-        const contentRange = response.headers.get('content-range');
-        if (response.status === 416 && contentRange === 'bytes */0') return { key, size: 0 };
-        if (response.status === 206 && length !== null && length !== '1') throw createNotFoundError();
-        const range = /^bytes 0-0\/([1-9]\d*)$/.exec(contentRange ?? '');
-        const fullObject = response.status === 200 && etag && length !== null;
-        size = response.status === 206 ? Number(range?.[1]) : Number(fullObject ? length : undefined);
-        if (!Number.isSafeInteger(size) || size < 0) throw createNotFoundError();
+      const { response, text } = head;
+      if (response.status === 404) throw createNotFoundError();
+      if (!response.ok) {
+        throw toError('HeadObject', response, text ?? '');
       }
       const lastModified = response.headers.get('last-modified');
       const lastModifiedDate = lastModified ? new Date(lastModified) : undefined;
       return {
         key,
-        size,
+        size: Number(response.headers.get('content-length') ?? 0),
         contentType: response.headers.get('content-type') ?? undefined,
-        etag,
+        etag: response.headers.get('etag') ?? undefined,
         lastModifiedAt:
           lastModifiedDate && !Number.isNaN(lastModifiedDate.getTime()) ? lastModifiedDate.toISOString() : undefined,
       };
