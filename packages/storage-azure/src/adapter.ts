@@ -151,13 +151,13 @@ export function createAzureStorageAdapter(config: AzureStorageConfig): StorageAd
     name: 'azure',
     capabilities,
 
-    async statObject(input: { key: string }): Promise<StorageObjectStat> {
+    async statObject({ key }): Promise<StorageObjectStat> {
       try {
-        const blobClient = containerClient.getBlobClient(input.key);
+        const blobClient = containerClient.getBlobClient(key);
         const properties = await blobClient.getProperties();
 
         return {
-          key: input.key,
+          key,
           size: properties.contentLength ?? 0,
           contentType: properties.contentType,
           etag: properties.etag,
@@ -168,7 +168,7 @@ export function createAzureStorageAdapter(config: AzureStorageConfig): StorageAd
           // Get Blob Properties is a HEAD. Azure sends the service code in a header.
           const error = err as { statusCode?: number; code?: string; details?: { errorCode?: string } };
           const confirmed = error.statusCode === 404 && (error.details?.errorCode ?? error.code) === 'BlobNotFound';
-          throw createNotFoundError(undefined, confirmed ? input.key : undefined);
+          throw createNotFoundError(undefined, confirmed ? key : undefined);
         }
         throw err;
       }

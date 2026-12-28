@@ -8,7 +8,6 @@ import {
   PutObjectCommand,
   UploadPartCommand,
   type GetObjectCommandOutput,
-  type S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type {
@@ -23,9 +22,9 @@ import {
   createNotFoundError,
   isNotFoundError,
 } from './errors.js';
+import { readS3ProbeBody } from './s3-probe-body.js';
 
 interface S3LikeClient {
-  config?: Pick<S3Client['config'], 'streamCollector'>;
   send(command: unknown): Promise<any>;
 }
 
@@ -64,32 +63,35 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     });
     let s3ErrorDocument = false;
     let hasS3RequestId = false;
-    const collect = client.config?.streamCollector;
-    if (collect) {
-      // The SDK extracts the code after discarding the XML root. Check the
-      // original envelope before handing the same bytes back to its parser.
-      command.middlewareStack.add((next) => async (args) => {
-        const result = await next(args);
-        const response = result.response as {
-          statusCode: number;
-          headers: Record<string, string>;
-          body?: Parameters<typeof collect>[0] | Uint8Array;
-        };
-        hasS3RequestId = Boolean(response.headers['x-amz-request-id']);
-        if (response.statusCode === 404 && response.body) {
-          const bytes = response.body instanceof Uint8Array ? response.body : await collect(response.body);
-          response.body = bytes;
+    let emptyObject = false;
+    // The SDK extracts the code after discarding the XML root. Bound the
+    // original body before checking the envelope and returning it to the SDK.
+    command.middlewareStack.add((next) => async (args) => {
+      const result = await next(args);
+      const response = result.response as {
+        statusCode: number;
+        headers: Record<string, string>;
+        body?: Parameters<typeof readS3ProbeBody>[0];
+      };
+      hasS3RequestId = Boolean(response.headers['x-amz-request-id']);
+      emptyObject = hasS3RequestId && response.statusCode === 416 && response.headers['content-range'] === 'bytes */0';
+      if (response.statusCode >= 300 && response.body) {
+        const bytes = await readS3ProbeBody(response.body);
+        if (!bytes) throw createNotFoundError();
+        response.body = bytes;
+        if (response.statusCode === 404) {
           const xml = new TextDecoder().decode(bytes).trim();
           s3ErrorDocument = /^(?:<\?xml\s[^?]*\?>\s*)?<([\w.-]+:|)Error(?:\s[^>]*)?>[\s\S]*<\/\1Error\s*>$/.test(xml);
         }
-        return result;
-      }, { name: 'inspectObjectProbeResponse', step: 'deserialize', priority: 'low' });
-    }
+      }
+      return result;
+    }, { name: 'inspectObjectProbeResponse', step: 'deserialize', priority: 'low' });
     let response: GetObjectCommandOutput;
     try {
       response = await client.send(command);
       await response.Body?.transformToWebStream().cancel();
     } catch (error) {
+      if (emptyObject) return { key, size: 0 };
       const miss = error as { name?: string; Key?: unknown; $metadata?: { httpStatusCode?: number } } | null;
       const confirmed = s3ErrorDocument && miss?.$metadata?.httpStatusCode === 404 && miss.name === 'NoSuchKey' &&
         (miss.Key === undefined || miss.Key === key);
@@ -116,17 +118,17 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     name,
     capabilities,
 
-    async statObject(input: { key: string }): Promise<StorageObjectStat> {
+    async statObject({ key }): Promise<StorageObjectStat> {
       try {
         const response = await client.send(
           new HeadObjectCommand({
             Bucket: bucket,
-            Key: input.key,
+            Key: key,
           })
         );
 
         return {
-          key: input.key,
+          key,
           size: response.ContentLength ?? 0,
           contentType: response.ContentType,
           etag: response.ETag,
@@ -134,7 +136,7 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
         };
       } catch (err: unknown) {
         if (isNotFoundError(err, { statusCode: 404 })) {
-          return probeMissingObject(input.key);
+          return probeMissingObject(key);
         }
         if (isNotFoundError(err, { names: statNotFoundErrorNames })) {
           throw createNotFoundError();

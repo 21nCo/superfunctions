@@ -1,3 +1,5 @@
+export { readS3ProbeBody } from './s3-probe-body.js';
+
 export function createStorageError(message: string, code: string): Error & { code: string } {
   const error = new Error(message) as Error & { code: string };
   error.code = code;

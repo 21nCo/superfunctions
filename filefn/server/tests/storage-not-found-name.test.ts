@@ -71,12 +71,14 @@ const s3Cases = [
   { label: 'an object miss includes a different key in a comment', status: 404, body: `<Error><Code>NoSuchKey</Code><!--<Key>test-other-key</Key>--><Key>${key}</Key></Error>`, namedKey: key },
   { label: 'a code only appears in a nested element', status: 404, body: '<Error><Details><Code>NoSuchKey</Code></Details></Error>' },
   { label: 'the route is missing', status: 404, body: '' },
+  { label: 'the error document exceeds the probe limit', status: 404, body: s3Error('NoSuchKey').padEnd(32 * 1024) },
   { label: 'the proxy returned an HTML page', status: 404, body: '<html><body><Code>NoSuchKey</Code></body></html>', type: 'text/html' },
   { label: 'the proxy returned XML outside an S3 error envelope', status: 404, body: '<Page><Code>NoSuchKey</Code></Page>' },
   { label: 'the proxy returned a success page', status: 200, body: '<html>wrong route</html>', type: 'text/html', headers: { etag: '"test-proxy-etag"' } },
   { label: 'the proxy returned the first byte of a page', status: 206, body: '<', type: 'text/html', headers: { etag: '"test-proxy-etag"', 'content-range': 'bytes 0-0/24' } },
   { label: 'the read redirects', status: 302, body: '', headers: { location: '/fallback' } },
   { label: 'the range is unsatisfiable', status: 416, body: s3Error('InvalidRange') },
+  { label: 'a proxy claims an empty representation', status: 416, body: '', headers: { 'content-range': 'bytes */0' } },
   { label: 'the read fails', status: 503, body: s3Error('SlowDown') },
 ];
 
@@ -95,6 +97,35 @@ describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
 
     await expectMissing(createAdapter(endpoint).statObject({ key }), namedKey);
     expect(requests).toEqual([['HEAD', undefined], ['GET', 'bytes=0-0']]);
+  });
+
+  it('keeps the original key when a caller reuses the input during HEAD', async () => {
+    const input = { key };
+    const paths: Array<string | undefined> = [];
+    const endpoint = await serve((request, response) => {
+      paths.push(request.url?.split('?')[0]);
+      if (request.method === 'HEAD') {
+        input.key = 'test-other-key';
+        response.writeHead(404).end();
+      } else {
+        response.writeHead(404, { 'content-type': 'application/xml' }).end(s3Error('NoSuchKey'));
+      }
+    });
+    await expectMissing(createAdapter(endpoint).statObject(input), key);
+    const expectedPath = `/${bucket}/${encodeURI(key)}`;
+    expect(paths).toEqual([expectedPath, expectedPath]);
+  });
+
+  it('recovers an empty object from a verified unsatisfied range', async () => {
+    const endpoint = await serve((request, response) => {
+      if (request.method === 'HEAD') response.writeHead(404).end();
+      else response.writeHead(416, {
+        'content-range': 'bytes */0',
+        'content-type': 'application/xml',
+        'x-amz-request-id': 'test-request-id',
+      }).end(s3Error('InvalidRange'));
+    });
+    await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({ key, size: 0 });
   });
 
   it.each(['HEAD', 'ranged GET', 'full S3 GET'])('returns full metadata from a %s', async (result) => {
@@ -121,6 +152,14 @@ describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
     });
     expect(requests).toEqual(result === 'HEAD' ? [['HEAD', undefined]] : [['HEAD', undefined], ['GET', 'bytes=0-0']]);
   });
+});
+
+it('reads an R2 miss with comments around the XML declaration and fields', async () => {
+  const fetch: R2Fetch = async (_url, init) => init.method === 'HEAD'
+    ? new Response(null, { status: 404 })
+    : new Response('<?xml version="1.0"?><!-- provider --><!-- object lookup -->' +
+        '<Error><!-- result --><Code>NoSuchKey</Code></Error>', { status: 404 });
+  await expectMissing(createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key }), key);
 });
 
 it('names an R2 S3 miss with the Workers fetch redirect modes', async () => {
@@ -182,9 +221,11 @@ it.each([
   { message: 'The specified bucket does not exist.' },
   { message: undefined },
 ])('maps GCS 404 with message $message', async ({ message, namedKey, configuredBucket = bucket }) => {
+  const input = { key };
   let requests = 0;
   const endpoint = await serve((_request, response) => {
     requests += 1;
+    input.key = 'test-other-key';
     if (message === undefined) {
       response.writeHead(404, { 'content-type': 'text/html' }).end('<html>wrong route</html>');
       return;
@@ -194,7 +235,7 @@ it.each([
     }));
   });
   vi.stubEnv('STORAGE_EMULATOR_HOST', endpoint);
-  await expectMissing(createGCSStorageAdapter({ bucket: configuredBucket }).statObject({ key }), namedKey);
+  await expectMissing(createGCSStorageAdapter({ bucket: configuredBucket }).statObject(input), namedKey);
   expect(requests).toBe(1);
 });
 
@@ -203,13 +244,15 @@ it.each([
   { code: 'ContainerNotFound' },
   { code: undefined },
 ])('maps Azure HEAD 404 with service code $code', async ({ code, namedKey }) => {
+  const input = { key };
   const methods: Array<string | undefined> = [];
   const endpoint = await serve((request, response) => {
     methods.push(request.method);
+    input.key = 'test-other-key';
     response.writeHead(404, code ? { 'x-ms-error-code': code } : {}).end();
   });
   const adapter = createAzureStorageAdapter({ endpoint, accountName: 'test-account', sasToken: 'sig=test-signature', containerName: bucket });
-  await expectMissing(adapter.statObject({ key }), namedKey);
+  await expectMissing(adapter.statObject(input), namedKey);
   expect(methods).toEqual(['HEAD']);
 });
 
@@ -232,6 +275,14 @@ it('names a missing local file only inside an existing root', async () => {
   await expect(runConformanceTests(adapter, { missingObjectKey: 'test-existing.txt' })).resolves.toMatchObject({
     ok: false, failed: ['statObject-missing-key'],
   });
+});
+
+it('uses the original key during local filesystem checks', async () => {
+  const adapter = createLocalStorageAdapter({ rootDir: await makeLocalRoot() });
+  const input = { key };
+  const pending = adapter.statObject(input);
+  input.key = 'test-other-key';
+  await expectMissing(pending, key);
 });
 
 it('keeps the caller spelling through a router and a prefixing wrapper', async () => {

@@ -35,13 +35,13 @@ export function createGCSStorageAdapter(config: GCSStorageConfig): StorageAdapte
     name: 'gcs',
     capabilities,
 
-    async statObject(input: { key: string }): Promise<StorageObjectStat> {
+    async statObject({ key }): Promise<StorageObjectStat> {
       try {
-        const file = bucket.file(input.key);
+        const file = bucket.file(key);
         const [metadata] = await file.getMetadata();
 
         return {
-          key: input.key,
+          key,
           size: typeof metadata.size === 'number' ? metadata.size : parseInt(metadata.size || '0', 10),
           contentType: metadata.contentType,
           etag: metadata.etag,
@@ -53,8 +53,8 @@ export function createGCSStorageAdapter(config: GCSStorageConfig): StorageAdapte
           // Its structured object error identifies the resource in the message.
           const { errors } = err as { errors?: Array<{ reason?: string; message?: string }> };
           const confirmed = Array.isArray(errors) && errors.length === 1 && errors[0]?.reason === 'notFound' &&
-            errors[0].message === `No such object: ${bucket.name}/${input.key}`;
-          throw createNotFoundError(undefined, confirmed ? input.key : undefined);
+            errors[0].message === `No such object: ${bucket.name}/${key}`;
+          throw createNotFoundError(undefined, confirmed ? key : undefined);
         }
         throw err;
       }

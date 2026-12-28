@@ -68,6 +68,9 @@ Use `R2StorageConfig` for credentials with an optional binding, and
   `UploadId`), throw `R2RequestError`, whose `name` is the S3 error code (or
   `R2RequestError` when there is none) and whose `statusCode` is the HTTP
   status. Network failures and aborts are rethrown as `fetch` raised them.
+  After a `statObject` HEAD returns 404, the adapter makes one ranged GET.
+  A confirmed object miss includes `Key`. A failed or inconclusive probe
+  preserves the original `STORAGE_NOT_FOUND` without `Key`.
 - Transient failures are retried up to 3 attempts in total, each signed
   afresh, with jittered exponential backoff: network errors (including a
   response body that fails while the adapter reads it), HTTP 5xx and 429,
