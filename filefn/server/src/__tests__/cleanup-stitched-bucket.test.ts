@@ -670,7 +670,7 @@ describe('cleanup of proxy stitches across buckets', () => {
       status: 'completed',
       completionClaim: 'file-deleted',
       completionPublication: {
-        storageKey: stitchKey(key, 'test-published'), unusedKeys: [key], ...invalidFields,
+        versionId: 'test-version', storageKey: stitchKey(key, 'test-published'), unusedKeys: [key], ...invalidFields,
       } as unknown as UploadSession['completionPublication'],
     });
     await database.deleteMany({
@@ -685,6 +685,40 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining('cleanup record could not be read'), expect.objectContaining({ uploadSessionId }),
     );
+  });
+
+  it.each<[string, { unusedKeys?: string[] | null }, boolean]>([
+    ['keeps', {}, true],
+    ['keeps', { unusedKeys: null }, true],
+    ['still cleans up', { unusedKeys: [] }, false],
+  ])('%s the parts of a deleted publication with unused keys %j', async (_action, unusedKeys, kept) => {
+    const { app, database, key, uploadSessionId, put, updateSession, readSession, objects, warn } = fixture;
+    const healthyId = await stage(app);
+    const session = (id: string) => ({
+      namespace: 'filefn', where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: id }],
+    });
+    await database.update({ ...session(healthyId), model: 'uploadSessions', data: { expiresAt: new Date(0).toISOString() } });
+    const retry = stitchKey(key, 'test-retry');
+    await put(firstBucket, retry);
+    await updateSession({
+      status: 'completed',
+      completionClaim: 'file-deleted',
+      completionStitchBuckets: { nonce: 'test-published', retakes: { 'test-retry': firstBucket, 'test-published': firstBucket } },
+      completionPublication: {
+        versionId: 'test-version', storageKey: stitchKey(key, 'test-published'),
+        checksumSha256Base64: null, baseVersionId: null, ...unusedKeys,
+      } as unknown as UploadSession['completionPublication'],
+    });
+    const before = await readSession();
+
+    expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 1, abortedMultipart: 0 });
+    expect(await database.findOne({ ...session(healthyId), model: 'uploadSessions' })).toBeNull();
+    expect(await readSession()).toEqual(before);
+    expect(await database.findMany({ ...session(uploadSessionId), model: 'uploadParts' })).toHaveLength(kept ? 1 : 0);
+    expect((await objects(firstBucket)).sort()).toEqual(kept ? [`${key}.part1`, retry].sort() : [retry]);
+    expect(warn.mock.calls).toEqual(kept ? [[
+      expect.stringContaining('cleanup record could not be read'), expect.objectContaining({ uploadSessionId }),
+    ]] : []);
   });
 
   it.each([[42], [[42]], ['invalid marks']])('isolates an expired refused publication with invalid prior generation marks %j', async (marks) => {

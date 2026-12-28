@@ -3719,6 +3719,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 [baseVersionId, baseGenerationId, createdGenerationId].some((value) =>
                     value != null && typeof value !== 'string') ||
                 ((needsStorageKey || storageKey != null) && typeof storageKey !== 'string') ||
+                (unusedKeys == null && session.status === 'completed' && session.completionClaim === FILE_DELETED_CLAIM) ||
                 [unusedKeys, priorCreationGenerationIds].some((values) =>
                     values != null && (!Array.isArray(values) || !values.every((value) => typeof value === 'string'))) ||
                 (unusedKeyTargets != null && (!isStitchBucketRecord(unusedKeyTargets) ||
