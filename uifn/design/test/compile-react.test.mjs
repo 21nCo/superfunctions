@@ -533,6 +533,7 @@ test('a catalog without a usable component mapping is reported', () => {
 test('the packed package compiles source that runs in an isolated consumer', { timeout: 60_000 }, async (t) => {
   const consumer = mkdtempSync(join(tmpdir(), 'uifn-design-react-'));
   t.after(() => rmSync(consumer, { recursive: true, force: true }));
+  // Iterbar is copied from the installed packages, so this does not cover installing it on Node.js 20 (UIF-296).
   const installed = new Map();
   await Promise.all(['@uifn/tokens', '@uifn/components-react', '@iterbar/react', 'react', 'react-dom']
     .map((name) => install(consumer, name, designRoot, installed)));

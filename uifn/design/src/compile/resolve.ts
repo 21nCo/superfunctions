@@ -37,6 +37,17 @@ const CHILDLESS_ELEMENTS = new Set(['img', 'input', 'textarea']);
 /** Slots whose component draws their content from its props, but only when they have no nodes. */
 const GENERATED_SLOTS = new Set(['qr-code.image', 'select.native']);
 
+/** Overlays that throw when they open without a name. Their title is the only name a design file can give them. */
+const TITLED_OVERLAYS = new Set(['alert-dialog', 'dialog', 'drawer', 'floating-panel', 'popover', 'tour']);
+
+/** Whether nodes show text whichever alternatives are selected. A component may draw its own, so it counts as text. */
+function hasText(nodes: readonly DesignNode[]): boolean {
+  return nodes.some((node) => {
+    if (node.kind === 'text') return node.text.trim() !== '';
+    return node.kind === 'component' || node.alternatives.every((alternative) => hasText(alternative.nodes));
+  });
+}
+
 /** Catalog names become import paths and identifiers, so anything else is unmapped. */
 function isMapped(primitive: DesignCompilerPrimitive): boolean {
   return /^[a-z][a-z0-9-]*$/.test(primitive.id)
@@ -130,6 +141,10 @@ export function resolveDesign(
         parents.set(slot.name, parent.name);
         slot = parent;
       }
+    }
+    const rendersContent = Object.hasOwn(named, 'content') || [...parents.values()].includes('content');
+    if (TITLED_OVERLAYS.has(primitive.id) && rendersContent && !hasText(named.title ?? [])) {
+      report(`${path}/slots/title`, 'An overlay with content needs a title that is not blank, because it takes its accessible name from the title.');
     }
     // A slot map has no order of its own, so nested parts follow the catalog's anatomy.
     for (const { name } of primitive.slots) {
