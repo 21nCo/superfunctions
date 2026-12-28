@@ -7,6 +7,7 @@ import { createDatafnServer } from "../../server.js";
 import type { DatafnSchema } from "../../core-types.js";
 import type { SearchProvider } from "../../search-provider.js";
 import { createMemorySearchProvider } from "../../testing.js";
+import { REVISIONS_TABLE } from "../revisions.js";
 
 const resource = "tasks";
 const schema: DatafnSchema = {
@@ -20,6 +21,18 @@ const schema: DatafnSchema = {
   relations: [],
 };
 
+const childResource = "comments";
+/** Deleting a task also writes the comments that name it, as `policy` says. */
+const withComments = (policy: "cascade" | "setNull"): DatafnSchema => ({
+  ...schema,
+  resources: [...schema.resources, {
+    name: childResource,
+    version: 1,
+    fields: [{ name: "title", type: "string", required: true }, { name: "taskId", type: "string", required: false }],
+  }],
+  relations: [{ from: childResource, to: resource, type: "many-one", relation: "task", fkField: "taskId", onDelete: policy }],
+});
+
 type Step = { id: string; operation: string; title?: string; mutationId?: string };
 type Server = Awaited<ReturnType<typeof createDatafnServer>>;
 
@@ -29,8 +42,12 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function open({ revisions = true, search = true }: { revisions?: boolean; search?: boolean } = {}) {
-  const db = memoryAdapter();
+async function open({ revisions = true, search = true, serverSchema = schema }: {
+  revisions?: boolean; search?: boolean; serverSchema?: DatafnSchema;
+} = {}) {
+  const adapter = memoryAdapter();
+  // A copy, so that a test can replace internal writes outside the adapter's own queue.
+  const db = { ...adapter, internal: { ...adapter.internal } };
   await db.initialize();
   const events: string[] = [];
   const transaction = db.transaction.bind(db);
@@ -47,7 +64,7 @@ async function open({ revisions = true, search = true }: { revisions?: boolean; 
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   server = await createDatafnServer({
     allowUnknownResources: true,
-    schema,
+    schema: serverSchema,
     database: db,
     observability: { logger },
     revisions: { enabled: revisions },
@@ -80,8 +97,33 @@ async function open({ revisions = true, search = true }: { revisions?: boolean; 
     events.length = 0;
   };
   const updates = () => updateIndices.mock.calls.map(([params]) => params);
-  const find = (query: string) => memory.search({ resource, query });
-  return { db, events, find, logger, mutate, seed, transact, updateIndices, updates, index: memory.updateIndices };
+  const find = (query: string, target = resource) => memory.search({ resource: target, query });
+  /** Holds the next call to the provider until `release`. */
+  const holdNextUpdate = () => {
+    let reached!: () => void;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { reached = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    updateIndices.mockImplementationOnce(async (params) => {
+      reached();
+      await released;
+      await memory.updateIndices(params);
+    });
+    return { held, release };
+  };
+  /** Runs `during` while the transact's search update is held in the provider. */
+  const whileHeld = async (pending: Promise<unknown>, hold: ReturnType<typeof holdNextUpdate>, during: () => Promise<unknown>) => {
+    try {
+      await Promise.race([hold.held, pending.then(() => { throw new Error("Expected another search update"); })]);
+      await during();
+    } finally {
+      hold.release();
+    }
+  };
+  return {
+    db, events, find, holdNextUpdate, logger, mutate, post, seed, transact, updateIndices, updates, whileHeld,
+    index: memory.updateIndices,
+  };
 }
 
 describe("transact search index updates", () => {
@@ -261,6 +303,147 @@ describe("transact search index updates", () => {
       }
       await expect(find("Original")).resolves.toEqual([]);
       await expect(find("Edited")).resolves.toEqual(["task"]);
+    });
+
+    it.each([
+      { newer: "edit", step: { id: "task", operation: "merge", title: "Edited" }, matches: ["task"] },
+      { newer: "removal", step: { id: "task", operation: "delete" }, matches: [] },
+    ])("ends at a newer single $newer when the transact update arrives late", async ({ step, matches }) => {
+      const { find, holdNextUpdate, mutate, transact, updates, whileHeld } = await open({ revisions: false });
+      const hold = holdNextUpdate();
+      const pending = transact([{ id: "task", operation: "insert", title: "Original" }]);
+      await whileHeld(pending, hold, () => mutate(step));
+      expect((await pending).body.result.ok).toBe(true);
+
+      await expect(find("Original")).resolves.toEqual([]);
+      await expect(find("Edited")).resolves.toEqual(matches);
+      expect(updates()[1]).not.toHaveProperty("revisions");
+      for (const { records } of updates()) expect(records[0]).not.toHaveProperty("revision");
+    });
+
+    it("ends at a single edit that is committed during the repeated update", async () => {
+      const { find, holdNextUpdate, mutate, transact, whileHeld } = await open({ revisions: false });
+      const first = holdNextUpdate();
+      const pending = transact([{ id: "task", operation: "insert", title: "Original" }]);
+      let repeat!: ReturnType<typeof holdNextUpdate>;
+      await whileHeld(pending, first, async () => {
+        await mutate({ id: "task", operation: "merge", title: "Edited" });
+        repeat = holdNextUpdate();
+      });
+      await whileHeld(pending, repeat, () => mutate({ id: "task", operation: "merge", title: "Newest" }));
+      await pending;
+
+      await expect(find("Edited")).resolves.toEqual([]);
+      await expect(find("Newest")).resolves.toEqual(["task"]);
+    });
+
+    it("stops after a fixed number of repeated updates and logs the record", async () => {
+      const { find, index, logger, mutate, transact, updateIndices, updates } = await open({ revisions: false });
+      let edits = 0;
+      updateIndices.mockImplementation(async (params) => {
+        // Only the transact's own updates carry revisions here.
+        if (params.revisions) await mutate({ id: "task", operation: "merge", title: `Edit ${++edits}` });
+        await index(params);
+      });
+      const { body } = await transact([{ id: "task", operation: "insert", title: "Original" }]);
+
+      expect(body.result.ok).toBe(true);
+      expect(updates().filter(({ revisions }) => revisions)).toHaveLength(4);
+      const reports = logger.warn.mock.calls.filter(([message]) => message === "Search index may be behind: the record kept changing");
+      expect(reports).toEqual([[expect.any(String), expect.objectContaining({ resource, id: "task" })]]);
+      await mutate({ id: "task", operation: "merge", title: "Settled" });
+      await expect(find("Settled")).resolves.toEqual(["task"]);
+    });
+  });
+
+  describe("records a delete writes through its relations", () => {
+    const openWithComments = async (policy: "cascade" | "setNull") => {
+      const opened = await open({ serverSchema: withComments(policy) });
+      await opened.seed("task");
+      for (const id of ["one", "two"]) {
+        const { body } = await opened.post("mutation", {
+          resource: childResource, id, operation: "insert", version: 1, record: { title: `Comment ${id}`, taskId: "task" },
+        });
+        expect(body.result.ok).toBe(true);
+      }
+      await expect(opened.find("Comment", childResource)).resolves.toEqual(["one", "two"]);
+      opened.updateIndices.mockClear();
+      const removeTask = async (atomic: boolean) => {
+        const removal = (target: string, id: string) => ({ resource: target, id, operation: "delete", version: 1 });
+        const { body } = await opened.post("transact", {
+          atomic, steps: [...(policy === "cascade" ? [removal(childResource, "one")] : []), removal(resource, "task")],
+        });
+        expect(body.result.ok).toBe(true);
+        return opened.updates().filter((update) => update.resource === childResource)
+          .sort((a, b) => String(a.records[0]!.id).localeCompare(String(b.records[0]!.id)));
+      };
+      return { ...opened, removeTask };
+    };
+
+    it.each([true, false])("removes each child once with its parent (atomic: %s)", async (atomic) => {
+      const { find, removeTask, updates } = await openWithComments("cascade");
+      expect(await removeTask(atomic)).toMatchObject([
+        { operation: "delete", records: [{ id: "one" }], revisions: { one: 2 } },
+        { operation: "delete", records: [{ id: "two" }], revisions: { two: 2 } },
+      ]);
+      expect(updates()).toHaveLength(3);
+      await expect(find("Comment", childResource)).resolves.toEqual([]);
+      await expect(find("Seed task")).resolves.toEqual([]);
+    });
+
+    it.each([true, false])("sends each detached child once with its stored row (atomic: %s)", async (atomic) => {
+      const { removeTask, updates } = await openWithComments("setNull");
+      expect(await removeTask(atomic)).toMatchObject([
+        { operation: "upsert", records: [{ id: "one", taskId: null }], revisions: { one: 2 } },
+        { operation: "upsert", records: [{ id: "two", taskId: null }], revisions: { two: 2 } },
+      ]);
+      expect(updates()).toHaveLength(3);
+    });
+  });
+
+  describe("when a stored write cannot raise its revision", () => {
+    const openWithoutRaises = async (revisions: boolean) => {
+      const opened = await open({ revisions });
+      await opened.seed("task");
+      opened.db.capabilities.transactions.supported = false;
+      const update = opened.db.internal.update.bind(opened.db.internal);
+      const raises = vi.spyOn(opened.db.internal, "update").mockImplementation(async (table, where, data) => {
+        if (table === REVISIONS_TABLE) throw new Error("Test revision update failure");
+        return update(table, where, data);
+      });
+      return { ...opened, raises };
+    };
+
+    it.each([
+      { revisions: true, operation: "merge", title: "Edited", matches: ["task"] },
+      { revisions: false, operation: "merge", title: "Edited", matches: ["task"] },
+      { revisions: true, operation: "delete", title: undefined, matches: [] },
+      { revisions: false, operation: "delete", title: undefined, matches: [] },
+    ])("sends a stored $operation without the revision before it (revisions: $revisions)", async (
+      { revisions, operation, title, matches },
+    ) => {
+      const { find, transact, updates } = await openWithoutRaises(revisions);
+      const { body } = await transact([{ id: "task", operation, title }], false);
+
+      expect(body.result.results).toMatchObject([{ ok: false, error: { code: "INTERNAL" } }]);
+      expect(updates()).toHaveLength(1);
+      expect(updates()[0]).not.toHaveProperty("revisions");
+      expect(updates()[0]!.records[0]).not.toHaveProperty("revision");
+      await expect(find("Seed task")).resolves.toEqual([]);
+      await expect(find("Edited")).resolves.toEqual(matches);
+    });
+
+    it("ends at a newer edit when the update without a revision arrives late", async () => {
+      const { find, holdNextUpdate, mutate, raises, transact, whileHeld } = await openWithoutRaises(true);
+      const hold = holdNextUpdate();
+      const pending = transact([{ id: "task", operation: "merge", title: "Edited" }], false);
+      await whileHeld(pending, hold, async () => {
+        raises.mockRestore();
+        expect(await mutate({ id: "task", operation: "merge", title: "Newest" })).toBe(2);
+      });
+      await pending;
+      await expect(find("Edited")).resolves.toEqual([]);
+      await expect(find("Newest")).resolves.toEqual(["task"]);
     });
   });
 });
