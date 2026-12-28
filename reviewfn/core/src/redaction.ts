@@ -18,13 +18,38 @@ const credentialFlag = /(?:--(?!(?:no|skip)-)|-)(?:[a-z0-9]+[-_.])*(?:(?:access[
 // In a shell command or a sentence the flag can follow an opening quote or bracket, and its name can end with a quote.
 const flagCredentialPattern = new RegExp(String.raw`(?:^|(?<=[\s"'\x60([{]))${credentialFlag.source}(?:\\*["'])?([ \t]+)(?=\S)`, "gi");
 const standaloneCredentialFlag = new RegExp(`^${credentialFlag.source}$`, "i");
+const jsonEscapes: Readonly<Record<string, string>> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 const fullyRedactedValue = /^(?:\s*\[REDACTED\])+$/;
 const skCredentialPattern = /\bsk-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
 const MAX_DISPLAY_SPANS = 65_536;
 
-export function collectSecrets(environment: NodeJS.ProcessEnv, explicit: readonly string[] = []): string[] {
-  const values = Object.entries(environment).filter(([key, value]) => keyPattern.test(key) && Boolean(value)).map(([, value]) => value as string);
+// The line rules below add to the patterns above. Both read the original text, and every place either one finds is hidden.
+const lineNames = String.raw`(?:password|passwd|passphrase|credentials|secret(?:[-_ ]?key)?|(?:private|access|api)[-_ ]?key|token|authorization|cookie)`;
+const runSecretNames = new RegExp(lineNames, "i");
+const lineFlagNames = lineNames.replaceAll("[-_ ]", "[-_]");
+const lineAssignment = new RegExp(String.raw`(?:\b|(?<=_))[a-z0-9]*${lineNames}[ \t]*[:=][ \t]*`, "gi");
+const lineFlag = new RegExp(String.raw`(?:--(?!(?:no|skip)-)|-(?!-))[a-z0-9._-]*${lineFlagNames}`);
+const lineFlagValue = new RegExp(String.raw`(?:^|(?<=[\s"'\x60([{]))${lineFlag.source}(?:\\*["'])?([ \t]+)(?=\S)`, "gi");
+const standaloneLineFlag = new RegExp(`^${lineFlag.source}$`, "i");
+const lineHeader = /(?:authorization|cookie)[ \t]*[:=][ \t]*(?=\S)/gi;
+const lineAuthScheme = /((?:\b|(?<=_))[a-z0-9]*authorization[ \t]*[:=][ \t]*)[\w-]+[ \t]+(?=\S)/gi;
+const quotedName = new RegExp(String.raw`${lineNames}\\*["'][ \t]*:`, "i");
+const opensDeeperLines = new RegExp(`(?:^|[{[]|${quotedName.source})$`, "i");
+// A value that is not a port is a password up to the last @ of the address, because it can contain an @ or a / itself.
+const addressPassword = /((?<=[a-z0-9+.-]):\/\/(?!\[)[^:/\s?#"<>]*:)(?!\d*[/?#]|\d+[<>])(?:(?!:\/\/)[^\s"])+(?=@)/gi;
+
+function matchingValues(environment: NodeJS.ProcessEnv, names: RegExp, explicit: readonly string[]): string[] {
+  const values = Object.entries(environment).filter(([key, value]) => names.test(key) && Boolean(value)).map(([, value]) => value as string);
   return [...new Set([...explicit, ...values])].filter((value) => value.length >= 4).sort((a, b) => b.length - a.length);
+}
+
+export function collectSecrets(environment: NodeJS.ProcessEnv, explicit: readonly string[] = []): string[] {
+  return matchingValues(environment, keyPattern, explicit);
+}
+
+/** Environment values under any credential name of the line rules, to hide in test output, gate logs and gate displays. */
+export function collectRunSecrets(environment: NodeJS.ProcessEnv): string[] {
+  return matchingValues(environment, runSecretNames, []);
 }
 
 export function redactText(input: string, secrets: readonly string[]): string {
@@ -101,59 +126,143 @@ function* displaySpanCandidates(
   input: string,
   secrets: readonly string[],
   argvEnds?: readonly number[],
-  retainedLog = false,
 ): Generator<RedactionSpan> {
   for (const match of input.matchAll(displayCredentialPattern)) {
     const start = match.index + match[0].length;
     yield { start, end: start + match[1].length, prefixSpace: true };
   }
-  // Keep retained diagnostics on the existing Bearer/token and sk- rules plus explicit
-  // secrets. Log echoes in other forms remain as on dev unless listed as secrets (REV-9).
-  if (!retainedLog) {
-    yield* credentialValueSpans(input, credentialAssignment, false, argvEnds);
-    yield* credentialValueSpans(input, flagCredentialPattern, true, argvEnds);
-    if (argvEnds) {
-      let argIndex = 0;
-      for (const match of input.matchAll(authSchemePattern)) {
-        const valueStart = match.index + match[0].length;
-        // For argv, finish the header at the end of the argument carrying the value.
-        while (argvEnds[argIndex] <= valueStart) argIndex += 1;
-        yield { start: match.index + match[1].length, end: argvEnds[argIndex], prefixSpace: false };
-      }
-    } else {
-      for (const pattern of [authHeaderCredentialPattern, cookieHeaderCredentialPattern]) {
-        for (const match of input.matchAll(pattern)) {
-          yield { start: match.index + match[1].length, end: match.index + match[0].length, prefixSpace: false };
-        }
+  yield* credentialValueSpans(input, credentialAssignment, false, argvEnds);
+  yield* credentialValueSpans(input, flagCredentialPattern, true, argvEnds);
+  if (argvEnds) {
+    yield* authSchemeSpans(input, authSchemePattern, argvEnds);
+  } else {
+    for (const pattern of [authHeaderCredentialPattern, cookieHeaderCredentialPattern]) {
+      for (const match of input.matchAll(pattern)) {
+        yield { start: match.index + match[1].length, end: match.index + match[0].length, prefixSpace: false };
       }
     }
   }
   for (const match of input.matchAll(skCredentialPattern)) {
     yield { start: match.index, end: match.index + match[0].length, prefixSpace: false };
   }
-  for (const secret of [...new Set(Array.isArray(secrets) ? secrets : [])].filter((s): s is string => typeof s === "string" && s.length > 0)) {
-    let start = input.indexOf(secret);
-    while (start !== -1) {
-      let end = start + secret.length;
-      let next = input.indexOf(secret, start + 1);
-      // Merge successive overlaps before allocating a span for this run.
-      while (next !== -1 && next < end) {
-        end = next + secret.length;
-        next = input.indexOf(secret, next + 1);
+  for (const secret of explicitSecrets(secrets)) yield* secretSpans(input, secret);
+}
+
+function explicitSecrets(secrets: readonly string[]): string[] {
+  return [...new Set(Array.isArray(secrets) ? secrets : [])].filter((s): s is string => typeof s === "string" && s.length > 0);
+}
+
+function* secretSpans(input: string, secret: string): Generator<RedactionSpan> {
+  let start = input.indexOf(secret);
+  while (start !== -1) {
+    let end = start + secret.length;
+    let next = input.indexOf(secret, start + 1);
+    // Merge successive overlaps before allocating a span for this run.
+    while (next !== -1 && next < end) {
+      end = next + secret.length;
+      next = input.indexOf(secret, next + 1);
+    }
+    yield { start, end, prefixSpace: false };
+    start = next;
+  }
+}
+
+function* authSchemeSpans(input: string, pattern: RegExp, argvEnds: readonly number[]): Generator<RedactionSpan> {
+  let argIndex = 0;
+  for (const match of input.matchAll(pattern)) {
+    const valueStart = match.index + match[0].length;
+    // For argv, finish the header at the end of the argument carrying the value.
+    while (argvEnds[argIndex] <= valueStart) argIndex += 1;
+    yield { start: match.index + match[1].length, end: argvEnds[argIndex], prefixSpace: false };
+  }
+}
+
+/** The credential forms that are hidden line by line, and the known values that a log repeats with JSON escapes. */
+function* lineSpanCandidates(input: string, secrets: readonly string[], argvEnds?: readonly number[]): Generator<RedactionSpan> {
+  yield* quotedNameSpans(input);
+  yield* credentialValueSpans(input, lineAssignment, false, argvEnds);
+  yield* credentialValueSpans(input, lineFlagValue, true, argvEnds);
+  if (argvEnds) {
+    yield* authSchemeSpans(input, lineAuthScheme, argvEnds);
+  } else {
+    for (const line of input.matchAll(/[^\r\n]+/g)) {
+      const header = line[0].matchAll(lineHeader).next().value;
+      if (header) yield { start: line.index + header.index + header[0].length, end: line.index + line[0].length, prefixSpace: false };
+    }
+  }
+  for (const match of input.matchAll(addressPassword)) {
+    yield { start: match.index + match[1].length, end: match.index + match[0].length, prefixSpace: false };
+  }
+  yield* escapedSecretSpans(input, explicitSecrets(secrets));
+}
+
+/**
+ * A credential name that ends in a quote and a colon hides the rest of its line. When the value starts on the next line,
+ * the lines that are indented deeper are hidden too. Only the indentation is compared.
+ */
+function* quotedNameSpans(input: string): Generator<RedactionSpan> {
+  let deeper: { indent: number; start: number; end: number } | undefined;
+  for (const { index, 1: indent, 2: content } of input.matchAll(/([ \t]*)([^\r\n]*)(?:\r\n?|\n|$)/g)) {
+    const contentStart = index + indent.length;
+    const end = contentStart + content.length;
+    if (deeper) {
+      if (!content) continue;
+      if (indent.length > deeper.indent) {
+        deeper.end = end;
+        continue;
       }
-      yield { start, end, prefixSpace: false };
-      start = next;
+      if (deeper.end > deeper.start) yield { ...deeper, prefixSpace: false };
+      deeper = undefined;
+    }
+    const name = quotedName.exec(content);
+    if (!name) continue;
+    const value = content.slice(name.index + name[0].length);
+    const start = end - value.trimStart().length;
+    if (opensDeeperLines.test(value.trim())) deeper = { indent: indent.length, start, end };
+    else yield { start, end, prefixSpace: false };
+  }
+  if (deeper && deeper.end > deeper.start) yield { ...deeper, prefixSpace: false };
+}
+
+/** Resolve JSON escapes up to twice, for JSON inside JSON, and map each found value back to its place in the original. */
+function* escapedSecretSpans(input: string, secrets: readonly string[]): Generator<RedactionSpan> {
+  let text = input;
+  let places: Uint32Array | undefined;
+  for (let level = 0; level < 2 && secrets.length && text.includes("\\"); level += 1) {
+    const decoded: string[] = [];
+    const next = new Uint32Array(text.length + 1);
+    let length = 0;
+    let cursor = 0;
+    const copyUntil = (end: number) => {
+      decoded.push(text.slice(cursor, end));
+      for (; cursor < end; cursor += 1) next[length++] = places ? places[cursor] : cursor;
+    };
+    for (const match of text.matchAll(/\\(?:u([\da-f]{4})|([^\r\n]))/gi)) {
+      copyUntil(match.index);
+      decoded.push(match[1] ? String.fromCharCode(Number.parseInt(match[1], 16)) : jsonEscapes[match[2]] ?? match[2]);
+      next[length++] = places ? places[cursor] : cursor;
+      cursor += match[0].length;
+    }
+    copyUntil(text.length);
+    next[length] = input.length;
+    text = decoded.join("");
+    places = next;
+    for (const secret of secrets) {
+      for (const span of secretSpans(text, secret)) yield { ...span, start: next[span.start], end: next[span.end] };
     }
   }
 }
 
-/** Collect the spans to mask, or nothing when there are more than the limit. */
-function boundedSpans(input: string, secrets: readonly string[], argvEnds?: readonly number[], retainedLog?: boolean): RedactionSpan[] | undefined {
+/** Collect the spans to mask, or nothing when the patterns or the line rules find more than the limit. */
+function boundedSpans(input: string, secrets: readonly string[], argvEnds?: readonly number[]): RedactionSpan[] | undefined {
   const spans: RedactionSpan[] = [];
-  for (const span of displaySpanCandidates(input, secrets, argvEnds, retainedLog)) {
-    // Fail closed before sparse matches can build a large array or expand the output.
-    if (spans.length === MAX_DISPLAY_SPANS) return undefined;
-    spans.push(span);
+  for (const candidates of [displaySpanCandidates, lineSpanCandidates]) {
+    const limit = spans.length + MAX_DISPLAY_SPANS;
+    for (const span of candidates(input, secrets, argvEnds)) {
+      // Fail closed before sparse matches can build a large array or expand the output.
+      if (spans.length === limit) return undefined;
+      spans.push(span);
+    }
   }
   return spans;
 }
@@ -193,9 +302,9 @@ export function redactDisplayText(input: string, secrets: readonly string[] = []
   return maskSpans(input, displaySpans(input, secrets));
 }
 
-/** Redact a retained log using the narrower credential rules. A log with too many places to mask has no usable result. */
+/** Redact a retained log by the rules of display text. A log with too many places to mask has no usable result. */
 export function redactRetainedLog(input: string, secrets: readonly string[] = []): string | undefined {
-  const spans = boundedSpans(input, secrets, undefined, true);
+  const spans = boundedSpans(input, secrets);
   return spans && maskSpans(input, spans);
 }
 
@@ -214,25 +323,29 @@ export function redactArgv(argv: readonly string[], secrets: readonly string[] =
   const argumentsForDisplay = argv.map((part, index) => {
     const localSpans = displaySpans(part, secrets);
     // Literal argv gives the value an end even when it contains spaces or quotes.
-    const assignment = part.matchAll(credentialAssignment).next().value;
-    const start = assignment ? assignment.index + assignment[0].length : part.length;
-    if (start < part.length) {
-      localSpans.push({ start, end: part.length, prefixSpace: false });
-      spans.push({ start: ends[index] - part.length + start, end: ends[index], prefixSpace: false });
-    } else if (assignment && argv[index + 1]?.length) {
-      spans.push({ start: ends[index] + 1, end: ends[index + 1], prefixSpace: false });
+    for (const pattern of [credentialAssignment, lineAssignment]) {
+      const assignment = part.matchAll(pattern).next().value;
+      const start = assignment ? assignment.index + assignment[0].length : part.length;
+      if (start < part.length) {
+        localSpans.push({ start, end: part.length, prefixSpace: false });
+        spans.push({ start: ends[index] - part.length + start, end: ends[index], prefixSpace: false });
+      } else if (assignment && argv[index + 1]?.length) {
+        spans.push({ start: ends[index] + 1, end: ends[index + 1], prefixSpace: false });
+      }
     }
     return maskSpans(part, localSpans);
   });
   let boundaryMasked = false;
   for (let i = 0; i < argv.length - 1; i += 1) {
-    if (!standaloneCredentialFlag.test(argv[i]) || argv[i + 1].length === 0) continue;
-    const pairRedacted = redactDisplayText(`${argv[i]} ${argv[i + 1]}`, secrets);
-    const tail = pairRedacted.startsWith(argv[i]) ? pairRedacted.slice(argv[i].length) : "";
-    if (!fullyRedactedValue.test(tail)) {
-      spans.push({ start: ends[i], end: ends[i + 1], prefixSpace: true });
-      boundaryMasked = true;
-    }
+    if (![standaloneCredentialFlag, standaloneLineFlag].some(flag => flag.test(argv[i])) || argv[i + 1].length === 0) continue;
+    const pair = `${argv[i]} ${argv[i + 1]}`;
+    // The text form of the pair can hide more than the command form, so both have to hide the whole argument.
+    const [textHidden, commandHidden] = [undefined, [argv[i].length, pair.length]].map(pairEnds => {
+      const redacted = maskSpans(pair, displaySpans(pair, secrets, pairEnds));
+      return redacted.startsWith(argv[i]) && fullyRedactedValue.test(redacted.slice(argv[i].length));
+    });
+    if (!textHidden || !commandHidden) spans.push({ start: ends[i], end: ends[i + 1], prefixSpace: true });
+    if (!textHidden) boundaryMasked = true;
   }
   const line = maskSpans(joined, spans);
   return !boundaryMasked && argumentsForDisplay.join(" ") === line ? argumentsForDisplay : [line];

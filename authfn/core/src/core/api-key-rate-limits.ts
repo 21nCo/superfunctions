@@ -118,7 +118,7 @@ export function readApiKeyRateLimitStatus(status: ApiKeyRateLimitStatus): ApiKey
 }
 
 /** As `toISOString` writes it, so that a day that does not exist is not taken for the next one. */
-function isIsoTime(value: unknown): value is string {
+export function isIsoTime(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const time = new Date(value);
   return Number.isFinite(time.getTime()) && time.toISOString() === value;
