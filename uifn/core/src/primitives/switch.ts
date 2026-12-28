@@ -1,6 +1,5 @@
 import { createStateChannel } from '../internal/runtime/state-channel';
 import { createUIFnError, type UIFnError } from '../errors';
-import { K } from '../aria/keys';
 import { createControlledValue } from '../internal/runtime/controlled';
 import { type ChangeMeta } from './shared';
 
@@ -9,6 +8,7 @@ export interface SwitchProps {
   defaultChecked?: boolean;
   required?: boolean;
   disabled?: boolean;
+  readOnly?: boolean;
   name?: string;
   value?: string;
   onCheckedChange?: (checked: boolean) => void;
@@ -55,7 +55,6 @@ function getFormValue(name: string | undefined, value: string, checked: boolean)
 }
 
 export function createSwitchRuntime(props: SwitchProps): SwitchRuntime {
-  const initialChecked = props.checked ?? props.defaultChecked ?? false;
   const disabled = props.disabled ?? false;
   const required = props.required ?? false;
   const value = props.value ?? 'on';
@@ -100,7 +99,7 @@ export function createSwitchRuntime(props: SwitchProps): SwitchRuntime {
   const ensureEnabled = (): boolean => {
     const state = store.getState();
     if (!state.disabled) {
-      return true;
+      return !props.readOnly;
     }
 
     store.patchState({
@@ -147,24 +146,8 @@ export function createSwitchRuntime(props: SwitchProps): SwitchRuntime {
         inputModality: 'pointer',
       });
     },
-    handleKeyDown(key) {
-      if (key !== K.SPACE) {
-        return;
-      }
-
-      if (!ensureEnabled()) {
-        return;
-      }
-
-      const state = store.getState();
-      const nextChecked = !state.checked;
-      emitChecked(nextChecked, {
-        source: 'user',
-        reason: 'keyboard-toggle',
-        previousValue: state.checked,
-        nextValue: nextChecked,
-        inputModality: 'keyboard',
-      });
+    handleKeyDown() {
+      // The control is a button. Its native click activates both Space and Enter.
     },
     syncChecked(checked) {
       const state = store.getState();

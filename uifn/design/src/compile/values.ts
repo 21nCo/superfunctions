@@ -73,7 +73,6 @@ const COMPONENT_TYPES: Record<string, string | null> = {
   'pin-input.otp': null,
   'progress.indeterminate': null,
   'select.items': 'readonly (SelectOption | string)[]',
-  'switch.readOnly': null,
   'tags-input.allowDuplicates': null,
   'tags-input.max': null,
   'toast.messages': 'toast-messages',

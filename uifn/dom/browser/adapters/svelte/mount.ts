@@ -11,11 +11,13 @@ import TextValueScenario from './TextValueScenario.svelte';
 import TypeaheadScenario from './TypeaheadScenario.svelte';
 import ToolbarScenario from './ToolbarScenario.svelte';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
+import ComposedChoicesScenario from './ComposedChoicesScenario.svelte';
 import ModalBackgroundScenario from './ModalBackgroundScenario.svelte';
 import { PORTAL_SCENARIOS } from '../portal-containers';
 import PortalContainersScenario from './PortalContainersScenario.svelte';
 
 const scenarios: Record<string, Component> = {
+  'composed-choices': ComposedChoicesScenario,
   'composed-menu': ComposedMenuScenario,
   'form-controls': FormControlsScenario,
   'long-popups': LongPopupsScenario,

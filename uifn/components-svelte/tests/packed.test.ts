@@ -70,7 +70,7 @@ describe('packed @uifn/components-svelte', () => {
 
   it('imports and server-renders a composed component from the packed files', async () => {
     const entry = await import(/* @vite-ignore */ pathToFileURL(path.join(installed, 'dist', 'composed', 'index.js')).href) as typeof import('../src/composed/index.js');
-    expect(Object.keys(entry).sort()).toEqual(['Checkbox', 'Combobox', 'Dialog', 'FileUpload', 'Menu', 'RadioGroup', 'Select', 'Tabs', 'Tooltip']);
+    expect(Object.keys(entry).sort()).toEqual(['Checkbox', 'Combobox', 'Dialog', 'FileUpload', 'Menu', 'RadioGroup', 'SegmentGroup', 'Select', 'Switch', 'Tabs', 'Tooltip']);
     const { render } = await import('svelte/server');
     const { body } = render(entry.Select, { props: { items: [{ value: 'one', label: 'One' }], value: 'one', label: 'Pick' } });
     const trigger = /<button\b[^>]*data-uifn-part="trigger"[^>]*>([\s\S]*?)<\/button>/.exec(body);
