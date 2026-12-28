@@ -999,6 +999,10 @@ export interface BillFnConfig {
      */
     isPriceEligible?: (input: BillFnPriceEligibilityInput) => Promise<boolean> | boolean;
   };
+  subscriptions?: {
+    /** Lets callers of POST <basePath>/subscriptions/change set prorationBehavior. Defaults to false. */
+    allowCustomerProration?: boolean;
+  };
   /**
    * Receives BillFn's lifecycle events. With a handler, every lifecycle event
    * is first stored in the `lifecycleEvents` outbox, then delivered at least
