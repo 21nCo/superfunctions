@@ -34,7 +34,9 @@ export interface McpCallResultLike {
  * The commander command methods the generator uses. Pass your commander `Command` (the program, or a subcommand to
  * nest the generated commands under); cliFn keeps commander out of its dependencies.
  */
-export type McpProgram = OpenApiProgram;
+export type McpProgram = OpenApiProgram & {
+  error?(message: string, options: { code: string; exitCode: number }): void;
+};
 
 /** The standard input `--input -` reads from. */
 export type McpInput = BodyInput;
@@ -267,6 +269,17 @@ async function runTool(
   const given = readOptions(plan.options, values);
   const operands = command.args?.length ?? 0;
   resetOptions(command, plan.options);
+  for (const { flag, kind, property } of plan.options.options) {
+    if (kind !== "json" || !Object.hasOwn(given.flags, property)) continue;
+    try {
+      given.flags[property] = JSON.parse(given.flags[property] as string) as unknown;
+    } catch {
+      const message = `Expected a JSON value for --${flag}.`;
+      const options = { code: "commander.invalidArgument", exitCode: 1 };
+      command.error?.(message, options);
+      throw Object.assign(new Error(message), options);
+    }
+  }
 
   const failure: { thrown: boolean; error: unknown } = { thrown: false, error: undefined };
   const exitCode = await runAction(
@@ -323,7 +336,7 @@ export function commandsFromMcpRegistry<TProgram extends McpProgram>(
   const include = options.include ?? (() => true);
   const naming = options.naming ?? ((tool: McpToolLike) => kebabCase(tool.name));
   const claimed = ancestorFlags(options.program);
-  for (const flag of helpSpellings(options.program).flags) claimed.add(flag);
+  for (const flag of helpSpellings(options.program, false).flags) claimed.add(flag);
   const plans = registry
     .listTools()
     .filter((tool) => include(tool))

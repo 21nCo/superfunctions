@@ -63,6 +63,7 @@ interface HarnessOptions {
   cwd?: string;
   storeOptionsAsProperties?: boolean;
   configure?: (program: Command) => void;
+  mount?: (program: Command) => Command;
   generator?: Partial<Pick<CommandsFromMcpRegistryOptions<Command>, "include" | "naming" | "writeImage">>;
 }
 
@@ -84,7 +85,10 @@ function harness(options: HarnessOptions = {}): Harness {
   const calls: Harness["calls"] = [];
   const stdout: string[] = [];
   const stderr: string[] = [];
-  const program = demoProgram(options.storeOptionsAsProperties);
+  const root = demoProgram(options.storeOptionsAsProperties).configureOutput({
+    writeErr: (text) => stderr.push(text),
+  });
+  const program = options.mount?.(root) ?? root;
   options.configure?.(program);
   const commands = commandsFromMcpRegistry(
     { listTools: () => options.tools ?? [SEARCH, DELETE] },
@@ -106,7 +110,7 @@ function harness(options: HarnessOptions = {}): Harness {
   );
   const run = async (...words: string[]): Promise<number> => {
     process.exitCode = undefined;
-    await program.parseAsync(words, { from: "user" });
+    await root.parseAsync(program === root ? words : [program.name(), ...words], { from: "user" });
     const code = Number(process.exitCode ?? 0);
     process.exitCode = undefined;
     return code;
@@ -167,12 +171,13 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     expect(program.commands).toEqual([]);
   });
 
-  it("keeps inherited help spellings available when a tool property has the same name", async () => {
+  it.each([false, true])("keeps the effective help spellings available (nested mount: %s)", async (nested) => {
     const h = harness({
       tools: [{
         ...DELETE,
         inputSchema: { type: "object", properties: { usage: { type: "string" } }, required: ["usage"] },
       }],
+      mount: nested ? (root) => root.helpOption("-h, --input").command("tools") : undefined,
       configure: (program) => { program.helpOption("-h, --usage"); },
     });
     expect(await h.refused("delete-item", "--usage")).toBe("commander.helpDisplayed");
@@ -268,6 +273,18 @@ describe("commandsFromMcpRegistry: commands and options", () => {
   ])("has commander refuse a value that is not %s", async (_label, words) => {
     const h = harness();
     expect(await h.refused("search-items", "--query", "x", ...words)).toBe("commander.invalidArgument");
+    expect(h.calls).toEqual([]);
+  });
+
+  it("keeps malformed JSON flag values out of the error", async () => {
+    const h = harness();
+    const value = '{"token":"test-secret-value"';
+    const run = h.run("search-items", "--query", "x", "--filter", value);
+    await expect(run).rejects.toMatchObject({
+      code: "commander.invalidArgument",
+      message: "Expected a JSON value for --filter.",
+    });
+    expect(h.stderr.join("")).toBe("Expected a JSON value for --filter.\n");
     expect(h.calls).toEqual([]);
   });
 

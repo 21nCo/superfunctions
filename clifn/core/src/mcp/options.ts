@@ -145,12 +145,7 @@ function invalidValue(message: string): Error {
 
 function parseValue(option: ToolOption, text: string): unknown {
   if (option.kind === "json") {
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      // The text is not repeated: it may hold a secret.
-      throw invalidValue("Expected a JSON value.");
-    }
+    return text;
   }
   if (option.kind === "boolean" && text !== "true" && text !== "false") {
     throw invalidValue(`Expected true or false, got ${JSON.stringify(text)}.`);

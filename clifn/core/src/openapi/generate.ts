@@ -1738,10 +1738,11 @@ function rejectOptionPropertyConflicts(program: OpenApiProgram, plans: readonly 
  * command above it (`helpOption`), and the name and aliases of the help command `program` passes to the groups it
  * creates, which pass it to their verbs (`helpCommand`). `--help` and `help` stay reserved whatever the host says.
  */
-export function helpSpellings(program: OpenApiProgram): { flags: Set<string>; names: Set<string> } {
+export function helpSpellings(program: OpenApiProgram, includeAncestors = true): { flags: Set<string>; names: Set<string> } {
   const flags = new Set<string>();
   const visited = new Set<OpenApiProgramAncestor>();
-  for (let command: OpenApiProgramAncestor | null | undefined = program; command && !visited.has(command); command = command.parent) {
+  for (let command: OpenApiProgramAncestor | null | undefined = program; command && !visited.has(command);
+    command = includeAncestors ? command.parent : undefined) {
     visited.add(command);
     const option = (command as { _helpOption?: unknown })._helpOption;
     if (!isObject(option)) {
