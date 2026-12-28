@@ -151,7 +151,7 @@ do {
 } while (after);
 ```
 
-It walks current file versions in `fileId` order whose type is one of `mimeTypes` (default `['image/svg+xml']`, matched ignoring case and parameters). It skips a version that already has a `render-full` artifact of an inline-safe raster type (the marker the SVG processor writes) or that no configured processor supports, and triggers processing for the rest. A type whose processors write no `render-full` artifact, such as `image/png` with the thumbnail processor, is processed again on every call. With a queue, `triggered` counts jobs enqueued: the consumer acknowledges a job whose idempotency key (the version and its processor names) already completed as a duplicate, so a processor that gains `render-full` without changing its name does not run again for versions it already processed. With a queue configured it enqueues a job with the usual idempotency key; without one it runs each version's processors to completion before moving on, so it never starts background work. `limit` (default 100, at most 1000) caps the versions handled per call; a call also stops after reading ten times that many files, so it can return fewer with a cursor. It returns `{ triggered, skipped, failed, next }`; pass `next` back as `after` until it is `null`.
+It walks current file versions in `fileId` order whose type is one of `mimeTypes` (default `['image/svg+xml']`, matched ignoring case and parameters). It skips a version that already has a `render-full` artifact of an inline-safe raster type (the marker the SVG processor writes) or that no configured processor supports, counts one deleted during its run as skipped, and triggers processing for the rest. A type whose processors write no `render-full` artifact, such as `image/png` with the thumbnail processor, is processed again on every call. With a queue, `triggered` counts jobs enqueued: the consumer acknowledges a job whose idempotency key (the version and its processor names) already completed as a duplicate, so a processor that gains `render-full` without changing its name does not run again for versions it already processed. With a queue configured it enqueues a job with the usual idempotency key; without one it runs each version's processors to completion before moving on, so it never starts background work. `limit` (default 100, at most 1000) caps the versions handled per call; a call also stops after reading ten times that many files, so it can return fewer with a cursor. It returns `{ triggered, skipped, failed, next }`; pass `next` back as `after` until it is `null`.
 
 The operation changes no file, version or original object, and is safe to stop and re-run: a version processed by an earlier run is skipped, and two runs over the same versions leave one set of artifacts. With processing disabled it returns zero counts. It throws if the database adapter returns rows at or before the cursor, rather than reporting an unfinished walk as done.
 
@@ -164,7 +164,22 @@ The operation changes no file, version or original object, and is safe to stop a
 | `GET /proxy/files/:fileId/artifacts/:artifactId/download` | Proxy-mode download. |
 | `POST /:fileId/process` | Manually trigger processors (re-process / lazy mode). |
 
-With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. FileFn has no per-request option to re-run processors that already finished for a version. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
+With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. To re-run processors that already finished for a version, send `{ "force": true }`: it needs write access to the file, runs every processor that supports the version's type again, and replaces client-supplied artifacts of the kinds they emit. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
+
+A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out while the service's getters authorized that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A wrapper that rebuilds the trigger and sends it later on its own is not bound to the request: use `deferProcessing(service, input, ctx)` with FileFn's own processing service, called before the wrapper's own `triggerProcessing` returns. It returns a function that starts exactly that run once. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function works only inside the same process and cannot be serialized or stored; for work that leaves the process, configure FileFn's own queue (`flowFn`).
+
+```ts
+import { deferProcessing } from '@filefn/server';
+
+const service = {
+  ...processing,
+  async triggerProcessing(input, ctx) {
+    const start = deferProcessing(processing, input, ctx);
+    worker.push(start); // your own in-process worker calls start() later
+    return { enqueued: false };
+  },
+};
+```
 
 ## Events
 
