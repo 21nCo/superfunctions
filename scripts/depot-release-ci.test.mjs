@@ -473,6 +473,7 @@ test('matrix results require exactly the planned completion reports for the curr
     assert.ok(planJob.includes('report_set: ${{ steps.report-set.outputs.id }}'));
     assert.ok(stepOf(planJob, 'Set the completion report ID').includes('crypto.randomUUID()'));
     const javascript = jobBlock(text, 'javascript');
+    assert.match(javascript, /^ {4}name: \$\{\{ matrix\.part\.name \}\}$/m);
     assert.match(javascript, /^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}part: \$\{\{ fromJson\(needs\.plan\.outputs\.js_parts\) \}\}$/m);
     const script = /run: &verify-ci-completion \|\n([\s\S]+)$/.exec(jobBlock(text, 'javascript-result'))[1].replace(/^ {10}/gm, '');
     assert.match(jobBlock(text, 'python-result'), /^ {8}run: \*verify-ci-completion$/m);
@@ -481,6 +482,8 @@ test('matrix results require exactly the planned completion reports for the curr
 
     for (const { job, key, output, run, plans } of matrices) {
       const matrix = jobBlock(text, job);
+      assert.doesNotMatch(matrix, /^ {4}continue-on-error:/m, 'the job itself never swallows a failure');
+      assert.ok(planJob.includes(`\n      ${output}: \${{ steps.plan.outputs.${output} }}\n`), `Plan hands out ${output}`);
       const prefix = `ci-${job}-completion-`;
       const upload = matrix.trimEnd().split(/^ {6}- /m).at(-1);
       assert.match(upload, /^name: Upload the completion report\n {8}uses: actions\/upload-artifact@[a-f0-9]{40} # /);
@@ -501,13 +504,14 @@ test('matrix results require exactly the planned completion reports for the curr
       assert.match(verdict, /if: always\(\)/);
       const expressions = Object.fromEntries([...verdict.matchAll(/^ {10}(\w+): \$\{\{ (.+) \}\}$/gm)]
         .map(([, key, expression]) => [key, expression]));
+      const [, reportKind] = /^ {10}REPORT_KIND: (\S+)$/m.exec(verdict);
 
       const planned = plans[0];
       assert.ok(planned.length > 1);
       const ids = planned.map(({ id }) => id);
       const [first, ...rest] = ids;
       const runCase = (why, {
-        plan = planned, reports = ids, matrixResult = 'success', planResult = 'success',
+        plan = planned, planList = JSON.stringify(plan), reports = ids, matrixResult = 'success', planResult = 'success',
         selected = true, downloadResult = 'success', reportSet = firstSet, artifactSet = reportSet,
         badReport, unreadable, expected = false, mcpfnOnly = false,
       } = {}) => {
@@ -524,11 +528,11 @@ test('matrix results require exactly the planned completion reports for the curr
           const context = {
             steps: { 'completion-download': { outcome: downloadResult } },
             needs: {
-              plan: { result: planResult, outputs: { report_set: reportSet, [output]: JSON.stringify(plan), [run]: String(selected), mcpfn_only: String(mcpfnOnly) } },
+              plan: { result: planResult, outputs: { report_set: reportSet, [output]: planList, [run]: String(selected), mcpfn_only: String(mcpfnOnly) } },
               [job]: { result: matrixResult },
             },
           };
-          const env = { ...process.env, RUNNER_TEMP: dir, REPORT_KIND: job, CHECKS_LABEL: job };
+          const env = { ...process.env, RUNNER_TEMP: dir, REPORT_KIND: reportKind, CHECKS_LABEL: job };
           for (const [key, expression] of Object.entries(expressions)) env[key] = String(evaluate(expression, context));
           const { status, stderr } = spawnSync('bash', ['-e', '-c', script], { env, encoding: 'utf8' });
           assert.equal(status === 0, expected, `${job}: ${why}\n${stderr}`);
@@ -545,6 +549,7 @@ test('matrix results require exactly the planned completion reports for the curr
       runCase('a report is missing despite matrix success', { reports: rest });
       runCase('a report is unexpected', { reports: [...ids, 'unexpected'] });
       runCase('the selected plan is empty', { plan: [], reports: [] });
+      runCase('there is no list of parts', { planList: '' });
       runCase('a report is unreadable', { unreadable: first });
       runCase('a report is empty or has an invalid ID', { badReport: first });
       runCase('the download failed despite files on disk', { downloadResult: 'failure' });
@@ -553,8 +558,12 @@ test('matrix results require exactly the planned completion reports for the curr
       runCase('a part was cancelled despite reports for every part', { matrixResult: 'cancelled' });
       runCase('a selected matrix was skipped', { matrixResult: 'skipped' });
       runCase('an unselected matrix was skipped', { selected: false, matrixResult: 'skipped', reports: [], expected: true });
+      runCase('an unselected matrix failed', { selected: false, matrixResult: 'failure' });
+      runCase('an unselected matrix succeeded', { selected: false });
       runCase('an McpFn-only change skips this matrix', { mcpfnOnly: true, matrixResult: 'skipped', reports: [], expected: true });
       runCase('Plan failed', { planResult: 'failure', matrixResult: 'skipped', selected: false, reports: [] });
+      runCase('Plan was cancelled', { planResult: 'cancelled', matrixResult: 'skipped', selected: false, reports: [] });
+      runCase('every result is empty', { planResult: '', matrixResult: '', downloadResult: '', selected: '', planList: '', reportSet: '', reports: [] });
       for (const plan of [planned.slice(0, 1), ...plans.slice(1)]) {
         runCase('only one part was selected', { plan, reports: plan.map(({ id }) => id), expected: true });
       }
