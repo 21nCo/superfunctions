@@ -6,6 +6,8 @@ import { compareCodeUnits, entitlementStatus, PRICE_KIND_METADATA_KEY, selectEnt
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
+import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
+import { assertLegacyQuotaResource, assertLimitRefills, catalogRefills, countInPeriod, limitRefill, samePeriod } from './usage-period.js';
 import {
   applyGrants,
   insertGrant,
@@ -99,6 +101,7 @@ import type {
   BillFnUnlinkedWebhookEventReason,
   BillFnUsageLedgerEntry,
   BillFnUsageMeter,
+  BillFnUsageQuota,
   BillFnUsageResponse,
   BillFnUsageResponseData,
   BillFnVerifyCheckoutRequest,
@@ -235,13 +238,21 @@ const DUPLICATE_RECORD_ERROR_CODES = new Set([
   '11000'
 ]);
 
+const MAX_QUOTA_READ_ATTEMPTS = 5;
+
+function nextCalendarMonth(start: string) {
+  const at = new Date(start);
+  return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1)).toISOString();
+}
+
 type ServiceDeps = {
   db: Adapter;
   namespace: string;
   catalog: BillFnCatalog;
   providers: Partial<Record<BillingProviderName, BillFnProviderAdapter>>;
   resolveBillingAccount: BillingAccountResolver;
-  readUsageLimit: (billingAccountId: string, resource: string, requestedResource: string) => Promise<number | null | undefined>;
+  readUsageLimit: ReadUsageLimit;
+  readLimitRefill: ReadLimitRefill;
   now: () => Date;
   generateId: (prefix: string) => string;
   metrics: MetricsEmitter;
@@ -452,6 +463,7 @@ export function assertCheckoutMetadata(metadata: unknown): asserts metadata is B
 }
 
 function createBillFnServiceWithInternals(config: BillFnConfig) {
+  assertLimitRefills(config.catalog);
   const namespace = config.namespace ?? 'billfn';
   const now = config.now ?? (() => new Date());
   const generateId = config.generateId ?? defaultIdFactory;
@@ -466,6 +478,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     providers: config.providers ?? {},
     resolveBillingAccount,
     readUsageLimit,
+    readLimitRefill,
     now,
     generateId,
     metrics,
@@ -532,8 +545,27 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   async function findEffectiveEntitlements(billingAccountId: string) {
     return (await readEntitlements(billingAccountId)).entitlements;
   }
+  /** The refill rule of a meter's stored resource name in the plan the entitlements name. */
+  function entitledRefill(entitlements: BillFnEntitlementSnapshot | null, resource: string) {
+    return entitlements ? limitRefill(resolvePlan(deps.catalog, entitlements.planKey), resource) : undefined;
+  }
+  /** What the meter counts in the current period. Reading it never writes a refill. */
+  function shownUsage(entitlements: BillFnEntitlementSnapshot | null, meter: StoredUsageMeter | null, at = now()) {
+    return countInPeriod(meter, meter ? entitledRefill(entitlements, meter.resource) : undefined, at).current;
+  }
+  async function readLimitRefill(billingAccountId: string, resource: string) {
+    return catalogRefills(deps.catalog, resource)
+      ? entitledRefill(await findEffectiveEntitlements(billingAccountId), resource)
+      : undefined;
+  }
   async function readUsageLimit(billingAccountId: string, resource: string, requestedResource: string) {
     const entitlements = await findEffectiveEntitlements(billingAccountId);
+    return {
+      limit: selectUsageLimit(entitlements, resource, requestedResource),
+      refill: entitledRefill(entitlements, resource)
+    };
+  }
+  function selectUsageLimit(entitlements: BillFnEntitlementSnapshot | null, resource: string, requestedResource: string) {
     const limits = entitlements?.limits ?? {};
     const entitled = entitlements && entitlements.status !== 'inactive';
     // The requested spelling decides, as in `checkQuota`. The stored one can
@@ -548,6 +580,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       Object.hasOwn(plan.limits, resource) || Object.hasOwn(plan.limits, requestedResource)
     );
     return configured ? null : undefined;
+  }
+  /** The limit to use, or null without one. Refuses a resource that neither the entitlements nor any plan lists, as a reservation does. */
+  function requireConfiguredLimit(limit: number | null | undefined) {
+    if (limit === undefined) {
+      throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'resource must resolve to a configured usage scope' });
+    }
+    return limit;
   }
   /** A write's paid snapshot as the account's entitlements (see `applyGrants`). */
   async function withGrants(billingAccountId: string, paid: BillFnEntitlementSnapshot) {
@@ -590,6 +629,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       requestedBytes: number;
       resource?: string;
     }) => {
+      assertLegacyQuotaResource(deps.catalog, input.resource ?? 'storage');
       assertNonNegativeFiniteAmount(input.requestedBytes, 'requestedBytes');
       const subject = {
         principalId: input.principalId,
@@ -608,6 +648,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         };
       }
       const meter = await usageStorage.get({ billingAccountId: billingAccount.id, resource });
+      if (meter) {
+        assertLegacyQuotaResource(deps.catalog, meter.resource);
+      }
       const current = meter?.current ?? 0;
       const limit = entitlements.limits[resource] ?? 0;
       if (!usageFits(current, meter?.reserved ?? 0, input.requestedBytes, limit)) {
@@ -630,6 +673,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       bytes: number;
       resource?: string;
     }) => {
+      assertLegacyQuotaResource(deps.catalog, input.resource ?? 'storage');
       const subject = {
         principalId: input.principalId,
         tenantId: input.tenantId
@@ -646,7 +690,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const meter = billingAccount ? await usageStorage.get({ billingAccountId: billingAccount.id, resource }) : null;
       const entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
       return {
-        current: meter?.current ?? 0,
+        current: shownUsage(entitlements, meter),
         limit: entitlements?.limits[resource] ?? 0
       };
     }
@@ -2233,13 +2277,18 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     async getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse> {
       const resolved = await resolveBillingAccountReference(deps, requireSubject(subject));
       const billingAccount = await getBillingAccountById(deps, resolved.billingAccountId);
-      const entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
+      const readEntitled = async () => billingAccount ? findEffectiveEntitlements(billingAccount.id) : null;
+      // When a limit can refill, the entitlements are read after the meters.
+      const refills = deps.catalog.plans.some((plan) => resource ? limitRefill(plan, resource) : plan.limitRefills);
+      const early = refills ? null : await readEntitled();
       const meters = !billingAccount ? [] : resource
         ? [await usageStorage.get({ billingAccountId: billingAccount.id, resource })]
         : await usageStorage.list(billingAccount.id);
+      const entitlements = refills ? await readEntitled() : early;
+      const at = now();
       const usage = meters.flatMap((meter) => meter ? [{
         resource: meter.resource,
-        current: meter.current,
+        current: shownUsage(entitlements, meter, at),
         limit: entitlements?.limits[meter.resource] ?? 0
       }] : []);
       const response: BillFnUsageResponseData = {
@@ -2247,6 +2296,49 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         usage
       };
       return ok(response);
+    },
+    async getUsageQuota({ subject, resource }: Pick<BillFnRecordUsageInput, 'subject' | 'resource'>): Promise<BillFnUsageQuota | null> {
+      const billingAccount = await findBillingAccountForSubject(deps, requireSubject(subject));
+      if (!billingAccount) {
+        requireConfiguredLimit(selectUsageLimit(null, resource, resource));
+        return null;
+      }
+      const billingAccountId = billingAccount.id;
+      // Limit and rule are the same before and after the meter is read, and the
+      // month does not end in between. Comparing the plan and not the meter lets a
+      // busy meter answer at the first attempt. A plan that changes and changes back
+      // in between goes unnoticed, and so does a hold that expires (see the docs).
+      // As in a reservation, the stored spelling also finds the limit and its rule. It
+      // is known after the first meter read, and both reads compared must use it.
+      let name = resource;
+      let before = await readUsageLimit(billingAccountId, name, resource);
+      for (let attempt = 0; attempt < MAX_QUOTA_READ_ATTEMPTS; attempt += 1) {
+        const since = now();
+        const meter = await usageStorage.get({ billingAccountId, resource });
+        const stored = meter?.resource ?? resource;
+        const after = await readUsageLimit(billingAccountId, stored, resource);
+        if (stored === name && after.limit === before.limit && after.refill === before.refill && samePeriod(since, now())) {
+          const limit = requireConfiguredLimit(after.limit);
+          if (limit === null) {
+            return null;
+          }
+          const { current, periodStart } = countInPeriod(meter, after.refill, since);
+          // Without a new start, the count belongs to the period the row already has.
+          const start = after.refill && (periodStart ?? meter?.periodStart);
+          return {
+            billingAccountId,
+            resource,
+            limit,
+            used: current,
+            reserved: meter?.reserved ?? 0,
+            refill: after.refill ?? 'never',
+            period: start ? { start, end: nextCalendarMonth(start) } : null
+          };
+        }
+        name = stored;
+        before = after;
+      }
+      throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'The usage limit kept changing while it was read; try again' });
     },
     async handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse> {
       const provider = requireProvider(deps, input.provider, 'parseWebhook');
@@ -6830,6 +6922,10 @@ async function updateUsageMeter(
     const existing = await (inTransaction ? usageStorage.readMeter(scope) : usageStorage.readSettled(scope));
     if (pendingWrite(existing)) {
       throw RETRY_USAGE_TRANSACTION;
+    }
+    if (existing) {
+      // The database can treat names as equal that differ here, such as in trailing spaces.
+      assertLegacyQuotaResource(deps.catalog, existing.resource);
     }
 
     if (!existing) {
