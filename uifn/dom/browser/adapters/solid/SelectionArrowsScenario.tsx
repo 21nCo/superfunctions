@@ -14,8 +14,7 @@ function Choices(props: { choices?: typeof ARROW_CHOICES }) {
   );
 }
 
-export function SelectionArrowsScenario() {
-  const [value, setValue] = createSignal('small');
+function RefreshedRadioGroup(props: { controlled: boolean }) {
   const [refreshed, setRefreshed] = createSignal({ choices: ARROW_CHOICES, value: 'small' });
   // Solid passes on only inputs whose content changed, so every answer also brings a new stock count.
   let stock = 0;
@@ -23,6 +22,20 @@ export function SelectionArrowsScenario() {
     stock += 1;
     setRefreshed({ choices: ARROW_CHOICES.map((choice) => ({ ...choice, stock })), value: next });
   };
+  return (
+    <RadioGroup.Root
+      items={refreshed().choices}
+      value={props.controlled ? refreshed().value : undefined}
+      defaultValue="small"
+      onValueChange={(next) => setTimeout(() => refresh(String(next)), 50)}
+    >
+      <Choices choices={refreshed().choices} />
+    </RadioGroup.Root>
+  );
+}
+
+export function SelectionArrowsScenario() {
+  const [value, setValue] = createSignal('small');
   const [reports, setReports] = createSignal<string[]>([]);
   return (
     <>
@@ -46,13 +59,10 @@ export function SelectionArrowsScenario() {
         </RadioGroup.Root>
       </section>
       <section aria-label="Refreshed size">
-        <RadioGroup.Root
-          items={refreshed().choices}
-          value={refreshed().value}
-          onValueChange={(next) => setTimeout(() => refresh(String(next)), 50)}
-        >
-          <Choices choices={refreshed().choices} />
-        </RadioGroup.Root>
+        <RefreshedRadioGroup controlled={true} />
+      </section>
+      <section aria-label="Refreshed default size">
+        <RefreshedRadioGroup controlled={false} />
       </section>
       <output data-scenario-value>{value()}</output>
       <output data-scenario-reports>{reports().join(' ')}</output>

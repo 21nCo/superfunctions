@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getUIFnItemTargets } from '../internal/runtime/focus';
 import type { UIFnPartEvent } from '../parts';
 import {
   createCheckboxGroupController,
@@ -268,7 +269,7 @@ it.each([
   controller.destroy();
 });
 
-describe.each(['syncValue', 'items and value'] as const)('a radio replaced after an app answers with %s', (answer) => {
+describe.each(['syncValue', 'items and value', 'items only'] as const)('a radio replaced after an app sends %s', (answer) => {
   it.each([
     { accepts: 'banana', presses: 1, moveOutside: false },
     { accepts: 'banana', presses: 1, moveOutside: true },
@@ -277,7 +278,8 @@ describe.each(['syncValue', 'items and value'] as const)('a radio replaced after
     const body = {};
     const outside = {};
     const root = { activeElement: body as unknown, body, querySelectorAll: () => radios };
-    const { controller, item, press } = setup('RadioGroup', { value: 'apple' });
+    const controlled = answer !== 'items only';
+    const { controller, item, press } = setup('RadioGroup', controlled ? { value: 'apple' } : {});
     const newRadios = () => FRUITS.map(({ id }) => ({
       id: item(id).id,
       isConnected: true,
@@ -295,7 +297,7 @@ describe.each(['syncValue', 'items and value'] as const)('a radio replaced after
     const published = vi.fn();
     controller.subscribe(published, { emitInitial: false });
     if (answer === 'syncValue') controller.actions.syncValue(accepts);
-    else controller.update({ items: FRUITS.map((fruit) => ({ ...fruit })), value: accepts });
+    else controller.update({ items: FRUITS.map((fruit) => ({ ...fruit })), value: controlled ? accepts : undefined });
     // The framework renders new buttons for the new items, and the browser drops focus to the body.
     for (const radio of radios) radio.isConnected = false;
     radios = newRadios();
@@ -303,11 +305,34 @@ describe.each(['syncValue', 'items and value'] as const)('a radio replaced after
     await Promise.resolve();
 
     expect(published).toHaveBeenCalledOnce();
-    expect(controller.state.value).toBe(accepts);
-    expect(controller.state.requestedValue).toBe(presses === 2 ? 'date' : undefined);
+    expect(controller.state.value).toBe(controlled ? accepts : reachedKey);
+    expect(controller.state.requestedValue).toBe(controlled && presses === 2 ? 'date' : undefined);
     expect(root.activeElement).toBe(moveOutside ? outside : radios.find((radio) => radio.getAttribute() === reachedKey));
     controller.destroy();
   });
+});
+
+it('finds a replacement by id in the original shadow root after the event target disconnects', () => {
+  const body = {};
+  const ownerDocument = { body, activeElement: body as unknown };
+  const root = { activeElement: null as unknown, getElementById: () => radio };
+  const newRadio = () => ({
+    isConnected: true,
+    getRootNode() { return this.isConnected ? root : this; },
+    ownerDocument,
+    focus() { root.activeElement = this; ownerDocument.activeElement = root; },
+  });
+  const origin = newRadio();
+  let radio = origin;
+  const focus = getUIFnItemTargets({ type: 'keydown', currentTarget: origin }).focus('radio-id', 'customized-value');
+  origin.isConnected = false;
+  ownerDocument.activeElement = body;
+  root.activeElement = null;
+  radio = newRadio();
+
+  focus.restore();
+
+  expect(root.activeElement).toBe(radio);
 });
 
 it('keeps focus when the app sends its answer again with a sequence and replaces the radio', async () => {
