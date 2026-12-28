@@ -264,7 +264,7 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
   // While they are stopped, Plan runs no check: only its setup and the package selection.
   const steps = jobBlock(source, 'plan').split(/^ {6}- name: /m).slice(1);
   const always = steps.filter(step => !step.includes("\n        if: env.SELECT_ONLY != 'true'\n")).map(step => step.split('\n')[0]);
-  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Decide whether this push was already tested', 'Build CI plan']);
+  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Install the locked YAML reader', 'Refresh common target branches', 'Decide whether this push was already tested', 'Build CI plan']);
 });
 
 test('GitHub and Depot route required checks for pull requests and queue commits during the overlap', () => {

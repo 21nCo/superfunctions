@@ -873,7 +873,14 @@ test("CI_PLAN_MODE=full plans every job whatever changed", () => {
 // SFNS-602: a long run of a pull request or a queue entry is split over four machines, every other run has one part.
 const tested = (dir) => ({ [`${dir}/package.json`]: JSON.stringify({ name: `@fixture/${dir.replaceAll("/", "-")}`, scripts: { test: "vitest run" } }) });
 const rootManifest = (...workspaces) => ({ "package.json": JSON.stringify({ name: "fixture", private: true, workspaces }) });
-const partsFixture = (files = {}) => devfnFixture({ ...rootManifest("*/core", "*/config", "*/proxy", "*/cli", "datafn/client"), ...tested("apifn/core"), ...tested("datafn/client"), ...tested("uifn/core"), ...files });
+const partsFixture = (files = {}) => devfnFixture({
+  ...rootManifest("*/core", "*/config", "*/proxy", "*/cli", "datafn/client"),
+  ...tested("apifn/core"), ...tested("datafn/client"), ...tested("uifn/core"),
+  "pnpm-lock.yaml": "{}\n",
+  "pnpm-workspace.yaml": "packages: []\n",
+  ".pnpmfile.cjs": "module.exports = {};\n",
+  ...files,
+});
 // The packages of `dirs` that Turbo runs for a part's filters.
 const testedBy = ({ tests, test_filters }, dirs) => {
   const filters = test_filters.split(" ").filter(Boolean);
@@ -888,7 +895,7 @@ test("a full selection of this repository tests every package in exactly one of 
   const rootFile = (file) => readFileSync(path.join(repo, file), "utf8");
   const { root, plan } = devfnFixture({ ...Object.fromEntries(manifests), "package.json": rootFile("package.json"), ...tested("brandnewfn/typescript") });
   try {
-    const outputs = plan("pnpm-lock.yaml", { GITHUB_EVENT_NAME: "merge_group" });
+    const outputs = plan(({ put }) => put("pnpm-lock.yaml", rootFile("pnpm-lock.yaml")), { GITHUB_EVENT_NAME: "merge_group" });
     assert.equal(outputs.full_js, "true");
     const parts = JSON.parse(outputs.js_parts);
     assert.deepEqual(parts.map((part) => part.id), ["checks", "tests-1", "tests-2", "tests-3"]);
