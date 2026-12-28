@@ -488,7 +488,19 @@ describe('cleanup of proxy stitches across buckets', () => {
     const complete = fallback.completeUploadSession({ uploadSessionId }, owner);
     if (finish === 'dedup') {
       await complete;
-      expect((await readSession())!.completionPublication).toMatchObject({ storageKey: existingKey, unusedKeys: [key] });
+      // Its target is unknown, so the upload keeps its own object instead of reusing the equal one.
+      const publication = (await readSession())!.completionPublication!;
+      expect(publication.storageKey).toBe(key);
+      expect(publication.unusedKeys).toEqual([]);
+      expect(existingKey).not.toBe(key);
+      expect(await objects(firstBucket)).toEqual(expect.arrayContaining([existingKey, key]));
+      const stored = await storage.openDownloadStream!({ key, target: firstBucket });
+      expect(await new Response(stored).text()).toBe(body.toString());
+      const deletedKeys = deleted.mock.calls.map(([input]) => input.key);
+      expect(deletedKeys).not.toContain(key);
+      expect(deletedKeys).not.toContain(existingKey);
+      expect(await objects(firstBucket)).not.toContain(`${key}.part1`);
+      return;
     }
     else await expect(complete).rejects.toThrow();
     expect(await objects(firstBucket)).not.toContain(key);

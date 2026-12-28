@@ -14,7 +14,7 @@ import {
 import type { FileFnEventEmitter } from '../events.js';
 import { redactSecrets, type Logger } from '../observability/logger.js';
 import type { DeduplicationService } from '../dedup/service.js';
-import { triggerStoredProcessing, type ProcessingService } from '../processing/service.js';
+import { emitIsolated, triggerStoredProcessing, type ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
 import { createHash, randomBytes } from 'crypto';
 import { containsFileFnVersionId, generateClaimNonce, generateFileFnId, generateFileGenerationId, isUploadKey, matchesFileGeneration, stitchKey } from '../ids.js';
@@ -182,6 +182,8 @@ export interface UploadSession {
 export interface CompletionPublication {
   versionId: string;
   storageKey: string;
+  /** Target where completion verified the object. Older publications omit it. */
+  storageTarget?: string;
   checksumSha256Base64: string | null;
   baseVersionId: string | null;
   /** The mark of the file this upload replaces. A server from before marks records none. */
@@ -1076,6 +1078,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
+  // Whether the object is in the target. A look that fails answers no.
+  async function isStored(key: string, target: StorageTargetName): Promise<boolean> {
+    try {
+      return Boolean(await storage.statObject?.({ key, target }));
+    } catch {
+      return false;
+    }
+  }
+
   function isMissingStorageObject(error: unknown): boolean {
     return isNotFoundError(error, {
       names: ['NotFound', 'NoSuchKey'],
@@ -1566,11 +1577,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     // created the file. Unless that object is confirmed in storage at its full
     // size, the session stays as it is (no completion, effects, abort or
     // expiry): a 409 to its callers, and the sweep checks it again.
+    let storageTarget: string | undefined;
     if (!version) {
-      const storageTarget = getStorageTarget();
-      if (storageTarget === undefined || !(await isStorageFinalized(session, storageTarget))) {
+      const target = getStorageTarget();
+      const hasPolicy = policies.get(session.policy) !== undefined;
+      if (target === undefined || !(await isStorageFinalized(session, target))) {
         throw errors.uploadCompletionInProgress();
       }
+      if (hasPolicy) storageTarget = target;
     }
     const file = await findMarkedFile(fileId);
     const claim = revisedClaim(session.completionClaim ?? null);
@@ -1581,6 +1595,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       completionPublication: {
         versionId,
         storageKey: version?.storageKey ?? session.storageKey,
+        ...(storageTarget !== undefined ? { storageTarget } : {}),
         checksumSha256Base64: version?.checksumSha256Base64 ?? null,
         baseVersionId: versionId,
         baseGenerationId: (file?.currentVersionId === versionId && file.generationId) || null,
@@ -1757,6 +1772,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 fileId,
                 generationId,
                 storageKey: publication.storageKey,
+                storageTarget: publication.storageTarget ?? null,
                 mimeType: session.mimeType,
                 size: session.size,
                 checksumSha256Base64: publication.checksumSha256Base64,
@@ -2212,15 +2228,22 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
 
     if (processingService) {
-      await triggerStoredProcessing(processingService, {
-        fileId,
-        versionId,
-        storageKey,
-        mimeType: session.mimeType,
-        size: session.size,
-        fileName: session.fileName,
-        tenantId: session.tenantId || undefined,
-      }, ctx, generation);
+      try {
+        await triggerStoredProcessing(processingService, {
+          fileId,
+          versionId,
+          storageKey,
+          mimeType: session.mimeType,
+          size: session.size,
+          fileName: session.fileName,
+          tenantId: session.tenantId || undefined,
+        }, ctx, generation);
+      } catch (error) {
+        // The upload is published already: a missing target is reported as
+        // failed processing and does not fail its completion.
+        if (!(error instanceof errors.FileFnError) || error.code !== errors.ErrorCodes.STORAGE_TARGET_NOT_CONFIGURED) throw error;
+        emitIsolated(events, logger, 'processing.failed', { requestId: ctx.requestId, fileId, versionId, error: error.message });
+      }
     }
   }
 
@@ -3555,6 +3578,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         let finalStorageKey = attemptKey;
         let checksumSha256Base64: string | null = null;
 
+        const storageTarget = policy ? policyStorageTarget : undefined;
         if (dedup && dedup.isEnabled()) {
           const dedupResult = await dedup.computeAndCheckDuplicate(
             attemptKey,
@@ -3565,7 +3589,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
           checksumSha256Base64 = dedupResult.checksumSha256Base64;
 
-          if (dedupResult.isDuplicate && dedupResult.existingStorageKey) {
+          // Reuses equal content only when the object is in the upload's store.
+          // Otherwise, also when the look fails or the policy (and so the
+          // store) is unknown, the upload keeps its own object.
+          if (storageTarget !== undefined && dedupResult.isDuplicate && dedupResult.existingStorageKey
+            && await isStored(dedupResult.existingStorageKey, storageTarget)) {
             // Reuse existing storage key (reference to existing object). This
             // call's own object is deleted once the session is completed (it
             // is in the publication's unusedKeys), so a call that takes the
@@ -3596,6 +3624,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const publication: CompletionPublication = {
           versionId,
           storageKey: finalStorageKey,
+          ...(storageTarget !== undefined ? { storageTarget } : {}),
           checksumSha256Base64,
           baseVersionId: null,
           unusedKeys: [...unused.keys()],
