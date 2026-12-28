@@ -30,6 +30,34 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const COOKIE_MUTATORS = new Set<keyof CookieJar>(["set", "delete", "clear", "storeFromResponse"]);
 const COOKIE_METHODS = new Set<keyof CookieJar>([...COOKIE_MUTATORS, "get", "getCookieHeader", "toJSON"]);
 
+function isCookieUrl(value: unknown): boolean {
+  return typeof value === "string" || value instanceof URL;
+}
+
+function validCookieArguments(method: keyof CookieJar, args: unknown[]): boolean {
+  const [first, second, third] = args;
+  switch (method) {
+    case "get":
+    case "delete":
+      return args.length <= 2 && typeof first === "string" && (second === undefined || isCookieUrl(second));
+    case "set":
+      return args.length <= 3 && typeof first === "string" && typeof second === "string" &&
+        (third === undefined || isCookieUrl(third));
+    case "getCookieHeader":
+      return args.length === 1 && isCookieUrl(first);
+    case "storeFromResponse":
+      if (args.length !== 2 || !isCookieUrl(first) || !Array.isArray(second)) return false;
+      // The jar stores each header as it parses it, so validate the whole list first.
+      for (const header of second) {
+        if (typeof header !== "string") return false;
+      }
+      return true;
+    case "clear":
+    case "toJSON":
+      return args.length === 0;
+  }
+}
+
 function applyPropertyChanges(target: object, before: object, after: object): void {
   for (const key of Object.keys(before)) {
     if (!Object.hasOwn(after, key)) Reflect.deleteProperty(target, key);
@@ -178,6 +206,9 @@ export async function runScriptWorker(
               if (call?.kind !== "cookie") throw new TypeError("Invalid collection cookie frame");
               if (!COOKIE_METHODS.has(call.method)) throw new TypeError("Unsupported collection cookie method");
               const args = call.args.map(decodeScriptArgument);
+              if (isTest && !validCookieArguments(call.method, args)) {
+                throw new TypeError(`Invalid arguments for collection cookie method ${call.method}`);
+              }
               if (isTest && performance.now() >= deadline) {
                 reachDeadline();
                 return;

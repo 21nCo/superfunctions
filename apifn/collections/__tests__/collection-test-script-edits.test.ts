@@ -109,6 +109,27 @@ it("returns cookie frame errors to the script and refuses an oversized write bef
   expect(options.cookies.get("test-accepted")).toBe("test-cookie-value");
 });
 
+it("rejects a malformed cookie header list without giving any entries to the jar", async () => {
+  const options = fixture(`
+    const url = new URL(req.url);
+    let refusal;
+    try { cookies.storeFromResponse(url, ["test-item=updated", 7]); } catch (error) { refusal = error; }
+    expect(refusal?.name).to.equal("TypeError");
+    expect(cookies.get("test-item", url)).to.equal("original");
+    cookies.storeFromResponse(url, ["test-item=accepted", "test-other=stored"]);
+  `);
+  options.cookies.set("test-item", "original", options.req.url);
+  const store = vi.spyOn(options.cookies, "storeFromResponse");
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({});
+  expect(options.assertionResults).toEqual([
+    { name: "assertion 1", passed: true },
+    { name: "assertion 2", passed: true },
+  ]);
+  expect(store).toHaveBeenCalledExactlyOnceWith(new URL(options.req.url), ["test-item=accepted", "test-other=stored"]);
+  expect(options.cookies.getCookieHeader(options.req.url)).toBe("test-item=accepted; test-other=stored");
+});
+
 it.each([
   ["requests", 'cookies.set("test-loop", text + index)', "Cookie requests exceeds the 10 MiB script transport limit"],
   ["replies", 'cookies.get("test-large")', "Cookie replies exceed the script transport limit"],
