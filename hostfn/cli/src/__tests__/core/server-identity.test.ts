@@ -112,6 +112,31 @@ describe('at the terminal', () => {
     expect(existsSync(home.hostfnFile)).toBe(false);
   });
 
+  it('keeps an OpenSSH security-key pin even when HostFn cannot verify that key type', async () => {
+    const field = (text: string) => {
+      const data = Buffer.from(text);
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(data.length);
+      return Buffer.concat([length, data]);
+    };
+    const type = 'sk-ssh-ed25519@openssh.com';
+    const publicPart = Buffer.from(first.line.split(' ')[1], 'base64').subarray(field('ssh-ed25519').length);
+    const securityKey = Buffer.concat([field(type), publicPart, field('ssh:test')]);
+    const pin = `${name()} ${type} ${securityKey.toString('base64')}\n`;
+    home.writeUserFile(pin);
+
+    expect(await refusal()).toContain(type);
+    expect(ask).not.toHaveBeenCalled();
+    expect(readFileSync(home.userFile, 'utf-8')).toBe(pin);
+    expect(existsSync(home.hostfnFile)).toBe(false);
+  });
+
+  it('does not use a certificate authority entry to trust a plain host key', async () => {
+    home.writeUserFile(`@cert-authority ${name()} ${first.line}\n`);
+    expect(await refusal()).toContain('uses a key that HostFn cannot verify');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['an invalid base64 character', (encoded: string) => `!${encoded}`],
     ['extra base64 padding', (encoded: string) => `${encoded}=`],
@@ -430,6 +455,6 @@ it('opens SSH connections in one place only', () => {
   const files = (readdirSync(root, { recursive: true }) as string[])
     .filter(file => file.endsWith('.ts') && !file.includes('__tests__'));
   const using = (text: RegExp) => files.filter(file => text.test(readFileSync(join(root, file), 'utf-8')));
-  expect(using(/from 'ssh2'|import\('ssh2'\)/)).toEqual([join('core', 'ssh.ts')]);
+  expect(using(/\bnew\s+(?:ssh2\.)?Client\s*\(/)).toEqual([join('core', 'ssh.ts')]);
   expect(using(/StrictHostKeyChecking/)).toEqual([join('core', 'sync.ts')]);
 });

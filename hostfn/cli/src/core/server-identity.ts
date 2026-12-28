@@ -99,7 +99,7 @@ export class ServerIdentity {
 
   /** ssh2 algorithm preference: the remembered types first, so the server shows a key we can compare */
   get algorithms(): string[] {
-    const rank = (type: string) => (this.known.some(entry => !entry.revoked && keyType(entry.key) === type) ? 0 : 1);
+    const rank = (type: string) => (this.known.some(entry => !entry.revoked && entry.verifiable && keyType(entry.key) === type) ? 0 : 1);
     return Object.keys(KEY_ALGORITHMS)
       .sort((a, b) => rank(a) - rank(b))
       .flatMap(type => KEY_ALGORITHMS[type]);
@@ -109,7 +109,7 @@ export class ServerIdentity {
   accepts(key: Buffer): boolean {
     const accepted = this.hostKey
       ? this.hostKey.equals(key)
-      : !this.isRevoked(key) && (this.approved?.equals(key) || this.known.some(entry => entry.key.equals(key)));
+      : !this.isRevoked(key) && (this.approved?.equals(key) || this.known.some(entry => entry.verifiable && entry.key.equals(key)));
     if (accepted) this.hostKey = Buffer.from(key);
     else this.rejected = Buffer.from(key);
     return accepted;
@@ -123,7 +123,7 @@ export class ServerIdentity {
       this.known = known;
       this.checkRevocation(key);
       const active = known.filter(entry => !entry.revoked);
-      const conflicting = active.filter(entry => !entry.key.equals(key));
+      const conflicting = active.filter(entry => !entry.verifiable || !entry.key.equals(key));
       if (conflicting.length > 0) {
         throw new ServerIdentityError(
           `The identity recorded for ${this.name} has changed during confirmation. Nothing was sent.\n` +
@@ -161,7 +161,8 @@ export class ServerIdentity {
   }
 
   private isRevoked(key: Buffer): boolean {
-    return this.known.some(entry => entry.revoked && entry.key.equals(key));
+    const digest = fingerprint(key);
+    return this.known.some(entry => entry.revoked && entry.fingerprint === digest);
   }
 
   private checkRevocation(key: Buffer): void {
@@ -185,6 +186,12 @@ export class ServerIdentity {
   private async decide(key: Buffer): Promise<void> {
     this.checkRevocation(key);
     const remembered = this.known.filter(entry => !entry.revoked);
+    if (remembered.length > 0 && remembered.every(entry => !entry.verifiable || keyAlgorithms(entry.key).length === 0)) {
+      throw new ServerIdentityError(
+        `The existing identity for ${this.name} uses a key that HostFn cannot verify. Nothing was sent.\n` +
+        remembered.map(entry => `  Pinned: ${keyType(entry.key)} ${entry.fingerprint}\n`).join('').trimEnd()
+      );
+    }
     if (remembered.length > 0) throw this.changed(key, remembered);
 
     if (this.approved) {

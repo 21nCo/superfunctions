@@ -53,6 +53,8 @@ To see the fingerprint on the server itself, for example in your provider's web 
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
+HostFn uses OpenSSH's `ssh-keygen` to read known_hosts files and the lines in `HOSTFN_KNOWN_HOSTS`. Install OpenSSH on the machine that runs HostFn. If an existing pin uses a key HostFn cannot verify, the connection stops.
+
 HostFn does not ask about a server that is already in your own `~/.ssh/known_hosts` or in `/etc/ssh/ssh_known_hosts`. It only reads those files. It remembers a yes in its own file, `~/.hostfn/known_hosts`, which has the same format.
 
 ### In Automatic Runs

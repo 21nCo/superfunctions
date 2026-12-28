@@ -1,8 +1,8 @@
-import { createHash, createHmac, createPublicKey } from 'crypto';
-import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from 'fs';
-import { homedir } from 'os';
+import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'fs';
+import { homedir, tmpdir } from 'os';
 import { dirname, join } from 'path';
-import ssh2 from 'ssh2';
 import { DEFAULT_SSH_PORT } from './server-address.js';
 
 /** One usable line of a known_hosts file (see sshd(8), SSH_KNOWN_HOSTS FILE FORMAT) */
@@ -11,6 +11,8 @@ export interface KnownHost {
   file?: string;
   line: number;
   key: Buffer;
+  fingerprint: string;
+  verifiable: boolean;
   revoked: boolean;
   /** The line can cover other names too: a pattern such as *.example.com, or a list */
   shared: boolean;
@@ -54,84 +56,70 @@ export function knownHostLine(name: string, key: Buffer): string {
   return `${name} ${keyType(key)} ${key.toString('base64')}`;
 }
 
-function decodeBase64(encoded: string): Buffer | undefined {
-  // Buffer accepts stray characters and noncanonical padding by default.
-  if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return undefined;
-  const decoded = Buffer.from(encoded, 'base64');
-  return decoded.toString('base64') === encoded ? decoded : undefined;
-}
-
-function decodeHostKey(type: string, encoded: string): Buffer | undefined {
-  const key = decodeBase64(encoded);
-  if (!key || keyType(key) !== type) return undefined;
+/** OpenSSH matches the host field and parses the public key before reporting its fingerprint. */
+export function findKnownHosts(text: string | Buffer, name: string, file?: string): KnownHost[] {
+  const directory = mkdtempSync(join(tmpdir(), 'hostfn-known-hosts-'));
+  const snapshot = join(directory, 'known_hosts');
   try {
-    const parsed = ssh2.utils.parseKey(key);
-    // The public-key parser can ignore surplus bytes. Require the complete wire key.
-    if (parsed instanceof Error || !parsed.getPublicSSH().equals(key)) return undefined;
-    createPublicKey(parsed.getPublicPEM());
-    return key;
-  } catch {
-    return undefined;
-  }
-}
-
-function matchesHashedName(field: string, name: string): boolean {
-  const [, version, encodedSalt, hash, extra] = field.split('|');
-  if (version !== '1' || !encodedSalt || !hash || extra !== undefined) return false;
-  const salt = decodeBase64(encodedSalt);
-  return salt?.length === 20 &&
-    createHmac('sha1', salt).update(name).digest('base64') === hash;
-}
-
-function matchesPattern(pattern: string, name: string): boolean {
-  const source = pattern.toLowerCase()
-    .replace(/[\\^$+.()|[\]{}]/g, '\\$&')
-    .replace(/\*+/g, '.*')
-    .replace(/\?/g, '.');
-  return new RegExp(`^${source}$`).test(name);
-}
-
-function matchesName(patterns: string, name: string): boolean {
-  // OpenSSH matches a hash against the whole host field, outside pattern lists.
-  if (patterns.startsWith('|')) return matchesHashedName(patterns, name);
-  let matched = false;
-  for (const pattern of patterns.split(',')) {
-    if (pattern.startsWith('!')) {
-      if (matchesPattern(pattern.slice(1), name)) return false;
-    } else if (matchesPattern(pattern, name)) {
-      matched = true;
+    // OpenSSH and the line-number lookup must see the same private snapshot.
+    writeFileSync(snapshot, text, { mode: 0o600 });
+    const lookup = spawnSync('ssh-keygen', ['-F', name, '-l', '-E', 'sha256', '-f', snapshot], {
+      encoding: 'utf-8',
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 5_000,
+    });
+    if (lookup.error && (lookup.error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error('OpenSSH ssh-keygen is required to read known_hosts. Install OpenSSH and try again.');
     }
-  }
-  return matched;
-}
+    if (!lookup.error && lookup.status === 1 && !lookup.stderr && !lookup.stdout) return [];
+    if (lookup.error || lookup.status !== 0 || lookup.stderr) {
+      throw new Error('OpenSSH could not read the server pins. Nothing was sent.');
+    }
 
-/** The lines in a known_hosts text that are about this server */
-export function findKnownHosts(text: string, name: string, file?: string): KnownHost[] {
-  const found: KnownHost[] = [];
-  text.split('\n').forEach((content, index) => {
-    const fields = content.trim().split(/\s+/);
-    // A certificate authority is not itself a server's identity, and ssh2 cannot check certificates.
-    const marker = fields[0].startsWith('@') ? fields.shift() : undefined;
-    const [patterns, type, encoded] = fields;
-    if (!encoded || patterns.startsWith('#') || (marker && marker !== '@revoked')) return;
-    if (!matchesName(patterns, name)) return;
-    const key = decodeHostKey(type, encoded);
-    if (!key) return;
-    found.push({ file, line: index + 1, key, revoked: marker !== undefined, shared: /[*?,]/.test(patterns) });
-  });
-  return found;
+    const source = text.toString().split('\n');
+    const output = lookup.stdout.trimEnd().split('\n');
+    const heading = '# Host ' + name + ' found: line ';
+    const found: KnownHost[] = [];
+    for (let index = 0; index < output.length; index += 2) {
+      const header = output[index];
+      const line = Number(header.startsWith(heading) && header.slice(heading.length).match(/^\d+/)?.[0]);
+      const digest = output[index + 1]?.slice(name.length + 1).split(' ')[1];
+      const fields = source[line - 1]?.trimStart().split(/[ \t]+/);
+      const marker = fields?.[0].startsWith('@') ? fields.shift() : undefined;
+      const [patterns, type, encoded] = fields ?? [];
+      if (!encoded || !output[index + 1]?.startsWith(name + ' ') || !digest?.match(/^SHA256:[A-Za-z0-9+/]{43}$/)) {
+        throw new Error('OpenSSH returned an unreadable server pin. Nothing was sent.');
+      }
+      const key = Buffer.from(encoded, 'base64');
+      found.push({
+        file, line, key, fingerprint: digest,
+        // An authority can identify a certificate but is never itself a host pin.
+        verifiable: marker !== '@cert-authority' && keyType(key) === type && fingerprint(key) === digest,
+        revoked: marker === '@revoked',
+        shared: /[*?,]/.test(patterns),
+      });
+    }
+    return found;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 /** What this machine remembers about a server, from the user's files and HostFn's own */
 export function readKnownHosts(name: string): KnownHost[] {
-  return knownHostsFiles().flatMap(file => {
+  let readFile = false;
+  const known = knownHostsFiles().flatMap(file => {
+    let text: Buffer;
     try {
-      return findKnownHosts(readFileSync(file, 'utf-8'), name, file);
+      text = readFileSync(file);
     } catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
       throw error;
     }
+    readFile = true;
+    return findKnownHosts(text, name, file);
   });
+  return readFile ? known : findKnownHosts('', name);
 }
 
 /** Recheck the pins and, if still needed, append one line under the same writer lock. */

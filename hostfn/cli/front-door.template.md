@@ -141,6 +141,8 @@ This installs:
 
 The first time HostFn connects to a server, it shows the server's fingerprint and asks whether it is yours. Compare it with the one your provider or the server itself shows. HostFn remembers a yes in `~/.hostfn/known_hosts`, does not ask about servers already in your `~/.ssh/known_hosts`, and stops if a server's identity changes. Nothing is sent before this check.
 
+Install OpenSSH's `ssh-keygen` on the machine running HostFn. HostFn uses it to read server pins and stops if an existing pin uses a key it cannot verify.
+
 For a server given by its IPv6 address, the file sync does not use `Host` entries for that address in your `~/.ssh/config`; `Match host` entries apply.
 
 ### 3. Setup environment variables and deploy
