@@ -141,11 +141,13 @@ app.all("/filefn/*", async (c) => {
 
 ## Bootstrap
 
-`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every filefn table plus indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). Idempotent — safe to run on every boot.
+`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every FileFn table and creates indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). If you keep `bootstrap()`, make its SQL and the Drizzle mappings agree on physical table and column names for both fresh databases and upgrades. For example, the bootstrap index uses `idempotency_key` and the CLI generates `idempotencyKey`.
 
 Before serving uploads, align both the Drizzle table mapping (`src/schema.ts`) and your physical PostgreSQL tables with the current `fileApp.getSchema()` declaration — the checked-in `src/schema.ts` and `bootstrap()` DDL omit columns the current server requires, including `uploadSessions.completionClaim` (used by every upload completion) and `uploadSessions.scopedIdempotencyKey` (used by keyed upload initialization).
 
-For real production, prefer your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations) over `bootstrap()`. When you generate PostgreSQL Drizzle table definitions from the `fileApp` declaration with the Superfunctions CLI:
+For real production, manage the database with your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations). Apply the migrations before starting the server. In `src/index.ts`, remove the `bootstrap()` function and its invocation, and move `serve({ fetch: app.fetch, port })` from inside `bootstrap()` to the end of the module so HTTP starts without running the example's DDL.
+
+When you generate PostgreSQL Drizzle table definitions from the `fileApp` declaration with the Superfunctions CLI:
 
 - Retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (defined as `filefn_parts_unique` in `src/schema.ts`) before generating migrations so overlapping part completions cannot write duplicate rows.
 - Keep `src/db.ts` imports aligned with the generated module: the CLI exports each FileFn table individually rather than a named `schema` aggregate or `__superfunctions_schema_versions`, so either merge the generated tables into your host `src/schema.ts` (preserving `schema` and `__superfunctions_schema_versions`) or update `src/db.ts` to namespace-import the generated tables, include `__superfunctions_schema_versions` in the Drizzle schema object, and pass it as `schemaVersionsTable`.
@@ -162,6 +164,8 @@ Follow the host-owned schema and migration instructions in [Adapters › DB adap
 The example wires `createS3StorageAdapter`. Set `S3_ENDPOINT=http://localhost:9000` and `forcePathStyle: true` to point at MinIO / LocalStack instead of AWS. The same adapter works against R2 with `endpoint` set to your account's R2 URL.
 
 ## Run it
+
+Before running `npm run dev`, prepare the database and startup path as described in [Bootstrap](#bootstrap).
 
 ```bash
 cd filefn/examples/production/server
