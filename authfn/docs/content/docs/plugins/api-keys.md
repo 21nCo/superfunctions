@@ -494,7 +494,7 @@ const { code } = await commitApiKeyUsage(config, root, held);
 if (code !== 'committed') reportUncounted(held, code); // the work took longer than the hold, for example
 ```
 
-`config` and `root` are those of [`verifyApiKey`](#verifying-a-key-with-a-root-key). A server that verifies over HTTP sends the same two IDs with its root key to `POST /auth/api-keys/usage/commit` or `/auth/api-keys/usage/cancel`. Both answer 200 with one of these as `data`:
+An `allowed` key without a quota has no `reservation`, so skip both calls for it. `config` and `root` are those of [`verifyApiKey`](#verifying-a-key-with-a-root-key). A server that verifies over HTTP sends the same two IDs with its root key to `POST /auth/api-keys/usage/commit` or `/auth/api-keys/usage/cancel`. Both answer 200 with one of these as `data`:
 
 | `code` | After | Meaning |
 | --- | --- | --- |
@@ -526,7 +526,7 @@ Over HTTP it is the field `operationKey` next to `secret`. It has 1 to 256 visib
 
 | The last request with this key and operation key | This request |
 | --- | --- |
-| None, or one that was cancelled, expired or refused | is a new attempt: `allowed`, or `usage_exceeded` without room |
+| None, or one that was cancelled, expired or refused with `usage_exceeded` | is a new attempt: `allowed`, or `usage_exceeded` without room |
 | Still holds its units | is refused: `operation_repeated` with `state: 'active'` |
 | Was committed | is refused: `operation_repeated` with `state: 'committed'` |
 
@@ -622,7 +622,7 @@ const principal = await authenticateRootApiKey(config, root.secret);
 A signed-in user does the same for their own tenants with `POST /auth/api-keys/root` and `{ "name": "gateway", "rootScope": { "type": "tenant", "externalIdentity": "org_acme" } }`. No route issues an installation key; trusted server code does, with `{ operator: true }`.
 
 - **It is never a customer key, and no customer key is one.** `auth.provider.authenticate`, `authenticateApiKey` and the placement-context issuer, in TypeScript and in Python, refuse a root key like an unknown one. `authenticateRootApiKey` refuses every customer key. The role is part of the stored hash, which nothing changes, so a key cannot be turned into the other kind.
-- **It manages nothing but rate limits.** Only `POST /auth/api-keys/verify` and the `/auth/api-keys/managed/:keyId/rate-limit` routes, with `/status`, take one. Every other key route needs a signed-in user's cookie session, so a root key cannot list, create, disable, rotate or revoke any key, change its name, scopes, metadata or expiry, or change anything about itself or another root key. Whoever steals a root key can set the limits of the keys it covers, up to the bounds.
+- **It manages nothing but rate limits and reserved usage.** Only `POST /auth/api-keys/verify`, `POST /auth/api-keys/usage/commit` and `/cancel`, and the `/auth/api-keys/managed/:keyId/rate-limit` routes, with `/status`, take one. Every other key route needs a signed-in user's cookie session, so a root key cannot list, create, disable, rotate or revoke any key, change its name, scopes, metadata or expiry, or change anything about itself or another root key. Whoever steals a root key can set the limits of the keys it covers, up to the bounds.
 - **Its scope is fixed.** An update can change its name, metadata and expiry. Any other field, `scopes` included, fails with `AUTHFN_VALIDATION_ERROR`: a root key has no scopes.
 - **Another scope looks like a missing key.** Issuing for another owner's tenant, or for the installation without an operator of the whole namespace, fails with `AUTHFN_NOT_FOUND` (404). An operator limited to one owner, or to unowned keys, does not reach installation keys either.
 - **Rotation and revocation are the ones above.** [Rotating](#rotating-a-key) a root key gives a root key of the same scope, and revoking it makes its next check fail with `AUTHFN_API_KEY_REVOKED`. A disabled or expired root key, or one whose owner was deleted or disabled, gives `null`.
