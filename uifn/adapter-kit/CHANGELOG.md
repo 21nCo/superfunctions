@@ -3,6 +3,7 @@
 ## 0.0.46
 
 - Update exact UIfn pins for the Switch accessible name fix.
+- Share controller part projection and preserve native Switch label activation in React and Solid.
 
 ## 0.0.45
 

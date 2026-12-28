@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { projectControllerPartProps } from '@uifn/adapter-kit';
 import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import {
@@ -373,20 +374,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
       if (!generated) throw new TypeError(`${this.definition.name}.${part} is absent from the public static contract.`);
       return mergePartProps(generated as UIFnPartProps, userProps);
     }
-    const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
-    if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
-    const projected = value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
-    return this.definition.name === 'Switch' ? this.withoutSwitchNaming(part, projected, userProps) : projected;
-  }
-
-  /** UIF-300: until this adapter names the Switch control by its label, the label points at the control instead. */
-  private withoutSwitchNaming(part: string, projected: UIFnPartProps, userProps: AnyRecord): UIFnPartProps {
-    if (part === 'label') {
-      const control = this.getPartProps('control', undefined, {}).id;
-      return { ...projected, attributes: { for: control, ...projected.attributes } };
-    }
-    if (part !== 'control' || (userProps.aria as UIFnPartProps['aria'])?.labelledby != null) return projected;
-    return { ...projected, aria: { ...projected.aria, labelledby: undefined } };
+    return projectControllerPartProps(this.definition.name, this.current?.parts, part, value, userProps);
   }
 
   registerElement(part: string, value: unknown, element: HTMLElement | null): void {

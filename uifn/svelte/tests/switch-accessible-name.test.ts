@@ -55,6 +55,18 @@ describe('Switch.Control accessible name', () => {
     expect(control.hasAttribute('aria-labelledby')).toBe(false);
   });
 
+  it('prunes the reference before a Switch without a label is attached to the document', async () => {
+    const container = document.createElement('div');
+    render(SwitchNameHarness, { target: container });
+    await settle();
+    const control = container.querySelector('[role="switch"]')!;
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+
+    document.body.append(container);
+    await settle();
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
   it.each([
     ['default', undefined], ['default', 'after'], ['custom', undefined], ['custom', 'after'],
   ] as const)('is an explicit aria-label (%s control, Switch.Label: %s)', async (kind, label) => {
@@ -141,6 +153,18 @@ describe('a name written on the default control through bind:ref', () => {
 });
 
 describe('Switch.Control across server rendering and hydration', () => {
+  it('keeps an aria-labelledby written before hydration', async () => {
+    const props = { label: 'after' };
+    const container = serverContainer(renderSsr(props));
+    const control = container.querySelector('[role="switch"]')!;
+    control.setAttribute('aria-labelledby', 'app-heading');
+
+    const { assertQuiet } = hydrateStrict(container, props);
+    await settle();
+    assertQuiet();
+    expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
+  });
+
   it.each(['after', undefined] as const)('adopts the generated reference from the server (Switch.Label: %s)', async (label) => {
     const container = serverContainer(renderSsr({ label }));
     const control = container.querySelector('[role="switch"]')!;

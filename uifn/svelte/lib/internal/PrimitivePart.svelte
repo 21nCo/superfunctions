@@ -138,8 +138,12 @@
   const referenceAction = isSwitchControl || isSwitchLabel ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
     const readOwn = () => untrack(() => ownReference);
     const readGenerated = () => untrack(() => generatedReference);
-    // Without a snippet or a name of the app's, only the server output can have set it already.
-    let applied = untrack(() => !render) && readOwn() === null ? node.getAttribute(referenceAttribute) : null;
+    // Adopt the server's generated reference while preserving a name the app wrote before hydration.
+    let applied: string | null = null;
+    if (isSwitchControl && untrack(() => !render) && readOwn() === null) {
+      const current = node.getAttribute(referenceAttribute);
+      if (current === bridge.getPartProps('label', undefined, {}).id) applied = current;
+    }
     const sync = () => {
       const current = node.getAttribute(referenceAttribute);
       if (current !== null && current !== applied) {

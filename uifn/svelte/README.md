@@ -78,7 +78,7 @@ An app's own value is kept when the part accepts it. A non-blank `aria-label` wi
 
 `Switch.Control` is named by the rendered `Switch.Label`, with no ids to write. An `aria-label` or `aria-labelledby` on the control wins, also when you write it on the element through `bind:ref`; when you remove it, the label names the control again. A `Switch.Label` you render through a snippet, for example as a native `<label>`, gets `for` with the control's id unless you write your own; the default `<span>` has none.
 
-SSR output keeps the generated references, because the server cannot know whether a later child renders that part. Hydration removes the ones whose target is missing.
+SSR output keeps the generated references, because the server cannot know whether a later child renders that part. Hydration removes the ones whose target is missing. For a snippet-rendered `Switch.Control`, the action applies the generated reference after mount. Pass an explicit `aria-label` or `aria-labelledby` to give that control a name in the server output.
 
 ## Field controls
 
