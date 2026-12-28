@@ -3707,13 +3707,19 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             }
             const publication = session.completionPublication;
             if (publication == null) return true;
-            const { unusedKeys, unusedKeyTargets, priorCreationGenerationIds } = publication;
+            const { versionId, baseVersionId, baseGenerationId, createdGenerationId, storageKey,
+                unusedKeys, unusedKeyTargets, priorCreationGenerationIds } = publication;
+            const needsStorageKey = session.status === 'publishing' ||
+                (session.status === 'refused' && session.uploadMode === 'proxy' && !publication.targetAtInit);
             if (!isStitchBucketRecord(publication) ||
+                [versionId, baseVersionId, baseGenerationId, createdGenerationId].some((value) =>
+                    value != null && typeof value !== 'string') ||
+                ((needsStorageKey || storageKey != null) && typeof storageKey !== 'string') ||
                 [unusedKeys, priorCreationGenerationIds].some((values) =>
                     values != null && (!Array.isArray(values) || !values.every((value) => typeof value === 'string'))) ||
                 (unusedKeyTargets != null && (!isStitchBucketRecord(unusedKeyTargets) ||
                     !Object.values(unusedKeyTargets).every(isRecordedStitchTarget)))) {
-                warnUnreadable(session.uploadSessionId, 'Invalid completionPublication cleanup keys, targets or generation marks');
+                warnUnreadable(session.uploadSessionId, 'Invalid completionPublication cleanup keys, targets or IDs');
                 return false;
             }
             return true;

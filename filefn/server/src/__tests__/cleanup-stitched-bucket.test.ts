@@ -653,6 +653,10 @@ describe('cleanup of proxy stitches across buckets', () => {
   it.each([
     { unusedKeys: 'invalid keys' },
     { unusedKeyTargets: { 'test-object': 42 } },
+    { versionId: { invalid: true } },
+    { baseVersionId: 42 },
+    { baseGenerationId: ['test-mark'] },
+    { storageKey: { invalid: true } },
   ])('isolates a deleted publication with invalid cleanup data %j', async (invalidFields) => {
     const { app, database, key, uploadSessionId, put, updateSession, readSession, objects, warn } = fixture;
     const healthyId = await stage(app);
@@ -711,6 +715,37 @@ describe('cleanup of proxy stitches across buckets', () => {
 
     expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 1, abortedMultipart: 0 });
     expect(await database.findOne(healthyQuery)).toBeNull();
+    expect(await readSession()).toEqual(before);
+    expect(await objects(firstBucket)).toEqual(expect.arrayContaining([key, `${key}.part1`]));
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('cleanup record could not be read'), expect.objectContaining({ uploadSessionId }),
+    );
+  });
+
+  it.each([
+    { createdGenerationId: { invalid: true } },
+    { storageKey: null },
+  ])('skips database and storage cleanup for a refused publication with invalid data %j', async (invalidFields) => {
+    const { app, database, storage, key, put, updateSession, readSession, objects, uploadSessionId, warn } = fixture;
+    await put(firstBucket, key);
+    await updateSession({
+      status: 'refused',
+      fileId: 'test-refused-file',
+      expiresAt: new Date(0).toISOString(),
+      completionClaim: `${new Date(0).toISOString()} test-refused`,
+      completionPublication: {
+        versionId: 'test-refused-version', storageKey: key, checksumSha256Base64: null,
+        baseVersionId: null, unusedKeys: [], ...invalidFields,
+      } as unknown as UploadSession['completionPublication'],
+    });
+    const before = await readSession();
+    const deleteRows = vi.spyOn(database, 'deleteMany');
+    const deleteObject = vi.spyOn(storage, 'deleteObject');
+    warn.mockClear();
+
+    expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 0, abortedMultipart: 0 });
+    expect(deleteRows).not.toHaveBeenCalled();
+    expect(deleteObject).not.toHaveBeenCalled();
     expect(await readSession()).toEqual(before);
     expect(await objects(firstBucket)).toEqual(expect.arrayContaining([key, `${key}.part1`]));
     expect(warn).toHaveBeenCalledExactlyOnceWith(
