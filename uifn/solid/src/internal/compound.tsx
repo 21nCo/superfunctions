@@ -443,6 +443,10 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
     return this.elements.get(`${part}:${value === undefined ? '' : String(value)}`)?.element ?? null;
   }
 
+  getPortalTarget(part: string): UIFnPortalTarget | null | undefined {
+    return this.elements.get(`${part}:`)?.portalTarget;
+  }
+
   getElementEntries(part: string): ReadonlyArray<{ value: string; element: HTMLElement }> {
     const prefix = `${part}:`;
     return [...this.elements.entries()]
@@ -473,12 +477,13 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
+          environment: this.environment,
           restoreOnDestroy: true,
         }));
       }
       const portalManagedExternally = this.getElement('portal') !== null;
       for (const install of this.definition.domBindings ?? []) {
-        install({ bridge: this, controller, platform: lease.platform, root, portalManagedExternally, add: (binding) => bindings.push(binding) });
+        install({ bridge: this, controller, platform: lease.platform, root, portalManagedExternally, portalEnvironment: this.environment, add: (binding) => bindings.push(binding) });
       }
     } catch (error) {
       bindings.reverse().forEach((binding) => binding.destroy());

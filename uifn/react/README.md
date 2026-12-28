@@ -27,4 +27,39 @@ npm --workspace @uifn/examples run dev:react
 npm run verify:uifn-browser -- --framework react
 ```
 
-For Select, Menu, and ContextMenu popups, pass a custom `container` to `Positioner` when nesting `Content` inside it. Positioner and Content share that portal; a nested Content container throws a descriptive error. A standalone Content can receive its own container.
+For popups without a Portal part, such as Select, Menu, Popover and Combobox, pass a custom `container` to `Positioner` when nesting `Content` inside it. Positioner and Content share that portal; a nested Content container throws a descriptive error. A standalone Content can receive its own container.
+
+A `container` is an element or shadow root, a selector, or a function called when the popup mounts, such as `() => ref.current`. A Root's `environment` sets the default for its portaled parts through the `portalContainer` capability:
+
+```tsx
+import { Popover } from '@uifn/react'
+import { UIFN_PORTAL_CONTAINER_CAPABILITY } from '@uifn/dom'
+
+const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' } }
+
+<Popover environment={environment}>…</Popover>
+```
+
+The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles. A Root reads its `environment` once, when it mounts.
+
+When the container is a shadow root and the popups use the styled components, that shadow root needs the UIfn stylesheet inside it, as a `<style>`, a `<link>` or an adopted stylesheet, because styles of the page do not reach into it. When the environment's `mode` is `development`, a shadow root without it is reported once to the environment's `warn` as `UIFN_PORTAL_STYLESHEET_MISSING`. With Vite, for example:
+
+```tsx
+import { Popover } from '@uifn/components-react'
+import styles from '@uifn/components/styles.css?inline'
+
+function overlays() {
+  const host = document.querySelector('#overlays')!
+  if (host.shadowRoot) return host.shadowRoot
+  const shadow = host.attachShadow({ mode: 'open' })
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(styles)
+  shadow.adoptedStyleSheets = [sheet]
+  return shadow
+}
+
+<Popover.Root>
+  <Popover.Trigger>Open</Popover.Trigger>
+  <Popover.Positioner container={overlays}><Popover.Content aria-label="Details">…</Popover.Content></Popover.Positioner>
+</Popover.Root>
+```

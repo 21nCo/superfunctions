@@ -116,7 +116,46 @@ Text a person types in a server-rendered `Input.Root` before the page's scripts 
 
 Render the catalog's `HiddenInput` parts for form primitives. Checkbox and radio families use native checked controls; other value families serialize through hidden inputs. Form reset is delegated to the shared DOM platform.
 
-Portal parts render in place during SSR and move through `@uifn/dom` after mount. Pass `container` to target an element, shadow root, selector, or target function.
+Portal parts render in place during SSR and move through `@uifn/dom` after mount. Pass `container` to target an element, shadow root, selector, or target function. Menu, Popover, Tooltip, Select and the other popups without a Portal part take it on `Positioner`, or on `Content` when there is no Positioner.
+
+A default for every portaled part comes from the Root's `environment`, through the `portalContainer` capability:
+
+```svelte
+<script lang="ts">
+  import { Popover } from '@uifn/svelte';
+  import { UIFN_PORTAL_CONTAINER_CAPABILITY } from '@uifn/dom';
+
+  const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' } };
+</script>
+
+<Popover.Root {environment}>…</Popover.Root>
+```
+
+The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles.
+
+When the container is a shadow root and the popups use the styled components, that shadow root needs the UIfn stylesheet inside it, as a `<style>`, a `<link>` or an adopted stylesheet, because styles of the page do not reach into it. When the environment's `mode` is `development`, a shadow root without it is reported once to the environment's `warn` as `UIFN_PORTAL_STYLESHEET_MISSING`. With Vite, for example:
+
+```svelte
+<script lang="ts">
+  import { Popover } from '@uifn/components-svelte';
+  import styles from '@uifn/components/styles.css?inline';
+
+  function overlays() {
+    const host = document.querySelector('#overlays')!;
+    if (host.shadowRoot) return host.shadowRoot;
+    const shadow = host.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(styles);
+    shadow.adoptedStyleSheets = [sheet];
+    return shadow;
+  }
+</script>
+
+<Popover.Root>
+  <Popover.Trigger>Open</Popover.Trigger>
+  <Popover.Positioner container={overlays}><Popover.Content aria-label="Details">…</Popover.Content></Popover.Positioner>
+</Popover.Root>
+```
 
 ## Workbench
 

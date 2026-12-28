@@ -14,16 +14,21 @@ import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
   observeUIFnPortalContext,
+  resolveUIFnPortalTarget,
+  UIFN_PORTAL_CONTAINER_CAPABILITY,
   type UIFnAdapterDomBinding,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
+  type UIFnPortalEnvironment,
+  type UIFnPortalTarget,
 } from '@uifn/dom';
 import { toReactPartProps } from '../core-props';
-import { Portal } from '../portal';
+import { PortalHost } from '../portal';
 import { Slot, composeReactRefs } from '../utils/slot';
 
 export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Menu', 'ContextMenu']);
-const PositionerOwner = React.createContext<ReactPrimitiveBridge<any> | null>(null);
+/** The enclosing part of the same compound that decides where the popup mounts. */
+const PortalOwner = React.createContext<{ readonly bridge: ReactPrimitiveBridge<any>; readonly part: string } | null>(null);
 
 type AnyRecord = Record<string, unknown>;
 type AnyController = UIFnController<AnyRecord, AnyRecord, AnyRecord, AnyRecord>;
@@ -92,7 +97,8 @@ export type ReactPrimitivePartProps<
   & (TMany extends true ? { readonly value: PartArgument<TPart> } : { readonly value?: never })
   & {
     readonly forceMount?: boolean;
-    readonly container?: HTMLElement | null;
+    /** Where a portaled part mounts: an element or shadow root, a selector, or a function called when it mounts. */
+    readonly container?: UIFnPortalTarget | null;
   };
 
 export interface ReactPrimitiveHookResult<TState = AnyRecord, TActions = AnyRecord> {
@@ -192,6 +198,8 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
   private readonly listeners = new Set<() => void>();
   private readonly elementListeners = new Set<() => void>();
   private readonly elements = new Map<string, HTMLElement>();
+  private readonly claimedPortals = new Set<string>();
+  private releaseDomBindings: (() => void) | null = null;
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
   private current: AnyController | null = null;
@@ -209,7 +217,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
   constructor(
     readonly definition: ReactPrimitiveDefinition<TInputs>,
     inputs: TInputs,
-    private readonly environment: UIFnEnvironment,
+    readonly environment: UIFnEnvironment,
   ) {
     this.latestInputs = { current: inputs };
     this.proxiedInputs = inputProxy(this.latestInputs);
@@ -388,6 +396,31 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
     this.elementListeners.forEach((listener) => listener());
   }
 
+  /**
+   * Makes React the owner of a part's portal. Bindings that already moved the part put it back first, because React
+   * can only remove a node from where it rendered it.
+   */
+  claimPortal(part: string): () => void {
+    this.claimedPortals.add(part);
+    this.releaseDomBindings?.();
+    return () => { this.claimedPortals.delete(part); };
+  }
+
+  get portalClaimed(): boolean {
+    return this.claimedPortals.size > 0;
+  }
+
+  /** Keeps the release of the current DOM bindings, which runs once: on cleanup, or earlier for a claimed portal. */
+  ownDomBindings(release: () => void): () => void {
+    const releaseOnce = () => {
+      if (this.releaseDomBindings !== releaseOnce) return;
+      this.releaseDomBindings = null;
+      release();
+    };
+    this.releaseDomBindings = releaseOnce;
+    return releaseOnce;
+  }
+
   getElement(part: string, value?: unknown): HTMLElement | null {
     return this.elements.get(`${part}:${value === undefined ? '' : String(value)}`) ?? null;
   }
@@ -455,19 +488,20 @@ function useDomOwnership<TInputs extends object>(bridge: ReactPrimitiveBridge<TI
     if (typeof reset === 'function') {
       bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, root, () => reset()));
     }
-    const portalManagedExternally = bridge.getElement('portal') !== null || AUTOMATIC_PORTAL_PRIMITIVES.has(bridge.definition.name);
+    const portalManagedExternally = bridge.getElement('portal') !== null || bridge.portalClaimed;
     for (const install of bridge.definition.domBindings ?? []) {
       install({
         bridge, controller, platform: lease.platform, root, portalManagedExternally,
+        portalEnvironment: bridge.environment,
         contextMenuViewport: true, add: (binding) => bindings.push(binding),
       });
     }
     bridge.recordDomBindingAcquire();
-    return () => {
+    return bridge.ownDomBindings(() => {
       bindings.reverse().forEach((binding) => binding.destroy());
       lease.release();
       bridge.recordDomBindingRelease(lease.platform.scope.resources());
-    };
+    });
   }, [bridge, elementVersion, generation]);
 }
 
@@ -564,6 +598,16 @@ export interface ReactPrimitivePartBehavior {
   use(context: ReactPrimitivePartBehaviorContext): React.ReactNode;
 }
 
+/** Resolves in the document's shared scope, as a DOM-owned portal does, so an app's default there applies as well. */
+function resolveInSharedScope(ownerDocument: Document, container?: UIFnPortalTarget | null, environment?: UIFnPortalEnvironment) {
+  const lease = acquireUIFnDomPlatform({ root: ownerDocument });
+  try {
+    return resolveUIFnPortalTarget(lease.platform.scope, container, environment);
+  } finally {
+    lease.release();
+  }
+}
+
 function PortalContextObserver({
   bridge,
   nodeRef,
@@ -591,7 +635,7 @@ export function ReactPrimitivePart({
   behavior,
 }: ReactPrimitivePartRuntimeProps): React.ReactElement | null {
   const bridge = React.useContext(definition.context);
-  const positionerOwner = React.useContext(PositionerOwner);
+  const portalOwner = React.useContext(PortalOwner);
   if (!bridge) throw new TypeError(`${definition.name}.${part} MUST be rendered inside ${definition.name}.Root.`);
   const elementVersion = React.useSyncExternalStore(bridge.subscribeElements, bridge.getElementVersion, () => 0);
   React.useSyncExternalStore(bridge.subscribe, bridge.getSnapshot, bridge.getServerSnapshot);
@@ -612,9 +656,22 @@ export function ReactPrimitivePart({
     bridge.registerElement(part, many ? value : undefined, node);
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
-  if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
-  const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
-    (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
+  // The outermost floating part is the popup's portal. React has to own that portal for its delegated events to reach
+  // the popup in a container outside the React root, so it does whenever the app chose the container.
+  const automatic = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name);
+  const popup = definition.domBindings?.find((binding) => binding.popup)?.popup;
+  const outermost = (part === 'positioner' || part === 'content') && portalOwner?.bridge !== bridge
+    && (automatic || popup !== undefined);
+  const defaultApplies = bridge.environment.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] != null
+    && (popup?.trigger === undefined || bridge.getElement(popup.trigger) !== null);
+  const wantsPortal = outermost && (automatic || container != null || defaultApplies);
+  const [portalClaimed, setPortalClaimed] = React.useState(wantsPortal);
+  React.useEffect(() => {
+    setPortalClaimed(wantsPortal);
+    return wantsPortal ? bridge.claimPortal(part) : undefined;
+  }, [bridge, part, wantsPortal]);
+  const automaticPortal = wantsPortal && portalClaimed;
+  if (part === 'portal' || automaticPortal) reactProps['data-uifn-portal-id'] = coreProps.id;
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;
@@ -627,22 +684,22 @@ export function ReactPrimitivePart({
     counters: bridge.getLifecycleCounters(),
     bridge,
   });
-  // These compounds have no Portal part. React must own their popup portal so
-  // delegated events continue to reach the root after the popup opens.
-  if (AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) && part === 'content' && positionerOwner === bridge && container != null) {
+  if (part === 'content' && portalOwner?.bridge === bridge && portalOwner.part === 'positioner' && container != null) {
     throw new Error('Pass container to Positioner when Content is nested inside Positioner.');
   }
-  const subtree = part === 'positioner' ? <PositionerOwner.Provider value={bridge}>{rendered}</PositionerOwner.Provider> : rendered;
+  const ownsPortal = part === 'portal' || (part === 'positioner' && outermost);
+  const ownership = React.useMemo(() => ({ bridge, part }), [bridge, part]);
+  const subtree = ownsPortal ? <PortalOwner.Provider value={ownership}>{rendered}</PortalOwner.Provider> : rendered;
   if (part === 'portal' || automaticPortal) {
     const ownerDocument = bridge.getElement(definition.rootPart)?.ownerDocument;
-    const ownerBody = ownerDocument?.body ?? ownerDocument?.documentElement;
-    if (container == null && !ownerBody) return null;
+    // Only an element says which document it belongs to; anything else waits for the root.
+    if (!ownerDocument && (!container || typeof container !== 'object')) return null;
     return (
-      <Portal container={container ?? ownerBody}>
+      <PortalHost container={container} ownerDocument={ownerDocument} environment={bridge.environment} resolveTarget={resolveInSharedScope}>
         {subtree}
         {/* Portal mounts this after the host ref is attached, and skips it during SSR. */}
         {automaticPortal && <PortalContextObserver bridge={bridge} nodeRef={nodeRef} elementVersion={elementVersion} />}
-      </Portal>
+      </PortalHost>
     );
   }
   return subtree;

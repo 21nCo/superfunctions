@@ -7,6 +7,8 @@ import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
+import { PORTAL_SCENARIOS } from '../portal-containers';
+import { PortalContainersScenario } from './PortalContainersScenario';
 
 const scenarios: Record<string, React.ComponentType> = {
   'long-popups': LongPopupsScenario,
@@ -16,7 +18,8 @@ const scenarios: Record<string, React.ComponentType> = {
 };
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
-  const Scenario = scenarios[scenario];
+  const portalOptions = PORTAL_SCENARIOS[scenario]?.();
+  const Scenario = portalOptions ? () => <PortalContainersScenario {...portalOptions} /> : scenarios[scenario];
   if (!Scenario) throw new Error(`react has no "${scenario}" scenario`);
   const root = createRoot(target);
   flushSync(() => root.render(<React.StrictMode><Scenario /></React.StrictMode>));
