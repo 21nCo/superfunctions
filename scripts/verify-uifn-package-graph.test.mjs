@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -19,6 +20,34 @@ test('TV-SCOPE-001-P validates the live stable/private/experimental DAG', () => 
   assert.equal(result.packages.stable.length, 16);
   assert.deepEqual(result.packages.experimental, ['@uifn/patterns', '@uifn/sf', '@uifn/shell', '@uifn/shell-svelte', '@uifn/design']);
   assert.deepEqual(result.cycles, []);
+});
+
+test('the package graph schema accepts both lanes and rejects fields outside each lane', () => {
+  // The stable isolation check temporarily removes the experimental workspaces, including design.
+  const require = createRequire(new URL('../packages/evidence/package.json', import.meta.url));
+  const Ajv2020 = require('ajv/dist/2020.js');
+  const schema = JSON.parse(readFileSync('uifn/package-graph.schema.json', 'utf8'));
+  const validate = new Ajv2020({ strict: true }).compile(schema);
+  assert.equal(validate(graph), true, JSON.stringify(validate.errors));
+
+  for (const [lane, field, value] of [
+    ['experimental', 'unknownField', true],
+    ['stable', 'distTag', 'experimental'],
+  ]) {
+    const fixture = clone(graph);
+    fixture[lane][0][field] = value;
+    assert.equal(validate(fixture), false, `${lane} must reject ${field}`);
+    assert.ok(validate.errors.some((error) => error.instancePath === `/${lane}/0`
+      && error.keyword === 'unevaluatedProperties' && error.params.unevaluatedProperty === field));
+  }
+});
+
+test('the root README experimental lane lists every experimental package', () => {
+  const readme = readFileSync('README.md', 'utf8');
+  const lane = readme.match(/^(`@uifn\/[^\n]+?) use the experimental lane\./m)?.[1];
+  assert.ok(lane, 'the experimental lane package list is missing');
+  const names = [...lane.matchAll(/`(@uifn\/[^`]+)`/g)].map(([, name]) => name);
+  assert.deepEqual(names.sort(), graph.experimental.map(({ name }) => name).sort());
 });
 
 test('TV-SCOPE-001-N rejects a forbidden neutral-to-framework edge and a cycle', () => {
