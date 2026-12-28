@@ -99,6 +99,25 @@ it("abbreviates an oversized assertion diagnostic", async () => {
   }]);
 });
 
+it("shortens a report with more assertions than one call can take as arguments", async () => {
+  // A worker thread accepts about 500,000 arguments in one call.
+  const recorded = 600_000;
+  const options = scriptOptions(`
+    const assertion = expect(1).to;
+    for (let index = 0; index < ${recorded}; index += 1) assertion.equal(1);
+  `);
+  options.timeoutMs = 25_000;
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({});
+  expect(options.assertionResults[0]).toEqual({ name: "assertion 1", passed: true });
+  expect(options.assertionResults.length).toBeLessThan(recorded);
+  expect(options.assertionResults.at(-1)).toEqual({
+    name: "assertion results",
+    passed: false,
+    error: "Assertion results exceeded the transport limit and were shortened",
+  });
+}, 30_000);
+
 it.each([
   [20_000, /^Test script failed: x+…$/],
   [80_000, /^\[text of \d+ characters left out\]$/],
