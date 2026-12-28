@@ -178,14 +178,18 @@ describe('a reservation', () => {
   });
 
   /** Checks a key that another program moves from `org_one` to `org_two` while the step runs. */
-  async function checkMovedKey({ cache = false, warm = false, step }: { cache?: boolean; warm?: boolean; step?: ApiKeyAdmission }) {
+  async function checkMovedKey({ cache = false, warm = false, step, wrap = (admit) => admit, ...options }: {
+    cache?: boolean; warm?: boolean; step?: ApiKeyAdmission; wrap?: (admit: ApiKeyAdmission) => ApiKeyAdmission;
+    resource?: ApiKeyQuotaAdmissionOptions['resource'];
+  }) {
     const { env, config, root, issue } = await quotaServer(cache, {
+      ...options,
       subject: ({ externalIdentity }) => ({ tenantId: externalIdentity! })
     });
     await env.entitle('monthly', 'org_one', 'organization');
     await env.entitle('monthly', 'org_two', 'organization');
     const { keyId, secret } = await issue(undefined, 'org_one');
-    const admit = step ?? config.apiKeyAdmission!;
+    const admit = wrap(step ?? config.apiKeyAdmission!);
     const moving: ApiKeyAdmission = async (check) => {
       const answer = await admit(check);
       await config.database.update({
@@ -201,6 +205,14 @@ describe('a reservation', () => {
 
   it.each([false, true])('is not returned by a full check of a key that was moved to another tenant meanwhile (cache %s)', async (cache) => {
     expect((await checkMovedKey({ cache })).answer).toEqual({ code: 'invalid' });
+  });
+
+  it.each<[string, ((admit: ApiKeyAdmission) => ApiKeyAdmission) | undefined]>([
+    ['alone', undefined], ['in a step that copies its answer', (admit) => async (check) => ({ ...await admit(check) })]
+  ])('is needed after a move from a tenant without a quota to one with a quota (%s)', async (_name, wrap) => {
+    const { answer, ask } = await checkMovedKey({ wrap, resource: ({ externalIdentity }) => (externalIdentity === 'org_one' ? null : resource) });
+    expect(answer).toEqual({ code: 'invalid' });
+    expect(reservationOf(await ask())).toEqual(RESERVATION);
   });
 
   it('stays with the tenant that a warm cache check named when the key is moved meanwhile', async () => {
@@ -305,6 +317,16 @@ describe('a reservation call that does not succeed', () => {
     const posted = await post(secret);
     expect(posted).toMatchObject({ status: 500, code: 'AUTHFN_INTERNAL_ERROR' });
     expect(posted.text).not.toMatch(/reservation|test (store|conflict)|usr_test/i);
+  });
+
+  it('takes no field of the answer from the prototype of all objects', async () => {
+    const { ask } = await quotaServer(false, { billing: answering({ reservationId: 'usr_test' }) });
+    Object.defineProperty(Object.prototype, 'granted', { value: true, configurable: true });
+    try {
+      await expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'granted');
+    }
   });
 
   it('takes each field of the answer once', async () => {

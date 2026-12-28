@@ -1116,12 +1116,18 @@ async function admitApiKey(
     const result = await admission(check);
     const { code } = result;
     if (code === 'rate_limited') return { code, details: readApiKeyRateLimitRefusal(result) };
-    if (code === 'admitted') return { code, reservation: readReservation(result.reservation) };
+    if (code === 'admitted') return { code, reservation: readReservation(result.reservation), forTenant: FOR_TENANT in result };
     if (isAdmissionRefusal(code)) return { code };
     throw new TypeError('Unknown admission result');
   }, 'The API key could not be admitted');
   return readRefusedStatus() ?? (answer.code === 'admitted' ? answer : { ...answer, record });
 }
+
+/**
+ * Marks the `admitted` of AuthFn's quota step for a key without a quota: it holds only for the tenant that was asked about.
+ * @internal
+ */
+export const FOR_TENANT = Symbol.for('authfn.apiKeyAdmission.forTenant');
 
 /** The one check of a reservation that a step gives. Only its two known fields are passed on. */
 function readReservation(value: unknown): ApiKeyReservation | undefined {
@@ -1235,6 +1241,7 @@ type ApiKeyCheck =
 interface AdmittedApiKey {
   code: 'admitted';
   reservation?: ApiKeyReservation;
+  forTenant: boolean;
 }
 
 interface RefusedApiKeyCheck {
@@ -1323,8 +1330,8 @@ async function checkApiKey(
   const current = await markApiKeyUsed(config, record, now, within, find, options?.requestId);
   // A key that changed hands during the check has an owner nobody checked.
   if (!isCovered(current) || (current.userId ?? null) !== (record.userId ?? null)) return { code: 'invalid' };
-  // Nor may one tenant pay for another.
-  if (admitted?.reservation && (current.externalIdentity ?? null) !== (record.externalIdentity ?? null)) return { code: 'invalid' };
+  // Nor may one tenant pay for another, or use another's exemption from a quota.
+  if ((admitted?.reservation || admitted?.forTenant) && (current.externalIdentity ?? null) !== (record.externalIdentity ?? null)) return { code: 'invalid' };
   // The key may have been revoked, disabled or expired since it was read above.
   const updatedStatus = readApiKeyStatus(current, now);
   return updatedStatus === 'active'

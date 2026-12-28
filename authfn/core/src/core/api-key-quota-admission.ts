@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, isReservationId, type ApiKeyAdmission, type VerifiedApiKey } from './api-keys.js';
+import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, FOR_TENANT, isReservationId, type ApiKeyAdmission, type VerifiedApiKey } from './api-keys.js';
 import { isIsoTime } from './api-key-rate-limits.js';
 import { AuthFnConfigError } from './errors.js';
 
@@ -92,7 +92,7 @@ export type ApiKeyQuotaResolution =
   | { state: 'not_configured' };
 
 /**
- * Reads the quota that applies to a key, with one call to BillFn. Throws when it
+ * Reads the quota that applies to a key, with at most one call to BillFn. Throws when it
  * cannot be read or is malformed: that is never the same as having no quota.
  * It counts and reserves nothing for the key. BillFn can finish earlier writes
  * and release expired holds while it reads.
@@ -124,7 +124,7 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     const start = performance.now();
     const check = { key: copyKey(key), root: { keyId: root.keyId, rootScope: { ...root.rootScope } } };
     const payer = await findPayer(rules, check.key);
-    if (!payer) return { code: 'admitted' };
+    if (!payer) return Object.assign({ code: 'admitted' as const }, { [FOR_TENANT]: true });
     const amount: unknown = units ? await units(check) : 1;
     if (!Number.isInteger(amount) || (amount as number) < 1 || (amount as number) > MAX_UNITS) {
       throw new TypeError('The units of an API key request must be a whole number from 1 to 2^31 - 1');
@@ -144,9 +144,9 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
   };
 }
 
-/** The one check of BillFn's answer: a plain object, with each field read once. Anything else admits and refuses nothing. */
+/** The one check of BillFn's answer: a plain object with both fields of its own, each read once. Anything else admits and refuses nothing. */
 function readReply(value: unknown): { granted: boolean; reservationId: string } {
-  if (isPlainObject(value)) {
+  if (isPlainObject(value) && Object.hasOwn(value, 'granted') && Object.hasOwn(value, 'reservationId')) {
     const { granted, reservationId } = value;
     if (typeof granted === 'boolean' && isReservationId(reservationId)) return { granted, reservationId };
   }
