@@ -5692,27 +5692,29 @@ Both answer with `{ rateLimit: { limit, windowSeconds, remaining, resetAt } }` a
 
 ## Quota from BillFn
 
-A quota is what the plan of a key's owner allows, across all of the owner's keys. [BillFn](https://github.com/21nCo/superfunctions/tree/dev/billfn) holds the plan, the limit and the usage. `createApiKeyQuotaAdmission` makes an [admission step](#admit-each-request) that finds the quota of a key for each request.
+A quota is what the plan of a key's owner allows, across all of the owner's keys. [BillFn](https://github.com/21nCo/superfunctions/tree/dev/billfn) holds the plan, the limit and the usage. `createApiKeyQuotaAdmission` makes an [admission step](#admit-each-request) that reserves units of that quota for each request and refuses the request when there is no room.
 
-**The step does not enforce a quota yet.** It reserves and counts no usage, and it admits a key whose quota is used up. It refuses only a key whose owner, or the payer your `subject` function names, has no quota to use, and it fails the check when BillFn cannot say. Until AuthFn reserves usage, call BillFn's `reserveUsage` yourself where a limit must hold.
+**Nothing is counted as used yet.** AuthFn reserves units but does not commit them, so read [what this enforces until settlement lands](#what-this-enforces-until-settlement-lands) before you rely on it.
 
 ```ts
 import { createApiKeyQuotaAdmission } from 'authfn/core/api-key-quota-admission';
 
 const quota = createApiKeyQuotaAdmission({
-  billing: billfn, // what createBillFn of @billfn/core returned; it needs getUsageQuota
+  billing: billfn, // what createBillFn of @billfn/core returned; it needs reserveUsage
   resource: 'api_requests' // the name in the plan's limits
 });
 
 const auth = authApp.createServer({ database, apiKeyAdmission: quota });
 ```
 
-AuthFn does not install BillFn. You pass the object, and only its `getUsageQuota` is called. It needs a BillFn version that has this method (0.9.3 has not); without it, `createApiKeyQuotaAdmission` fails with `AUTHFN_CONFIG_INVALID`.
+AuthFn does not install BillFn. You pass the object, and this step calls only its `reserveUsage`. It needs a BillFn version that has this method (0.9.3 has not); without it, `createApiKeyQuotaAdmission` fails with `AUTHFN_CONFIG_INVALID`.
 
 - **`resource`** is the limit that requests with a key use: a name, or a function of the key that returns one. When the function returns null, the key has no quota and BillFn is not asked.
 - **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. It returns a plain object with at least one of `actorId`, `principalId`, `tenantId` and `organizationId`, and `actorType` (`user`, `api-key` or `service`) if your BillFn account resolver uses it. Null, any other field, or a value that is blank, undefined or of another type fails the check; the owner never pays instead. Do not use `externalIdentity` as the tenant ID by itself: it is unique for its owner only, so two owners can have the same one and would share a BillFn account. Look the tenant up by both, as below.
-- **Neither sees the request.** Each gets its own copy of the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so nothing in a request can choose the account or the limit. A signed-in user can set the `expiresAt` of their own keys, so do not choose the payer or the limit by it. AuthFn installations that share one BillFn need a `subject` that keeps their users apart. BillFn finds the account by the ID you give. Account IDs that its database compares as equal name one account: depending on the collation, that can be IDs that differ only in case, accents or trailing spaces. Do not use such IDs. The user IDs that AuthFn makes are safe.
-- **Each value is read once.** AuthFn reads the options when the step is made and each answer of your functions once, so a later change of them has no effect. A function of yours that reads other values, such as fields of your options object, sees them as they are at each check. AuthFn uses what it read: it cannot know what an object that answers differently from one read to the next (a changing getter, a proxy) would have said later.
+- **`units`** is what a request takes: a function that gets a copy of what the admission step gets, `{ key, root }`, and returns a whole number from 1 to 2,147,483,647. Anything else fails the check. Without it a request takes 1.
+- **No other option.** A name that AuthFn does not know, such as a misspelled `subjects`, is refused with `AUTHFN_CONFIG_INVALID`, also one that a class instance has or inherits; private `#` fields are fine.
+- **None of them sees the request.** Each gets its own copy of the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so nothing in a request can choose the account or the limit. A signed-in user can set the `expiresAt` of their own keys, so do not choose the payer or the limit by it. AuthFn installations that share one BillFn need a `subject` that keeps their users apart. BillFn finds the account by the ID you give. Account IDs that its database compares as equal name one account: depending on the collation, that can be IDs that differ only in case, accents or trailing spaces. Do not use such IDs. The user IDs that AuthFn makes are safe.
+- **Each value is read once.** AuthFn reads the options when the step is made and each answer of your functions once, so a later change of them has no effect. A function of yours that reads other values, such as variables around it, sees them as they are at each check. AuthFn uses what it read: it cannot know what an object that answers differently from one read to the next (a changing getter, a proxy) would have said later.
 
 ```ts
 createApiKeyQuotaAdmission({
@@ -5725,27 +5727,56 @@ createApiKeyQuotaAdmission({
 });
 ```
 
-| BillFn's answer | Meaning | The step, for now |
-| --- | --- | --- |
-| A quota whose `period` has an `end` | The limit refills at that moment. | admits |
-| A quota whose `period.end` is null | The limit refills, but nobody knows when. | admits |
-| A quota whose `period` is null | The limit never refills; `used` is the running total. After a plan drops its refill rule, it goes on from the last count that BillFn stored. | admits |
-| `null` | No billing account, no active entitlement, or a plan without this limit. | refuses with `usage_exceeded` |
-| An error, a malformed answer, or none within 3 seconds | Unknown. | fails the check with `AUTHFN_INTERNAL_ERROR` |
+| BillFn's answer to `reserveUsage` | The step |
+| --- | --- |
+| `granted: true` | admits, with the [reservation](#the-reservation) |
+| `granted: false`: no room left, no billing account, no active entitlement, or a plan without this limit. BillFn does not say which. | refuses with `usage_exceeded` |
+| An error, a malformed answer, or none within 3 seconds | fails the check with `AUTHFN_INTERNAL_ERROR` |
 
-AuthFn checks the form and range of each value that it takes from the answer, not whether the answer is true: it does not compare a period with the calendar or the clock, for one. An object of your own in place of BillFn must return what BillFn would.
+A key that needs a quota but has no subject fails the check too: without a `subject` function, that is a key without an owner. So does a `resource` that neither the account's entitlement nor any plan lists; an entitlement that BillFn stored can still have a limit that was removed from the plans. AuthFn does not try a failed reservation again. Without the step nothing changes and BillFn is not asked.
 
-A key that needs a quota but has no subject fails the check too: without a `subject` function, that is a key without an owner. So does a `resource` that neither the account's entitlement nor any plan lists; an entitlement that BillFn stored can still have a limit that was removed from the plans. BillFn's `BILLFN_CONFLICT`, for a plan that kept changing during the call, is such an error: AuthFn does not ask again, so retry the check. Without the step nothing changes and BillFn is not asked.
+Each check that reaches the step makes one BillFn call for a key that has a `resource` and a `subject`, with or without the [verification cache](#verification-cache). AuthFn keeps no copy of the answer, so a changed entitlement counts from the next check on. A change of the plans in your catalog reaches an entitlement that BillFn stored for a paid plan when BillFn recomputes it (`recomputeEntitlements`).
 
-Each check that reaches the step makes one BillFn call for a key that has a `resource` and a `subject`, which reads BillFn's database several times. It adds nothing to the usage, but BillFn can finish an interrupted write or release expired holds while it reads. AuthFn keeps no copy of the answer, so a changed entitlement counts from the next check on. A change of the plans in your catalog reaches an entitlement that BillFn stored for a paid plan when BillFn recomputes it (`recomputeEntitlements`). The [verification cache](#verification-cache) does not change that.
+To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)`. The rate limit comes first, so nothing is reserved for a request that it refuses.
 
-To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)`. The rate limit comes first, so BillFn is not asked about a request that it refuses.
+### The reservation
 
-Trusted server code can read the same with `resolveApiKeyQuota({ billing, resource, subject }, key)`. It returns one of these, and throws when the quota is unknown. It sets no time limit of its own:
+An `allowed` answer of `verifyApiKey` and `POST /auth/api-keys/verify` then has a `reservation: { id, expiresAt }`. Your server can settle it with BillFn's `commitUsage(id)` when the work succeeded, or `releaseUsage(id)` when it did not.
+
+- **`expiresAt`** is 60 seconds after AuthFn asked, as `toISOString()` writes it. It is a time of AuthFn's clock and not later than BillFn's own expiry when both use one clock. Settle before it.
+- **Only an `allowed` answer has one.** When the key expires or its owner is disabled while the step runs, the answer has no reservation, and the units stay held until the hold expires. The same happens when the reservation is granted after the check failed for its time.
+- **Each check has its own.** Two checks never share a reservation, and the verification cache keeps none.
+- **One per check.** A step of your own that combines steps passes on what the one that reserved returned; if two of them reserve, let it throw, because AuthFn takes one reservation and fails the check for a list.
+
+### What this enforces until settlement lands
+
+AuthFn does not commit or release a reservation yet. Until it does, or your server settles each one:
+
+- **Nothing is counted as used.** Each hold ends after 60 seconds and its units are free again. A limit of 100 a month then means at most 100 admissions within 60 seconds, not 100 a month, also when the work of a request ended long before.
+- **Every check adds a reservation row in BillFn**, a refused one too, and nothing removes these rows yet.
+- **A payer that BillFn does not know gets a billing account** with the first check, although that check is refused.
+- **Many checks at the same moment on one account can fail.** BillFn takes one account's reservations one after the other, and one reservation costs 16 to 18 database calls. A check that waits longer than 3 seconds, or loses 50 races, gets `AUTHFN_INTERNAL_ERROR`. Nothing is wrongly allowed, but a late grant holds its units until the hold expires.
+
+This is what checks started at once on one account with room for all of them gave:
+
+| Delay of each database call | 10 at once | 20 at once | 30 at once |
+| --- | --- | --- | --- |
+| 1 ms | all allowed | all allowed | all allowed, the last after 0.6 s |
+| 2 ms | all allowed | all allowed | all allowed, the last after 1.0 s |
+| 5 ms | all allowed | all allowed | all allowed, the last after 2.5 s |
+| 10 ms | all allowed, the last after 1.6 s | 18 allowed, 2 failed | 18 allowed, 12 failed |
+
+The delay was artificial, on a database in memory with one run each; no networked database was measured. Without a delay, 50 at once were all allowed, and of 60 at once 10 failed.
+
+### Reading the quota
+
+Trusted server code can read the quota of a key with `resolveApiKeyQuota({ billing, resource, subject }, key)`. It finds the payer and the limit as the step does, calls BillFn's `getUsageQuota` once and reserves nothing. BillFn can finish an interrupted write or release expired holds while it reads. It returns one of these, and throws when the quota is unknown. It sets no time limit of its own:
 
 - `{ state: 'quota', quota }`, with `billingAccountId`, `resource`, `limit` (below 0: unlimited), `used`, `reserved`, `refill` and `period`. It is a reading, not a promise: other requests can use the room meanwhile.
-- `{ state: 'not_entitled', subject, resource }`, for `null` in the table.
+- `{ state: 'not_entitled', subject, resource }`, when BillFn answers `null`: no billing account, no active entitlement, or a plan without this limit.
 - `{ state: 'not_configured' }`, when `resource` returned null.
+
+`period` is null for a limit that never refills; `used` is then the running total, and after a plan drops its refill rule it goes on from the last count that BillFn stored. Otherwise the limit refills at `period.end`, which is null when BillFn does not know that moment. AuthFn checks the form and range of each value, not whether it is true: it does not compare a period with the calendar or the clock, for one. An object of your own in place of BillFn must return what BillFn would.
 
 ## Rotating a key
 
@@ -5861,7 +5892,7 @@ if (result.code === 'allowed') {
 
 | `code` | Meaning | Also returned |
 | --- | --- | --- |
-| `allowed` | The key authenticates now. | `key`, `scopes` |
+| `allowed` | The key authenticates now. | `key`, `scopes`; also [`reservation`](#the-reservation), when your admission step reserved usage |
 | `revoked` | The key was revoked. | `key` |
 | `expired` | The key's expiry has passed. | `key` |
 | `disabled` | The key is disabled, or its owner was deleted or is disabled. | `key` |
@@ -5878,7 +5909,7 @@ Each completed call emits `authfn.api_key.verified` with the code as its `outcom
 
 #### Admit each request
 
-A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. For limits per key, use the [step that AuthFn makes](#enforcing-it); another one [finds the BillFn quota](#quota-from-billfn) of a key. A function of your own looks like this:
+A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. For limits per key, use the [step that AuthFn makes](#enforcing-it); another one [reserves from the BillFn quota](#quota-from-billfn) of a key. A function of your own looks like this:
 
 ```ts
 const auth = authApp.createServer({
@@ -5891,7 +5922,7 @@ const auth = authApp.createServer({
 });
 ```
 
-Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), with `resetAt` as `toISOString()` writes it. A malformed one is left out, and so is a `retryAfterSeconds` longer than the window.
+Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), with `resetAt` as `toISOString()` writes it. A malformed one is left out, and so is a `retryAfterSeconds` longer than the window. With `admitted` you can also return a `reservation: { id, expiresAt }` for usage that you hold for the request: an `id` of 1 to 256 characters that is not blank, and a time as `toISOString()` writes it. It is passed on in an `allowed` answer; a malformed one fails the check.
 
 - **It runs on every allowed check, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
 - **It runs before the key is marked as used.** A refused request changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`.
@@ -9417,6 +9448,7 @@ const gateway = createAuthFnCanonicalGateway({
 - **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
 - **The backend does not get the key.** All the headers in `headers` are removed before the request is sent. The backend is not told who the caller is either.
 - **One evaluation per request.** Each request for a protected route is verified once, and your step is asked at most once, with or without the [verification cache](../plugins/api-keys#verification-cache). A missing or malformed key is refused without a lookup. Public paths, and requests refused for their path or method, are not evaluated. A request that is admitted and then refused for the size of its body, or fails at the backend, has still used its unit of the limit.
+- **A reservation goes no further.** With the [quota step](../plugins/api-keys#quota-from-billfn), the gateway does not pass the reservation on or settle it, so behind the gateway a hold only expires.
 
 The client gets the usual error envelope, without the ID, the owner or any other detail of a key:
 
@@ -9427,7 +9459,7 @@ The client gets the usual error envelope, without the ID, the owner or any other
 | Expired and not revoked | 401 `AUTHFN_API_KEY_EXPIRED` |
 | Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
 | Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
-| Refused by a step of your own with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
+| Refused by the [quota step](../plugins/api-keys#quota-from-billfn), or one of your own, with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
 | Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
 
 None of these requests reaches a backend, and their bodies are not read. A 500 can come after your step has counted the request, for example when the store or the event sink is slow, so a retry can use another unit of the limit. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
@@ -10957,7 +10989,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - An API key can have its own request limit, `{ limit, windowSeconds }`. `createServer({ apiKeyRateLimit })` sets the bounds and the defaults: a key's own setting comes before the owner's default, which comes before the host's, and the result never passes the bounds. The key's owner reads and sets it with `GET` and `PUT /auth/api-keys/:keyId/rate-limit`, and a server with a root key that covers the key with `/auth/api-keys/managed/:keyId/rate-limit`. Both change the same setting, so an owner can raise a limit that an operator lowered, up to the bounds. A setting outside the bounds is refused with `AUTHFN_VALIDATION_ERROR`. Rotating a key carries the setting over; a build from before this change that shares the table drops it when it rotates a key (no earlier release has rotation). `getEffectiveApiKeyRateLimit` gives the limit in force to trusted server code. New event: `authfn.api_key.rate_limit_updated`. The setting is stored in two new columns; see Migration. The Python kernel neither reads nor writes them. See [Rate limit per key](../plugins/api-keys#rate-limit-per-key).
 - `createApiKeyRateLimitAdmission` from `authfn/core/api-key-limit-admission` makes an `apiKeyAdmission` step that enforces the limit of each key. It counts in an atomic store that you pass and all your servers share, reads the limit for every request, so a change applies to the next one, and answers `rate_limited` above it. Each key has its own count, and a rotated key starts a new one. A `cost` function on the server can make a request count for more than 1. When the limit or the store cannot be read, the check fails with `AUTHFN_INTERNAL_ERROR` and is never allowed. AuthFn now needs `@superfunctions/middleware` 0.4.1; its own route limiter works as before. See [Enforcing it](../plugins/api-keys#enforcing-it).
 - A `rate_limited` answer of `verifyApiKey` and `POST /auth/api-keys/verify` now carries `retryAfterSeconds` and `rateLimit` (`limit`, `windowSeconds`, `remaining`, `resetAt`) when the step of `createApiKeyRateLimitAdmission` gave it; an `apiKeyAdmission` function of your own can return them too. Both are optional. The key's owner reads what is left of the limit with `GET /auth/api-keys/:keyId/rate-limit/status`, a server with a root key that covers the key with `/auth/api-keys/managed/:keyId/rate-limit/status`, and trusted server code with `getApiKeyRateLimitStatus`. It comes from the same counts and changes none. A step of your own that calls the made one needs its `readStatus` too. See [Telling the client when to retry](../plugins/api-keys#telling-the-client-when-to-retry) and [Reading what is left](../plugins/api-keys#reading-what-is-left).
-- `createApiKeyQuotaAdmission` from `authfn/core/api-key-quota-admission` makes an `apiKeyAdmission` step that finds the BillFn quota of each key: the limit, the used and reserved units and the current period, for the key's owner or a subject that your server maps. It does not enforce the quota yet: no usage is reserved or counted, and a used-up quota is still admitted. It refuses a key whose owner, or mapped subject, has no quota to use with `usage_exceeded`, and fails the check with `AUTHFN_INTERNAL_ERROR` when BillFn cannot say. `resolveApiKeyQuota` gives the same reading to trusted server code. You pass your BillFn object, which needs `getUsageQuota`; AuthFn does not install BillFn. Without the step nothing changes. See [Quota from BillFn](../plugins/api-keys#quota-from-billfn).
+- `createApiKeyQuotaAdmission` from `authfn/core/api-key-quota-admission` makes an `apiKeyAdmission` step that reserves units of the BillFn quota of each key for a request: 1, or what a `units` function on the server says, from the key's owner or a subject that your server maps. When BillFn does not grant them, because the quota is used up or there is none to use, the answer is `usage_exceeded`; when BillFn cannot say, the check fails with `AUTHFN_INTERNAL_ERROR` and is never allowed. An `allowed` answer of `verifyApiKey` and `POST /auth/api-keys/verify` then has a `reservation: { id, expiresAt }`; an `apiKeyAdmission` function of your own can return one too. AuthFn does not settle it yet: a hold ends after 60 seconds and nothing is counted as used, so the step does not hold a monthly limit by itself. `resolveApiKeyQuota` reads the limit, the used and reserved units and the current period for trusted server code. You pass your BillFn object, which needs `reserveUsage` and, for the reading, `getUsageQuota`; AuthFn does not install BillFn. An option with an unknown name is refused. Without the step nothing changes. See [Quota from BillFn](../plugins/api-keys#quota-from-billfn).
 - When the database refuses to store an API key or a change of it, or fails while `authenticateApiKey` looks a key or its owner up, AuthFn no longer passes on the adapter's error text, which could put the hash of the key's secret in an `authfn.request.failed` event. `createApiKey` and the other key functions now throw `AUTHFN_INTERNAL_ERROR` with a fixed message, and the error's class and code as its `cause`, instead of the adapter's own error.
 - The password plugin adds `POST /password/change`: a signed-in user confirms the current password and stores a new one. The other sessions and unfinished two-factor sign-ins end in the same transaction; the current session stays. It needs a database adapter with transactions and answers `AUTHFN_NOT_IMPLEMENTED` (501) without them. Attempts count under the `password` rate limit, together with password sign-ins. With the Prisma adapter, a sign-in that runs beside a password change is not verified yet. See [Password change](../plugins/password#password-change).
 - `POST /sign-in/password` and `POST /2fa/challenge` wait for an open password change of the same user before they answer. Password sign-in can answer a retryable 503 when the database cannot confirm the stored password. A two-factor challenge that a password change or reset removed answers `AUTHFN_NOT_FOUND` (404).
@@ -11216,7 +11248,7 @@ rateLimit: {
 
 ### `apiKeyAdmission`
 
-Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, never a secret, and returns `{ code: 'admitted' }`, `{ code: 'rate_limited' }` or `{ code: 'usage_exceeded' }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. AuthFn makes two such steps: `createApiKeyRateLimitAdmission` for a limit per key, and `createApiKeyQuotaAdmission({ billing, resource, subject? })`, which finds the [BillFn quota](../plugins/api-keys#quota-from-billfn) of a key but does not reserve or enforce it yet. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
+Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, never a secret, and returns `{ code: 'admitted' }`, with a `reservation` if it holds usage for the request, `{ code: 'rate_limited' }` or `{ code: 'usage_exceeded' }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. AuthFn makes two such steps: `createApiKeyRateLimitAdmission` for a limit per key, and `createApiKeyQuotaAdmission({ billing, resource, subject?, units? })`, which reserves from the [BillFn quota](../plugins/api-keys#quota-from-billfn) of a key. Until a reservation is settled it [counts nothing as used](../plugins/api-keys#what-this-enforces-until-settlement-lands). See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
 
 ### `apiKeyRateLimit`
 

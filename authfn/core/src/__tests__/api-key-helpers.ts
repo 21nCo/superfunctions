@@ -63,10 +63,16 @@ afterEach(() => open.splice(0).forEach((sqlite) => sqlite.close()));
 /** The connection behind the last SQLite database of the test, for a row no adapter would write. */
 export const openSqlite = () => open[open.length - 1]!;
 
-export function createDatabase(kind: 'memory' | 'sqlite'): TestDatabase {
-  if (kind === 'memory') return memoryAdapter({ debug: false });
+/** An empty SQLite database that is closed after the test. */
+export function openMemorySqlite(): Database.Database {
   const sqlite = new Database(':memory:');
   open.push(sqlite);
+  return sqlite;
+}
+
+export function createDatabase(kind: 'memory' | 'sqlite'): TestDatabase {
+  if (kind === 'memory') return memoryAdapter({ debug: false });
+  const sqlite = openMemorySqlite();
   migrationStatements.forEach((statement) => sqlite.exec(statement));
   return drizzleAdapter({ db: drizzle(sqlite, { schema: authFnSqliteSchema }), dialect: 'sqlite' });
 }
