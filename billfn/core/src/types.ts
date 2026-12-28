@@ -164,7 +164,7 @@ export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
   priceKind?: BillingPriceKind;
   /** The current catalog price's interval, when the price is still configured. */
   interval?: BillingInterval;
-  /** When BillFn first stored the purchase as paid, when known. */
+  /** When BillFn first stored a one-time purchase as paid, when known. A subscription has none. */
   purchasedAt?: string;
 }
 
@@ -540,10 +540,15 @@ export interface BillFnVerifiedBillingState {
   providerChargeId?: string;
   /**
    * Set true only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
-   * proof BillFn dates a purchase from (`purchasedAt`): no status counts as one, `active` included. A provider package
-   * that never sets it leaves its purchases without a paid time.
+   * proof BillFn dates a one-time purchase from (`purchasedAt`): no status counts as one, `active` included. A provider
+   * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
    */
   paymentConfirmed?: boolean;
+  /**
+   * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
+   * another account than the purchase's proves nothing.
+   */
+  billfnBillingAccountId?: string;
   /**
    * The catalog price or provider product id the provider record names, set
    * by an adapter whose record carries it in a form BillFn cannot read from

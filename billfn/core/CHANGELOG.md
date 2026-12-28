@@ -3,14 +3,17 @@
 ## Unreleased
 
 - `billfn.services.subscriptions.list({ subject })` lists all purchases on a
-  billing account with their price, state, and first recorded paid time when
-  known. The refund authorization hook receives the price the refunded charge
-  paid and the purchase's paid time, including on keyed retries and after a plan
-  change that kept the charge. A charge that BillFn first links after a plan
-  change is described with the new price. The paid time needs the provider
-  package's proof of a payment (`paymentConfirmed: true`); an active state alone
-  sets none. Upgrade `@billfn/provider-dodo` together with this version, because
-  times can be missing with an older one.
+  billing account with their price and state, and one-time purchases also with
+  the time they were first stored as paid (`purchasedAt`) when known. A
+  subscription has no `purchasedAt`. The refund authorization hook receives the
+  price the refunded charge paid and the paid time of a one-time purchase,
+  including on keyed retries and after a plan change that kept the charge. A
+  charge that BillFn first links after a plan change is described with the new
+  price. The paid time needs the provider package's proof of a payment
+  (`paymentConfirmed: true`); an active state alone sets none, and a proof that
+  comes after the purchase was already stored as active or ended sets none
+  either. Upgrade `@billfn/provider-dodo` together with this version, because
+  times are missing with an older one.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.

@@ -3986,7 +3986,7 @@ function findSubscriptionPrice(catalog: BillFnCatalog, subscription: BillFnSubsc
 
 async function describeSubscriptionPrice(deps: ServiceDeps, subscription: BillFnSubscription, price: BillFnPriceDefinition | undefined) {
   const priceKind = storedPriceKind(subscription) ?? price?.kind;
-  const purchasedAt = await readPurchaseTime(deps, subscription);
+  const purchasedAt = priceKind === 'one_time' ? await readPurchaseTime(deps, subscription) : undefined;
   return {
     planKey: subscription.planKey,
     priceId: subscription.priceId,
@@ -4005,8 +4005,9 @@ async function describeChargePrice(
 ): Promise<{ price?: BillFnPriceDefinition; targetPrice: RefundTargetPrice }> {
   const charged = await readChargePrice(deps, subscription);
   if (charged && !charged.priceId) {
-    const purchasedAt = await readPurchaseTime(deps, subscription);
-    return { price: findSubscriptionPrice(deps.catalog, subscription), targetPrice: purchasedAt != null ? { purchasedAt } : {} };
+    const price = findSubscriptionPrice(deps.catalog, subscription);
+    const { purchasedAt } = await describeSubscriptionPrice(deps, subscription, price);
+    return { price, targetPrice: purchasedAt !== undefined ? { purchasedAt } : {} };
   }
   const { planKey, priceId, priceKind } = charged ?? {};
   const sold = planKey && priceId
@@ -4657,7 +4658,7 @@ async function applyVerificationState(
     const writeTime = deps.now();
     timestamp = nextSubscriptionUpdatedAt(writeTime, baseSubscription?.updatedAt);
     if (baseSubscription && liveStateSuperseded) {
-      const linked = await linkLiveReadReferences(deps, baseSubscription, input, timestamp, writeTime);
+      const linked = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
       if (!linked) {
         subscription = baseSubscription;
         break;
@@ -4696,26 +4697,33 @@ async function applyVerificationState(
       : undefined;
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
     const providerChargeId = (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId;
-    const stored = baseSubscription?.metadata;
-    // Taking access away does not wait for unreadable attestations: the stored facts then stay and none is added.
-    const facts = await Promise.all([
-      readPurchaseTime(deps, baseSubscription),
-      chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId })
-    ]).catch((error: unknown) => {
-      if (reducesAccess(input.state)) return null;
-      throw error;
-    });
-    const [previousPurchaseTime, chargePrice] = facts ?? [];
-    const paidKind = previousKind ?? input.price?.kind ?? (baseSubscription ? knownPriceKind(deps, baseSubscription) : undefined);
-    const purchasedAt = facts ? purchaseTimeForWrite(input, paidKind, baseSubscription, previousPurchaseTime, observing, writeTime) : undefined;
+    const priceKind = previousKind ?? input.price?.kind;
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
+    const keptFacts = {
+      [PURCHASED_AT_METADATA_KEY]: baseSubscription?.metadata?.[PURCHASED_AT_METADATA_KEY],
+      [CHARGE_PRICE_METADATA_KEY]: baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY]
+    };
+    const facts = await unlessAccessEnds(input.state, async () => {
+      const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
+      const previousPurchaseTime = await readPurchaseTime(deps, baseSubscription);
+      const purchasedAt = purchaseTimeForWrite(deps, input, priceKind, status, baseSubscription, previousPurchaseTime, writeTime);
+      const chargePrice = await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
+      if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
+        await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, [purchasedAt], writeTime);
+      }
+      if (chargePrice && chargePrice !== keptFacts[CHARGE_PRICE_METADATA_KEY]) {
+        await attestSubscriptionFact(deps, row, CHARGE_PRICE_ATTESTATION, chargePriceFacts(chargePrice), writeTime);
+      }
+      return {
+        [PURCHASED_AT_METADATA_KEY]: purchasedAt === undefined ? undefined : { subscriptionId, purchasedAt },
+        [CHARGE_PRICE_METADATA_KEY]: chargePrice
+      };
+    });
     const metadata = {
       ...mergedMetadata,
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
-      [PRICE_KIND_METADATA_KEY]: previousKind ?? input.price?.kind,
-      [PURCHASED_AT_METADATA_KEY]: purchasedAt === undefined ? undefined : { subscriptionId, purchasedAt, status },
-      [CHARGE_PRICE_METADATA_KEY]: chargePrice,
-      ...(facts ? {} : { [PURCHASED_AT_METADATA_KEY]: stored?.[PURCHASED_AT_METADATA_KEY], [CHARGE_PRICE_METADATA_KEY]: stored?.[CHARGE_PRICE_METADATA_KEY] }),
+      [PRICE_KIND_METADATA_KEY]: priceKind,
+      ...(facts ?? keptFacts),
       ...(providerStateAt
         ? {
             [PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY]: providerStateAt,
@@ -4748,12 +4756,6 @@ async function applyVerificationState(
     };
     // A linked read may supersede a notice without changing the state that grants access.
     const record = observing && baseSubscription ? { ...baseSubscription, metadata, updatedAt: timestamp } : nextState;
-    if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
-      await attestPurchaseTime(deps, record, purchasedAt, writeTime);
-    }
-    if (chargePrice && chargePrice !== stored?.[CHARGE_PRICE_METADATA_KEY]) {
-      await attestSubscriptionFact(deps, record, CHARGE_PRICE_ATTESTATION, chargePriceFacts(chargePrice), writeTime);
-    }
 
     if (baseSubscription) {
       // A reference this write drops is recorded as replaced before it, so no failure or interruption
@@ -4873,7 +4875,22 @@ async function applyVerificationState(
   };
 }
 
-function subscriptionFactId(subscription: BillFnSubscription, facts: unknown[]) {
+type SubscriptionIdentity = Pick<BillFnSubscription, 'id' | 'billingAccountId' | 'createdAt'>;
+
+/**
+ * Runs `work` on the billing events. A state that takes access away does not wait for events that cannot be read or
+ * written: the result is then undefined and the caller keeps the facts already stored.
+ */
+async function unlessAccessEnds<T>(state: VerifiedBillingState, work: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!reducesAccess(state)) throw error;
+    return undefined;
+  }
+}
+
+function subscriptionFactId(subscription: SubscriptionIdentity, facts: unknown[]) {
   const digest = createHash('sha256')
     .update(JSON.stringify([subscription.id, subscription.createdAt, ...facts]))
     .digest('base64url');
@@ -4883,7 +4900,7 @@ function subscriptionFactId(subscription: BillFnSubscription, facts: unknown[]) 
 // Versions that did not reserve the metadata keys could store an identical object from a provider.
 // Attest each fact by primary key before publishing it in the ordered subscription write.
 // An attestation from a losing write is inert: readers only look up the facts on the persisted row.
-async function attestSubscriptionFact(deps: ServiceDeps, subscription: BillFnSubscription, type: string, facts: unknown[], now: Date) {
+async function attestSubscriptionFact(deps: ServiceDeps, subscription: SubscriptionIdentity, type: string, facts: unknown[], now: Date) {
   await recordBillingEvent(deps, {
     id: subscriptionFactId(subscription, [type, ...facts]),
     billingAccountId: subscription.billingAccountId,
@@ -4893,13 +4910,9 @@ async function attestSubscriptionFact(deps: ServiceDeps, subscription: BillFnSub
   });
 }
 
-async function isSubscriptionFactAttested(deps: ServiceDeps, subscription: BillFnSubscription, type: string, facts: unknown[]) {
+async function isSubscriptionFactAttested(deps: ServiceDeps, subscription: SubscriptionIdentity, type: string, facts: unknown[]) {
   const attestation = await findBillingEvent(deps.db, deps.namespace, subscriptionFactId(subscription, [type, ...facts]));
   return attestation?.type === type && attestation.billingAccountId === subscription.billingAccountId;
-}
-
-function attestPurchaseTime(deps: ServiceDeps, subscription: BillFnSubscription, purchasedAt: string | null, now: Date) {
-  return attestSubscriptionFact(deps, subscription, PURCHASE_TIME_ATTESTATION, [purchasedAt], now);
 }
 
 async function readPurchaseTime(deps: ServiceDeps, subscription: BillFnSubscription | null) {
@@ -4907,10 +4920,13 @@ async function readPurchaseTime(deps: ServiceDeps, subscription: BillFnSubscript
   const tracking = asRecord(subscription.metadata?.[PURCHASED_AT_METADATA_KEY]);
   if (!tracking || tracking.subscriptionId !== subscription.id) return undefined;
   const { purchasedAt } = tracking;
-  if (purchasedAt !== null && typeof purchasedAt !== 'string') return undefined;
-  // An older process can move a tracked unpaid row to active without storing its paid time, which stays unknown.
-  if (purchasedAt === null && subscription.status === 'active' && tracking.status !== 'active') return undefined;
+  // Null marks a purchase as not yet paid. An older process can move its row on without storing a time, which stays unknown.
+  if (typeof purchasedAt !== 'string' && !(purchasedAt === null && awaitsPayment(subscription.status))) return undefined;
   return await isSubscriptionFactAttested(deps, subscription, PURCHASE_TIME_ATTESTATION, [purchasedAt]) ? purchasedAt : undefined;
+}
+
+function awaitsPayment(status: SubscriptionStatus) {
+  return status === 'pending' || status === 'failed';
 }
 
 /** The kind the purchase was sold as; from the catalog while the row does not say. */
@@ -4956,53 +4972,36 @@ async function chargePriceForWrite(
     : { providerChargeId };
 }
 
-type PaymentState = Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId' | 'subscriptionStatus' | 'paymentConfirmed' | 'raw'>;
-
-/**
- * Only the adapter's proof counts as a payment. `active` does not: a provider can report it once the customer
- * authorized later charges, before the first one succeeds. A record that names another billing account proves nothing,
- * nor does a payment for a subscription price that names no subscription.
- */
-function provesPayment(billingAccountId: string, kind: BillingPriceKind | undefined, state: PaymentState) {
-  const { subscriptionStatus, paymentConfirmed, providerSubscriptionId, raw } = state;
-  if (subscriptionStatus === 'pending' || subscriptionStatus === 'failed' || subscriptionStatus === 'trialing') return false;
-  const named = readString(asRecord(asRecord(raw)?.metadata) ?? {}, BILLING_ACCOUNT_METADATA_KEY);
-  return paymentConfirmed === true && (kind !== 'subscription' || Boolean(providerSubscriptionId)) &&
-    (!named || named === billingAccountId);
+/** Only the adapter's proof counts as a payment, no status does. One that names another billing account proves nothing. */
+function provesPayment(billingAccountId: string, state: VerifiedBillingState) {
+  const { paymentConfirmed, billfnBillingAccountId, raw } = state;
+  const named = [billfnBillingAccountId, readString(asRecord(asRecord(raw)?.metadata) ?? {}, BILLING_ACCOUNT_METADATA_KEY)];
+  return paymentConfirmed === true && named.every((account) => !account || account === billingAccountId);
 }
 
+/**
+ * The paid time a write stores, only for a purchase whose price is one-time before and after the write: a time once
+ * its payment is proven, null while it waits for its payment, and nothing in any other state without proof. That last
+ * state comes from a provider package that sends no proof, so a proof that comes later is not from the day it was paid.
+ */
 function purchaseTimeForWrite(
+  deps: ServiceDeps,
   input: ApplyVerificationStateInput | RetiredPriceStateInput,
   kind: BillingPriceKind | undefined,
+  status: SubscriptionStatus,
   subscription: BillFnSubscription | null,
   purchasedAt: string | null | undefined,
-  observing: boolean,
   now: Date
 ) {
   if (typeof purchasedAt === 'string') return purchasedAt;
-  // Null tracks a row this version stored as not yet paid. A missing key is legacy or imported history.
-  if (input.importReference || (subscription && purchasedAt === undefined)) return undefined;
-  const paid = !observing && provesPayment(input.billingAccount.id, kind, input.state) &&
-    (!subscription || describesPurchase(subscription, input.state));
-  return paid ? toIsoString(now) : null;
-}
-
-/** Whether the state is about this purchase: its subscription when both name one, whichever charge it is, else its charge. */
-function describesPurchase(subscription: BillFnSubscription, state: PaymentState) {
-  const field = subscription.providerSubscriptionId && state.providerSubscriptionId ? 'providerSubscriptionId' : 'providerChargeId';
-  return Boolean(state[field]) && subscription[field] === state[field];
-}
-
-/**
- * Records proof of this purchase's payment without projecting the older event or live read over newer state.
- * `subscription` is the row as the caller writes it, with any reference that write adds.
- */
-async function metadataWithLatePurchaseTime(deps: ServiceDeps, subscription: BillFnSubscription, state: PaymentState, now: Date) {
-  if (!describesPurchase(subscription, state) || !provesPayment(subscription.billingAccountId, knownPriceKind(deps, subscription), state) ||
-    await readPurchaseTime(deps, subscription) !== null) return undefined;
-  const purchasedAt = toIsoString(now);
-  await attestPurchaseTime(deps, subscription, purchasedAt, now);
-  return { ...subscription.metadata, [PURCHASED_AT_METADATA_KEY]: { subscriptionId: subscription.id, purchasedAt } };
+  const previousKind = subscription ? knownPriceKind(deps, subscription) : kind;
+  if (previousKind !== 'one_time' || (kind ?? previousKind) !== 'one_time') return undefined;
+  // A row without the mark is history this version did not store, or a purchase that left the waiting states undated.
+  if (subscription && purchasedAt === undefined) return undefined;
+  if (awaitsPayment(status)) return null;
+  const { providerChargeId } = input.state;
+  const chargeMatches = !subscription || (Boolean(providerChargeId) && (subscription.providerChargeId ?? providerChargeId) === providerChargeId);
+  return chargeMatches && provesPayment(input.billingAccount.id, input.state) ? toIsoString(now) : undefined;
 }
 
 /**
@@ -5033,73 +5032,61 @@ function providerStateTimeFor(
 
 /**
  * The subscription row after a live provider read that an applied event has
- * superseded: missing provider references, metadata keys and a proven payment's
- * time are added from the read and every state field is kept. A read without a
- * catalog price adds only the time. Returns null when the read adds nothing.
+ * superseded: missing provider references and metadata keys from the read are
+ * added and every state field is kept. Returns null when the read adds neither.
  */
-async function linkLiveReadReferences(
-  deps: ServiceDeps,
+function linkLiveReadReferences(
   subscription: BillFnSubscription,
-  input: ApplyVerificationStateInput | RetiredPriceStateInput,
-  timestamp: string,
-  now: Date
-): Promise<BillFnSubscription | null> {
-  const linked: BillFnSubscription = input.price
-    ? {
-        ...subscription,
-        providerSubscriptionId: subscription.providerSubscriptionId ?? input.state.providerSubscriptionId,
-        providerCheckoutId: subscription.providerCheckoutId ?? input.checkoutSession?.providerCheckoutId,
-        providerChargeId: subscription.providerChargeId ?? input.state.providerChargeId
-      }
-    : subscription;
+  input: Pick<ApplyVerificationStateInput, 'state' | 'checkoutSession' | 'metadataDefaults'>,
+  timestamp: string
+): BillFnSubscription | null {
+  const providerSubscriptionId = subscription.providerSubscriptionId ?? input.state.providerSubscriptionId;
+  const providerCheckoutId = subscription.providerCheckoutId ?? input.checkoutSession?.providerCheckoutId;
+  const providerChargeId = subscription.providerChargeId ?? input.state.providerChargeId;
   const addsMetadata = Object.keys(input.metadataDefaults ?? {}).some((key) => subscription.metadata?.[key] === undefined);
-  const stopsTrackingPayment = input.importReference && await readPurchaseTime(deps, subscription) === null;
-  const paymentMetadata = input.importReference ? undefined : await metadataWithLatePurchaseTime(deps, linked, input.state, now);
-  const onlyAddsTime =
-    linked.providerSubscriptionId === subscription.providerSubscriptionId &&
-    linked.providerCheckoutId === subscription.providerCheckoutId &&
-    linked.providerChargeId === subscription.providerChargeId &&
-    !addsMetadata && !stopsTrackingPayment;
-  if (onlyAddsTime && !paymentMetadata) {
+  if (
+    providerSubscriptionId === subscription.providerSubscriptionId &&
+    providerCheckoutId === subscription.providerCheckoutId &&
+    providerChargeId === subscription.providerChargeId &&
+    !addsMetadata
+  ) {
     return null;
   }
-  const metadata = addsMetadata || stopsTrackingPayment
-    ? { ...input.metadataDefaults, ...(paymentMetadata ?? subscription.metadata), ...(stopsTrackingPayment ? { [PURCHASED_AT_METADATA_KEY]: undefined } : {}) }
-    : paymentMetadata ?? subscription.metadata;
-  return { ...linked, metadata, updatedAt: onlyAddsTime ? nextSubscriptionVersion(subscription) : timestamp };
+  const metadata = addsMetadata ? { ...input.metadataDefaults, ...subscription.metadata } : subscription.metadata;
+  return { ...subscription, providerSubscriptionId, providerCheckoutId, providerChargeId, metadata, updatedAt: timestamp };
 }
 
 /**
  * Links the charge a signed retired-price notice names to its subscription for retained replay, when the provider is
  * not Apple, a committed mutation's window is open and the notice names the subscription's reference. An Apple charge
- * stays unpinned until StoreKit confirms it. Outside that window the notice can still prove the purchase's payment.
- * Returns the subscription, linked or as it was.
+ * stays unpinned until StoreKit confirms it. Returns the subscription, linked or as it was.
  */
 async function linkRetiredPriceCharge(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
-  state: PaymentState
+  state: Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId'>
 ): Promise<BillFnSubscription> {
-  const linksCharge = subscription.provider !== 'apple' && readMutationStartedAt(subscription) &&
-    matchesProviderStateReference(subscription, state, 'providerSubscriptionId');
-  return linkSkippedEventReferences(deps, subscription, state, linksCharge ? { providerChargeId: state.providerChargeId } : {}, true);
+  if (subscription.provider === 'apple' || !readMutationStartedAt(subscription) ||
+    !matchesProviderStateReference(subscription, state, 'providerSubscriptionId')) {
+    return subscription;
+  }
+  return linkSkippedEventReferences(deps, subscription, { providerChargeId: state.providerChargeId }, true);
 }
 
 /**
  * Links the provider references of an event skipped as older than the
  * subscription's provider state (the last applied event or a live provider
- * read). The state, entitlements and provider-state time are kept. Missing references
- * may be filled, never replaced, and a reference another subscription already holds is
- * left alone. The same write records the time of a payment the event proves for this
- * purchase. The write is ordered against the row it was computed from. Returns the subscription after
+ * read). The state, entitlements and provider-state time are kept; only a
+ * missing provider subscription or charge id is filled, never replaced, and a
+ * reference another subscription already holds is left alone. The write is
+ * ordered against the row it was computed from. Returns the subscription after
  * the write, or the current row when nothing was added; the caller replays the
  * events retained for an added reference.
  */
 async function linkSkippedEventReferences(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
-  state: PaymentState,
-  references: Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId'> = state,
+  state: Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId'>,
   requireCurrentWindow = false
 ): Promise<BillFnSubscription> {
   let current = subscription;
@@ -5108,24 +5095,21 @@ async function linkSkippedEventReferences(
       current.provider !== subscription.provider || current.billingAccountId !== subscription.billingAccountId ||
       current.providerSubscriptionId !== subscription.providerSubscriptionId ||
       readMutationStartedAt(current) !== readMutationStartedAt(subscription)
-    )) references = {};
-    const data = await linkableMissingReferences(deps, current, references);
-    const addsReferences = Object.keys(data).length > 0;
-    const now = deps.now();
-    const metadata = await metadataWithLatePurchaseTime(deps, { ...current, ...data }, state, now);
-    if (!addsReferences && !metadata) {
+    )) return current;
+    const data = await linkableMissingReferences(deps, current, state);
+    if (Object.keys(data).length === 0) {
       return current;
     }
     const linked: BillFnSubscription = {
       ...current,
       ...data,
-      ...(metadata ? { metadata } : {}),
-      updatedAt: addsReferences ? nextSubscriptionUpdatedAt(now, current.updatedAt) : nextSubscriptionVersion(current)
+      updatedAt: nextSubscriptionUpdatedAt(deps.now(), current.updatedAt)
     };
     if (await writeOrderedSubscription(deps, current, linked)) {
-      if (addsReferences) {
-        deps.metrics.track('reconciliation.event.references_linked', { provider: current.provider, subscriptionId: current.id });
-      }
+      deps.metrics.track('reconciliation.event.references_linked', {
+        provider: current.provider,
+        subscriptionId: current.id
+      });
       return linked;
     }
     const reread = await getSubscriptionById(deps, current.id);
@@ -9176,14 +9160,6 @@ function nextSubscriptionUpdatedAt(now: Date, previous?: string) {
   const currentTime = now.getTime();
   const previousTime = previous ? Date.parse(previous) : Number.NaN;
   return toIsoString(new Date(Number.isFinite(previousTime) && currentTime <= previousTime ? previousTime + 1 : currentTime));
-}
-
-/**
- * The smallest later `updatedAt`, for a write that only records a late paid time: it still orders the write, and an
- * expiry keeps the time it was recorded at, which entitlement selection reads.
- */
-function nextSubscriptionVersion(current: BillFnSubscription) {
-  return nextSubscriptionUpdatedAt(new Date(0), current.updatedAt);
 }
 
 function parseProviderEventTime(value: string): number | null {

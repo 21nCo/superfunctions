@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- Checkout verification and the `payment.succeeded` event tell `@billfn/core` when a succeeded payment above zero
-  belongs to the purchase (`paymentConfirmed: true`). A core that lists purchases with their paid time dates them only
-  from this proof, so upgrade both packages together. A subscription event or subscription read never carries it, and
-  neither does a payment that charges several subscriptions or names no customer.
+- For a one-time purchase, checkout verification, restore, the `payment.succeeded` event and the event of a full refund
+  or lost dispute tell `@billfn/core` that a payment above zero succeeded (`paymentConfirmed: true`). A core that lists
+  one-time purchases with their paid time dates them only from this proof, so upgrade both packages together. A payment
+  named at checkout verification that was made through another checkout carries no proof, and neither does a payment or
+  an event of a subscription.
 
 ## 0.10.2
 

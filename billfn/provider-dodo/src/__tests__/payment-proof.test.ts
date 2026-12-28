@@ -66,19 +66,20 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
     return list();
   }
   return {
-    billfn,
     checkout,
     list,
     read,
+    setTime: (at: string) => { now = at; },
     /** Verifies a new checkout for the first time and returns the account's purchases. */
     async verify(interval?: 'month' | 'lifetime', payload?: Patch) {
       return read(await checkout(interval), payload);
     },
     /** Delivers an event about the purchase, signed with the secret, and returns the account's purchases. */
-    async webhook(type: 'subscription.active' | 'subscription.renewed' | 'payment.succeeded' | 'payment.failed', patch: Patch = {}, occurredAt: string = firstVerifiedAt, secret = webhookSecret) {
+    async webhook(type: 'subscription.active' | 'payment.succeeded' | 'payment.failed' | 'refund.succeeded', patch: Patch = {}, occurredAt: string = firstVerifiedAt, secret = webhookSecret) {
       now = occurredAt;
       const { paymentSucceededForSubscription, paymentSucceededOneTime } = recorded.webhooks;
-      const record = type.startsWith('payment.')
+      if (type === 'refund.succeeded') patch = { ...recorded.webhooks.refundSucceeded.data, payment_id: session.payment_id, ...patch };
+      const record = type === 'refund.succeeded' ? {} : type.startsWith('payment.')
         ? { customer: recorded.getSubscription.response.customer, ...(metadata.billfn_product_id === 'pdt_nucleus_lifetime' ? paymentSucceededOneTime : paymentSucceededForSubscription).data }
         : { ...recorded.getSubscription.response, payload_type: 'Subscription' };
       const rawBody = JSON.stringify({ type, timestamp: occurredAt, data: { ...record, metadata, ...patch } });
@@ -92,218 +93,108 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
   };
 }
 
-const canceled = { status: 'cancelled' };
-
 describe('Dodo payment proof', () => {
-  it.each([
-    ['cancelled', 'canceled'],
-    ['expired', 'expired']
-  ])('dates a subscription that is already %s when BillFn first stores it', async (status, stored) => {
-    expect(await store({ subscription: { status } }).verify()).toMatchObject([{ status: stored, purchasedAt: firstVerifiedAt }]);
+  it.each<[string, Patch, string]>([
+    ['is active', {}, 'active'],
+    ['is already refunded', { refund_status: 'full' }, 'canceled']
+  ])('dates a one-time purchase that %s when BillFn first stores it', async (_name, payment, status) => {
+    expect(await store({ payment }).verify('lifetime')).toMatchObject([{ status, purchasedAt: firstVerifiedAt }]);
   });
 
-  it('dates a one-time purchase that is already refunded when BillFn first stores it', async () => {
-    const purchases = await store({ payment: { refund_status: 'full' } }).verify('lifetime');
-    expect(purchases).toMatchObject([{ status: 'canceled', purchasedAt: firstVerifiedAt }]);
-  });
-
-  it.each<[string, Patch, Patch?]>([
-    ['a trial', { total_amount: 0 }, { trial_period_days: 14 }],
-    ['a payment of zero', { total_amount: 0 }],
-    ['a payment without an amount', { total_amount: null }],
-    ['a failed payment', { status: 'failed' }],
-    ['a pending payment', { status: 'processing' }],
-    ['a payment of another customer', { customer: { customer_id: 'cus_other' } }],
-    ['a payment that names no customer', { customer: null }],
-    ['a subscription that names no customer', {}, { customer: null }],
-    ['a payment and a subscription that name no customer', { customer: null }, { customer: null }],
-    ['a payment that also charges another subscription', { subscription_ids: [subscriptionId, 'sub_other'] }],
-    ['a payment for several subscriptions', { is_multi_subscription: true }]
-  ])('leaves the time unknown for %s', async (_name, payment, subscription) => {
-    // The session names the same payment again after a failed one, so no retry replaces it.
-    const [purchase, ...others] = await store({ subscription: { ...canceled, ...subscription }, payment }).verify();
+  it.each<[string, Patch, string]>([
+    ['a payment of zero', { total_amount: 0 }, 'active'],
+    ['a refunded payment of zero', { total_amount: 0, refund_status: 'full' }, 'canceled'],
+    ['a payment without an amount', { total_amount: null }, 'active'],
+    ['a failed payment', { status: 'failed' }, 'failed'],
+    ['a pending payment', { status: 'processing' }, 'pending']
+  ])('leaves the time unknown for %s', async (_name, payment, status) => {
+    const [purchase, ...others] = await store({ payment }).verify('lifetime');
     expect(others).toEqual([]);
-    expect(purchase).toMatchObject({ status: 'canceled' });
-    expect(purchase).not.toHaveProperty('purchasedAt');
-  });
-
-  it('leaves the time unknown for a refunded one-time payment of zero', async () => {
-    const [purchase] = await store({ payment: { total_amount: 0, refund_status: 'full' } }).verify('lifetime');
-    expect(purchase).toMatchObject({ status: 'canceled' });
+    expect(purchase).toMatchObject({ status });
     expect(purchase).not.toHaveProperty('purchasedAt');
   });
 
   it.each<[string, Patch]>([
     ['checkout', { checkout_session_id: 'cks_other' }],
-    ['billing account', { metadata: { billfn_billing_account_id: 'ba_other' } }],
-    ['subscription', { subscription_id: 'sub_other', subscription_ids: ['sub_other'] }]
+    ['billing account', { metadata: { billfn_billing_account_id: 'ba_other' } }]
   ])('stores no purchase from a payment of another %s', async (_name, payment) => {
-    const { verify, list } = store({ subscription: canceled, payment });
-    await expect(verify()).rejects.toThrow();
+    const { verify, list } = store({ payment });
+    await expect(verify('lifetime')).rejects.toThrow();
     expect(await list()).toEqual([]);
   });
 
-  it('leaves the time unknown when no payment is known', async () => {
-    const [purchase] = await store({ subscription: canceled }).verify('month', { subscription_id: subscriptionId });
+  it.each<[string, Patch, string | undefined]>([
+    ['this checkout', {}, firstVerifiedAt],
+    ['another checkout', { checkout_session_id: 'cks_other' }, undefined],
+    ['no checkout', { checkout_session_id: null }, undefined]
+  ])('dates a purchase verified with a named payment of %s only when the payment was made through it', async (_name, payment, purchasedAt) => {
+    const [purchase] = await store({ payment }).verify('lifetime', { payment_id: session.payment_id });
+    expect(purchase).toMatchObject({ status: 'active' });
+    expect(purchase.purchasedAt).toBe(purchasedAt);
+  });
+
+  it.each(['checkout', 'webhook'] as const)('dates a purchase whose payment was open from the %s that sees it succeed', async (through) => {
+    const payment: Patch = { status: 'processing' };
+    const { checkout, read, webhook, setTime } = store({ payment });
+    const checkoutSessionId = await checkout('lifetime');
+    expect((await read(checkoutSessionId))[0]).not.toHaveProperty('purchasedAt');
+    if (through === 'webhook') {
+      expect(await webhook('payment.succeeded', {}, day21)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
+    }
+    payment.status = 'succeeded';
+    if (through === 'checkout') {
+      setTime(day21);
+      expect(await read(checkoutSessionId)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
+    }
+    expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
+  });
+
+  it('gives no time to an event with a wrong signature', async () => {
+    const { verify, webhook, list } = store({ payment: { status: 'processing' } });
+    await verify('lifetime');
+    await expect(webhook('payment.succeeded', {}, day21, Buffer.from('test-other-secret'))).rejects.toThrow('signature');
+    expect(await list()).toMatchObject([{ status: 'pending' }]);
+    expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ purchasedAt: day22 }]);
+  });
+
+  it('dates the payment that succeeded after a declined one', async () => {
+    const payment: Patch = { status: 'failed' };
+    const { checkout, read, webhook } = store({ payment });
+    const checkoutSessionId = await checkout('lifetime');
+    expect(await read(checkoutSessionId)).toMatchObject([{ status: 'failed' }]);
+    const purchases = await webhook('payment.succeeded', { payment_id: 'pay_retry' }, day21);
+    expect(purchases.filter(({ status }) => status === 'active')).toMatchObject([{ purchasedAt: day21 }]);
+    expect(purchases.filter(({ status }) => status === 'failed').every((purchase) => !('purchasedAt' in purchase))).toBe(true);
+    // Dodo can also let the same payment succeed after a first decline.
+    expect((await webhook('payment.succeeded', {}, day22)).map(({ status, purchasedAt }) => [status, purchasedAt]))
+      .toEqual([['active', day22], ['active', day21]]);
+  });
+
+  it.each<[string, Patch, string | undefined]>([
+    ['the same account', {}, day21],
+    ['no account', { metadata: {} }, day21],
+    ['another account', { metadata: { billfn_billing_account_id: 'ba_other' } }, undefined]
+  ])('dates a purchase from a refund notice without metadata only when the payment does not name another account: %s', async (_name, named, purchasedAt) => {
+    const payment: Patch = { status: 'processing' };
+    const { verify, webhook } = store({ payment });
+    await verify('lifetime');
+    Object.assign(payment, { status: 'succeeded', refund_status: 'full' }, named);
+    const [purchase] = await webhook('refund.succeeded', { metadata: {} }, day21);
     expect(purchase).toMatchObject({ status: 'canceled' });
-    expect(purchase).not.toHaveProperty('purchasedAt');
+    expect(purchase.purchasedAt).toBe(purchasedAt);
   });
 
-  describe('an active subscription', () => {
-    const trial = { trial_period_days: 14 };
-    const free = { total_amount: 0 };
-
-    it('has no paid time while its trial runs, read at checkout', async () => {
-      const purchases = await store({ subscription: trial, payment: free }).verify();
-      expect(purchases).toMatchObject([{ status: 'active', autoRenew: true }]);
-      expect(purchases[0]).not.toHaveProperty('purchasedAt');
-    });
-
-    it.each([
-      ['subscription.active', trial],
-      ['payment.succeeded', free]
-    ] as const)('that starts unpaid with %s is dated by its first charge above zero and by no later one', async (type, patch) => {
-      const { checkout, webhook } = store({});
-      await checkout();
-      const started = await webhook(type, patch);
-      expect(started).toMatchObject([{ status: 'active', autoRenew: true }]);
-      expect(started[0]).not.toHaveProperty('purchasedAt');
-      expect((await webhook('subscription.renewed', trial, day21))[0]).not.toHaveProperty('purchasedAt');
-      const charge = { payment_id: 'pay_first_charge' };
-      expect(await webhook('payment.succeeded', charge, day22)).toMatchObject([{ status: 'active', purchasedAt: day22 }]);
-      await webhook('payment.succeeded', charge, day22);
-      const purchases = await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, '2026-12-23T00:00:00.000Z');
-      expect(purchases).toMatchObject([{ status: 'active', purchasedAt: day22 }]);
-    });
-
-    it('has no paid time when its first charge fails after the activation', async () => {
-      const { checkout, webhook } = store({});
-      await checkout();
-      await webhook('subscription.active');
-      const [purchase] = await webhook('payment.failed', { status: 'failed' }, day21);
-      expect(purchase).toMatchObject({ status: 'active' });
+  it.each(['checkout', 'webhook'] as const)('gives a subscription no time, seen through the %s first', async (first) => {
+    const { checkout, read, webhook } = store({});
+    const checkoutSessionId = await checkout();
+    const readings = [() => read(checkoutSessionId), () => webhook('payment.succeeded'), () => webhook('subscription.active')];
+    // As the Dodo package reports a payment that names no subscription: like a one-time purchase.
+    const unnamed = () => webhook('payment.succeeded', { subscription_id: null, subscription_ids: [] }, day21);
+    for (const reading of [...(first === 'checkout' ? readings : readings.reverse()), unnamed]) {
+      const [purchase, ...others] = await reading();
+      expect(others).toEqual([]);
+      expect(purchase).toMatchObject({ status: 'active', priceKind: 'subscription' });
       expect(purchase).not.toHaveProperty('purchasedAt');
-    });
-
-    it('that is verified while its payment is open is dated by the payment event', async () => {
-      const { verify, webhook } = store({ payment: { status: 'processing' } });
-      expect((await verify())[0]).not.toHaveProperty('purchasedAt');
-      expect(await webhook('payment.succeeded', {}, day21)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
-    });
-
-    it('that is verified with a known subscription id is dated by the payment event', async () => {
-      const { verify, webhook } = store({});
-      expect((await verify('month', { subscription_id: subscriptionId }))[0]).not.toHaveProperty('purchasedAt');
-      expect(await webhook('payment.succeeded', {}, day21)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
-    });
-
-    it('that is verified while its payment is open has no paid time from an event with a wrong signature', async () => {
-      const { verify, webhook, list } = store({ payment: { status: 'processing' } });
-      await verify();
-      await expect(webhook('payment.succeeded', {}, day21, Buffer.from('test-other-secret'))).rejects.toThrow('signature');
-      expect(await list()).toMatchObject([{ status: 'active' }]);
-      expect((await list())[0]).not.toHaveProperty('purchasedAt');
-      expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ purchasedAt: day22 }]);
-    });
-
-    it.each<[string, Patch]>([
-      ['no subscription', { subscription_id: null, subscription_ids: [] }],
-      ['an empty subscription', { subscription_id: '', subscription_ids: [] }],
-      ['several subscriptions', { subscription_ids: [subscriptionId, 'sub_other'] }]
-    ])('first stored from the event of a payment that names %s is dated only by a payment that names its subscription', async (_name, patch) => {
-      const { billfn, checkout, webhook } = store({});
-      await checkout();
-      const active = { data: { entitlements: { status: 'active' } } };
-      const purchases = await webhook('payment.succeeded', patch);
-      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
-      expect(purchases).toMatchObject([{ status: 'active', priceKind: 'subscription' }]);
-      expect(purchases[0]).not.toHaveProperty('purchasedAt');
-      expect((await webhook('payment.succeeded', patch, day21))[0]).not.toHaveProperty('purchasedAt');
-      expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ status: 'active', autoRenew: true, purchasedAt: day22 }]);
-      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
-    });
-
-    it('is dated by the event of a payment that names its subscription and no billing account', async () => {
-      const { checkout, webhook } = store({});
-      await checkout();
-      await webhook('subscription.active');
-      expect(await webhook('payment.succeeded', { metadata: {} }, day21)).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
-    });
-
-    it.each<[string, Patch]>([
-      ['no subscription', { subscription_id: null, subscription_ids: [] }],
-      ['no subscription and leaves the list out', { subscription_id: null, subscription_ids: undefined }],
-      ['an empty subscription', { subscription_id: '', subscription_ids: [] }],
-      ['an empty subscription in its list', { subscription_id: null, subscription_ids: [''] }],
-      ['several subscriptions', { subscription_id: null, subscription_ids: [subscriptionId, 'sub_other'] }]
-    ])('that already holds the charge has no paid time from the event of a payment that names %s', async (_name, patch) => {
-      const { billfn, verify, webhook } = store({ payment: { status: 'processing' } });
-      const before = await verify();
-      const active = { data: { entitlements: { status: 'active' } } };
-      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
-      expect(before[0]).not.toHaveProperty('purchasedAt');
-      // The renewal intent is left open here: BILL-133 covers what such a payment does to it until the next proper one.
-      expect(await webhook('payment.succeeded', patch, day21)).toEqual([{ ...before[0], autoRenew: expect.any(Boolean) }]);
-      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
-      expect(await webhook('payment.succeeded', {}, day22)).toEqual([{ ...before[0], autoRenew: true, purchasedAt: day22 }]);
-      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
-    });
-
-    it.each<[string, Patch]>([
-      ['of zero', free],
-      ['of another billing account', { metadata: { billfn_billing_account_id: 'ba_other' } }],
-      ['that names no customer', { customer: null }],
-      ['that also charges another subscription', { subscription_ids: [subscriptionId, 'sub_other'] }],
-      ['for several subscriptions', { is_multi_subscription: true }],
-      ['of another subscription', { subscription_id: 'sub_other', subscription_ids: ['sub_other'], metadata: {}, checkout_session_id: null }]
-    ])('has no paid time from the event of a payment %s', async (_name, patch) => {
-      const { checkout, webhook } = store({});
-      await checkout();
-      await webhook('subscription.active');
-      const [purchase] = await webhook('payment.succeeded', patch, day21);
-      expect(purchase).toMatchObject({ status: 'active' });
-      expect(purchase).not.toHaveProperty('purchasedAt');
-    });
-
-    it.each<[string, Patch, Patch, string | undefined]>([
-      ['is dated by its proven payment at checkout', {}, {}, firstVerifiedAt],
-      ['has no paid time at checkout when its payment charges several subscriptions', {}, { is_multi_subscription: true }, undefined],
-      ['with a trial is dated by its proven payment', trial, {}, firstVerifiedAt]
-    ])('%s', async (_name, subscription, payment, purchasedAt) => {
-      const [purchase] = await store({ subscription, payment }).verify();
-      expect(purchase).toMatchObject({ status: 'active' });
-      expect(purchase.purchasedAt).toBe(purchasedAt);
-    });
-
-    it.each(['processing', 'failed', 'requires_customer_action', 'example_unknown_status'])(
-      'has no paid time when Dodo already names it active while its payment is %s',
-      async (status) => {
-        const purchases = await store({ payment: { status } }).verify();
-        expect(purchases).toMatchObject([{ status: 'active' }]);
-        expect(purchases[0]).not.toHaveProperty('purchasedAt');
-      }
-    );
-  });
-
-  describe.each(['month', 'lifetime'] as const)('an active %s purchase', (interval) => {
-    const free = { total_amount: 0 };
-
-    it.each(['checkout', 'webhook'] as const)('has no paid time after a payment of zero, seen through the %s first', async (first) => {
-      const { checkout, read, webhook } = store({ payment: free });
-      const checkoutSessionId = await checkout(interval);
-      const readings = [() => read(checkoutSessionId), () => webhook('payment.succeeded', free)];
-      for (const reading of first === 'checkout' ? readings : readings.reverse()) {
-        const purchases = await reading();
-        expect(purchases).toMatchObject([{ status: 'active' }]);
-        expect(purchases[0]).not.toHaveProperty('purchasedAt');
-      }
-    });
-
-    it.each(['checkout', 'webhook'] as const)('is dated by a payment above zero, seen through the %s first', async (first) => {
-      const { checkout, read, webhook } = store({});
-      const checkoutSessionId = await checkout(interval);
-      const purchases = await (first === 'checkout' ? read(checkoutSessionId) : webhook('payment.succeeded'));
-      expect(purchases).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
-    });
+    }
   });
 });
