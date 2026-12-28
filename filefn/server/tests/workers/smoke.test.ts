@@ -186,6 +186,21 @@ describe('FileFn on workerd under Hono at /files', () => {
     expect(await artifact.text()).toBe(text.toUpperCase());
   });
 
+  it('interrupts a request drain when an earlier listener stops the abort event', async () => {
+    const response = await mf.dispatchFetch(`${ORIGIN}/deferred-drain/upload/init`, {
+      method: 'POST',
+      headers: { ...USER, 'content-type': 'application/json' },
+      body: JSON.stringify({ policy: 'note', fileName: 'drain.txt', size: 4, mimeType: 'text/plain' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      abortEventReachedLaterListener: false,
+      interrupted: { status: 'interrupted', completed: 0, failed: 0, pending: 1 },
+      settled: { status: 'settled', completed: 1, failed: 0, pending: 0 },
+    });
+  });
+
   it('keeps an asynchronous upload failure metric alive after its response', async () => {
     const registrationsBefore = await waitUntilRegistrations();
     const failed = await call(`${ORIGIN}/stat-unavailable/upload/init`, {
