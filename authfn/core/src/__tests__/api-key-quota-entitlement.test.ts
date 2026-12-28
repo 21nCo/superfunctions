@@ -132,7 +132,7 @@ describe('resolving a quota from BillFn', () => {
     // An identity that is named like another account changes nothing: the owner pays unless the host says otherwise.
     expect(await quotaOf(byOwner, keyOf('test-one', 'org_two'))).toMatchObject({ billingAccountId: 'ba_user_test-one' });
 
-    const byTenant: ApiKeyQuotaOptions = { ...byOwner, subject: (key) => ({ tenantId: key.externalIdentity! }) };
+    const byTenant: ApiKeyQuotaOptions = { ...byOwner, subject: ({ externalIdentity }) => (externalIdentity ? { tenantId: externalIdentity } : null) };
     expect(await quotaOf(byTenant, keyOf('test-one', 'org_two'))).toMatchObject({ billingAccountId: 'ba_organization_org_two', limit: 20 });
     expect(await quotaOf(byTenant, keyOf('test-one', 'test-one'))).toMatchObject({ billingAccountId: 'ba_organization_test-one', used: 0 });
     expect(await resolveApiKeyQuota(byTenant, keyOf('test-one', 'org_none')))
@@ -280,6 +280,7 @@ describe('a quota decision that is missing', () => {
     ['a meter function that returns a blank name', { resource: () => ' ' }],
     ['a meter function that throws', { resource: () => { throw new Error('test failure'); } }],
     ['a subject function that returns nothing', { subject: (() => undefined) as never }],
+    ['a subject function that returns null', { subject: () => null }],
     ['a subject function that throws', { subject: async () => { throw new Error('test failure'); } }]
   ])('fails for %s, without asking BillFn', async (_name, change) => {
     const options = { ...answering(answer), ...change };

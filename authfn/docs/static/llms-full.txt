@@ -5710,7 +5710,7 @@ const auth = authApp.createServer({ database, apiKeyAdmission: quota });
 AuthFn does not install BillFn. You pass the object, and only its `getUsageQuota` is called.
 
 - **`resource`** is the limit that requests with a key use: a name, or a function of the key that returns one. When the function returns null, the key has no quota and BillFn is not asked.
-- **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. When your customers are tenants, map them: `subject: ({ externalIdentity }) => ({ tenantId: externalIdentity })`, and refuse to answer (throw) for a key without one.
+- **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. When your customers are tenants, map them: `subject: ({ externalIdentity }) => (externalIdentity ? { tenantId: externalIdentity } : null)`. A key for which it returns null fails the check.
 - **Neither sees the request.** Both get the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so a client cannot choose the account or the limit. AuthFn installations that share one BillFn need a `subject` that keeps their users apart.
 
 | BillFn's answer | Meaning | The step, for now |

@@ -43,8 +43,11 @@ export interface ApiKeyQuotaOptions {
    * chooses it for a key. Null from the function means that this key has no quota.
    */
   resource: string | ((key: VerifiedApiKey) => string | null | Promise<string | null>);
-  /** Who pays for a key. By default its owner, as `{ principalId: key.userId }`; a key without one then fails. */
-  subject?: (key: VerifiedApiKey) => ApiKeyQuotaSubject | Promise<ApiKeyQuotaSubject>;
+  /**
+   * Who pays for a key. By default its owner, as `{ principalId: key.userId }`.
+   * A key without an owner, and null from this function, fail the check.
+   */
+  subject?: (key: VerifiedApiKey) => ApiKeyQuotaSubject | null | Promise<ApiKeyQuotaSubject | null>;
 }
 
 export type ApiKeyQuotaResolution =
