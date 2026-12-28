@@ -52,6 +52,8 @@ export interface FileVersionRecord {
   createdAt: string;
 }
 
+type StoredFileVersion = FileVersionRecord & { generationId?: string | null };
+
 interface FileArtifactRecord {
   generationId?: string | null;
   artifactId: string;
@@ -1141,8 +1143,8 @@ export function createFileService(config: FileServiceConfig) {
     return file;
   }
 
-  async function getVersionChecked(file: FileRecord, versionId: string): Promise<FileVersionRecord> {
-    const version = await findFileVersion<FileVersionRecord>(db, namespace, file, versionId);
+  async function getVersionChecked(file: FileRecord, versionId: string): Promise<StoredFileVersion> {
+    const version = await findFileVersion<StoredFileVersion>(db, namespace, file, versionId);
     if (!version) {
       throw errors.notFound('Version');
     }
