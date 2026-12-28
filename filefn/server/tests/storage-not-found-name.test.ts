@@ -63,53 +63,72 @@ function s3Error(code: string, reportedKey?: string): string {
 }
 
 const s3Cases = [
-  { label: 'the requested object is missing', status: 404, body: s3Error('NoSuchKey', key), namedKey: key },
+  { label: 'the requested object is missing', status: 404, body: '<?xml version="1.0"?>\n' + s3Error('NoSuchKey', key), namedKey: key },
   { label: 'the object-specific response omits Key', status: 404, body: s3Error('NoSuchKey'), namedKey: key },
   { label: 'the response names another object', status: 404, body: s3Error('NoSuchKey', 'test-other-key') },
   { label: 'the bucket is missing', status: 404, body: s3Error('NoSuchBucket') },
   { label: 'the route is missing', status: 404, body: '' },
   { label: 'the proxy returned an HTML page', status: 404, body: '<html><body><Code>NoSuchKey</Code></body></html>', type: 'text/html' },
-  { label: 'the proxy returned a success page', status: 200, body: '<html>wrong route</html>', type: 'text/html' },
+  { label: 'the proxy returned XML outside an S3 error envelope', status: 404, body: '<Page><Code>NoSuchKey</Code></Page>' },
+  { label: 'the proxy returned a success page', status: 200, body: '<html>wrong route</html>', type: 'text/html', headers: { etag: '"test-proxy-etag"' } },
+  { label: 'the read redirects', status: 302, body: '', headers: { location: '/fallback' } },
   { label: 'the range is unsatisfiable', status: 416, body: s3Error('InvalidRange') },
   { label: 'the read fails', status: 503, body: s3Error('SlowDown') },
 ];
 
 describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
-  it.each(s3Cases)('interprets the second response when $label', async ({ status, body, type, namedKey }) => {
+  it.each(s3Cases)('interprets the second response when $label', async ({ status, body, type, namedKey, headers }) => {
     const requests: Array<[string | undefined, string | undefined]> = [];
     const endpoint = await serve((request, response) => {
       requests.push([request.method, request.headers.range]);
       if (request.method === 'HEAD') response.writeHead(404).end();
-      else response.writeHead(status, { 'content-type': type ?? 'application/xml', 'content-length': Buffer.byteLength(body) }).end(body);
+      else response.writeHead(status, {
+        'content-type': type ?? 'application/xml',
+        'content-length': Buffer.byteLength(body),
+        ...headers,
+      }).end(body);
     });
 
     await expectMissing(createAdapter(endpoint).statObject({ key }), namedKey);
     expect(requests).toEqual([['HEAD', undefined], ['GET', 'bytes=0-0']]);
   });
 
-  it.each([false, true])('returns full metadata if the object exists (HEAD missed: %s)', async (headMissed) => {
+  it.each(['HEAD', 'ranged GET', 'full S3 GET'])('returns full metadata from a %s', async (result) => {
     const requests: Array<[string | undefined, string | undefined]> = [];
     const endpoint = await serve((request, response) => {
       requests.push([request.method, request.headers.range]);
-      if (headMissed && request.method === 'HEAD') {
+      if (result !== 'HEAD' && request.method === 'HEAD') {
         response.writeHead(404).end();
         return;
       }
-      const ranged = request.method === 'GET';
+      const ranged = result === 'ranged GET';
       response.writeHead(ranged ? 206 : 200, {
         'content-length': ranged ? '1' : '12',
         ...(ranged && { 'content-range': 'bytes 0-0/12' }),
+        ...(result === 'full S3 GET' && { 'x-amz-request-id': 'test-request-id' }),
         'content-type': 'text/plain',
         etag: '"test-etag"',
         'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT',
-      }).end(ranged ? 'x' : undefined);
+      }).end(ranged ? 'x' : result === 'full S3 GET' ? 'test content' : undefined);
     });
 
     await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({
       key, size: 12, contentType: 'text/plain', etag: '"test-etag"', lastModifiedAt: '2025-01-01T00:00:00.000Z',
     });
-    expect(requests).toEqual(headMissed ? [['HEAD', undefined], ['GET', 'bytes=0-0']] : [['HEAD', undefined]]);
+    expect(requests).toEqual(result === 'HEAD' ? [['HEAD', undefined]] : [['HEAD', undefined], ['GET', 'bytes=0-0']]);
   });
+});
+
+it('names an R2 S3 miss with the Workers fetch redirect modes', async () => {
+  const fetch = vi.fn<R2Fetch>(async (_url, init) => {
+    if (init.redirect === 'error') throw new TypeError('Unsupported redirect mode');
+    if (init.method === 'HEAD') return new Response(null, { status: 404 });
+    return new Response(s3Error('NoSuchKey'), { status: 404 });
+  });
+  await expectMissing(createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key }), key);
+  expect(fetch.mock.calls.map(([, init]) => [init.method, init.redirect])).toEqual([
+    ['HEAD', undefined], ['GET', 'manual'],
+  ]);
 });
 
 it('keeps an R2 miss unnamed if the second request loses its connection', async () => {

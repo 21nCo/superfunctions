@@ -8,6 +8,7 @@ import {
   PutObjectCommand,
   UploadPartCommand,
   type GetObjectCommandOutput,
+  type S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type {
@@ -24,6 +25,7 @@ import {
 } from './errors.js';
 
 interface S3LikeClient {
+  config?: Pick<S3Client['config'], 'streamCollector'>;
   send(command: unknown): Promise<any>;
 }
 
@@ -60,23 +62,46 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     command.middlewareStack.add((next) => next, {
       name: 'retryMiddleware', step: 'finalizeRequest', priority: 'high', override: true,
     });
+    let s3ErrorDocument = false;
+    let hasS3RequestId = false;
+    const collect = client.config?.streamCollector;
+    if (collect) {
+      // The SDK extracts the code after discarding the XML root. Check the
+      // original envelope before handing the same bytes back to its parser.
+      command.middlewareStack.add((next) => async (args) => {
+        const result = await next(args);
+        const response = result.response as {
+          statusCode: number;
+          headers: Record<string, string>;
+          body?: Parameters<typeof collect>[0] | Uint8Array;
+        };
+        hasS3RequestId = Boolean(response.headers['x-amz-request-id']);
+        if (response.statusCode === 404 && response.body) {
+          const bytes = response.body instanceof Uint8Array ? response.body : await collect(response.body);
+          response.body = bytes;
+          const xml = new TextDecoder().decode(bytes).trim();
+          s3ErrorDocument = /^(?:<\?xml\s[^?]*\?>\s*)?<([\w.-]+:|)Error(?:\s[^>]*)?>[\s\S]*<\/\1Error\s*>$/.test(xml);
+        }
+        return result;
+      }, { name: 'inspectObjectProbeResponse', step: 'deserialize', priority: 'low' });
+    }
     let response: GetObjectCommandOutput;
     try {
       response = await client.send(command);
       await response.Body?.transformToWebStream().cancel();
     } catch (error) {
       const miss = error as { name?: string; Key?: unknown; $metadata?: { httpStatusCode?: number } } | null;
-      const confirmed = miss?.$metadata?.httpStatusCode === 404 && miss.name === 'NoSuchKey' &&
+      const confirmed = s3ErrorDocument && miss?.$metadata?.httpStatusCode === 404 && miss.name === 'NoSuchKey' &&
         (miss.Key === undefined || miss.Key === key);
       throw createNotFoundError(undefined, confirmed ? key : undefined);
     }
     const contentRange = /^bytes 0-0\/([1-9]\d*)$/.exec(response.ContentRange ?? '');
-    // An endpoint may ignore Range and return the full object. Require its ETag
-    // in that case so a generic success page is not mistaken for the object.
-    const size = response.$metadata.httpStatusCode === 206
+    const { httpStatusCode } = response.$metadata;
+    // A full response also needs S3's request ID. A proxy can return its own ETag.
+    const size = httpStatusCode === 206
       ? Number(contentRange?.[1])
-      : response.ETag ? response.ContentLength : undefined;
-    if (size === undefined || !Number.isFinite(size)) throw createNotFoundError();
+      : httpStatusCode === 200 && hasS3RequestId && response.ETag ? response.ContentLength : undefined;
+    if (size === undefined || size < 0 || !Number.isSafeInteger(size)) throw createNotFoundError();
     return {
       key,
       size,

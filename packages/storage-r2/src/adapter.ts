@@ -392,7 +392,12 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
       let response: Response;
       let text: string | undefined;
       try {
-        response = await doFetch(url, { method, headers, body: options.body, ...(options.singleAttempt && { redirect: 'error' }) });
+        response = await doFetch(url, {
+          method,
+          headers,
+          body: options.body,
+          ...(options.singleAttempt && { redirect: 'manual' }),
+        });
         // Error documents and the results the adapter parses are small.
         if (readOkBody || !response.ok) text = await response.text();
       } catch (error) {
@@ -466,8 +471,9 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
       let size = Number(length ?? 0);
       if (probed) {
         const range = /^bytes 0-0\/([1-9]\d*)$/.exec(response.headers.get('content-range') ?? '');
-        size = response.status === 206 ? Number(range?.[1]) : Number(etag && length !== null ? length : undefined);
-        if (!Number.isFinite(size)) throw createNotFoundError();
+        const fullObject = response.status === 200 && response.headers.get('x-amz-request-id') && etag && length !== null;
+        size = response.status === 206 ? Number(range?.[1]) : Number(fullObject ? length : undefined);
+        if (!Number.isSafeInteger(size) || size < 0) throw createNotFoundError();
       }
       const lastModified = response.headers.get('last-modified');
       const lastModifiedDate = lastModified ? new Date(lastModified) : undefined;
