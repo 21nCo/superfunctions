@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { knownHostLine } from './known-hosts.js';
-import type { VerifiedServer } from './server-identity.js';
+import { keyAlgorithms, type VerifiedServer } from './server-identity.js';
 
 /** Stands in for the server where its own name or address cannot be used */
 const SERVER_NAME = 'hostfn-verified-server';
@@ -69,6 +69,8 @@ export class FileSync {
       'StrictHostKeyChecking=yes',
       'UserKnownHostsFile=known_hosts',
       'GlobalKnownHostsFile=/dev/null',
+      // A server can have several keys; ask for the one that was checked
+      `HostKeyAlgorithms=${keyAlgorithms(server.hostKey).join(',')}`,
       'KnownHostsCommand=none',
       `HostKeyAlias=${hostKeyAlias}`,
       'NoHostAuthenticationForLocalhost=no',
@@ -78,6 +80,9 @@ export class FileSync {
       'CheckHostIP=no',
       'VerifyHostKeyDNS=no',
       'UpdateHostKeys=no',
+      // HostFn's own connection is direct too. A server in between would get a sign-in unchecked.
+      'ProxyCommand=none',
+      'ProxyJump=none',
       // A shared connection would skip the check
       'ControlMaster=no',
       'ControlPath=none',

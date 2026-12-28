@@ -5,12 +5,18 @@ import { resolve } from 'path';
 import { DEFAULT_SSH_PORT, formatSSHConnection, parseSSHConnection, type ServerAddress } from './server-address.js';
 import {
   ServerIdentity,
-  ServerIdentityError,
   type IdentityOptions,
   type VerifiedServer,
 } from './server-identity.js';
 
-const CLOSED_EARLY = 'SSH connection failed: the server closed the connection';
+/** The server could not be reached, or ended the connection */
+class ConnectionError extends Error {
+  constructor(reason: string) {
+    super(`SSH connection failed: ${reason}`);
+  }
+}
+
+const CLOSED_EARLY = 'the server closed the connection';
 
 export interface SSHConnectionOptions {
   host: string;
@@ -138,10 +144,10 @@ export class SSHConnection {
           resolve();
         })
         .on('error', (err) => {
-          reject(new Error(`SSH connection failed: ${err.message}`));
+          reject(new ConnectionError(err.message));
         })
         // ssh2 reports no error when the server hangs up during the handshake
-        .on('close', () => reject(new Error(CLOSED_EARLY)))
+        .on('close', () => reject(new ConnectionError(CLOSED_EARLY)))
         .connect(this.config);
     });
   }
@@ -351,15 +357,18 @@ export async function readServerIdentity(
     client
       .on('error', error => {
         client.destroy();
-        if (identity.hostKey) resolve();
-        else reject(new Error(`SSH connection failed: ${error.message}`));
+        reject(new ConnectionError(error.message));
       })
-      .on('close', () => reject(new Error(CLOSED_EARLY)))
+      // The server has now proved that it holds the key. ssh2 would sign in next.
+      .on('handshake', () => {
+        client.destroy();
+        resolve();
+      })
+      .on('close', () => reject(new ConnectionError(CLOSED_EARLY)))
       .connect({
         ...address,
         algorithms: { serverHostKey: identity.algorithms as ServerHostKeyAlgorithm[] },
-        // Always false: ssh2 then drops the connection, so there is never a sign-in.
-        hostVerifier: (key: Buffer) => identity.accepts(key) && false,
+        hostVerifier: (key: Buffer) => identity.accepts(key),
       });
   }));
   return identity;
@@ -379,7 +388,7 @@ export async function checkServerIdentities(
     try {
       await readServerIdentity(server, options);
     } catch (error) {
-      if (error instanceof ServerIdentityError) throw error;
+      if (!(error instanceof ConnectionError)) throw error;
     }
   }
 }

@@ -1,5 +1,6 @@
 import { createHmac } from 'crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { createRequire } from 'module';
 import { createServer, type AddressInfo } from 'net';
 import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -138,6 +139,25 @@ describe('at the terminal', () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
+  it('does not prefer a kind of key only because one such key is revoked', async () => {
+    const rsa = makeKey(home.path, 'rsa', 'rsa');
+    const both = await startServer([first, rsa]);
+    try {
+      home.writeUserFile(`${name(both.port)} ${rsa.line}\n@revoked * ${second.line}\n`);
+      await connect(target(both.port));
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      await both.close();
+    }
+  });
+
+  it('says that an entry with a pattern has to be edited by hand', async () => {
+    home.writeUserFile(`[127.0.0.*]:${server.port} ${second.line}\n`);
+    const message = await refusal();
+    expect(message).toContain(`edit line 1 of ${home.userFile} by hand`);
+    expect(message).not.toContain('ssh-keygen -R');
+  });
+
   it('asks the server for the kind of key it remembers', async () => {
     const rsa = makeKey(home.path, 'rsa', 'rsa');
     const both = await startServer([first, rsa]);
@@ -241,6 +261,13 @@ describe('before a deploy to several servers', () => {
     expect([...server.signIns, ...other.signIns]).toEqual([]);
   });
 
+  it('stops before the first server when a yes cannot be remembered', async () => {
+    home.writeUserFile(`${name()} ${first.line}\n`);
+    writeFileSync(join(home.path, '.hostfn'), 'not a folder');
+    await expect(checkServerIdentities([target(), target(other.port)])).rejects.toThrow(/EEXIST|ENOTDIR/);
+    expect([...server.signIns, ...other.signIns]).toEqual([]);
+  });
+
   it('leaves a server that cannot be reached to its own deploy step', async () => {
     const { port } = other;
     vi.stubEnv('HOSTFN_KNOWN_HOSTS', `${name()} ${first.line}\n${name(port)} ${second.line}`);
@@ -250,6 +277,30 @@ describe('before a deploy to several servers', () => {
 });
 
 describe('hostfn server identity', () => {
+  it('does not confirm a server that shows a key it does not hold', async () => {
+    const { parseKey } = createRequire(import.meta.url)('ssh2').utils as typeof import('ssh2').utils;
+    const held = parseKey(second.privateKey) as import('ssh2').ParsedKey;
+    let keys = Object.getPrototypeOf(held);
+    while (!Object.hasOwn(keys, 'sign')) keys = Object.getPrototypeOf(keys);
+    const sign = keys.sign;
+    const posing = vi.spyOn(keys, 'sign').mockImplementation((...data) => sign.apply(held, data));
+    try {
+      home.writeUserFile(`${name()} ${first.line}\n`);
+      await expect(readServerIdentity(target())).rejects.toThrow('SSH connection failed');
+      expect(posing).toHaveBeenCalled();
+      expect(server.signIns).toEqual([]);
+    } finally {
+      posing.mockRestore();
+    }
+  });
+
+  it('gives the new value at a terminal while the setting still has an old one', async () => {
+    vi.stubEnv('HOSTFN_KNOWN_HOSTS', `${name()} ${second.line}`);
+    const identity = await readServerIdentity(target(), { ignoreSetting: true });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(identity.settingValue).toBe(`${name()} ${first.line}`);
+  });
+
   it('gives a value that the setting accepts, without signing in', async () => {
     const identity = await readServerIdentity(target());
     expect(ask).toHaveBeenCalledTimes(1);

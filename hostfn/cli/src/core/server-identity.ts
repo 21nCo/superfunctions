@@ -20,6 +20,8 @@ export class ServerIdentityError extends Error {}
 export interface IdentityOptions {
   /** Automatic run: never ask, and take the identity from the setting */
   ci?: boolean;
+  /** At a terminal, look past the setting: this run is to get its value */
+  ignoreSetting?: boolean;
   /** Running spinner, paused while HostFn asks */
   spinner?: { stop(): unknown; start(): unknown };
 }
@@ -37,6 +39,11 @@ const KEY_ALGORITHMS: Record<string, string[]> = {
   'ecdsa-sha2-nistp521': ['ecdsa-sha2-nistp521'],
   'ssh-rsa': ['rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa'],
 };
+
+/** ssh's names for the ways to prove this key */
+export function keyAlgorithms(key: Buffer): string[] {
+  return KEY_ALGORITHMS[keyType(key) ?? ''] ?? [];
+}
 
 /** Servers refused at the question, so that a run over several services asks once */
 const refused = new Set<string>();
@@ -67,7 +74,8 @@ export class ServerIdentity {
     private readonly options: IdentityOptions = {},
   ) {
     this.name = knownHostName(server.host, server.port);
-    const setting = process.env[KNOWN_HOSTS_SETTING]?.trim();
+    const automatic = isAutomatic(options.ci);
+    const setting = options.ignoreSetting && !automatic ? undefined : process.env[KNOWN_HOSTS_SETTING]?.trim();
     this.fromSetting = Boolean(setting);
 
     if (setting) {
@@ -77,7 +85,7 @@ export class ServerIdentity {
           `${KNOWN_HOSTS_SETTING} has no entry for ${this.name}. Nothing was sent.\n${this.howToSet()}`
         );
       }
-    } else if (isAutomatic(options.ci)) {
+    } else if (automatic) {
       throw new ServerIdentityError(
         `Cannot check the identity of ${this.name}: ${KNOWN_HOSTS_SETTING} is not set. Nothing was sent.\n` +
         `Automatic runs (--ci, CI, or no terminal) take the server's identity from this setting.\n${this.howToSet()}`
@@ -89,7 +97,7 @@ export class ServerIdentity {
 
   /** ssh2 algorithm preference: the remembered types first, so the server shows a key we can compare */
   get algorithms(): string[] {
-    const rank = (type: string) => (this.known.some(entry => keyType(entry.key) === type) ? 0 : 1);
+    const rank = (type: string) => (this.known.some(entry => !entry.revoked && keyType(entry.key) === type) ? 0 : 1);
     return Object.keys(KEY_ALGORITHMS)
       .sort((a, b) => rank(a) - rank(b))
       .flatMap(type => KEY_ALGORITHMS[type]);
@@ -188,21 +196,26 @@ export class ServerIdentity {
         `Another server may be answering in its place. Only if you replaced the server or its keys:\n${this.howToSet()}`
       );
     }
-    const files = [...new Set(remembered.map(entry => entry.file!))];
+    // ssh-keygen -R does not remove lines whose name is a pattern
+    const steps = new Set(remembered.map(({ file, line, pattern }) => pattern
+      ? `  edit line ${line} of ${file} by hand: its pattern covers other servers too`
+      : `  ssh-keygen -R '${this.name}' -f '${file!.replace(/'/g, "'\\''")}'`));
     return new ServerIdentityError(
       `The identity of ${this.name} has changed. Nothing was sent.\n` +
       remembered.map(entry => `  Remembered: ${describe(entry.key)} (${entry.file}, line ${entry.line})\n`).join('') +
       `${shown}\n` +
       'Another server may be answering in its place. Only if you replaced the server or its keys,\n' +
       'remove the old entry and run the command again:\n' +
-      files.map(file => `  ssh-keygen -R '${this.name}' -f '${file.replace(/'/g, "'\\''")}'`).join('\n')
+      [...steps].join('\n')
     );
   }
 
   private howToSet(): string {
+    const address = formatSSHConnection(this.server);
     return (
       'To get the value, run this at a terminal and compare the fingerprint it shows:\n' +
-      `  hostfn server identity ${formatSSHConnection(this.server)}\n` +
+      // Some shells read brackets as a pattern
+      `  hostfn server identity ${address.includes('[') ? `'${address}'` : address}\n` +
       `Then add the line it prints to ${KNOWN_HOSTS_SETTING}.`
     );
   }

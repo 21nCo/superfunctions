@@ -9,7 +9,7 @@ export async function serverIdentityCommand(host: string): Promise<void> {
 
   const spinner = ora('Asking the server for its identity...').start();
   try {
-    const identity = await readServerIdentity(host, { spinner });
+    const identity = await readServerIdentity(host, { spinner, ignoreSetting: true });
     spinner.succeed('Identity confirmed');
     Logger.br();
     for (const [label, value] of identity.summary) Logger.kv(label, value);

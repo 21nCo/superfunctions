@@ -186,6 +186,27 @@ describe('the ssh of FileSync.sync with the user\'s own ssh settings', () => {
     }
   });
 
+  it('asks a server with several keys for the one that was checked', async () => {
+    server = await startServer([verified, makeKey(home.path, 'ecdsa', 'ecdsa')]);
+    await sync('HostKeyAlgorithms ecdsa-sha2-nistp256,ssh-ed25519');
+    expect(server.commands).toEqual(['test-command']);
+  });
+
+  it.each(['ProxyCommand /usr/bin/nc 127.0.0.1', 'ProxyJump other-user@127.0.0.1:'])(
+    'connects directly, as HostFn itself does, and not through %s', async proxy => {
+      server = await startServer([verified]);
+      const between = await startServer([other]);
+      const port = proxy.startsWith('ProxyJump') ? String(between.port) : ` ${between.port}`;
+      try {
+        await sync(`${proxy}${port}\nStrictHostKeyChecking no\n`);
+        expect(server.commands).toEqual(['test-command']);
+        expect(between.signIns).toEqual([]);
+      } finally {
+        await between.close();
+      }
+    },
+  );
+
   it('reaches the verified server with settings that this ssh does not know', async () => {
     server = await startServer([verified]);
     await sync('IgnoreUnknown TestSetting\nTestSetting yes\nHostKeyAlias other');
@@ -194,11 +215,11 @@ describe('the ssh of FileSync.sync with the user\'s own ssh settings', () => {
 
   describe('at an IPv6 address', () => {
     it.each([
-      ['another key of the same kind', () => other],
-      ['a kind of key that was not checked', () => makeKey(home.path, 'rsa', 'rsa')],
-    ])('refuses a server with %s before the sign-in', async (_name, key) => {
+      ['another key of the same kind', 'Host key verification failed', () => other],
+      ['a kind of key that was not checked', 'no matching host key type found', () => makeKey(home.path, 'rsa', 'rsa')],
+    ])('refuses a server with %s before the sign-in', async (_name, message, key) => {
       server = await startServer([key()], 0, '::1');
-      await expect(sync('', '::1')).rejects.toThrow('Host key verification failed');
+      await expect(sync('', '::1')).rejects.toThrow(message);
       expect(server.signIns).toEqual([]);
     });
 
@@ -211,9 +232,8 @@ describe('the ssh of FileSync.sync with the user\'s own ssh settings', () => {
         await sync(settings, '::1');
         expect(server.commands).toEqual(['test-command']);
 
-        await expect(sync(`${settings}ProxyCommand /usr/bin/nc 127.0.0.1 ${server.port}\n`, '::1'))
-          .rejects.toThrow('Host key verification failed');
-        expect(server.commands).toEqual(['test-command']);
+        await sync(`${settings}ProxyCommand /usr/bin/nc 127.0.0.1 ${server.port}\n`, '::1');
+        expect(server.commands).toEqual(['test-command', 'test-command']);
         expect(elsewhere.signIns).toEqual([]);
       } finally {
         await elsewhere.close();
