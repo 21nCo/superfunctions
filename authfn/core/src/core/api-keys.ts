@@ -689,8 +689,10 @@ export async function getApiKeyQuota(
         access.userId === undefined ? [] : [{ field: 'userId', operator: 'eq', value: access.userId }]);
   if (!record) throw new AuthFnNotFoundError('API key not found', { keyId });
   if (readApiKeyRole(record) === 'root') throw new AuthFnValidationError('A root key has no quota', { field: 'keyId' });
+  const failed = 'The API key quota could not be read';
   const { apiKeyAdmission } = config;
-  const readQuota = apiKeyAdmission?.readQuota;
+  // It can be a getter of the host.
+  const readQuota = await askInTime(async () => apiKeyAdmission?.readQuota, failed);
   if (typeof readQuota !== 'function') {
     throw new AuthFnConfigError('The quota of an API key needs an apiKeyAdmission with readQuota', { option: 'apiKeyAdmission' });
   }
@@ -699,7 +701,7 @@ export async function getApiKeyQuota(
     if (answer === null) return { state: 'not_configured' };
     const { resource, quota } = answer;
     return describeApiKeyQuota(readApiKeyQuota(quota, resource));
-  }, 'The API key quota could not be read');
+  }, failed);
 }
 
 /**

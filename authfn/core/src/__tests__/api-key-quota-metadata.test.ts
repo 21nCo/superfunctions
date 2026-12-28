@@ -294,6 +294,8 @@ describe('the quota', () => {
     }
     const passing = Object.assign(own, { readQuota: config.apiKeyAdmission!.readQuota });
     expect(await read(keyId, OPERATOR, { ...config, apiKeyAdmission: passing })).toMatchObject({ limit: 10 });
+    const throwing = Object.defineProperty((async () => ({ code: 'admitted' })) as ApiKeyAdmission, 'readQuota', { get: () => { throw new Error('test-private-detail'); } });
+    await expect(read(keyId, OPERATOR, { ...config, apiKeyAdmission: throwing })).rejects.toMatchObject(UNREADABLE);
     for (const wrong of [undefined, {}, { resource }, { quota: { ...answer, resource: undefined } }, { quota: null }, { resource: '', quota: null }]) {
       const step = Object.assign((async () => ({ code: 'admitted' })) as ApiKeyAdmission, { readQuota: async () => wrong as never });
       await expect(read(keyId, OPERATOR, { ...config, apiKeyAdmission: step })).rejects.toMatchObject(UNREADABLE);
