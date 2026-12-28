@@ -291,6 +291,7 @@ const gateway = createAuthFnCanonicalGateway({
 - **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
 - **The backend does not get the key.** All the headers in `headers` are removed before the request is sent. The backend is not told who the caller is either.
 - **One evaluation per request.** Each request for a protected route is verified once, and your step is asked at most once, with or without the [verification cache](../plugins/api-keys#verification-cache). A missing or malformed key is refused without a lookup. Public paths, and requests refused for their path or method, are not evaluated. A request that is admitted and then refused for the size of its body, or fails at the backend, has still used its unit of the limit.
+- **A reservation goes no further.** With the [quota step](../plugins/api-keys#quota-from-billfn), the gateway does not pass the reservation on or settle it, so behind the gateway a hold only expires.
 
 The client gets the usual error envelope, without the ID, the owner or any other detail of a key:
 
@@ -301,7 +302,7 @@ The client gets the usual error envelope, without the ID, the owner or any other
 | Expired and not revoked | 401 `AUTHFN_API_KEY_EXPIRED` |
 | Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
 | Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
-| Refused by a step of your own with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
+| Refused by the [quota step](../plugins/api-keys#quota-from-billfn), or one of your own, with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
 | Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
 
 None of these requests reaches a backend, and their bodies are not read. A 500 can come after your step has counted the request, for example when the store or the event sink is slow, so a retry can use another unit of the limit. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
