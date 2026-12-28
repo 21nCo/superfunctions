@@ -243,19 +243,25 @@ class EmailOtpService:
         ):
             raise SessionRevokedError("User is disabled")
 
-        challenge["attemptCount"] = next_attempt_count
-        challenge["consumedAt"] = now
-        challenge["updatedAt"] = now
-        await self.config.database.update(
+        # The user lookup can outlast the challenge or race another claim.
+        now = self.plugin_config.now()
+        if challenge["expiresAt"] <= now:
+            raise OtpExpiredError("OTP code has expired")
+
+        claim = {"attemptCount": next_attempt_count, "consumedAt": now, "updatedAt": now}
+        count = await self.config.database.update_many(
             model="otp_challenges",
-            where=[{"field": "id", "operator": "eq", "value": challenge["id"]}],
-            data={
-                "attemptCount": next_attempt_count,
-                "consumedAt": now,
-                "updatedAt": now,
-            },
+            where=[
+                {"field": "id", "operator": "eq", "value": challenge["id"]},
+                {"field": "consumedAt", "operator": "eq", "value": None},
+                {"field": "expiresAt", "operator": "gt", "value": now},
+            ],
+            data=claim,
             namespace=self.config.namespace,
         )
+        if isinstance(count, bool) or not isinstance(count, int) or count != 1:
+            raise OtpReplayedError("OTP code has already been used")
+        challenge.update(claim)
 
         if purpose == "verify-email" and user is not None:
             user["emailVerifiedAt"] = now

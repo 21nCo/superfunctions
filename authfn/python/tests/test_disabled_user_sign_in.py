@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
 from .support import InMemoryDatabaseAdapter, TestRequest, build_context
-from .test_otp import DeliveryRecorder
+from .test_otp import DeliveryRecorder, FixedClock
 from .test_two_factor import TEST_2FA_KEY, _generate_totp
 
 # isort: split
@@ -33,7 +34,12 @@ def database():
 
 
 @pytest.fixture
-def otp_auth(database):
+def otp_clock():
+    return FixedClock(NOW)
+
+
+@pytest.fixture
+def otp_auth(database, otp_clock):
     delivery = DeliveryRecorder()
     auth = create_authfn(
         AuthFnConfig(
@@ -42,7 +48,9 @@ def otp_auth(database):
             plugins=[
                 authfn_password_plugin(),
                 authfn_email_otp_plugin(
-                    EmailOtpPluginConfig(delivery=delivery, code_generator=lambda: "123456")
+                    EmailOtpPluginConfig(
+                        delivery=delivery, code_generator=lambda: "123456", now=otp_clock.now
+                    )
                 ),
             ],
         )
@@ -97,6 +105,62 @@ async def test_email_code_refuses_disabled_user_until_flag_is_cleared(database, 
         assert completed.body["data"] == {"verified": True}
         assert user["emailVerifiedAt"] is not None
         assert database.storage.get("sessions", []) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("already_claimed", "error_code"),
+    [(False, "AUTHFN_OTP_EXPIRED"), (True, "AUTHFN_OTP_REPLAYED")],
+    ids=["expires-during-lookup", "claimed-during-lookup"],
+)
+async def test_email_code_must_still_be_claimable_after_user_lookup(
+    database, otp_auth, otp_clock, monkeypatch, already_claimed, error_code
+):
+    auth, delivery = otp_auth
+    started = await _post(auth, "/auth/otp/send", email=EMAIL, purpose="sign-in")
+    assert started.status == 200
+    challenge = database.storage["otp_challenges"][0]
+    consumed_at = NOW + timedelta(seconds=1) if already_claimed else None
+    find_one = database.find_one
+
+    async def find_user_after_challenge_changes(model, **kwargs):
+        if model == "users":
+            challenge["consumedAt"] = consumed_at
+            otp_clock.advance(timedelta(seconds=2) if already_claimed else timedelta(minutes=10))
+        return await find_one(model, **kwargs)
+
+    monkeypatch.setattr(database, "find_one", find_user_after_challenge_changes)
+    refused = await _post(
+        auth, "/auth/otp/verify", email=EMAIL, purpose="sign-in", code=delivery.codes[f"sign-in:{EMAIL}"]
+    )
+
+    assert refused.body["error"]["code"] == error_code
+    assert refused.cookies == []
+    assert database.storage.get("sessions", []) == []
+    assert challenge["consumedAt"] == consumed_at
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("affected_rows", [0, -1, True, None, 2])
+async def test_email_code_requires_one_confirmed_claim(database, otp_auth, monkeypatch, affected_rows):
+    auth, delivery = otp_auth
+    started = await _post(auth, "/auth/otp/send", email=EMAIL, purpose="verify-email")
+    assert started.status == 200
+    claim = AsyncMock(return_value=affected_rows)
+    monkeypatch.setattr(database, "update_many", claim)
+
+    refused = await _post(
+        auth,
+        "/auth/otp/verify",
+        email=EMAIL,
+        purpose="verify-email",
+        code=delivery.codes[f"verify-email:{EMAIL}"],
+    )
+
+    assert refused.body["error"]["code"] == "AUTHFN_OTP_REPLAYED"
+    assert {"field": "expiresAt", "operator": "gt", "value": NOW} in claim.await_args.kwargs["where"]
+    assert database.storage["users"][0]["emailVerifiedAt"] is None
+    assert database.storage["otp_challenges"][0]["consumedAt"] is None
 
 
 @pytest.mark.asyncio
