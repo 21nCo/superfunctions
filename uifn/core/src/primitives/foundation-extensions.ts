@@ -35,7 +35,7 @@ function structuralValuePart(
 }
 
 export interface BadgeProps {
-  readonly variant?: 'default' | 'secondary' | 'outline' | 'destructive' | 'success';
+  readonly variant?: 'default' | 'secondary' | 'outline' | 'destructive' | 'success' | 'warning' | 'info';
 }
 export interface BadgeState {
   readonly status: 'idle';

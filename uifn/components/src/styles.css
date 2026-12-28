@@ -2678,6 +2678,16 @@
     --uifn-badge-fg: var(--uifn-color-success-contrast, var(--uifn-component-bg));
   }
 
+  :where([data-uifn-component="badge"]:is([data-variant="warning"], [data-uifn-variant="warning"])) {
+    --uifn-badge-bg: var(--uifn-color-warning-solid, var(--uifn-component-fg));
+    --uifn-badge-fg: var(--uifn-color-warning-contrast, var(--uifn-component-bg));
+  }
+
+  :where([data-uifn-component="badge"]:is([data-variant="info"], [data-uifn-variant="info"])) {
+    --uifn-badge-bg: var(--uifn-color-info-solid, var(--uifn-component-fg));
+    --uifn-badge-fg: var(--uifn-color-info-contrast, var(--uifn-component-bg));
+  }
+
   :where([data-uifn-component="breadcrumb"][data-uifn-part="root"]) {
     inline-size: 100%;
   }
