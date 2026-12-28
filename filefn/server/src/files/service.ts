@@ -67,6 +67,7 @@ interface FileArtifactRecord {
 interface UploadSessionRecord {
   uploadSessionId: string;
   status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused' | 'expired';
+  completionClaim?: string | null;
   completionPublication?: (Record<string, unknown> & { fileDeleted?: boolean }) | null;
   policy: string;
   uploadMode: string;
@@ -1484,9 +1485,9 @@ export function createFileService(config: FileServiceConfig) {
       for (const session of unfinishedSessions) {
         if (session.status === 'refused') continue;
         const sessionWhere: WhereClause[] = [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }];
-        let ended: unknown;
+        let ended: UploadSessionRecord | undefined;
         try {
-          ended = await db.update({
+          ended = await db.update<UploadSessionRecord>({
             model: 'uploadSessions',
             where: [...sessionWhere, { field: 'status', operator: 'eq', value: session.status }],
             data: { status: 'aborted' },
@@ -1499,8 +1500,9 @@ export function createFileService(config: FileServiceConfig) {
           const current = await db.findOne<UploadSessionRecord>({ model: 'uploadSessions', where: sessionWhere, namespace });
           if (current?.status === 'refused' || !current) continue;
           if (current.status !== 'aborted') throw errors.uploadCompletionInProgress();
+          ended = current;
         }
-        pendingSessions.push(session);
+        pendingSessions.push(ended);
       }
 
       // A completion call of a completed session may still be finishing its
@@ -1543,8 +1545,8 @@ export function createFileService(config: FileServiceConfig) {
 
       // The expiry sweep finishes the storage cleanup of a session whose
       // multipart upload storage has not confirmed aborted (see the sweep), or
-      // that has its own key, where a failed completion may have finalized an
-      // object no version names. Such a session keeps its row, ended as aborted
+      // whose failed completion may have left a finalized object or proxy
+      // stitch no version names. Such a session keeps its row, ended as aborted
       // and detached from the file (so the delete below and a retried delete
       // leave it), as the sweep's record.
       for (const session of pendingSessions) {
@@ -1567,7 +1569,7 @@ export function createFileService(config: FileServiceConfig) {
             released = isUploadAbsent(error, session.storageUploadId);
           }
         }
-        if (!released || (session.uploadMode !== 'proxy' && session.completionVersionId)) {
+        if (!released || (session.completionVersionId && (session.uploadMode !== 'proxy' || session.completionClaim))) {
           await db.updateMany({
             model: 'uploadSessions',
             where: [
