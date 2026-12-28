@@ -690,6 +690,24 @@
     color: var(--uifn-color-accent-text, var(--uifn-component-fg));
   }
 
+  /* A dangerous item keeps its colour at rest and fills with it when it is about to be chosen. */
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
+    color: color-mix(in srgb, var(--uifn-component-danger) 70%, var(--uifn-component-fg));
+  }
+
+  :where(a[data-uifn-component="menu"][data-uifn-part="item"]) {
+    text-decoration: none;
+  }
+
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]:is(:hover, :active, [data-highlighted]:not([data-highlighted="false"])):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+    background: var(--uifn-component-danger);
+    color: var(--uifn-component-danger-contrast);
+  }
+
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"] kbd) {
+    color: inherit;
+  }
+
   :where(
     :is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]):is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))
   ) {
@@ -4601,6 +4619,16 @@
     :where([data-uifn-component][aria-disabled="true"], [data-uifn-component]:disabled) {
       color: GrayText;
       opacity: 1;
+    }
+
+    :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
+      border-inline-start: var(--uifn-border-width-strong, var(--uifn-component-border-width)) dashed currentColor;
+    }
+
+    :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]:is(:hover, :active, [data-highlighted]:not([data-highlighted="false"])):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
     }
 
     /* Forced colors suppress the gradient. The browser's arrow uses the system palette. */

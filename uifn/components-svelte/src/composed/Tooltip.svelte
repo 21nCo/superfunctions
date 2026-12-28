@@ -1,11 +1,13 @@
 <script lang="ts" module>
   import type { ComponentProps, Snippet } from 'svelte';
+  import type { TooltipPositionerProps } from '@uifn/svelte/tooltip';
   import type { ComposedRecipeProps } from './items.js';
   import type { ComposedTooltipTriggerProps } from './TooltipTrigger.svelte';
 
   export interface ComposedTooltipProps extends ComposedRecipeProps {
     /** The tooltip text, or a snippet for richer content. */
     content: string | Snippet;
+    container?: TooltipPositionerProps['container'];
     /** Whether the tooltip is shown. Bindable. */
     open?: boolean;
     /** Accessible name for a trigger without text, such as an icon button. */
@@ -31,6 +33,7 @@
 
   let {
     content,
+    container,
     open = $bindable(),
     'aria-label': ariaLabel,
     'aria-describedby': ariaDescribedby,
@@ -73,7 +76,7 @@
       {/if}
     {/snippet}
   </Tooltip.Trigger>
-  <Tooltip.Positioner {...recipe}>
+  <Tooltip.Positioner {...recipe} {container}>
     <Tooltip.Content {...recipe} class={className}>
       {#if typeof content === 'function'}
         {@render content()}

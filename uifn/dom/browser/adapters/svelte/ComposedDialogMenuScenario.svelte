@@ -1,0 +1,45 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { Dialog, Menu, type ComposedMenuProps } from '@uifn/components-svelte/composed';
+  import styles from '../../../../components/src/styles.css?inline';
+
+  const items = [
+    { value: 'guide', label: 'Guide', href: '#guide' },
+    { value: 'blocked', label: 'Blocked', href: '#blocked', disabled: true },
+    { value: 'delete', label: 'Delete', tone: 'danger' },
+  ] as const;
+  let selections = $state<string[]>([]);
+  let placement = $state<ComposedMenuProps['placement']>('bottom-start');
+  let dir = $state('ltr');
+
+  onMount(() => {
+    const sheet = document.createElement('style');
+    sheet.textContent = styles;
+    document.head.append(sheet);
+    return () => sheet.remove();
+  });
+</script>
+
+<div id="popups"></div>
+<select aria-label="Placement" bind:value={placement}>
+  {#each ['bottom-start', 'bottom-end', 'top-start', 'top-end'] as option}
+    <option>{option}</option>
+  {/each}
+</select>
+<select aria-label="Direction" bind:value={dir}>
+  <option>ltr</option>
+  <option>rtl</option>
+</select>
+<Dialog title="Settings" container="#popups">
+  {#snippet triggerControl(props)}
+    <button type="button" {...props}>Edit</button>
+  {/snippet}
+</Dialog>
+<div id="stage" style="position: fixed; inset-inline-start: 45%; inset-block-start: 50%">
+  <Menu {items} {placement} {dir} container="#popups" onSelect={(value) => selections.push(value)}>
+    {#snippet triggerControl(props)}
+      <button type="button" {...props}>Actions</button>
+    {/snippet}
+  </Menu>
+</div>
+<output data-scenario-value>{selections.join(', ')}</output>

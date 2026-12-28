@@ -23,4 +23,4 @@ export type { ComposedFiles, ComposedFileUploadProps } from './FileUpload.svelte
 export type { ComposedSwitchProps } from './Switch.svelte';
 export type { ComposedSegmentGroupProps } from './SegmentGroup.svelte';
 export type { ComposedTooltipLayerProps } from './TooltipLayer.svelte';
-export type { ComposedItem, ComposedRecipeProps, ComposedTab } from './items.js';
+export type { ComposedItem, ComposedRecipeProps, ComposedTab, ComposedTriggerProps } from './items.js';

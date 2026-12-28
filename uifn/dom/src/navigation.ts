@@ -9,7 +9,7 @@ import type { UIFnDomPlatform } from './platform';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnFocusScopeHandle } from './focus-scope';
 import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
-import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
+import { createUIFnPositioner, type UIFnPlacement, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import { createUIFnPresence, type UIFnPresence } from './presence';
 import { revealUIFnItemInScrollport } from './scrollport';
 import { canUIFnFlyoutLeave, createUIFnContextMenuViewport } from './context-menu-viewport';
@@ -218,12 +218,19 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     : null;
 
   const rootReference = () => virtualAnchor(controller.getState()) ?? trigger();
+  // The composed menu supplies its preference on Content, including when it changes while open.
+  const preferredPlacement = (): UIFnPlacement => {
+    if (contextMenu) return 'right-start';
+    const value = rootContent.dataset.uifnMenuPlacement;
+    return value === 'top-start' || value === 'top-end' || value === 'bottom-end' ? value : 'bottom-start';
+  };
+  let placement = preferredPlacement();
   if (rootReference() && positioner()) {
     rootPositioner = createUIFnPositioner(scope, {
       reference: rootReference,
       floating: positioner,
-      placement: controller.getState().primitive === 'ContextMenu' ? 'right-start' : 'bottom-start',
-      strategy: controller.getState().primitive === 'ContextMenu' ? 'fixed' : 'absolute',
+      get placement() { return placement; },
+      strategy: contextMenu ? 'fixed' : 'absolute',
       autoUpdate: true,
       collisionPadding: 8,
       onUpdate: viewport ? (result) => viewport.fit(result.middleware.availableHeight) : undefined,
@@ -298,6 +305,14 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     if (destroyed) return;
     const state = controller.getState();
     const opening = state.open && !open;
+    const nextPlacement = preferredPlacement();
+    if (placement !== nextPlacement) {
+      placement = nextPlacement;
+      if (open && state.open) {
+        rootPositioner?.stop();
+        rootPositioner?.start();
+      }
+    }
     layer.update({ enabled: state.open });
     rootPresence?.update({ present: state.open });
     if (opening) {
