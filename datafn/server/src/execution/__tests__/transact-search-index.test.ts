@@ -150,6 +150,22 @@ describe("transact search index updates", () => {
     expect(updates()[2]!.records[0]!.trashedAt).toBeTruthy();
   });
 
+  it("does not repeat an unchanged row from an adapter that returns null-prototype records", async () => {
+    const { db, find, logger, transact, updates } = await open();
+    const findOne = db.findOne.bind(db);
+    vi.spyOn(db, "findOne").mockImplementation(async (query) => {
+      const row = await findOne(query);
+      return row && query.model === resource ? Object.assign(Object.create(null), row) : row;
+    });
+
+    const { body } = await transact([{ id: "task", operation: "insert", title: "Unchanged" }]);
+
+    expect(body.result.ok).toBe(true);
+    expect(updates()).toHaveLength(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+    await expect(find("Unchanged")).resolves.toEqual(["task"]);
+  });
+
   it.each([true, false])("sends only the final state of a record several steps wrote (atomic: %s)", async (atomic) => {
     const { transact, updates } = await open();
     const { body } = await transact([
@@ -470,6 +486,37 @@ describe("transact search index updates", () => {
       await expect(find("Newest")).resolves.toEqual(matches);
       expect(updates()).toHaveLength(3);
       expect(updates()[2]).not.toHaveProperty("revisions");
+    });
+
+    it.each([
+      { operation: "merge", title: "Newest", matches: ["task"] },
+      { operation: "delete", title: undefined, matches: [] },
+    ])("repairs an unrevisioned repeat arriving after a revision 3 $operation", async ({ operation, title, matches }) => {
+      let failRaise = false;
+      const { find, holdNextUpdate, logger, mutate, transact, updates, whileHeld } = await openWithoutRaises(
+        true, () => failRaise,
+      );
+      const first = holdNextUpdate();
+      const pending = transact([{ id: "task", operation: "merge", title: "Held" }], false);
+      let repeat!: ReturnType<typeof holdNextUpdate>;
+      await whileHeld(pending, first, async () => {
+        failRaise = true;
+        const failed = await transact([{ id: "task", operation: "merge", title: "Unrevisioned" }], false);
+        expect(failed.body.result.results).toMatchObject([{ ok: false, error: { code: "INTERNAL" } }]);
+        failRaise = false;
+        repeat = holdNextUpdate();
+      });
+      await whileHeld(pending, repeat, async () => {
+        expect(updates().map(({ revisions }) => revisions?.task)).toEqual([2, undefined, undefined]);
+        expect(await mutate({ id: "task", operation, title })).toBe(3);
+        await expect(find("Newest")).resolves.toEqual(matches);
+      });
+      await pending;
+
+      await expect(find("Unrevisioned")).resolves.toEqual([]);
+      await expect(find("Newest")).resolves.toEqual(matches);
+      expect(updates().map(({ revisions }) => revisions?.task)).toEqual([2, undefined, undefined, 3, undefined]);
+      expect(logger.warn).not.toHaveBeenCalled();
     });
 
     it("indexes the final state after an earlier step failed to raise the same record's revision", async () => {
