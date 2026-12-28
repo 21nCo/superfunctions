@@ -5753,7 +5753,7 @@ An `allowed` answer of `verifyApiKey` and `POST /auth/api-keys/verify` then has 
 AuthFn does not commit or release a reservation yet. Until it does, or your server settles each one:
 
 - **Nothing is counted as used.** Each hold ends after 60 seconds and its units are free again. A limit of 100 a month then means at most 100 units held at the same moment, each for 60 seconds, not 100 a month. A unit stays held also when the work of its request ended long before.
-- **Every check adds a reservation row in BillFn**, a refused one too, and nothing removes these rows yet.
+- **Every check that BillFn grants or refuses adds a reservation row there**, and nothing removes these rows yet.
 - **A payer that BillFn does not know gets a billing account** with the first check, although that check is refused.
 - **Many checks at the same moment on one account can fail.** BillFn takes one account's reservations one after the other, and one reservation costs 16 to 18 database calls. A check that waits longer than 3 seconds, or loses 50 races, gets `AUTHFN_INTERNAL_ERROR`. Nothing is wrongly allowed, but a late grant holds its units until the hold expires.
 

@@ -1019,6 +1019,14 @@ export async function verifyApiKey(
     ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options)
     : { code: 'invalid' };
   const verification = describeVerification(config, checked);
+  const reservation = verification.code === 'allowed' ? verification.reservation : undefined;
+  const assertHeld = () => {
+    // The units of an expired hold can belong to another request by now.
+    if (reservation && isPast(reservation.expiresAt)) {
+      throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be admitted', { status: 500, retryable: true });
+    }
+  };
+  assertHeld();
   await emitAuthEvent(config, {
     type: 'authfn.api_key.verified',
     requestId: options?.requestId ?? eventRequestId(),
@@ -1028,10 +1036,8 @@ export async function verifyApiKey(
       ...(verification.code === 'invalid' ? {} : { keyId: verification.key.keyId })
     }
   });
-  // The units of an expired hold can belong to another request by now.
-  if (verification.code === 'allowed' && verification.reservation && Date.parse(verification.reservation.expiresAt) <= Date.now()) {
-    throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be admitted', { status: 500, retryable: true });
-  }
+  // The event can take its time too.
+  assertHeld();
   return verification;
 }
 
@@ -1121,11 +1127,13 @@ async function admitApiKey(
 function readReservation(value: unknown): ApiKeyReservation | undefined {
   if (value === undefined) return undefined;
   const { id, expiresAt } = value as Record<keyof ApiKeyReservation, unknown>;
-  if (typeof id !== 'string' || id.trim() === '' || id.length > 256 || !isIsoTime(expiresAt)) {
+  if (Array.isArray(value) || typeof id !== 'string' || id.trim() === '' || id.length > 256 || !isIsoTime(expiresAt) || isPast(expiresAt)) {
     throw new TypeError('Unknown reservation');
   }
   return { id, expiresAt };
 }
+
+const isPast = (time: string) => Date.parse(time) <= Date.now();
 
 /**
  * Runs a function of the host's admission step, or a gateway's whole verification. One that throws or takes too long

@@ -9,6 +9,7 @@ import {
 } from '../core/api-key-quota-admission.js';
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
+  findApiKeyById,
   setApiKeyEnabled,
   updateApiKey,
   verifyApiKey,
@@ -332,11 +333,18 @@ describe('a reservation from a step of the host', () => {
 
   it.each<[string, unknown]>([
     ['null', null], ['text', 'test-hold'], ['two of them', [{ id: 'one', expiresAt }, { id: 'two', expiresAt }]],
+    ['a list that looks like one', Object.assign([], { id: 'test-hold', expiresAt })],
     ['no ID', { expiresAt }], ['a blank ID', { id: '', expiresAt }], ['no expiry', { id: 'test-hold' }],
     ['one that has expired', { id: 'test-hold', expiresAt: '2026-11-01T00:00:00.000Z' }],
     ['a date object', { id: 'test-hold', expiresAt: new Date(expiresAt) }], ['a time in another form', { id: 'test-hold', expiresAt: '2026-12-01' }]
   ])('fails the check when it is %s', async (_name, reservation) => {
-    await expect((await answered({ code: 'admitted', reservation }))()).rejects.toMatchObject(SERVICE_ERROR);
+    const { issue, config, root, events } = await serve(() => ({ code: 'admitted', reservation }) as never);
+    const { keyId, secret } = await issue();
+    events.length = 0;
+    await expect(verifyApiKey(config, root, secret, { now })).rejects.toMatchObject(SERVICE_ERROR);
+    // Neither an event nor the key says that the request was allowed.
+    expect(events).toEqual([]);
+    expect((await findApiKeyById(config, keyId))?.lastUsedAt ?? null).toBeNull();
   });
 });
 
