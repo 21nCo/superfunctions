@@ -46,4 +46,14 @@ describe("administration result redaction", () => {
     expect(redactAdminOutputValue({ items: [{ id: "one", note: "unlisted" }] }, [], [], undefined, { "$.items[*]": fields }))
       .toEqual({ items: [{ id: "one" }] });
   });
+
+  it("projects array items into a plain array in their original order", () => {
+    class Items extends Array<{ id: string; note: string }> {}
+    const items = new Items({ id: "one", note: "first" }, { id: "two", note: "second" });
+    const result = redactAdminOutputValue({ items }, [], [], undefined, { "$.items[*]": ["id"] }) as {
+      items: unknown[];
+    };
+
+    expect(result.items).toStrictEqual([{ id: "one" }, { id: "two" }]);
+  });
 });

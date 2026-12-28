@@ -141,10 +141,16 @@ function redactValue(
     if (!current || typeof current !== "object") return current;
     if (seen.has(current)) return "[Circular]";
     seen.add(current);
-    const listed = fieldsByPath.get(path.replace(/\[\d+\]/g, "[*]"));
-    const redacted = Array.isArray(current)
-      ? current.map((item, index) => visit(item, `${path}[${index}]`))
-      : Object.fromEntries(Object.entries(current as Record<string, unknown>).filter(([key]) => !listed || listed.has(key)).map(([key, item]) => {
+    let redacted: unknown;
+    if (Array.isArray(current)) {
+      const items = new Array<unknown>(current.length);
+      for (let index = 0; index < items.length; index++) {
+        if (index in current) items[index] = visit(current[index], `${path}[${index}]`);
+      }
+      redacted = items;
+    } else {
+      const listed = fieldsByPath.get(path.replace(/\[\d+\]/g, "[*]"));
+      redacted = Object.fromEntries(Object.entries(current as Record<string, unknown>).filter(([key]) => !listed || listed.has(key)).map(([key, item]) => {
           // Declared paths hold simple names only. Quoting any other key keeps a
           // literal `items[0]` or `a.b` from passing for a path step.
           const itemPath = `${path}.${/^[\w-]+$/.test(key) ? key : JSON.stringify(key)}`;
@@ -162,6 +168,7 @@ function redactValue(
               : visit(item, itemPath),
           ];
         }));
+    }
     seen.delete(current);
     return redacted;
   };
