@@ -408,6 +408,34 @@
         }
       }
     },
+    "/auth/api-keys/usage/cancel": {
+      "post": {
+        "operationId": "cancelApiKeyUsage",
+        "summary": "Give back the reserved usage of a verified API key with a root key",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/usage/commit": {
+      "post": {
+        "operationId": "commitApiKeyUsage",
+        "summary": "Count the reserved usage of a verified API key with a root key",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/auth/api-keys/verify": {
       "post": {
         "operationId": "verifyApiKey",
