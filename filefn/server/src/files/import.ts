@@ -420,9 +420,10 @@ export function createImportObject(deps: ImportObjectDeps) {
       }
     }
 
-    // A failed pre-write read leaves no usage to settle. A concurrent writer's
-    // version cannot be mistaken for this call's successful write.
+    // Resolve the version slot before recording usage. A failed read here
+    // says nothing about whether a concurrent import wrote a version.
     const held = await findVersion(versionId);
+    if (held && !(await isLeftover(held))) return existingImport(request, fileId, held, target);
 
     // Usage is recorded before the version insert, so the version row also
     // records that it was: a rerun after a failed or interrupted record finds no
@@ -477,12 +478,19 @@ export function createImportObject(deps: ImportObjectDeps) {
       try {
         return (await db.create<ImportedVersionRow>({ model: 'fileVersions', data: version, namespace })) ?? version;
       } catch (error) {
-        held = await findVersion(versionId);
-        if (!held || !isDuplicateKeyError(error) || !(await isLeftover(held))) throw error;
+        if (!isDuplicateKeyError(error)) throw error;
+        try {
+          held = await findVersion(versionId);
+          if (held && !(await isLeftover(held))) held = null;
+        } catch {
+          // Keep the evidence that the database rejected this call's write.
+          throw error;
+        }
+        if (!held) throw error;
       }
     }
     // Conditional on the leftover's mark: a row that fits its file stays.
-    const replaced = await isLeftover(held) ? await db.updateMany({
+    const replaced = await db.updateMany({
       model: 'fileVersions',
       where: [
         { field: 'versionId', operator: 'eq', value: versionId },
@@ -490,7 +498,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       ],
       data: version,
       namespace,
-    }) : 0;
+    });
     // Another import holds the ID by now (see afterFailedInsert).
     if (!replaced) throw Object.assign(new Error(`Version ${versionId} already exists`), { code: 'ADAPTER_DUPLICATE_KEY' });
     return version;
@@ -513,14 +521,18 @@ export function createImportObject(deps: ImportObjectDeps) {
     file: ImportedFileRow,
     target: string,
   ): Promise<ImportObjectResult> {
-    const found = await findVersion(versionId);
-    if (found && found.fileId === fileId && (found.generationId ?? null) === (file.generationId ?? null) && !isDuplicateKeyError(insertError)) {
-      return { file, version: found, created: true };
-    }
     // The insert's error is the one to report when the take-back fails. The
     // bytes stay counted, as after a stop between the record and the insert; a
     // rerun that finds the winner's version records nothing more.
-    if (!(await takeBackUsage(request, fileId))) throw insertError;
+    const duplicate = isDuplicateKeyError(insertError);
+    if (duplicate && !(await takeBackUsage(request, fileId))) throw insertError;
+    const found = await findVersion(versionId);
+    if (!duplicate) {
+      if (found && found.fileId === fileId && (found.generationId ?? null) === (file.generationId ?? null)) {
+        return { file, version: found, created: true };
+      }
+      if (!(await takeBackUsage(request, fileId))) throw insertError;
+    }
     if (!found) throw insertError;
     return existingImport(request, fileId, found, target);
   }

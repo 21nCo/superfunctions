@@ -746,7 +746,7 @@ describe('services.files.importObject', () => {
     expect(await rows(database, 'fileVersions')).toHaveLength(1);
   });
 
-  it('charges only the winner when the other importer cannot read before writing its version', async () => {
+  it.each(['before the insert', 'after a duplicate insert'] as const)('charges only the winner when the other importer cannot read %s', async (failure) => {
     const database = createUniqueDb();
     const { storage } = createStorage({ [baseInput.storageKey]: baseInput.size });
     const { quota, net } = createQuota();
@@ -755,15 +755,28 @@ describe('services.files.importObject', () => {
     const winnerStored = deferred();
     const readError = new Error('test pre-write read failed');
     let versionReads = 0;
+    let failReadAfterInsert = false;
     const losingDatabase: Adapter = {
       ...database,
       async findOne(params) {
-        if (params.model === 'fileVersions' && ++versionReads === 3) {
+        if (params.model === 'fileVersions' && failReadAfterInsert) {
+          failReadAfterInsert = false;
+          throw readError;
+        }
+        if (failure === 'before the insert' && params.model === 'fileVersions' && ++versionReads === 3) {
           beforeWrite.resolve();
           await winnerStored.promise;
           throw readError;
         }
         return database.findOne(params);
+      },
+      async create(params) {
+        if (failure === 'after a duplicate insert' && params.model === 'fileVersions') {
+          beforeWrite.resolve();
+          await winnerStored.promise;
+          failReadAfterInsert = true;
+        }
+        return database.create(params);
       },
     };
     const winner = build({ database, storage, quota });
@@ -779,7 +792,8 @@ describe('services.files.importObject', () => {
     }
     const result = await losingResult;
     expect(net()).toBe(baseInput.size);
-    expect(result).toBe(readError);
+    if (failure === 'before the insert') expect(result).toBe(readError);
+    else expect(result).toMatchObject({ created: false });
     expect(await rows(database, 'fileVersions')).toHaveLength(1);
   });
 
