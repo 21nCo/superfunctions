@@ -141,9 +141,11 @@ app.all("/filefn/*", async (c) => {
 
 ## Bootstrap
 
-`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every FileFn table and creates indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). If you keep `bootstrap()`, make its SQL and the Drizzle mappings agree on physical table and column names for both fresh databases and upgrades. For example, the bootstrap index uses `idempotency_key` and the CLI generates `idempotencyKey`.
+The database steps on this page are for a new database. A database that the example's `bootstrap()` already created can hold the same idempotency key for several owners or tenants, so do not apply the generated schema to it, and do not clear a stored key to make a migration pass: that key's owner would lose the replay of their upload.
 
-Before serving uploads, align both the Drizzle table mapping (`src/schema.ts`) and your physical PostgreSQL tables with the current `fileApp.getSchema()` declaration — the checked-in `src/schema.ts` and `bootstrap()` DDL omit columns the current server requires, including `uploadSessions.completionClaim` (used by every upload completion) and `uploadSessions.scopedIdempotencyKey` (used by keyed upload initialization).
+`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every FileFn table and creates indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). If you keep `bootstrap()`, make its SQL and the Drizzle mappings agree on physical table and column names before its first run. For example, the bootstrap index uses `idempotency_key` and the CLI generates `idempotencyKey`.
+
+Before serving uploads, align both the Drizzle table mapping (`src/schema.ts`) and the new database's PostgreSQL tables with the current `fileApp.getSchema()` declaration — the checked-in `src/schema.ts` and `bootstrap()` DDL omit columns the current server requires, including `uploadSessions.completionClaim` (used by every upload completion) and `uploadSessions.scopedIdempotencyKey` (used by keyed upload initialization).
 
 For real production, manage the database with your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations). Apply the migrations before starting the server. In `src/index.ts`, remove the `bootstrap()` function and its invocation, and move `serve({ fetch: app.fetch, port })` from inside `bootstrap()` to the end of the module so HTTP starts without running the example's DDL.
 
@@ -151,11 +153,8 @@ When you generate PostgreSQL Drizzle table definitions from the `fileApp` declar
 
 - Retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (defined as `filefn_parts_unique` in `src/schema.ts`) before generating migrations so overlapping part completions cannot write duplicate rows.
 - Keep `src/db.ts` imports aligned with the generated module: the CLI exports each FileFn table individually rather than a named `schema` aggregate or `__superfunctions_schema_versions`, so either merge the generated tables into your host `src/schema.ts` (preserving `schema` and `__superfunctions_schema_versions`) or update `src/db.ts` to namespace-import the generated tables, include `__superfunctions_schema_versions` in the Drizzle schema object, and pass it as `schemaVersionsTable`.
-- Preserve existing physical column mappings when upgrading an existing database: the CLI emits FileFn's declared camelCase column names (for example, `uploadSessionId`) instead of the example's snake_case names (`upload_session_id`).
 
-Before you add the unique index on `idempotencyKey` to an existing database, list and resolve duplicate keys as described in [Upgrade to schema version 2](../reference/schema#upgrade-to-schema-version-2), using that database's physical table and column names (the example uses snake_case). For the 0.9.0 upgrade, follow [Upgrade to schema version 3](../reference/schema#upgrade-to-schema-version-3): pause uploads and stop older servers before you migrate.
-
-Follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations) and the [schema reference](../reference/schema).
+To set up the new database, follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations). The [schema reference](../reference/schema) lists the tables, columns and indexes.
 
 ## Auth
 
