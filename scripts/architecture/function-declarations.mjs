@@ -14,7 +14,7 @@ import { walkFiles } from "../ci-utils.mjs";
 // Without a filter it loads everything in the list. With filters (the CI job's own build filters) it loads only what
 // the job built, and names what it left out. With a base commit it refuses an exception that the list there does not have.
 
-const NOT_FUNCTIONS = new Set(["packages", "scripts"]);
+const NOT_FUNCTIONS = new Set(["docs", "packages", "scripts"]);
 const ISSUE = /^[A-Z]+-\d+$/;
 const CHILD = path.join(import.meta.dirname, "function-declarations-child.mjs");
 
