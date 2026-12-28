@@ -11,6 +11,7 @@ import { validateQueryAuthz, validateMutationAuthz, type AuthzOptions } from "..
 import { parseDatafnRequest } from "@datafn/core";
 import { logRequest } from "../logging.js";
 import type { DatafnLogger } from "../logger.js";
+import type { SearchProvider } from "../search-provider.js";
 
 /**
  * Options for transact handler
@@ -34,6 +35,7 @@ export function createTransactHandler(
   plugins: DatafnPlugin[] = [],
   handlerOpts?: TransactHandlerOpts,
   logger?: DatafnLogger,
+  searchProvider?: SearchProvider,
 ) {
   // Build schema index once for efficient validation
   const schemaIndex = buildSchemaIndex(validatedSchema);
@@ -171,6 +173,7 @@ export function createTransactHandler(
         logger,
         handlerOpts?.allowUnknownResources === true,
         options?.kvAccess?.readIds,
+        searchProvider,
         );
 
         if (!result.ok && result.error) {
