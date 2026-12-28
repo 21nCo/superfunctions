@@ -22,8 +22,10 @@ from ..types import (
     OtpInvalidError,
     OtpReplayedError,
     PluginAbortedError,
+    SessionRevokedError,
     ValidationError,
 )
+from .api_keys import is_authfn_user_disabled
 
 
 def _default_code_generator() -> str:
@@ -234,6 +236,13 @@ class EmailOtpService:
             await self._touch_attempt(challenge["id"], next_attempt_count, now)
             raise OtpInvalidError("OTP code is invalid")
 
+        user = await self._find_user_by_email(challenge["email"])
+        if user is not None and is_authfn_user_disabled(user) and (
+            purpose in ("sign-in", "verify-email")
+            or (purpose == "reset-password" and user.get("emailVerifiedAt") is None)
+        ):
+            raise SessionRevokedError("User is disabled")
+
         challenge["attemptCount"] = next_attempt_count
         challenge["consumedAt"] = now
         challenge["updatedAt"] = now
@@ -248,7 +257,6 @@ class EmailOtpService:
             namespace=self.config.namespace,
         )
 
-        user = await self._find_user_by_email(challenge["email"])
         if purpose == "verify-email" and user is not None:
             user["emailVerifiedAt"] = now
             user["updatedAt"] = now

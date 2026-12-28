@@ -24,10 +24,12 @@ from ..types import (
     AuthFnSession,
     ConfigError,
     NotFoundError,
+    SessionRevokedError,
     TwoFactorInvalidCodeError,
     TwoFactorRequiredError,
     ValidationError,
 )
+from .api_keys import is_authfn_user_disabled
 
 BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
@@ -332,6 +334,14 @@ class TwoFactorService:
             secret = self._cipher().decrypt(enrollment["secretEncrypted"].encode("utf-8")).decode("utf-8")
             if not self._verify_totp(secret, code):
                 raise TwoFactorInvalidCodeError("Two-factor authentication code is invalid")
+
+        user = await self.config.database.find_one(
+            model="users",
+            where=[{"field": "id", "operator": "eq", "value": challenge["userId"]}],
+            namespace=self.config.namespace,
+        )
+        if user is not None and is_authfn_user_disabled(user):
+            raise SessionRevokedError("User is disabled")
 
         # Only one request finishes a challenge, and a recovery code is spent
         # only once this request holds it; if the spend fails, the challenge is
