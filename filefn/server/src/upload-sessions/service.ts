@@ -461,8 +461,6 @@ interface CompletionStitchBuckets {
   nonce: string;
   plain?: { nonce: string; target: RecordedStitchTarget };
   retakes?: Record<string, RecordedStitchTarget>;
-  /** A completed zero-part upload has no part rows to mark cleanup progress. */
-  zeroPartCleanupFinished?: true;
 }
 
 type StitchClaim = Pick<UploadSession, 'completionClaim' | 'completionStitchBuckets'>;
@@ -2196,23 +2194,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   async function deleteCompletedUploads(session: UploadSession, unused: StitchAttempt[], check: ReferenceCheck, partsTarget?: CleanupTarget): Promise<void> {
     // Outside the sweep the part objects are deleted where the policy says now,
     // not on the target the completion wrote its object to.
-    const zeroPartProxy = session.uploadMode === 'proxy' && session.totalParts === 0;
-    if (zeroPartProxy) partsTarget = undefined;
     const partsDeleted = (!partsTarget || isConfirmed(partsTarget)) && await deleteProxyTempPartObjects(session, partsTarget);
     const unusedDeleted = await deleteUnreferenced(session, unused, check);
     // Recheck even after a delete fails so a moved policy is logged.
     if ((partsTarget && !isConfirmed(partsTarget)) || !partsDeleted || !unusedDeleted) return;
-    if (zeroPartProxy && unused.length && session.completionStitchBuckets) {
-      await db.updateMany({
-        model: 'uploadSessions',
-        where: [
-          { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
-          { field: 'status', operator: 'eq', value: 'completed' },
-        ],
-        data: { completionStitchBuckets: { ...session.completionStitchBuckets, zeroPartCleanupFinished: true } },
-        namespace,
-      });
-    }
     await db.deleteMany({
       model: 'uploadParts',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
@@ -3758,22 +3743,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             namespace
         });
         const sessionsWithParts = new Set(partRows.map((row) => row.uploadSessionId));
-        const zeroPartPublications = await db.findMany<Pick<UploadSession, 'uploadSessionId' | 'completionPublication' | 'completionStitchBuckets'>>({
-            model: 'uploadSessions',
-            where: [
-                { field: 'status', operator: 'eq', value: 'completed' },
-                { field: 'uploadMode', operator: 'eq', value: 'proxy' },
-                { field: 'totalParts', operator: 'eq', value: 0 },
-            ],
-            select: ['uploadSessionId', 'completionPublication', 'completionStitchBuckets'],
-            namespace,
-        });
-        const zeroPartRetries = zeroPartPublications.filter((row) => row.completionStitchBuckets &&
-            !row.completionStitchBuckets.zeroPartCleanupFinished && row.completionPublication?.unusedKeys.length);
         const completedSessions: UploadSession[] = [];
-        for (const uploadSessionId of new Set([...toFinish, ...partRows, ...zeroPartRetries].map((row) => row.uploadSessionId))) {
+        for (const uploadSessionId of new Set([...toFinish, ...partRows].map((row) => row.uploadSessionId))) {
             const session = await readSession(uploadSessionId);
-            if (session?.status === 'completed' && !session.completionStitchBuckets?.zeroPartCleanupFinished) completedSessions.push(session);
+            if (session?.status === 'completed') completedSessions.push(session);
         }
         for (const session of [...expiredSessions, ...completedSessions]) {
             const policy = snapshot.registry.get(session.policy);
