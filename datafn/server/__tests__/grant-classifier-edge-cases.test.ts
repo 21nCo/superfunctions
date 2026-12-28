@@ -1,8 +1,11 @@
 // Covers DATA-157 items 1, 2, 3 and 5. Item 4 (undo of a failed share) was moved by
 // decision to DATA-205 and DATA-206, so share.ts is unchanged here.
+// Also covers DATA-209: refused unpaired surrogates in stored grant reads.
+import { PGlite } from "@electric-sql/pglite";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RawSqlValue } from "@superfunctions/db";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { memoryAdapter } from "@superfunctions/db/adapters";
@@ -44,6 +47,18 @@ function createSqliteGrantStore(
   sqlite.exec(ADD_GRANT_INCARNATION_SQL);
   const db = drizzleAdapter({ db: drizzle(sqlite, { schema: drizzleSchema }), dialect: "sqlite" });
   return { sqlite, db };
+}
+
+// PGlite starts a Postgres engine; give it time under parallel load.
+const PG_TIMEOUT_MS = 60_000;
+
+async function createPostgresGrantStore() {
+  const pg = new PGlite();
+  onTestFinished(() => pg.close(), PG_TIMEOUT_MS);
+  await pg.exec([
+    ...createTableStatements([legacyGrantTable]), ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL,
+  ].join(";\n"));
+  return { db: drizzleAdapter({ db: drizzlePglite(pg), dialect: "postgres" }) };
 }
 
 describe("DATA-157 DataFn grant classifier edge cases", () => {
@@ -852,4 +867,41 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
     const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement}`).all(...params) as Array<{ detail: string }>;
     expect(plan.map(({ detail }) => detail)).toEqual([expect.stringMatching(/^SEARCH g USING INDEX .*\(id=\?\)$/)]);
   });
+
+  it.each([
+    { name: "UTF-16 SQLite", createStore: async () => createSqliteGrantStore("UTF-16le") },
+    { name: "PostgreSQL", createStore: createPostgresGrantStore },
+  ])("DATA-209: refuses an id with an unpaired surrogate before it reaches a $name store", async ({ createStore }) => {
+    const { db } = await createStore();
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resource_region" } as const;
+    const replacementId = "test-grant-\uFFFD";
+    const pairId = "test-grant-\u{1F600}";
+    await seedLegacyGrant(db, replacementId, "note-1", 1);
+    await seedLegacyGrant(db, pairId, "note-2", 1);
+    await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+
+    const query = vi.spyOn(db.rawSql!, "query");
+    const read = (id: string) => datafnServer.readStoredLegacyGrantClassification(db, id, policy);
+    for (const [id, resourceId] of [[replacementId, "note-1"], [pairId, "note-2"]]) {
+      expect(await read(id)).toMatchObject({ status: "qualified", identity: { scope: { resourceId } } });
+    }
+    expect(query).toHaveBeenCalled();
+    query.mockClear();
+    for (const id of ["test-grant-\uD800", "test-grant-\uDC00", "test-grant-\uDE00\uD83D"]) {
+      expect(await read(id)).toEqual({ status: "unclassified" });
+    }
+    expect(query).not.toHaveBeenCalled();
+
+    // A driver that binds another id returns a row whose id was not requested.
+    query.mockRestore();
+    const original = db.rawSql!.query.bind(db.rawSql!);
+    const returnedIds: unknown[] = [];
+    vi.spyOn(db.rawSql!, "query").mockImplementation(async (statement, params = []) => {
+      const rows = await original(statement, params.map((value) => value === "test-other" ? replacementId : value));
+      returnedIds.push(...rows.flatMap((row) => row.id ?? []));
+      return rows;
+    });
+    expect(await read("test-other")).toEqual({ status: "unclassified" });
+    expect(returnedIds).toEqual([replacementId]);
+  }, PG_TIMEOUT_MS);
 });
