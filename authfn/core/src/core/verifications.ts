@@ -692,6 +692,13 @@ export async function completeResetPassword(
         started = true;
         const step = { ...config, database: trx as unknown as AuthFnRuntimeConfig['database'] };
         credentialConfig.database = step.database;
+        // The first statement is a write, to the row of the code just used. The row keeps every value.
+        await step.database.updateMany({
+          model: 'otp_challenges',
+          where: [{ field: 'id', operator: 'eq', value: challenge.challenge.id }],
+          data: { id: challenge.challenge.id },
+          namespace: namespace(config)
+        });
         await savePassword();
         await removePendingTwoFactorChallenges(step, user.id);
         await endSessionsForUser(step, user.id);

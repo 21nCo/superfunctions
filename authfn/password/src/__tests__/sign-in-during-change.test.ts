@@ -2,11 +2,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { authfn, authFnPlugins } from 'authfn';
 import { authFnPasswordPlugin } from '../index.js';
 import {
-  createAccount, hookDatabase, loadTwoFactorPlugin, once, workspaceInstalled,
+  createAccount, hookDatabase, isSignInRow, loadTwoFactorPlugin, NEW_PASSWORD, once, releaseStops, stop, workspaceInstalled,
   type DatabaseCall, type DatabaseHooks, type TestDatabase
 } from './helpers.js';
 import {
-  createVerifiedAccount, expectFailedResetChangesNothing, expectResetDone, loadEmailOtpPlugin, refuseTransactions, RESET_STEPS
+  BEFORE_RESET_CASES, createVerifiedAccount, DURING_RESET_CASES, expectBothFinishBeforeReset, expectBothFinishDuringReset,
+  expectFailedResetChangesNothing, expectOldPasswordEnds, expectOneOfTwoResets, expectResetDone, loadEmailOtpPlugin,
+  OLD_PASSWORD_CASES, OTHER_USER, refuseTransactions, RESET_STEPS
 } from './password-reset-cases.js';
 
 /**
@@ -32,19 +34,6 @@ const DIALECTS = [
     waiting: 'select count(distinct requesting_engine_transaction_id) as waiting from performance_schema.data_lock_waits'
   }
 ];
-
-/** Lets every side go on after a failed test, so that none keeps a lock. */
-const releases: (() => void)[] = [];
-
-/** A point one side stops at until the test lets it go on. */
-function stop() {
-  let reach!: () => void;
-  let release!: () => void;
-  const reached = new Promise<void>((resolve) => { reach = resolve; });
-  const released = new Promise<void>((resolve) => { release = resolve; });
-  releases.push(release);
-  return { reached, release, here: () => { reach(); return released; } };
-}
 
 for (const { dialect, url, types, waiting } of DIALECTS) {
   describe.runIf(url && workspaceInstalled)(`password sign-in beside a password change on ${dialect}`, { timeout: 60_000 }, () => {
@@ -101,18 +90,14 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
     beforeEach(async () => {
       delete hooks.before;
       delete hooks.after;
+      delete hooks.afterRead;
       for (const name of tables) await execute(`delete from ${quote(name)}`);
     });
-    afterEach(() => {
-      for (const release of releases.splice(0)) release();
-    });
+    afterEach(releaseStops);
     afterAll(async () => {
       for (const name of tables) await execute(`drop table ${quote(name)}`);
       await db?.destroy();
     });
-
-    const isSignInRow = ({ method, model }: DatabaseCall) =>
-      method === 'create' && (model === 'sessions' || model === 'two_factor_challenges');
 
     describe.each([{ secondFactor: false }, { secondFactor: true }])('with a second factor: $secondFactor', ({ secondFactor }) => {
       type Account = Awaited<ReturnType<typeof createAccount>>;
@@ -284,6 +269,10 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
         await expectFailedResetChangesNothing(database, matches);
       });
 
+      it.each(RESET_STEPS)('changes nothing for an account without a password when the reset fails as it $step', async ({ matches }) => {
+        await expectFailedResetChangesNothing(database, matches, { storedPassword: false });
+      });
+
       it('still resets the password when the database refuses to start a transaction', async () => {
         const account = await createVerifiedAccount(database, { secondFactor: true });
         await account.signIn();
@@ -301,7 +290,7 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
       };
 
       it.each(RESET_STEPS.flatMap((point, position) => [false, true].flatMap((storesRowThere) => [false, true].map((secondFactor) => ({
-        ...point, passwordSaved: position > 0, secondFactor, storesRowThere, signIn: storesRowThere ? 'stores its row' : 'starts'
+        ...point, passwordSaved: position > 1, secondFactor, storesRowThere, signIn: storesRowThere ? 'stores its row' : 'starts'
       })))).filter(({ always, secondFactor }) => always || secondFactor))(
         'leaves nothing of an old-password sign-in that $signIn right before the reset $step (second factor: $secondFactor)',
         async ({ matches, passwordSaved, secondFactor, storesRowThere }) => {
@@ -333,6 +322,82 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
           expect(await account.waitingChallenges()).toBe(0);
         }
       );
+
+      it.each(OLD_PASSWORD_CASES)(
+        'ends an old-password sign-in that $signInStep when the reset $until (stored password: $storedPassword, second factor: $secondFactor)',
+        async (options) => { await expectOldPasswordEnds({ ...options, database, hooks, settled }); }
+      );
+
+      it.each(RESET_STEPS)(
+        'keeps the password of one successful reset when a second one runs as the first $step, for an account without a password',
+        async ({ matches }) => { await expectOneOfTwoResets({ database, hooks, settled, matches }); }
+      );
+
+      describe.each([{ foreignKey: false }, { foreignKey: true }])('with a foreign key from sessions to users: $foreignKey', ({ foreignKey }) => {
+        const constraint = quote('test_sessions_user');
+        beforeAll(async () => {
+          if (foreignKey) await execute(`alter table ${quote('sessions')} add constraint ${constraint} foreign key (${quote('userId')}) references ${quote('users')} (${quote('id')}) on delete cascade`);
+        });
+        afterAll(async () => {
+          if (foreignKey) await execute(`alter table ${quote('sessions')} drop constraint ${constraint}`);
+        });
+
+        it.each([[false, false], [true, false], [true, true]].flatMap(([first, second]) =>
+          RESET_STEPS.map((point) => ({ ...point, first: first!, second: second! }))))(
+          'resets two accounts side by side that both stop before the reset $step (stored passwords: $first, $second)',
+          async ({ matches, first, second }) => {
+            const accounts = [];
+            for (const [email, stored] of [['first@example.test', first], ['second@example.test', second]] as const) {
+              const account = await createVerifiedAccount(database, { secondFactor: true, email });
+              await account.signIn();
+              if (!stored) await account.removeStoredPassword();
+              accounts.push(account);
+            }
+            let arrived = 0;
+            const both = stop();
+            hooks.before = (call) => {
+              if (!matches(call)) return;
+              arrived += 1;
+              return both.here();
+            };
+            const resets = accounts.map((account) => account.reset());
+            await expect.poll(async () => arrived === 2 || await lockWaits() > 0, { timeout: 20_000, interval: 50 }).toBe(true);
+            both.release();
+            expect((await Promise.all(resets)).map(({ status }) => status)).toEqual([200, 200]);
+            expect(await accounts[0]!.activeSessions()).toEqual([]);
+            expect(await accounts[0]!.waitingChallenges()).toBe(0);
+            for (const account of accounts) {
+              expect((await account.signIn()).status).toBe(401);
+              expect((await account.signIn(NEW_PASSWORD)).body.error.code).toBe('AUTHFN_2FA_REQUIRED');
+            }
+          }
+        );
+
+        const accountWithBothSignIns = async (sessions: number, ofOthers: number) => {
+          const account = await createVerifiedAccount(database, { emailOtpPlugin: await loadEmailOtpPlugin() });
+          expect((await account.requestSignInCode()).status).toBe(200);
+          const user = await db.selectFrom('users').selectAll().executeTakeFirstOrThrow();
+          const session = await db.selectFrom('sessions').selectAll().executeTakeFirstOrThrow();
+          await db.insertInto('users').values({ ...user, id: OTHER_USER, primaryEmail: 'other@example.test' }).execute();
+          const copies = (count: number, userId: string) => Array.from({ length: count }, (_, position) =>
+            ({ ...session, userId, id: `test-${userId}-${position}`, tokenHash: `test-hash-${userId}-${position}` }));
+          const rows = [...copies(sessions - 1, user.id), ...copies(ofOthers, OTHER_USER)];
+          if (rows.length > 0) await db.insertInto('sessions').values(rows).execute();
+          // The database chooses between an index and the whole table by these figures.
+          await execute(dialect === 'mysql' ? 'analyze table sessions' : 'analyze sessions');
+          return account;
+        };
+
+        describe.each([[1, 0], [3, 0], [20, 200], [20, 0]])('with %i sessions of the account and %i of others', (sessions, ofOthers) => {
+          it.each(DURING_RESET_CASES)('finishes $other that $does right before the reset $step', async (options) => {
+            await expectBothFinishDuringReset({ ...options, account: await accountWithBothSignIns(sessions, ofOthers), hooks, settled });
+          });
+
+          it.each(BEFORE_RESET_CASES)('finishes a reset that starts as $other $point', async (options) => {
+            await expectBothFinishBeforeReset({ ...options, account: await accountWithBothSignIns(sessions, ofOthers), hooks, settled });
+          });
+        });
+      });
     });
   });
 }

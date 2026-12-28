@@ -13,6 +13,10 @@ describe.runIf(workspaceInstalled)('password reset of a verified email', { timeo
     await expectFailedResetChangesNothing(memory(), matches);
   });
 
+  it.each(RESET_STEPS)('changes nothing for an account without a password when the reset fails as it $step', async ({ matches }) => {
+    await expectFailedResetChangesNothing(memory(), matches, { storedPassword: false });
+  });
+
   it('writes everything in one transaction', async () => {
     const calls: DatabaseCall[] = [];
     const hooks = { before: (call: DatabaseCall) => { calls.push(call); } };
