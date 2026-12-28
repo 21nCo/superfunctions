@@ -25,7 +25,7 @@ async function textSizes(page: Page, theme = '') {
 test('fields keep their size with a mouse', async ({ page }) => {
   expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(false);
   for (const { name, size } of await textSizes(page)) {
-    const root = /\.root /.test(name);
+    const root = /\.root |^select\.native /.test(name);
     expect(size, name).toBe(root && name.endsWith(' sm') ? 13 : root && name.endsWith(' lg') ? 16 : 14);
   }
 });
