@@ -1,5 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { build } from 'esbuild';
 import { is, sql } from 'drizzle-orm';
 import { drizzle, NodePgTransaction } from 'drizzle-orm/node-postgres';
 import { PgTransaction } from 'drizzle-orm/pg-core';
@@ -53,6 +59,45 @@ it.each(['local realm', 'foreign realm'])('recognizes a bundled Drizzle conflict
 const isolationLevel = 'read_committed';
 const begin = 'BEGIN ISOLATION LEVEL read committed';
 const insert = 'INSERT INTO records (id) VALUES ($1) RETURNING id';
+
+it('runs a Pool transaction from a bundle without installed dependencies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'db-postgres-bundle-'));
+  try {
+    const outfile = join(dir, 'consumer.cjs');
+    await build({
+      stdin: {
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        contents: `
+          import assert from 'node:assert/strict';
+          import { EventEmitter } from 'node:events';
+          import { Pool } from 'pg';
+          import { drizzle } from 'drizzle-orm/node-postgres';
+          import { drizzleAdapter, postgresTransaction } from './drizzle/index.ts';
+          const statements = [];
+          const pool = new Pool();
+          pool.connect = async () => Object.assign(new EventEmitter(), {
+            async query(text) {
+              statements.push(text);
+              return { command: text, rows: [], rowCount: 0 };
+            },
+            release() {},
+          });
+          const adapter = drizzleAdapter({ dialect: 'postgres', db: drizzle(pool) });
+          adapter.transaction(async (tx) => {
+            await postgresTransaction(tx).query('SELECT 1');
+          }).then(() => assert.deepEqual(statements, ['BEGIN', 'SELECT 1', 'COMMIT']));
+        `,
+      },
+      bundle: true,
+      platform: 'node',
+      external: ['pg-native'],
+      outfile,
+    });
+    execFileSync(process.execPath, [outfile], { cwd: dir, env: { ...process.env, NODE_PATH: '' }, timeout: 10_000 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15_000);
 
 function fixture(onStatement?: (text: string) => void) {
   const statements: string[] = [];

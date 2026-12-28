@@ -1,8 +1,8 @@
 import { entityKind } from 'drizzle-orm';
-import type { NodePgClient, NodePgTransaction } from 'drizzle-orm/node-postgres';
+import type { NodePgClient, NodePgSession, NodePgTransaction } from 'drizzle-orm/node-postgres';
 import { TransactionError } from '../../adapter/errors.js';
 import type { Adapter, TransactionAdapter } from '../../adapter/types.js';
-import { runPooledTransaction, type PostgresClient } from '../postgres-transaction.js';
+import { CommitOutcomeUnknownError, runPooledTransaction, type PostgresClient } from '../postgres-transaction.js';
 
 export interface BoundPostgres {
   readonly drizzle: NodePgTransaction<any, any>;
@@ -37,6 +37,15 @@ export function hasNodePgPool(db: any): boolean {
     && typeof pool.totalCount === 'number' && typeof pool.release !== 'function';
 }
 
+interface CacheInvalidation {
+  tables?: string | string[];
+  tags?: string | string[];
+}
+
+interface SessionCache {
+  onMutate(invalidation: CacheInvalidation): Promise<void> | void;
+}
+
 export async function withNodePgTransaction<R>(
   db: any,
   createAdapter: (trx: BoundPostgres['drizzle']) => TransactionAdapter,
@@ -44,21 +53,29 @@ export async function withNodePgTransaction<R>(
   options: Parameters<Adapter['transaction']>[1],
 ): Promise<R> {
   const controls = options && { ...options };
-  // Keep the optional pg driver outside the shared adapter's bundle graph.
-  // Only a caller that already supplied a node-postgres pool reaches here.
-  const nodePostgres = ['drizzle-orm', 'node-postgres'].join('/');
-  const { NodePgSession, NodePgTransaction } =
-    await import(nodePostgres) as typeof import('drizzle-orm/node-postgres');
-  return runPooledTransaction(db.$client, async (client) => {
-    let active = true;
+  const { dialect, schema, options: sessionOptions } = db.session;
+  const Session: typeof NodePgSession = db.session.constructor;
+  const cache: SessionCache | undefined = sessionOptions?.cache;
+  const invalidations: CacheInvalidation[] = [];
+  const invalidate = () => Promise.all(invalidations.map(async (entry) => cache!.onMutate(entry)));
+
+  async function work(client: PostgresClient): Promise<R> {
+    let phase: 'begin' | 'work' | 'end' = 'begin';
     let pending = 0;
     function assertActive() {
-      if (!active) throw new PostgresTransactionUnavailableError();
+      if (phase !== 'work') throw new PostgresTransactionUnavailableError();
     }
 
     // Guard the driver's query path as well as the accessor. A retained
     // transaction, prepared query or savepoint must never reach a new checkout.
     const send: PostgresClient['query'] = async (query, params) => {
+      const text = typeof query === 'string' ? query : query.text;
+      // The pool runner owns the outer BEGIN, COMMIT and ROLLBACK. The
+      // supplied session still constructs the driver-specific transaction.
+      if ((phase === 'begin' && text === 'begin') ||
+          (phase === 'end' && (text === 'commit' || text === 'rollback'))) {
+        return { command: text.toUpperCase(), rows: [], rowCount: null };
+      }
       assertActive();
       pending++;
       try {
@@ -68,39 +85,63 @@ export async function withNodePgTransaction<R>(
       }
     };
     const scoped = { query: send };
-    const { dialect, schema, options: sessionOptions } = db.session;
     // NodePgSession only uses query on a single connection. Do not expose
     // release, end, or the underlying pool client through the session.
-    // A cached SELECT could otherwise return without going through the scoped query guard.
-    const session = new NodePgSession<any, any>(scoped as unknown as NodePgClient, dialect, schema, {
+    const scopedOptions = {
       ...sessionOptions,
-      cache: undefined,
-    });
-    const drizzle = new NodePgTransaction<any, any>(dialect, session, schema);
-    const tx = createAdapter(drizzle);
-    const identity = tx.internal;
-    handles.set(identity, {
-      get drizzle() {
-        assertActive();
-        return drizzle;
+      cache: cache && {
+        strategy: () => 'explicit',
+        get: async () => undefined,
+        put: async () => {},
+        async onMutate(entry: CacheInvalidation) {
+          assertActive();
+          invalidations.push(entry);
+        },
       },
-      async query<T>(sql: string, params?: readonly unknown[]) {
-        assertActive();
-        const { rows, rowCount } = await scoped.query(sql, params);
-        return { rows: rows as T[], rowCount };
-      },
-    });
-    try {
-      const value = await callback(tx);
-      // A transactional producer may temporarily hold queries while it
-      // writes under a savepoint. Never commit across an unfinished call.
-      if (pending || scoped.query !== send) {
-        throw new TransactionError('Await all transaction queries before returning');
+    };
+    const session = new Session<any, any>(scoped as unknown as NodePgClient, dialect, schema, scopedOptions);
+    return session.transaction(async (drizzle) => {
+      const tx = createAdapter(drizzle);
+      const identity = tx.internal;
+      phase = 'work';
+      handles.set(identity, {
+        get drizzle() {
+          assertActive();
+          return drizzle;
+        },
+        async query<T>(sql: string, params?: readonly unknown[]) {
+          assertActive();
+          const { rows, rowCount } = await scoped.query(sql, params);
+          return { rows: rows as T[], rowCount };
+        },
+      });
+      try {
+        const value = await callback(tx);
+        // A producer may temporarily hold queries while it writes under a
+        // savepoint. Never commit across an unfinished call.
+        if (pending || scoped.query !== send) {
+          throw new TransactionError('Await all transaction queries before returning');
+        }
+        return value;
+      } finally {
+        phase = 'end';
+        handles.delete(identity);
+        scoped.query = send;
       }
-      return value;
-    } finally {
-      active = false;
-      handles.delete(identity);
-    }
-  }, controls);
+    });
+  }
+
+  let result: R;
+  try {
+    result = await runPooledTransaction(db.$client, work, controls);
+  } catch (error) {
+    if (error instanceof CommitOutcomeUnknownError) await invalidate().catch(() => {});
+    throw error;
+  }
+  try {
+    await invalidate();
+  } catch (cause) {
+    throw new TransactionError('PostgreSQL committed but Drizzle cache invalidation failed', { cause, retryable: false });
+  }
+  return result;
 }
