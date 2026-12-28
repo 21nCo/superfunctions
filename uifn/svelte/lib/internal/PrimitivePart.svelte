@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { DEV } from 'esm-env';
   import { getContext, onDestroy, untrack } from 'svelte';
   import { resolveUIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
   import PrimitiveElement from './PrimitiveElement.svelte';
@@ -115,17 +116,51 @@
     bridge.getSnapshot().state.readOnly ? undefined : earlyEditReader(node)
   )));
   const isSwitchControl = initialDefinition.name === 'Switch' && initialPart === 'control';
-  function generatedLabelledBy(params: UIFnPartProps): string | null {
-    const reference = params.aria?.labelledby;
+  const isSwitchLabel = initialDefinition.name === 'Switch' && initialPart === 'label';
+  // The id reference a snippet's element gets only while the app writes none itself: the label's id
+  // on the control, and the control's id on the label, so that a native label toggles the switch.
+  const attribute = isSwitchLabel ? 'for' : 'aria-labelledby';
+  function referenceOf(params: UIFnPartProps): unknown {
+    return isSwitchLabel ? params.attributes?.for : params.aria?.labelledby;
+  }
+  function generatedReference(params: UIFnPartProps): string | null {
+    const reference = referenceOf(params);
+    if (isSwitchLabel) return reference == null ? bridge!.getPartId('control') ?? null : null;
     return userProps.aria?.labelledby == null && typeof reference === 'string' ? reference : null;
   }
-  function withoutGeneratedLabelledBy(params: UIFnPartProps): UIFnPartProps {
-    return generatedLabelledBy(params) === null ? params : { ...params, aria: { ...params.aria, labelledby: undefined } };
+  // Only the control's projection carries its generated reference; the default label span shows none.
+  function withoutGeneratedReference(params: UIFnPartProps): UIFnPartProps {
+    if (isSwitchLabel || generatedReference(params) === null) return params;
+    return { ...params, aria: { ...params.aria, labelledby: undefined } };
   }
-  // The snippet owns its name attributes. Apply the fallback only after its node exists.
-  const renderAction = isSwitchControl ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
-    const attribute = 'aria-labelledby';
-    let fallback = untrack(() => generatedLabelledBy(initial));
+  function renderedProps(): Record<string, unknown> {
+    if (isSwitchControl) return toSvelteSpreadProps(withoutGeneratedReference(partProps));
+    const reference = isSwitchLabel ? generatedReference(partProps) : null;
+    return reference === null ? spreadProps : { ...spreadProps, for: reference };
+  }
+  function watchReferences(node: HTMLElement, onChange?: () => void): MutationObserver {
+    const observer = new MutationObserver(() => {
+      onChange?.();
+      bridge!.scheduleNameCheck(initialPart);
+    });
+    observer.observe(node, { attributes: true, attributeFilter: ['aria-label', attribute] });
+    return observer;
+  }
+  // The app can change a name attribute on the element itself, through `bind:ref`. Only the development warning needs to know.
+  const defaultAction = isSwitchControl && DEV ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
+    const inner = action(node, initial);
+    const observer = watchReferences(node);
+    return {
+      update: inner.update,
+      destroy() {
+        observer.disconnect();
+        inner.destroy();
+      },
+    };
+  } : action;
+  // The snippet owns these attributes. Apply the fallback only after its node exists.
+  const renderAction = isSwitchControl || isSwitchLabel ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
+    let fallback = untrack(() => generatedReference(initial));
     let applied: string | null = null;
     const sync = () => {
       const current = node.getAttribute(attribute);
@@ -133,26 +168,22 @@
         applied = null;
         return;
       }
-      const next = node.getAttribute('aria-label')?.trim() ? null : fallback;
+      const next = isSwitchControl && node.getAttribute('aria-label')?.trim() ? null : fallback;
       if (next !== current) {
         if (next === null) node.removeAttribute(attribute);
         else node.setAttribute(attribute, next);
       }
       applied = next;
     };
-    const inner = action(node, untrack(() => withoutGeneratedLabelledBy(initial)));
-    // The snippet can update its name without changing the part's projection.
-    const observer = new MutationObserver(() => {
-      sync();
-      bridge.scheduleNameCheck(initialPart);
-    });
-    observer.observe(node, { attributes: true, attributeFilter: ['aria-label', attribute] });
+    const inner = action(node, untrack(() => withoutGeneratedReference(initial)));
+    // The snippet can update its attributes without changing the part's projection.
+    const observer = watchReferences(node, sync);
     sync();
     return {
       update(params: UIFnPartProps = {}) {
-        fallback = untrack(() => generatedLabelledBy(params));
-        if (applied !== null && params.aria?.labelledby === applied && fallback === null) applied = null;
-        inner.update(untrack(() => withoutGeneratedLabelledBy(params)));
+        fallback = untrack(() => generatedReference(params));
+        if (applied !== null && referenceOf(params) === applied && fallback === null) applied = null;
+        inner.update(untrack(() => withoutGeneratedReference(params)));
         sync();
       },
       destroy() {
@@ -180,7 +211,7 @@
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {
-      props: isSwitchControl ? toSvelteSpreadProps(withoutGeneratedLabelledBy(partProps)) : spreadProps,
+      props: renderedProps(),
       action: renderAction,
       actionParams: partProps,
       state: bridge.getSnapshot().state,
@@ -206,7 +237,7 @@
 {#if render}
   {@render render(payload)}
 {:else}
-  <PrimitiveElement {element} {spreadProps} {action} actionParams={partProps} bind:ref>
+  <PrimitiveElement {element} {spreadProps} action={defaultAction} actionParams={partProps} bind:ref>
     {@render children?.()}
     <!-- Svelte drops the whitespace here inside a component, and inline layout such as table columns depends on it. -->
     {' '}

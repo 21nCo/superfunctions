@@ -553,6 +553,11 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     return reconciled;
   }
 
+  /** The generated id of a part of the controller. */
+  getPartId(part: string): string | undefined {
+    return (this.current?.parts[part] as { getProps(): UIFnPartProps } | undefined)?.getProps().id;
+  }
+
   /**
    * Warn once, in development mode, when the part is still mounted without a
    * name after the current render settles. The element is read rather than the

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import SwitchNativeLabelHarness from './fixtures/SwitchNativeLabelHarness.svelte';
 import SwitchNameHarness from './fixtures/SwitchNameHarness.svelte';
 
 const build = vi.hoisted(() => ({ production: false }));
@@ -135,6 +136,16 @@ describe('Switch.Control accessible name', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['aria-label', 'aria-labelledby'])('warns when %s is removed from the default control through bind:ref', async (attribute) => {
+    const view = await renderSwitch(attribute === 'aria-label' ? { ariaLabel: 'Email alerts' } : { ariaLabelledby: 'app-heading' });
+    expectNoWarning();
+    view.component.controlElement()!.removeAttribute(attribute);
+    await settle();
+    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'UIFN_ACCESSIBLE_NAME_MISSING' }));
+  });
+
   it('warns in a development build with no environment prop', async () => {
     await renderSwitch({ environment: undefined });
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Switch.Control has no accessible name'));
@@ -213,5 +224,38 @@ describe('Switch.Control accessible name', () => {
     const control = screen.getByRole('switch');
     expect(control.getAttribute('aria-labelledby')).toBe('custom-heading');
     expectNoWarning();
+  });
+});
+
+describe('a native label rendered through the Switch.Label snippet', () => {
+  async function renderNativeLabel(props: Record<string, unknown> = {}) {
+    const onCheckedChange = vi.fn();
+    const view = render(SwitchNativeLabelHarness, { props: { onCheckedChange, ...props } });
+    await settle();
+    return { view, onCheckedChange, control: screen.getByRole('switch'), label: screen.getByTestId('label') };
+  }
+
+  it.each([true, false])('toggles the switch once when clicked beside a root that is not a label (spreads props: %s)', async (spread) => {
+    const { onCheckedChange, control, label } = await renderNativeLabel({ spread });
+    expect(label.getAttribute('for')).toBe(control.id);
+    expect(screen.getByRole('switch', { name: 'Notify me' })).toBe(control);
+    label.click();
+    await settle();
+    expect(onCheckedChange).toHaveBeenCalledTimes(1);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    expect(label.getAttribute('for')).toBe(control.id);
+  });
+
+  it.each(['ownFor', 'partFor'])('keeps a for of the app (%s) and falls back when it goes away', async (source) => {
+    const { view, onCheckedChange, control, label } = await renderNativeLabel({ [source]: 'app-field' });
+    expect(label.getAttribute('for')).toBe('app-field');
+    control.click();
+    await settle();
+    expect(onCheckedChange).toHaveBeenCalledTimes(1);
+    expect(label.getAttribute('for')).toBe('app-field');
+
+    await view.rerender({ [source]: undefined });
+    await settle();
+    expect(label.getAttribute('for')).toBe(control.id);
   });
 });

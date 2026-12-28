@@ -21,6 +21,8 @@
   /** Mounts the hidden input from local state, so that no prop of another part changes with it. */
   export function mountHiddenInput(): void { hiddenInputMounted = true; }
   let control = $state<HTMLElement | SVGElement | null>(null);
+  /** The element an app reaches through `bind:ref`. */
+  export function controlElement(): HTMLElement | SVGElement | null { return control; }
 </script>
 
 {#if externalLabelText}<label for={control?.id}>{externalLabelText}</label>{/if}
