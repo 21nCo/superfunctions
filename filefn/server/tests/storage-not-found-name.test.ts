@@ -2,9 +2,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRoutedStorageAdapter, runConformanceTests, type StorageAdapter } from '../../../packages/storage/src/index.js';
 import { remapNotFoundKey } from '../../../packages/storage/src/internal/errors.js';
+import { isMissingObjectResponse } from '../../../packages/storage/src/internal/s3-probe-body.js';
 import { createAzureStorageAdapter } from '../../../packages/storage-azure/src/adapter.js';
 import { createGCSStorageAdapter } from '../../../packages/storage-gcs/src/adapter.js';
 import { createLocalStorageAdapter } from '../../../packages/storage-local/src/adapter.js';
@@ -259,6 +261,43 @@ it('keeps an R2 miss unnamed if the second request loses its connection', async 
   expect(methods).toEqual(['HEAD', 'GET']);
 });
 
+it('keeps an R2 404 with an uppercase XML entity in its key unnamed', async () => {
+  const fetch: R2Fetch = async (_url, init) => init.method === 'HEAD'
+    ? new Response(null, { status: 404 })
+    : new Response(s3Error('NoSuchKey', 'daily&AMP;report'), { status: 404 });
+  await expectMissing(createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key: 'daily&report' }));
+});
+
+it.each(['web', 'Node'])('leaves a 404 probe unnamed when its %s body stalls', async (kind) => {
+  const bytes = new TextEncoder().encode(s3Error('NoSuchKey', key));
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  let webController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const body = kind === 'web' ? new ReadableStream<Uint8Array>({
+    start(controller) {
+      webController = controller;
+      controller.enqueue(bytes);
+    },
+    cancel,
+  }) : new PassThrough();
+  if (body instanceof PassThrough) body.write(bytes);
+  vi.useFakeTimers();
+  const settled = vi.fn();
+  const pending = isMissingObjectResponse(body, bucket, key).then(settled, settled);
+  try {
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledWith(false);
+    if (body instanceof PassThrough) expect(body.destroyed).toBe(true);
+    else expect(cancel).toHaveBeenCalledOnce();
+  } finally {
+    if (body instanceof PassThrough && !body.destroyed) body.end();
+    if (!cancel.mock.calls.length) webController?.close();
+    vi.useRealTimers();
+    await pending;
+  }
+});
+
 it('finishes an oversized R2 probe while a second branch of its body is unread', async () => {
   const [body, unread] = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -335,10 +374,12 @@ it.each([
 
 it.each([
   { code: 'BlobNotFound', namedKey: key },
+  { code: 'BlobNotFound', requestedKey: 'nested/./report.txt' },
+  { code: 'BlobNotFound', requestedKey: 'nested/../report.txt' },
   { code: 'ContainerNotFound' },
   { code: undefined },
-])('maps Azure HEAD 404 with service code $code', async ({ code, namedKey }) => {
-  const input = { key };
+])('maps Azure HEAD 404 with service code $code and key $requestedKey', async ({ code, namedKey, requestedKey = key }) => {
+  const input = { key: requestedKey };
   const methods: Array<string | undefined> = [];
   const endpoint = await serve((request, response) => {
     methods.push(request.method);

@@ -167,7 +167,8 @@ export function createAzureStorageAdapter(config: AzureStorageConfig): StorageAd
         if (isNotFoundError(err, { statusCode: 404, stringCodes: ['BlobNotFound'] })) {
           // Get Blob Properties is a HEAD. Azure sends the service code in a header.
           const error = err as { statusCode?: number; code?: string; details?: { errorCode?: string } };
-          const confirmed = error.statusCode === 404 && (error.details?.errorCode ?? error.code) === 'BlobNotFound';
+          const confirmed = error.statusCode === 404 && (error.details?.errorCode ?? error.code) === 'BlobNotFound' &&
+            !key.split('/').some((part) => part === '.' || part === '..');
           throw createNotFoundError(undefined, confirmed ? key : undefined);
         }
         throw err;

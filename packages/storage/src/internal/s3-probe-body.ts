@@ -4,46 +4,55 @@ export type ProbeBody = Uint8Array | Blob | ReadableStream<Uint8Array> | AsyncIt
 // XML escaping. Do not buffer an arbitrary response from an endpoint or proxy.
 const MAX_PROBE_ERROR_BYTES = 16 * 1024;
 
-async function* readWebStream(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
-  const reader = stream.getReader();
-  try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) return;
-      yield result.value;
-    }
-  } finally {
-    // A tee branch can wait for its sibling to be canceled too.
-    void reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
-}
-
-/** Collect a small S3 error document, closing the body if it exceeds the limit. */
+/** Collect a small S3 error document within one deadline for the whole body. */
 async function readS3ProbeBody(body: ProbeBody): Promise<Uint8Array | undefined> {
   if (body instanceof Uint8Array) return body.byteLength <= MAX_PROBE_ERROR_BYTES ? body : undefined;
   const stream = 'stream' in body ? body.stream() : body;
-  const chunks = 'getReader' in stream ? readWebStream(stream) : stream;
-  const bytes = new Uint8Array(MAX_PROBE_ERROR_BYTES);
-  let size = 0;
-  for await (const chunk of chunks) {
-    if (chunk.byteLength > bytes.byteLength - size) return undefined;
-    bytes.set(chunk, size);
-    size += chunk.byteLength;
+  const source = 'getReader' in stream ? stream.getReader() : stream[Symbol.asyncIterator]();
+  const next = 'read' in source ? () => source.read() : () => source.next();
+  async function collect() {
+    const bytes = new Uint8Array(MAX_PROBE_ERROR_BYTES);
+    let size = 0;
+    while (true) {
+      const { done, value } = await next();
+      if (done) return bytes.subarray(0, size);
+      if (value.byteLength > bytes.byteLength - size) return undefined;
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
   }
-  return bytes.subarray(0, size);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let result: Uint8Array | undefined;
+  try {
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), 5000);
+    });
+    result = await Promise.race([collect(), deadline]);
+    return result;
+  } finally {
+    clearTimeout(timer);
+    if ('cancel' in source) {
+      // A tee branch can wait for its sibling to be canceled too.
+      if (!result) void source.cancel().catch(() => undefined);
+      source.releaseLock();
+    } else if (!result) {
+      if ('destroy' in stream && typeof stream.destroy === 'function') stream.destroy();
+      else void source.return?.().catch(() => undefined);
+    }
+  }
 }
 
 const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const XML_REFERENCE = /&(#(?:[xX][0-9a-fA-F]+|\d+)|amp|lt|gt|quot|apos);/g;
 
 export function decodeXml(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, entity: string) => {
+  return value.replace(XML_REFERENCE, (match, entity: string) => {
     if (entity.startsWith('#')) {
       const hex = entity[1] === 'x' || entity[1] === 'X';
       const codePoint = hex ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
       return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
     }
-    return XML_ENTITIES[entity.toLowerCase()] ?? match;
+    return XML_ENTITIES[entity] ?? match;
   });
 }
 
@@ -68,7 +77,7 @@ export async function isMissingObjectResponse(bodyStream: ProbeBody, bucket: str
   let reportedBucket: string | undefined;
   while (field.lastIndex < body.length) {
     const match = field.exec(body);
-    if (!match) return false;
+    if (!match || match[3]?.replace(XML_REFERENCE, '').includes('&')) return false;
     if (match[2] === 'Code') {
       if (code !== undefined) return false;
       code = decodeXml(match[3]);
