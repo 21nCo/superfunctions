@@ -1,5 +1,6 @@
 import { mount, unmount, type Component } from 'svelte';
 import type { AdapterScenarioModule } from '../scenario';
+import ComposedItemsValueScenario from './ComposedItemsValueScenario.svelte';
 import ComposedMenuScenario from './ComposedMenuScenario.svelte';
 import FormControlsScenario from './FormControlsScenario.svelte';
 import LongPopupsScenario from './LongPopupsScenario.svelte';
@@ -21,6 +22,7 @@ import PortalContainersScenario from './PortalContainersScenario.svelte';
 const scenarios: Record<string, Component> = {
   'composed-choices': ComposedChoicesScenario,
   'composed-dialog-menu': ComposedDialogMenuScenario,
+  'composed-items-and-value': ComposedItemsValueScenario,
   'composed-menu': ComposedMenuScenario,
   'composed-tooltip-layer': ComposedTooltipLayerScenario,
   'form-controls': FormControlsScenario,
