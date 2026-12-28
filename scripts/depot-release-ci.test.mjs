@@ -74,7 +74,7 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
   // A job that sets another Turbo cache mode cannot be ported as local-only without a look.
   assert.throws(() => generate(source.replace('    env:\n      TURBO_CACHE: local:rw\n', '    env:\n      TURBO_CACHE: remote:r\n')), /sets TURBO_CACHE to something other than local:rw/);
   // Nothing on a kept line may turn the shared remote cache back on: a --cache flag outranks TURBO_CACHE.
-  const build = './node_modules/.bin/turbo run build --concurrency=100% --summarize || status=$?';
+  const build = './node_modules/.bin/turbo run build --concurrency=100% --summarize ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?';
   assert.ok(source.includes(build));
   for (const flag of ['--cache=local:rw,remote:r', '--cache remote:rw', '--cache="remote:r"', '--remote-only', '--remote-cache-read-only']) {
     assert.throws(() => generate(source.replace(build, build.replace('--summarize', `--summarize ${flag}`))), /cache setting the Depot port cannot keep local-only|configures Turbo remote caching/, flag);
@@ -160,16 +160,17 @@ const jobBlock = (text, id) => text.slice(text.indexOf('\njobs:\n')).split(new R
 const stepNames = block => [...block.matchAll(/^ {6}- name: (.+)$/gm)].map(match => match[1]);
 
 /** Evaluates the subset of GitHub expressions the scope conditions use; a missing property is null, as on GitHub. */
-function evaluate(expression, { github, vars = {}, env = {}, needs = {}, steps = {}, matrix = {} }) {
+function evaluate(expression, { github, vars = {}, env = {}, needs = {}, steps = {}, matrix = {}, status = 'success' }) {
   const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs, steps, matrix });
   const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs|steps|matrix)(?:\.[A-Za-z0-9_-]+)+/g, token =>
     token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`).replace(/\.\*\.([\w-]+)/g, '.map(item => item["$1"])');
   const functions = {
     always: () => true,
-    cancelled: () => false,
+    success: () => status === 'success',
+    cancelled: () => status === 'cancelled',
     startsWith: (value, prefix) => value.startsWith(prefix),
     contains: (value, part) => value.includes(part),
-    format: (template, ...values) => template.replace(/\{(\d)\}/g, (_, index) => values[index]),
+    format: (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[index]),
     hashFiles: () => 'test-lockfile-hash',
     join: (values, separator) => values.join(separator),
     fromJson: value => JSON.parse(value),
@@ -324,21 +325,201 @@ test('a result job passes only when Plan passed and every check it selected did'
   }
 });
 
-/** The parts Plan writes for a full run of this repository. */
-function plannedParts(t, event) {
+/** A matrix Plan writes for a full run of this repository. */
+function plannedParts(t, event, output = 'js_parts') {
   const dir = mkdtempSync(path.join(tmpdir(), 'ci-parts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout.trim();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8', env });
+  assert.equal(revision.status, 0, revision.stderr);
+  const head = revision.stdout.trim();
   writeFileSync(path.join(dir, 'event.json'), JSON.stringify({ before: head, merge_group: { base_sha: head } }));
   const { status, stderr } = spawnSync(process.execPath, ['scripts/ci-plan.mjs'], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
-    env: { ...process.env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: path.join(dir, 'event.json'), GITHUB_OUTPUT: path.join(dir, 'outputs'), GITHUB_STEP_SUMMARY: '' },
+    env: { ...env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: path.join(dir, 'event.json'), GITHUB_OUTPUT: path.join(dir, 'outputs'), GITHUB_STEP_SUMMARY: '' },
   });
   assert.equal(status, 0, stderr);
-  return JSON.parse(/^js_parts<<__CI_EOF__\n(.*)\n__CI_EOF__$/m.exec(readFileSync(path.join(dir, 'outputs'), 'utf8'))[1]);
+  return JSON.parse(new RegExp(`^${output}<<__CI_EOF__\\n(.*)\\n__CI_EOF__$`, 'm').exec(readFileSync(path.join(dir, 'outputs'), 'utf8'))[1]);
 }
 const stepOf = (block, name) => block.split(/^ {6}- name: /m).find(step => step.startsWith(`${name}\n`));
+
+function stepRuns(step, context) {
+  const [, folded, line] = /^ {8}if: (?:>-\n((?: {10}.*\n)+)|(.+)$)/m.exec(step) ?? [];
+  const condition = (line ?? folded ?? 'true').trim().replace(/\s*\n\s*/g, ' ').replace(/^\$\{\{ (.+) \}\}$/, '$1');
+  // Only if: conditions get GitHub's implicit success() check. Values in env: do not.
+  const hasStatusCheck = /\b(?:success|always|cancelled|failure)\s*\(/.test(condition.replace(/'[^']*'/g, ''));
+  return Boolean((hasStatusCheck || context.status === 'success') && evaluate(condition, context));
+}
+
+test('a true step condition without a status function skips after a failure', () => {
+  assert.equal(stepRuns('        if: matrix.part.checks\n', { matrix: { part: { checks: true } }, status: 'failure' }), false);
+});
+
+test('only the nightly run continues package checks after a failure, at push test load', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ci-nightly-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'node_modules', '.bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'turbo'), [
+    '#!/usr/bin/env bash',
+    'printf "%s\\n" "$@"',
+    'printf "workers=%s\\n" "${VITEST_MAX_THREADS:-}:${VITEST_MIN_THREADS:-}:${VITEST_MAX_FORKS:-}:${VITEST_MIN_FORKS:-}:${VITEST_MAX_WORKERS:-}"',
+    'exit 23',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const js = jobBlock(source, 'javascript');
+  const devfn = jobBlock(source, 'devfn');
+  assert.doesNotMatch(js, /^ {4}continue-on-error:/m);
+  assert.doesNotMatch(devfn, /^ {4}continue-on-error:/m);
+  const selected = { has_js_build: 'true', has_js_typecheck: 'true', has_js_test: 'true', has_js_lint: 'true', full_js: 'true' };
+  const checks = [
+    'Build',
+    "Load every function's declaration without a database", 'Check the packed SvelteKit adapter on Kit 2 and 3',
+    'Typecheck', 'Install Chromium for ProbeFn tests', 'Test', 'Lint',
+  ];
+  const load = {};
+  for (const event_name of ['schedule', 'push', 'pull_request', 'merge_group', 'workflow_dispatch']) {
+    const nightly = event_name === 'schedule';
+    const affected = event_name === 'pull_request';
+    const filter = '--filter=..../packages/http';
+    const testFilter = '--filter=./probefn';
+    const outputs = affected ? {
+      ...selected, full_js: 'false', js_build_filters: filter, js_typecheck_filters: filter, js_lint_filters: filter,
+    } : selected;
+    const context = {
+      github: { event_name }, env: { CI_TURBO_CONTINUE: evaluateField(js, 'CI_TURBO_CONTINUE', { github: { event_name } }) },
+      needs: { plan: { outputs } }, steps: { 'nightly-setup': { outcome: 'success' } },
+      matrix: { part: { checks: true, tests: true, test_filters: affected ? testFilter : '' } },
+    };
+    for (const name of checks) {
+      const step = stepOf(js, name);
+      assert.doesNotMatch(step, /^ {8}continue-on-error:/m, name);
+      assert.equal(stepRuns(step, { ...context, status: 'success' }), true, name);
+      assert.equal(stepRuns(step, { ...context, status: 'failure' }), nightly, `${event_name}: ${name}`);
+      assert.equal(stepRuns(step, { ...context, status: 'cancelled' }), false, name);
+      assert.equal(stepRuns(step, { ...context, status: 'failure', steps: {} }), false, `setup failed: ${name}`);
+    }
+    assert.equal(stepRuns(stepOf(js, 'Report that this part ran to its end'), { ...context, status: 'failure' }), false);
+    const jsConcurrency = evaluate(/^ {10}TEST_CONCURRENCY: \$\{\{ (.+) \}\}$/m.exec(stepOf(js, 'Test'))[1], context);
+    for (const [job, name] of [[js, 'Build'], [js, 'Typecheck'], [js, 'Test'], [js, 'Lint'], [devfn, 'Test']]) {
+      const step = stepOf(job, name);
+      assert.doesNotMatch(step, /^ {8}continue-on-error:/m, name);
+      const [, script] = /^ {8}run: \|\n((?: {10}.*\n)+)/m.exec(step);
+      const filled = script.replace(/\$\{\{ (.+?) \}\}/g, (_, expression) => evaluate(expression, context));
+      const env = {
+        PATH: process.env.PATH, RUNNER_TEMP: dir, TEST_CONCURRENCY: String(jsConcurrency),
+        CI_TURBO_CONTINUE: evaluateField(job, 'CI_TURBO_CONTINUE', context),
+      };
+      const { status, stdout, stderr } = spawnSync('bash', ['-e', '-c', `node() { :; }\n${filled}`], { cwd: dir, env, encoding: 'utf8' });
+      assert.equal(status, 23, `${event_name}: ${name}: ${stderr}`);
+      const args = stdout.trimEnd().split('\n');
+      const concurrency = job === devfn ? 1 : name === 'Test' ? jsConcurrency : '100%';
+      const expected = ['run', name.toLowerCase(), `--concurrency=${concurrency}`, '--summarize'];
+      if (affected && job === js) expected.push(name === 'Test' ? testFilter : filter);
+      if (nightly) expected.push('--continue=dependencies-successful');
+      assert.deepEqual(args.slice(0, -1), expected, `${event_name}: ${name}`);
+      if (job === js && name === 'Test') load[event_name] = args.filter(arg => /^--concurrency=|^workers=/.test(arg));
+    }
+  }
+  assert.deepEqual(load.schedule, load.push);
+  assert.deepEqual(load.schedule, ['--concurrency=2', 'workers=1:1:1:1:1']);
+});
+
+test('offline checks precede setup and only the nightly run can defer their failures', () => {
+  const canvas = 'Verify UIFn canvas catalog on Node.js 22';
+  const contracts = 'Verify offline ReviewFn contracts';
+  const install = 'Install dependencies';
+  const prepare = 'Record the Turbo task hashes and the restored cache';
+  const setup = 'Confirm nightly setup completed';
+  const verdict = 'Enforce nightly offline checks';
+  const merge = 'Merge and prune the Turbo cache';
+  const report = 'Report that this part ran to its end';
+  const js = jobBlock(source, 'javascript');
+  const tracked = [canvas, contracts, install, prepare, setup, 'Build', 'Test', 'Lint', verdict, merge, report];
+  assert.deepEqual(stepNames(js).filter(name => tracked.includes(name)), tracked);
+  assert.match(stepOf(js, verdict), /^ {8}run: exit 1$/m);
+  assert.doesNotMatch(stepOf(js, verdict), /^ {8}continue-on-error:/m);
+
+  for (const event_name of ['schedule', 'push', 'pull_request', 'merge_group', 'workflow_dispatch']) {
+    for (const failed of [canvas, contracts, install, null]) {
+      const nightly = event_name === 'schedule';
+      const offlineFailure = failed === canvas || failed === contracts;
+      const steps = {};
+      const context = {
+        github: { event_name }, env: { CI_TURBO_CONTINUE: evaluateField(js, 'CI_TURBO_CONTINUE', { github: { event_name } }) },
+        needs: { plan: { outputs: { has_js_build: 'true', has_js_test: 'true', has_js_lint: 'true' } } },
+        matrix: { part: { checks: true, tests: true } }, steps, status: 'success',
+      };
+      const ran = [];
+      for (const name of tracked) {
+        const step = stepOf(js, name);
+        if (!stepRuns(step, context)) continue;
+        ran.push(name);
+        const outcome = name === failed || name === verdict ? 'failure' : 'success';
+        const [, allow] = /^ {8}continue-on-error: \$\{\{ (.+) \}\}$/m.exec(step) ?? [];
+        const conclusion = outcome === 'failure' && allow && evaluate(allow, context) ? 'success' : outcome;
+        const [, id] = /^ {8}id: (.+)$/m.exec(step) ?? [];
+        if (id) steps[id] = { outcome, conclusion };
+        if (conclusion === 'failure') context.status = 'failure';
+      }
+      const label = `${event_name}: ${failed ?? 'all passed'}`;
+      assert.equal(ran.includes(canvas), true, label);
+      assert.equal(ran.includes(contracts), nightly || failed !== canvas, label);
+      assert.equal(ran.includes(install), nightly || !offlineFailure, label);
+      for (const name of [prepare, 'Build', 'Test', 'Lint']) {
+        assert.equal(ran.includes(name), !failed || (nightly && offlineFailure), `${label}: ${name}`);
+      }
+      assert.equal(ran.includes(setup), nightly && failed !== install, label);
+      assert.equal(ran.includes(verdict), nightly && offlineFailure, label);
+      assert.equal(ran.includes(report), !failed, label);
+      if (nightly) assert.equal(ran.includes(merge), !failed, label);
+      assert.equal(context.status, failed ? 'failure' : 'success', label);
+    }
+  }
+});
+
+test('Python requires a completion output for every selected package', t => {
+  const packages = plannedParts(t, 'push', 'python_matrix');
+  assert.ok(packages.length > 1);
+  const finished = Object.fromEntries(packages.map(({ id }) => [id, id]));
+  const missing = 'authfn-python';
+  const one = packages.filter(({ id }) => id === missing);
+  assert.equal(one.length, 1);
+  const cases = [
+    [packages, finished, 'success', true, 'every selected package reported'],
+    ...packages.map(({ id }) => [packages, { ...finished, [id]: undefined }, 'success', false, `${id} never reported`]),
+    [packages, { ...finished, [missing]: '' }, 'success', false, 'one package reported an empty value'],
+    [packages, { ...finished, [missing]: 'apifn-python' }, 'success', false, 'a package reported another id'],
+    [one, { [missing]: missing }, 'success', true, 'the only selected package reported'],
+    [one, {}, 'success', false, 'the only selected package never reported'],
+    [[], {}, 'skipped', true, 'Plan selected nothing'],
+    [[], {}, 'success', false, 'a successful matrix must have a selection'],
+    [packages, finished, 'failure', false, 'a failed matrix stays red'],
+    [packages, finished, 'cancelled', false, 'a cancelled matrix stays red'],
+  ];
+  for (const text of [source, generate(source).text, generatePullRequest(source)]) {
+    const job = jobBlock(text, 'python');
+    const declared = [...job.matchAll(/^ {6}([\w-]+): \$\{\{ steps\.part-finished\.outputs\.\1 \}\}$/gm)].map(match => match[1]);
+    assert.deepEqual(declared, packages.map(pkg => pkg.path.replaceAll('/', '-')));
+    assert.deepEqual(declared, Object.keys(finished));
+    const report = job.trimEnd().split(/^ {6}- /m).at(-1);
+    assert.match(report, /^name: .+\n {8}id: part-finished\n {8}run: echo "\$\{\{ matrix\.package\.id \}\}=\$\{\{ matrix\.package\.id \}\}" >> "\$GITHUB_OUTPUT"$/);
+    const block = jobBlock(text, 'python-result');
+    const [, check] = /CHECKS_RESULT: >-\n {12}\$\{\{ ([\s\S]+?) \}\}/.exec(block);
+    const [, selected] = /SELECTED: \$\{\{ (.+) \}\}/.exec(block);
+    const script = block.split('        run: |\n')[1];
+    for (const [selection, outputs, result, passes, why] of cases) {
+      const run_python = String(selection.length > 0);
+      const context = { github: {}, needs: { plan: { outputs: { run_python, python_matrix: JSON.stringify(selection) } }, python: { result, outputs } } };
+      const { status } = spawnSync('bash', ['-e', '-c', script], {
+        env: { ...process.env, PLAN_RESULT: 'success', SELECTED: String(evaluate(selected, context)), CHECKS_RESULT: evaluate(check, context) },
+      });
+      assert.equal(status === 0, passes, why);
+    }
+  }
+});
 
 test('JavaScript is red unless every part succeeded, or Plan selected none and the job was skipped', t => {
   const [four, one] = [plannedParts(t, 'merge_group'), plannedParts(t, 'push')];

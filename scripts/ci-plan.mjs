@@ -1126,7 +1126,7 @@ if (runJs && !splitJs) {
 const jsPartTests = new Map(jsParts.map((part) => [part.id, part.tests && hasJsTest ? dirsSelectedBy(part.test_filters, jsTestDirs) : []]));
 
 const pythonMatrix = selectedPythonPackages
-  .map((manifest) => ({ name: manifest.name, path: manifest.dir }))
+  .map((manifest) => ({ name: manifest.name, path: manifest.dir, id: manifest.dir.replaceAll("/", "-") }))
   .sort((left, right) => left.path.localeCompare(right.path));
 
 const summary = {
@@ -1184,6 +1184,16 @@ if (misplaced.length > 0) {
 if (runJs && jsParts.length === 0) {
   console.error("CI planner: JavaScript is selected but the list of its parts is empty");
   process.exit(1);
+}
+
+// GitHub combines the matrix outputs by name, so each selected package needs a unique, safe output id.
+const pythonIds = new Set();
+for (const { id, path: dir } of pythonMatrix) {
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(id) || pythonIds.has(id.toLowerCase())) {
+    console.error(`CI planner: Python package ${dir} has an invalid or duplicate output id: ${id}`);
+    process.exit(1);
+  }
+  pythonIds.add(id.toLowerCase());
 }
 
 writeOutput("plan_mode", PLAN_MODE);
