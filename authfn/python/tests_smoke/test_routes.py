@@ -18,6 +18,9 @@ class InMemoryDatabaseAdapter:
     async def update(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return dict(kwargs.get("data", {}))
 
+    async def update_many(self, *args: Any, **kwargs: Any) -> int:
+        return 0
+
     async def delete(self, *args: Any, **kwargs: Any) -> None:
         return None
 
