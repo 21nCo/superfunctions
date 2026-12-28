@@ -5,6 +5,7 @@
     "getting-started",
     "cli-builder",
     "openapi",
+    "mcp",
     "json-output",
     "terminal",
     "completion",

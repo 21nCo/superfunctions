@@ -701,7 +701,7 @@ function captureInvocation(
 }
 
 /** The output-mode globals commander has parsed for `command` and the commands above it, with whether each was typed. */
-function parsedGlobals(command: Pick<OpenApiProgram, "optsWithGlobals">): Pick<Invocation, "set" | "given"> {
+export function parsedGlobals(command: Pick<OpenApiProgram, "optsWithGlobals">): Pick<Invocation, "set" | "given"> {
   const globals = command.optsWithGlobals();
   const set: Globals = {
     json: globals.json === true,
@@ -731,7 +731,7 @@ function parsedGlobals(command: Pick<OpenApiProgram, "optsWithGlobals">): Pick<I
 }
 
 /** The runner options of a run: those its globals give, the host's overlay on them, then the globals typed for it. */
-function runnerOptionsFor(
+export function runnerOptionsFor(
   { set, given }: Pick<Invocation, "set" | "given">,
   overlay: RunnerOptions | undefined
 ): RunnerOptions {
@@ -1687,7 +1687,7 @@ function cover(command: OpenApiProgramAncestor, mounts: readonly CommandsFromOpe
  * Every long spelling, without dashes, of the options of `program` and every command above it, from both of commander's
  * slots (`short` holds the first of two long spellings); `--no-x` also claims `--x`.
  */
-function ancestorFlags(program: OpenApiProgramAncestor): Set<string> {
+export function ancestorFlags(program: OpenApiProgramAncestor): Set<string> {
   const flags = new Set<string>();
   const visited = new Set<OpenApiProgramAncestor>();
   for (let command: OpenApiProgramAncestor | null | undefined = program; command && !visited.has(command); command = command.parent) {
@@ -1708,19 +1708,20 @@ function ancestorFlags(program: OpenApiProgramAncestor): Set<string> {
   return flags;
 }
 
+export function optionOverwritesCommandMember(program: OpenApiProgram, attribute: string): boolean {
+  return (program as { _storeOptionsAsProperties?: unknown })._storeOptionsAsProperties === true &&
+    attribute in program;
+}
+
 /**
  * On a host that stores option values as properties of its commands (commander's `storeOptionsAsProperties()`, which
  * subcommands inherit), a query flag whose value would land on a member of the command (`name`, `args`, `parent`, ...)
  * would overwrite it, so it is `CLIFN_OPENAPI_NAME_CONFLICT`. Other hosts keep option values apart from the command.
  */
 function rejectOptionPropertyConflicts(program: OpenApiProgram, plans: readonly OperationPlan[]): void {
-  // Commander's own field (12 to 14), read structurally so commander stays out of the dependencies (D6).
-  if ((program as { _storeOptionsAsProperties?: unknown })._storeOptionsAsProperties !== true) {
-    return;
-  }
   for (const operation of plans) {
     const attributes = generatedOptions(operation).map(({ attribute }) => attribute);
-    const member = attributes.find((attribute) => attribute in program);
+    const member = attributes.find((attribute) => optionOverwritesCommandMember(program, attribute));
     if (member !== undefined) {
       throw new OpenApiGenerationError(
         "CLIFN_OPENAPI_NAME_CONFLICT",

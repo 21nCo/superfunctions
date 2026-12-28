@@ -82,6 +82,10 @@
       "types": "./dist/openapi/index.d.ts",
       "import": "./dist/openapi/index.js"
     },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "import": "./dist/mcp/index.js"
+    },
     "./auth": {
       "types": "./dist/auth/index.d.ts",
       "import": "./dist/auth/index.js"
@@ -117,7 +121,8 @@
     "stdio",
     "update-check",
     "completion",
-    "openapi"
+    "openapi",
+    "mcp"
   ],
   "author": "21n",
   "license": "MIT",
