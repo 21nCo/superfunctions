@@ -402,13 +402,13 @@ describe("transact search index updates", () => {
   });
 
   describe("when a stored write cannot raise its revision", () => {
-    const openWithoutRaises = async (revisions: boolean) => {
+    const openWithoutRaises = async (revisions: boolean, failRaise = (_data: Record<string, unknown>) => true) => {
       const opened = await open({ revisions });
       await opened.seed("task");
       opened.db.capabilities.transactions.supported = false;
       const update = opened.db.internal.update.bind(opened.db.internal);
       const raises = vi.spyOn(opened.db.internal, "update").mockImplementation(async (table, where, data) => {
-        if (table === REVISIONS_TABLE) throw new Error("Test revision update failure");
+        if (table === REVISIONS_TABLE && failRaise(data)) throw new Error("Test revision update failure");
         return update(table, where, data);
       });
       return { ...opened, raises };
@@ -443,6 +443,57 @@ describe("transact search index updates", () => {
       });
       await pending;
       await expect(find("Edited")).resolves.toEqual([]);
+      await expect(find("Newest")).resolves.toEqual(["task"]);
+    });
+
+    it.each([
+      { operation: "merge", title: "Newest", matches: ["task"] },
+      { operation: "delete", title: undefined, matches: [] },
+    ])("repairs a late revisioned update after a newer $operation cannot raise its revision", async (
+      { operation, title, matches },
+    ) => {
+      let failRaise = false;
+      const { find, holdNextUpdate, transact, updates, whileHeld } = await openWithoutRaises(true, () => failRaise);
+      const hold = holdNextUpdate();
+      const pending = transact([{ id: "task", operation: "merge", title: "Held" }], false);
+      await whileHeld(pending, hold, async () => {
+        failRaise = true;
+        const { body } = await transact([{ id: "task", operation, title }], false);
+        expect(body.result.results).toMatchObject([{ ok: false, error: { code: "INTERNAL" } }]);
+        expect(updates()[0]).toMatchObject({ revisions: { task: 2 } });
+        expect(updates()[1]).not.toHaveProperty("revisions");
+        await expect(find("Newest")).resolves.toEqual(matches);
+      });
+      expect((await pending).body.result.results).toMatchObject([{ ok: true, rev: 2 }]);
+
+      await expect(find("Held")).resolves.toEqual([]);
+      await expect(find("Newest")).resolves.toEqual(matches);
+      expect(updates()).toHaveLength(3);
+      expect(updates()[2]).not.toHaveProperty("revisions");
+    });
+
+    it("indexes the final state after an earlier step failed to raise the same record's revision", async () => {
+      const { find, index, transact, updates } = await openWithoutRaises(true, (data) => data.deleted === 1);
+      const { body } = await transact([
+        { id: "task", operation: "delete" },
+        { id: "task", operation: "insert", title: "Restored" },
+      ], false);
+
+      expect(body.result.results).toMatchObject([{ ok: false, error: { code: "INTERNAL" } }, { ok: true, rev: 2 }]);
+      expect(updates()).toHaveLength(1);
+      expect(updates()[0]).not.toHaveProperty("revisions");
+      await expect(find("Restored")).resolves.toEqual(["task"]);
+
+      const probe = (revision: number) => index({
+        resource, operation: "upsert", records: [{ id: "task", title: "Probe", __ns: "datafn" }],
+        revisions: { task: revision },
+      });
+      await probe(2);
+      await expect(find("Probe")).resolves.toEqual(["task"]);
+      const next = await transact([{ id: "task", operation: "merge", title: "Newest" }], false);
+      expect(next.body.result.results).toMatchObject([{ ok: true, rev: 3 }]);
+      await probe(3);
+      await expect(find("Probe")).resolves.toEqual([]);
       await expect(find("Newest")).resolves.toEqual(["task"]);
     });
   });
