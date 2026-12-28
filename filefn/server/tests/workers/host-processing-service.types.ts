@@ -1,4 +1,4 @@
-import { createUploadSessionService, type ProcessingService } from '../../src/index.js';
+import { createProcessingRoutes, createUploadSessionService, type ProcessingService } from '../../src/index.js';
 
 /**
  * Type checks only, run by `npm run typecheck`: the processing services a host
@@ -29,5 +29,41 @@ export function acceptsHostProcessingServices(config: Omit<UploadConfig, 'proces
       runProcessing: host.runProcessing,
       triggerProcessing: async () => ({ enqueued: false }),
     } satisfies ProcessingService,
+  });
+}
+
+/** The file and version records of 0.9.0, spelled out so a field added since is refused here. */
+interface PublishedFile {
+  fileId: string;
+  currentVersionId: string;
+  ownerId: string;
+  tenantId: string | null;
+  visibility: 'private' | 'shared' | 'public';
+  policy: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+interface PublishedVersion {
+  versionId: string;
+  fileId: string;
+  storageKey: string;
+  mimeType: string;
+  size: number;
+}
+
+export function acceptsPublishedRecords(
+  config: Omit<Parameters<typeof createProcessingRoutes>[0], 'service'>,
+  host: ProcessingService,
+  file: PublishedFile,
+  version: PublishedVersion,
+) {
+  createProcessingRoutes({
+    ...config,
+    service: {
+      ...host,
+      getReadableVersionForFile: async () => ({ file, version }),
+      getWritableVersionForFile: async () => ({ file, version }),
+    },
   });
 }

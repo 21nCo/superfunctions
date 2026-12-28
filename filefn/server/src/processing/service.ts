@@ -346,7 +346,6 @@ interface FileRecord {
   name: string;
   mimeType: string;
   size: number;
-  createdAt: string;
 }
 
 interface FilePermissionRecord {
@@ -364,7 +363,6 @@ interface FileVersionRecord {
   storageKey: string;
   mimeType: string;
   size: number;
-  createdAt: string;
 }
 
 type VersionGeneration = ReturnType<typeof fileVersionGeneration>;
