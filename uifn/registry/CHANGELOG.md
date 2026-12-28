@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.47
+
+- Refresh the catalog for the Switch accessible name fix.
+
 ## 0.0.46
 
 - Regenerate the catalog for the touch text size of fields.

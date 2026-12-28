@@ -6,7 +6,7 @@ import {
 } from './verify-uifn-phase-14-adapter.mjs';
 
 test('TV-ADAPT-001-P keeps adapter-kit translation and trace only', () => {
-  assert.equal(verifyPhase14AdapterKit().ok, true);
+  assert.deepEqual(verifyPhase14AdapterKit().issues, []);
 });
 
 test('TV-ADAPT-001-N rejects primitive behavior and lossy callback normalization', () => {
