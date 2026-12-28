@@ -18,6 +18,7 @@ import {
 } from '../processing/service.js';
 import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
+import { noteFile } from './handoff.js';
 import { findFileVersion, hasSameGeneration, isVersionOfFile } from './versions.js';
 import { isUploadKey, withoutFileGeneration } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
@@ -1140,7 +1141,7 @@ export function createFileService(config: FileServiceConfig) {
       throw errors.forbidden();
     }
 
-    return file;
+    return noteFile(file);
   }
 
   async function getVersionChecked(file: FileRecord, versionId: string): Promise<StoredFileVersion> {
@@ -1240,7 +1241,7 @@ export function createFileService(config: FileServiceConfig) {
         : 20;
       const limit = Math.min(100, Math.max(1, requested));
       const publicPage = ({ files, nextCursor }: { files: FileRecord[]; nextCursor?: string }) => ({
-        files: files.map(withoutFileGeneration),
+        files: files.map((file) => withoutFileGeneration(noteFile(file))),
         ...(nextCursor !== undefined && { nextCursor }),
       });
       if (!usesBuiltInReadRules) {
@@ -1859,7 +1860,9 @@ export function createFileService(config: FileServiceConfig) {
       if (!file) {
         return false;
       }
-      return canReadFile(file, ctx, await getReadableGrantFileIds(ctx));
+      if (!(await canReadFile(file, ctx, await getReadableGrantFileIds(ctx)))) return false;
+      noteFile(file);
+      return true;
     },
 
     async canWriteFile(fileId: string, ctx: FileProviderContext): Promise<boolean> {
@@ -1873,7 +1876,9 @@ export function createFileService(config: FileServiceConfig) {
         return true;
       }
 
-      return authorizer.canWrite(withoutFileGeneration(file), ctx);
+      if (!(await authorizer.canWrite(withoutFileGeneration(file), ctx))) return false;
+      noteFile(file);
+      return true;
     },
 
     async getVersion(fileId: string, versionId: string, ctx: FileProviderContext): Promise<FileVersionRecord & { fileId: string }> {

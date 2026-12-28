@@ -52,6 +52,7 @@ export const ErrorCodes = {
   SHARE_DOWNLOAD_CONFLICT: 'FILEFN_SHARE_DOWNLOAD_CONFLICT',
   PERMISSION_NOT_FOUND: 'FILEFN_PERMISSION_NOT_FOUND',
   PROCESSING_ENQUEUE_FAILED: 'FILEFN_PROCESSING_ENQUEUE_FAILED',
+  PROCESSING_NOT_AUTHORIZED: 'FILEFN_PROCESSING_NOT_AUTHORIZED',
   INVALID_RENDER_INTENT: 'FILEFN_INVALID_RENDER_INTENT',
   SESSION_TOKEN_REQUIRED: 'FILEFN_SESSION_TOKEN_REQUIRED',
   SESSION_TOKEN_INVALID: 'FILEFN_SESSION_TOKEN_INVALID',
@@ -233,6 +234,18 @@ export function processingEnqueueFailed(): FileFnError {
     ErrorCodes.PROCESSING_ENQUEUE_FAILED,
     'Failed to enqueue processing',
     503
+  );
+}
+
+/**
+ * A host's processing service passed a trigger on to FileFn for a stored file
+ * FileFn neither handed out nor authorized during the request.
+ */
+export function processingNotAuthorized(): FileFnError {
+  return new FileFnError(
+    ErrorCodes.PROCESSING_NOT_AUTHORIZED,
+    'Processing needs the file to be read or authorized through FileFn in the same request',
+    409
   );
 }
 
