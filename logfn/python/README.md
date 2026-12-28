@@ -188,11 +188,10 @@ independently. It adds a missing `spanId` only when it generates a `traceId`.
     beyond that, also when an interrupted batch is put back.
   - Calling the sink never raises or blocks. On a running event loop it sends
     events by itself. `flush_interval_ms` is the timer that starts sending while
-    fewer events than a full batch wait. Once started, the sink sends the events
-    waiting at that moment: the full batches and then the rest, directly after
-    each other, without waiting for the interval between them. Events logged
-    meanwhile are sent afterwards by the same rules. Without a running loop, events wait for
-    `await sink.flush()`.
+    fewer events than a full batch wait. Once started, the sink sends full
+    batches and the rest directly after each other, without waiting for the
+    interval between them. Events still queued afterwards follow the same rules.
+    Without a running loop, events wait for `await sink.flush()`.
   - Network errors, timeouts, 408, 429 and 5xx are retried with exponential
     backoff; other responses and exhausted retries drop the batch. Redirects
     are never followed: a 3xx drops the batch without a retry, so the body
