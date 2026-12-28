@@ -556,6 +556,7 @@ export class McpFnServer<TContext = undefined> {
   // record its subscription: the later unsubscribe wins.
   private readonly pendingResourceSubscriptions = new Map<string, Set<symbol>>();
   private connected = false;
+  private onProtocolConnectSettled?: () => void;
   // Increases on every close(), so a request that started before a close
   // cannot create a session after it.
   private closeGeneration = 0;
@@ -1318,8 +1319,12 @@ export class McpFnServer<TContext = undefined> {
   async connect(transport: Transport): Promise<void> {
     if (this.connected)
       throw new Error("McpFnServer is already connected to a transport");
-    await this.protocol.connect(transport);
-    this.connected = true;
+    try {
+      await this.protocol.connect(transport);
+      this.connected = true;
+    } finally {
+      this.onProtocolConnectSettled?.();
+    }
   }
 
   async serveStdio(): Promise<void> {
@@ -1519,18 +1524,25 @@ export class McpFnServer<TContext = undefined> {
         admitted.delete(session);
         if (claimedId !== undefined) claimedIds.delete(claimedId);
       };
+      let teardownFinished = false;
       let closingTransport: Transport | undefined;
-      const closeBoundTransport = () => {
+      const closeBoundTransport = async () => {
         const bound = requestServer.protocol.transport;
         requestServer.connected = false;
         if (!bound || bound === closingTransport) return;
         // The SDK can be bound to a transport supplied by the host's connect wrapper.
         closingTransport = bound;
         try {
-          void bound.close().catch(() => undefined);
+          await bound.close();
+          if (requestServer.protocol.transport !== bound) return;
         } catch {
-          // A synchronous transport failure must not interrupt session cleanup.
+          // The wrapper can fail before reaching the handler's transport.
         }
+        if (bound !== transport) await transport.close();
+      };
+      const closeTransportAfterTeardown = () => {
+        // The close already in progress gets first use of the bound transport.
+        if (teardownFinished) void closeBoundTransport().catch(() => undefined);
       };
       const close = () => {
         if (closing) return closing;
@@ -1545,7 +1557,8 @@ export class McpFnServer<TContext = undefined> {
               await requestServer.close();
             } finally {
               // A host's close wrapper can throw or skip the transport.
-              closeBoundTransport();
+              teardownFinished = true;
+              closeTransportAfterTeardown();
               await notifyClosed();
             }
           } finally {
@@ -1648,11 +1661,13 @@ export class McpFnServer<TContext = undefined> {
           if (closing) return setupStopped();
           await configureRequestServer?.(requestServer);
           if (closing) return setupStopped();
+          // Close a late binding even if the outer connect wrapper is still waiting.
+          requestServer.onProtocolConnectSettled = closeTransportAfterTeardown;
           try {
             await requestServer.connect(transport);
           } finally {
-            // The host can finish binding the transport after cleanup has run.
-            if (closing) closeBoundTransport();
+            requestServer.onProtocolConnectSettled = undefined;
+            closeTransportAfterTeardown();
           }
           if (closing) return setupStopped();
           const onClose = transport.onclose;

@@ -9,7 +9,11 @@ class Server {
 
   async connect(transport) {
     this.transport = transport;
-    transport.onclose = () => { this.transport = undefined; };
+    const onclose = transport.onclose;
+    transport.onclose = () => {
+      onclose?.();
+      this.transport = undefined;
+    };
   }
 
   async close() { await this.transport?.close(); }
@@ -87,17 +91,23 @@ function wrapConnect(child, wrap) {
   child.connect = async (transport) => connect(await wrap(transport));
 }
 
-for (const [name, skip, forward] of [
+for (const [name, skip, forward, reject] of [
   ["the normal protocol close", false, false],
   ["a skipping wrapper", true, false],
   ["a skipping wrapper and a forwarding transport", true, true],
+  ["a skipping wrapper and a rejecting forwarding transport", true, true, true],
 ]) {
   test(`own close releases the HTTP transport with ${name}`, async (t) => {
     let child;
     const { server, closed, initialize } = await setup((requestServer) => {
       child = requestServer;
       if (skip) child.protocol.close = async () => {};
-      if (forward) wrapConnect(child, (transport) => new Proxy(transport, {}));
+      if (forward) wrapConnect(child, (transport) => new Proxy(transport, {
+        get(target, property, receiver) {
+          if (reject && property === "close") return async () => { throw new Error("wrapper close failed"); };
+          return Reflect.get(target, property, receiver);
+        },
+      }));
     });
     t.after(() => server.close());
     assert.equal((await initialize()).status, 200);
@@ -136,22 +146,29 @@ test("a synchronous fallback close error leaves the hook and slot available", as
   assert.equal((await initialize()).status, 200);
 });
 
-for (const forward of [false, true]) {
-  const name = forward ? "a forwarding transport" : "a transport";
-  test(`${name} bound after close began is closed and unbound`, async (t) => {
+for (const [name, forward, waitForClose] of [
+  ["a transport bound after close began", false, false],
+  ["a forwarding transport bound after close began", true, false],
+  ["a late transport whose connect wrapper waits for closure", false, true],
+]) {
+  test(`${name} is closed and unbound`, async (t) => {
     const entered = Promise.withResolvers();
     const resume = Promise.withResolvers();
+    const transportClosed = Promise.withResolvers();
     let first;
     let transport;
     const { server, closed, initialize } = await setup((child) => {
       if (first) return;
       first = child;
-      wrapConnect(child, async (late) => {
+      const connect = child.connect.bind(child);
+      child.connect = async (late) => {
         transport = late;
+        late.onclose = transportClosed.resolve;
         entered.resolve();
         await resume.promise;
-        return forward ? new Proxy(late, {}) : late;
-      });
+        await connect(forward ? new Proxy(late, {}) : late);
+        if (waitForClose) await transportClosed.promise;
+      };
     });
     t.after(() => server.close());
     const pending = initialize();
@@ -163,10 +180,58 @@ for (const forward of [false, true]) {
     } finally {
       resume.resolve();
     }
-    await new Promise(setImmediate);
-    assert.equal(transport.closeCount, 1);
-    assert.equal(first.protocol.transport, undefined);
-    assert.deepEqual(closed, []);
-    assert.equal((await initialize()).status, 200);
+    try {
+      await new Promise(setImmediate);
+      assert.equal(transport.closeCount, 1);
+      assert.equal(first.protocol.transport, undefined);
+      assert.deepEqual(closed, []);
+      assert.equal((await initialize()).status, 200);
+    } finally {
+      transportClosed.resolve();
+    }
   });
 }
+
+test("a connect wrapper that returns during parent teardown does not start a second transport close", async (t) => {
+  const bound = Promise.withResolvers();
+  const returnFromConnect = Promise.withResolvers();
+  const startClose = Promise.withResolvers();
+  const finishClose = Promise.withResolvers();
+  let first;
+  let attempts = 0;
+  const { server, closed, initialize } = await setup((child) => {
+    if (first) return;
+    first = child;
+    const connect = child.connect.bind(child);
+    child.connect = async (transport) => {
+      const close = transport.close.bind(transport);
+      transport.close = async () => {
+        attempts += 1;
+        startClose.resolve();
+        await finishClose.promise;
+        await close();
+      };
+      await connect(transport);
+      bound.resolve();
+      await returnFromConnect.promise;
+    };
+  });
+  t.after(() => server.close());
+  const pending = initialize();
+  await bound.promise;
+  const closing = server.close();
+  try {
+    await startClose.promise;
+    assert.equal((await pending).status, 503);
+    returnFromConnect.resolve();
+    await new Promise(setImmediate);
+    assert.equal(attempts, 1);
+  } finally {
+    returnFromConnect.resolve();
+    finishClose.resolve();
+    await closing;
+  }
+  assert.equal(first.protocol.transport, undefined);
+  assert.deepEqual(closed, []);
+  assert.equal((await initialize()).status, 200);
+});
