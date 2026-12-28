@@ -14,6 +14,7 @@ import ts from 'typescript';
 import { compileReact } from '../dist/index.mjs';
 import { canvasMetadata, component, text } from './compile-fixtures.mjs';
 import { example } from './fixtures.mjs';
+import { titleComponents } from './title-fixtures.mjs';
 
 const require = createRequire(import.meta.url);
 const designRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -357,6 +358,24 @@ test('every primitive and every slot without its own required props maps to a pu
   });
   assert.ok(nodes.length > canvasMetadata.primitives.length * 3);
   await bundle(compile(withNodes(...nodes)), 'production');
+});
+
+test('every slot of an overlay with a title maps to a published part', async () => {
+  const nodes = canvasMetadata.primitives
+    .filter(({ id }) => ['alert-dialog', 'dialog', 'drawer', 'floating-panel', 'popover', 'tour'].includes(id))
+    .flatMap((primitive) => primitive.slots
+      .filter(({ props }) => !props.some((prop) => prop.required))
+      .map(({ name }) => component(primitive.id, requiredProps(primitive), { title: [text('Settings')], [name]: [text('Sample')] })));
+  assert.ok(nodes.length > 6 * 5);
+  await bundle(compile(withNodes(...nodes)), 'production');
+});
+
+test('components in a title show text exactly when the compiler counts it', async (t) => {
+  const { named, unnamed } = titleComponents;
+  const nodes = [...named, ...unnamed].map((node) => component('card', {}, { title: [node] }));
+  const { app } = await run(t, compile(withNodes(...nodes)), 'production');
+  const titles = [...app.querySelectorAll('[data-uifn-component="card"][data-uifn-part="title"]')];
+  assert.deepEqual(titles.map((title) => title.textContent.trim() !== ''), [...named.map(() => true), ...unnamed.map(() => false)]);
 });
 
 test('every catalog prop compiles to what the published component declares and renders, or is reported', async (t) => {

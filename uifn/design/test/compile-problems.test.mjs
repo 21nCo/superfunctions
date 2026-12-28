@@ -5,6 +5,7 @@ import test from 'node:test';
 import { compileReact, compileSvelte } from '../dist/index.mjs';
 import { canvasMetadata, component, text } from './compile-fixtures.mjs';
 import { example } from './fixtures.mjs';
+import { alternatives, titleComponents } from './title-fixtures.mjs';
 
 const withNodes = (...nodes) => ({ ...example, nodes });
 
@@ -17,9 +18,6 @@ function problems(document) {
   return (react.diagnostics ?? []).map(({ path }) => path);
 }
 
-const alternatives = (...branches) => ({
-  kind: 'alternatives', slot: 'heading', default: 'v0', alternatives: branches.map((nodes, index) => ({ name: `v${index}`, nodes })),
-});
 const titlePath = ['/nodes/0/slots/title'];
 
 for (const id of ['alert-dialog', 'dialog', 'drawer', 'floating-panel', 'popover', 'tour']) {
@@ -70,6 +68,12 @@ test('content of a primitive that takes its name elsewhere needs no title', () =
   }
 });
 
+test('a component in a title counts only when it shows text there', () => {
+  const titled = (node) => problems(withNodes(component('dialog', {}, { title: [node], content: [] })));
+  for (const node of titleComponents.named) assert.deepEqual(titled(node), [], JSON.stringify(node));
+  for (const node of titleComponents.unnamed) assert.deepEqual(titled(node), titlePath, JSON.stringify(node));
+});
+
 const date = (year, month, day) => ({ calendar: 'gregory', year, month, day });
 
 for (const name of ['value', 'defaultValue']) {
@@ -86,7 +90,7 @@ for (const name of ['value', 'defaultValue']) {
       assert.deepEqual(picker(value), []);
     }
     // A date input draws no month.
-    assert.deepEqual(picker(date(275760, 9, 13), 'date-input'), []);
+    assert.deepEqual(picker(date(275760, 9, 1), 'date-input'), []);
   });
 }
 

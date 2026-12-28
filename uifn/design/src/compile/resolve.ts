@@ -40,11 +40,42 @@ const GENERATED_SLOTS = new Set(['qr-code.image', 'select.native']);
 /** Overlays that throw when they open without a name. Their title is the only name a design file can give them. */
 const TITLED_OVERLAYS = new Set(['alert-dialog', 'dialog', 'drawer', 'floating-panel', 'popover', 'tour']);
 
-/** Whether nodes show text whichever alternatives are selected. A component may draw its own, so it counts as text. */
-function hasText(nodes: readonly DesignNode[]): boolean {
+/** Parts that hold a popup, which is drawn outside the component, so their text is not part of a title around it. */
+const POPUP_PARTS = new Set([
+  'AlertDialogPortal', 'ContextMenuPositioner', 'DialogPortal', 'DrawerPortal', 'FloatingPanelPositioner', 'HoverCardPositioner',
+  'MenuPositioner', 'PopoverPositioner', 'SelectPositioner', 'TooltipPositioner', 'TourPortal', 'TourPositioner',
+]);
+
+const notBlank = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+
+/** The item labels a select draws in its value text and native parts when they have no nodes. */
+function selectLabels(props: ResolvedPart['props']): { selected: unknown[]; all: unknown[] } {
+  const { items, value, defaultValue } = Object.fromEntries(props) as Record<string, unknown>;
+  const options = (Array.isArray(items) ? items : []).map((item) => {
+    const { id, value: own, label, textValue, disabled } = typeof item === 'object' && item !== null ? item : { value: item } as Record<string, unknown>;
+    const key = id ?? own;
+    return { key, label: label || textValue || key, text: (textValue ?? label) || key, disabled };
+  });
+  const enabled = options.filter(({ disabled }) => !disabled);
+  // Only a controlled select keeps a value that no enabled item has. Without a selection it starts on the first enabled item.
+  let selected = [(value === undefined ? defaultValue : value) ?? []].flat();
+  if (value === undefined) selected = selected.filter((key) => enabled.some((option) => option.key === key));
+  if (selected.length === 0) selected = enabled.slice(0, 1).map(({ key }) => key);
+  return {
+    selected: selected.map((key) => options.find((option) => option.key === key)?.text ?? key),
+    all: options.map(({ label }) => label),
+  };
+}
+
+/** Whether nodes show text whichever alternatives are selected. */
+function hasText(nodes: readonly ResolvedNode[], labels?: ReturnType<typeof selectLabels>): boolean {
   return nodes.some((node) => {
-    if (node.kind === 'text') return node.text.trim() !== '';
-    return node.kind === 'component' || node.alternatives.every((alternative) => hasText(alternative.nodes));
+    if (node.kind === 'text') return notBlank(node.text);
+    if (node.kind === 'alternatives') return node.alternatives.every((alternative) => hasText(alternative.nodes));
+    if (POPUP_PARTS.has(node.exportName)) return false;
+    if (node.children.length === 0 && node.exportName === 'SelectValueText') return labels?.selected.some(notBlank) ?? false;
+    if (node.children.length === 0 && node.exportName === 'SelectNative') return labels?.all.some(notBlank) ?? false;
+    return hasText(node.children, node.exportName === 'SelectRoot' ? selectLabels(node.props) : labels);
   });
 }
 
@@ -143,7 +174,7 @@ export function resolveDesign(
       }
     }
     const rendersContent = Object.hasOwn(named, 'content') || [...parents.values()].includes('content');
-    if (TITLED_OVERLAYS.has(primitive.id) && rendersContent && !hasText(named.title ?? [])) {
+    if (TITLED_OVERLAYS.has(primitive.id) && rendersContent && !hasText(contents.get('title') ?? [])) {
       report(`${path}/slots/title`, 'An overlay with content needs a title that is not blank, because it takes its accessible name from the title.');
     }
     // A slot map has no order of its own, so nested parts follow the catalog's anatomy.

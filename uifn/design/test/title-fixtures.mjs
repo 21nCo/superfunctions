@@ -1,0 +1,44 @@
+import { component, text } from './compile-fixtures.mjs';
+
+export const alternatives = (...branches) => ({
+  kind: 'alternatives', slot: 'heading', default: 'v0', alternatives: branches.map((nodes, index) => ({ name: `v${index}`, nodes })),
+});
+
+const items = [{ value: 'a', label: 'Apple' }, { value: 'b', label: ' ' }];
+const select = (props, slots) => component('select', { items, ...props }, slots);
+const badge = (...nodes) => component('badge', {}, { root: nodes });
+/** Title components, by whether they show text in the title. */
+export const titleComponents = {
+  named: [
+    badge(text('Settings')),
+    badge(text(' '), badge(text('Settings'))),
+    badge(alternatives([text('Settings')], [text('Preferences')])),
+    component('button', {}, { icon: [], label: [text('Settings')] }),
+    component('menu', {}, { trigger: [text('Settings')], content: [] }),
+    component('popover', {}, { trigger: [text('Settings')] }),
+    select({}, { valueText: [] }),
+    select({ defaultValue: 'b' }, { valueText: [text('Settings')] }),
+    select({ value: 'a' }, { valueText: [] }),
+    select({ value: 'other' }, { valueText: [] }),
+    select({ items: ['Apple'] }, { native: [] }),
+    select({ value: '' }, { native: [] }),
+  ],
+  unnamed: [
+    badge(),
+    badge(text(' \n')),
+    badge(badge(text(' '))),
+    badge({ ...alternatives([], [text('Settings')]), slot: 'other-heading' }),
+    component('separator', {}),
+    component('button', {}, { icon: [], label: [text(' ')] }),
+    component('hover-card', {}, { content: [text('Settings')] }),
+    component('menu', {}, { content: [text('Settings')] }),
+    component('popover', {}, { title: [text('Settings')], content: [] }),
+    component('dialog', {}, { title: [text('Settings')] }),
+    select({}, { label: [] }),
+    select({}, { valueText: [text(' ')] }),
+    select({ value: '' }, { valueText: [] }),
+    select({ defaultValue: 'b' }, { valueText: [] }),
+    select({ items: [] }, { native: [], valueText: [] }),
+    select({}, { content: [text('Settings')] }),
+  ],
+};
