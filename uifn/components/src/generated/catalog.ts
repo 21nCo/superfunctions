@@ -4235,6 +4235,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -4557,6 +4561,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
         "scope": "shared"
       }
     ],
