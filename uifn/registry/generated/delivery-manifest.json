@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatorVersion": "16.6.0",
   "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
-  "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
-  "catalogSha256": "94d3e533f30fe159f464ec8a5e4b2182710cc064cb35cc11d7953c86cdcefeb2",
+  "generatorSha256": "9c4914b1ea07813ef6fe45cd92780d2d5d726d98888c3d813c828b73ee090f53",
+  "catalogSha256": "c2981feadae900f564f55ab8ecb58f878691392241d45b1a354debf0260d2c08",
   "componentCount": 69,
   "partCount": 466,
   "outputCount": 1351,
@@ -35,8 +35,8 @@
     },
     {
       "path": "uifn/components-react/src/generated/badge.ts",
-      "sha256": "25e3237421df185a4069469f6660ae67b8c919ae38fd1e8ed0459896dc5051a4",
-      "bytes": 1705
+      "sha256": "b6cf83d18cf521228ed0d836594861be57464a45034b37b72e412adb28a20060",
+      "bytes": 1701
     },
     {
       "path": "uifn/components-react/src/generated/breadcrumb.ts",
@@ -385,8 +385,8 @@
     },
     {
       "path": "uifn/components-solid/src/generated/badge.ts",
-      "sha256": "c5f569b14184782501bca613e9012ec86f978b51890fd8baad252f4828650d92",
-      "bytes": 2231
+      "sha256": "5792dd2fa7d989f8e49c68085740dadeec412f8e13633589a0bfefc1483a30f1",
+      "bytes": 2227
     },
     {
       "path": "uifn/components-solid/src/generated/breadcrumb.ts",
@@ -905,8 +905,8 @@
     },
     {
       "path": "uifn/components-svelte/src/generated/badge/BadgeRoot.svelte",
-      "sha256": "8198c1ab43bf4fcea4e5de3bae48b066f6e71be360708aab0584446fae2edd76",
-      "bytes": 1394
+      "sha256": "c664075c8709349aea19b0c4b24bb63b814f0825ab9695382063ae75f8d78f08",
+      "bytes": 1390
     },
     {
       "path": "uifn/components-svelte/src/generated/badge/index.ts",
@@ -3390,13 +3390,13 @@
     },
     {
       "path": "uifn/components/src/generated/catalog.ts",
-      "sha256": "cfb1da0ddb0e373cdfaaf050cb4558f8c9e21fca3877812eb8860181d91d8071",
-      "bytes": 502714
+      "sha256": "100cde10e5dff6f04d20fb553ae4e28b1b085cd712615c7985f94cbfdb2c1bb8",
+      "bytes": 508053
     },
     {
       "path": "uifn/components/styles.css",
-      "sha256": "c284ea2d9f1e670d58c42ad437a7c7f2be813ca2e372b8057bc35faa105958cd",
-      "bytes": 198664
+      "sha256": "a3c8ef75d53c7fffca6853c5ed5bded560809c465ec33f4e41ac8019b2c4f55d",
+      "bytes": 204502
     },
     {
       "path": "uifn/registry/generated/templates/react/accordion.ts",
@@ -3425,8 +3425,8 @@
     },
     {
       "path": "uifn/registry/generated/templates/react/badge.ts",
-      "sha256": "25e3237421df185a4069469f6660ae67b8c919ae38fd1e8ed0459896dc5051a4",
-      "bytes": 1705
+      "sha256": "b6cf83d18cf521228ed0d836594861be57464a45034b37b72e412adb28a20060",
+      "bytes": 1701
     },
     {
       "path": "uifn/registry/generated/templates/react/breadcrumb.ts",
@@ -3770,8 +3770,8 @@
     },
     {
       "path": "uifn/registry/generated/templates/solid/badge.ts",
-      "sha256": "c5f569b14184782501bca613e9012ec86f978b51890fd8baad252f4828650d92",
-      "bytes": 2231
+      "sha256": "5792dd2fa7d989f8e49c68085740dadeec412f8e13633589a0bfefc1483a30f1",
+      "bytes": 2227
     },
     {
       "path": "uifn/registry/generated/templates/solid/breadcrumb.ts",
@@ -4285,8 +4285,8 @@
     },
     {
       "path": "uifn/registry/generated/templates/svelte/badge/BadgeRoot.svelte",
-      "sha256": "8198c1ab43bf4fcea4e5de3bae48b066f6e71be360708aab0584446fae2edd76",
-      "bytes": 1394
+      "sha256": "c664075c8709349aea19b0c4b24bb63b814f0825ab9695382063ae75f8d78f08",
+      "bytes": 1390
     },
     {
       "path": "uifn/registry/generated/templates/svelte/badge/index.ts",

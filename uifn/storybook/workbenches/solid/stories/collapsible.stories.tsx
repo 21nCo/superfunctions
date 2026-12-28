@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Collapsible",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"collapsible","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"94d3e533f30fe159f464ec8a5e4b2182710cc064cb35cc11d7953c86cdcefeb2","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"collapsible","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"c2981feadae900f564f55ab8ecb58f878691392241d45b1a354debf0260d2c08","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

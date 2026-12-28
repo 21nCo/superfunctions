@@ -483,6 +483,11 @@
     z-index: 60;
   }
 
+  /* The page-wide tooltip also names controls inside a dialog, so it paints above one. */
+  :where([data-uifn-component="tooltip"][data-uifn-part="positioner"][data-uifn-tooltip-layer]) {
+    z-index: 60;
+  }
+
   :where([data-uifn-component="context-menu"][data-uifn-part="positioner"]:has([data-uifn-context-menu-scroll])) {
     inline-size: max-content;
     max-inline-size: min(
@@ -2678,6 +2683,16 @@
     --uifn-badge-fg: var(--uifn-color-success-contrast, var(--uifn-component-bg));
   }
 
+  :where([data-uifn-component="badge"]:is([data-variant="warning"], [data-uifn-variant="warning"])) {
+    --uifn-badge-bg: var(--uifn-color-warning-solid, var(--uifn-component-fg));
+    --uifn-badge-fg: var(--uifn-color-warning-contrast, var(--uifn-component-bg));
+  }
+
+  :where([data-uifn-component="badge"]:is([data-variant="info"], [data-uifn-variant="info"])) {
+    --uifn-badge-bg: var(--uifn-color-info-solid, var(--uifn-component-fg));
+    --uifn-badge-fg: var(--uifn-color-info-contrast, var(--uifn-component-bg));
+  }
+
   :where([data-uifn-component="breadcrumb"][data-uifn-part="root"]) {
     inline-size: 100%;
   }
@@ -3204,11 +3219,22 @@
     opacity: 1;
   }
 
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"])) {
+    --uifn-native-select-font-size: var(--uifn-selection-font-size-override, var(--uifn-typography-size-md, .875rem));
+    inline-size: 100%;
+    border: var(--uifn-component-border-width) solid var(--uifn-component-border);
+    border-radius: var(--uifn-shape-control-radius, var(--uifn-component-radius-md));
+    background-color: var(--uifn-component-bg);
+    padding: var(--uifn-selection-padding-block) var(--uifn-selection-padding-inline);
+    font-size: var(--uifn-native-select-font-size);
+  }
+
   :where(
     [data-uifn-component="input"][data-uifn-part="root"],
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"][data-uifn-part="root"],
+    select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]),
     [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where(:hover:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])), :focus-visible) {
     border-color: var(--uifn-component-border-strong);
@@ -3218,6 +3244,7 @@
     [data-uifn-component="input"][data-uifn-part="root"],
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
+    select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]),
     [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where([aria-invalid="true"], [data-invalid="true"]),
   :where(
@@ -3230,7 +3257,8 @@
       > [data-uifn-component="input-group"][data-uifn-part="control"] >
         [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is([aria-invalid="true"], [data-invalid="true"]):not([data-uifn-unstyled="true"])
     )
-  ) {
+  ),
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]):user-invalid) {
     border-color: var(--uifn-component-danger);
   }
 
@@ -3240,11 +3268,40 @@
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"], [data-uifn-part="button"]),
     [data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"],
+    select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]),
     [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) {
     background: var(--uifn-disabled-control-bg, var(--uifn-component-bg-muted));
     color: var(--uifn-color-text-disabled, var(--uifn-component-fg-muted));
     cursor: not-allowed;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"])) {
+    /* A text field can grow beyond the control token when its line and padding need more room. */
+    --uifn-color-field-size: max(var(--uifn-control-block-size), calc(1lh + 2 * (var(--uifn-control-padding-block) + var(--uifn-component-border-width))));
+    appearance: none;
+    inline-size: var(--uifn-color-field-size);
+    block-size: var(--uifn-color-field-size);
+    padding: var(--uifn-space-1, .25rem);
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"], :disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+    cursor: pointer;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::-webkit-color-swatch {
+    border: 0;
+    forced-color-adjust: none;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::-moz-color-swatch {
+    border: 0;
+    forced-color-adjust: none;
+    padding: 0;
   }
 
   :where(
@@ -3365,6 +3422,7 @@
     --uifn-selection-gap-override: initial;
     --uifn-selection-padding-block-override: initial;
     --uifn-selection-padding-inline-override: initial;
+    --uifn-selection-font-size-override: initial;
   }
 
   :where(
@@ -3374,12 +3432,14 @@
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
       [data-uifn-component="menu"], [data-uifn-component="context-menu"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="sm"], [data-uifn-portal-size="sm"]:not([data-uifn-size]))
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="sm"], [data-uifn-portal-size="sm"]:not([data-uifn-size])),
+    select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="sm"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-sm, .375rem);
     --uifn-selection-padding-block-override: var(--uifn-space-1, .25rem);
     --uifn-selection-padding-inline-override: var(--uifn-space-2, .5rem);
+    --uifn-selection-font-size-override: var(--uifn-typography-size-sm, .8125rem);
   }
 
   :where(
@@ -3389,12 +3449,14 @@
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
       [data-uifn-component="menu"], [data-uifn-component="context-menu"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="md"], [data-uifn-portal-size="md"]:not([data-uifn-size]))
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="md"], [data-uifn-portal-size="md"]:not([data-uifn-size])),
+    select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="md"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-md, 2.5rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-md, .5rem);
     --uifn-selection-padding-block-override: var(--uifn-space-2, .5rem);
     --uifn-selection-padding-inline-override: var(--uifn-space-3, .75rem);
+    --uifn-selection-font-size-override: var(--uifn-typography-size-md, .875rem);
   }
 
   :where(
@@ -3404,12 +3466,29 @@
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
       [data-uifn-component="menu"], [data-uifn-component="context-menu"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="lg"], [data-uifn-portal-size="lg"]:not([data-uifn-size]))
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="lg"], [data-uifn-portal-size="lg"]:not([data-uifn-size])),
+    select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="lg"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-lg, 3rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-lg, .75rem);
     --uifn-selection-padding-block-override: var(--uifn-space-3, .75rem);
     --uifn-selection-padding-inline-override: var(--uifn-space-5, 1.25rem);
+    --uifn-selection-font-size-override: var(--uifn-typography-size-lg, 1rem);
+  }
+
+  /* Native list boxes keep their intrinsic height and appearance. */
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"], [multiple]):is(:not([size]), [size="0"], [size="1"])) {
+    appearance: none;
+    block-size: max(var(--uifn-selection-size), calc(1lh + 2 * (var(--uifn-selection-padding-block) + var(--uifn-component-border-width))));
+    padding-inline-end: calc(2 * var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size));
+    background-image: conic-gradient(from -45deg at 50% 100%, currentColor 90deg, transparent 0);
+    background-size: var(--uifn-component-icon-size) calc(var(--uifn-component-icon-size) / 2);
+    background-position: var(--uifn-native-select-arrow-side, right) var(--uifn-selection-padding-inline) center;
+    background-repeat: no-repeat;
+  }
+
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:dir(rtl)) {
+    --uifn-native-select-arrow-side: left;
   }
 
   /* Select and combobox fields: one bordered control holding the trigger or input and its buttons. */
@@ -4463,11 +4542,17 @@
       font-size: max(16px, var(--uifn-typography-size-md, .875rem));
     }
 
-    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="sm"]:is(input, textarea, select):not([data-uifn-unstyled="true"])) {
+    :where(
+      [data-uifn-component][data-uifn-part="root"][data-uifn-size="sm"]:is(input, textarea, select):not([data-uifn-unstyled="true"]),
+      select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="sm"]:not([data-uifn-unstyled="true"])
+    ) {
       font-size: max(16px, var(--uifn-typography-size-sm, .8125rem));
     }
 
-    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="lg"]:is(input, textarea, select):not([data-uifn-unstyled="true"])) {
+    :where(
+      [data-uifn-component][data-uifn-part="root"][data-uifn-size="lg"]:is(input, textarea, select):not([data-uifn-unstyled="true"]),
+      select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="lg"]:not([data-uifn-unstyled="true"])
+    ) {
       font-size: max(16px, var(--uifn-typography-size-lg, 1rem));
     }
 
@@ -4509,6 +4594,20 @@
     :where([data-uifn-component][aria-disabled="true"], [data-uifn-component]:disabled) {
       color: GrayText;
       opacity: 1;
+    }
+
+    /* Forced colors suppress the gradient. The browser's arrow uses the system palette. */
+    :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"], [multiple]):is(:not([size]), [size="0"], [size="1"])) {
+      appearance: auto;
+      background-image: none;
+      padding-inline-end: var(--uifn-selection-padding-inline);
+    }
+
+    :where(
+      select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"]),
+      input[type="color"][data-uifn-component="input"][data-uifn-part="root"]
+    ):where(:not([data-uifn-unstyled="true"]):is([aria-invalid="true"], [data-invalid="true"], :user-invalid)) {
+      border-style: dashed;
     }
 
     /*

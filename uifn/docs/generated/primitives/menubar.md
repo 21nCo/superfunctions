@@ -147,6 +147,7 @@ CSS variables:
 - `--uifn-control-padding-inline` (shared)
 - `--uifn-elevation-shadow-lg` (shared)
 - `--uifn-elevation-shadow-md` (shared)
+- `--uifn-selection-font-size-override` (shared)
 - `--uifn-selection-gap-override` (shared)
 - `--uifn-selection-padding-block-override` (shared)
 - `--uifn-selection-padding-inline-override` (shared)

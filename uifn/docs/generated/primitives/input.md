@@ -114,6 +114,7 @@ Stable data attributes:
 
 CSS variables:
 
+- `--uifn-color-field-size` (shared)
 - `--uifn-color-text-disabled` (shared)
 - `--uifn-component-accent` (shared)
 - `--uifn-component-accent-contrast` (shared)
@@ -139,6 +140,7 @@ CSS variables:
 - `--uifn-motion-duration-fast` (shared)
 - `--uifn-motion-easing-standard` (shared)
 - `--uifn-shape-control-radius` (shared)
+- `--uifn-space-1` (shared)
 - `--uifn-space-2` (shared)
 - `--uifn-space-3` (shared)
 - `--uifn-styled-controls-gap` (shared)

@@ -147,6 +147,7 @@ CSS variables:
 - `--uifn-motion-duration-fast` (shared)
 - `--uifn-motion-easing-standard` (shared)
 - `--uifn-selection-box` (shared)
+- `--uifn-selection-font-size-override` (shared)
 - `--uifn-selection-gap` (shared)
 - `--uifn-selection-gap-override` (shared)
 - `--uifn-selection-inset` (shared)
@@ -174,7 +175,9 @@ CSS variables:
 - `--uifn-switch-inline-size` (component)
 - `--uifn-switch-padding` (component)
 - `--uifn-switch-travel` (component)
+- `--uifn-typography-size-lg` (shared)
 - `--uifn-typography-size-md` (shared)
+- `--uifn-typography-size-sm` (shared)
 - `--uifn-typography-weight-medium` (shared)
 
 ## Package install

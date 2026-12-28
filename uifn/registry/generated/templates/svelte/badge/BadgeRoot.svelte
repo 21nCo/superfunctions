@@ -2,7 +2,7 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte';
   import { BadgeRoot as HeadlessPart } from '@uifn/svelte/badge';
-  import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';
+  import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type BadgeRecipeVariant as StyledVariant } from '@uifn/recipes/component';
   let {
     ref = $bindable(),
     class: className = '',
