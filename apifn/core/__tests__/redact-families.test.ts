@@ -2787,6 +2787,8 @@ describe("local review round 20: host spellings that fold together", () => {
  * A row's check returns the invariant clauses it breaks, so an empty list is the contract.
  */
 const todo71 = (familyId: string, label: string) => it.todo(`API-71 ${familyId}: ${label}`);
+/** A clause that now holds is a test of its own; the name says what holds. */
+const test71 = (familyId: string, label: string, check: () => void) => it(`API-71 ${familyId}: ${label}`, check);
 
 describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () => {
   const familyId = "url-relative-serialization-inherited-userinfo";
@@ -3035,7 +3037,7 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
   const rows = (Object.keys(entries) as EntryName[]).flatMap((entry) => positions.flatMap((position) => siblings.map((sibling) => [entry, position, sibling] as const)));
   // The clause those rows break at f35cb9c5e: the entry is skipped instead of throwing (the hops and siblings are captured).
   const knownFailing = (entry: EntryName): string[] => (isTodo(entry) ? ["non-record entry did not throw"] : []);
-  for (const row of rows.filter(([entry]) => isTodo(entry))) for (const clause of knownFailing(row[0])) todo71(familyId, `${row.join(", ")}: ${clause}`);
+  for (const row of rows.filter(([entry]) => isTodo(entry))) for (const clause of knownFailing(row[0])) test71(familyId, `${row.join(", ")}: an entry that is not a record makes the collection incomplete`, () => expect(broken(...row)).not.toContain(clause));
   it.each(rows.filter(([entry]) => !isTodo(entry)))("%s, %s, %s", (entry, position, sibling) => {
     expect(broken(entry, position, sibling)).toEqual([]);
   });
@@ -3044,7 +3046,7 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
   });
 
   // Owner decision 2026-12-01: a throwing redirect getter fails closed. The entry throws in every row, and a valid hop
-  // read before the throw is captured; the values read after it are API-71's (todo rows below).
+  // read before the throw is captured; the values read after it are API-71's (the test71 rows below).
   const getters = ["hop url", "hop location", "redirects index"] as const;
   const entryPoints = ["collectResponse", "finalUrl(request url, redirects)"] as const;
   type Getter = (typeof getters)[number];
@@ -3090,8 +3092,14 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
   // Failing at 35cb5eec4: collection stops at the throw, so the response's sibling and a valid hop after the throwing
   // one are never read. finalUrl captures nothing, so it has no capture cells.
   for (const [getter, position, sibling, entry] of getterRows.filter(([, , , entry]) => entry === "collectResponse")) {
-    todo71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: sibling captured after the throw`);
-    if (position === "before a valid hop") todo71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: valid hop captured after the throw`);
+    test71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: sibling captured after the throw`, () => {
+      const { S, registry } = throwing(getter, position, sibling, entry);
+      expect(registry.scrub(S)).toBe(REDACTED);
+    });
+    if (position === "before a valid hop") test71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: valid hop captured after the throw`, () => {
+      const { V2, registry } = throwing(getter, position, sibling, entry);
+      expect(registry.scrub(V2)).toBe(REDACTED);
+    });
   }
 
   // Round 23: a throwing response.redirects getter is on the same read path; it is reached and collectResponse throws.
@@ -3116,7 +3124,16 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
     expect(reached).toBeGreaterThan(0);
   });
   // Failing at 07c9155e3: the collection stops at the throw, so the response's header or body sibling is not captured.
-  for (const sibling of siblings) todo71(familyId, `throwing response.redirects getter, sibling ${sibling}, collectResponse: sibling captured after the throw`);
+  it.each(siblings)("API-71 redirect-record-incomplete-sibling-capture: throwing response.redirects getter, sibling %s, collectResponse: sibling captured after the throw", (sibling) => {
+    const S = fake("sibling", "redirects");
+    const registry = createCredentialRegistry();
+    expect(() => registry.collectResponse({
+      ...(sibling === "response header x-api-key" ? { headers: { "x-api-key": S } } : { headers: { "content-type": "application/json" }, body: { access_token: S } }),
+      url: "https://h.example.test/final",
+      get redirects(): never { throw new Error("test-getter-throws"); },
+    })).toThrow(/could not be read completely/);
+    expect(registry.scrub(S)).toBe(REDACTED);
+  });
 });
 
 describe("local review round 23: path candidate work stays linear", () => {
