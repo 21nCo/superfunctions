@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -147,6 +148,67 @@ async def test_email_code_refuses_disabled_user_until_flag_is_cleared(
         assert completed.body["data"] == {"verified": True}
         assert user["emailVerifiedAt"] is not None
         assert database.storage.get("sessions", []) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attempt_before_claim", [True, False], ids=["before-claim", "after-claim"])
+async def test_email_code_reopens_disabled_claim_with_overlapping_failed_attempt(
+    database, otp_auth, otp_clock, monkeypatch, attempt_before_claim
+):
+    auth, delivery = otp_auth
+    purpose = "sign-in"
+    await _post(auth, "/auth/otp/send", email=EMAIL, purpose=purpose)
+    challenge = database.storage["otp_challenges"][0]
+    user = database.storage["users"][0]
+    code = delivery.codes[f"{purpose}:{EMAIL}"]
+    path = "/auth/otp/verify"
+    wrong_code_pending = asyncio.Event()
+    allow_failed_attempt = asyncio.Event()
+    failed_attempt_finished = asyncio.Event()
+    update, update_many = database.update, database.update_many
+    overlapped = False
+
+    def coordinate_attempt(write):
+        async def coordinated_write(model, where, data, namespace):
+            nonlocal overlapped
+            if model == "otp_challenges" and data.get("consumedAt") is not None and not overlapped:
+                overlapped = True
+                if not attempt_before_claim:
+                    count = await write(model, where, data, namespace)
+                allow_failed_attempt.set()
+                await failed_attempt_finished.wait()
+                user["metadata"]["disabled"] = True
+                if not attempt_before_claim:
+                    return count
+            if model == "otp_challenges" and "consumedAt" not in data and "attemptCount" in data:
+                wrong_code_pending.set()
+                await allow_failed_attempt.wait()
+                try:
+                    return await write(model, where, data, namespace)
+                finally:
+                    failed_attempt_finished.set()
+            return await write(model, where, data, namespace)
+
+        return coordinated_write
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "update", coordinate_attempt(update))
+        patch.setattr(database, "update_many", coordinate_attempt(update_many))
+        wrong_code = asyncio.create_task(
+            _post(auth, path, email=EMAIL, purpose=purpose, code="000000")
+        )
+        await asyncio.wait_for(wrong_code_pending.wait(), timeout=5)
+        otp_clock.advance(timedelta(seconds=1))
+        refused = await asyncio.wait_for(
+            _post(auth, path, email=EMAIL, purpose=purpose, code=code), timeout=5
+        )
+        invalid = await asyncio.wait_for(wrong_code, timeout=5)
+
+    assert invalid.body["error"]["code"] == "AUTHFN_OTP_INVALID"
+    _assert_disabled(refused, database, challenge)
+    assert challenge["attemptCount"] == int(attempt_before_claim)
+    user["metadata"]["disabled"] = False
+    assert (await _post(auth, path, email=EMAIL, purpose=purpose, code=code)).status == 200
 
 
 @pytest.mark.asyncio

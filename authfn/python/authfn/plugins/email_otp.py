@@ -19,6 +19,7 @@ from ..types import (
     AuthFnPlugin,
     ConfigError,
     DeliveryFailedError,
+    InternalError,
     OtpExpiredError,
     OtpInvalidError,
     OtpReplayedError,
@@ -229,56 +230,42 @@ class EmailOtpService:
         if challenge["expiresAt"] <= now:
             raise OtpExpiredError("OTP code has expired")
 
-        next_attempt_count = challenge["attemptCount"] + 1
-        if next_attempt_count >= self.plugin_config.max_attempts:
-            await self._touch_attempt(challenge["id"], next_attempt_count, now)
-            raise OtpInvalidError("OTP code is invalid")
-
-        if not _verify_code_hash(challenge["codeHash"], code):
-            await self._touch_attempt(challenge["id"], next_attempt_count, now)
+        if (
+            challenge["attemptCount"] + 1 >= self.plugin_config.max_attempts
+            or not _verify_code_hash(challenge["codeHash"], code)
+        ):
+            await self._record_attempt(challenge, consume=False)
             raise OtpInvalidError("OTP code is invalid")
 
         user = await self._find_user_by_email(challenge["email"])
         if _is_otp_user_ineligible(user, purpose):
             raise SessionRevokedError("User is disabled")
 
-        # The user lookup can outlast the challenge or race another claim.
-        now = self.plugin_config.now()
-        if challenge["expiresAt"] <= now:
-            raise OtpExpiredError("OTP code has expired")
-
-        claim = {"attemptCount": next_attempt_count, "consumedAt": now, "updatedAt": now}
-        previous = {field: challenge.get(field) for field in claim}
-        challenge_key = {"field": "id", "operator": "eq", "value": challenge["id"]}
-        count = await self.config.database.update_many(
-            model="otp_challenges",
-            where=[
-                challenge_key,
-                {"field": "consumedAt", "operator": "eq", "value": None},
-                {"field": "expiresAt", "operator": "gt", "value": now},
-            ],
-            data=claim,
-            namespace=self.config.namespace,
-        )
-        if isinstance(count, bool) or not isinstance(count, int) or count != 1:
+        claim = await self._record_attempt(challenge, consume=True)
+        if claim is None:
             raise OtpReplayedError("OTP code has already been used")
+        now = claim["consumedAt"]
 
         if purpose in ("sign-in", "verify-email", "reset-password"):
             # Check the account that will receive the result after the claim.
             user = await self._find_user_by_email(challenge["email"])
             if _is_otp_user_ineligible(user, purpose):
-                await self.config.database.update_many(
+                released = await self.config.database.update_many(
                     model="otp_challenges",
                     where=[
-                        challenge_key,
-                        *[
-                            {"field": field, "operator": "eq", "value": value}
-                            for field, value in claim.items()
-                        ],
+                        {"field": "id", "operator": "eq", "value": challenge["id"]},
+                        {"field": "consumedAt", "operator": "eq", "value": now},
+                        {"field": "attemptCount", "operator": "eq", "value": claim["attemptCount"]},
                     ],
-                    data=previous,
+                    data={
+                        "attemptCount": claim["attemptCount"] - 1,
+                        "consumedAt": None,
+                        "updatedAt": self.plugin_config.now(),
+                    },
                     namespace=self.config.namespace,
                 )
+                if isinstance(released, bool) or not isinstance(released, int) or released != 1:
+                    raise InternalError("Could not confirm release of the email OTP claim")
                 raise SessionRevokedError("User is disabled")
         challenge.update(claim)
 
@@ -501,13 +488,53 @@ class EmailOtpService:
                 return row
         return None
 
-    async def _touch_attempt(self, challenge_id: str, attempt_count: int, updated_at: datetime) -> None:
-        await self.config.database.update(
-            model="otp_challenges",
-            where=[{"field": "id", "operator": "eq", "value": challenge_id}],
-            data={"attemptCount": attempt_count, "updatedAt": updated_at},
-            namespace=self.config.namespace,
-        )
+    async def _record_attempt(
+        self, challenge: Dict[str, Any], *, consume: bool
+    ) -> Optional[Dict[str, Any]]:
+        challenge_key = {"field": "id", "operator": "eq", "value": challenge["id"]}
+        attempt_count = challenge["attemptCount"]
+        while True:
+            now = self.plugin_config.now()
+            if challenge["expiresAt"] <= now:
+                if consume:
+                    raise OtpExpiredError("OTP code has expired")
+                return None
+
+            next_count = attempt_count + 1
+            data = {"attemptCount": next_count, "updatedAt": now}
+            claimed = consume and next_count < self.plugin_config.max_attempts
+            if claimed:
+                data["consumedAt"] = now
+            count = await self.config.database.update_many(
+                model="otp_challenges",
+                where=[
+                    challenge_key,
+                    {"field": "consumedAt", "operator": "eq", "value": None},
+                    {"field": "expiresAt", "operator": "gt", "value": now},
+                    {"field": "attemptCount", "operator": "eq", "value": attempt_count},
+                ],
+                data=data,
+                namespace=self.config.namespace,
+            )
+            if isinstance(count, bool) or not isinstance(count, int):
+                return None
+            if count == 1:
+                if consume and not claimed:
+                    raise OtpInvalidError("OTP code is invalid")
+                return data
+            if count != 0:
+                return None
+
+            # Retry only when another failed attempt moved the counter forward.
+            latest = await self.config.database.find_one(
+                model="otp_challenges", where=[challenge_key], namespace=self.config.namespace
+            )
+            if latest is None or latest.get("consumedAt") is not None:
+                return None
+            if latest["attemptCount"] <= attempt_count:
+                return None
+            challenge = latest
+            attempt_count = latest["attemptCount"]
 
     async def _find_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
         return await self.config.database.find_one(
