@@ -8,7 +8,23 @@ import { databaseHandle, isDatabaseHandle, maxBoundRows, type MemoryDatabase } f
 import { memories, memoryRelationships } from './schema';
 import { and, eq, sql, isNull, or, arrayContains, inArray, is, type SQL } from 'drizzle-orm';
 import { PgTransaction } from 'drizzle-orm/pg-core';
-import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+
+/** Lets the URL-owned adapter open its connection after a source write has validated and copied its input. */
+export const sourceOpeners = new WeakMap<PostgresAdapter, () => Promise<void> | undefined>();
+
+const capturedJson = new WeakMap<object, SQL>();
+
+/** JSON captured during a lazy open is already encoded. Bind that text directly as a parameter. */
+export function capturePostgresJson(value: unknown): Record<string, never> {
+  const snapshot = {};
+  capturedJson.set(snapshot, sql`${sql.param(JSON.stringify(value))}`);
+  return snapshot;
+}
+
+function metadataValue(value: MemoryInsert['metadata']) {
+  return value ? capturedJson.get(value) ?? value : value;
+}
 
 /**
  * Characters of row JSON per json parameter of a source replacement. The row
@@ -45,6 +61,13 @@ export class PostgresAdapter implements StorageAdapter {
   /** Fixed at construction: only the exact built-in class with its built-in search declares; a subclass opts in through the getter. */
   private declared = Object.getPrototypeOf(this) === PostgresAdapter.prototype && this.searchVectors === builtInPostgresSearch;
 
+  /**
+   * On a Drizzle database that the caller owns.
+   * @deprecated Pass a `@superfunctions/db` database, here or as `storage.database` of `memoryfn()`. A Drizzle database keeps working.
+   */
+  constructor(database: PostgresJsDatabase<any>, dispose?: () => Promise<void>);
+  /** On a `@superfunctions/db` database on Postgres. The caller owns its connection. */
+  constructor(database: PostgresJsDatabase<any> | MemoryDatabase, dispose?: () => Promise<void>);
   /** Leaves `database` untouched, so one that cannot run on Postgres is refused at the first query; `memoryfn()` refuses it at once. */
   constructor(private readonly database: PostgresJsDatabase<any> | MemoryDatabase, private readonly dispose?: () => Promise<void>) {}
 
@@ -80,7 +103,10 @@ export class PostgresAdapter implements StorageAdapter {
 
     for (const input of memoryInputs) requireScope(input.tenantId, input.containerTags);
     const now = new Date();
-    const values = memoryInputs.map(m => this.toRow(m, now));
+    const values = memoryInputs.map(input => {
+      const row = this.toRow(input, now);
+      return { ...row, metadata: metadataValue(row.metadata) };
+    });
 
     return this.write(async db => {
       const rows: Array<typeof memories.$inferSelect> = [];
@@ -207,7 +233,8 @@ export class PostgresAdapter implements StorageAdapter {
         // Simple metadata exact match support
         for (const [key, value] of Object.entries(params.filters)) {
             // JSONB containment @>
-            conditions.push(sql`${memories.metadata} @> ${sql.param({ [key]: value }, memories.metadata)}`);
+            const json = capturedJson.get(value) ?? sql.param({ [key]: value }, memories.metadata);
+            conditions.push(sql`${memories.metadata} @> ${json}`);
         }
     }
 
@@ -237,7 +264,7 @@ export class PostgresAdapter implements StorageAdapter {
   async updateMemory(input: MemoryUpdate): Promise<Memory> {
     const [memory] = await this.write(async db => (await db.update(memories).set({
       content: input.changes.content, embedding: input.changes.embedding,
-      ...(input.changes.metadata === undefined ? {} : { metadata: input.changes.metadata }),
+      ...(input.changes.metadata === undefined ? {} : { metadata: metadataValue(input.changes.metadata) }),
       ...(input.changes.isLatest === undefined ? {} : { isLatest: input.changes.isLatest }),
       revision: sql`${memories.revision} + 1`, updatedAt: new Date(),
     }).where(and(this.scope(input), isNull(memories.deletedAt), eq(memories.revision, input.expectedRevision))).returning()).map(this.mapToDomain));
@@ -308,7 +335,9 @@ export class PostgresAdapter implements StorageAdapter {
    * so the relationship delete inside the write's CTE would leave cached
    * relationship reads stale.
    */
-  private withSourceLock<T>(scope: SourceScope, operation: (tx: PostgresJsDatabase<any>) => Promise<T>): Promise<T> {
+  private async withSourceLock<T>(scope: SourceScope, operation: (tx: PostgresJsDatabase<any>) => Promise<T>): Promise<T> {
+    const opening = sourceOpeners.get(this)?.();
+    if (opening) await opening;
     const locked = async (tx: PostgresJsDatabase<any>) => {
       const [setting] = await tx.execute<{ isolation: string }>(sql`SELECT current_setting('transaction_isolation') AS isolation`);
       if (setting?.isolation !== 'read committed') throw new Error('MEMORY_SOURCE_ISOLATION_UNSUPPORTED');

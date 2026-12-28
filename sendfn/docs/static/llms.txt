@@ -5,6 +5,7 @@
 ## Documentation
 
 - [Administration](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/administration.md) — Build an admin console for SendFn with @sendfn/admin.
+- [AuthFn OTP delivery](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/authfn-otp-delivery.md) — Deliver AuthFn email codes and magic links through SendFn with Cloudflare Email first and Resend as fallback.
 - [Channels](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md) — Send email, SMS (development only), WhatsApp and push with the TypeScript SDK.
 - [Getting started](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/getting-started.md) — Install the TypeScript SDK and send a first message.
 - [HTTP API](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/http-api.md) — Expose the optional router with an admin key.

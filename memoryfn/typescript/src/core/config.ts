@@ -13,6 +13,11 @@ export interface MemoryFnConfig {
      * apply; MemoryFn separates tenants by `tenant_id`.
      */
     database?: MemoryDatabase;
+    /**
+     * For `kind: 'pg'`: a connection that MemoryFn opens with the first storage call
+     * and closes with `memory.close()`.
+     * @deprecated Pass a `@superfunctions/db` database as `database`. A URL keeps working.
+     */
     url?: string;
     path?: string; // for sqlite
     dbAdapter?: 'drizzle' | 'prisma' | 'kysely';
