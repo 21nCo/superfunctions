@@ -36,7 +36,7 @@ function recordingBinding() {
   const object = { size: 2, httpEtag: '"test-etag"', uploaded, httpMetadata: { contentType: 'text/plain' } };
   const multipart = {
     uploadPart: vi.fn(async (partNumber: number) => ({ partNumber, etag: 'test-part-etag' })),
-    complete: vi.fn(async () => object),
+    complete: vi.fn(async (): Promise<typeof object | void> => object),
     abort: vi.fn(async () => {}),
   };
   const binding = {
@@ -272,6 +272,44 @@ describe('@superfunctions/storage-r2', () => {
       expect(multipart.abort).toHaveBeenCalledTimes(1);
       expect(binding.put).not.toHaveBeenCalled();
       expect(binding.delete).not.toHaveBeenCalled();
+    });
+
+    it('returns the verified upload length if legacy multipart completion has no metadata', async () => {
+      const { binding, multipart } = recordingBinding();
+      multipart.complete.mockResolvedValueOnce(undefined);
+      const storage = createR2StorageAdapter({ binding });
+      const bytes = 5 * 1024 * 1024 + 1;
+      const body = new Response(new Uint8Array(bytes)).body!;
+
+      await expect(storage.putObject!({ key: 'test-object', body, bytes, contentType: 'text/plain' }))
+        .resolves.toEqual({ key: 'test-object', size: bytes, contentType: 'text/plain' });
+      expect(multipart.complete).toHaveBeenCalledOnce();
+      expect(binding.head).not.toHaveBeenCalled();
+    });
+
+    it('waits for multipart abort when the source fails during a part upload', async () => {
+      const { binding, multipart } = recordingBinding();
+      const storage = createR2StorageAdapter({ binding });
+      const bytes = 10 * 1024 * 1024 + 1;
+      const error = new Error('source failed');
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(bytes));
+          multipart.uploadPart.mockImplementationOnce(async (partNumber) => {
+            controller.error(error);
+            return { partNumber, etag: 'test-part-etag' };
+          });
+        },
+      });
+      let aborted = false;
+      multipart.abort.mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        aborted = true;
+      });
+
+      await expect(storage.putObject!({ key: 'test-object', body, bytes })).rejects.toBe(error);
+      expect(aborted).toBe(true);
+      expect(multipart.complete).not.toHaveBeenCalled();
     });
   });
 

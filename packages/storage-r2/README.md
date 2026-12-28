@@ -64,7 +64,8 @@ Use `R2StorageConfig` for credentials with an optional binding, and
 The shared multipart methods, including `signMultipartUploadPartUrl`, require S3
 credentials and otherwise reject with `STORAGE_CAPABILITY_UNSUPPORTED`.
 For partial binding implementations, proxy multipart requires
-`resumeMultipartUpload` and listing requires `list`.
+`resumeMultipartUpload` returning an upload whose `uploadPart` accepts a
+readable stream. Listing requires `list`.
 
 ### Resuming across Worker requests
 

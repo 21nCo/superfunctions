@@ -10,6 +10,9 @@ createR2StorageAdapter({ ...credentials, binding: bucket });
 createR2StorageAdapter({ binding: bucket, checkedWrites: true });
 // @ts-expect-error A minimal binding only promises metadata writes of byte arrays.
 createR2StorageAdapter({ binding: minimal, checkedWrites: true });
+declare const byteOnlyUpload: Awaited<ReturnType<R2BucketBinding['createMultipartUpload']>>;
+// @ts-expect-error A resumed upload must accept streaming parts.
+createR2StorageAdapter({ binding: { ...minimal, resumeMultipartUpload: () => byteOnlyUpload } });
 
 storage.openDownloadStream!({ key: 'test-object' }) satisfies Promise<ReadableStream>;
 
