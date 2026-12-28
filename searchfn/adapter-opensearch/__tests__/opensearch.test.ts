@@ -172,8 +172,8 @@ for (const versionedWrites of [true, false]) {
     name: `OpenSearchAdapter with versionedWrites ${versionedWrites}`,
     url: OPENSEARCH_URL,
     available: openSearchAnswers,
-    create: (indexPrefix) =>
-      new OpenSearchAdapter({ node: OPENSEARCH_URL, indexPrefix, versionedWrites, requestTimeoutMs: 10_000 }),
+    create: (indexPrefix, declared) =>
+      new OpenSearchAdapter({ node: OPENSEARCH_URL, indexPrefix, versionedWrites, requestTimeoutMs: 10_000, ...declared }),
   });
 }
 

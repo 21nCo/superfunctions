@@ -45,6 +45,7 @@
     "filefn/processing/container",
     "clifn/*",
     "devfn/*",
+    "docs",
     "superconsole",
     "packages/*",
     "filefn/examples/full-demo/*",

@@ -96,6 +96,7 @@ Wire-format envelope:
 | Code | HTTP | Cause | Fix |
 | --- | --- | --- | --- |
 | `FILEFN_PROCESSING_ENQUEUE_FAILED` | 503 | The processing queue's `add` rejected. | Check queue health; retry. |
+| `FILEFN_PROCESSING_NOT_AUTHORIZED` | 409 | A host's own processing service passed a trigger on to FileFn for a file FileFn neither handed out nor authorized during the request. | In the service's getters, read or check the file through FileFn's file service. |
 | `FILEFN_INVALID_RENDER_INTENT` | 400 | Unknown render intent. | Use `thumbnail` / `preview` / `full` (or a registered custom intent). |
 
 ## See also
