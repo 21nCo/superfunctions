@@ -37,6 +37,7 @@ jobs:
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 45
     env:
+      pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
       TURBO_CACHE: local:rw
     steps:
       - name: Checkout
@@ -50,15 +51,14 @@ jobs:
         with:
           node-version: "22"
 
-      # setup-node's own npm cache can't reach Depot CI's cache service (it warns and skips caching); actions/cache can.
-      # An exact command gets a copy of what is restored here, but its install, as the isolated user, is never saved.
-      - name: Restore npm downloads
-        id: npm-cache
+      # setup-node's own pnpm cache can't reach Depot CI's cache service (it warns and skips caching); actions/cache can.
+      - name: Restore pnpm store
+        id: pnpm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.npm
-          key: depot-npm-node22-${{ hashFiles('package-lock.json') }}
-          restore-keys: depot-npm-node22-
+          path: ${{ runner.temp }}/pnpm-store
+          key: depot-pnpm-node22-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs') }}
+          restore-keys: depot-pnpm-node22-
 
       - name: Verify the shared script and read the command
         id: exact
@@ -175,16 +175,21 @@ jobs:
 
       # An exact command installs and builds these as the isolated user instead (the run step below): with an uploaded
       # lockfile or script they run code from the checkout, which must never see the job's credentials.
+      - name: Set up pnpm
+        if: steps.exact.outputs.present == 'false'
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Install dependencies
         if: steps.exact.outputs.present == 'false'
-        run: npm ci --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Build trusted native bindings
         if: steps.exact.outputs.present == 'false'
         run: |
-          npm rebuild esbuild
-          npm rebuild better-sqlite3
-          node scripts/ci-install-rollup-native.mjs
+          pnpm --recursive rebuild esbuild
+          pnpm --recursive rebuild better-sqlite3
 
       # From outside the checkout, so an uploaded rust-toolchain.toml can't pick the toolchain this step installs into.
       - name: Install Rust WASM target
@@ -199,7 +204,7 @@ jobs:
           DIGEST: ${{ steps.exact.outputs.digest }}
           AGENT_CHECK_USER: agent-check
           # The dependency setup the steps above run for the package selection, run here as the isolated user.
-          AGENT_CHECK_SETUP: '[["npm","ci","--ignore-scripts"],["npm","rebuild","esbuild"],["npm","rebuild","better-sqlite3"],["node","scripts/ci-install-rollup-native.mjs"]]'
+          AGENT_CHECK_SETUP: '[["corepack","pnpm","install","--frozen-lockfile","--ignore-scripts"],["corepack","pnpm","--recursive","rebuild","esbuild","better-sqlite3"]]'
           CHECKOUT_TOKEN: ${{ github.token }}
         run: exec bash "$SHARED_SCRIPT" run
 
@@ -280,10 +285,10 @@ jobs:
 
       # Last, and only when the whole job passed, as the cache action's own post step did: a run that failed may have
       # left the download cache half written.
-      - name: Save npm downloads
+      - name: Save pnpm store
         continue-on-error: true
-        if: success() && steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'
+        if: success() && steps.exact.outputs.present == 'false' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.npm
-          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+          path: ${{ runner.temp }}/pnpm-store
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}

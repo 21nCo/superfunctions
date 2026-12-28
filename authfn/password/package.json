@@ -32,6 +32,8 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "kysely": "0.28.14",
+    "pg": "8.23.1"
   }
 }

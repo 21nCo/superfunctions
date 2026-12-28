@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
+import { readPnpmLock, pnpmPackageGraph } from "./workspace-lock.mjs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -146,10 +147,10 @@ test("CLI passes on the repository lockfile and fails on a drifted lockfile", ()
 
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "uifn-catalog-toolchain-test-"));
   try {
-    const drifted = JSON.parse(readFileSync(path.join(repoRoot, "package-lock.json"), "utf8"));
+    const drifted = pnpmPackageGraph(readPnpmLock(repoRoot));
     assert.ok(
       Object.hasOwn(drifted.packages, viteResolution.target),
-      `expected ${viteResolution.target} in package-lock.json`,
+      `expected ${viteResolution.target} in pnpm-lock.yaml`,
     );
     drifted.packages[viteResolution.target].version = "7.3.6";
     const tmpLock = path.join(tmpDir, "package-lock.json");

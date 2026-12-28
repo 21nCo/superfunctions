@@ -75,20 +75,22 @@ if (committedTarget.kind === 'bare') {
 // Run pack lifecycle hooks once; publishing this exact tarball cannot rebuild
 // a different artifact in prepublishOnly/prepare/prepack.
 const destination = await mkdtemp(path.join(tmpdir(), 'npm-release-'));
+const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 // Tarball publication reads its embedded manifest outside the Git checkout.
 // Preserve commit lineage in that artifact without leaving source mutations.
 const gitHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 let packed;
 try {
   await writeFile(manifestFile, `${JSON.stringify({ ...manifest, gitHead }, null, 2)}\n`);
-  packed = JSON.parse(execFileSync('npm', ['pack', '--json', '--foreground-scripts=false', '--pack-destination', destination], { cwd, encoding: 'utf8' }));
+  packed = JSON.parse(execFileSync(pnpm, ['pack', '--json', '--pack-destination', destination], { cwd, encoding: 'utf8' }));
 } finally {
   await writeFile(manifestFile, manifestSource);
 }
-if (packed.length !== 1 || packed[0].name !== target.name || packed[0].version !== target.version) {
+if (packed.name !== target.name || packed.version !== target.version || !packed.filename || !packed.integrity) {
   throw new Error('Packed artifact identity does not match resolved release target');
 }
-const tarball = path.join(destination, packed[0].filename);
+const tarball = path.resolve(destination, packed.filename);
+if (path.dirname(tarball) !== destination) throw new Error('Packed artifact must be in the pack directory');
 // A bare package's tarball must still hold what assert-bare-release.mjs checked at the tag commit, whatever the
 // install, build and pack scripts did to the checkout since: whether the slug is bare, its path, its manifest and the
 // shim template all come from the commit, not the working tree.
@@ -104,4 +106,4 @@ if (committed.kind === 'bare') {
   });
 }
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `tarball=${tarball}\n`);
-console.log(JSON.stringify({ ...target, gitHead, tarball, integrity: packed[0].integrity }, null, 2));
+console.log(JSON.stringify({ ...target, gitHead, tarball, integrity: packed.integrity }, null, 2));

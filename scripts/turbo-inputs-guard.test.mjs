@@ -341,7 +341,7 @@ const FIXTURE_PACKAGES = [
 ];
 
 before(() => {
-  assert.ok(existsSync(turboBin), `Turbo is not installed at ${turboBin}; run npm ci or set TURBO_BIN`);
+  assert.ok(existsSync(turboBin), `Turbo is not installed at ${turboBin}; run pnpm install --frozen-lockfile or set TURBO_BIN`);
   // The real path: Turbo matches no "$TURBO_ROOT$/…" input when the root is reached through a symlink (macOS /var).
   copyRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "turbo-inputs-guard-")));
   // Every file of this working tree that git does not ignore, committed or not.

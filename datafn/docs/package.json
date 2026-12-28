@@ -24,7 +24,8 @@
     "react": "^19",
     "react-dom": "^19",
     "tailwindcss": "^4",
-    "styled-jsx": "^5.1.7"
+    "styled-jsx": "^5.1.7",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/mdx": "^2",

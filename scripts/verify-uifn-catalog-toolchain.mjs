@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync } from "node:fs";
+import { parsePnpmLock, pnpmPackageGraph } from "./workspace-lock.mjs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -40,7 +41,7 @@ export const CATALOG_TOOLCHAIN_EXCLUSIONS = Object.freeze({
 
 /**
  * Minimum advisory-free versions (within each package's current major line) for
- * UIfn catalog toolchain packages in package-lock.json (UIF-196 / audit UIFN-07).
+ * UIfn catalog toolchain packages in the lockfile (UIF-196 / audit UIFN-07).
  *
  * Advisories with no fix in the current major line are explicitly recorded as
  * deferred to UIF-190 and are not claimed cleared here.
@@ -129,6 +130,10 @@ export const CATALOG_TOOLCHAIN_FLOORS = Object.freeze({
  * `node_modules` directories.
  */
 export function resolveLockEntry(packages, from, packageName) {
+  if (packages[from]?.targets) {
+    const target = packages[from].targets[packageName];
+    return target && Object.hasOwn(packages, target) ? target : undefined;
+  }
   let base = from;
   for (;;) {
     const candidate = base ? `${base}/node_modules/${packageName}` : `node_modules/${packageName}`;
@@ -230,7 +235,7 @@ export function verifyCatalogToolchainLockfile(
           target: null,
           version: null,
           floor: null,
-          reason: "package-lock.json is missing a top-level packages object",
+          reason: "lockfile is missing a top-level packages object",
         },
       ],
     };
@@ -274,7 +279,7 @@ export function verifyCatalogToolchainLockfile(
         version: null,
         floor: policy.floor,
         advisoriesCleared: policy.advisoriesCleared,
-        reason: `could not resolve ${packageName} from ${source} in package-lock.json`,
+        reason: `could not resolve ${packageName} from ${source} in the lockfile`,
       });
       return;
     }
@@ -325,7 +330,7 @@ export function verifyCatalogToolchainLockfile(
         version: null,
         floor: policy.floor,
         advisoriesCleared: policy.advisoriesCleared,
-        reason: `workspace ${policy.workspace} is missing from package-lock.json`,
+        reason: `workspace ${policy.workspace} is missing from the lockfile`,
       });
       continue;
     }
@@ -492,7 +497,7 @@ export function verifyCatalogToolchainLockfile(
 }
 
 function parseCliLockfile(argv) {
-  let lockfilePath = path.join(repoRoot, "package-lock.json");
+  let lockfilePath = path.join(repoRoot, "pnpm-lock.yaml");
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--lockfile") {
@@ -518,7 +523,8 @@ function parseCliLockfile(argv) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const lockfilePath = parseCliLockfile(process.argv.slice(2));
-    const lockfile = JSON.parse(readFileSync(lockfilePath, "utf8"));
+    const source = readFileSync(lockfilePath, "utf8");
+    const lockfile = lockfilePath.endsWith(".yaml") ? pnpmPackageGraph(parsePnpmLock(source)) : JSON.parse(source);
     const result = verifyCatalogToolchainLockfile(lockfile);
     const summary = {
       ok: result.ok,

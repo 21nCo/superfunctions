@@ -43,6 +43,7 @@
       ".gitattributes",
       ".gitignore",
       ".jscpd.json",
+      ".pnpmfile.cjs",
       ".sonarcloud.properties",
       "AGENTS.md",
       "LICENSE",
@@ -50,13 +51,15 @@
       "README.md",
       "cubic.yaml",
       "package.json",
+      "pnpm-workspace.yaml",
       "release-packages.json",
       "superfunctions.owners.json",
       "turbo.json"
     ],
     "generated": [
+      "Package.resolved",
       "package-lock.json",
-      "Package.resolved"
+      "pnpm-lock.yaml"
     ]
   },
   "releases": {

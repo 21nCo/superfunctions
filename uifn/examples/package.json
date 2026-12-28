@@ -15,5 +15,17 @@
     "@uifn/example-react-workbench": "*",
     "@uifn/example-svelte-workbench": "*",
     "@uifn/example-solid-workbench": "*"
+  },
+  "devDependencies": {
+    "@uifn/core": "0.0.45",
+    "@uifn/react": "0.0.46",
+    "@uifn/solid": "0.0.44",
+    "@uifn/svelte": "0.0.46",
+    "axe-core": "4.13.0",
+    "playwright": "1.59.1",
+    "pngjs": "7.0.0",
+    "react-dom": "18.3.1",
+    "solid-js": "1.9.21",
+    "svelte": "5.59.2"
   }
 }

@@ -9,7 +9,8 @@
   },
   "dependencies": {
     "@filefn/server": "*",
-    "@filefn/processing": "*"
+    "@filefn/processing": "*",
+    "@superfunctions/db": "0.5.0"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

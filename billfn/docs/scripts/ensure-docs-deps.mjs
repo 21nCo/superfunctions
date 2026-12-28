@@ -7,6 +7,8 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const docsDir = join(scriptsDir, '..');
 const billfnDir = join(docsDir, '..');
 const repoRoot = join(billfnDir, '..');
+// pnpm links the declared packages directly into this docs workspace.
+if (existsSync(join(repoRoot, "pnpm-lock.yaml"))) process.exit(0);
 const billfnNodeModules = join(billfnDir, 'node_modules');
 
 const defaultCandidateBases = [

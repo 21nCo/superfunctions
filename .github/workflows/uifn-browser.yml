@@ -19,7 +19,9 @@ on:
       - "scripts/uifn-adapter-dom-bindings.test.mjs"
       # A root dependency bump (floating-ui, Vite, framework plugins) changes bundle sizes without touching uifn/.
       - "package.json"
-      - "package-lock.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
   # The same paths as for a pull request; the nightly run covers what the list does not name.
   push:
     branches:
@@ -34,7 +36,9 @@ on:
       - "scripts/uifn-adapter-dom-bindings.test.mjs"
       # A root dependency bump (floating-ui, Vite, framework plugins) changes bundle sizes without touching uifn/.
       - "package.json"
-      - "package-lock.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
   workflow_dispatch:
   # Nightly full run of dev (the default branch), as after a push: the Svelte shape baselines run on pull requests only.
   schedule:
@@ -67,17 +71,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
+          cache: pnpm
 
       - name: Install test dependencies and isolated Tailwind compiler
         env:
           TAILWIND_VERSION: ${{ matrix.tailwind }}
         run: |
-          npm ci --ignore-scripts --workspace @uifn/theme-tailwind
+          pnpm install --frozen-lockfile --ignore-scripts --filter=@uifn/theme-tailwind...
           npm install --ignore-scripts --prefix "$RUNNER_TEMP/uifn-tailwind" "tailwindcss@$TAILWIND_VERSION"
 
       - name: Verify the button size utilities compile
@@ -98,20 +107,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
+          cache: pnpm
 
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Build trusted esbuild native binding
-        run: npm rebuild esbuild
-
-      - name: Ensure Rollup native package
-        run: node scripts/ci-install-rollup-native.mjs
+        run: pnpm --recursive rebuild esbuild
 
       - name: Build adapters and their uifn dependencies
         run: ./node_modules/.bin/turbo run build --filter=@uifn/react... --filter=@uifn/svelte... --filter=@uifn/solid...
@@ -147,6 +158,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -155,9 +171,8 @@ jobs:
       - name: Install and build the Svelte workbench dependencies
         id: build_workbench
         run: |
-          npm ci --ignore-scripts
-          npm rebuild esbuild
-          node scripts/ci-install-rollup-native.mjs
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --recursive rebuild esbuild
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
       - name: Shape comparison tests
@@ -212,20 +227,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
+          cache: pnpm
 
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Build trusted esbuild native binding
-        run: npm rebuild esbuild
-
-      - name: Ensure Rollup native package
-        run: node scripts/ci-install-rollup-native.mjs
+        run: pnpm --recursive rebuild esbuild
 
       # browser/ vectors import @uifn/dom; browser/adapters fixtures import the built adapters.
       # playwright.config.ts repeats this build (from turbo's cache) before serving fixtures.

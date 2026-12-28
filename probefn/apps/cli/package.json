@@ -19,7 +19,9 @@
   "devDependencies": {
     "vitest": "^3.2.4",
     "typescript": "^5.8.0",
-    "@types/node": "^22.14.0"
+    "@types/node": "^22.14.0",
+    "@probefn/core": "0.0.0",
+    "@probefn/storage": "0.0.0"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -7,12 +7,13 @@ name: DevFn readiness repeat
 on:
   pull_request:
     branches: [dev, next, main]
-    # Everything the job installs, builds or runs: npm ci installs the test
+    # Everything the job installs, builds or runs: pnpm installs the test
     # toolchain from the root manifest and lockfile.
     paths:
       - "package.json"
-      - "package-lock.json"
-      - "scripts/ci-install-rollup-native.mjs"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - "clifn/core/**"
       - "devfn/config/**"
       - "devfn/ports/**"
@@ -50,29 +51,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install the DevFn core workspaces from the root lockfile
         run: >-
-          npm ci --ignore-scripts --include-workspace-root=false
-          --workspace @clifn/core
-          --workspace @devfn/config
-          --workspace @devfn/processes
-          --workspace @devfn/ports
-          --workspace @devfn/compose
-          --workspace @devfn/proxy
-          --workspace @devfn/core
+          pnpm install --frozen-lockfile --ignore-scripts --filter=@clifn/core... --filter=@devfn/config... --filter=@devfn/processes... --filter=@devfn/ports... --filter=@devfn/compose... --filter=@devfn/proxy... --filter=@devfn/core...
 
       - name: Build trusted esbuild native binding
-        run: npm rebuild esbuild
-
-      - name: Ensure Rollup native package
-        run: node scripts/ci-install-rollup-native.mjs
+        run: pnpm --recursive rebuild esbuild
 
       - name: Build workspace dependencies (@devfn/core imports their dist/)
         run: |

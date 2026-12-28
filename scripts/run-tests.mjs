@@ -19,7 +19,7 @@ const command = isFileFnServerContractRun
         "filefn/server/tests/client-contract.test.ts",
       ],
     ]
-  : ["npx", ["turbo", "run", "test", "--", ...args]];
+  : ["pnpm", ["exec", "turbo", "run", "test", "--", ...args]];
 
 const result = spawnSync(command[0], command[1], {
   stdio: "inherit",

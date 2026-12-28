@@ -80,7 +80,7 @@ export function runCleanVerification(options = {}) {
   const failures = [];
   const scanned = [
     'package.json',
-    'package-lock.json',
+    'pnpm-lock.yaml',
     'release-packages.json',
     ...walk(repoRoot, 'scripts'),
     ...walk(repoRoot, 'uifn'),

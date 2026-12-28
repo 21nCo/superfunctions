@@ -1,5 +1,6 @@
 // A Turbo task that rebuilds another package rewrites files that tasks beside it are reading. No package's build,
 // typecheck, lint or test does that: build-outside-turbo.mjs leaves the dependencies to the Turbo that runs the task.
+import { readPnpmLock, workspaceLinks } from './workspace-lock.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -99,9 +100,7 @@ test('the McpFn release gate builds every workspace dependency of authfn/core be
   const steps = gate.slice(gate.lastIndexOf('\ntry {'));
   const authfn = steps.indexOf('"authfn/core"');
   assert.notEqual(authfn, -1, 'the gate builds authfn/core');
-  const { packages } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
-  const linked = Object.keys(packages['authfn/core'].dependencies)
-    .filter(name => (packages[`authfn/core/node_modules/${name}`] ?? packages[`node_modules/${name}`])?.link);
+  const linked = [...workspaceLinks(readPnpmLock(REPO_ROOT), 'authfn/core', ['dependencies']).keys()];
   assert.ok(linked.length > 0, 'authfn/core resolves workspace packages');
   assert.deepEqual(linked.filter(name => !steps.slice(0, authfn).includes(`"${name}"`)), []);
 });

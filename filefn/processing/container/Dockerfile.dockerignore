@@ -1,13 +1,15 @@
 # Build context is the repository root; send only what the image builds from.
 *
 !package.json
-!package-lock.json
-!scripts/ci-install-rollup-native.mjs
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!.pnpmfile.cjs
 !packages/observability/
 !packages/db/
 !packages/middleware/
 !packages/files/
 !packages/storage/
+!packages/storage-local/
 !packages/storage-r2/
 !filefn/server/
 !filefn/processing/

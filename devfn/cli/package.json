@@ -10,13 +10,48 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "bin": { "devfn": "./dist/index.js" },
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "imports": { "#windows-file": "./dist/windows-file.mjs" },
-  "files": ["dist", "README.md", "SECURITY.md", "MIGRATION.md"],
-  "scripts": { "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs", "typecheck": "tsc --noEmit -p tsconfig.json", "test": "vitest run", "lint": "echo 'lint not configured'", "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"" },
-  "dependencies": { "@clifn/core": "0.11.0", "@devfn/config": "0.2.2", "@devfn/core": "0.3.0", "@devfn/ports": "0.2.4", "@devfn/proxy": "0.3.0", "koffi": "2.16.4" },
-  "devDependencies": { "@types/node": "^22.0.0", "tsx": "4.21.0", "typescript": "^5.6.0", "vitest": "^3.2.4" },
-  "engines": { "node": ">=22" },
+  "bin": {
+    "devfn": "./dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "imports": {
+    "#windows-file": "./dist/windows-file.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "SECURITY.md",
+    "MIGRATION.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "echo 'lint not configured'",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@clifn/core": "0.11.0",
+    "@devfn/config": "0.2.2",
+    "@devfn/core": "0.3.0",
+    "@devfn/ports": "0.2.4",
+    "@devfn/proxy": "0.3.0",
+    "koffi": "2.16.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "4.21.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.4",
+    "@devfn/processes": "0.1.5"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "license": "MIT"
 }

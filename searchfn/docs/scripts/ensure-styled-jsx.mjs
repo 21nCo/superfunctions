@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
+if (existsSync(join(scriptsDir, "..", "..", "..", "pnpm-lock.yaml"))) process.exit(0);
 const rootNodeModules = join(scriptsDir, '..', '..', '..', 'node_modules');
 const searchfnNodeModules = join(scriptsDir, '..', '..', 'node_modules');
 

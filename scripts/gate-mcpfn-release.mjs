@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { pnpmPackageGraph, readPnpmLock } from "./workspace-lock.mjs";
 import path from "node:path";
 
 const repoRoot = process.cwd();
@@ -175,30 +176,22 @@ const MCPFN_DEPENDENCY_POLICIES = {
 
 // Resolves `name` from lockfile location `from` the way Node walks node_modules.
 function resolveLockEntry(packages, from, name) {
-  let base = from;
-  for (;;) {
-    const candidate = base ? `${base}/node_modules/${name}` : `node_modules/${name}`;
-    if (packages[candidate]) return candidate;
-    if (!base) return undefined;
-    const nested = base.lastIndexOf("/node_modules/");
-    if (nested >= 0) base = base.slice(0, nested);
-    else if (base.startsWith("node_modules/")) base = "";
-    else base = base.includes("/") ? base.slice(0, base.lastIndexOf("/")) : "";
-  }
+  const target = packages[from]?.targets[name];
+  return target && Object.hasOwn(packages, target) ? target : undefined;
 }
 
-// Walks package-lock.json from every McpFn workspace (dependencies, dev and
+// Walks pnpm-lock.yaml from every McpFn workspace (dependencies, dev and
 // peer dependencies, following workspace links) and checks each reachable copy
 // of the packages in MCPFN_DEPENDENCY_POLICIES.
 function walkMcpfnLockGraph(packages, workspaces) {
   const resolved = {};
   const violations = [];
   const visited = new Set();
-  const queue = workspaces.map((location) => ({ location, root: true }));
+  const queue = workspaces.map((location) => ({ location }));
   while (queue.length > 0) {
     const next = queue.shift();
-    const link = packages[next.location];
-    const { location, root } = link?.link ? { location: link.resolved, root: true } : next;
+    const { location } = next;
+    const root = Boolean(packages[location]?.workspace);
     const entry = packages[location];
     if (!entry || visited.has(location)) continue;
     visited.add(location);
@@ -218,7 +211,7 @@ function walkMcpfnLockGraph(packages, workspaces) {
         resolved[name][target] = version;
         if (!policy(version)) violations.push({ name, from: location, target, version });
       }
-      queue.push({ location: target, root: false });
+      queue.push({ location: target });
     }
   }
   return { resolved, violations };
@@ -229,7 +222,7 @@ function walkMcpfnLockGraph(packages, workspaces) {
 // (for example "@mcpfn/core": "0.0.6" after core moved to 0.0.7) silently
 // installs the published copy, with its older bundled SDK, instead.
 function unlinkedMcpfnDependents(packages) {
-  const isWorkspace = (location) => location && !location.includes("node_modules/");
+  const isWorkspace = (location) => Boolean(packages[location]?.workspace);
   const mcpfnWorkspaces = new Set(
     Object.entries(packages)
       .filter(([location, entry]) => isWorkspace(location) && entry.name?.startsWith("@mcpfn/"))
@@ -242,7 +235,7 @@ function unlinkedMcpfnDependents(packages) {
       .filter(([name]) => mcpfnWorkspaces.has(name));
     for (const [name, range] of ranges) {
       const target = resolveLockEntry(packages, location, name);
-      if (!target || !packages[target].link) {
+      if (!target || !isWorkspace(target)) {
         unlinked.push({ from: location, name, range, target, version: target ? packages[target].version : undefined });
       }
     }
@@ -260,15 +253,20 @@ function verifyMcpfnLockfileResolution() {
     "mcpfn/inspector",
     "mcpfn/datafn",
   ];
-  const lock = JSON.parse(readFileSync(path.join(repoRoot, "package-lock.json"), "utf8"));
-  const packages = lock.packages ?? {};
+  const lock = readPnpmLock(repoRoot);
+  const { packages } = pnpmPackageGraph(lock);
+  for (const importer of Object.keys(lock.importers)) {
+    const manifest = JSON.parse(readFileSync(path.join(repoRoot, importer, "package.json"), "utf8"));
+    const entry = packages[importer === "." ? "" : importer];
+    Object.assign(entry, { workspace: true, name: manifest.name, peerDependencies: manifest.peerDependencies });
+  }
   const { resolved, violations } = walkMcpfnLockGraph(packages, workspaces);
   const missing = Object.keys(MCPFN_DEPENDENCY_POLICIES).filter((name) => !resolved[name]);
   const unlinked = unlinkedMcpfnDependents(packages);
   const ok = violations.length === 0 && missing.length === 0 && unlinked.length === 0;
   results.push({
     name: "dependencies:mcpfn-lockfile-resolution",
-    command: "internal package-lock.json resolution check for McpFn workspaces",
+    command: "internal pnpm-lock.yaml resolution check for McpFn workspaces",
     ok,
     status: ok ? 0 : 1,
     stdout: JSON.stringify({ resolved, violations, missing, unlinked }),

@@ -1,0 +1,204 @@
+packages:
+  - "*/typescript"
+  - "*/typescript/*"
+  - "*/server/typescript"
+  - "*/admin"
+  - "*/adapters/*"
+  - "*/platforms/*"
+  - "*/apps/*"
+  - "*/packages/*"
+  - "searchfn/*"
+  - "botfn/*"
+  - "hostfn/*"
+  - "iconfn/cli"
+  - "authfn/*"
+  - "uifn/*"
+  - "uifn/catalogs/*"
+  - "uifn/examples/*"
+  - "authfn/examples/*"
+  - "authfn/examples/*/*"
+  - "apifn/*"
+  - "extfn/*"
+  - "extfn/examples/*"
+  - "datafn/client"
+  - "datafn/cli"
+  - "datafn/core"
+  - "datafn/docs"
+  - "datafn/extfn"
+  - "datafn/server"
+  - "datafn/svelte"
+  - "datafn/swift-bridge"
+  - "mcpfn/*"
+  - "probefn"
+  - "probefn/bare"
+  - "reviewfn/*"
+  - "mailfn/*"
+  - "mdfn/*"
+  - "mdfn/examples/*"
+  - "billfn/*"
+  - "filefn/*"
+  - "filefn/processing/container"
+  - "clifn/*"
+  - "devfn/*"
+  - "superconsole"
+  - "packages/*"
+  - "filefn/examples/full-demo/*"
+  - "filefn/examples/production/*"
+  - "plugfn/*"
+  - "sendfn/*"
+  - "langfn/docs"
+  - "memoryfn/docs"
+  - "memoryfn/bare"
+  - "secfn/core"
+  - "secfn/keys"
+  - "secfn/server"
+  - "secfn/runtime"
+  - "secfn/cli"
+  - "catchfn/docs"
+  - "iconfn/docs"
+  - "logfn/docs"
+  - "watchfn/docs"
+  - "watchfn/agents/browser"
+  - "watchfn/bare"
+  - "secfn/docs"
+
+nodeLinker: isolated
+hoist: false
+linkWorkspacePackages: deep
+preferWorkspacePackages: true
+
+# strictDepBuilds stops an install on a build script that is not listed here.
+allowBuilds:
+  '@carbon/charts': false
+  '@carbon/colors': false
+  '@carbon/utils-position': false
+  '@parcel/watcher': false
+  better-sqlite3: true
+  core-js: false
+  cpu-features: false
+  electron: false
+  esbuild: true
+  fsevents: false
+  koffi: true
+  msw: false
+  protobufjs: false
+  puppeteer: false
+  sharp: false
+  ssh2: false
+  svelte-preprocess: false
+  tesseract.js: false
+  workerd: true
+
+overrides:
+  "fast-uri": "3.1.9"
+  "nanoid": "3.3.18"
+  "vinxi>h3": "1.15.11"
+  "lodash-es": "4.18.1"
+  "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk"
+  "undici@7.14.0": "7.30.5"
+  "ws@8": "8.23.4"
+  "seroval": "1.9.9"
+  "seroval-plugins": "1.9.1"
+  "undici@6.21.3": "6.29.2"
+  "ioredis": "6.0.0"
+  # Build and consume the docs theme through the same workspace link.
+  "@searchfn/docs>@superfunctions/docs-theme": link:packages/docs-theme
+
+# Next.js uses the React types without declaring them. Without this it finds the root's version 19,
+# also in an app that uses the React 18 types.
+packageExtensions:
+  next:
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
+# 21n product scopes and packages published by the npm maintainer 21native.
+# These may be installed without the 24-hour wait, so list a scope or a name only
+# once 21native has published under it: add it together with its first release.
+minimumReleaseAgeExclude:
+  - '@21n/*'
+  - '@21native/*'
+  - '@apifn/*'
+  - '@authfn/*'
+  - '@billfn/*'
+  - '@cachefn/*'
+  - '@catchfn/*'
+  - '@chartfn/*'
+  - '@cifn/*'
+  - '@clifn/*'
+  - '@cmsfn/*'
+  - '@contentfn/*'
+  - '@datafn/*'
+  - '@devfn/*'
+  - '@diffpanel/*'
+  - '@docsfn/*'
+  - '@drawfn/*'
+  - '@extfn/*'
+  - '@filefn/*'
+  - '@flowfn/*'
+  - '@hostfn/*'
+  - '@iconfn/*'
+  - '@iterbar/*'
+  - '@logfn/*'
+  - '@mailfn/*'
+  - '@mcpfn/*'
+  - '@mdfn/*'
+  - '@memoryfn/*'
+  - '@memotron/*'
+  - '@nucleum/*'
+  - '@plugfn/*'
+  - '@pointron/*'
+  - '@probefn/*'
+  - '@recfn/*'
+  - '@searchfn/*'
+  - '@secfn/*'
+  - '@sendfn/*'
+  - '@stateplane/*'
+  - '@subset.dev/*'
+  - '@superfunctions/*'
+  - '@testfn/*'
+  - '@uifn/*'
+  - '@watchfn/*'
+  - authfn
+  - billfn
+  - browsefn
+  - catchfn
+  - chartfn
+  - cmsfn
+  - compfn
+  - conduct-backend
+  - conduct-cli
+  - deargather
+  - devfunction
+  - devroll
+  - diffpanel
+  - docsfn
+  - drawfn
+  - filefn
+  - flowfn
+  - hostfn
+  - iterbar
+  - langfn
+  - localfn
+  - mailfn
+  - memoryfn
+  - plugfn
+  - reviewfn
+  - searchfn
+  - secfn
+  - sendfn
+  - skillplane
+  - stateplane
+  - subset.dev
+  - superfunctions
+  - uifn
+  - userfn
+
+autoInstallPeers: false

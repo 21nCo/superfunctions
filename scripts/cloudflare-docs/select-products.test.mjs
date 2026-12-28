@@ -1,3 +1,4 @@
+import { pnpmPackageGraph, readPnpmLock } from "../workspace-lock.mjs";
 // A dev docs deployment covers every push since the last deployed one, so a waiting run can be replaced by a newer one.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -206,9 +207,9 @@ test("a copied package counts the dependencies it finds where it lands", () => {
 });
 
 test("every docs site's packages can be worked out from the lockfile", () => {
-  const lockfile = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../package-lock.json"), "utf8"));
+  const lockfile = pnpmPackageGraph(readPnpmLock(path.join(import.meta.dirname, "../..")));
   for (const product of existingProductIds()) {
     const used = sitePackages(lockfile, docsProducts[product].docsDir);
-    for (const at of [docsProducts[product].docsDir, "node_modules/turbo", "node_modules/wrangler"]) assert.ok(used.has(at), `${product}: ${at}`);
+    for (const at of [docsProducts[product].docsDir, lockfile.packages[""].targets.turbo, lockfile.packages[""].targets.wrangler]) assert.ok(used.has(at), `${product}: ${at}`);
   }
 });

@@ -22,6 +22,9 @@ const PACKAGES = [
 ];
 const RELEASE_FILES = [
   "package.json",
+  "pnpm-workspace.yaml",
+  "pnpm-lock.yaml",
+  ".pnpmfile.cjs",
   "release-packages.json",
   "superfunctions.owners.json",
   "scripts/owners.mjs",
@@ -35,7 +38,7 @@ const RELEASE_FILES = [
 // Git hook exports GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE: the isolated
 // install, the scratch repository and the packer's git lookup must not reach
 // the caller's checkout through them.
-const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(npm_|GIT_)/i.test(name)));
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(npm_|pnpm_|GIT_)/i.test(name)));
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
 function run(command, args, cwd, extraEnv = {}) {
@@ -67,7 +70,7 @@ try {
   for (const [packagePath, slug] of PACKAGES) {
     const cwd = path.join(isolatedRoot, packagePath);
     const { version } = JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8"));
-    // The workflow's install, under CI's lifecycle policy (npm ci
+    // The workflow's install, under CI's lifecycle policy (a frozen workspace install
     // --ignore-scripts, then a rebuild of the trusted esbuild binding only).
     run(npm, ["install", "--workspaces=false", "--package-lock=false", "--ignore-scripts", "--no-audit", "--no-fund"], cwd);
     run(npm, ["rebuild", "esbuild", "--workspaces=false"], cwd);

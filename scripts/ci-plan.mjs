@@ -24,6 +24,8 @@ const LOCKFILE = "package-lock.json";
 
 const JS_GLOBAL_PATTERNS = [
   /^package\.json$/,
+  /^pnpm-(?:lock|workspace)\.yaml$/,
+  /^\.pnpmfile\.cjs$/,
   /^turbo\.json$/,
   /^vitest\.config\.[cm]?[jt]s$/,
   /^tsconfig(?:\..+)?\.json$/,

@@ -126,15 +126,21 @@ jobs:
         if: '!inputs.channel_only'
         run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
 
+      - name: Set up pnpm
+        if: '!inputs.channel_only'
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       # The IconFn CLI builds from the core workspace. Its packed consumer uses both workspaces' locked tarballs offline.
       - name: Install locked IconFn dependencies
         if: "!inputs.channel_only && (steps.resolve.outputs.pkg_name == '@iconfn/core' || steps.resolve.outputs.pkg_name == '@iconfn/cli')"
-        run: npm ci --workspace @iconfn/core --workspace @iconfn/cli --include-workspace-root=false
+        run: pnpm install --frozen-lockfile --filter=@iconfn/core... --filter=@iconfn/cli...
 
       # The WatchFn packed consumer installs the locally built dependency tarballs.
       - name: Install locked WatchFn core dependencies
         if: "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@watchfn/core'"
-        run: npm ci --workspace @watchfn/core --workspace @superfunctions/observability --workspace @superfunctions/http --workspace @superfunctions/db --include-workspace-root=false
+        run: pnpm install --frozen-lockfile --filter=@watchfn/core... --filter=@superfunctions/observability... --filter=@superfunctions/http... --filter=@superfunctions/db...
 
       - name: Build WatchFn core workspace dependencies
         if: "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@watchfn/core'"

@@ -28,6 +28,7 @@ import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "n
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OwnersError, PUBLIC_MANIFEST, REPO_ROOT, createOwners, readManifest } from "./owners.mjs";
+import { createRequire } from "node:module";
 import { gitBinary } from "./verify-package-lockfiles.mjs";
 import { RELEASE_FILES, readPythonProjects, readReleaseEntries } from "./verify-owners.mjs";
 
@@ -239,7 +240,7 @@ export async function loadParsers() {
     try {
       return await import(specifier);
     } catch (error) {
-      throw new BoundaryError(`${specifier} is not installed (${error.code ?? error.message}); run npm ci before this check`);
+      throw new BoundaryError(`${specifier} is not installed (${error.code ?? error.message}); run pnpm install --frozen-lockfile before this check`);
     }
   };
   const [ts, svelte, parse5, markdown, mdxjs, mdxMarkdown] = await Promise.all([
@@ -1218,7 +1219,8 @@ function fnDependencyFindings({ files, publicPackages, publicPython, allowed, re
   const findings = [];
   const python = [];
   for (const file of files) {
-    const isManifest = path.posix.basename(file) === "package.json";
+    const isWorkspaceConfig = file === "pnpm-workspace.yaml";
+    const isManifest = path.posix.basename(file) === "package.json" || isWorkspaceConfig;
     const isPython = path.posix.extname(file).toLowerCase() === ".py";
     if (!isManifest && !isPython && !isSourceFile(file)) continue;
     const content = resolve(file);
@@ -1232,7 +1234,7 @@ function fnDependencyFindings({ files, publicPackages, publicPython, allowed, re
       continue;
     }
     if (isManifest) {
-      for (const { name, field } of dependencyNames(readJson(file))) {
+      for (const { name, field } of dependencyNames(isWorkspaceConfig ? { overrides: readWorkspaceConfig(content.absolute).overrides } : readJson(file))) {
         if (!isAllowed(name, file)) findings.push(finding(file, RULES.fnDependency, `${field} depends on ${notAllowed(name)}`));
       }
       continue;
@@ -1353,6 +1355,11 @@ function contentResolver(root, modes) {
  * Checks a checkout against the public boundary and returns its findings (empty when it passes).
  * @param {{ root?: string }} [options]
  */
+function readWorkspaceConfig(file) {
+  const { parse } = createRequire(import.meta.url)("yaml");
+  return parse(readFileSync(file, "utf8"));
+}
+
 export async function verifyPublicBoundary({ root = REPO_ROOT } = {}) {
   const parsed = await loadParsers();
   // Public semantics only: superfunctions.owners.next.json is never read here (tracked, it is an unlisted root file).
@@ -1370,7 +1377,18 @@ export async function verifyPublicBoundary({ root = REPO_ROOT } = {}) {
     }
   };
   const allowed = readAllowFile(root);
-  const patterns = workspacePatterns(readJson("package.json"));
+  const manifest = readJson("package.json");
+  const npmPatterns = workspacePatterns(manifest);
+  let patterns = npmPatterns;
+  if (manifest.packageManager?.startsWith("pnpm@") || modes.has("pnpm-workspace.yaml")) {
+    const content = resolve("pnpm-workspace.yaml");
+    if (!content?.absolute || content.problem) throw new BoundaryError("pnpm-workspace.yaml must be tracked and readable");
+    patterns = workspacePatterns({ workspaces: readWorkspaceConfig(content.absolute).packages });
+    const sorted = (patterns) => [...patterns].sort(compareStrings).join("\n");
+    if (sorted(patterns) !== sorted(npmPatterns)) {
+      throw new BoundaryError("pnpm-workspace.yaml packages must match package.json workspaces");
+    }
+  }
   const { findings: workspace, publicPackages } = workspaceFindings(owners.publicManifest, {
     directories: workspaceDirectories(patterns, files),
     linked: files.filter((file) => modes.get(file) === GITLINK || modes.get(file) === SYMLINK),

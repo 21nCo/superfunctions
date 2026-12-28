@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readPnpmLock } from './workspace-lock.mjs';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,8 +80,7 @@ export function classifyPhase14AdapterMutations({ source = '', normalizeCallback
 
 export function verifyPhase14AdapterKit() {
   const manifest = JSON.parse(readFileSync(path.join(adapterRoot, 'package.json'), 'utf8'));
-  const lock = JSON.parse(readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
-  const locked = lock.packages?.['uifn/adapter-kit'];
+  const locked = readPnpmLock(repoRoot).importers['uifn/adapter-kit'];
   const issues = scanAdapterKitSources(collectRuntimeSources(), primitiveNames());
   if (manifest.dependencies?.['@uifn/dom']) {
     issues.push({ code: 'UIFN_ADAPTER_BEHAVIOR_FORK', path: 'uifn/adapter-kit/package.json', message: 'Adapter-kit MUST NOT own or wrap DOM services.' });
@@ -88,8 +88,8 @@ export function verifyPhase14AdapterKit() {
   if (manifest.engines?.node !== '>=20 <25') {
     issues.push({ code: 'UIFN_PEER_RANGE_UNVERIFIED', path: 'uifn/adapter-kit/package.json', message: 'Adapter-kit Node engine range does not match the Phase 14 matrix.' });
   }
-  if (locked?.dependencies?.['@uifn/dom'] || locked?.dependencies?.['@uifn/core'] !== '0.0.1' || locked?.engines?.node !== '>=20 <25') {
-    issues.push({ code: 'UIFN_ADAPTER_BEHAVIOR_FORK', path: 'package-lock.json#/packages/uifn~1adapter-kit', message: 'Lockfile adapter-kit boundary is stale or owns DOM services.' });
+  if (locked?.dependencies?.['@uifn/dom'] || locked?.dependencies?.['@uifn/core']?.specifier !== '0.0.1') {
+    issues.push({ code: 'UIFN_ADAPTER_BEHAVIOR_FORK', path: 'pnpm-lock.yaml#/importers/uifn~1adapter-kit', message: 'Lockfile adapter-kit boundary is stale or owns DOM services.' });
   }
   const output = {
     ok: issues.length === 0,

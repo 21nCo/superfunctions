@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { readPnpmLock } from "./workspace-lock.mjs";
 import { FULL_RUN_JOB } from "./assert-release-ci.mjs";
 
 // A tiny, disposable Git fixture exercises the actual planner and its diff discovery.
@@ -860,12 +861,11 @@ test("a full selection of this repository tests every package in exactly one of 
   const rootFile = (file) => readFileSync(path.join(repo, file), "utf8");
   const { root, plan } = devfnFixture({ ...Object.fromEntries(manifests), "package.json": rootFile("package.json"), ...tested("brandnewfn/typescript") });
   try {
-    const outputs = plan("package-lock.json", { GITHUB_EVENT_NAME: "merge_group" });
+    const outputs = plan("pnpm-lock.yaml", { GITHUB_EVENT_NAME: "merge_group" });
     assert.equal(outputs.full_js, "true");
     const parts = JSON.parse(outputs.js_parts);
     assert.deepEqual(parts.map((part) => part.id), ["checks", "tests-1", "tests-2", "tests-3"]);
-    // npm's own list of the workspaces: the packages the lockfile links.
-    const linked = new Set(Object.values(JSON.parse(rootFile("package-lock.json")).packages).filter((entry) => entry.link).map((entry) => entry.resolved));
+    const linked = new Set(Object.keys(readPnpmLock(repo).importers));
     const withTests = manifests.filter(([, source]) => JSON.parse(source).scripts?.test).map(([file]) => path.dirname(file));
     const dirs = withTests.filter((dir) => linked.has(dir)).concat("brandnewfn/typescript");
     assert.ok(dirs.length > 200, String(dirs.length));
@@ -886,6 +886,10 @@ test("only a full selection of a pull request or a queue entry is split; every o
     for (const [event, file, mode, split] of [
       ["pull_request", "package-lock.json", "affected", true],
       ["merge_group", "package-lock.json", "affected", true],
+      ["pull_request", "pnpm-lock.yaml", "affected", true],
+      ["merge_group", "pnpm-lock.yaml", "affected", true],
+      ["pull_request", "pnpm-workspace.yaml", "affected", true],
+      ["pull_request", ".pnpmfile.cjs", "affected", true],
       ["pull_request", "uifn/core/package.json", "affected", false],
       ["merge_group", "uifn/core/package.json", "affected", false],
       ["push", "uifn/core/package.json", "full", false],
@@ -898,7 +902,7 @@ test("only a full selection of a pull request or a queue entry is split; every o
       const outputs = plan(file, { GITHUB_EVENT_NAME: event, CI_PLAN_MODE: mode });
       const parts = JSON.parse(outputs.js_parts);
       const why = `${event}: ${file} (${mode})`;
-      assert.equal(outputs.full_js, String(mode === "full" || file === "package-lock.json"), why);
+      assert.equal(outputs.full_js, String(mode === "full" || ["package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs"].includes(file)), why);
       if (split) {
         assert.deepEqual(parts.map((part) => part.name), ["checks", "tests 1", "tests 2", "tests 3"].map((name) => `JavaScript packages (${name})`), why);
         assert.deepEqual(parts.map((part) => [part.checks, part.tests]), [[true, false], [false, true], [false, true], [false, true]], why);

@@ -13,8 +13,9 @@ on:
       - "packages/db/**"
       - "packages/middleware/**"
       - "package.json"
-      - "package-lock.json"
-      - "scripts/ci-install-rollup-native.mjs"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - ".github/workflows/filefn-processing-container.yml"
   pull_request:
     branches: [dev, next, main]
@@ -28,8 +29,9 @@ on:
       - "packages/db/**"
       - "packages/middleware/**"
       - "package.json"
-      - "package-lock.json"
-      - "scripts/ci-install-rollup-native.mjs"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - ".github/workflows/filefn-processing-container.yml"
 
 permissions:

@@ -30,7 +30,9 @@
     "@probefn/mcp-server": "*",
     "@probefn/session-reporter": "*",
     "@probefn/storage": "*",
-    "@probefn/visual-baselines": "*"
+    "@probefn/visual-baselines": "*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "playwright": "1.65.2"
   },
   "type": "module"
 }

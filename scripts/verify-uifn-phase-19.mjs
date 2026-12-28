@@ -33,7 +33,7 @@ const matrixPath = path.join(root, 'uifn/.conduct/accessibility/phase-19/matrix.
 const defectPolicyPath = path.join(root, 'uifn/evidence/contracts/defect-policy.json');
 const ownershipPath = path.join(root, 'uifn/evidence/contracts/ownership.json');
 const defaultTrustPolicyPath = path.join(root, 'uifn/evidence/contracts/phase-19-trust-policy.json');
-const packageLockPath = path.join(root, 'package-lock.json');
+const packageLockPath = path.join(root, 'pnpm-lock.yaml');
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const fileHash = (absolute) => sha256(readFileSync(absolute));
 const readJson = (absolute) => JSON.parse(readFileSync(absolute, 'utf8'));

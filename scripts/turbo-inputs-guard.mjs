@@ -1065,7 +1065,7 @@ function parseArgs(argv) {
 
 export function runGuard(options) {
   if (!existsSync(options.turbo)) {
-    throw new Error(`Turbo is not installed at ${options.turbo}; run npm ci, or pass --turbo or TURBO_BIN`);
+    throw new Error(`Turbo is not installed at ${options.turbo}; run pnpm install --frozen-lockfile, or pass --turbo or TURBO_BIN`);
   }
   // Turbo matches no "$TURBO_ROOT$/…" input when it runs in a root reached through a symlink.
   const root = realpathSync(options.root);

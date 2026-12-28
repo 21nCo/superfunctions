@@ -1641,7 +1641,7 @@ test("--affected finds every file the check reads and nothing else, against the 
   };
   for (const file of ["datafn/core/src/index.ts", "scripts/other.mjs", "docs/package.json", "README.md", ".github/workflows/codeql.yml"]) assert.equal(change(file), "affected=false\n", file);
   // A new file beside a declared path can change what a reference resolves to.
-  for (const file of ["uifn/core/src/index.ts", "uifn/notes.md", "scripts/build-react.mjs", "scripts/build-react.ts", "config/tsconfig.json", "package.json", "package-lock.json", "release-packages.json", "scripts/verify-uifn-version-bump.mjs", "scripts/verify-uifn-version-bump.test.mjs", "scripts/verify-package-lockfiles.mjs", ".github/workflows/ci.yml", ".github/workflows/uifn-version-bump-retarget.yml"]) assert.equal(change(file), "affected=true\n", file);
+  for (const file of ["uifn/core/src/index.ts", "uifn/notes.md", "scripts/build-react.mjs", "scripts/build-react.ts", "config/tsconfig.json", "package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "release-packages.json", "scripts/verify-uifn-version-bump.mjs", "scripts/verify-uifn-version-bump.test.mjs", "scripts/verify-package-lockfiles.mjs", ".github/workflows/ci.yml", ".github/workflows/uifn-version-bump-retarget.yml"]) assert.equal(change(file), "affected=true\n", file);
   // An input whose declaration the head drops still counts: the base declares it.
   repo.git("checkout", "--quiet", "--detach", base);
   repo.git("rm", "--quiet", "scripts/build-react.mjs");

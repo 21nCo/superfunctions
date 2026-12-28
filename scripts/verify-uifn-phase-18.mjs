@@ -237,7 +237,7 @@ if (evidenceRoot && browser && ledger && story && docs) {
   const gitCommit = run('git', ['rev-parse', 'HEAD']).stdoutTail.trim().split('\n').at(-1);
   const gitDirty = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: root, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 }).stdout.trim().length > 0;
   const browserVersions = [...new Set((browser.matrix ?? []).map((cell) => `${cell.engine} ${cell.browserVersion}`))].sort().join(', ');
-  const packageLockPath = path.join(root, 'package-lock.json');
+  const packageLockPath = path.join(root, 'pnpm-lock.yaml');
   const total = (browser.counts?.browserAssertions ?? 0) + (ledger.counts?.rules ?? 0) + (ledger.counts?.mutations ?? 0);
   evidence = {
     schemaVersion: 1,

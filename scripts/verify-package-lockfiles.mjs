@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Root lock is the workspace install source of truth (.gitignore:
-// `**/package-lock.json` + `!/package-lock.json`). The ApiFn reusable workflow
-// owns a separate CLI install lock. Nested leftovers remain on `dev` until
+// The ApiFn reusable workflow owns a separate CLI install lock. Nested leftovers remain on `dev` until
 // #180 (botfn) and #183 (searchfn client) land.
 export const ALLOWED_PACKAGE_LOCKFILES = [
   "package-lock.json",
@@ -52,7 +50,13 @@ function fail(message) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const tracked = trackedPackageLockfiles();
-  if (!tracked.includes("package-lock.json")) {
+  const pnpm = existsSync("package.json") &&
+    JSON.parse(readFileSync("package.json", "utf8")).packageManager?.startsWith("pnpm@");
+  if (pnpm) {
+    const lockfile = execFileSync(gitBinary(), ["ls-files", "--", "pnpm-lock.yaml"], { encoding: "utf8" }).trim();
+    if (lockfile !== "pnpm-lock.yaml") fail("error: root pnpm-lock.yaml must stay tracked");
+    if (tracked.includes("package-lock.json")) fail("error: remove the former root package-lock.json");
+  } else if (!tracked.includes("package-lock.json")) {
     fail("error: root package-lock.json must stay tracked");
   }
   const extra = disallowedPackageLockfiles(tracked);
