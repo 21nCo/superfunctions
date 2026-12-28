@@ -523,6 +523,11 @@ describe("manifest validation", () => {
       ["an empty list", { "$.items[*]": [] }, "must list at least one field for at least one path"],
       ["a blank name", { "$.items[*]": [" "] }, "must contain simple, nonblank field names rather than paths"],
       ["a dotted name", { "$.items[*]": ["nested.id"] }, "must contain simple, nonblank field names rather than paths"],
+      ["no map", null as never, "must list at least one field for at least one path"],
+      ["a list with a hole", { "$.items[*]": new Array<string>(1) }, "must contain simple, nonblank field names rather than paths"],
+      ["a hole beside a name", { "$.items[*]": Object.assign(new Array<string>(2), { 0: "id" }) }, "must contain simple, nonblank field names rather than paths"],
+      ["a name that is no string", { "$.items[*]": [["id"] as never] }, "must contain simple, nonblank field names rather than paths"],
+      ["a bare name instead of a list", { "$.items[*]": "id" as never }, "must list at least one field for at least one path"],
       ["a repeated name", { "$.items[*]": ["id", "id"] }, "must contain unique field names for each path"],
     ])("rejects %s", (_name, lists, message) => {
       expect(issuesFor(lists)).toEqual([{ path, message }]);
@@ -534,7 +539,7 @@ describe("manifest validation", () => {
     ])("rejects the path %j, which does not resolve to an object", (target) => {
       expect(issuesFor({ [target]: ["id"] })).toEqual([{
         path,
-        message: "must use exact JSON paths that resolve through declared non-union properties and array wildcards to an object",
+        message: "must use exact JSON paths that resolve through declared properties and array wildcards to an object, without unions, anyOf, oneOf, or allOf",
       }]);
     });
 

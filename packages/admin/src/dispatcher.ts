@@ -124,6 +124,16 @@ function outwardAdminData<T>(data: T, entry: AdminRegistryOperation): T {
   return maskedAdminData(data, entry, entry.operation.redaction?.allowOutputFields);
 }
 
+/** The domain result a finished compensation keeps: only what a caller could have seen. */
+function outwardCompensationResult<T>(
+  result: AdminOperationResult<T>,
+  entry: AdminRegistryOperation | undefined,
+): AdminOperationResult<T> {
+  return entry?.operation.redaction?.allowOutputFields
+    ? { ...result, data: outwardAdminData(result.data, entry) }
+    : result;
+}
+
 function outwardAdminResult<T>(
   result: AdminResult<T>,
   entry: AdminRegistryOperation,
@@ -717,7 +727,11 @@ export class AdminDispatcher {
                     },
                     compensation: {
                       status: "completed" as const,
-                      domainResult: compensationDomainResponse as AdminOperationResult<T>,
+                      // Nothing is left to roll back, so the unlisted fields go too.
+                      domainResult: outwardCompensationResult(
+                        compensationDomainResponse as AdminOperationResult<T>,
+                        entry,
+                      ),
                       updatedAt: timestamp,
                     },
                   }
@@ -943,7 +957,12 @@ export class AdminDispatcher {
           status: "pending",
           updatedAt: completedAt,
         },
-        compensation: { ...compensation, status: "completed", updatedAt: completedAt },
+        compensation: {
+          ...compensation,
+          status: "completed",
+          domainResult: outwardCompensationResult(compensation.domainResult, entry),
+          updatedAt: completedAt,
+        },
       });
       if (terminalAuditWritten) {
         await this.idempotency.finalizeAudit(

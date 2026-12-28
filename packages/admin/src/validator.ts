@@ -111,7 +111,7 @@ function outputObjectSteps(schema: AdminJsonSchema, path: string): AdminJsonSche
 }
 
 /** Whether a valid result stays valid for the published schema once unlisted fields are dropped. */
-function outputStaysValid(steps: readonly AdminJsonSchema[], fields: readonly string[]): boolean {
+function outputStaysValid(steps: readonly AdminJsonSchema[], fields: readonly unknown[]): boolean {
   return (steps.at(-1)?.required ?? []).every((field) => fields.includes(field)) &&
     steps.every((step) => step.const === undefined && !step.enum && !step.uniqueItems);
 }
@@ -991,12 +991,15 @@ export function validateAdminCapabilityManifest(
       }
     }
     const allowOutputFields = operation.redaction?.allowOutputFields;
-    if (allowOutputFields) {
-      const lists = Object.entries(allowOutputFields);
+    if (allowOutputFields !== undefined) {
+      // Array.from turns a hole into undefined, which array callbacks would skip.
+      const lists = Object.entries(allowOutputFields ?? {}).map(
+        ([target, fields]) => [target, Array.isArray(fields) ? Array.from<unknown>(fields) : []] as const,
+      );
       const path = `$.operations[${index}].redaction.allowOutputFields`;
       if (lists.length === 0 || lists.some(([, fields]) => fields.length === 0))
         issues.push({ path, message: "must list at least one field for at least one path" });
-      if (lists.some(([, fields]) => fields.some((field) => !SIMPLE_FIELD_PATTERN.test(field))))
+      if (lists.some(([, fields]) => fields.some((field) => typeof field !== "string" || !SIMPLE_FIELD_PATTERN.test(field))))
         issues.push({ path, message: "must contain simple, nonblank field names rather than paths" });
       if (lists.some(([, fields]) => new Set(fields).size !== fields.length))
         issues.push({ path, message: "must contain unique field names for each path" });
@@ -1007,7 +1010,7 @@ export function validateAdminCapabilityManifest(
       if (resolved.some(({ steps }) => !steps))
         issues.push({
           path,
-          message: "must use exact JSON paths that resolve through declared non-union properties and array wildcards to an object",
+          message: "must use exact JSON paths that resolve through declared properties and array wildcards to an object, without unions, anyOf, oneOf, or allOf",
         });
       if (resolved.some(({ steps, fields }) => steps && !outputStaysValid(steps, fields)))
         issues.push({

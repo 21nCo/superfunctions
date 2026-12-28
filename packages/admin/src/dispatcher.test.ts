@@ -1346,11 +1346,10 @@ describe("AdminDispatcher", () => {
         .toMatchObject({ ok: false, error: { code: "internal" } });
     });
 
-    it("gives a compensator the unlisted fields at once and on a retry, and callers none of them", async () => {
+    const rollback = () => {
       const store = new MemoryAdminIdempotencyStore();
       const complete = vi.spyOn(store, "complete");
-      const compensate = vi.fn(async (_request: { result: unknown }) => undefined)
-        .mockRejectedValueOnce(new Error("transient compensation failure"));
+      const compensate = vi.fn(async (_request: { result: unknown }) => undefined);
       const adapter = scanAdapter({ outputFields: ["label"], allowOutputFields }, async () => hostData());
       const dispatcher = createAdminDispatcher({
         registry: createAdminRegistry({
@@ -1370,6 +1369,12 @@ describe("AdminDispatcher", () => {
         input: {},
         context: context({ actor: { id: "user_1", permissions: [operationId] }, idempotencyKey: "scan-1" }),
       });
+      return { complete, compensate, dispatch };
+    };
+
+    it("gives a compensator the unlisted fields at once and on a retry, and callers none of them", async () => {
+      const { complete, compensate, dispatch } = rollback();
+      compensate.mockRejectedValueOnce(new Error("transient compensation failure"));
 
       const results = [await dispatch(), await dispatch(), await dispatch()];
 
@@ -1381,6 +1386,21 @@ describe("AdminDispatcher", () => {
       }
       expect(complete.mock.calls[0]![1].result).toHaveProperty("data", listedData);
       expect(JSON.stringify([results, complete.mock.calls.map(([, record]) => record.result)])).not.toContain("raw-");
+    });
+
+    it.each([
+      ["at once", 0],
+      ["on a retry", 1],
+    ])("keeps no unlisted field in the store after a rollback that succeeds %s", async (_name, failures) => {
+      const { complete, compensate, dispatch } = rollback();
+      if (failures) compensate.mockRejectedValueOnce(new Error("transient compensation failure"));
+
+      for (let attempt = 0; attempt <= failures; attempt += 1) await dispatch();
+
+      const compensations = complete.mock.calls.flatMap(([, record]) => record.compensation ?? []);
+      expect(compensations.map(({ status }) => status)).toEqual(failures ? ["failed", "completed"] : ["completed"]);
+      if (failures) expect(compensations[0]).toHaveProperty("domainResult.data.findings[0].match", "raw-match");
+      expect(compensations.at(-1)).toHaveProperty("domainResult.data", listedData);
     });
 
     it("leaves error details unchanged", async () => {
