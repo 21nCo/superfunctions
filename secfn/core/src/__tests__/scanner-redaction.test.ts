@@ -215,6 +215,28 @@ it.each([
   ].join("\n"));
 });
 
+const longPrivateKeyLabel = `${"EXAMPLE ".repeat(9)}PRIVATE KEY`;
+
+it.each([
+  { order: "long then standard", first: longPrivateKeyLabel, second: "RSA PRIVATE KEY" },
+  { order: "standard then long", first: "RSA PRIVATE KEY", second: longPrivateKeyLabel },
+])("masks blocks with shared footer and header dashes ($order)", ({ first, second }) => {
+  const input = [
+    `-----BEGIN ${first}-----`,
+    "test-first-key-body",
+    `-----END ${first}-----BEGIN ${second}-----`,
+    "test-next-key-body",
+    `-----END ${second}-----`,
+  ].join("\n");
+  expect(redactPrivateKeyBlocks(`${input}\nsafe-after-keys`)).toBe(
+    `${Array<string>(5).fill("[redacted]").join("\n")}\nsafe-after-keys`,
+  );
+
+  const findings = createSecurityScanner().scanContent(`${input}\ntoken=${accepted}`, target);
+  const neighboringFinding = findings.find((finding) => finding.ruleId === "secret.generic_api_key");
+  expect(neighboringFinding?.context).toBe("[redacted]\n[redacted]\n[redacted]");
+});
+
 describe("directory scanning", () => {
   it("includes dotfiles and dot folders but keeps default exclusions", async () => {
     const root = await mkdtemp(join(tmpdir(), "secfn-scanner-redaction-"));

@@ -76,16 +76,16 @@ function privateKeySpans(content: string): Span[] {
       start = marker.index;
       label = markerLabel;
       depth = 1;
-    } else if (markerLabel === label) {
-      depth += kind === "BEGIN" ? 1 : -1;
-      if (depth === 0) {
-        spans.push([start, armor.lastIndex]);
-        label = undefined;
-      }
-    } else {
-      // An ignored marker's trailing dashes may begin the next marker.
-      armor.lastIndex -= 5;
+      continue;
     }
+    if (markerLabel === label) {
+      depth += kind === "BEGIN" ? 1 : -1;
+      if (depth !== 0) continue;
+      spans.push([start, armor.lastIndex]);
+      label = undefined;
+    }
+    // A closing footer or ignored marker can share its dashes with the next header.
+    armor.lastIndex -= 5;
   }
   if (label !== undefined) spans.push([start, content.length]);
   return spans;
