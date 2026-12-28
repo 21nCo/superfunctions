@@ -18,7 +18,7 @@ import { createGrantsService, type GrantsService } from './authz/grants.service.
 import { createGrantsRoutes } from './authz/grants.routes.js';
 import { createSharesService, type ShareLinkOptions, type SharesService } from './shares/service.js';
 import { createSharesRoutes } from './shares/routes.js';
-import { createProcessingService, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
+import { createProcessingService, triggerFileProcessing, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
 import { createProcessingRoutes } from './processing/routes.js';
 import { bindProcessingJobs } from './processing/job-handler.js';
 import { createPolicyRoutes } from './policies.routes.js';
@@ -544,7 +544,7 @@ function startFileFn(
         attachClientArtifact: processingService.attachClientArtifact.bind(processingService),
         backfillMissingRenders: processingService.backfillMissingRenders.bind(processingService),
         async triggerProcessingForFile(fileId, ctx, versionId, options) {
-          return processingService.triggerProcessingForFile(fileId, ctx, versionId, options?.force === true);
+          return triggerFileProcessing(processingService, fileId, ctx, versionId, options?.force === true);
         },
       },
       policies: policyRegistry,

@@ -58,7 +58,8 @@ export interface UploadSessionServiceConfig {
   quota?: QuotaProvider;
   dedup?: DeduplicationService;
   fileWriteChecker?: FileWriteAuthChecker;
-  processingService?: ProcessingService;
+  /** Needs only `triggerProcessing`, which each completed upload calls. */
+  processingService?: Pick<ProcessingService, 'triggerProcessing'>;
   namespace?: string;
   defaultChunkSizeBytes?: number;
   uploadSessionTtlSeconds?: number;

@@ -380,21 +380,60 @@ type StoredTrigger = (
   binding: RunBinding,
 ) => Promise<{ enqueued: boolean; jobId?: string }>;
 
-/** The internal trigger of each service made here. A host's own service, or a wrapped copy of one, has none. */
-const storedTriggers = new WeakMap<object, StoredTrigger>();
+type FileTrigger = (
+  fileId: string,
+  ctx: FileProviderContext,
+  versionId?: string,
+  force?: boolean,
+  routeContext?: FileProviderContext,
+) => Promise<{ enqueued: boolean; jobId?: string }>;
+
+/** The internal triggers of each service made here. A host's own service, or a wrapped copy of one, has none. */
+const storedTriggers = new WeakMap<object, { stored: StoredTrigger; forFile: FileTrigger }>();
 
 /**
  * Triggers processing for an upload, which already has the authorized
  * version's marks. A host's own service gets its public `triggerProcessing`.
  */
 export function triggerStoredProcessing(
-  service: ProcessingService,
+  service: Pick<ProcessingService, 'triggerProcessing'>,
   input: ProcessingTriggerInput,
   ctx: FileProviderContext,
   binding: RunBinding,
 ): Promise<{ enqueued: boolean; jobId?: string }> {
-  const trigger = storedTriggers.get(service);
-  return trigger ? trigger(input, ctx, binding) : service.triggerProcessing(input, ctx);
+  const triggers = storedTriggers.get(service);
+  return triggers ? triggers.stored(input, ctx, binding) : service.triggerProcessing(input, ctx);
+}
+
+/**
+ * Authorizes the caller and triggers processing of a stored version, bound to
+ * its marks. A host's own service does both through its public methods. The
+ * HTTP route passes its write context as `routeContext`, which also keeps its
+ * guest restriction.
+ */
+export async function triggerFileProcessing(
+  service: Pick<ProcessingService, 'triggerProcessing' | 'getReadableVersionForFile' | 'getWritableVersionForFile'>,
+  ...[fileId, ctx, versionId, force = false, routeContext]: Parameters<FileTrigger>
+): Promise<{ enqueued: boolean; jobId?: string }> {
+  const triggers = storedTriggers.get(service);
+  if (triggers) return triggers.forFile(fileId, ctx, versionId, force, routeContext);
+  const { file, version } = force
+    ? await service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
+    : await service.getReadableVersionForFile(fileId, ctx, versionId);
+  return service.triggerProcessing(fileTriggerInput(file, version, ctx, force), ctx);
+}
+
+function fileTriggerInput(file: FileRecord, version: FileVersionRecord, ctx: FileProviderContext, force: boolean): ProcessingTriggerInput {
+  return {
+    fileId: file.fileId,
+    versionId: version.versionId,
+    storageKey: version.storageKey,
+    mimeType: version.mimeType,
+    size: version.size,
+    fileName: file.name,
+    tenantId: file.tenantId ?? ctx.tenantId,
+    force,
+  };
 }
 
 /**
@@ -2031,6 +2070,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return dropDeletedVersion();
     }
     await retireSettledRecords(input, writes);
+    // The version may have been deleted meanwhile; its IDs may name another file now.
+    if (!(await findCurrent())) {
+      return dropDeletedVersion();
+    }
 
     if (processingErrors.length > 0) {
       return { status: 'retry', errors: processingErrors };
@@ -2155,6 +2198,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     // The checks inside a failed write may not have run.
     if (isCurrent && !(await isCurrent())) return dropped();
     await retireSettledRecords(input, writes);
+    // No event for a version deleted meanwhile: its IDs may name another file now.
+    if (isCurrent && !(await isCurrent())) return dropped();
     // Artifacts written before a failed write still count.
     const artifactsCreated = writes.artifactsRecorded;
 
@@ -2242,6 +2287,14 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return { enqueued: false };
   }
 
+  const triggerForFile: FileTrigger = async (fileId, ctx, versionId, force = false, routeContext) => {
+    const file = force
+      ? await requireWritableFile(fileId, routeContext ?? ctx)
+      : await requireReadableFile(fileId, ctx, routeContext === undefined);
+    const version = await getVersionChecked(file, versionId || file.currentVersionId);
+    return scheduleProcessing(fileTriggerInput(file, version, ctx, force), ctx, fileVersionGeneration(file, version));
+  };
+
   const service = {
     isEnabled(): boolean {
       return enabled && processors.length > 0;
@@ -2266,30 +2319,6 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       // Read before anything is deferred, so the run never binds to a file imported meanwhile.
       const found = await findVersion(input.fileId, input.versionId);
       return scheduleProcessing(input, ctx, found ? fileVersionGeneration(found.file, found.version) : 'unstored');
-    },
-
-    async triggerProcessingForFile(
-      fileId: string,
-      ctx: FileProviderContext,
-      versionId?: string,
-      force = false,
-      routeContext?: FileProviderContext,
-    ) {
-      // The HTTP route preserves its guest restriction and passes its separate write context.
-      const file = force
-        ? await requireWritableFile(fileId, routeContext ?? ctx)
-        : await requireReadableFile(fileId, ctx, routeContext === undefined);
-      const version = await getVersionChecked(file, versionId || file.currentVersionId);
-      return scheduleProcessing({
-        fileId,
-        versionId: version.versionId,
-        storageKey: version.storageKey,
-        mimeType: version.mimeType,
-        size: version.size,
-        fileName: file.name,
-        tenantId: file.tenantId ?? ctx.tenantId,
-        force,
-      }, ctx, fileVersionGeneration(file, version));
     },
 
     /**
@@ -2832,7 +2861,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
     },
   };
-  storedTriggers.set(service, scheduleProcessing);
+  storedTriggers.set(service, { stored: scheduleProcessing, forFile: triggerForFile });
   return service;
 }
 

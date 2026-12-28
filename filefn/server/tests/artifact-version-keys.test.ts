@@ -1,5 +1,5 @@
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isGeneratedArtifactKey,
   refusedProcessorKeyReason,
@@ -11,9 +11,11 @@ import {
   createEventEmitter,
   createFileFn,
   createProcessingJobHandler,
+  createProcessingRoutes,
   createProcessingService,
   type ArtifactOwner,
   type FileArtifactRecord,
+  type ProcessingService,
   type Processor,
   type ProcessorInput,
 } from '../src/index.js';
@@ -826,16 +828,21 @@ describe('runs without a queue of files FileFn stores', () => {
 });
 
 describe('runs that a delete, an import or an upgrade overtakes', () => {
+  const failing: Processor = {
+    name: 'failing', supportedMimeTypes: ['*/*'], process: async () => ({ success: false, error: 'example failure' }),
+  };
+
   /** An app with one processor, a queue-less host on the same data whose runs wait in `scheduled`, and its events. */
-  function overtaken() {
-    const app = setup(proposing('stamp', () => ['out/a.txt'], () => 'ocr-text'));
+  function overtaken(...earlier: Processor[]) {
+    const processors = [...earlier, proposing('stamp', () => ['out/a.txt'], () => 'ocr-text')];
+    const app = setup(...processors);
     const events = createEventEmitter();
     const seen: string[] = [];
     for (const event of ['processing.completed', 'processing.failed'] as const) events.on(event, () => { seen.push(event); });
     const scheduled: (() => Promise<unknown>)[] = [];
     const host = createProcessingService({
       db: app.database, storage: app.storage, events, namespace: NAMESPACE,
-      processors: [proposing('stamp', () => ['out/a.txt'], () => 'ocr-text')],
+      processors,
       background: { schedule: (task) => { scheduled.push(task); }, track: () => {} },
     });
     const trigger = (ids: { fileId: string; versionId: string }) => host.triggerProcessing({
@@ -927,6 +934,37 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     expect((await rows('filefn.displaced-object')).map((row) => row.storageKey)).toEqual(expect.arrayContaining(app.generated()));
   });
 
+  it.each([
+    ['without a queue', 'every processor succeeded', []],
+    ['without a queue', 'one processor failed', [failing]],
+    ['from a queue', 'every processor succeeded', []],
+    ['from a queue', 'one processor failed', [failing]],
+  ] as const)('reports nothing for a run %s when %s and its file is replaced while its records are removed', async (mode, _result, earlier) => {
+    const { app, host, seen, scheduled, trigger } = overtaken(...earlier);
+    const source = await app.source(alice, 'src/one.txt');
+    const job = mode === 'from a queue' ? await app.enqueue(alice, source) : await trigger(source);
+    const { database } = app;
+    const remove = database.delete.bind(database);
+    let replaced = false;
+    database.delete = (async (params: Parameters<typeof remove>[0]) => {
+      if (params.model === 'fileArtifacts' && !replaced) {
+        replaced = true;
+        await app.deleteFile(alice, source);
+        expect(await app.source(bob, 'src/one.txt')).toEqual(source);
+      }
+      return remove(params);
+    }) as typeof database.delete;
+    if (mode === 'from a queue') {
+      expect(await host.processJob(job, { attempts: 1, finalAttempt: true })).toEqual({ status: 'dropped', reason: 'version-deleted' });
+    } else {
+      await scheduled[0]();
+    }
+
+    expect(replaced).toBe(true);
+    expect(seen).toEqual([]);
+    expect(await app.processing.listArtifactsForFile(source.fileId, bob)).toEqual([]);
+  });
+
   it('reports a job queued without marks for a marked version as failed, and still runs one for an unmarked version', async () => {
     const { app, host, seen, rows } = overtaken();
     const source = await app.source(alice, 'src/one.txt');
@@ -1007,6 +1045,21 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     // The service's own trigger holds the run to the upload's marks.
     await scheduled[0]();
     expect(app.generated()).toEqual([]);
+  });
+
+  it.each([false, true])('serves the process route from a host-made service with the published methods (force: %s)', async (force) => {
+    const { app, host } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    const triggerProcessing = vi.fn(async () => ({ enqueued: true, jobId: 'job-example' }));
+    const own: ProcessingService = { ...host, triggerProcessing };
+    const routes = createProcessingRoutes({ service: own, auth: { resolveSession: async () => alice } });
+    const request = new Request('https://files.example.test/process', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force }),
+    });
+    const response = await routes.triggerProcessing(request, source.fileId);
+
+    expect(await response.json()).toMatchObject({ data: { processing: { enqueued: true, jobId: 'job-example' } } });
+    expect(triggerProcessing).toHaveBeenCalledWith(expect.objectContaining({ ...source, force }), expect.objectContaining(alice));
   });
 
   it('processes the current version when the version ID is empty', async () => {
