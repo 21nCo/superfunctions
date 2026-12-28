@@ -19,6 +19,9 @@ import {
 } from "./script-worker-protocol.js";
 import { getScriptWorkerUrl } from "./script-worker-url.js";
 
+/** Node fires a timer with a longer delay after 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 const COOKIE_MUTATORS = new Set<keyof CookieJar>(["set", "delete", "clear", "storeFromResponse"]);
 const COOKIE_METHODS = new Set<keyof CookieJar>([...COOKIE_MUTATORS, "get", "getCookieHeader", "toJSON"]);
 
@@ -164,12 +167,14 @@ export async function runScriptWorker(
           }
         }
       });
-      worker.once("messageerror", reject);
+      // A test failure that reaches the host after the deadline is a timeout, like every other late outcome.
+      const fail = (error: Error) => (isTest && performance.now() >= deadline ? timeOut() : reject(error));
+      worker.once("messageerror", fail);
       worker.once("error", (error: NodeJS.ErrnoException) => {
         // Unawaited work can leave the refusal unhandled, which ends the worker. Any other error is a script failure.
         // Errors travel on their own port, so this one can arrive before the result; exit follows both.
         if (!isTest && error?.code === LATE_COOKIE_CALL.code) endedByRefusal = true;
-        else reject(error);
+        else fail(error);
       });
       worker.once("exit", (exitCode) => {
         // A natural exit lets Node deliver the worker's standard output.
@@ -237,6 +242,7 @@ export async function executeCollectionTestScript(
     if (typeof status !== "number" || typeof responseTime !== "number" || !Number.isFinite(timeoutMs)) {
       throw new TypeError("Invalid test script response metadata or timeout");
     }
+    if (timeoutMs > MAX_TIMER_DELAY_MS) throw new RangeError(`Test script timeout exceeds ${MAX_TIMER_DELAY_MS}ms`);
     const workerThreads = await import("node:worker_threads").catch(() => undefined);
     if (typeof workerThreads?.Worker !== "function") throw new Error("Collection test scripts require worker threads");
     const { decodeAssertionFrame } = await import("./assertion-transport.js");

@@ -173,6 +173,38 @@ it.each([
   expect(options.assertionResults).toEqual([{ name: "script execution", passed: false, error: message }]);
 });
 
+it.each(["error", "messageerror"])("reports a timeout when the worker's native %s event arrives after the deadline", async (lateEvent) => {
+  const timeoutMs = 60_000;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { emit } = Worker.prototype;
+  vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event, ...args) {
+    if (event === "online") {
+      now = timeoutMs;
+      Reflect.apply(emit, this, [lateEvent, new Error("late worker failure")]);
+    }
+    return Reflect.apply(emit, this, [event, ...args]);
+  });
+  const options = { ...scriptOptions("await null;"), timeoutMs };
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({
+    error: { message: `Test script failed: Script execution timed out after ${timeoutMs}ms` },
+  });
+});
+
+it("rejects a timeout longer than a timer can wait and accepts the longest one", async () => {
+  const longestDelay = 2_147_483_647;
+  const options = scriptOptions("await null; expect(1).to.equal(1);");
+  options.timeoutMs = longestDelay + 1;
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({
+    error: { message: `Test script failed: Test script timeout exceeds ${longestDelay}ms` },
+  });
+  options.timeoutMs = longestDelay;
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({});
+  expect(options.assertionResults.at(-1)).toEqual({ name: "assertion 1", passed: true });
+});
+
 it("terminates a script that keeps running after it yields", async () => {
   const terminate = vi.spyOn(Worker.prototype, "terminate");
   const options = scriptOptions("await null; while (true) {}");
