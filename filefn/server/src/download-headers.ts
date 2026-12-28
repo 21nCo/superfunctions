@@ -337,7 +337,7 @@ export function createFileDownloads(config: {
     },
     async getDownloadStream(fileId, versionId, ctx) {
       const version = await resolveVersion(fileId, versionId, ctx);
-      if (!storage.openDownloadStream) {
+      if (!storage.openDownloadStream || version.capabilities.proxyStreamingDownload === false) {
         throw new Error('Storage adapter does not support streaming');
       }
       const stream = await storage.openDownloadStream({ key: version.storageKey, target: version.target });

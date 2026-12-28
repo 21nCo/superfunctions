@@ -58,9 +58,8 @@ describe('download mount over FileFn services', () => {
   }
 
   it.each([false, true])("keeps a signer URL that equals FileFn's proxy path (headers: %s)", async (withHeaders) => {
-    const url = '/proxy/files/f1/download';
     const headers = withHeaders ? { 'x-storage-auth': 'test-header-credential' } : undefined;
-    const signDownloadUrl = vi.fn(async (_input: { key: string }) => ({ url, headers }));
+    const signDownloadUrl = vi.fn<NonNullable<StorageAdapter['signDownloadUrl']>>();
     const { files, file, asHtml } = await uploadHtml({ capabilities: { signedDownloadUrls: true }, signDownloadUrl });
     const latest = await uploadText(asHtml, OWNER, 'fixture.html', secondText, 'docs', { fileId: file.fileId });
     const peer = { principalId: 'peer', tenantId: OWNER.tenantId };
@@ -74,6 +73,10 @@ describe('download mount over FileFn services', () => {
     ] as const) {
       const binding = { fileId: file.fileId, versionId: expected };
       const stored = await asHtml.services.files.getFile(file.fileId, peer, expected);
+      const url = requested === undefined
+        ? `/proxy/files/${file.fileId}/download`
+        : `/proxy/files/${file.fileId}/versions/${requested}/download`;
+      signDownloadUrl.mockResolvedValueOnce({ url, headers });
       expect(await files.getVersion(file.fileId, requested, peer)).toEqual({ ...binding, canStream: true });
       expect(await files.getDownloadUrl(file.fileId, requested, peer)).toEqual({
         source: 'signed', ...binding, url, headers,
@@ -111,9 +114,11 @@ describe('download mount over FileFn services', () => {
   });
 
   it.each([
-    ['files', 'fileId'],
-    ['fileVersions', 'versionId'],
-  ] as const)('rejects mismatched IDs returned by the %s lookup', async (model, field) => {
+    { name: 'mismatched readable file ID', model: 'files', field: 'fileId', id: 'different-id', caller: OWNER },
+    { name: 'mismatched unreadable file ID', model: 'files', field: 'fileId', id: 'different-id', caller: STRANGER },
+    { name: 'mismatched version ID', model: 'fileVersions', field: 'versionId', id: 'different-id', caller: OWNER },
+    { name: 'explicit empty version ID', model: 'fileVersions', field: 'versionId', id: '', caller: OWNER },
+  ] as const)('returns 404 for a $name', async ({ model, field, id, caller }) => {
     const signDownloadUrl = vi.fn(async () => ({ url: 'https://storage.example.test/download' }));
     const openDownloadStream = vi.fn(async () => new ReadableStream());
     const { files, file, database } = await uploadHtml({
@@ -127,10 +132,10 @@ describe('download mount over FileFn services', () => {
       where: [{ field, operator: 'eq', value: file[field] }],
     } : query);
 
-    const requested = { fileId: file.fileId, versionId: file.versionId, [field]: 'different-id' };
-    await expect.soft(files.getVersion(requested.fileId, requested.versionId, OWNER)).rejects.toMatchObject({ status: 404 });
-    await expect.soft(files.getDownloadUrl(requested.fileId, requested.versionId, OWNER)).rejects.toMatchObject({ status: 404 });
-    await expect.soft(files.getDownloadStream(requested.fileId, requested.versionId, OWNER)).rejects.toMatchObject({ status: 404 });
+    const requested = { fileId: file.fileId, versionId: file.versionId, [field]: id };
+    await expect.soft(files.getVersion(requested.fileId, requested.versionId, caller)).rejects.toMatchObject({ status: 404 });
+    await expect.soft(files.getDownloadUrl(requested.fileId, requested.versionId, caller)).rejects.toMatchObject({ status: 404 });
+    await expect.soft(files.getDownloadStream(requested.fileId, requested.versionId, caller)).rejects.toMatchObject({ status: 404 });
     expect(signDownloadUrl).not.toHaveBeenCalled();
     expect(openDownloadStream).not.toHaveBeenCalled();
   });
@@ -160,9 +165,10 @@ describe('download mount over FileFn services', () => {
 
   it('judges streaming by the storage target that holds the file', async () => {
     const signDownloadUrl = vi.fn(async () => ({ url: 'https://storage.example.test/download' }));
+    const openDownloadStream = vi.fn(async () => new ReadableStream());
     const { files, file } = await uploadHtml({
       capabilities: { signedDownloadUrls: true, proxyStreamingDownload: false },
-      openDownloadStream: undefined,
+      openDownloadStream,
       signDownloadUrl,
     });
     expect(await files.getVersion(file.fileId, file.versionId, OWNER)).toEqual({
@@ -171,6 +177,9 @@ describe('download mount over FileFn services', () => {
     expect(await files.getDownloadUrl(file.fileId, file.versionId, OWNER)).toMatchObject({
       source: 'signed', fileId: file.fileId, versionId: file.versionId,
     });
+    await expect(files.getDownloadStream(file.fileId, file.versionId, OWNER))
+      .rejects.toThrow('Storage adapter does not support streaming');
+    expect(openDownloadStream).not.toHaveBeenCalled();
   });
 
   it('uses the replacement version’s recorded target and reads the file once for a current stream', async () => {
