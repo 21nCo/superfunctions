@@ -10,6 +10,7 @@ import {
   type ApiKeyQuota,
   type ApiKeyQuotaOptions
 } from '../core/api-key-quota-admission.js';
+import { createAuthFnGatewayKeyAdmission } from '../core/gateway-key-admission.js';
 import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, verifyApiKey, type ApiKeyAdmission, type VerifiedApiKey } from '../core/api-keys.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import { postApiKeyVerification } from './api-key-helpers.js';
@@ -64,10 +65,10 @@ async function serve(step: ApiKeyAdmission, cache = false) {
     ...context, config,
     check: (secret: string) => context.verify(secret, config),
     async post(secret: string) {
-      const { status, body } = await postApiKeyVerification(
+      const { status, body, text } = await postApiKeyVerification(
         config, { authorization: `Bearer ${context.rootSecret}` }, JSON.stringify({ secret })
       );
-      return { status, code: body.data?.code ?? body.error?.code ?? body.code };
+      return { status, code: body.data?.code ?? body.error?.code ?? body.code, text };
     }
   };
 }
@@ -166,7 +167,7 @@ describe.each([false, true])('the quota step with the verification cache %s', (c
       expect(await check(secret)).toBe('allowed');
       expect(env.calls).toHaveBeenCalledTimes(count);
     }
-    expect(await post(secret)).toEqual({ status: 200, code: 'allowed' });
+    expect(await post(secret)).toMatchObject({ status: 200, code: 'allowed' });
     expect(env.calls).toHaveBeenCalledTimes(4);
     expect(await meters()).toEqual(before);
   });
@@ -178,7 +179,7 @@ describe.each([false, true])('the quota step with the verification cache %s', (c
     await env.entitle('other', bob.id);
     const [entitled, without] = [await issue(ada.id), await issue(bob.id)];
     expect(await check(without.secret)).toBe('usage_exceeded');
-    expect(await post(without.secret)).toEqual({ status: 200, code: 'usage_exceeded' });
+    expect(await post(without.secret)).toMatchObject({ status: 200, code: 'usage_exceeded' });
     expect(await check(entitled.secret)).toBe('allowed');
     env.to('2026-11-16T00:00:00.000Z');
     expect(await check(entitled.secret)).toBe('usage_exceeded');
@@ -229,7 +230,10 @@ describe('a quota decision that is missing', () => {
     const { issue, config, root, post } = await serve(createApiKeyQuotaAdmission(options), true);
     const { secret } = await issue(userId);
     await expect(verifyApiKey(config, root, secret, { now })).rejects.toMatchObject(SERVICE_ERROR);
-    expect(await post(secret)).toEqual({ status: 500, code: 'AUTHFN_INTERNAL_ERROR' });
+    const answered = await post(secret);
+    expect(answered).toMatchObject({ status: 500, code: 'AUTHFN_INTERNAL_ERROR' });
+    expect(answered.text).toContain(SERVICE_ERROR.message);
+    expect(answered.text).not.toMatch(/test (failure|conflict)|test_unknown|quota|subject|billfn/i);
   }
 
   it.each<Partial<ApiKeyQuota>>([
@@ -295,6 +299,7 @@ describe('a quota decision that is missing', () => {
     ['a subject function that returns nothing', { subject: (() => undefined) as never }],
     ['a subject that names nobody', { subject: () => ({}) }],
     ['a blank tenant beside a user', { subject: () => ({ tenantId: ' ', principalId: 'test-owner' }) }],
+    ['a tenant that was not found, beside a user', { subject: () => ({ tenantId: undefined, principalId: 'test-owner' }) }],
     ['a tenant that is null', { subject: () => ({ tenantId: null as never, principalId: 'test-owner' }) }],
     ['a subject function that returns null', { subject: () => null }],
     ['a subject function that throws', { subject: async () => { throw new Error('test failure'); } }]
@@ -337,6 +342,94 @@ describe('a quota decision that is missing', () => {
   ])('refuses to make a step with a wrong %s', (option, options) => {
     expect(() => createApiKeyQuotaAdmission(options as ApiKeyQuotaOptions))
       .toThrow(expect.objectContaining({ code: 'AUTHFN_CONFIG_INVALID', details: expect.objectContaining({ option }) }));
+  });
+});
+
+describe('options and functions of the host', () => {
+  /** Two owners and a tenant: only the first owner has a quota. */
+  async function payers() {
+    const env = billing();
+    const context = await serve(() => ({ code: 'admitted' }));
+    await env.entitle('monthly', context.ada.id);
+    const { secret } = await context.issue(context.ada.id);
+    const check = (options: ApiKeyQuotaOptions) =>
+      context.verify(secret, { ...context.config, apiKeyAdmission: createApiKeyQuotaAdmission(options) })
+        .catch((error: { code: string }) => error.code);
+    return { ...context, env, check };
+  }
+
+  it.each<[string, string, () => ReturnType<NonNullable<ApiKeyQuotaOptions['subject']>>]>([
+    ['names a tenant without a quota', 'usage_exceeded', () => ({ tenantId: 'test-tenant' })],
+    ['returns null', SERVICE_ERROR.code, () => null],
+    ['throws', SERVICE_ERROR.code, () => { throw new Error('test failure'); }]
+  ])('uses a subject that is a class method and %s, never the owner', async (_name, code, answer) => {
+    const { env, check } = await payers();
+    class Options {
+      billing = env.billfn;
+      resource = resource;
+      #answer = answer;
+      subject() { return this.#answer(); }
+    }
+    expect(await check(new Options())).toBe(code);
+    expect(env.calls.mock.calls.filter(([asked]) => asked.subject.principalId)).toEqual([]);
+  });
+
+  it('takes options from getters and methods, and a BillFn object that needs its this', async () => {
+    const { env, ada, check } = await payers();
+    class Source {
+      #billfn = env.billfn;
+      getUsageQuota(input: Parameters<ApiKeyQuotaOptions['billing']['getUsageQuota']>[0]) { return this.#billfn.getUsageQuota(input); }
+    }
+    class Getters {
+      #source = new Source();
+      #resource = resource;
+      get billing() { return this.#source; }
+      get resource() { return this.#resource; }
+    }
+    class Methods {
+      billing = new Source();
+      #resource = resource;
+      resource() { return this.#resource; }
+    }
+    for (const options of [new Getters(), new Methods()]) expect(await check(options)).toBe('allowed');
+    expect(env.calls.mock.calls).toEqual(Array(2).fill([{ subject: { principalId: ada.id }, resource }]));
+  });
+
+  it('gives each function its own copy of the key, so that none changes who pays', async () => {
+    const { env, ada, bob, check } = await payers();
+    const seen: Array<string | null> = [];
+    const change = (key: VerifiedApiKey) => { seen.push(key.userId); key.userId = bob.id; };
+    expect(await check({ billing: env.billfn, resource: (key) => { change(key); return resource; } })).toBe('allowed');
+    expect(await check({
+      billing: env.billfn, resource: (key) => { change(key); return resource; },
+      subject: (key) => { change(key); return { principalId: ada.id }; }
+    })).toBe('allowed');
+    expect(seen).toEqual([ada.id, ada.id, ada.id]);
+    const key = keyOf(ada.id);
+    const read = resolveApiKeyQuota({ billing: env.billfn, resource: async () => { key.userId = bob.id; return resource; } }, key);
+    await expect(read).resolves.toMatchObject({ state: 'quota', quota: { billingAccountId: `ba_user_${ada.id}` } });
+  });
+
+  it('asks BillFn for the subject that it checked', async () => {
+    const { env } = await payers();
+    let reads = 0;
+    const subject = { get tenantId() { reads += 1; return `test-tenant-${reads}`; } };
+    await expect(resolveApiKeyQuota({ billing: env.billfn, resource, subject: () => subject }, keyOf(null)))
+      .resolves.toEqual({ state: 'not_entitled', subject: { tenantId: 'test-tenant-1' }, resource });
+    expect(env.calls).toHaveBeenCalledWith({ subject: { tenantId: 'test-tenant-1' }, resource });
+  });
+
+  it('refuses a key without a quota at the gateway as one whose usage is used up', async () => {
+    const { env, bob, issue, config } = await payers();
+    const admit = createAuthFnGatewayKeyAdmission({ ...config, apiKeyAdmission: createApiKeyQuotaAdmission({ billing: env.billfn, resource }) });
+    const ask = async (userId?: string) => {
+      const { secret } = await issue(userId);
+      return admit({ request: new Request('https://api.example.com/v1/notes', { headers: { authorization: `Bearer ${secret}` } }) } as never);
+    };
+    await expect(ask()).resolves.toMatchObject({ admitted: true });
+    await expect(ask(bob.id)).rejects.toMatchObject({
+      code: 'AUTHFN_USAGE_EXCEEDED', status: 429, message: 'The usage allowed for this API key is used up'
+    });
   });
 });
 

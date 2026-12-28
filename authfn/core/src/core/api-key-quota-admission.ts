@@ -49,7 +49,7 @@ export interface ApiKeyQuotaOptions {
   resource: string | ((key: VerifiedApiKey) => string | null | Promise<string | null>);
   /**
    * Who pays for a key. By default its owner, as `{ principalId: key.userId }`.
-   * Null, and by default a key without an owner, fail the check. An
+   * Null, a field that is blank or undefined, and by default a key without an owner fail the check. An
    * `externalIdentity` is unique for its owner only, so it is no tenant ID by itself.
    */
   subject?: (key: VerifiedApiKey) => ApiKeyQuotaSubject | null | Promise<ApiKeyQuotaSubject | null>;
@@ -69,16 +69,17 @@ export type ApiKeyQuotaResolution =
  * and release expired holds while it reads.
  */
 export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: VerifiedApiKey): Promise<ApiKeyQuotaResolution> {
-  assertValidQuotaOptions(options);
-  const resource = typeof options.resource === 'string' ? options.resource : await options.resource(key);
+  // Taken before anything of the host runs, and copied for each function, so that none can change who pays.
+  const stored = copyKey(key);
+  const { billing, resource: meter, subject: payer } = readOptions(options);
+  const resource = typeof meter === 'string' ? meter : await meter(copyKey(stored));
   if (resource === null) return { state: 'not_configured' };
   if (!isName(resource)) throw new TypeError('The quota resource of an API key must be a name or null');
-  const subject = options.subject
-    ? await options.subject(key)
-    : key.userId === null ? null : { principalId: key.userId };
-  if (!isSubject(subject)) throw new TypeError('The API key has a quota but no subject to read it for');
+  const subject = readSubject(payer
+    ? await payer(copyKey(stored))
+    : stored.userId === null ? null : { principalId: stored.userId });
 
-  const quota: unknown = await options.billing.getUsageQuota({ subject, resource });
+  const quota: unknown = await billing.getUsageQuota({ subject, resource });
   if (quota === null) return { state: 'not_entitled', subject, resource };
   return { state: 'quota', quota: readQuota(quota, resource) };
 }
@@ -91,15 +92,19 @@ export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: Verif
  * and is never allowed.
  */
 export function createApiKeyQuotaAdmission(options: ApiKeyQuotaOptions): ApiKeyAdmission {
-  assertValidQuotaOptions(options);
-  const fixed = { ...options };
+  const fixed = readOptions(options);
   return async ({ key }) => {
     const { state } = await resolveApiKeyQuota(fixed, key);
     return { code: state === 'not_entitled' ? 'usage_exceeded' : 'admitted' };
   };
 }
 
-function assertValidQuotaOptions({ billing, resource, subject }: ApiKeyQuotaOptions): void {
+/**
+ * The options, each read once and by name. A spread would drop what a class
+ * instance inherits, and without its `subject` the wrong account would pay.
+ */
+function readOptions(options: ApiKeyQuotaOptions): ApiKeyQuotaOptions {
+  const { billing, resource, subject } = options;
   if (typeof billing?.getUsageQuota !== 'function') {
     throw new AuthFnConfigError('An API key quota needs BillFn with getUsageQuota', { option: 'billing' });
   }
@@ -109,24 +114,41 @@ function assertValidQuotaOptions({ billing, resource, subject }: ApiKeyQuotaOpti
   if (subject !== undefined && typeof subject !== 'function') {
     throw new AuthFnConfigError('The quota subject must be a function', { option: 'subject' });
   }
+  return {
+    billing,
+    resource: typeof resource === 'function' ? resource.bind(options) : resource,
+    subject: subject?.bind(options)
+  };
+}
+
+function copyKey({ keyId, userId, externalIdentity, expiresAt }: VerifiedApiKey): VerifiedApiKey {
+  return { keyId, userId, externalIdentity, expiresAt: expiresAt && new Date(expiresAt) };
 }
 
 function isName(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
 
-function isSubject(value: ApiKeyQuotaSubject | null): value is ApiKeyQuotaSubject {
-  const { actorId, principalId, tenantId, organizationId } = value ?? {};
-  // A blank tenant next to a user would silently charge the user.
-  const given = [actorId, principalId, tenantId, organizationId].filter((id) => id !== undefined);
-  return given.length > 0 && given.every(isName);
+/** The subject with each field read once, so that BillFn gets what was checked. */
+function readSubject(value: ApiKeyQuotaSubject | null): ApiKeyQuotaSubject {
+  const subject: ApiKeyQuotaSubject = {};
+  for (const field of ['actorId', 'principalId', 'tenantId', 'organizationId'] as const) {
+    if (!value || !(field in value)) continue;
+    const id: unknown = value[field];
+    // A tenant that is blank, or was looked up and not found, would silently charge the user next to it.
+    if (!isName(id)) throw new TypeError(`The quota subject of an API key has no usable ${field}`);
+    subject[field] = id;
+  }
+  if (Object.keys(subject).length === 0) throw new TypeError('The API key has a quota but no subject to read it for');
+  return subject;
 }
 
 /**
- * The known fields of a BillFn answer, each in the range that BillFn can give.
+ * The known fields of a BillFn answer, each in its range.
  * An answer for another meter, or outside a range, decides nothing.
  * - `limit`: any finite number, as BillFn takes the one in the plan unchecked. Below 0 is unlimited.
- * - `used`: 0 to 2^53 - 1. Usage from BillFn's older calls can have a fraction.
+ * - `used`: 0 to 2^53 - 1. Usage from BillFn's older calls can have a fraction. They can also take the total
+ *   past this range, where a count is no longer exact, so such a total is refused: the check fails and never allows.
  * - `reserved`: whole units in the same range.
  * - `period`: exactly for a limit that refills, with times as `toISOString` writes them and an end after the start.
  */
