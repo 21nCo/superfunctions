@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { createMenuController, type MenuProps, type MenuController } from '@uifn/core/primitives/menu';
+import { createMenuItemSelectHandlers, createMenuController, type MenuProps, type MenuController } from '@uifn/core/primitives/menu';
 import { uifnMenuAdapterBinding } from '@uifn/dom';
 import {
   ReactPrimitivePart,
@@ -13,6 +13,7 @@ import {
   type ReactPrimitivePartProps,
   type ReactPrimitiveRootProps,
 } from '../internal/compound';
+import { reactItemSelectBehavior, type ReactItemSelectProps } from '../internal/item-select';
 
 const MenuContext = React.createContext<ReactPrimitiveBridge<MenuProps> | null>(null);
 const MenuDefinition: ReactPrimitiveDefinition<MenuProps> = {
@@ -20,9 +21,10 @@ const MenuDefinition: ReactPrimitiveDefinition<MenuProps> = {
   family: 'menu-navigation',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","orientation","loop","dir"],
+  inputNames: ["open","defaultOpen","orientation","loop","dir","closeOnSelect"],
   context: MenuContext,
   createController: createMenuController as never,
+  itemSelect: createMenuItemSelectHandlers,
   domBindings: [uifnMenuAdapterBinding],
 };
 
@@ -50,9 +52,9 @@ export const MenuContent = React.forwardRef<React.ElementRef<'div'>, MenuContent
 ));
 MenuContent.displayName = 'MenuContent';
 
-export type MenuItemProps = ReactPrimitivePartProps<MenuController['parts']['item'], 'div', true>;
+export type MenuItemProps = ReactItemSelectProps<ReactPrimitivePartProps<MenuController['parts']['item'], 'div', true>>;
 export const MenuItem = React.forwardRef<React.ElementRef<'div'>, MenuItemProps>((props, ref) => (
-  <ReactPrimitivePart definition={MenuDefinition as never} part="item" element="div" many={true} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} />
+  <ReactPrimitivePart definition={MenuDefinition as never} part="item" element="div" many={true} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} behavior={reactItemSelectBehavior} />
 ));
 MenuItem.displayName = 'MenuItem';
 

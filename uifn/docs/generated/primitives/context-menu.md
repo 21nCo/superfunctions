@@ -69,6 +69,7 @@ Root inputs and defaults:
 | `defaultOpen` | `boolean` | no | yes | `undefined → false` | Optional reactive defaultOpen input from the canonical ContextMenu contract. |
 | `dir` | `string` | no | yes | `undefined → "ltr"` | Optional reactive dir input from the canonical ContextMenu contract. |
 | `loop` | `boolean` | no | yes | `undefined → false` | Optional reactive loop input from the canonical ContextMenu contract. |
+| `closeOnSelect` | `boolean` | no | yes | `undefined → true` | Optional reactive closeOnSelect input from the canonical ContextMenu contract. |
 
 ## Controlled and uncontrolled
 

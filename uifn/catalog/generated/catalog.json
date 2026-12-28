@@ -1,7 +1,7 @@
 {
   "$schema": "../schema/catalog.schema.json",
   "catalogId": "uifn-ga-catalog",
-  "catalogSha256": "e33a87e4d235ed01e964d015dbce9c4861e9591c245a776b7872e4dd6ad47af2",
+  "catalogSha256": "d8b56a1485179031878df7b05c8d1e5fbae7feb5d7f07afdf737c74b10ff04c8",
   "catalogVersion": "1.0.0",
   "frameworks": [
     "react",
@@ -4157,6 +4157,12 @@
         },
         {
           "name": "loop",
+          "reactive": true,
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "name": "closeOnSelect",
           "reactive": true,
           "required": false,
           "type": "boolean"
@@ -9179,6 +9185,12 @@
           "reactive": true,
           "required": false,
           "type": "string"
+        },
+        {
+          "name": "closeOnSelect",
+          "reactive": true,
+          "required": false,
+          "type": "boolean"
         }
       ],
       "name": "Menu",
@@ -9488,6 +9500,12 @@
           "reactive": true,
           "required": false,
           "type": "string"
+        },
+        {
+          "name": "closeOnSelect",
+          "reactive": true,
+          "required": false,
+          "type": "boolean"
         }
       ],
       "name": "Menubar",
@@ -20858,5 +20876,5 @@
   ],
   "schemaVersion": 1,
   "sourcePolicy": "clean-room-original-definition",
-  "sourceSha256": "b988309fbb7019d9013e17859b9cb3c215ee44b846f13aca8091f571bd962fdf"
+  "sourceSha256": "f12314eed41879ca71c9e3e4fef457fdbdf20bf78a95fee5e9d7acef7536bce7"
 }

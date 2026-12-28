@@ -1,5 +1,5 @@
 import { createContext, type JSX } from 'solid-js';
-import { createContextMenuController, type ContextMenuProps, type ContextMenuController } from '@uifn/core/primitives/context-menu';
+import { createMenuItemSelectHandlers, createContextMenuController, type ContextMenuProps, type ContextMenuController } from '@uifn/core/primitives/context-menu';
 import { uifnMenuAdapterBinding } from '@uifn/dom';
 import {
   createSolidPrimitiveInstanceId,
@@ -10,6 +10,7 @@ import {
   type SolidPrimitivePartProps,
   type SolidPrimitiveRootProps,
 } from '../internal/compound.jsx';
+import { useSolidItemSelect, type SolidItemSelectProps } from '../internal/item-select.js';
 
 const ContextMenuContext = createContext<SolidPrimitiveContextValue<ContextMenuProps>>();
 export const ContextMenuDefinition: SolidPrimitiveDefinition<ContextMenuProps> = {
@@ -17,9 +18,10 @@ export const ContextMenuDefinition: SolidPrimitiveDefinition<ContextMenuProps> =
   family: 'menu-navigation',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","dir","loop"],
+  inputNames: ["open","defaultOpen","dir","loop","closeOnSelect"],
   context: ContextMenuContext,
   createController: createContextMenuController as never,
+  itemSelect: createMenuItemSelectHandlers,
   domBindings: [uifnMenuAdapterBinding],
 };
 
@@ -91,8 +93,9 @@ function ContextMenuItemElement(props: JSX.IntrinsicElements['div']): JSX.Elemen
   return <div {...props} />;
 }
 
-export type ContextMenuItemProps = SolidPrimitivePartProps<ContextMenuController['parts']['item'], 'div', true>;
+export type ContextMenuItemProps = SolidItemSelectProps<SolidPrimitivePartProps<ContextMenuController['parts']['item'], 'div', true>>;
 export function ContextMenuItem(props: ContextMenuItemProps): JSX.Element {
+  const partProps = useSolidItemSelect(ContextMenuContext, props);
   return (
     <SolidPrimitivePart
       definition={ContextMenuDefinition as never}
@@ -100,7 +103,7 @@ export function ContextMenuItem(props: ContextMenuItemProps): JSX.Element {
       element="div"
       renderElement={ContextMenuItemElement as never}
       many={true}
-      props={props as never}
+      props={partProps as never}
     />
   );
 }

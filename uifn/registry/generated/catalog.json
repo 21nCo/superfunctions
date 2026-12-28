@@ -9,8 +9,8 @@
     "solid"
   ],
   "artifactCount": 69,
-  "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-  "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+  "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+  "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
   "sourcePolicy": "clean-room",
   "licensePolicy": [
     "MIT"
@@ -32,8 +32,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:accordion",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -219,8 +219,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -239,8 +239,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:alert-dialog",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -471,8 +471,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -491,8 +491,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:angle-slider",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -669,8 +669,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -689,8 +689,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:autocomplete",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -903,8 +903,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -923,8 +923,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:avatar",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1083,8 +1083,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -1103,8 +1103,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:button",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1272,8 +1272,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -1292,8 +1292,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:carousel",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1497,8 +1497,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -1517,8 +1517,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:checkbox",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1695,8 +1695,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -1715,8 +1715,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:checkbox-group",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1911,8 +1911,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -1931,8 +1931,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:clipboard",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2091,8 +2091,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -2111,8 +2111,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:collapsible",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2271,8 +2271,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -2291,8 +2291,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:color-picker",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2532,8 +2532,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -2552,8 +2552,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:combobox",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2793,8 +2793,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -2813,8 +2813,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:context-menu",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3045,8 +3045,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -3065,8 +3065,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:date-input",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3243,8 +3243,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -3263,8 +3263,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:date-picker",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3531,8 +3531,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -3551,8 +3551,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:dialog",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3765,8 +3765,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -3785,8 +3785,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:drawer",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4008,8 +4008,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -4028,8 +4028,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:editable",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4242,8 +4242,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -4262,8 +4262,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:field",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4449,8 +4449,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -4469,8 +4469,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:fieldset",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4647,8 +4647,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -4667,8 +4667,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:file-upload",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4908,8 +4908,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -4928,8 +4928,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:floating-panel",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5151,8 +5151,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -5171,8 +5171,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:form",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5331,8 +5331,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -5351,8 +5351,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:hover-card",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5529,8 +5529,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -5549,8 +5549,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:image-cropper",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5745,8 +5745,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -5765,8 +5765,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:input",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5832,10 +5832,10 @@
               "destination": "components/uifn/svelte/input/InputRoot.svelte",
               "templatePath": "uifn/registry/generated/templates/svelte/input/InputRoot.svelte",
               "packageSourcePath": "uifn/components-svelte/src/generated/input/InputRoot.svelte",
-              "sourceSha256": "f4f7feab481ce178297999e74fddfdbf99d5d9d25987543ee9bf2d7f0bc0f63a",
-              "outputSha256": "f4f7feab481ce178297999e74fddfdbf99d5d9d25987543ee9bf2d7f0bc0f63a",
-              "bytes": 1427,
-              "contents": "<!-- Generated by uifn delivery generator 16.6.0. Do not edit. -->\n<script lang=\"ts\">\n  import type { ComponentProps } from 'svelte';\n  import { InputRoot as HeadlessPart } from '@uifn/svelte/input';\n  import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';\n  let {\n    value = $bindable(),\n    ref = $bindable(),\n    class: className = '',\n    style = {},\n    variant,\n    size,\n    density,\n    unstyled = false,\n    classes,\n    styles,\n    ...props\n  } = $props<Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'value' | 'ref'> & {\n    class?: string;\n    style?: StyledInlineStyle;\n    variant?: StyledVariant;\n    size?: StyledSize;\n    density?: StyledDensity;\n    unstyled?: boolean;\n    classes?: StyledClasses;\n    styles?: StyledStyles;\n  }>();\n  const recipe = $derived(openComponentPartRecipe('input', 'root', { className, style, variant, size, density, unstyled, classes, styles }));\n  const semanticProps = $derived({\n  });\n</script>\n\n<HeadlessPart {...props} {...semanticProps} {...recipe.data} bind:value bind:ref={() => ref ?? null, (next) => { ref = next; }} class={recipe.className} style={recipe.style} />\n"
+              "sourceSha256": "f954d5b4baa8413f694af56cc5e752d7d40dff196157d389e35159c687c5dd0f",
+              "outputSha256": "f954d5b4baa8413f694af56cc5e752d7d40dff196157d389e35159c687c5dd0f",
+              "bytes": 1512,
+              "contents": "<!-- Generated by uifn delivery generator 16.6.0. Do not edit. -->\n<script lang=\"ts\">\n  import type { ComponentProps } from 'svelte';\n  import { InputRoot as HeadlessPart } from '@uifn/svelte/input';\n  import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';\n  let {\n    value = $bindable(),\n    value: given,\n    ref = $bindable(),\n    class: className = '',\n    style = {},\n    variant,\n    size,\n    density,\n    unstyled = false,\n    classes,\n    styles,\n    ...props\n  } = $props<Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'value' | 'ref'> & {\n    class?: string;\n    style?: StyledInlineStyle;\n    variant?: StyledVariant;\n    size?: StyledSize;\n    density?: StyledDensity;\n    unstyled?: boolean;\n    classes?: StyledClasses;\n    styles?: StyledStyles;\n  }>();\n  const recipe = $derived(openComponentPartRecipe('input', 'root', { className, style, variant, size, density, unstyled, classes, styles }));\n  const semanticProps = $derived({\n  });\n</script>\n\n<HeadlessPart {...props} {...semanticProps} {...recipe.data} bind:value={() => given == null ? given : value, (next) => { value = next; }} bind:ref={() => ref ?? null, (next) => { ref = next; }} class={recipe.className} style={recipe.style} />\n"
             }
           ],
           "dependencies": [
@@ -5860,7 +5860,7 @@
               "relationship": "peer"
             }
           ],
-          "templateSha256": "16951a86da1dd0d0c4d981579fa657f7750dbbb9beb95a5978ee171eda466a98"
+          "templateSha256": "1acc2b0e378650644546ebdaaa6148b1ca0105b2e8856365983905949a3c9729"
         },
         "solid": {
           "supported": true,
@@ -5907,8 +5907,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -5927,8 +5927,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:listbox",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6132,8 +6132,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -6152,8 +6152,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:marquee",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6321,8 +6321,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -6341,8 +6341,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:menu",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6573,8 +6573,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -6593,8 +6593,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:menubar",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6789,8 +6789,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -6809,8 +6809,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:meter",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6987,8 +6987,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -7007,8 +7007,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:navigation-menu",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7212,8 +7212,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -7232,8 +7232,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:number-input",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7446,8 +7446,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -7466,8 +7466,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:pagination",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7662,8 +7662,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -7682,8 +7682,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:password-input",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7869,8 +7869,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -7889,8 +7889,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:pin-input",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8076,8 +8076,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -8096,8 +8096,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:popover",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8310,8 +8310,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -8330,8 +8330,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:progress",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8517,8 +8517,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -8537,8 +8537,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:qr-code",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8697,8 +8697,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -8717,8 +8717,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:radio-group",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8913,8 +8913,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -8933,8 +8933,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:rating-group",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9129,8 +9129,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -9149,8 +9149,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:scroll-area",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9336,8 +9336,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -9356,8 +9356,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:segment-group",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9543,8 +9543,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -9563,8 +9563,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:select",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9831,8 +9831,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -9851,8 +9851,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:separator",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9993,8 +9993,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -10013,8 +10013,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:signature-pad",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10209,8 +10209,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -10229,8 +10229,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:slider",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10434,8 +10434,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -10454,8 +10454,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:splitter",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10623,8 +10623,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -10643,8 +10643,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:steps",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10848,8 +10848,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -10868,8 +10868,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:switch",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11046,8 +11046,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -11066,8 +11066,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:tabs",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11244,8 +11244,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -11264,8 +11264,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:tags-input",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11487,8 +11487,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -11507,8 +11507,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:timer",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11694,8 +11694,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -11714,8 +11714,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:toast",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11901,8 +11901,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -11921,8 +11921,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:toggle",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12063,8 +12063,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -12083,8 +12083,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:toggle-group",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12234,8 +12234,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -12254,8 +12254,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:toolbar",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12432,8 +12432,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -12452,8 +12452,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:tooltip",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12630,8 +12630,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -12650,8 +12650,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:tour",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12900,8 +12900,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -12920,8 +12920,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:tree-view",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13125,8 +13125,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -13145,8 +13145,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:badge",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13287,8 +13287,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -13307,8 +13307,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:breadcrumb",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13503,8 +13503,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -13523,8 +13523,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:card",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13719,8 +13719,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -13739,8 +13739,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:command",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13989,8 +13989,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -14009,8 +14009,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:input-group",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14205,8 +14205,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -14225,8 +14225,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:skeleton",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14367,8 +14367,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -14387,8 +14387,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:table",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14601,8 +14601,8 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     },
     {
@@ -14621,8 +14621,8 @@
       "sourcePolicy": "clean-room",
       "lockKey": "component:textarea",
       "artifactDependencies": [],
-      "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+      "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+      "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14688,10 +14688,10 @@
               "destination": "components/uifn/svelte/textarea/TextareaRoot.svelte",
               "templatePath": "uifn/registry/generated/templates/svelte/textarea/TextareaRoot.svelte",
               "packageSourcePath": "uifn/components-svelte/src/generated/textarea/TextareaRoot.svelte",
-              "sourceSha256": "6fe90e1a7b4af21d54c7ba3ea9c7ef768e81c77c1581d84494ea326a1b28d027",
-              "outputSha256": "6fe90e1a7b4af21d54c7ba3ea9c7ef768e81c77c1581d84494ea326a1b28d027",
-              "bytes": 1436,
-              "contents": "<!-- Generated by uifn delivery generator 16.6.0. Do not edit. -->\n<script lang=\"ts\">\n  import type { ComponentProps } from 'svelte';\n  import { TextareaRoot as HeadlessPart } from '@uifn/svelte/textarea';\n  import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';\n  let {\n    value = $bindable(),\n    ref = $bindable(),\n    class: className = '',\n    style = {},\n    variant,\n    size,\n    density,\n    unstyled = false,\n    classes,\n    styles,\n    ...props\n  } = $props<Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'value' | 'ref'> & {\n    class?: string;\n    style?: StyledInlineStyle;\n    variant?: StyledVariant;\n    size?: StyledSize;\n    density?: StyledDensity;\n    unstyled?: boolean;\n    classes?: StyledClasses;\n    styles?: StyledStyles;\n  }>();\n  const recipe = $derived(openComponentPartRecipe('textarea', 'root', { className, style, variant, size, density, unstyled, classes, styles }));\n  const semanticProps = $derived({\n  });\n</script>\n\n<HeadlessPart {...props} {...semanticProps} {...recipe.data} bind:value bind:ref={() => ref ?? null, (next) => { ref = next; }} class={recipe.className} style={recipe.style} />\n"
+              "sourceSha256": "ca0952a6908acc37ebf5883669a4e5c7e5c250868372de10d5d218f3fc864458",
+              "outputSha256": "ca0952a6908acc37ebf5883669a4e5c7e5c250868372de10d5d218f3fc864458",
+              "bytes": 1497,
+              "contents": "<!-- Generated by uifn delivery generator 16.6.0. Do not edit. -->\n<script lang=\"ts\">\n  import type { ComponentProps } from 'svelte';\n  import { TextareaRoot as HeadlessPart } from '@uifn/svelte/textarea';\n  import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';\n  let {\n    value = $bindable(),\n    value: given,\n    ref = $bindable(),\n    class: className = '',\n    style = {},\n    variant,\n    size,\n    density,\n    unstyled = false,\n    classes,\n    styles,\n    ...props\n  } = $props<Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'value' | 'ref'> & {\n    class?: string;\n    style?: StyledInlineStyle;\n    variant?: StyledVariant;\n    size?: StyledSize;\n    density?: StyledDensity;\n    unstyled?: boolean;\n    classes?: StyledClasses;\n    styles?: StyledStyles;\n  }>();\n  const recipe = $derived(openComponentPartRecipe('textarea', 'root', { className, style, variant, size, density, unstyled, classes, styles }));\n  const semanticProps = $derived({\n  });\n</script>\n\n<HeadlessPart {...props} {...semanticProps} {...recipe.data} bind:value={() => given, (next) => { value = next; }} bind:ref={() => ref ?? null, (next) => { ref = next; }} class={recipe.className} style={recipe.style} />\n"
             }
           ],
           "dependencies": [
@@ -14716,7 +14716,7 @@
               "relationship": "peer"
             }
           ],
-          "templateSha256": "7991385b6a9b91c43b82d3ab0989c7e41aefed3e682e5d59b1089821f73ac665"
+          "templateSha256": "25f39a849396d3cadd399ff08cc44785a56cd40656693ec34384adb64b92d0e7"
         },
         "solid": {
           "supported": true,
@@ -14763,10 +14763,10 @@
         "source": "uifn/catalog/generated/anatomy-types.json",
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
-        "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e"
+        "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+        "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac"
       }
     }
   ],
-  "catalogSha256": "c19a36166887516759fc6ae2f913aa0ccff104be79076393f6b99d49a4bf95e1"
+  "catalogSha256": "94d3e533f30fe159f464ec8a5e4b2182710cc064cb35cc11d7953c86cdcefeb2"
 }

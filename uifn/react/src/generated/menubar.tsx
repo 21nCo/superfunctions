@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { createMenubarController, type MenubarProps, type MenubarController } from '@uifn/core/primitives/menubar';
+import { createMenuItemSelectHandlers, createMenubarController, type MenubarProps, type MenubarController } from '@uifn/core/primitives/menubar';
 import { createUIFnRovingFocusAdapterBinding, uifnMenubarRovingTarget } from '@uifn/dom';
 import {
   ReactPrimitivePart,
@@ -13,6 +13,7 @@ import {
   type ReactPrimitivePartProps,
   type ReactPrimitiveRootProps,
 } from '../internal/compound';
+import { reactItemSelectBehavior, type ReactItemSelectProps } from '../internal/item-select';
 
 const MenubarContext = React.createContext<ReactPrimitiveBridge<MenubarProps> | null>(null);
 const MenubarDefinition: ReactPrimitiveDefinition<MenubarProps> = {
@@ -20,9 +21,10 @@ const MenubarDefinition: ReactPrimitiveDefinition<MenubarProps> = {
   family: 'menu-navigation',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["value","defaultValue","loop","dir"],
+  inputNames: ["value","defaultValue","loop","dir","closeOnSelect"],
   context: MenubarContext,
   createController: createMenubarController as never,
+  itemSelect: createMenuItemSelectHandlers,
   domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding(uifnMenubarRovingTarget)],
 };
 
@@ -50,9 +52,9 @@ export const MenubarContent = React.forwardRef<React.ElementRef<'div'>, MenubarC
 ));
 MenubarContent.displayName = 'MenubarContent';
 
-export type MenubarItemProps = ReactPrimitivePartProps<MenubarController['parts']['item'], 'div', true>;
+export type MenubarItemProps = ReactItemSelectProps<ReactPrimitivePartProps<MenubarController['parts']['item'], 'div', true>>;
 export const MenubarItem = React.forwardRef<React.ElementRef<'div'>, MenubarItemProps>((props, ref) => (
-  <ReactPrimitivePart definition={MenubarDefinition as never} part="item" element="div" many={true} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} />
+  <ReactPrimitivePart definition={MenubarDefinition as never} part="item" element="div" many={true} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} behavior={reactItemSelectBehavior} />
 ));
 MenubarItem.displayName = 'MenubarItem';
 

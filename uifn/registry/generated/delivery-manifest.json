@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "generatorVersion": "16.6.0",
-  "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-  "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
-  "catalogSha256": "c19a36166887516759fc6ae2f913aa0ccff104be79076393f6b99d49a4bf95e1",
+  "definitionSha256": "23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e",
+  "generatorSha256": "8fbda10655e3e9b3e0e46d3097882c3ba790a43ff1593a987a5b22259359dfac",
+  "catalogSha256": "94d3e533f30fe159f464ec8a5e4b2182710cc064cb35cc11d7953c86cdcefeb2",
   "componentCount": 69,
   "partCount": 466,
   "outputCount": 1351,
@@ -2020,8 +2020,8 @@
     },
     {
       "path": "uifn/components-svelte/src/generated/input/InputRoot.svelte",
-      "sha256": "f4f7feab481ce178297999e74fddfdbf99d5d9d25987543ee9bf2d7f0bc0f63a",
-      "bytes": 1427
+      "sha256": "f954d5b4baa8413f694af56cc5e752d7d40dff196157d389e35159c687c5dd0f",
+      "bytes": 1512
     },
     {
       "path": "uifn/components-svelte/src/generated/listbox/index.ts",
@@ -3110,8 +3110,8 @@
     },
     {
       "path": "uifn/components-svelte/src/generated/textarea/TextareaRoot.svelte",
-      "sha256": "6fe90e1a7b4af21d54c7ba3ea9c7ef768e81c77c1581d84494ea326a1b28d027",
-      "bytes": 1436
+      "sha256": "ca0952a6908acc37ebf5883669a4e5c7e5c250868372de10d5d218f3fc864458",
+      "bytes": 1497
     },
     {
       "path": "uifn/components-svelte/src/generated/timer/index.ts",
@@ -3390,8 +3390,8 @@
     },
     {
       "path": "uifn/components/src/generated/catalog.ts",
-      "sha256": "771e825c02c2f5cbbfb596e0cc4b706ba96dfdb21e110050fece33aa785b1726",
-      "bytes": 502267
+      "sha256": "cfb1da0ddb0e373cdfaaf050cb4558f8c9e21fca3877812eb8860181d91d8071",
+      "bytes": 502714
     },
     {
       "path": "uifn/components/styles.css",
@@ -5400,8 +5400,8 @@
     },
     {
       "path": "uifn/registry/generated/templates/svelte/input/InputRoot.svelte",
-      "sha256": "f4f7feab481ce178297999e74fddfdbf99d5d9d25987543ee9bf2d7f0bc0f63a",
-      "bytes": 1427
+      "sha256": "f954d5b4baa8413f694af56cc5e752d7d40dff196157d389e35159c687c5dd0f",
+      "bytes": 1512
     },
     {
       "path": "uifn/registry/generated/templates/svelte/listbox/index.ts",
@@ -6490,8 +6490,8 @@
     },
     {
       "path": "uifn/registry/generated/templates/svelte/textarea/TextareaRoot.svelte",
-      "sha256": "6fe90e1a7b4af21d54c7ba3ea9c7ef768e81c77c1581d84494ea326a1b28d027",
-      "bytes": 1436
+      "sha256": "ca0952a6908acc37ebf5883669a4e5c7e5c250868372de10d5d218f3fc864458",
+      "bytes": 1497
     },
     {
       "path": "uifn/registry/generated/templates/svelte/timer/index.ts",

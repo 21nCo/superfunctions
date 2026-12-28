@@ -70,6 +70,7 @@ Root inputs and defaults:
 | `orientation` | `string` | no | yes | `undefined (no public prop override)` | Optional reactive orientation input from the canonical Menu contract. |
 | `loop` | `boolean` | no | yes | `undefined → false` | Optional reactive loop input from the canonical Menu contract. |
 | `dir` | `string` | no | yes | `undefined → "ltr"` | Optional reactive dir input from the canonical Menu contract. |
+| `closeOnSelect` | `boolean` | no | yes | `undefined → true` | Optional reactive closeOnSelect input from the canonical Menu contract. |
 
 ## Controlled and uncontrolled
 
