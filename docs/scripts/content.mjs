@@ -76,7 +76,8 @@ function renderFunctionIndex(functions, content) {
   const sections = new Map();
   for (const item of functions) {
     if (!sections.has(item.group)) sections.set(item.group, []);
-    const primer = ["md", "mdx"].some((extension) => Object.hasOwn(content, `functions/${item.slug}.${extension}`));
+    const primer = ["md", "mdx"].some((extension) =>
+      [item.slug, `${item.slug}/index`].some((page) => Object.hasOwn(content, `functions/${page}.${extension}`)));
     const docs = primer
       ? `[Primer](/docs/functions/${item.slug}) · [Docs](${item.href})`
       : `[Docs](${item.href})`;
@@ -149,7 +150,8 @@ export async function renderDocsContent(content, { functions, ...packages }) {
   const visible = new Set(functions.map(({ slug }) => slug));
   const publishedFacts = packageRenderer(packages);
   const rendered = await Promise.all(Object.entries(content).map(async ([path, text]) => {
-    const primer = /^functions\/([^/]+)\.mdx?$/.exec(path);
+    // A function's page, or everything in its folder.
+    const primer = /^functions\/([^/]+)(?:\.mdx?$|\/)/.exec(path);
     if (primer && primer[1] !== "index" && !visible.has(primer[1])) return;
     if (path === "functions/index.md") {
       if (!text.includes("<!-- functions -->")) throw new Error("Function index must include its directory");

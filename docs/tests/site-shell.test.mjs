@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { buildLlmsTxtArtifacts, buildManifest, buildSearchIndex } from "@docsfn/core";
 import { FsContentProvider } from "@docsfn/provider-fs";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
+import { findInternalTerms } from "../../scripts/docs-site/internal-terms.mjs";
 import docsConfig from "../docsfn.config.mjs";
 import {
   buildFunctionIndex, publicFunctionSites, readDocsContent, readPublicOwners, readPublicReleases, readStatuses,
@@ -63,9 +64,12 @@ test("the README covers each required live docs site and is the source of the pu
     assert.ok(rendered.includes(`[Docs](${href})`));
   }
   const entry = index.find(({ slug }) => slug === "authfn");
-  const changedReadme = readme.replace(`| authFn | ${entry.status} |`, "| authFn | stable |");
+  const changedStatus = entry.status === "stable" ? "beta" : "stable";
+  const changedReadme = readme.replace(new RegExp(`^(\\| \\[?authFn\\b[^|]*\\| )${entry.status} \\|`, "m"), `$1${changedStatus} |`);
   assert.notEqual(changedReadme, readme);
-  assert.match((await render(readStatuses(changedReadme)))["functions/index.md"], /\| AuthFn \| stable \|/);
+  assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn | ${changedStatus} |`));
+  // The deploy check reads the pages before the README's descriptions are in them.
+  assert.deepEqual(findInternalTerms(rendered, { site: "superfunctions" }), []);
 });
 
 test("a new section is found automatically and removing a function also removes its primer and discovery entries", async (t) => {
@@ -84,6 +88,12 @@ test("a new section is found automatically and removing a function also removes 
   assert.notEqual(removedReadme, readme);
   const after = await render(readStatuses(removedReadme), content);
   assert.ok(!Object.hasOwn(after, primer));
+
+  // The same for a function whose pages are in a folder.
+  const { [primer]: page, ...others } = content;
+  const folder = { ...others, [`functions/${departing}/index.md`]: page, [`functions/${departing}/meta.json`]: "{}" };
+  assert.ok((await render(readStatuses(readme), folder))["functions/index.md"].includes(`[Primer](/docs/functions/${departing})`));
+  assert.deepEqual(Object.keys(await render(readStatuses(removedReadme), folder)).filter((path) => path.includes(departing)), []);
   const manifest = await build(t, after);
   const index = Object.values(manifest.pages).find(({ path }) => path === "/docs/functions");
   // Exercise DocsFn's document selection without requiring a prior SearchFn workspace build.
