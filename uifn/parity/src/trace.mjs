@@ -140,6 +140,14 @@ function normalizeStyle(value) {
   }).sort().join(';');
 }
 
+const PLACEMENT_FLAGS = ['reference-hidden', 'escaped'];
+
+/** @uifn/dom writes these flags on a placed part only while they are true. Any other text stays a string, so it diverges from the golden. */
+function placementFlagValue(value) {
+  if (value === null) return false;
+  return value === '' ? true : value;
+}
+
 function capturePart(element) {
   const aria = {};
   const data = {};
@@ -153,6 +161,9 @@ function capturePart(element) {
     } else if (!['id', 'role', 'tabindex', 'hidden', 'disabled'].includes(name)) {
       attributes[name] = name === 'style' ? normalizeStyle(String(attribute.value)) : value;
     }
+  }
+  if (element.hasAttribute('data-uifn-positioned')) {
+    for (const flag of PLACEMENT_FLAGS) data[flag] = placementFlagValue(element.getAttribute(`data-${flag}`));
   }
   if (element instanceof HTMLInputElement) {
     attributes.value = element.value;

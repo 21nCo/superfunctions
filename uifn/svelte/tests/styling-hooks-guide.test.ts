@@ -94,6 +94,19 @@ it.each([
   expect(tracedData(scope, id, {})).toEqual({ state: 'open', scope: null, part: null });
 });
 
+it.each(['reference-hidden', 'escaped'])('records %s of a placed part as true only when the attribute is present and empty', (flag) => {
+  const hooks = { 'data-scope': 'popover', 'data-part': 'positioner' };
+  const placed = { ...hooks, 'data-uifn-positioned': 'true' };
+  const recorded = { state: 'open', 'uifn-positioned': true, 'reference-hidden': false, escaped: false };
+  expect(tracedData('popover', 'positioner', placed)).toEqual(recorded);
+  expect(tracedData('popover', 'positioner', { ...placed, [`data-${flag}`]: '' })).toEqual({ ...recorded, [flag]: true });
+  for (const wrong of ['false', 'true', 'other']) {
+    expect(tracedData('popover', 'positioner', { ...placed, [`data-${flag}`]: wrong })).toEqual({ ...recorded, [flag]: wrong });
+  }
+  // A part that is not placed records neither flag.
+  expect(tracedData('popover', 'positioner', hooks)).toEqual({ state: 'open' });
+});
+
 it('styles a Tabs trigger and a Menu item through their attributes', async () => {
   const { container } = render(StylingHooksExample);
   const scope = [...container.querySelector('.settings')!.classList].find((name) => name.startsWith('svelte-'))!;
