@@ -172,12 +172,15 @@ it("validates arguments for cookie clearing and serialization", async () => {
   expect(toJSON.mock.calls).toEqual([[], []]);
 });
 
-it("rejects an empty cookie deletion URL and accepts scoped and unscoped deletion", async () => {
+it.each([
+  ["empty", '""'],
+  ["explicitly undefined", "undefined"],
+])("rejects an %s cookie deletion URL and accepts scoped and unscoped deletion", async (_label, invalidUrl) => {
   const options = fixture(`
     const url = new URL(req.url);
     const otherUrl = "https://example.test/";
     let refusal;
-    try { cookies.delete("test-item", ""); } catch (error) { refusal = error; }
+    try { cookies.delete("test-item", ${invalidUrl}); } catch (error) { refusal = error; }
     expect(refusal?.name).to.equal("TypeError");
     expect(cookies.get("test-item", url)).to.equal("local");
     expect(cookies.get("test-item", otherUrl)).to.equal("remote");

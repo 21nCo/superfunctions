@@ -42,7 +42,7 @@ function validCookieArguments(method: keyof CookieJar, args: unknown[]): boolean
     case "delete":
       // Only an omitted URL should allow deletion across domains and paths.
       return args.length <= 2 && typeof first === "string" &&
-        (second === undefined || (second !== "" && isCookieUrl(second)));
+        (args.length === 1 || (second !== "" && isCookieUrl(second)));
     case "set":
       return args.length <= 3 && typeof first === "string" && typeof second === "string" &&
         (third === undefined || isCookieUrl(third));
