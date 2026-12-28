@@ -8,7 +8,6 @@ export { createRouter } from './router.js';
 // Types
 export type {
   Router,
-  RouterMiss,
   RouterOptions,
   Route,
   HttpRouteMeta,
