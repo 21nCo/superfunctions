@@ -10,6 +10,7 @@ import {
   type UIFnPartProps,
 } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
+import type { createMenuItemSelectHandlers, MenuItemSelectHandlers } from '@uifn/core/primitives/menu';
 import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
@@ -44,6 +45,8 @@ export interface ReactPrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly context: React.Context<ReactPrimitiveBridge<TInputs> | null>;
   readonly createController?: (inputs: TInputs, environment: UIFnEnvironment) => AnyController;
   readonly contract?: AnyStaticContract;
+  /** Collects the items' own `onSelect` handlers; only for primitives whose items take one. */
+  readonly itemSelect?: typeof createMenuItemSelectHandlers;
   /** The @uifn/dom behaviors this primitive wires, in installation order; none when absent. */
   readonly domBindings?: readonly UIFnAdapterDomBinding[];
 }
@@ -202,6 +205,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
   private releaseDomBindings: (() => void) | null = null;
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
+  readonly itemSelect: MenuItemSelectHandlers<TInputs> | undefined;
   private current: AnyController | null = null;
   private releaseController: (() => void) | null = null;
   private staticProjection: StaticProjection | null = null;
@@ -221,6 +225,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
   ) {
     this.latestInputs = { current: inputs };
     this.proxiedInputs = inputProxy(this.latestInputs);
+    this.itemSelect = definition.itemSelect?.(this.proxiedInputs);
     if (definition.kind === 'interactive-controller') this.current = this.create(false);
     else this.projectStatic();
   }
@@ -249,7 +254,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
     const factory = this.definition.createController;
     if (!factory) throw new TypeError(`${this.definition.name} has no controller factory.`);
     this.generation += 1;
-    return factory(this.proxiedInputs, this.scopedEnvironment(live));
+    return factory(this.itemSelect?.inputs ?? this.proxiedInputs, this.scopedEnvironment(live));
   }
 
   private destroyCurrent(): void {
@@ -588,6 +593,7 @@ export interface ReactPrimitivePartRuntimeProps {
 export interface ReactPrimitivePartBehaviorContext {
   readonly bridge: ReactPrimitiveBridge<any>;
   readonly part: string;
+  readonly value: unknown;
   /** The props about to be rendered; the behaviour may adjust them. */
   readonly props: AnyRecord;
   readonly defaultContent: UIFnDefaultPartContent | undefined;
@@ -675,7 +681,7 @@ export function ReactPrimitivePart({
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;
-  const behaviorChildren = behavior?.use({ bridge, part, props: reactProps, defaultContent });
+  const behaviorChildren = behavior?.use({ bridge, part, value, props: reactProps, defaultContent });
   const defaultChildren = children ?? behaviorChildren ?? renderReactDefaultPartContent(defaultContent);
   const rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
     state: bridge.getSnapshot().state,

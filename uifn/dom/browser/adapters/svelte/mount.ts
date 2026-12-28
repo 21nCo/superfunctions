@@ -4,6 +4,7 @@ import ComposedMenuScenario from './ComposedMenuScenario.svelte';
 import FormControlsScenario from './FormControlsScenario.svelte';
 import LongPopupsScenario from './LongPopupsScenario.svelte';
 import MenuFilterScenario from './MenuFilterScenario.svelte';
+import MenuSelectScenario from './MenuSelectScenario.svelte';
 import MenubarControlScenario from './MenubarControlScenario.svelte';
 import TabsScenario from './TabsScenario.svelte';
 import TextValueScenario from './TextValueScenario.svelte';
@@ -18,6 +19,7 @@ const scenarios: Record<string, Component> = {
   'form-controls': FormControlsScenario,
   'long-popups': LongPopupsScenario,
   'menu-filter': MenuFilterScenario,
+  'menu-select': MenuSelectScenario,
   'menubar-control': MenubarControlScenario,
   tabs: TabsScenario,
   'text-value': TextValueScenario,

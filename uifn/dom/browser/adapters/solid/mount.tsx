@@ -2,6 +2,7 @@ import type { Component } from 'solid-js';
 import { render } from 'solid-js/web';
 import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
+import { MenuSelectScenario } from './MenuSelectScenario';
 import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
@@ -13,6 +14,7 @@ import { PortalContainersScenario } from './PortalContainersScenario';
 const toolbarScenarios = Object.entries(TOOLBAR_SCENARIOS).filter(([, options]) => !options.polymorphic);
 const scenarios: Record<string, Component> = {
   'long-popups': LongPopupsScenario,
+  'menu-select': MenuSelectScenario,
   tabs: TabsScenario,
   typeahead: TypeaheadScenario,
   ...Object.fromEntries(toolbarScenarios.map(([name, options]) => [name, () => <ToolbarScenario {...options} />])),

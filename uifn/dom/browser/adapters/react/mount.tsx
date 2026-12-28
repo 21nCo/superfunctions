@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
+import { MenuSelectScenario } from './MenuSelectScenario';
 import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
@@ -12,6 +13,7 @@ import { PortalContainersScenario } from './PortalContainersScenario';
 
 const scenarios: Record<string, React.ComponentType> = {
   'long-popups': LongPopupsScenario,
+  'menu-select': MenuSelectScenario,
   tabs: TabsScenario,
   typeahead: TypeaheadScenario,
   ...Object.fromEntries(Object.entries(TOOLBAR_SCENARIOS).map(([name, options]) => [name, () => <ToolbarScenario {...options} />])),

@@ -34,10 +34,15 @@ function primitiveMetadata() {
   });
 }
 
+const MENU_ITEM_SELECT = { runtime: ['createMenuItemSelectHandlers'], types: ['MenuItemSelectEvent', 'MenuItemSelectHandlers'] };
+
 /** Helpers a primitive's own entry exports beside its runtime, for adapters that import only that entry. */
 const PRIMITIVE_ENTRY_EXTRAS = Object.freeze({
   button: { runtime: [], types: ['ButtonLinkProps'] },
+  'context-menu': MENU_ITEM_SELECT,
   field: { runtime: ['getFieldControlBinding', 'resolveFieldControlInputs'], types: ['FieldControlBinding', 'FieldControlInputs', 'ResolvedFieldControlInputs'] },
+  menu: MENU_ITEM_SELECT,
+  menubar: MENU_ITEM_SELECT,
 });
 
 // The runtime contains common helpers and overlay policy, separate from primitive implementations.

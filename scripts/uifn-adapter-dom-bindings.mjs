@@ -79,6 +79,21 @@ export function adapterDomBindingSpecs(primitive) {
   return specs;
 }
 
+/** The primitives whose items take their own `onSelect`, which the adapters add to the menu's select event. */
+const ITEM_SELECT_PRIMITIVES = new Set(['ContextMenu', 'Menu', 'Menubar']);
+
+/** Whether a part is an item that takes `onSelect`; without a part, whether the primitive has such items. */
+export function hasItemSelect(primitive, part) {
+  return ITEM_SELECT_PRIMITIVES.has(primitive.name) && (part === undefined || part.id === 'item');
+}
+
+/** The core import and definition field for the items' `onSelect` handlers, or empty strings for none. */
+export function itemSelectSource(primitive) {
+  return hasItemSelect(primitive)
+    ? { coreImport: 'createMenuItemSelectHandlers, ', field: '\n  itemSelect: createMenuItemSelectHandlers,' }
+    : { coreImport: '', field: '' };
+}
+
 /** Installer kinds for a catalog primitive, in installation order. */
 export function adapterDomBindings(primitive) {
   return adapterDomBindingSpecs(primitive).map((spec) => spec.installer);

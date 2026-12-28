@@ -2,6 +2,7 @@ import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import { mergePartProps, type UIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
+import type { createMenuItemSelectHandlers, MenuItemSelectEvent, MenuItemSelectHandlers } from '@uifn/core/primitives/menu';
 import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
@@ -46,6 +47,8 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly contextKey: symbol;
   readonly createController?: (inputs: TInputs, environment: UIFnEnvironment) => AnyController;
   readonly contract?: AnyStaticContract;
+  /** Collects the items' own `onSelect` handlers; only for primitives whose items take one. */
+  readonly itemSelect?: typeof createMenuItemSelectHandlers;
   /** The @uifn/dom behaviors this primitive wires, in installation order; none when absent. */
   readonly domBindings?: readonly SvelteDomBindingInstaller[];
   /** Focus work that waits for Svelte's DOM commit; none when absent. */
@@ -119,6 +122,11 @@ export type SveltePrimitivePartProps<
     readonly forceMount?: boolean;
     readonly container?: UIFnPortalTarget;
   };
+
+export interface SvelteItemSelectProps {
+  /** Called when this item is chosen by click, Enter or Space, before the root's `onItemSelect`. */
+  readonly onSelect?: (event: MenuItemSelectEvent) => void;
+}
 
 interface StaticProjection {
   readonly snapshot: Readonly<UIFnSnapshot<AnyRecord>>;
@@ -287,6 +295,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private readonly elements = new Map<string, RegisteredElement>();
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
+  readonly itemSelect: MenuItemSelectHandlers<TInputs> | undefined;
   private current: AnyController | null = null;
   private releaseController: (() => void) | null = null;
   private releaseDom: (() => void) | null = null;
@@ -330,6 +339,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   ) {
     this.latestInputs = { current: inputs };
     this.proxiedInputs = inputProxy(this.latestInputs);
+    this.itemSelect = definition.itemSelect?.(this.proxiedInputs);
     if (definition.kind === 'interactive-controller') this.current = this.create(false);
     else this.projectStatic();
   }
@@ -355,7 +365,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     const factory = this.definition.createController;
     if (!factory) throw new TypeError(`${this.definition.name} has no controller factory.`);
     this.generation += 1;
-    return factory(this.proxiedInputs, this.scopedEnvironment(live));
+    return factory(this.itemSelect?.inputs ?? this.proxiedInputs, this.scopedEnvironment(live));
   }
 
   private destroyCurrent(): void {
