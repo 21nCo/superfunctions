@@ -7,6 +7,7 @@
 - The `primitives/menu`, `primitives/context-menu` and `primitives/menubar` entries export `createMenuItemSelectHandlers` and the `MenuItemSelectEvent` type, for adapters that give each item its own select handler. Such a handler runs before the root's `onItemSelect` and shares its event.
 - Space changes a Switch once. It used to change it on the key press and again on the native button click. `readOnly` on Switch now blocks every change by the user.
 - `BadgeProps` accept the `warning` and `info` variants.
+- Tab enters a RadioGroup and a SegmentGroup at the checked choice also when the app set it. It used to land on the choice from before.
 - The `errors`, `controller`, `environment`, `parts` and `primitives/overlay` ES module entries share their code with the primitive entries, so an app that uses an adapter no longer bundles a second copy.
 
 ## 0.0.47

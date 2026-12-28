@@ -597,6 +597,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     return true;
   };
 
+  // Tab enters a radio group at its checked choice, also when the app checked it.
+  const checkedStop = (keys: readonly string[]): Partial<UIFnSelectionState> => {
+    const key = keys[0];
+    return config.itemRole === 'radio' && key !== undefined && enabledKeys().includes(key)
+      ? { focusedItem: key, highlightedItem: key }
+      : {};
+  };
+
   const syncSelection = (value: UIFnSelectionValue, sequence = store.getState().pendingSequence) => {
     const state = store.getState();
     if (sequence < state.pendingSequence) {
@@ -606,6 +614,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const nextKeys = controlled ? normalizeSelectionValue(value, mode) : validKeys(normalizeSelectionValue(value, mode));
     patch({
       selectedKeys: nextKeys,
+      ...checkedStop(nextKeys),
       requestedValue: undefined,
       settledSequence: sequence,
       lastErrorCode: null,
@@ -650,7 +659,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const selection = suppliedSelection(supplied);
     if (selection) {
       const queued = store.getQueuedState();
-      const focus = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
+      const focus = { focusedItem: repairedFocus, highlightedItem: repairedFocus, ...checkedStop(selection.selectedKeys ?? []) };
       const accepted = materialize({ ...queued, ...selection, ...focus });
       if (torndown) return false;
       // The app's filter ran once more for that state. A request it made is newer: it stays, and update() then syncs the
