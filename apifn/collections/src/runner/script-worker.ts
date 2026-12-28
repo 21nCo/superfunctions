@@ -70,10 +70,10 @@ function createCookieProxy(signal: Int32Array, deadline: number, frames?: Cookie
     get: (...args) => call("get", ...args),
     set: (...args) => call("set", ...args),
     delete: (...args) => call("delete", ...args),
-    clear: () => call("clear"),
+    clear: (...args) => frames ? call("clear", ...args) : call("clear"),
     getCookieHeader: (...args) => call("getCookieHeader", ...args),
     storeFromResponse: (...args) => call("storeFromResponse", ...args),
-    toJSON: () => call("toJSON"),
+    toJSON: (...args) => frames ? call("toJSON", ...args) : call("toJSON"),
   };
   return proxy;
 }
@@ -164,7 +164,8 @@ async function runTests({ code, timeoutMs, tests, cookieSignal, deadline }: Test
   } catch (editError) {
     assertionResults.push({
       name: "script response edits", passed: false,
-      error: `Response edits were discarded: ${boundedTestError(scriptErrorMessage(editError))}`,
+      error: `Response edits were discarded: ${boundedTestError(scriptErrorMessage(editError))}. ` +
+        "Any environment edits that fit still apply wherever the environment object is shared.",
     });
     try {
       editFrames = stageEdits(collectEnvEdits, "env");

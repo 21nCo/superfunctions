@@ -53,8 +53,10 @@ function validCookieArguments(method: keyof CookieJar, args: unknown[]): boolean
       }
       return true;
     case "clear":
-    case "toJSON":
       return args.length === 0;
+    case "toJSON":
+      // JSON.stringify supplies the key of the value it is serializing.
+      return args.length === 0 || (args.length === 1 && typeof first === "string");
   }
 }
 
@@ -213,7 +215,8 @@ export async function runScriptWorker(
                 reachDeadline();
                 return;
               }
-              const value = Reflect.apply(cookies[call.method], cookies, args);
+              // Match the jar's zero-argument signature after validating the serialization key.
+              const value = Reflect.apply(cookies[call.method], cookies, isTest && call.method === "toJSON" ? [] : args);
               const reply: CookieReply = value === cookies
                 ? { returnsJar: true }
                 : { value: COOKIE_MUTATORS.has(call.method) ? undefined : value };

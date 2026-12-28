@@ -70,6 +70,24 @@ it("discards over-budget response and request edits and returns assertions and e
   expect(options.assertionResults.at(-1)).toEqual({ name: "assertion 1", passed: true });
 });
 
+it("reports that retained environment edits also apply through shared references", async () => {
+  const options = fixture(`
+    env.set("sample", "kept");
+    res.json().text = "x".repeat(${MAX_TRANSPORT_BYTES + 1});
+  `);
+  options.req.headers = Object.assign(options.env, options.req.headers);
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({});
+  expect(options.assertionResults).toEqual([{
+    name: "script response edits",
+    passed: false,
+    error: expect.stringContaining("environment edits that fit still apply wherever the environment object is shared"),
+  }]);
+  expect(options.req.headers).toBe(options.env);
+  expect(options.env.sample).toBe("kept");
+  expect(options.res.body.text).toBe("original");
+});
+
 it("does not apply staged edits when the worker reports a detached failure", async () => {
   const options = fixture(`
     res.json().text = "discarded";
@@ -128,6 +146,30 @@ it("rejects a malformed cookie header list without giving any entries to the jar
   ]);
   expect(store).toHaveBeenCalledExactlyOnceWith(new URL(options.req.url), ["test-item=accepted", "test-other=stored"]);
   expect(options.cookies.getCookieHeader(options.req.url)).toBe("test-item=accepted; test-other=stored");
+});
+
+it("validates arguments for cookie clearing and serialization", async () => {
+  const options = fixture(`
+    for (const method of ["clear", "toJSON"]) {
+      let refusal;
+      try { cookies[method](7); } catch (error) { refusal = error; }
+      expect(refusal?.name).to.equal("TypeError");
+    }
+    expect(cookies.get("test-item")).to.equal("original");
+    expect(cookies.toJSON()[0].name).to.equal("test-item");
+    expect(JSON.parse(JSON.stringify({ jar: cookies })).jar[0].name).to.equal("test-item");
+    cookies.clear();
+    expect(cookies.get("test-item")).to.equal(undefined);
+  `);
+  options.cookies.set("test-item", "original");
+  const clear = vi.spyOn(options.cookies, "clear");
+  const toJSON = vi.spyOn(options.cookies, "toJSON");
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({});
+  expect(options.assertionResults).toHaveLength(6);
+  expect(options.assertionResults.every(({ passed }) => passed)).toBe(true);
+  expect(clear).toHaveBeenCalledExactlyOnceWith();
+  expect(toJSON.mock.calls).toEqual([[], []]);
 });
 
 it.each([
