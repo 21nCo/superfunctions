@@ -367,10 +367,6 @@ function eventValue(event?: UIFnPartEvent): string {
   return typeof target?.value === 'string' ? target.value : '';
 }
 
-function focusFields(focusedItem: string | null) {
-  return { focusedItem, highlightedItem: focusedItem };
-}
-
 function itemArgument(
   itemOrProps?: string | UIFnPartProps,
   userProps?: UIFnPartProps,
@@ -428,16 +424,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       ? (inputs.pressed !== undefined ? (inputs.pressed ? 'on' : null) : aliasDefault)
       : controlled ? inputs.value : inputs.defaultValue;
   let initialKeys = normalizeSelectionValue(aliasValue, mode);
-  const withRequiredChoice = (keys: readonly string[], nullable: boolean): readonly string[] => {
-    if (nullable || keys.length) return keys;
-    const first = items.find((item) => !item.disabled);
-    return first ? Object.freeze([first.id]) : keys;
-  };
+  const enabledKeys = () => items.filter((item) => !item.disabled).map((item) => item.id);
   if (!controlled) initialKeys = Object.freeze(initialKeys.filter((key) => items.some((item) => item.id === key && !item.disabled)));
   // An editable primitive (Command, Combobox) with an unset `nullable` selects nothing until an item is chosen, matching
   // the state's `nullable` default below. Other primitives keep starting on the first enabled item unless told otherwise.
   const selectsFirst = inputs.nullable === false || (inputs.nullable === undefined && !config.editable);
-  initialKeys = withRequiredChoice(initialKeys, !selectsFirst);
+  if (selectsFirst && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
   const materialize = (
     base: Omit<UIFnSelectionState, 'value' | 'checked' | 'pressed' | 'items' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>
       & Partial<Pick<UIFnSelectionState, 'value' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>>,
@@ -498,7 +490,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     pendingSequence: 0,
     settledSequence: inputs.syncSequence ?? 0,
     staleSyncCount: 0,
-    ...focusFields(initialFocus),
+    focusedItem: initialFocus,
+    // Highlight follows focus, as it does when items arrive later through setItems.
+    highlightedItem: initialFocus,
     open: openControlled ? inputs.open! : inputs.defaultOpen ?? false,
     inputValue: initialInputValue,
     placeholder: inputs.placeholder,
@@ -684,10 +678,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       previousKey: state.focusedItem,
       previousIndex,
     });
-    const repaired = withRequiredChoice(validKeys(state.selectedKeys), state.nullable);
+    let repaired = validKeys(state.selectedKeys);
+    if (!state.nullable && repaired.length === 0 && enabledKeys().length > 0) repaired = Object.freeze([enabledKeys()[0]!]);
     const selection = suppliedSelection(supplied);
     const focus = ownedRadio();
-    const highlight = focusFields(repairedFocus);
+    const highlight = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
     if (selection) {
       const queued = getQueuedState();
       const settled = settleSelection(selection.keys, selection.sequence, !!focus && supplied?.syncSequence === undefined);
@@ -795,7 +790,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const shown = collection(visible);
     if (state.focusedItem !== null && shown.enabledKeys.includes(state.focusedItem)) return {};
     const next = reconcileCollectionKey(shown, { previousKey: null });
-    return next === state.focusedItem && next === state.highlightedItem ? {} : focusFields(next);
+    return next === state.focusedItem && next === state.highlightedItem ? {} : { focusedItem: next, highlightedItem: next };
   }
 
   const visibleCollection = (isDisabled?: (key: string) => boolean) => collection(new Set(getState().visibleItems), isDisabled);
@@ -835,7 +830,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (match === null) return currentKey;
     // Compared with the highlight, not with the current item: a click or an arrow key can leave it on another item than
     // the one that has focus and receives the key.
-    if (match !== getQueuedState().highlightedItem) patch(focusFields(match));
+    if (match !== getQueuedState().highlightedItem) patch({ focusedItem: match, highlightedItem: match });
     return match;
   };
   // A subscriber can disable or destroy the list, or disable or remove the item, as the item is highlighted. Focus then
@@ -871,7 +866,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     });
     if (next !== currentKey) {
       typeahead = EMPTY_UIFN_TYPEAHEAD;
-      patch(focusFields(next));
+      patch({ focusedItem: next, highlightedItem: next });
     }
     return next;
   };
@@ -928,7 +923,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     },
     focusItem(key) {
       const next = key === null ? null : visibleCollection().enabledKeys.includes(key) ? key : getState().focusedItem;
-      patch(focusFields(next));
+      patch({ focusedItem: next, highlightedItem: next });
     },
     highlightItem(key) {
       this.focusItem(key);
@@ -1049,7 +1044,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     },
     reset() {
       const state = getState();
-      const resetKeys = withRequiredChoice(validKeys(defaultKeys), state.nullable);
+      let resetKeys = validKeys(defaultKeys);
+      if (!state.nullable && resetKeys.length === 0 && enabledKeys().length > 0) {
+        resetKeys = Object.freeze([enabledKeys()[0]!]);
+      }
       const indeterminate = config.booleanAlias === 'checked' && inputs.defaultChecked === 'indeterminate';
       const changed = !equalKeys(state.selectedKeys, resetKeys) || state.indeterminate !== indeterminate;
       if (controlled) {
