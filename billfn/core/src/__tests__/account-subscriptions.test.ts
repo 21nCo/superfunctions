@@ -1,6 +1,6 @@
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { PURCHASED_AT_METADATA_KEY } from '../entitlement-source.js';
+import { PRICE_KIND_METADATA_KEY, PURCHASED_AT_METADATA_KEY } from '../entitlement-source.js';
 import { BILLFN_IMPORT_PENDING_METADATA_KEY, createBillFn } from '../index.js';
 import type {
   BillFnCatalog,
@@ -442,6 +442,29 @@ describe('account subscriptions', () => {
     await event(waiting, 'event-newer', second, state);
     expect(await list()).toMatchObject([{ id: waiting.id, status: 'active' }]);
     expect((await list())[0]).not.toHaveProperty('purchasedAt');
+  });
+
+  it.each([
+    ['month', 'newer', undefined],
+    ['month', 'older', undefined],
+    ['year', 'newer', fourth],
+    ['year', 'older', fourth]
+  ] as const)('reads a %s purchase from the catalog when its row holds no price kind, for a %s payment that names no subscription', async (interval, order, purchasedAt) => {
+    const { db, checkout, verify, event, list, setTime, changeStatus } = setup();
+    const references = { providerSubscriptionId: interval === 'month' ? 'sub-waiting' : undefined, providerChargeId: 'charge-waiting' };
+    changeStatus.mockResolvedValueOnce({ ...references, subscriptionStatus: 'active', checkoutStatus: 'succeeded' });
+    const waiting = await verify(await checkout(interval));
+    await event(waiting, 'event-updated', second, { paymentConfirmed: undefined });
+    const where = [{ field: 'id', operator: 'eq' as const, value: waiting.id }];
+    const row = await db.findOne<BillFnSubscription>({ model: 'subscriptions', where, namespace: 'billfn' });
+    await db.update<BillFnSubscription>({
+      model: 'subscriptions', where, data: { metadata: { ...row?.metadata, [PRICE_KIND_METADATA_KEY]: undefined } }, namespace: 'billfn'
+    });
+    setTime(fourth);
+    await event(waiting, 'event-paid', order === 'newer' ? third : first, { providerSubscriptionId: undefined });
+    const [purchase] = await list();
+    expect(purchase).toMatchObject({ id: waiting.id, status: 'active' });
+    expect(purchase.purchasedAt).toBe(purchasedAt);
   });
 
   it('gives a purchase no time from the payment event of another provider that names the same references', async () => {

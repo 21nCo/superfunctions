@@ -66,6 +66,7 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
     return list();
   }
   return {
+    billfn,
     checkout,
     list,
     read,
@@ -210,13 +211,16 @@ describe('Dodo payment proof', () => {
       ['an empty subscription', { subscription_id: '', subscription_ids: [] }],
       ['several subscriptions', { subscription_ids: [subscriptionId, 'sub_other'] }]
     ])('first stored from the event of a payment that names %s is dated only by a payment that names its subscription', async (_name, patch) => {
-      const { checkout, webhook } = store({});
+      const { billfn, checkout, webhook } = store({});
       await checkout();
+      const active = { data: { entitlements: { status: 'active' } } };
       const purchases = await webhook('payment.succeeded', patch);
+      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
       expect(purchases).toMatchObject([{ status: 'active', priceKind: 'subscription' }]);
       expect(purchases[0]).not.toHaveProperty('purchasedAt');
       expect((await webhook('payment.succeeded', patch, day21))[0]).not.toHaveProperty('purchasedAt');
-      expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ status: 'active', purchasedAt: day22 }]);
+      expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ status: 'active', autoRenew: true, purchasedAt: day22 }]);
+      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
     });
 
     it('is dated by the event of a payment that names its subscription and no billing account', async () => {
@@ -233,11 +237,16 @@ describe('Dodo payment proof', () => {
       ['an empty subscription in its list', { subscription_id: null, subscription_ids: [''] }],
       ['several subscriptions', { subscription_id: null, subscription_ids: [subscriptionId, 'sub_other'] }]
     ])('that already holds the charge has no paid time from the event of a payment that names %s', async (_name, patch) => {
-      const { verify, webhook } = store({ payment: { status: 'processing' } });
-      await verify();
-      const purchases = await webhook('payment.succeeded', patch, day21);
-      expect(purchases).toMatchObject([{ status: 'active' }]);
-      expect(purchases[0]).not.toHaveProperty('purchasedAt');
+      const { billfn, verify, webhook } = store({ payment: { status: 'processing' } });
+      const before = await verify();
+      const active = { data: { entitlements: { status: 'active' } } };
+      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
+      expect(before[0]).not.toHaveProperty('purchasedAt');
+      // Such a payment also reports no renewal, which the next one that names the subscription corrects.
+      expect(await webhook('payment.succeeded', patch, day21)).toEqual([{ ...before[0], autoRenew: false }]);
+      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
+      expect(await webhook('payment.succeeded', {}, day22)).toEqual([{ ...before[0], autoRenew: true, purchasedAt: day22 }]);
+      expect(await billfn.getEntitlements(subject)).toMatchObject(active);
     });
 
     it.each<[string, Patch]>([

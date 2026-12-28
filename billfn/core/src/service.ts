@@ -4648,7 +4648,8 @@ async function applyVerificationState(
       throw error;
     });
     const [previousPurchaseTime, chargePrice] = facts ?? [];
-    const purchasedAt = facts ? purchaseTimeForWrite(input, baseSubscription, previousPurchaseTime, observing, writeTime) : undefined;
+    const paidKind = previousKind ?? input.price?.kind ?? (baseSubscription ? knownPriceKind(deps, baseSubscription) : undefined);
+    const purchasedAt = facts ? purchaseTimeForWrite(input, paidKind, baseSubscription, previousPurchaseTime, observing, writeTime) : undefined;
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
     const metadata = {
       ...mergedMetadata,
@@ -4854,6 +4855,11 @@ async function readPurchaseTime(deps: ServiceDeps, subscription: BillFnSubscript
   return await isSubscriptionFactAttested(deps, subscription, PURCHASE_TIME_ATTESTATION, [purchasedAt]) ? purchasedAt : undefined;
 }
 
+/** The kind the purchase was sold as; from the catalog while the row does not say. */
+function knownPriceKind(deps: ServiceDeps, subscription: BillFnSubscription) {
+  return storedPriceKind(subscription) ?? findSubscriptionPrice(deps.catalog, subscription)?.kind;
+}
+
 /** The price a charge paid. Without `priceId` BillFn does not know it. */
 type ChargePrice = { providerChargeId: string; planKey?: string; priceId?: string; priceKind?: BillingPriceKind };
 
@@ -4888,7 +4894,7 @@ async function chargePriceForWrite(
   if (planKey === next.planKey && priceId === next.priceId) return undefined;
   if (stored) return stored;
   return asked
-    ? { providerChargeId, planKey, priceId, priceKind: storedPriceKind(asked) ?? findSubscriptionPrice(deps.catalog, asked)?.kind }
+    ? { providerChargeId, planKey, priceId, priceKind: knownPriceKind(deps, asked) }
     : { providerChargeId };
 }
 
@@ -4909,6 +4915,7 @@ function provesPayment(billingAccountId: string, kind: BillingPriceKind | undefi
 
 function purchaseTimeForWrite(
   input: ApplyVerificationStateInput | RetiredPriceStateInput,
+  kind: BillingPriceKind | undefined,
   subscription: BillFnSubscription | null,
   purchasedAt: string | null | undefined,
   observing: boolean,
@@ -4917,7 +4924,6 @@ function purchaseTimeForWrite(
   if (typeof purchasedAt === 'string') return purchasedAt;
   // Null tracks a row this version stored as not yet paid. A missing key is legacy or imported history.
   if (input.importReference || (subscription && purchasedAt === undefined)) return undefined;
-  const kind = input.price?.kind ?? (subscription ? storedPriceKind(subscription) : undefined);
   const paid = !observing && provesPayment(input.billingAccount.id, kind, input.state) &&
     (!subscription || describesPurchase(subscription, input.state));
   return paid ? toIsoString(now) : null;
@@ -4934,7 +4940,7 @@ function describesPurchase(subscription: BillFnSubscription, state: PaymentState
  * `subscription` is the row as the caller writes it, with any reference that write adds.
  */
 async function metadataWithLatePurchaseTime(deps: ServiceDeps, subscription: BillFnSubscription, state: PaymentState, now: Date) {
-  if (!describesPurchase(subscription, state) || !provesPayment(subscription.billingAccountId, storedPriceKind(subscription), state) ||
+  if (!describesPurchase(subscription, state) || !provesPayment(subscription.billingAccountId, knownPriceKind(deps, subscription), state) ||
     await readPurchaseTime(deps, subscription) !== null) return undefined;
   const purchasedAt = toIsoString(now);
   await attestPurchaseTime(deps, subscription, purchasedAt, now);
