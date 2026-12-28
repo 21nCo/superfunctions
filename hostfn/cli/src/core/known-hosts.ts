@@ -73,7 +73,7 @@ function lookup(snapshot: string, name: string, printFingerprint: boolean): Map<
     throw new Error('OpenSSH could not read the server pins. Nothing was sent.');
   }
 
-  const output = result.stdout.trimEnd().split('\n');
+  const output = result.stdout.trimEnd().split(/\r?\n/);
   const heading = '# Host ' + name + ' found: line ';
   const matches = new Map<number, string>();
   for (let index = 0; index < output.length; index += 2) {

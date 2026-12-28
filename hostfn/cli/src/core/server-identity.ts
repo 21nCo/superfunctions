@@ -91,7 +91,7 @@ export class ServerIdentity {
 
     if (setting) {
       this.known = readIdentity(() => findKnownHosts(setting, this.name));
-      this.checkUnreadable();
+      this.checkUnreadable(true);
       if (!this.known.some(entry => !entry.revoked)) {
         throw new ServerIdentityError(
           `${KNOWN_HOSTS_SETTING} has no entry for ${this.name}. Nothing was sent.\n${this.howToSet()}`
@@ -104,7 +104,7 @@ export class ServerIdentity {
       );
     } else {
       this.known = readIdentity(() => readKnownHosts(this.name));
-      this.checkUnreadable();
+      this.checkUnreadable(true);
     }
   }
 
@@ -132,11 +132,12 @@ export class ServerIdentity {
     if (!key) return;
     readIdentity(() => rememberKnownHost(this.name, key, known => {
       this.known = known;
-      this.checkUnreadable();
       this.checkRevocation(key);
       const active = known.filter(entry => !entry.revoked);
+      const matchingPin = active.some(entry => entry.verifiable && entry.key.equals(key));
+      this.checkUnreadable(matchingPin);
       const authorities = active.filter(entry => entry.authority);
-      const conflicting = active.filter(entry => !entry.authority && (!entry.verifiable || !entry.key.equals(key)));
+      const conflicting = active.filter(entry => !entry.authority && !entry.unreadable && (!entry.verifiable || !entry.key.equals(key)));
       if (conflicting.length > 0) {
         throw new ServerIdentityError(
           `The identity recorded for ${this.name} has changed during confirmation. Nothing was sent.\n` +
@@ -191,8 +192,8 @@ export class ServerIdentity {
     return `${entry.file ?? KNOWN_HOSTS_SETTING}, line ${entry.line}`;
   }
 
-  private checkUnreadable(): void {
-    const entry = this.known.find(pin => pin.unreadable && !pin.authority);
+  private checkUnreadable(revokedOnly = false): void {
+    const entry = this.known.find(pin => pin.unreadable && !pin.authority && (!revokedOnly || pin.revoked));
     if (!entry) return;
     const kind = entry.revoked ? 'revoked key' : 'pin';
     throw new ServerIdentityError(
@@ -220,6 +221,7 @@ export class ServerIdentity {
   /** Return only when the person accepted the new server; otherwise say why HostFn stops */
   private async decide(key: Buffer): Promise<void> {
     this.checkRevocation(key);
+    this.checkUnreadable();
     const remembered = this.known.filter(entry => !entry.revoked && !entry.authority);
     const authorities = this.known.filter(entry => entry.authority);
     if (remembered.length === 0 && authorities.length > 0) throw this.authorityError(authorities);

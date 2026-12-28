@@ -44,6 +44,14 @@ function hashedName(saltLength = 20): string {
   return `|1|${salt.toString('base64')}|${hash}`;
 }
 
+function unreadablePin(marker = ''): string {
+  const type = 'ssh-test-unsupported';
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(type.length);
+  const encoded = Buffer.concat([length, Buffer.from(type), Buffer.from('test-public-key')]).toString('base64');
+  return `${marker}${hashedName()} ${type} ${encoded}\n`;
+}
+
 /** Connect, then hang up. Resolves only when HostFn signed in. */
 async function connect(to = target(), options: { ci?: boolean } = {}) {
   const ssh = await createSSHConnection(to, options);
@@ -141,17 +149,38 @@ describe('at the terminal', () => {
   });
 
   it.each(['', '@revoked '])('keeps a pin using an unreadable key type (%j)', async marker => {
-    const type = 'ssh-test-unsupported';
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(type.length);
-    const encoded = Buffer.concat([length, Buffer.from(type), Buffer.from('test-public-key')]).toString('base64');
-    home.writeUserFile(`# first line\n${marker}${hashedName()} ${type} ${encoded}\n`);
+    home.writeUserFile(`# first line\n${unreadablePin(marker)}`);
 
     const message = await refusal();
-    expect(message).toContain(type);
+    expect(message).toContain('ssh-test-unsupported');
     expect(message).toContain(`${home.userFile}, line 2`);
     if (marker) expect(message).toContain('revoked');
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('accepts a matching readable pin alongside an unreadable pin (CI: %s)', async ci => {
+    const pins = unreadablePin() + `${name()} ${first.line}\n`;
+    if (ci) vi.stubEnv('HOSTFN_KNOWN_HOSTS', pins);
+    else home.writeUserFile(pins);
+    await connect(target(), { ci });
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unreadable revocation even alongside a matching readable pin', async () => {
+    home.writeUserFile(unreadablePin('@revoked ') + `${name()} ${first.line}\n`);
+    expect(await refusal()).toContain('OpenSSH cannot read the revoked key');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('reads a matching OpenSSH record with CRLF output', () => {
+    const host = 'host.example.test';
+    vi.mocked(spawnSync).mockReturnValueOnce({
+      pid: 1, output: [], signal: null, status: 0, stderr: '',
+      stdout: `# Host ${host} found: line 2\r\n${host} ED25519 ${first.fingerprint}\r\n`,
+    });
+    expect(findKnownHosts(`# example\n${host} ${first.line}\n`, host)).toEqual([
+      expect.objectContaining({ line: 2, fingerprint: first.fingerprint, verifiable: true }),
+    ]);
   });
 
   it('reads the fingerprint of a pinned non-ASCII name', () => {
@@ -249,9 +278,9 @@ describe('at the terminal', () => {
     expect(existsSync(`${home.hostfnFile}.lock`)).toBe(false);
   });
 
-  it('uses the same key pinned during confirmation without recording it twice', async () => {
+  it.each([false, true])('uses the same key pinned during confirmation (unreadable pin: %s)', async unreadable => {
     ask.mockImplementation(async () => {
-      home.writeUserFile(`${name()} ${first.line}\n`);
+      home.writeUserFile(`${name()} ${first.line}\n` + (unreadable ? unreadablePin() : ''));
       return { accept: true };
     });
     await connect();
