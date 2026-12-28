@@ -23,6 +23,8 @@ const EXPECTED = new Map([
   ['Read the filters file', PRESENT_FALSE],
   ['Plan the affected packages', `${PRESENT_FALSE} && steps.filters.outputs.from_file != 'true'`],
   ['Select packages', PRESENT_FALSE],
+  ['Set up pnpm', PRESENT_FALSE],
+
   ['Install dependencies', PRESENT_FALSE],
   ['Build trusted native bindings', PRESENT_FALSE],
   ['Install Rust WASM target', ''],

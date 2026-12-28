@@ -150,4 +150,4 @@ jobs:
           ./node_modules/.bin/turbo run build --filter=authfn^... --concurrency=2
           SUPERFUNCTIONS_DB_TEST_PG_MODULE=$(cd datafn/server && node -p 'require.resolve("pg")')
           export SUPERFUNCTIONS_DB_TEST_PG_MODULE
-          pnpm --filter authfn/core exec vitest run src/__tests__/api-key-limit-postgres.test.ts --maxWorkers=2 --minWorkers=1
+          pnpm --filter ./authfn/core exec vitest run src/__tests__/api-key-limit-postgres.test.ts --maxWorkers=2 --minWorkers=1
