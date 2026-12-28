@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.46
+## 0.0.47
 
 - Every part's props include `data-scope` and `data-part`, so an app can style headless parts from any CSS.
+
+## 0.0.46
+
+- Keep the UIfn front door, Core and Registry aligned for the touch text size of fields.
 
 ## 0.0.45
 

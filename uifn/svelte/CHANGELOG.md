@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.47
+## 0.0.48
 
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.0.47
+
+- Update exact UIfn dependency pins for the touch text size of fields.
 
 ## 0.0.46
 

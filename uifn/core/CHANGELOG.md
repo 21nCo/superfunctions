@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.46
+## 0.0.47
 
 - Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
 - `@uifn/core/parts` exports `createUIFnStylingHooks` and `toUIFnStylingName`, which give these names.
+
+## 0.0.46
+
+- Release version alignment with the touch text size of fields.
 
 ## 0.0.45
 

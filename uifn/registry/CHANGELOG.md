@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.46
+## 0.0.47
 
 - Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.
+
+## 0.0.46
+
+- Regenerate the catalog for the touch text size of fields.
 
 ## 0.0.45
 

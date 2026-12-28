@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.45
+## 0.0.46
 
 - A placed popup has `data-reference-hidden` and `data-escaped` only while they are true, without a value, like the other state attributes. They used to be `"true"` or `"false"` all the time: select `[data-escaped]` instead of `[data-escaped="true"]`.
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.0.45
+
+- Update exact UIfn dependency pins for the touch text size of fields.
 
 ## 0.0.44
 
