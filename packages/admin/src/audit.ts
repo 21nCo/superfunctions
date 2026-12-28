@@ -104,8 +104,9 @@ export function redactAdminOutputValue(
   sensitiveFields: readonly string[] = [],
   allowOutputPaths: readonly string[] = [],
   seen = new WeakSet<object>(),
+  allowOutputFields: Readonly<Record<string, readonly string[]>> = {},
 ): unknown {
-  return redactValue(value, sensitiveFields, true, allowOutputPaths, seen, true);
+  return redactValue(value, sensitiveFields, true, allowOutputPaths, seen, true, allowOutputFields);
 }
 
 export function redactDeclaredAdminValue(
@@ -123,18 +124,23 @@ function redactValue(
   allowedPaths: readonly string[],
   seen: WeakSet<object>,
   preserveBooleanMetadata = false,
+  allowedFields: Readonly<Record<string, readonly string[]>> = {},
 ): unknown {
   const normalizeKey = (field: string) =>
     field.replace(/[-_\s]/g, "").toLowerCase();
   const explicit = new Set(sensitiveFields.map(normalizeKey));
   const allowed = new Set(allowedPaths);
+  const fieldsByPath = new Map(
+    Object.entries(allowedFields).map(([path, fields]) => [path, new Set(fields)]),
+  );
   const visit = (current: unknown, path: string): unknown => {
     if (!current || typeof current !== "object") return current;
     if (seen.has(current)) return "[Circular]";
     seen.add(current);
+    const listed = fieldsByPath.get(path.replace(/\[\d+\]/g, "[*]"));
     const redacted = Array.isArray(current)
       ? current.map((item, index) => visit(item, `${path}[${index}]`))
-      : Object.fromEntries(Object.entries(current as Record<string, unknown>).map(([key, item]) => {
+      : Object.fromEntries(Object.entries(current as Record<string, unknown>).filter(([key]) => !listed || listed.has(key)).map(([key, item]) => {
           const itemPath = `${path}.${key}`;
           const wildcardPath = itemPath.replace(/\[\d+\]/g, "[*]");
           const explicitlyAllowed = allowed.has(itemPath) || allowed.has(wildcardPath);

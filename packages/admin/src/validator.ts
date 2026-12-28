@@ -53,6 +53,7 @@ function comparableJsonValue(value: unknown, seen = new Set<object>()): string |
 const ID_PATTERN = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/;
 const MODULE_PATTERN = /^[a-z][a-z0-9-]*$/;
 const COMPILED_PATTERNS = new WeakMap<AdminJsonSchema, RegExp>();
+const SIMPLE_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const EXACT_OUTPUT_PATH_PATTERN = /^\$(?:\.[A-Za-z][A-Za-z0-9_-]*|\[\*\])+$/;
 
 function outputPathResolves(schema: AdminJsonSchema, path: string): boolean {
@@ -78,6 +79,28 @@ function outputPathResolves(schema: AdminJsonSchema, path: string): boolean {
     allowedTypes(current).length === 1 &&
     allowedTypes(current)[0] === "string",
   );
+}
+
+/** Fails closed: every step must be declared as exactly one array or object type, optionally nullable. */
+function outputObjectPathResolves(schema: AdminJsonSchema, path: string): boolean {
+  if (path !== "$" && !EXACT_OUTPUT_PATH_PATTERN.test(path)) return false;
+  const isOnly = (candidate: AdminJsonSchema, type: "array" | "object") => {
+    const types = allowedTypes(candidate).filter((name) => name !== "null");
+    return types.length === 1 && types[0] === type &&
+      !candidate.anyOf?.length && !candidate.oneOf?.length && !candidate.allOf?.length;
+  };
+  let current: AdminJsonSchema = schema;
+  for (const segment of path.match(/\.[A-Za-z][A-Za-z0-9_-]*|\[\*\]/g) ?? []) {
+    let next: AdminJsonSchema | undefined;
+    if (segment === "[*]") {
+      if (isOnly(current, "array")) next = current.items;
+    } else if (isOnly(current, "object") && Object.hasOwn(current.properties ?? {}, segment.slice(1))) {
+      next = current.properties?.[segment.slice(1)];
+    }
+    if (!next) return false;
+    current = next;
+  }
+  return isOnly(current, "object");
 }
 
 function compiledPattern(schema: AdminJsonSchema): RegExp | undefined {
@@ -911,7 +934,7 @@ export function validateAdminCapabilityManifest(
           path: `$.operations[${index}].redaction.${kind}`,
           message: "must not contain blank field names",
         });
-      if ((fields ?? []).some((field) => !/^[A-Za-z][A-Za-z0-9_-]*$/.test(field)))
+      if ((fields ?? []).some((field) => !SIMPLE_FIELD_PATTERN.test(field)))
         issues.push({
           path: `$.operations[${index}].redaction.${kind}`,
           message: "must contain simple field names rather than paths",
@@ -954,11 +977,28 @@ export function validateAdminCapabilityManifest(
         issues.push({ path: `$.operations[${index}].redaction`, message: "cannot both redact and allow the same output field" });
       }
     }
+    const allowOutputFields = operation.redaction?.allowOutputFields;
+    if (allowOutputFields) {
+      const lists = Object.entries(allowOutputFields);
+      const path = `$.operations[${index}].redaction.allowOutputFields`;
+      if (lists.length === 0 || lists.some(([, fields]) => fields.length === 0))
+        issues.push({ path, message: "must list at least one field for at least one path" });
+      if (lists.some(([, fields]) => fields.some((field) => !SIMPLE_FIELD_PATTERN.test(field))))
+        issues.push({ path, message: "must contain simple, nonblank field names rather than paths" });
+      if (lists.some(([, fields]) => new Set(fields).size !== fields.length))
+        issues.push({ path, message: "must contain unique field names for each path" });
+      if (!operation.outputSchema || lists.some(([target]) => !outputObjectPathResolves(operation.outputSchema!, target)))
+        issues.push({
+          path,
+          message: "must use exact JSON paths that resolve through declared non-union properties and array wildcards to an object",
+        });
+    }
     if (
       [
         ...(operation.redaction?.inputFields ?? []),
         ...(operation.redaction?.outputFields ?? []),
         ...(operation.redaction?.allowOutputPaths ?? []),
+        ...Object.keys(allowOutputFields ?? {}),
       ].length > 0 &&
       operation.safety.audit !== "required"
     ) {

@@ -186,6 +186,24 @@ describe("OpenAPI projection", () => {
     });
   });
 
+  it("does not name a declared list of output fields in OpenAPI or MCP output", () => {
+    const base = testManifest().operations[0]!;
+    const registry = createAdminRegistry({
+      adapters: [testAdapter("examplefn", { operations: [{
+        ...base,
+        safety: { ...base.safety, audit: "required" },
+        redaction: { outputFields: ["label"], allowOutputFields: { "$.items[*]": ["listed_field"] } },
+      }] })],
+      enabledModules: ["examplefn"],
+    });
+    const tools = projectAdminMcpTools({ registry, dispatcher: createAdminDispatcher({ registry, audit: new MemoryAdminAuditSink() }) });
+    expect(tools).toHaveLength(1);
+    for (const output of [createAdminOpenApiDocument(registry, openApiOptions), tools]) {
+      expect(JSON.stringify(output)).toContain('{"outputFields":["label"]}');
+      expect(JSON.stringify(output)).not.toMatch(/allowOutputFields|listed_field/);
+    }
+  });
+
   it("rejects dangling security overrides and documents JSON query encoding and full envelopes", () => {
     const registry = createAdminRegistry({ adapters: [testAdapter()], enabledModules: ["examplefn"] });
     expect(() => createAdminOpenApiDocument(registry, {

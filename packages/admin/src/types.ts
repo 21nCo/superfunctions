@@ -132,6 +132,13 @@ export interface AdminRedactionDefinition {
    * strongly-confirmed, non-idempotent operations.
    */
   allowOutputPaths?: readonly string[];
+  /**
+   * The only fields that leave the dispatcher, keyed by the exact JSON path of
+   * the output objects they belong to (for example
+   * `{ "$.items[*]": ["id", "status"] }`). Names match exactly. Other fields of
+   * those objects are dropped; listed fields are still masked as usual.
+   */
+  allowOutputFields?: Readonly<Record<string, readonly string[]>>;
 }
 
 export type AdminOperationTargetDefinition =

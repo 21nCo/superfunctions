@@ -484,6 +484,64 @@ describe("manifest validation", () => {
     }));
   });
 
+  describe("declared lists of output fields", () => {
+    const issuesFor = (
+      allowOutputFields: Readonly<Record<string, readonly string[]>>,
+      audit: "required" | "optional" = "required",
+    ) => {
+      const open = { type: "object", additionalProperties: true } as const;
+      return validateAdminCapabilityManifest(testManifest("examplefn", { operations: [{
+        ...testManifest("examplefn").operations[0]!,
+        outputSchema: {
+          type: "object",
+          properties: {
+            items: { type: "array", items: open },
+            nullable: { type: ["object", "null"] },
+            mixed: { type: ["array", "object"], items: open },
+            union: { type: "object", anyOf: [open] },
+            untyped: {},
+            title: { type: "string" },
+          },
+          additionalProperties: true,
+        },
+        safety: { classification: "read", idempotent: true, audit },
+        redaction: { allowOutputFields },
+      }] }));
+    };
+    const path = "$.operations[0].redaction.allowOutputFields";
+
+    it.each(["$", "$.items[*]", "$.nullable"])("accepts the object path %s", (target) => {
+      expect(issuesFor({ [target]: ["id", "ID", "rule_id"] })).toEqual([]);
+    });
+
+    it.each([
+      ["no path", {}, "must list at least one field for at least one path"],
+      ["an empty list", { "$.items[*]": [] }, "must list at least one field for at least one path"],
+      ["a blank name", { "$.items[*]": [" "] }, "must contain simple, nonblank field names rather than paths"],
+      ["a dotted name", { "$.items[*]": ["nested.id"] }, "must contain simple, nonblank field names rather than paths"],
+      ["a repeated name", { "$.items[*]": ["id", "id"] }, "must contain unique field names for each path"],
+    ])("rejects %s", (_name, lists, message) => {
+      expect(issuesFor(lists)).toEqual([{ path, message }]);
+    });
+
+    it.each([
+      "", "items[*]", "$.items", "$.items[0]", "$.items[*].nested", "$.missing", "$.constructor",
+      "$.title", "$.untyped", "$.mixed", "$.mixed[*]", "$.union",
+    ])("rejects the path %j, which does not resolve to an object", (target) => {
+      expect(issuesFor({ [target]: ["id"] })).toEqual([{
+        path,
+        message: "must use exact JSON paths that resolve through declared non-union properties and array wildcards to an object",
+      }]);
+    });
+
+    it("requires audit", () => {
+      expect(issuesFor({ "$.items[*]": ["id"] }, "optional")).toEqual([{
+        path: "$.operations[0].safety.audit",
+        message: "operations with declared sensitive fields must require audit",
+      }]);
+    });
+  });
+
   it("rejects destructive collection targets", () => {
     const manifest = testManifest("examplefn");
     const invalid = testManifest("examplefn", {

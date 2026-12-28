@@ -103,12 +103,23 @@ function immutableDispatchRequest(request: AdminDispatchRequest): AdminDispatchR
   };
 }
 
+/** The one place that masks result data, for a new, a stored and a replayed result alike. */
+function outwardAdminData<T>(data: T, entry: AdminRegistryOperation): T {
+  const redaction = entry.operation.redaction;
+  return redactAdminOutputValue(
+    data,
+    redaction?.outputFields,
+    redaction?.allowOutputPaths,
+    undefined,
+    redaction?.allowOutputFields,
+  ) as T;
+}
+
 function outwardAdminResult<T>(
   result: AdminResult<T>,
   entry: AdminRegistryOperation,
 ): AdminResult<T> {
   const fields = entry.operation.redaction?.outputFields ?? [];
-  const allowed = entry.operation.redaction?.allowOutputPaths ?? [];
   if (result.ok === false) {
     return result.error.details === undefined
       ? result
@@ -119,7 +130,7 @@ function outwardAdminResult<T>(
   }
   return {
     ...result,
-    data: redactAdminOutputValue(result.data, fields, allowed) as T,
+    data: outwardAdminData(result.data, entry),
     ...(result.meta === undefined
       ? {}
       : { meta: redactAdminOutputValue(result.meta, fields) as Readonly<Record<string, unknown>> }),
@@ -360,7 +371,7 @@ export class AdminDispatcher {
       ) {
         throw new AdminError("internal", "The administration service returned invalid metadata.");
       }
-      const externalData = redactAdminOutputValue(result.data, entry.operation.redaction?.outputFields ?? [], entry.operation.redaction?.allowOutputPaths ?? []) as T;
+      const externalData = outwardAdminData(result.data, entry);
       const externalMeta = result.meta === undefined
         ? undefined
         : redactAdminOutputValue(
