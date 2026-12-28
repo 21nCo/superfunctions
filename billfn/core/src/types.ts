@@ -280,6 +280,26 @@ export interface BillFnUsageReservationResult {
   granted: boolean;
 }
 
+/** A reading of one usage limit, not a promise. Only `reserveUsage` admits work. */
+export interface BillFnUsageQuota {
+  billingAccountId: string;
+  /** The name the caller asked for. */
+  resource: string;
+  /** Below 0: unlimited. */
+  limit: number;
+  /** Committed or recorded in the current period, or in total when the limit never refills. */
+  used: number;
+  /** Held by open reservations. A hold that expires during the call can still be included. */
+  reserved: number;
+  refill: 'never' | BillFnLimitRefill;
+  /**
+   * The current period, from `start` up to but not including `end`, the moment the
+   * limit refills. Null when it never refills. `end` is null when BillFn does not
+   * know that moment; for `calendar_month` it is always known.
+   */
+  period: { start: string; end: string | null } | null;
+}
+
 export interface BillFnWebhookReceipt {
   id: string;
   provider: BillingProviderName;
@@ -1481,6 +1501,14 @@ export interface BillFnInstance {
   recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
+  /**
+   * Limit, use, holds and current period of one usage limit. Null when there is no
+   * quota to use: no billing account, no active entitlement, or a plan without this
+   * limit. Throws when the account, its entitlements or its usage cannot be read.
+   * Never creates an account or starts a refill, but like every meter read it completes
+   * an interrupted reservation, which can refill the meter.
+   */
+  getUsageQuota(input: Pick<BillFnRecordUsageInput, 'subject' | 'resource'>): Promise<BillFnUsageQuota | null>;
   /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
   recordUsage(input: BillFnRecordUsageInput): Promise<void>;
   reserveUsage(input: BillFnReserveUsageInput): Promise<BillFnUsageReservationResult>;
