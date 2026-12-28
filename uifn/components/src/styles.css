@@ -692,7 +692,7 @@
 
   /* A dangerous item keeps its colour at rest and fills with it when it is about to be chosen. */
   :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
-    color: color-mix(in srgb, var(--uifn-component-danger) 70%, var(--uifn-component-fg));
+    color: color-mix(in srgb, var(--uifn-component-danger) 65%, var(--uifn-component-fg));
   }
 
   :where(a[data-uifn-component="menu"][data-uifn-part="item"]) {
