@@ -36,18 +36,25 @@ async def send_to_cell(routed: Dict[str, Any], url: str) -> Tuple[Response, List
 
 @pytest.mark.parametrize("binding", ["keyed", "legacy"])
 @pytest.mark.parametrize("path", ["/auth/regions/lookup", "/auth/sign-out"])
-async def test_gateway_classifies_parameterized_paths_as_identity_auth(binding: str, path: str) -> None:
-    target = f"{path};format=json"
+@pytest.mark.parametrize("suffix", [";format=json", ";"])
+async def test_gateway_classifies_parameterized_paths_as_identity_auth(
+    binding: str, path: str, suffix: str
+) -> None:
+    target = f"{path}{suffix}"
     url = f"{AUTHORITY}{target}"
     routed = await route_through_gateway(binding, url=url)
 
     # TypeScript compares the full pathname, so neither exact route matches with parameters.
     assert routed["family"] == "auth"
-    assert routed["response"].status == 200
     assert routed["url"] == url
-    assert routed["effects"] == [target]
     if binding == "legacy":
         assert routed["payload"]["path"] == path
+        assert routed["response"].status == 401
+        assert routed["response"].body["error"]["code"] == "AUTHFN_ROUTING_ASSERTION_INVALID"
+        assert routed["effects"] == []
+    else:
+        assert routed["response"].status == 200
+        assert routed["effects"] == [target]
 
 
 async def test_cell_accepts_a_relative_target_with_an_absolute_url_in_its_query() -> None:

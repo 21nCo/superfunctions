@@ -321,7 +321,7 @@ Earlier releases bound the request with the clear path and query plus an unkeyed
 | Gateway: binding to send | `requestBinding: 'keyed' \| 'legacy'` | `CanonicalGatewayOptions(request_binding="keyed" \| "legacy")` | `keyed` |
 | Cell: accept the legacy binding | `routing.cell.acceptLegacyRequestBinding` | `CanonicalRoutingConfig(accept_legacy_request_binding=...)` | `true` |
 
-A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. The binding never changes routing, placement, retry, or mismatch behavior.
+A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. A Python cell also refuses a legacy assertion before running any handler if the legacy binding omits semicolon parameters from the received path, including a bare trailing `;`. The binding never changes routing, placement, retry, or mismatch behavior.
 
 Change bindings in this order, finishing each step everywhere before the next:
 

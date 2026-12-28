@@ -894,8 +894,11 @@ def _validate_request_binding(
             actual = b""
         matches = hmac.compare_digest(actual, expected)
     else:
+        legacy_url = urlparse(request.url)
+        # Legacy serialization omits final-segment parameters, including a bare semicolon.
         matches = (
-            payload.get("path") == _path_and_query(urlparse(request.url))
+            urlsplit(request.url).path == legacy_url.path
+            and payload.get("path") == _path_and_query(legacy_url)
             and payload.get("bodySha256") == _b64(body_digest)
         )
     if not matches:
