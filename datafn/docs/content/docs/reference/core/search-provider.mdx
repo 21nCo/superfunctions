@@ -95,7 +95,7 @@ With server revisions disabled, updates after a single mutation omit the `revisi
 
 An update without a revision applies in arrival order and keeps the latest revision you have stored. With or without server revisions, DataFn also omits the revision after a `transact` step that stored a record but could not raise its revision.
 
-After each `transact` update, DataFn reads the record's stored state again. If the stored state changed, it sends that state, up to three more times. It omits the revision on a repeat when the stored revision stayed the same. If the record is still changing then, DataFn logs a warning that names it, and search can stay behind until the next edit of that record.
+After each `transact` update, DataFn reads the record's stored state again. If the stored state changed, it sends that state, up to three more times. It omits the revision on a repeat when the stored revision stayed the same, and on every subsequent repeat for that record in the same request. If the record is still changing then, DataFn logs a warning that names it, and search can stay behind until the next edit of that record.
 
 Use `createMemorySearchProvider()` from `@datafn/server/testing` to exercise revision ordering in tests. It uses `revisions[id]` to reject older or duplicate writes and retains delete revisions for the life of the provider instance.
 

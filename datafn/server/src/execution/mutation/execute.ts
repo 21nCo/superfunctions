@@ -270,23 +270,26 @@ export async function settleSearchIndex(
   const read = storedReads(db, namespace, target);
   try {
     let sent: { record: Record<string, unknown> | null; revision?: number } | undefined;
+    let sendWithoutRevision = !versioned;
     for (let repeats = 0; ; repeats++) {
       const state: typeof sent = versioned
         ? await readStoredPair(read, await read.revision(), undefined, sent?.revision)
         : { record: await read.record() };
+      const record = state?.record ? { ...state.record } : null;
       const sameRevision = state?.revision === sent?.revision;
       if (state && sent && (versioned && state.revision! < sent.revision! ||
-          sameRevision && isDeepStrictEqual(state.record, sent.record))) return;
+          sameRevision && isDeepStrictEqual(record, sent.record))) return;
       if (!state || repeats > SEARCH_REPEAT_LIMIT) {
         const message = state ? "Search index may be behind: the record kept changing" : SEARCH_READS_UNSTABLE;
         logWithoutFailing(logger, "warn", message, context, logFallback);
         return;
       }
-      const { record, revision } = state;
+      const { revision } = state;
+      sendWithoutRevision ||= sameRevision;
       // Keep the observed revision for comparison even when sending without it.
-      sent = { record: record && { ...record }, revision };
+      sent = { record, revision };
       await sendSearchUpdate(
-        searchProvider, target, record ? "upsert" : "delete", record ?? { id }, sameRevision ? undefined : revision,
+        searchProvider, target, record ? "upsert" : "delete", record ?? { id }, sendWithoutRevision ? undefined : revision,
         includeRevisionField, namespace, multiRegionRuntime?.regionId,
       );
     }
