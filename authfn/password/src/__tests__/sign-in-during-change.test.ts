@@ -5,6 +5,9 @@ import {
   createAccount, hookDatabase, loadTwoFactorPlugin, once, workspaceInstalled,
   type DatabaseCall, type DatabaseHooks, type TestDatabase
 } from './helpers.js';
+import {
+  createVerifiedAccount, expectFailedResetChangesNothing, expectResetDone, loadEmailOtpPlugin, refuseTransactions, RESET_STEPS
+} from './password-reset-cases.js';
 
 /**
  * Runs on real databases, because the order depends on their row locks:
@@ -70,7 +73,8 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
       }
       const { schemas } = authfn({
         namespace: 'authfn',
-        plugins: authFnPlugins(authFnPasswordPlugin(), await loadTwoFactorPlugin())
+        // The email codes of a password reset have a table of their own.
+        plugins: authFnPlugins(authFnPasswordPlugin(), await loadTwoFactorPlugin(), await loadEmailOtpPlugin())
       }).getSchema();
       for (const { modelName, fields, indexes = [] } of schemas) {
         const indexed = new Set(['id', ...indexes.flatMap((index) => index.fields)]);
@@ -273,6 +277,62 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
         expect((await account.complete()).status).toBe(404);
         expect(await account.otherActiveSessions()).toEqual([]);
       });
+    });
+
+    describe('a password reset of a verified email', () => {
+      it.each(RESET_STEPS)('changes nothing when the reset fails as it $step', async ({ matches }) => {
+        await expectFailedResetChangesNothing(database, matches);
+      });
+
+      it('still resets the password when the database refuses to start a transaction', async () => {
+        const account = await createVerifiedAccount(database, { secondFactor: true });
+        await account.signIn();
+        hooks.before = refuseTransactions;
+        expect((await account.reset()).status).toBe(200);
+        await expectResetDone(account);
+      });
+
+      /** Resolves once the sign-in waits for the reset, or has its answer. */
+      const settled = async (signIn: Promise<unknown>) => {
+        let answered = false;
+        const stopWaiting = () => { answered = true; };
+        signIn.then(stopWaiting, stopWaiting);
+        await expect.poll(async () => answered || await lockWaits() > 0, { timeout: 20_000, interval: 50 }).toBe(true);
+      };
+
+      it.each(RESET_STEPS.flatMap((point, position) => [false, true].flatMap((storesRowThere) => [false, true].map((secondFactor) => ({
+        ...point, passwordSaved: position > 0, secondFactor, storesRowThere, signIn: storesRowThere ? 'stores its row' : 'starts'
+      })))).filter(({ always, secondFactor }) => always || secondFactor))(
+        'leaves nothing of an old-password sign-in that $signIn right before the reset $step (second factor: $secondFactor)',
+        async ({ matches, passwordSaved, secondFactor, storesRowThere }) => {
+          const account = await createVerifiedAccount(database, { secondFactor });
+          const signInRow = stop();
+          const resetPoint = stop();
+          let signIn: ReturnType<typeof account.signIn> | undefined;
+          if (storesRowThere) {
+            hooks.before = once(isSignInRow, signInRow.here);
+            signIn = account.signIn();
+            await signInRow.reached;
+          }
+          hooks.before = once(matches, resetPoint.here);
+          const reset = account.reset();
+          const reachedFirst = await Promise.race([resetPoint.reached.then(() => 'the point'), reset.then(() => 'the end')]);
+          expect(reachedFirst).toBe('the point');
+          signInRow.release();
+          signIn ??= account.signIn();
+          await settled(signIn);
+          resetPoint.release();
+
+          expect((await reset).status).toBe(200);
+          const { status, body } = await signIn;
+          // Only a sign-in that ends before the new password is saved is accepted, and the reset ends it.
+          if (passwordSaved) expect(body.error.code).toBe('AUTHFN_INVALID_CREDENTIALS');
+          else if (secondFactor) expect(body.error.code).toBe('AUTHFN_2FA_REQUIRED');
+          else expect(status).toBe(200);
+          expect(await account.activeSessions()).toEqual([]);
+          expect(await account.waitingChallenges()).toBe(0);
+        }
+      );
     });
   });
 }

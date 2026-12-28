@@ -30,10 +30,12 @@ import { emitAuthEvent, eventRequestId } from './observability.js';
 import {
   assertValidCsrf,
   authenticateAccountRequest,
+  endSessionsForUser,
   getCookieSessionState,
   hashSecret,
   revokeSessionsForUser
 } from './sessions.js';
+import { supportsTransactions } from './transactions.js';
 import { removePendingTwoFactorChallenges, removePreVerificationAccess } from './account-claim.js';
 import {
   createUser,
@@ -654,6 +656,8 @@ export async function completeResetPassword(
   assertPasswordWithinLimits(input.newPassword);
   const email = normalizeEmail(input.email);
   const runtime = input.request ? await resolveEnvironment(config, input.request) : undefined;
+  // The prepared update writes to the database this names when it runs.
+  const credentialConfig = { ...config };
   let updatePassword: Awaited<ReturnType<typeof preparePasswordCredentialUpdate>> | undefined;
   const challenge = await verifyOtpChallengeBeforeConsume(config, {}, runtimeOptions, {
     request: input.request,
@@ -661,7 +665,7 @@ export async function completeResetPassword(
     email,
     code: input.code
   }, async (user) => {
-    updatePassword = await preparePasswordCredentialUpdate(config, {
+    updatePassword = await preparePasswordCredentialUpdate(credentialConfig, {
       userId: user.id,
       password: input.newPassword
     }, {
@@ -680,7 +684,26 @@ export async function completeResetPassword(
     });
   }
 
-  await updatePassword();
+  const savePassword = updatePassword;
+  if (user.emailVerifiedAt && supportsTransactions(config)) {
+    let started = false;
+    try {
+      await config.database.transaction(async (trx) => {
+        started = true;
+        const step = { ...config, database: trx as unknown as AuthFnRuntimeConfig['database'] };
+        credentialConfig.database = step.database;
+        await savePassword();
+        await removePendingTwoFactorChallenges(step, user.id);
+        await endSessionsForUser(step, user.id);
+      });
+      return { passwordUpdated: true };
+    } catch (error) {
+      // Some drivers refuse transactions that their adapter says it supports.
+      if (started) throw error;
+    }
+  }
+
+  await savePassword();
   // Whoever reset the password proved control of the mailbox. Sessions and
   // unfinished two-factor sign-ins that began before the reset (possibly by
   // someone who knew the old password) stop working. On an account whose
