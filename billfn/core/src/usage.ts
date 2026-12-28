@@ -117,7 +117,8 @@ const stateAt = ({ status, expiresAt }: Reservation, at: string): BillFnUsageRes
 
 // The first attempt of an idempotency key has the ID made from the key. Later
 // ones add their number, in digits of one width, so the newest has the highest ID.
-const ATTEMPT_DIGITS = 8;
+// 15 digits are exact in a number and more than any table has rows.
+const ATTEMPT_DIGITS = 15;
 const lastAttemptId = (firstId: string) => firstId + '9'.repeat(ATTEMPT_DIGITS);
 const nextAttemptId = (firstId: string, latest: Reservation | undefined) => latest
   ? firstId + String(Number(latest.id.slice(firstId.length)) + 1).padStart(ATTEMPT_DIGITS, '0')
