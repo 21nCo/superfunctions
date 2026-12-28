@@ -897,6 +897,8 @@ describe('BillFn usage reservation states', () => {
         const error = await caught(settle(reservationId, owner));
         expect({ ...error, message: error.message }).toEqual({ ...unknown, message: unknown.message });
       }
+      const callable = Object.assign(() => {}, { subject: { principalId: 'test-other-user' }, resource: 'storage' });
+      await expect(env.billfn.releaseUsage(reservationId, callable)).rejects.toMatchObject({ status: 404 });
       for (const half of [{ subject }, { resource: 'storage' }, { subject: undefined, resource: undefined }, { subject: undefined, resource: 'storage' }]) {
         await expect(settle(reservationId, half as never)).rejects.toMatchObject({ status: 400 });
       }
@@ -933,6 +935,42 @@ describe('BillFn usage reservation states', () => {
     expect(await reason(reservationId)).toBe('reservation_expired');
     await env.billfn.services.events.dispatch();
     expect(await reason(reservationId)).toBe('reservation_expired');
+  });
+
+  it('keeps a commit that a late expiry of another server overtakes, so its key is not counted again', async () => {
+    const base = memoryAdapter();
+    const env = await setup({
+      ...base,
+      async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+        if (params.model === 'usageMeters' && params.data.pendingUsage?.kind === 'finish') {
+          await base.updateMany({
+            model: 'usageReservations', where: [{ field: 'status', operator: 'eq', value: 'active' }], data: { status: 'expired' }, namespace: 'billfn'
+          });
+        }
+        return base.updateMany(params);
+      }
+    });
+    const { reservationId } = await env.reserve(key, 3);
+    await env.billfn.commitUsage(reservationId);
+    await expect(env.reserve(key, 3)).resolves.toMatchObject({ reservationId, granted: false, state: 'committed', repeated: true });
+    await expect(env.ledger()).resolves.toHaveLength(1);
+    expect(await totals(env)).toEqual([3, 0]);
+  });
+
+  it('answers with its own reservation when another call has already released it and reserved again', async () => {
+    const env = await setupAdmissionHooks();
+    let later: Awaited<ReturnType<Env['reserve']>> | undefined;
+    env.hooks.cleared = async () => {
+      env.hooks.cleared = undefined;
+      const { reservationId } = await env.reserve(key);
+      await env.billfn.releaseUsage(reservationId);
+      later = await env.reserve(key, 4);
+    };
+    const own = await env.reserve(key);
+    expect(own).toMatchObject({ granted: false, state: 'released', amount: 6, repeated: false });
+    expect(later).toMatchObject({ granted: true, state: 'active', amount: 4, repeated: false });
+    expect(later!.reservationId).not.toBe(own.reservationId);
+    expect(await totals(env)).toEqual([1, 4]);
   });
 
   it('never holds and counts more than the limit in mixed calls at once', async () => {

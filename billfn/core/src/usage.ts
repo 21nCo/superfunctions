@@ -259,9 +259,12 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         await insertOnce('usageLedger', write.ledger);
       }
       if (write.kind === 'finish') {
+        // The row was active under the meter's fence, so it has no other finish. A
+        // delayed helper can have marked it expired since: a counted commit wins, or
+        // its idempotency key could be reserved and counted again.
         await db.updateMany({
           model: 'usageReservations',
-          where: [eq('id', write.reservationId), eq('status', 'active')],
+          where: [eq('id', write.reservationId)],
           data: { status: write.status },
           namespace
         });
@@ -688,14 +691,16 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
             // plan that also gives the limit it decides with.
             write: granted ? { kind: 'admit', reservation, requestedResource: scope.resource } : { kind: 'reserve', reservation },
             async recover(published) {
+              // Another call can already have settled this one and made a later attempt.
+              if (published) {
+                const own = await findReservation(id);
+                return own ? answer(own, false) : undefined;
+              }
               const settled = await findLatestAttempt(firstId);
               if (!settled || settled.id === latest?.id) {
                 return undefined;
               }
-              if (published && settled.id === id) {
-                return answer(settled, false);
-              }
-              // Calls at the same moment share one refusal.
+              // A refusal made since this call looked is shared, not repeated.
               return settled.status === 'denied' && settled.amount === amount ? answer(settled, true) : repeat(settled);
             }
           }

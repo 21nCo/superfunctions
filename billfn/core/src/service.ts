@@ -3329,7 +3329,7 @@ async function resolveBillingAccountReference(deps: ServiceDeps, subject: Billab
 /** Resolves the account as `reserveUsage` does, without reading or creating it. */
 async function resolveReservationOwner(deps: ServiceDeps, input: BillFnUsageReservationOwner | undefined) {
   // A field that is there but undefined is refused below, so a missing value never settles for anybody.
-  if (typeof input !== 'object' || input === null || !('subject' in input || 'resource' in input)) {
+  if (!input || Object(input) !== input || !('subject' in input || 'resource' in input)) {
     return undefined;
   }
   const { subject, resource } = input;
