@@ -144,11 +144,13 @@ const storedReads = (db: Adapter, namespace: string, { resource, id }: { resourc
  * Read a record together with its revision, or nothing when the reads stay
  * unstable. `before` is the revision read first; `legacyDeleted` says what a
  * record without a revision row should be, which is unstable when omitted.
+ * At the last delivered revision the row can have changed without a raise.
  */
 async function readStoredPair(
   read: ReturnType<typeof storedReads>,
   before: StoredRevision | undefined,
   legacyDeleted?: boolean,
+  deliveredRevision?: number,
 ): Promise<{ record: Record<string, unknown> | null; revision: number } | undefined> {
   for (let attempt = 0; attempt < SEARCH_READ_ATTEMPTS; attempt++) {
     // Split writes change the row before raising its revision, so the
@@ -157,7 +159,10 @@ async function readStoredPair(
     const after = await read.revision();
     const deleted = before?.deleted ?? legacyDeleted;
     const stable = before?.rev === after?.rev && before?.deleted === after?.deleted;
-    if (stable && deleted !== undefined && deleted !== Boolean(record)) return { record, revision: before?.rev ?? 0 };
+    const alreadyDelivered = before !== undefined && before.rev === deliveredRevision;
+    if (stable && (alreadyDelivered || deleted !== undefined && deleted !== Boolean(record))) {
+      return { record, revision: before?.rev ?? 0 };
+    }
     before = after;
   }
   return undefined;
@@ -267,21 +272,22 @@ export async function settleSearchIndex(
     let sent: { record: Record<string, unknown> | null; revision?: number } | undefined;
     for (let repeats = 0; ; repeats++) {
       const state: typeof sent = versioned
-        ? await readStoredPair(read, await read.revision())
+        ? await readStoredPair(read, await read.revision(), undefined, sent?.revision)
         : { record: await read.record() };
-      const same = versioned ? state?.revision! <= sent?.revision! : isDeepStrictEqual(state?.record, sent?.record);
-      if (state && sent && same) return;
+      const sameRevision = state?.revision === sent?.revision;
+      if (state && sent && (versioned && state.revision! < sent.revision! ||
+          sameRevision && isDeepStrictEqual(state.record, sent.record))) return;
       if (!state || repeats > SEARCH_REPEAT_LIMIT) {
         const message = state ? "Search index may be behind: the record kept changing" : SEARCH_READS_UNSTABLE;
         logWithoutFailing(logger, "warn", message, context, logFallback);
         return;
       }
       const { record, revision } = state;
-      // A copy: some adapters return their stored row objects.
+      // Keep the observed revision for comparison even when sending without it.
       sent = { record: record && { ...record }, revision };
       await sendSearchUpdate(
-        searchProvider, target, record ? "upsert" : "delete", record ?? { id }, revision, includeRevisionField,
-        namespace, multiRegionRuntime?.regionId,
+        searchProvider, target, record ? "upsert" : "delete", record ?? { id }, sameRevision ? undefined : revision,
+        includeRevisionField, namespace, multiRegionRuntime?.regionId,
       );
     }
   } catch (error) {

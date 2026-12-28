@@ -4,14 +4,15 @@
 
 ### Changed
 
-- After a `POST /datafn/transact` request commits, the server updates the search
-  index of a configured `searchProvider` once for each record its steps inserted,
-  changed or deleted, also through relations, with the stored row and its
-  committed revision for resources with revision tracking. If a newer state is
-  committed meanwhile, it sends that record again, up to three times. A request
-  that rolls back updates nothing, and a provider failure is logged without
-  changing the response. An app that indexed these records itself can stop doing
-  so (DATA-250).
+- After a `POST /datafn/transact` request commits, `insert`, `merge`, `replace`,
+  `trash`, `restore`, `archive`, `unarchive` and `delete` steps update search
+  for the records they write, including records written by a delete's relation
+  policy or another cascade. The server sends the stored state with its
+  committed revision when available and repeats up to three times if a newer
+  state is committed meanwhile. A rollback updates nothing, and a provider
+  failure is logged without changing the response. `relate`, `modifyRelation`
+  and `unrelate` do not update search in a `transact` or as single mutations
+  (DATA-250).
 - Server rules run for each read of a combined request. Every successful query
   response includes `rulesPerRead: true`, for single and combined requests.
 - A combined request may hold at most `limits.maxBatchSize` reads (default 500). Larger requests return `LIMIT_EXCEEDED`.
