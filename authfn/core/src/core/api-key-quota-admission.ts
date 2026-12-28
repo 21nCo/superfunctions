@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, type ApiKeyAdmission, type VerifiedApiKey } from './api-keys.js';
+import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, isReservationId, type ApiKeyAdmission, type VerifiedApiKey } from './api-keys.js';
 import { isIsoTime } from './api-key-rate-limits.js';
 import { AuthFnConfigError } from './errors.js';
 
@@ -133,17 +133,24 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     if (performance.now() - start >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('The check took too long');
     // Taken before the call, so that BillFn's own expiry is not earlier on the same clock.
     const expiresAt = new Date(Date.now() + AUTHFN_API_KEY_QUOTA_HOLD_SECONDS * 1_000).toISOString();
-    const reply = await reserve({
+    const { granted, reservationId } = readReply(await reserve({
       ...payer,
       amount: amount as number,
       // BillFn answers a key it knows with the first reservation, so no two checks may share one.
       idempotencyKey: `authfn:${randomUUID()}`,
       ttlSeconds: AUTHFN_API_KEY_QUOTA_HOLD_SECONDS
-    });
-    const { granted, reservationId } = reply;
-    if (Array.isArray(reply) || typeof granted !== 'boolean' || !isName(reservationId)) throw new TypeError('Unknown reservation result');
+    }));
     return granted ? { code: 'admitted', reservation: { id: reservationId, expiresAt } } : { code: 'usage_exceeded' };
   };
+}
+
+/** The one check of BillFn's answer: a plain object, with each field read once. Anything else admits and refuses nothing. */
+function readReply(value: unknown): { granted: boolean; reservationId: string } {
+  if (isPlainObject(value)) {
+    const { granted, reservationId } = value;
+    if (typeof granted === 'boolean' && isReservationId(reservationId)) return { granted, reservationId };
+  }
+  throw new TypeError('Unknown reservation result');
 }
 
 /** The most units that BillFn takes at once. */
@@ -211,6 +218,12 @@ function copyKey({ keyId, userId, externalIdentity, expiresAt }: VerifiedApiKey)
   return { keyId, userId, externalIdentity, expiresAt: expiresAt && new Date(expiresAt) };
 }
 
+function isPlainObject(value: unknown): value is Record<PropertyKey, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
+}
+
 function isName(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
@@ -230,13 +243,12 @@ const SUBJECT_FIELDS: Record<keyof ApiKeyQuotaSubject, (value: unknown) => boole
  * misspelled or missing tenant, for one, the user next to it would pay.
  */
 function readSubject(value: unknown): ApiKeyQuotaSubject {
-  const prototype: unknown = typeof value === 'object' && value !== null ? Object.getPrototypeOf(value) : undefined;
-  if (prototype !== null && prototype !== Object.prototype) {
+  if (!isPlainObject(value)) {
     throw new TypeError('The API key has a quota but no subject to read it for');
   }
   const subject: Record<string, unknown> = {};
-  for (const field of Reflect.ownKeys(value as object)) {
-    const read = (value as Record<PropertyKey, unknown>)[field];
+  for (const field of Reflect.ownKeys(value)) {
+    const read = value[field];
     if (typeof field !== 'string' || !Object.hasOwn(SUBJECT_FIELDS, field) || !SUBJECT_FIELDS[field as keyof ApiKeyQuotaSubject](read)) {
       throw new TypeError('The quota subject of an API key has an unknown field or a wrong value');
     }

@@ -255,12 +255,18 @@ describe('the units of a request', () => {
 
 describe('a reservation call that does not succeed', () => {
   const answering = (value: unknown) => ({ reserveUsage: async () => value as never });
+  const GRANT = { reservationId: 'usr_test', granted: true };
 
   it.each<[string, ApiKeyQuotaAdmissionOptions['billing']]>([
     ['a store error', { reserveUsage: async () => { throw new Error('test store down'); } }],
     ['a conflict', { reserveUsage: async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); } }],
     ['no answer', answering(undefined)], ['null', answering(null)], ['an empty object', answering({})],
-    ['a list that looks like a grant', answering(Object.assign([], { reservationId: 'usr_test', granted: true }))],
+    ['a list that looks like a grant', answering(Object.assign([], GRANT))], ['text', answering('granted')],
+    ['a function that looks like a grant', answering(Object.assign(() => {}, GRANT))],
+    ['a class instance', answering(new (class { reservationId = 'usr_test'; get granted() { return true; } })())],
+    ['a grant that is inherited', answering(Object.create(GRANT))],
+    ['a promise-like that gives a list', answering({ then: (give: (value: unknown) => void) => give(Object.assign([], GRANT)) })],
+    ['a refusal with an endless ID', answering({ reservationId: 'x'.repeat(257), granted: false })],
     ['a refusal without an ID', answering({ granted: false })],
     ['granted as text', answering({ reservationId: 'usr_test', granted: 'true' })], ['granted as a number', answering({ reservationId: 'usr_test', granted: 1 })],
     ['a grant without an ID', answering({ granted: true })], ['a grant with a blank ID', answering({ reservationId: ' ', granted: true })],
@@ -272,6 +278,13 @@ describe('a reservation call that does not succeed', () => {
     const posted = await post(secret);
     expect(posted).toMatchObject({ status: 500, code: 'AUTHFN_INTERNAL_ERROR' });
     expect(posted.text).not.toMatch(/reservation|test (store|conflict)|usr_test/i);
+  });
+
+  it('takes each field of the answer once', async () => {
+    let reads = 0;
+    const { ask } = await quotaServer(false, { billing: answering({ get granted() { reads += 1; return reads > 1; }, reservationId: 'usr_test' }) });
+    expect((await ask()).code).toBe('usage_exceeded');
+    expect(reads).toBe(1);
   });
 
   it('fails the check for a resource that no plan has', async () => {

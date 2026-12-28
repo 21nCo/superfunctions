@@ -1127,10 +1127,15 @@ async function admitApiKey(
 function readReservation(value: unknown): ApiKeyReservation | undefined {
   if (value === undefined) return undefined;
   const { id, expiresAt } = value as Record<keyof ApiKeyReservation, unknown>;
-  if (Array.isArray(value) || typeof id !== 'string' || id.trim() === '' || id.length > 256 || !isIsoTime(expiresAt) || isPast(expiresAt)) {
+  if (Array.isArray(value) || !isReservationId(id) || !isIsoTime(expiresAt) || isPast(expiresAt)) {
     throw new TypeError('Unknown reservation');
   }
   return { id, expiresAt };
+}
+
+/** @internal */
+export function isReservationId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value.length <= 256;
 }
 
 const isPast = (time: string) => Date.parse(time) <= Date.now();
