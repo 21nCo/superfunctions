@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { WhereClause } from '@superfunctions/db';
 import type {
   AuthFnApiKeyRecord,
@@ -196,6 +196,8 @@ export type ApiKeyVerification =
   | { code: 'disabled' | 'expired' | 'revoked'; key: VerifiedApiKey }
   /** The key may act, but `apiKeyAdmission` refused this request. */
   | { code: 'usage_exceeded'; key: VerifiedApiKey }
+  /** An earlier request with the same operation key still holds its units (`active`) or is counted (`committed`). */
+  | { code: 'operation_repeated'; key: VerifiedApiKey; state: ApiKeyOperationState }
   | {
       code: 'rate_limited';
       key: VerifiedApiKey;
@@ -205,7 +207,9 @@ export type ApiKeyVerification =
     }
   | { code: 'invalid' };
 
-const API_KEY_ADMISSION_REFUSALS = ['rate_limited', 'usage_exceeded'] as const;
+export type ApiKeyOperationState = 'active' | 'committed';
+
+const API_KEY_ADMISSION_REFUSALS = ['rate_limited', 'usage_exceeded', 'operation_repeated'] as const;
 
 export type ApiKeyAdmissionRefusal = typeof API_KEY_ADMISSION_REFUSALS[number];
 
@@ -218,6 +222,11 @@ export interface ApiKeyAdmission {
     key: VerifiedApiKey;
     /** The root key that asks, and its scope. */
     root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>;
+    /**
+     * Only for a request with an `operationKey`: a hash that is the same for the same key and operation key, and
+     * different for any other. Nothing else can be read from it.
+     */
+    operation?: string;
   }): ApiKeyAdmissionResult | Promise<ApiKeyAdmissionResult>;
   /**
    * Reads where a key stands with its rate limit, without counting anything,
@@ -225,13 +234,26 @@ export interface ApiKeyAdmission {
    * makes has it; copy it to a step of your own that calls that one.
    */
   readStatus?: (key: Pick<VerifiedApiKey, 'keyId' | 'userId' | 'externalIdentity'>) => Promise<ApiKeyRateLimitStatus>;
+  /**
+   * Ends a reservation that the step made for the payer of `key`, for `commitApiKeyUsage` and `cancelApiKeyUsage`.
+   * The step that `createApiKeyQuotaAdmission` makes has it; copy it to a step of your own that calls that one.
+   */
+  settle?: (action: 'commit' | 'cancel', key: VerifiedApiKey, reservationId: string) => Promise<ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>;
 }
+
+/** `cancelled`: the hold was given back before. `not_found`: this key's payer has no such reservation. */
+export type ApiKeyUsageCommitCode = 'committed' | 'expired' | 'cancelled' | 'not_found';
+
+/** `ended`: the reservation holds nothing any more. One that was committed before stays counted. */
+export type ApiKeyUsageCancelCode = 'ended' | 'not_found';
 
 /** The rate limit details count only for `rate_limited`. */
 export interface ApiKeyAdmissionResult extends ApiKeyRateLimitRefusal {
   code: 'admitted' | ApiKeyAdmissionRefusal;
   /** Counts only for `admitted`. A plain object with both fields of its own and no `then`; anything else fails the check. */
   reservation?: ApiKeyReservation;
+  /** Counts only for `operation_repeated`, which needs it: without a valid one the check fails. */
+  state?: ApiKeyOperationState;
 }
 
 /** Longest a pending answer of `apiKeyAdmission` or its `readStatus` is awaited; past it the call fails, and a late answer is ignored. */
@@ -1004,6 +1026,8 @@ export async function authenticateRootApiKey(
  * seconds ago. A key outside `root.rootScope`, a root key,
  * and any value that is no key give the same `invalid`. With `apiKeyAdmission`,
  * every key found allowed is admitted or refused before it is marked as used.
+ * `operationKey` names the client's operation, 1 to 256 visible ASCII characters
+ * without spaces, so that the quota step does not reserve for it twice.
  * Emits `authfn.api_key.verified`.
  */
 export async function verifyApiKey(
@@ -1013,10 +1037,14 @@ export async function verifyApiKey(
   >,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secret: string,
-  options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string }
+  options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string; operationKey?: string }
 ): Promise<ApiKeyVerification> {
+  const operationKey: unknown = options?.operationKey;
+  if (operationKey !== undefined && !(typeof operationKey === 'string' && OPERATION_KEY.test(operationKey))) {
+    throw new AuthFnValidationError('An operation key must be 1 to 256 visible ASCII characters without spaces', { field: 'operationKey' });
+  }
   const checked: ApiKeyCheck = typeof secret === 'string'
-    ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options)
+    ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options, operationKey)
     : { code: 'invalid' };
   const verification = describeVerification(config, checked);
   const reservation = verification.code === 'allowed' ? verification.reservation : undefined;
@@ -1039,11 +1067,58 @@ export async function verifyApiKey(
   return verification;
 }
 
+const OPERATION_KEY = /^[\x21-\x7e]{1,256}$/;
+
+/** Counts the reserved usage of an `allowed` answer, once however often it is asked, after the work has succeeded. */
+export async function commitApiKeyUsage(...input: SettleInput): Promise<{ code: ApiKeyUsageCommitCode }> {
+  return { code: await settleApiKeyUsage('commit', ['committed', 'expired', 'cancelled', 'not_found'], ...input) };
+}
+
+/** Gives the reserved usage of an `allowed` answer back when the work was refused or has failed. */
+export async function cancelApiKeyUsage(...input: SettleInput): Promise<{ code: ApiKeyUsageCancelCode }> {
+  return { code: await settleApiKeyUsage('cancel', ['ended', 'not_found'], ...input) };
+}
+
+type SettleInput = [
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'apiKeyAdmission'>,
+  /** What `authenticateRootApiKey` returned for the caller. */
+  root: Pick<RootApiKeyPrincipal, 'rootScope'>,
+  /** `key.keyId` and `reservation.id` of the answer. */
+  reservation: { keyId: string; reservationId: string }
+];
+
+/**
+ * Whatever does not belong together is `not_found`: a key outside the root key's scope, a root key, a reservation of
+ * another payer or resource, a malformed ID. The key may have been disabled or revoked since: its work was admitted.
+ * A failure throws the retryable service error, and the same call can be repeated.
+ */
+async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>(
+  action: 'commit' | 'cancel',
+  codes: readonly Code[],
+  ...[config, { rootScope }, { keyId, reservationId }]: SettleInput
+): Promise<Code | 'not_found'> {
+  const { apiKeyAdmission } = config;
+  const settle = apiKeyAdmission?.settle;
+  if (typeof settle !== 'function') {
+    throw new AuthFnConfigError('Settling API key usage needs an apiKeyAdmission with settle', { option: 'apiKeyAdmission' });
+  }
+  if (!isStorableText(keyId) || !isReservationId(reservationId)) return 'not_found';
+  const record = await readRateLimitRow(config, keyId, ['expiresAt']);
+  if (!record || record.id !== keyId || readApiKeyRole(record) === 'root' || !coversApiKey(rootScope, record)) return 'not_found';
+  return askInTime(async () => {
+    const answer = await settle.call(apiKeyAdmission, action, describeVerifiedKey(record), reservationId);
+    const code = codes.find((known) => known === answer);
+    if (!code) throw new TypeError('Unknown settlement');
+    return code;
+  }, 'The API key usage could not be settled');
+}
+
 async function checkApiKeyInRootScope(
   config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'apiKeyAdmission'>,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secretHash: string,
-  options?: { now?: () => Date; requestId?: string }
+  options?: { now?: () => Date; requestId?: string },
+  operationKey?: string
 ): Promise<ApiKeyCheck> {
   const rootScope: RootApiKeyScope | undefined = root.rootScope;
   const covers = (key: ApiKeyScopeColumns) => coversApiKey(rootScope, key);
@@ -1054,9 +1129,11 @@ async function checkApiKeyInRootScope(
       ]
     : [];
   const { apiKeyAdmission } = config;
+  // Under the key's stored hash, so that neither a step nor a client can work out the value of another key.
+  const operation = operationKey === undefined ? undefined : createHmac('sha256', secretHash).update(operationKey).digest('hex');
   const admit = apiKeyAdmission === undefined
     ? undefined
-    : (record: AuthFnApiKeyRecord, clock: () => Date) => admitApiKey(apiKeyAdmission, root, record, clock);
+    : (record: AuthFnApiKeyRecord, clock: () => Date) => admitApiKey(apiKeyAdmission, root, record, clock, operation);
   const clock = () => options?.now?.() ?? new Date();
   const check = () => checkApiKey(config, [secretHash], options, covers, within, admit);
   if (config.apiKeyVerificationCache !== true || !rootScope) return check();
@@ -1091,7 +1168,8 @@ async function admitApiKey(
   admission: ApiKeyAdmission,
   { keyId, rootScope }: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   record: AuthFnApiKeyRecord,
-  clock: () => Date
+  clock: () => Date,
+  operation?: string
 ): Promise<AdmittedApiKey | RefusedApiKeyCheck> {
   const readRefusedStatus = (): RefusedApiKeyCheck | null => {
     const status = readApiKeyStatus(record, clock());
@@ -1108,13 +1186,19 @@ async function admitApiKey(
       rootScope: rootScope.type === 'tenant'
         ? { type: rootScope.type, userId: rootScope.userId, externalIdentity: rootScope.externalIdentity }
         : { type: rootScope.type }
-    }
+    },
+    ...(operation !== undefined && { operation })
   };
   const answer = await askInTime(async () => {
     const result = await admission(check);
     const { code } = result;
     if (code === 'rate_limited') return { code, details: readApiKeyRateLimitRefusal(result) };
     if (code === 'admitted') return { code, reservation: readReservation(result.reservation), forTenant: FOR_TENANT in result };
+    if (code === 'operation_repeated') {
+      const { state } = result;
+      if (state !== 'active' && state !== 'committed') throw new TypeError('Unknown operation state');
+      return { code, state };
+    }
     if (isAdmissionRefusal(code)) return { code };
     throw new TypeError('Unknown admission result');
   }, 'The API key could not be admitted');
@@ -1133,14 +1217,22 @@ export const FOR_TENANT = Symbol.for('authfn.apiKeyAdmission.forTenant');
  */
 function readReservation(value: unknown): ApiKeyReservation | undefined {
   if (value === undefined) return undefined;
-  if (typeof value === 'object' && value !== null && !Array.isArray(value)
-    && [Object.prototype, null].includes(Object.getPrototypeOf(value))
-    // Not `Object.hasOwn`: a package that compiles this file has an older language library.
-    && ['id', 'expiresAt'].every((field) => Object.prototype.hasOwnProperty.call(value, field)) && !('then' in value)) {
-    const { id, expiresAt } = value as Record<keyof ApiKeyReservation, unknown>;
+  if (isPlainObjectWith(value, 'id', 'expiresAt') && !('then' in value)) {
+    const { id, expiresAt } = value;
     if (isReservationId(id) && isIsoTime(expiresAt) && !isPast(expiresAt)) return { id, expiresAt };
   }
   throw new TypeError('Unknown reservation');
+}
+
+/**
+ * Whether a value is a plain object that has these fields of its own.
+ * @internal
+ */
+export function isPlainObjectWith<Field extends string>(value: unknown, ...fields: Field[]): value is Record<Field, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+    // Not `Object.hasOwn`: a package that compiles this file has an older language library.
+    && fields.every((field) => Object.prototype.hasOwnProperty.call(value, field));
 }
 
 /** @internal */
@@ -1237,6 +1329,7 @@ function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, check
     const { reservation } = checked;
     return { code, key, scopes: readStoredScopeGrant(config.scopes, record.scopes), ...(reservation && { reservation }) };
   }
+  if (code === 'operation_repeated') return { code, key, state: checked.state };
   return code === 'rate_limited' ? { code, key, ...checked.details } : { code, key };
 }
 
@@ -1251,12 +1344,11 @@ interface AdmittedApiKey {
   forTenant: boolean;
 }
 
-interface RefusedApiKeyCheck {
-  code: 'disabled' | 'expired' | 'revoked' | ApiKeyAdmissionRefusal;
-  record: AuthFnApiKeyRecord;
-  /** For `rate_limited`. */
-  details?: ApiKeyRateLimitRefusal;
-}
+type RefusedApiKeyCheck = { record: AuthFnApiKeyRecord } & (
+  | { code: 'disabled' | 'expired' | 'revoked' | 'usage_exceeded' }
+  | { code: 'operation_repeated'; state: ApiKeyOperationState }
+  | { code: 'rate_limited'; details?: ApiKeyRateLimitRefusal }
+);
 
 /** The key's check for an authentication: null for a refused key, and a revoked one throws. */
 async function useApiKey(

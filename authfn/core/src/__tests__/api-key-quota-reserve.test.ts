@@ -20,7 +20,7 @@ import {
 import { createAuthFnGatewayKeyAdmission } from '../core/gateway-key-admission.js';
 import { NOW } from './api-key-helpers.js';
 import { LIMITS, now, OPERATOR } from './api-key-limit-helpers.js';
-import { billing, keyOf, resource, serve, SERVICE_ERROR, sqliteBillingDatabase } from './api-key-quota-helpers.js';
+import { billing, GRANT, keyOf, resource, serve, SERVICE_ERROR, source, sqliteBillingDatabase } from './api-key-quota-helpers.js';
 import { createHarness } from './gateway-harness.js';
 
 const RESERVATION = { id: expect.stringMatching(/^usr_[0-9a-f]{64}$/), expiresAt: expect.any(String) };
@@ -313,27 +313,29 @@ describe('the units of a request', () => {
 });
 
 describe('a reservation call that does not succeed', () => {
-  const answering = (value: unknown) => ({ reserveUsage: async () => value as never });
-  const GRANT = { reservationId: 'usr_test', granted: true };
+  const answering = (value: unknown) => source(async () => value as never);
+  const REFUSAL = { ...GRANT, state: 'denied' };
 
   it.each<[string, ApiKeyQuotaAdmissionOptions['billing']]>([
-    ['a store error', { reserveUsage: async () => { throw new Error('test store down'); } }],
-    ['a conflict', { reserveUsage: async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); } }],
+    ['a store error', source(async () => { throw new Error('test store down'); })],
+    ['a conflict', source(async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); })],
     ['no answer', answering(undefined)], ['null', answering(null)], ['an empty object', answering({})],
     ['a list that looks like a grant', answering(Object.assign([], GRANT))], ['text', answering('granted')],
     ['a list without a prototype', answering(Object.setPrototypeOf(Object.assign([], GRANT), null))],
     ['a function that looks like a grant', answering(Object.assign(() => {}, GRANT))],
-    ['a class instance', answering(new (class { reservationId = 'usr_test'; get granted() { return true; } })())],
+    ['a class instance', answering(new (class { reservationId = 'usr_test'; repeated = false; get state() { return 'active'; } })())],
     ['a grant that is inherited', answering(Object.create(GRANT))],
     ['a promise-like that gives a list', answering({ then: (give: (value: unknown) => void) => give(Object.assign([], GRANT)) })],
-    ['a refusal with an endless ID', answering({ reservationId: 'x'.repeat(257), granted: false })],
-    ['a refusal without an ID', answering({ granted: false })],
-    ['granted as text', answering({ reservationId: 'usr_test', granted: 'true' })], ['granted as a number', answering({ reservationId: 'usr_test', granted: 1 })],
-    ['a grant without an ID', answering({ granted: true })], ['a grant with a blank ID', answering({ reservationId: ' ', granted: true })],
-    ['a grant with an ID that is no text', answering({ reservationId: 7, granted: true })],
-    ['a grant with an endless ID', answering({ reservationId: 'x'.repeat(257), granted: true })]
-  ])('fails the check for %s', async (_name, source) => {
-    const { ask, post, secret } = await quotaServer(false, { billing: source });
+    ['a refusal with an endless ID', answering({ ...REFUSAL, reservationId: 'x'.repeat(257) })],
+    ['a refusal without an ID', answering({ ...REFUSAL, reservationId: undefined })],
+    ['a state that is not known', answering({ ...GRANT, state: 'granted' })], ['no state', answering({ reservationId: 'usr_test', repeated: false, granted: true })],
+    ['a hold that is released already', answering({ ...GRANT, state: 'released' })], ['a hold that is expired already', answering({ ...GRANT, state: 'expired' })],
+    ['repeated as text', answering({ ...GRANT, repeated: 'false' })], ['no word on whether it is a repeat', answering({ reservationId: 'usr_test', state: 'active' })],
+    ['a grant without an ID', answering({ ...GRANT, reservationId: undefined })], ['a grant with a blank ID', answering({ ...GRANT, reservationId: ' ' })],
+    ['a grant with an ID that is no text', answering({ ...GRANT, reservationId: 7 })],
+    ['a grant with an endless ID', answering({ ...GRANT, reservationId: 'x'.repeat(257) })]
+  ])('fails the check for %s', async (_name, wrong) => {
+    const { ask, post, secret } = await quotaServer(false, { billing: wrong });
     await expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
     const posted = await post(secret);
     expect(posted).toMatchObject({ status: 500, code: 'AUTHFN_INTERNAL_ERROR' });
@@ -341,18 +343,18 @@ describe('a reservation call that does not succeed', () => {
   });
 
   it('takes no field of the answer from the prototype of all objects', async () => {
-    const { ask } = await quotaServer(false, { billing: answering({ reservationId: 'usr_test' }) });
-    Object.defineProperty(Object.prototype, 'granted', { value: true, configurable: true });
+    const { ask } = await quotaServer(false, { billing: answering({ reservationId: 'usr_test', repeated: false }) });
+    Object.defineProperty(Object.prototype, 'state', { value: 'active', configurable: true });
     try {
       await expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
     } finally {
-      Reflect.deleteProperty(Object.prototype, 'granted');
+      Reflect.deleteProperty(Object.prototype, 'state');
     }
   });
 
   it('takes each field of the answer once', async () => {
     let reads = 0;
-    const { ask } = await quotaServer(false, { billing: answering({ get granted() { reads += 1; return reads > 1; }, reservationId: 'usr_test' }) });
+    const { ask } = await quotaServer(false, { billing: answering({ ...GRANT, get state() { reads += 1; return reads > 1 ? 'active' : 'denied'; } }) });
     expect((await ask()).code).toBe('usage_exceeded');
     expect(reads).toBe(1);
   });
@@ -368,7 +370,7 @@ describe('a reservation call that does not succeed', () => {
     let reserved = () => {};
     const done = new Promise<void>((resolve) => { reserved = resolve; });
     const { ask, quota } = await quotaServer(false, {
-      billing: { reserveUsage: async (input) => { await env.billfn.reserveUsage(input); reserved(); return new Promise(() => undefined); } }
+      billing: source(async (input) => { await env.billfn.reserveUsage(input); reserved(); return new Promise(() => undefined); })
     }, env);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const failed = expect(ask()).rejects.toMatchObject(SERVICE_ERROR);

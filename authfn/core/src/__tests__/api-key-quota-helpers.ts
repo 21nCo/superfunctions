@@ -4,6 +4,7 @@ import { vi } from 'vitest';
 import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
 import { createBillFn, getSchema, type BillFnConfig, type BillFnPlanDefinition } from '../../../../billfn/core/src/index.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
+import type { ApiKeyQuotaAdmissionOptions } from '../core/api-key-quota-admission.js';
 import type { ApiKeyAdmission, VerifiedApiKey } from '../core/api-keys.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import { openMemorySqlite, postApiKeyVerification } from './api-key-helpers.js';
@@ -20,6 +21,17 @@ const plans = [
   plan('monthly', { [resource]: 10 }, true), plan('monthly twenty', { [resource]: 20 }, true), plan('running', { [resource]: 10 }),
   plan('unlimited', { [resource]: -1 }), plan('nothing', { [resource]: 0 }), plan('other', { storage: 5 })
 ];
+
+type Billing = ApiKeyQuotaAdmissionOptions['billing'];
+
+/** What BillFn answers when it makes a reservation. */
+export const GRANT = { reservationId: 'usr_test', state: 'active', repeated: false } as const;
+
+/** Something in place of BillFn; what a test does not give is never called there. */
+export const source = (reserveUsage: Billing['reserveUsage'], settle: Partial<Billing> = {}): Billing => {
+  const unused = async () => { throw new Error('Not expected in this test'); };
+  return { commitUsage: unused, releaseUsage: unused, ...settle, reserveUsage };
+};
 
 /** BillFn's own tables on SQLite. */
 export function sqliteBillingDatabase(): BillFnConfig['db'] {
