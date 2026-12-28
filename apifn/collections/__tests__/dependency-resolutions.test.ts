@@ -3,8 +3,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // Each chain starts at the ApiFn package that declares its first dependency and is followed the way Node resolves it,
-// so a copy elsewhere in the repository cannot hide an outdated one. `patched` is the lowest release of the major line
-// without a known advisory; a newer release of the same line passes.
+// so a copy elsewhere in the repository cannot hide an outdated one. `patched` is the lowest accepted release: the
+// audited fix for that chain. A newer release of the same major line passes.
 const chains = [
   {
     from: "core",
@@ -14,7 +14,7 @@ const chains = [
   {
     from: "collections",
     chain: ["glob", "minimatch", "brace-expansion"],
-    patched: "5.0.12",
+    patched: "5.1.0",
   },
 ];
 
