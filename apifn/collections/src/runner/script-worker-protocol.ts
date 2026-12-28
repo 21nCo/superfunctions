@@ -113,8 +113,9 @@ function isPlainValue(value: unknown): boolean {
 function isFieldValue(value: unknown): boolean {
   if (!Array.isArray(value) || value.length === 0) return Array.isArray(value) || isPlainValue(value);
   // Index keys come first, so a list with gaps has another key, or none, in the last position.
+  // Copy the list before the check, because a script can give it a property named like a list method.
   const last = value.length - 1;
-  return Object.keys(value)[last] === String(last) && value.every(isPlainValue);
+  return Object.keys(value)[last] === String(last) && Array.from(value).every(isPlainValue);
 }
 
 function checkField(value: unknown, field: string): void {
@@ -134,11 +135,11 @@ export function decodeScriptResult(result: ScriptWorkerResult): ScriptRequestCon
   checkField(req.method, "req.method");
   checkField(req.body, "req.body");
   for (const headers of new Set<unknown>([req.headers, result.originalHeaders])) {
-    if (headers === null || typeof headers !== "object") continue;
+    if (isPlainValue(headers) && !types.isDate(headers)) continue;
     if (Object.prototype.toString.call(headers) !== "[object Object]") {
       throw new TypeError("req.headers must be an object of header names and values");
     }
-    for (const [name, value] of Object.entries(headers)) checkField(value, `req.headers["${boundedTestError(name)}"]`);
+    for (const [name, value] of Object.entries(headers as object)) checkField(value, `req.headers["${boundedTestError(name)}"]`);
   }
   return req;
 }
@@ -149,7 +150,7 @@ export function checkCookieArguments(method: keyof CookieJar, args: unknown[]): 
   const isText = (value: unknown) => typeof value === "string" || types.isStringObject(value);
   args.forEach((value, index) => {
     if (method === "storeFromResponse" && index === 1) {
-      if (isText(value) || (Array.isArray(value) && isFieldValue(value) && value.every(isText))) return;
+      if (isText(value) || (Array.isArray(value) && isFieldValue(value) && Array.from(value).every(isText))) return;
       throw new TypeError("cookies.storeFromResponse headers must be a list of texts");
     }
     if (index === urlIndex || value instanceof URL) return;

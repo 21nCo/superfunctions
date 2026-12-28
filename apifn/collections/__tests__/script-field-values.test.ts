@@ -88,6 +88,7 @@ describe("values that keep working", () => {
     ["a list of texts", '["a", "b"]', "a,b"],
     ["a mixed list", '["a", 7, true, null]', "a,7,true,"],
     ["an empty list", "[]", ""],
+    ["a list with a property named like a list method", 'Object.assign(["a", "b"], { every: 0 })', "a,b"],
     ["a match result", '"sample-7".match(/[a-z]+/)', "sample"],
     ["a String object", 'new String("sample")', "sample"],
     ["a list of String objects", '[new String("a"), "b"]', "a,b"],
@@ -101,6 +102,7 @@ describe("values that keep working", () => {
     ["a number", "7", undefined],
     ["true", "true", undefined],
     ["empty text", '""', undefined],
+    ["a String object", 'new String("ok")', undefined],
   ])("sends the request when all headers are replaced by %s", async (_label, source, header) => {
     expect((await run(`req.headers = ${source};`)).headers["x-test"]).toBe(header);
   });
@@ -160,6 +162,7 @@ describe("values that keep working", () => {
   it.each([
     ["an empty list", "[]", undefined],
     ["String objects", '[new String("a=1"), "b=2"]', "a=1; b=2"],
+    ["a list with a property named like a list method", 'Object.assign(["a=1"], { every: 0 })', "a=1"],
     ["plain text", '"a=1"', undefined],
   ])("stores response cookies given as %s", async (_label, source, cookie) => {
     expect((await run(`cookies.storeFromResponse(req.url, ${source});`)).headers.cookie).toBe(cookie);
