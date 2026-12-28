@@ -1,7 +1,14 @@
-import type { RulePack, ScanTarget, SecurityFinding } from "../types.js";
+import type { RulePack, ScanTarget, SecurityFinding, SecurityRuleMatch } from "../types.js";
 import { defaultSecretRulePack } from "./rules.js";
-import { contextForLine, redactSecrets } from "./utils.js";
+import { contextForLine, MIN_CAPTURE_LENGTH, redactSecrets } from "./utils.js";
 
+function lineStartsIn(content: string): number[] {
+  const starts = [0];
+  for (let newline = content.indexOf("\n"); newline !== -1; newline = content.indexOf("\n", newline + 1)) {
+    starts.push(newline + 1);
+  }
+  return starts;
+}
 
 export interface SecurityScannerOptions {
   rulePacks?: RulePack[];
@@ -31,7 +38,7 @@ export class SecurityScanner {
       "node_modules/**",
       "dist/**",
       "build/**",
-      ".next/**",
+      "**/.next/**",
       "coverage/**",
     ];
     this.maxFileSize = options.maxFileSize ?? 1024 * 1024;
@@ -47,11 +54,30 @@ export class SecurityScanner {
     const findings = evaluated.flatMap((result) => result.findings);
     if (!findings.some((finding) => finding.context !== undefined)) return findings;
 
-    // A snippet can show a neighboring match even when entropy rejected it.
-    // Evaluate-only rules still contribute their reported match values.
-    const legacyFindings = evaluated.flatMap(({ rule, findings }) => rule.redactionMatches ? [] : findings);
-    const rawMatches = evaluated.flatMap(({ rule }) => [...(rule.redactionMatches?.({ content, target }) ?? [])]);
-    const redacted = redactSecrets(content, legacyFindings, rawMatches);
+    const rawMatches: SecurityRuleMatch[] = [];
+    const reportedValues = new Set<string>();
+    let lineStarts: number[] | undefined;
+    for (const { rule, findings: ruleFindings } of evaluated) {
+      const shortCaptures = new Set<string>();
+      for (const raw of rule.redactionMatches?.({ content, target }) ?? []) {
+        rawMatches.push(raw);
+        for (const value of raw.values) {
+          if (value.length < MIN_CAPTURE_LENGTH) shortCaptures.add(`${raw.span[0]}:${value}`);
+        }
+      }
+      for (const { match, line, column } of ruleFindings) {
+        if (!match) continue;
+        // Short raw captures are masked by their spans. Other reported values
+        // still need masking, including findings added by custom overrides.
+        if (match.length < MIN_CAPTURE_LENGTH && shortCaptures.size > 0) {
+          lineStarts ??= lineStartsIn(content);
+          const offset = lineStarts[line - 1] + column - 1;
+          if (shortCaptures.has(`${offset}:${match}`)) continue;
+        }
+        reportedValues.add(match);
+      }
+    }
+    const redacted = redactSecrets(content, reportedValues, rawMatches);
     return findings.map((finding) =>
       finding.context === undefined ? finding : { ...finding, context: contextForLine(redacted, finding.line) },
     );

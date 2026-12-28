@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { buildAutomaton, occurrencesOf, spansOf } from "../redaction/matcher.js";
+import { MAX_REGISTRY_CHARS } from "../redaction/registry.js";
 import { mergeSpans, type Span } from "../redaction/render.js";
 import { privateKeyFindings } from "../redaction/rules/private-keys.js";
 import { Work } from "../redaction/work.js";
@@ -54,7 +55,7 @@ export function contextForLine(content: string, line: number, span = 2): string 
 }
 
 const REDACTED = "[redacted]";
-const MIN_CAPTURE_LENGTH = 8;
+export const MIN_CAPTURE_LENGTH = 8;
 // The scanner also masked labels longer than the shared rule's 64-character prefix limit.
 const LONG_PRIVATE_KEY_BLOCK =
   /-----BEGIN ([A-Z0-9 ]{65,}PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
@@ -92,26 +93,43 @@ export function redactPrivateKeyBlocks(content: string): string {
  */
 export function redactSecrets(
   content: string,
-  secrets: Iterable<{ match?: string }>,
+  secrets: Iterable<string>,
   rawMatches: Iterable<SecurityRuleMatch> = [],
 ): string {
   const spans = privateKeySpans(content);
-  const values = new Map<string, boolean>();
-  for (const { match } of secrets) {
-    if (match) values.set(match, false);
-  }
+  const values = new Set(secrets);
   for (const { span, values: captures } of rawMatches) {
     spans.push(span);
     for (const value of captures) {
-      if (value.length >= MIN_CAPTURE_LENGTH) values.set(value, false);
+      if (value.length >= MIN_CAPTURE_LENGTH) values.add(value);
     }
   }
+
   const work = new Work(Infinity);
-  if (values.size === 1) {
-    for (const span of occurrencesOf(content, values.keys().next().value!, work)) spans.push(span);
-  } else if (values.size > 1) {
-    // Search for all captured values together, including overlapping echoes.
-    for (const span of spansOf(content, buildAutomaton(values), work)) spans.push(span);
+  const batch = new Map<string, boolean>();
+  let chars = 0;
+  function flushBatch() {
+    if (batch.size === 0) return;
+    const matches = batch.size === 1
+      ? occurrencesOf(content, batch.keys().next().value!, work)
+      : spansOf(content, buildAutomaton(batch), work);
+    for (const span of matches) spans.push(span);
+    batch.clear();
+    chars = 0;
   }
+
+  // The trie has at most one edge per character. Keep each batch within
+  // the shared registry's capacity, and search oversized values separately.
+  for (const value of values) {
+    if (value.length > content.length) continue;
+    if (value.length > MAX_REGISTRY_CHARS) {
+      for (const span of occurrencesOf(content, value, work)) spans.push(span);
+      continue;
+    }
+    if (chars + value.length > MAX_REGISTRY_CHARS) flushBatch();
+    batch.set(value, false);
+    chars += value.length;
+  }
+  flushBatch();
   return redactSpans(content, spans);
 }

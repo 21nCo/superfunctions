@@ -1,26 +1,32 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as matcher from "../redaction/matcher.js";
+import { MAX_REGISTRY_CHARS } from "../redaction/registry.js";
 import { formatFindingsJson, formatFindingsSarif, formatFindingsTable } from "../scanner/reporters.js";
 import { PatternSecurityRule } from "../scanner/rules.js";
 import { createSecurityScanner } from "../scanner/scanner.js";
-import { fingerprintFinding, redactPrivateKeyBlocks } from "../scanner/utils.js";
-import type { SecurityFinding, SecurityRule } from "../types.js";
+import { fingerprintFinding, redactPrivateKeyBlocks, redactSecrets } from "../scanner/utils.js";
+import type { SecurityFinding, SecurityRule, SecurityRuleContext } from "../types.js";
 
 const target = { path: "example.txt" };
 const rejected = "a".repeat(24);
 const accepted = "test-abcdefghijklmnopqrstuvwxyz";
 
-function patternRule(pattern: RegExp, entropy = 3.5) {
-  return new PatternSecurityRule({
+function patternConfig(pattern: RegExp, entropy = 3.5) {
+  return {
     id: "test.pattern",
     name: "Example pattern",
     description: "Example pattern matched",
-    severity: "high",
+    severity: "high" as const,
     pattern,
     entropy,
-  });
+  };
+}
+
+function patternRule(pattern: RegExp, entropy = 3.5) {
+  return new PatternSecurityRule(patternConfig(pattern, entropy));
 }
 
 function scannerFor(...rules: SecurityRule[]) {
@@ -92,6 +98,43 @@ describe("scanner context redaction", () => {
     });
   });
 
+  it.each(["test-unmatched-value", "short"])("masks %s reported by a rule with an inherited raw matcher", (value) => {
+    class CustomRule extends PatternSecurityRule {
+      override evaluate(input: SecurityRuleContext): SecurityFinding[] {
+        const [finding] = super.evaluate(input);
+        return [finding, { ...finding, line: 2, match: value, context: value }];
+      }
+    }
+    const scanner = scannerFor(new CustomRule(patternConfig(/check=([a-z-]+)/g, 1)));
+    const findings = scanner.scanContent(`check=short\n${value}\necho ${value}`, target);
+    expect(findings).toHaveLength(2);
+    for (const finding of findings) {
+      expect(finding.context).toBe("[redacted]\n[redacted]\necho [redacted]");
+    }
+  });
+
+  it.each([
+    { size: MAX_REGISTRY_CHARS + 1, count: 1 },
+    { size: MAX_REGISTRY_CHARS / 2, count: 2 },
+  ])("masks $count large values and their echoes within matcher capacity", ({ size, count }) => {
+    const buildAutomaton = matcher.buildAutomaton;
+    const bounded = vi.spyOn(matcher, "buildAutomaton").mockImplementation((values) => {
+      let chars = 0;
+      for (const value of values.keys()) chars += value.length;
+      if (chars > MAX_REGISTRY_CHARS) throw new RangeError("Matcher capacity exceeded");
+      return buildAutomaton(values);
+    });
+    try {
+      const values = [accepted, ...Array.from({ length: count }, (_, index) => `test-value-${index}`.padEnd(size, "x"))];
+      const captured = values.join("\n");
+      const rawMatches = [{ span: [0, captured.length] as [number, number], values }];
+      const expected = values.map(() => "[redacted]").join("\n");
+      expect(redactSecrets(`${captured}\nsafe\n${captured}`, [], rawMatches)).toBe(`${expected}\nsafe\n${expected}`);
+    } finally {
+      bounded.mockRestore();
+    }
+  });
+
   it("masks a 1 MiB input with many distinct entropy rejections and one finding", () => {
     const entries = Array.from({ length: 20_000 }, (_, index) => `token=${rejected}${index.toString(36)}\n`).join("");
     const tail = `${entries}token=${rejected}\ntoken=${accepted}\necho ${rejected}`;
@@ -145,6 +188,7 @@ describe("directory scanning", () => {
     try {
       const included = [".env", ".env.local", join(".config", "example.txt")];
       const defaults = ["node_modules", "dist", "build", ".next", "coverage"].map((dir) => join(dir, "example.txt"));
+      defaults.push(join("apps", "web", ".next", "example.txt"));
       const gitFiles = [join(".git", "example.txt"), join("nested", ".git", "example.txt")];
       for (const path of [...included, ...defaults, ...gitFiles]) {
         const file = join(root, path);
