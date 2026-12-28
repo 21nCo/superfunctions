@@ -85,6 +85,9 @@ describe('processing container dispatch', () => {
     [200, { outcome: { status: 'retry', errors: [42] } }, 'retryable', 'invalid-response'],
     [200, { outcome: { status: 'duplicate', truncated: 'true' } }, 'retryable', 'invalid-response'],
     [200, { outcome: { status: 'duplicate', reason: 'version-deleted' } }, 'retryable', 'invalid-response'],
+    [200, { outcome: { status: 'duplicate', errors: ['test failure'] } }, 'retryable', 'invalid-response'],
+    [200, { outcome: { status: 'completed', artifactsCreated: 1, skippedProcessors: [], errors: [] } }, 'retryable', 'invalid-response'],
+    [200, { outcome: { status: 'completed', artifactsCreated: 1, skippedProcessors: [], reason: 'version-deleted' } }, 'retryable', 'invalid-response'],
   ])('classifies HTTP %s with body %j as %s (%s)', async (httpStatus, body, status, reason) => {
     const { dispatch } = setup(async () => Response.json(body, { status: httpStatus }));
     expect(await dispatch(job)).toMatchObject({ status, reason, httpStatus, identity: { ...job, attempts: 1 } });
@@ -136,7 +139,16 @@ describe('processing container dispatch', () => {
     expect(await dispatch(job)).toMatchObject({ retryAfterSeconds: cap });
   });
 
-  it.each([['4', 4], ['999', 10], ['Wed, 31 Dec 2099 23:59:59 GMT', 10], ['-4', 2]])(
+  it.each([
+    ['4', 4],
+    ['999', 10],
+    ['Thu, 31 Dec 2099 23:59:59 GMT', 10],
+    ['Thursday, 31-Dec-37 23:59:59 GMT', 10],
+    ['Thu Dec 31 23:59:59 2037', 10],
+    ['2099-12-31T23:59:59Z', 2],
+    ['31 Dec 2099 23:59:59 GMT', 2],
+    ['-4', 2],
+  ])(
     'honors Retry-After %s within the retry cap',
     async (header, retryAfterSeconds) => {
       const { dispatch } = setup(async () => Response.json(containerError, { status: 503, headers: { 'retry-after': header } }), {
@@ -158,6 +170,14 @@ describe('processing container dispatch', () => {
   ] as const)('response-byte-limit-after-buffering refuses %s', async (_label, response) => {
     const { dispatch } = setup(async () => response());
     expect(await dispatch(job)).toMatchObject({ status: 'retryable', reason: 'invalid-response' });
+  });
+
+  it.each([undefined, true])('refuses a bounded reader before opening it when cancel is %s', async (cancel) => {
+    const readBoundedText = vi.fn(async () => JSON.stringify(duplicate));
+    const response = { ...boundedText(readBoundedText), cancel } as unknown as ContainerFetchResponse;
+    const { dispatch } = setup(async () => response);
+    expect(await dispatch(job)).toMatchObject({ status: 'retryable', reason: 'invalid-response' });
+    expect(readBoundedText).not.toHaveBeenCalled();
   });
 
   it.each(['malformed', 'literal replacement character'])(
@@ -246,6 +266,22 @@ describe('processing container dispatch', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(fetch).not.toHaveBeenCalled();
       expect(await result).toMatchObject({ status: 'retryable', reason: 'timeout' });
+    } finally {
+      now.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows a ready dispatch within the minimum one-millisecond deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate'] });
+    const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      const fetch = vi.fn(async () => Response.json(duplicate));
+      const { dispatch } = setup(fetch, { timeoutMs: 1 });
+      const result = dispatch(job);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toMatchObject({ status: 'success', outcome: duplicate.outcome });
+      expect(fetch).toHaveBeenCalledOnce();
     } finally {
       now.mockRestore();
       vi.useRealTimers();

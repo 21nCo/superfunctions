@@ -65,7 +65,10 @@ function range(name: string, value: number, min: number, max: number): number {
 function retryDelay(header: string | null, fallback: number, cap: number): number {
   const value = header?.trim() ?? '';
   if (/^\d+$/.test(value)) return Math.min(Number(value), cap);
-  const date = /[a-z]/i.test(value) ? Date.parse(value) : NaN;
+  const utcDate = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value) ||
+    /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT$/.test(value);
+  const asctime = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} ( \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/.test(value);
+  const date = utcDate ? Date.parse(value) : asctime ? Date.parse(`${value} GMT`) : NaN;
   return Number.isFinite(date) ? Math.min(cap, Math.max(0, Math.ceil((date - Date.now()) / 1000))) : fallback;
 }
 
@@ -83,7 +86,7 @@ async function readResponse(
   signal.throwIfAborted();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   if (!reader) {
-    const text = await response.readBoundedText?.(limit, signal, decoder);
+    const text = typeof response.cancel === 'function' ? await response.readBoundedText?.(limit, signal, decoder) : null;
     if (typeof text !== 'string' || text.length > limit || new TextEncoder().encode(text).byteLength > limit) {
       throw new Error('missing or oversized bounded response');
     }
@@ -114,17 +117,16 @@ function record(value: unknown): value is Record<string, unknown> {
 function isOutcome(value: unknown): value is ContainerJobOutcome {
   if (!record(value) || (value.truncated !== undefined && value.truncated !== true)) return false;
   switch (value.status) {
-    case 'duplicate': return !('reason' in value);
+    case 'duplicate': return !('reason' in value) && !('errors' in value);
     case 'dropped': return value.reason === 'invalid-job' || value.reason === 'version-deleted';
     case 'retry':
     case 'failed': return Array.isArray(value.errors) && value.errors.every((error) => typeof error === 'string');
-    case 'completed': {
-      const { artifactsCreated, skippedProcessors } = value;
-      return typeof artifactsCreated === 'number' && Number.isFinite(artifactsCreated) &&
-        Array.isArray(skippedProcessors) && skippedProcessors.every((item) =>
+    case 'completed':
+      return !('reason' in value) && !('errors' in value) &&
+        typeof value.artifactsCreated === 'number' && Number.isFinite(value.artifactsCreated) &&
+        Array.isArray(value.skippedProcessors) && value.skippedProcessors.every((item) =>
           record(item) && typeof item.processor === 'string' &&
           typeof item.instance === 'number' && Number.isSafeInteger(item.instance) && item.instance >= 1);
-    }
     default: return false;
   }
 }
@@ -162,20 +164,18 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
 
     async function run(): Promise<ProcessingDispatchResult> {
       const request = await buildRequest(envelope, { attempts });
-      if (request.status === 'authorized' && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, 0));
       signal.throwIfAborted();
-      if (request.status === 'refused') {
-        return request.retryable ? retry(request.reason) : { status: 'terminal', reason: request.reason };
-      }
+      if (request.status === 'refused') return request.retryable ? retry(request.reason) : { status: 'terminal', reason: request.reason };
+      await new Promise<void>((resolve) =>
+        timeoutMs === 1 && typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0));
+      signal.throwIfAborted();
       identity = request.identity;
       const headers = new Headers({ 'content-type': 'application/json' });
       if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
       if (performance.now() >= deadline) return retry('timeout');
       const response = await container.fetch(endpoint, { method: 'POST', headers, body: request.body, signal, redirect: 'manual' });
-      if (signal.aborted) {
-        discard(response.body ?? response);
-        signal.throwIfAborted();
-      }
+      if (signal.aborted) discard(response.body ?? response);
+      signal.throwIfAborted();
       const reader = response.body?.getReader();
       const cancel = () => discard(reader ?? response);
       signal.addEventListener('abort', cancel, { once: true });
