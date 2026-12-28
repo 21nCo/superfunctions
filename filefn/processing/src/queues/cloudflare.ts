@@ -9,6 +9,9 @@
  * processors the package root exports.
  */
 
+export * from './consumer.js';
+export * from './dispatch.js';
+
 /** Queue name `@filefn/server` uses for processing jobs. */
 export const PROCESSING_QUEUE_NAME = 'filefn.processing';
 

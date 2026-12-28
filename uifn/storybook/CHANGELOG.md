@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.48
+
+- Update generated stories for the refreshed registry catalog.
+
+## 0.0.47
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
+## 0.0.46
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.0.45
 
 - Update the exact `@uifn/registry` pin for the contained rollback of failed project writes.

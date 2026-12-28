@@ -8,11 +8,17 @@ import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import quote
 
 from cryptography.fernet import Fernet
 
+from .._completion import (
+    CompletionWrite,
+    lock_completion_user,
+    require_completion_transaction,
+    require_update_many,
+)
 from ..limits import (
     AUTHFN_DATABASE_KEY_MAX_LENGTH,
     AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
@@ -22,12 +28,13 @@ from ..types import (
     AuthFnConfig,
     AuthFnPlugin,
     AuthFnSession,
-    ConfigError,
     NotFoundError,
+    SessionRevokedError,
     TwoFactorInvalidCodeError,
     TwoFactorRequiredError,
     ValidationError,
 )
+from .api_keys import is_authfn_user_disabled
 
 BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
@@ -284,12 +291,7 @@ class TwoFactorService:
             if legacy_user is not None
             else assert_database_key_length(user_id, "userId")
         )
-        enrollment = await self.config.database.find_one(
-            model="two_factor_enrollments",
-            where=[{"field": "userId", "operator": "eq", "value": user_id}],
-            namespace=self.config.namespace,
-        )
-        if enrollment is None or enrollment.get("confirmedAt") is None:
+        if await self._find_confirmed_enrollment(user_id) is None:
             return None
         now = self.plugin_config.now()
         challenge = {
@@ -308,6 +310,16 @@ class TwoFactorService:
         )
         return challenge
 
+    async def _find_confirmed_enrollment(self, user_id: str) -> Optional[Dict[str, Any]]:
+        enrollment = await self.config.database.find_one(
+            model="two_factor_enrollments",
+            where=[{"field": "userId", "operator": "eq", "value": user_id}],
+            namespace=self.config.namespace,
+        )
+        if enrollment is not None and enrollment.get("confirmedAt") is not None:
+            return enrollment
+        return None
+
     async def complete_sign_in_challenge(
         self,
         *,
@@ -315,6 +327,20 @@ class TwoFactorService:
         code: str,
         primary_email: Optional[str] = None,
     ) -> Dict[str, Any]:
+        result, _ = await self._complete_sign_in_challenge(
+            challenge_id=challenge_id, code=code, primary_email=primary_email
+        )
+        return result
+
+    async def _complete_sign_in_challenge(
+        self,
+        *,
+        challenge_id: str,
+        code: str,
+        primary_email: Optional[str] = None,
+        prepare: Optional[Callable[[Dict[str, Any], List[str]], Awaitable[CompletionWrite]]] = None,
+    ) -> tuple[Dict[str, Any], Any]:
+        require_completion_transaction(self.config, "Two-factor")
         challenge = await self.config.database.find_one(
             model="two_factor_challenges",
             where=[{"field": "id", "operator": "eq", "value": challenge_id}],
@@ -323,7 +349,10 @@ class TwoFactorService:
         if challenge is None:
             raise NotFoundError("Two-factor challenge not found")
         now = self.plugin_config.now()
-        if challenge.get("consumedAt") is not None or challenge["expiresAt"] <= now:
+        expires_at = challenge["expiresAt"]
+        if expires_at.tzinfo is None and now.tzinfo is not None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if challenge.get("consumedAt") is not None or expires_at <= now:
             raise TwoFactorInvalidCodeError("Two-factor challenge is invalid or expired")
 
         enrollment = await self._require_enrollment(challenge["userId"])
@@ -333,44 +362,65 @@ class TwoFactorService:
             if not self._verify_totp(secret, code):
                 raise TwoFactorInvalidCodeError("Two-factor authentication code is invalid")
 
-        # Only one request finishes a challenge, and a recovery code is spent
-        # only once this request holds it; if the spend fails, the challenge is
-        # given back.
-        # The claim is also conditional on the challenge not having expired
-        # by now (the reads above take time), with a fresh clock reading.
-        claimed_at = self.plugin_config.now()
-        claimed = await self._update_if_matches(
-            "two_factor_challenges",
-            challenge_id,
-            [
-                {"field": "consumedAt", "operator": "eq", "value": None},
-                {"field": "expiresAt", "operator": "gt", "value": claimed_at},
-            ],
-            {"consumedAt": claimed_at, "updatedAt": claimed_at},
+        user = await self._find_sign_in_user(challenge["userId"])
+        if user is None or is_authfn_user_disabled(user):
+            raise SessionRevokedError("User is disabled")
+        methods = [challenge["primaryMethod"], "two-factor"]
+        write = await prepare(user, methods) if prepare is not None else None
+
+        async def complete(database: Any) -> tuple[Dict[str, Any], Any]:
+            current_user = await lock_completion_user(
+                database,
+                self.config.namespace,
+                user["id"],
+                "Two-factor",
+                updated_at=self.plugin_config.now(),
+            )
+            if is_authfn_user_disabled(current_user):
+                raise SessionRevokedError("User is disabled")
+
+            claimed_at = self.plugin_config.now()
+            claimed = await self._update_if_matches(
+                "two_factor_challenges",
+                challenge_id,
+                [
+                    {"field": "consumedAt", "operator": "eq", "value": None},
+                    {"field": "expiresAt", "operator": "gt", "value": claimed_at},
+                ],
+                {"consumedAt": claimed_at, "updatedAt": claimed_at},
+                database=database,
+            )
+            if not claimed:
+                raise TwoFactorInvalidCodeError("Two-factor challenge is invalid or expired")
+            if recovery_row is not None:
+                spent = await self._spend_recovery_code(recovery_row["id"], database=database)
+                if not spent:
+                    raise TwoFactorInvalidCodeError("Two-factor authentication code is invalid")
+            session = AuthFnSession.model_validate(
+                {
+                    "id": _create_id("sess"),
+                    "type": "session",
+                    "actorType": "user",
+                    "actorId": challenge["userId"],
+                    "methods": methods,
+                    "primaryEmail": primary_email,
+                }
+            )
+            completed = await write(database, current_user) if write is not None else None
+            return {
+                "twoFactorSatisfied": True,
+                "session": session,
+                "usedRecoveryCode": recovery_row is not None,
+            }, completed
+
+        return await self.config.database.transaction(complete)
+
+    async def _find_sign_in_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        return await self.config.database.find_one(
+            model="users",
+            where=[{"field": "id", "operator": "eq", "value": user_id}],
+            namespace=self.config.namespace,
         )
-        if not claimed:
-            raise TwoFactorInvalidCodeError("Two-factor challenge is invalid or expired")
-        if recovery_row is not None:
-            # If the write throws or its count is unknown it may have applied,
-            # so the challenge stays used and no second code can be spent on
-            # it; it is given back only after a confirmed no-op.
-            spent = await self._spend_recovery_code(recovery_row["id"])
-            if spent == "not-applied":
-                await self._reopen_challenge(challenge_id)
-            if spent != "applied":
-                raise TwoFactorInvalidCodeError("Two-factor authentication code is invalid")
-        used_recovery = recovery_row is not None
-        session = AuthFnSession.model_validate(
-            {
-                "id": _create_id("sess"),
-                "type": "session",
-                "actorType": "user",
-                "actorId": challenge["userId"],
-                "methods": [challenge["primaryMethod"], "two-factor"],
-                "primaryEmail": primary_email,
-            }
-        )
-        return {"twoFactorSatisfied": True, "session": session, "usedRecoveryCode": used_recovery}
 
     async def disable(self, *, user_id: str, code: str) -> Dict[str, Any]:
         enrollment = await self._require_enrollment(user_id)
@@ -426,7 +476,7 @@ class TwoFactorService:
 
     async def _consume_recovery_code(self, enrollment_id: str, code: str) -> bool:
         row = await self._find_unused_recovery_code(enrollment_id, code)
-        return row is not None and await self._spend_recovery_code(row["id"]) == "applied"
+        return row is not None and await self._spend_recovery_code(row["id"])
 
     async def _find_unused_recovery_code(self, enrollment_id: str, code: str) -> Optional[Dict[str, Any]]:
         rows = await self.config.database.find_many(
@@ -440,27 +490,18 @@ class TwoFactorService:
                 return row
         return None
 
-    async def _spend_recovery_code(self, row_id: str) -> str:
-        """Marks a recovery code used only while it is still unused, so two
-        requests (in this kernel or the TypeScript one) cannot both spend it.
-        Returns "applied", "not-applied" (confirmed no-op) or "unknown"."""
-        return await self._update_outcome(
+    async def _spend_recovery_code(self, row_id: str, *, database: Any = None) -> bool:
+        """Confirms a spend only when the unused code matched exactly one row."""
+        return await self._update_if_matches(
             "two_factor_recovery_codes",
             row_id,
             [{"field": "usedAt", "operator": "eq", "value": None}],
             {"usedAt": self.plugin_config.now()},
+            database=database,
         )
 
     def _require_conditional_writes(self) -> None:
         _require_conditional_writes(self.config)
-
-    async def _reopen_challenge(self, challenge_id: str) -> None:
-        now = self.plugin_config.now()
-        try:
-            await self._update_if_matches("two_factor_challenges", challenge_id, [], {"consumedAt": None, "updatedAt": now})
-        except Exception:
-            # The challenge stays used; the user signs in again.
-            pass
 
     async def _update_if_matches(
         self,
@@ -468,33 +509,19 @@ class TwoFactorService:
         row_id: str,
         guards: List[Dict[str, Any]],
         data: Dict[str, Any],
+        *,
+        database: Any = None,
     ) -> bool:
-        """Updates one row by id while ``guards`` still match, and reports
-        whether this call wrote it."""
-        return await self._update_outcome(model, row_id, guards, data) == "applied"
-
-    async def _update_outcome(
-        self,
-        model: str,
-        row_id: str,
-        guards: List[Dict[str, Any]],
-        data: Dict[str, Any],
-    ) -> str:
-        """Conditional update through ``update_many``: "applied" for a count of
-        1, "not-applied" for 0 (no row matched), "unknown" for anything else
-        (a count the driver could not report), which may have applied."""
-        self._require_conditional_writes()
-        count = await self.config.database.update_many(
+        if database is None:
+            self._require_conditional_writes()
+            database = self.config.database
+        count = await database.update_many(
             model=model,
             where=[{"field": "id", "operator": "eq", "value": row_id}, *guards],
             data=data,
             namespace=self.config.namespace,
         )
-        if isinstance(count, bool) or not isinstance(count, int):
-            return "unknown"
-        if count == 0:
-            return "not-applied"
-        return "applied" if count == 1 else "unknown"
+        return type(count) is int and count == 1
 
     def _verify_totp(self, secret: str, code: str) -> bool:
         now = self.plugin_config.now()
@@ -616,16 +643,19 @@ def authfn_two_factor_plugin(config: Optional[TwoFactorPluginConfig] = None) -> 
             {"method": "POST", "path": "/2fa/disable"},
         ],
     )
-    plugin.validate_config = _require_conditional_writes
+    plugin.validate_config = _validate_two_factor_config
     plugin._authfn_config = resolved
     return plugin
+
+
+def _validate_two_factor_config(config: AuthFnConfig) -> None:
+    require_completion_transaction(config, "Two-factor")
 
 
 def _require_conditional_writes(config: AuthFnConfig) -> None:
     """Two-factor sign-in needs conditional writes (``update_many`` with an
     affected-row count); without them, confirmed users could not sign in."""
-    if not callable(getattr(config.database, "update_many", None)):
-        raise ConfigError("Two-factor needs a database adapter with update_many for conditional writes")
+    require_update_many(config.database, "Two-factor")
 
 
 __all__ = [

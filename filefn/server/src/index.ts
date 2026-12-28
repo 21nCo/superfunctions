@@ -4,7 +4,8 @@ import type { FileProvider, FileProviderContext } from '@superfunctions/files';
 import { type RateLimiter, createRateLimiter } from '@superfunctions/middleware';
 import { applyObservationHeaders } from '@superfunctions/http';
 import type { ObservabilityInput, ObservationLogger } from '@superfunctions/observability';
-import { getSchema } from './schema.js';
+import type { getSchema } from './schema.js';
+import { declareFileFn, type FileFnApp, type FileFnAppConfig, type FileFnServerConfig } from './app.js';
 import { createPolicyRegistry, type Policy, type PolicyRegistryWithDefine } from './policies.js';
 import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEvent } from './events.js';
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
@@ -18,7 +19,7 @@ import { createGrantsService, type GrantsService } from './authz/grants.service.
 import { createGrantsRoutes } from './authz/grants.routes.js';
 import { createSharesService, type ShareLinkOptions, type SharesService } from './shares/service.js';
 import { createSharesRoutes } from './shares/routes.js';
-import { createProcessingService, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
+import { createProcessingService, triggerFileProcessing, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
 import { createProcessingRoutes } from './processing/routes.js';
 import { bindProcessingJobs } from './processing/job-handler.js';
 import { createPolicyRoutes } from './policies.routes.js';
@@ -27,7 +28,7 @@ import { createRouter, normalizeBasePath, stripBasePath, type FileFnRouter } fro
 import { createBackgroundScheduler, type FileFnRuntime } from './runtime.js';
 import type { AuthConfig } from './auth.js';
 import type { RateLimitClientKey } from './rate-limit-key.js';
-import { redactSecrets as redactLogContext, type Logger } from './observability/logger.js';
+import { redactSecrets as redactLogContext, reportError, type Logger } from './observability/logger.js';
 import { createFileFnObservability } from './metrics.js';
 
 export interface RateLimitCategory {
@@ -88,7 +89,7 @@ export interface FileFnConfig {
   /**
    * Secret of at least 32 bytes (UTF-8 for strings) that seals list cursors
    * with AES-256-GCM, bound to the caller's principal and tenant. Required
-   * with an `authorizer`: `createFileFn` throws without it, and every list
+   * with an `authorizer`: server setup throws without it, and every list
    * cursor is sealed. Optional with the built-in rules, where it lets a page
    * resume after a rejected row; without it, such a page can resume only from
    * its last listed file. Rotating the key makes outstanding sealed cursors
@@ -204,9 +205,30 @@ function hasConfiguredRouteRateLimits(limits?: FileFnRouteRateLimits): boolean {
   );
 }
 
+/** Declares FileFn's schema for code generation and server setup. */
+export function filefn(options: FileFnAppConfig = {}): FileFnApp {
+  return declareFileFn(options, (server, declaration) => startFileFn(server, server.database, declaration));
+}
+
+/** @deprecated Use `filefn({ namespace }).createServer({ database, storage, ... })`. */
 export function createFileFn(config: FileFnConfig): FileFn {
+  const { database, db, namespace } = config;
+  if (database != null && db != null && database !== db) {
+    throw new Error('FILEFN_DATABASE_CONFLICT: database and db must reference the same adapter when both are provided');
+  }
+  return startFileFn(config, database ?? db, filefn({ namespace }));
+}
+
+function startFileFn(
+  config: Omit<FileFnServerConfig, 'database'>,
+  inputDatabase: Adapter | undefined,
+  declaration: Pick<FileFnApp, 'config' | 'getSchema'>,
+): FileFn {
+  if (!inputDatabase) {
+    throw new Error('FILEFN_DATABASE_REQUIRED: database is required');
+  }
+  const { config: { namespace = 'filefn' }, getSchema } = declaration;
   const {
-    database,
     storage,
     stores,
     policies: initialPolicies = [],
@@ -218,7 +240,6 @@ export function createFileFn(config: FileFnConfig): FileFn {
     authorizer,
     listScanLimit,
     listCursorKey,
-    namespace = 'filefn',
     basePath,
     runtime,
     defaultChunkSizeBytes,
@@ -232,17 +253,13 @@ export function createFileFn(config: FileFnConfig): FileFn {
   // provider's unset principal, as anonymous uploads have always been checked
   // and charged, so existing anonymous usage keeps counting.
   const quota = hostQuota && anonymousAsUnsetPrincipal(hostQuota);
-  const inputDatabase = database ?? config.db;
-  if (!inputDatabase) {
-    throw new Error('FILEFN_DATABASE_REQUIRED: database is required');
-  }
   const { scope: observabilityScope, domainMetrics } = createFileFnObservability(
     observability,
     (work) => background.track(work),
   );
   const logger = fileFnLoggerFromObservability(observabilityScope?.logger);
   const background = createBackgroundScheduler(runtime, logger);
-  const db = wrapWithSchema(inputDatabase, getSchema({ namespace }));
+  const db = wrapWithSchema(inputDatabase, getSchema());
   const observedDb = instrumentAdapter(db, {
     observability: observabilityScope?.child({ component: 'filefn.db' }),
     kind: 'db',
@@ -401,6 +418,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
     policies: policyRegistry,
     namespace,
     signedUrlTtlSeconds,
+    logger,
     options: { requireAuth: config.shares?.requireAuth, maxTtlSeconds: config.shares?.maxTtlSeconds },
   });
 
@@ -536,25 +554,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
         attachClientArtifact: processingService.attachClientArtifact.bind(processingService),
         backfillMissingRenders: processingService.backfillMissingRenders.bind(processingService),
         async triggerProcessingForFile(fileId, ctx, versionId, options) {
-          const force = options?.force === true;
-          // Forcing replaces client-supplied artifacts: it needs write access,
-          // which the configured write check alone decides.
-          const { file, version } = force
-            ? await processingService.getWritableVersionForFile(fileId, ctx, versionId)
-            : await (async () => {
-              const readable = await fileService.getFile(fileId, ctx);
-              return { file: readable, version: await fileService.getVersion(fileId, versionId ?? readable.currentVersionId, ctx) };
-            })();
-          return processingService.triggerProcessing({
-            fileId: file.fileId,
-            versionId: version.versionId,
-            storageKey: version.storageKey,
-            mimeType: version.mimeType,
-            size: version.size,
-            fileName: file.name,
-            tenantId: file.tenantId ?? ctx.tenantId,
-            force,
-          }, ctx);
+          return triggerFileProcessing(processingService, fileId, ctx, versionId, options?.force === true);
         },
       },
       policies: policyRegistry,
@@ -564,9 +564,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
       policyRegistry.define(name, policy);
     },
 
-    getSchema() {
-      return getSchema({ namespace });
-    },
+    getSchema,
 
     cleanupExpiredSessions() {
       return uploadService.cleanupExpiredSessions();
@@ -624,6 +622,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
 
 // Re-exports
 export { getSchema, getSchemaMap } from './schema.js';
+export type { FileFnApp, FileFnAppConfig, FileFnServerConfig } from './app.js';
 export {
   DEFAULT_STORAGE_TARGET,
   NUCLEUS_ALLOWED_CONTENT_TYPES,
@@ -690,6 +689,7 @@ export type { Logger, LogContext, LoggerOptions } from './observability/logger.j
 // Processing exports
 export { createProcessingService, PROCESSING_QUEUE_NAME, PROCESSING_RUN_KIND } from './processing/service.js';
 export type {
+  ArtifactOwner,
   ArtifactProcessingMetadata,
   BackfillMissingRendersOptions,
   BackfillMissingRendersResult,
@@ -707,6 +707,7 @@ export type {
   FlowFnProvider,
   FlowFnQueue,
 } from './processing/service.js';
+export { deferProcessing } from './processing/service.js';
 export { createProcessingRoutes } from './processing/routes.js';
 export {
   CLIENT_ARTIFACT_KINDS,
@@ -741,7 +742,8 @@ function fileFnLoggerFromObservability(logger: ObservationLogger | undefined): L
   return {
     info: (message, context) => logger.info?.(message, safe(context)),
     warn: (message, context) => logger.warn?.(message, safe(context)),
-    error: (message, context) => logger.error?.(message, safe(context)),
+    // A host may give only some levels: an error goes to the most severe one that works.
+    error: (message, context) => reportError(logger, message, safe(context)),
     debug: (message, context) => logger.debug?.(message, safe(context)),
   };
 }

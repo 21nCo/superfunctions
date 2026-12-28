@@ -48,7 +48,7 @@ describe('packed @uifn/components-svelte', () => {
     const consumer = path.join(workDir, 'consumer');
     const resolved = run(process.execPath, ['--input-type=module', '-e', "console.log(import.meta.resolve('@uifn/components-svelte/composed'))"], consumer).trim();
     expect(fileURLToPath(resolved)).toBe(path.join(installed, 'dist', 'composed', 'index.js'));
-    for (const file of ['index.d.ts', 'items.d.ts', ...['Select', 'Combobox', 'Menu', 'Dialog', 'Tabs', 'Tooltip'].flatMap((name) => [`${name}.svelte`, `${name}.svelte.d.ts`])]) {
+    for (const file of ['index.d.ts', 'items.d.ts', ...['Checkbox', 'Select', 'Combobox', 'FileUpload', 'Menu', 'Dialog', 'RadioGroup', 'Tabs', 'Tooltip'].flatMap((name) => [`${name}.svelte`, `${name}.svelte.d.ts`])]) {
       expect(existsSync(path.join(installed, 'dist', 'composed', file)), file).toBe(true);
     }
     const manifest = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8')) as { dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
@@ -70,7 +70,7 @@ describe('packed @uifn/components-svelte', () => {
 
   it('imports and server-renders a composed component from the packed files', async () => {
     const entry = await import(/* @vite-ignore */ pathToFileURL(path.join(installed, 'dist', 'composed', 'index.js')).href) as typeof import('../src/composed/index.js');
-    expect(Object.keys(entry).sort()).toEqual(['Combobox', 'Dialog', 'Menu', 'Select', 'Tabs', 'Tooltip']);
+    expect(Object.keys(entry).sort()).toEqual(['Checkbox', 'Combobox', 'Dialog', 'FileUpload', 'Menu', 'RadioGroup', 'Select', 'Tabs', 'Tooltip']);
     const { render } = await import('svelte/server');
     const { body } = render(entry.Select, { props: { items: [{ value: 'one', label: 'One' }], value: 'one', label: 'Pick' } });
     const trigger = /<button\b[^>]*data-uifn-part="trigger"[^>]*>([\s\S]*?)<\/button>/.exec(body);

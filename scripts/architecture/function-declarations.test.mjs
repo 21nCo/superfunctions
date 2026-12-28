@@ -148,6 +148,15 @@ test("a function folder without an entry, and an entry without a folder, fail", 
   await fails({ entry: { outside: "no server" } }, /exactly one of declaration, schema or outside/);
 });
 
+test("the docs folder is no function, and a new function folder beside it still needs an entry", async () => {
+  await passes({ folders: { docs: "public" } }, /0 problem/);
+  const { status, output } = await check({ folders: { docs: "public", newfn: "public" } });
+  assert.equal(status, 1, output);
+  assert.deepEqual(output.match(/FAIL .*/g), [
+    "FAIL newfn: no entry in function-declarations.json; a new function follows the rule and gets no exception",
+  ]);
+});
+
 test("an exception names its issue and what is missing, and ends when the function complies", async () => {
   const code = "export const other = () => ({});";
   const manifest = { superfunctions: undefined };

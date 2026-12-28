@@ -140,3 +140,12 @@ detach();
   only events logged before the last `flush()` starts are sure to be delivered:
   an event logged while it runs can stay behind when a sink is slow.
 - `stats()` lists the attached sinks after the configured ones.
+
+In Python, `logger.add_sink(sink)` follows the same attachment and detach rules.
+`add_sink` is available in versions after 0.1.0.
+For example, `detach = logger.add_sink(events.extend)` attaches to the same
+logger family and `detach()` removes that attachment. Use `await logger.flush()`
+before detaching a buffering sink.
+A sink call that is still running on another thread when `flush()` ends is not
+waited for; its event is written with the next flush, so stop logging, or wait
+for your own threads, before the last flush.

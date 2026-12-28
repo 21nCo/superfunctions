@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.47
+
+- `Switch.Control` carries `aria-labelledby` naming the `Switch.Label` part, so the label's text names the `role="switch"` control. An explicit `aria-label` or `aria-labelledby` on the control wins. `Switch.Label`, which renders as a `span`, no longer carries a `for`.
+
+## 0.0.46
+
+- Release version alignment with the touch text size of fields.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls.
+- Select, Combobox and RadioGroup keep a value that the app supplies together with new `items`, also when the old choice is no longer in the list.
+
 ## 0.0.44
 
 - Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.

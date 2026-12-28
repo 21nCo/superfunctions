@@ -55,6 +55,15 @@ export function buildBillingAccountId(ownerType: BillingOwnerType, ownerId: stri
   return `ba_${ownerType}_${ownerId}`;
 }
 
+/**
+ * Whether a row that the database found by a billing account ID belongs to that
+ * account. A database can compare text without case, accents or trailing spaces
+ * and return the row of another account, which then counts as not found.
+ */
+export function isSameAccountId(asked: string, stored: string): boolean {
+  return asked === stored;
+}
+
 export function resolvePlan(catalog: BillFnCatalog, planKey: string): BillFnPlanDefinition | undefined {
   return catalog.plans.find((plan) => plan.planKey === planKey);
 }

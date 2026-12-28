@@ -99,9 +99,48 @@ await billfn.commitUsage(reservation.reservationId, { amount: actualBytes });
 
 - A reservation holds room for 15 minutes by default. Set `ttlSeconds` to cover the expected duration of the action. Meter reads, the `lifecycle-events` reconciliation job, and `services.events.dispatch()` release expired holds.
 - Commit uses the reserved amount by default. Pass a smaller actual amount to free the unused room. An expired or released reservation cannot be committed. A repeated commit counts only once.
-- Use a distinct key for each action, scoped to a billing account and resource. Repeating a reservation key returns the same ID. It grants room only while that hold is active. Use a fresh key for a fresh attempt after a denial, release, expiry or commit.
+- Use a distinct key for each action, scoped to a billing account and resource, and the same key to retry it. See [Repeating a reservation](#repeating-a-reservation).
+- When you serve several customers, settle with the payer. See [Settling for one payer](#settling-for-one-payer).
 - To count completed work independently of quota admission, call `billfn.recordUsage({ subject, resource, amount, idempotencyKey })`. A key counts its first write once. Without a key, each call counts. Pass a key if you retry after an error: a caller who retries without a key can be counted twice. If storage fails before BillFn learns whether a write without a key arrived, the call throws `BILLFN_USAGE_RESULT_UNKNOWN`. Retry with the key in its `details.idempotencyKey` to count the usage once. Reserve, commit and record accept whole units from 0 through 2,147,483,647. BillFn returns 400 when an amount or resulting total exceeds the storage range.
 - The legacy `quotaProvider.recordUsage({ principalId, tenantId, resource, bytes })` accepts signed adjustments for existing FileFn integrations, except for [limits that refill](#limits-that-refill). Expose the strict server API for new usage writes.
+
+### Repeating a Reservation
+
+`reserveUsage` returns `{ reservationId, granted, state, amount, expiresAt, repeated }`. `repeated` is false when this call made the reservation and true when it found one. What a call with a known idempotency key answers depends on the last reservation of that key:
+
+| Last reservation | The call answers | `granted` | `repeated` |
+| --- | --- | --- | --- |
+| `active` | the same reservation | `true` | `true` |
+| `committed` | the same reservation, already counted | `false` | `true` |
+| `released`, `expired` or `denied` | a new reservation with a new ID | `true` if there is room | `false` |
+
+- `granted` is true only for an `active` reservation. `amount` is what was reserved, or asked for when `denied`; the units are held only while the reservation is `active`.
+- Repeat a key with the same amount. Another amount than an `active` or `committed` reservation has throws `BILLFN_VALIDATION_ERROR` with `details.reason` `reservation_amount_mismatch` and leaves the reservation as it is. A new reservation can have another amount.
+- A repeat keeps the first `expiresAt`. It does not extend the hold.
+- Each new attempt adds a row to `usageReservations`. Committing or releasing an earlier ID never changes a later reservation.
+- Of several calls at the same moment, one gets the hold and the others find it. When there is no room, they can share one `denied` reservation or make one each. `granted` and `repeated` describe the hold, not the work: a call with `repeated: true` can find the hold of a first call that never started the work, and a new attempt after an expired hold can follow work that was done. In the example above, two calls with the same `uploadId` can both upload while one upload is counted. If the work must not run twice, claim the same key in your own storage with one atomic write before you start it.
+- At most one call gets `repeated: false` for a reservation. An adapter that does not report whether a write applied, such as `@superfunctions/db` 0.2 on D1, can on a busy account answer `repeated: true` to the call that made it.
+
+### Settling for One Payer
+
+A reservation ID alone settles the hold, whoever passes it. Pass the subject and resource of the reservation to settle only that payer's hold:
+
+```ts
+await billfn.commitUsage(reservationId, { amount: actualBytes, subject, resource: "storage" });
+await billfn.releaseUsage(reservationId, { subject, resource: "storage" });
+```
+
+The hold of another billing account or resource is answered exactly like an unknown ID, with `BILLFN_NOT_FOUND`, and nothing is written. Give both fields: only one of them, or an undefined value, throws `BILLFN_VALIDATION_ERROR`.
+
+### Usage Conflicts
+
+When a usage call throws `BILLFN_CONFLICT` for one of these causes, `details.reason` tells them apart:
+
+| `details.reason` | Meaning | What to do |
+| --- | --- | --- |
+| `reservation_expired` | The hold has expired | Final for this ID. Reserve again |
+| `reservation_inactive` | The reservation was released or denied | Final for this ID. Reserve again |
+| `concurrent_writes` | Too many writers changed the meter at once | Repeat the same call. Give `recordUsage` an idempotency key first |
 
 ### Limits That Refill
 
@@ -134,6 +173,41 @@ Do not give a refill rule to a resource that FileFn charges, which is `storage` 
 - A server whose clock is a few seconds behind counts in the month the meter already has.
 
 Upgrade every process that runs BillFn on the database, including scheduled jobs, before the catalog uses `limitRefills`. An older version adds to the total of an earlier month and checks quotas against it. Stop usage writes for these resources while processes run different catalogs. See the [upgrade order](/docs/reference/schema#schema-9-to-10-limits-that-refill).
+
+### Read a Limit and Its Period
+
+`billfn.getUsageQuota` answers the limit, its use and its current period in one server call. It is not an HTTP route.
+
+```ts
+const quota = await billfn.getUsageQuota({
+  subject: { principalId: "user_123" },
+  resource: "api_requests",
+});
+// {
+//   billingAccountId: "ba_user_user_123",
+//   resource: "api_requests",
+//   limit: 1000,      // below 0: unlimited
+//   used: 240,        // committed or recorded in the current period
+//   reserved: 10,     // held by open reservations
+//   refill: "calendar_month",
+//   period: { start: "2026-12-01T00:00:00.000Z", end: "2027-01-01T00:00:00.000Z" },
+// }
+```
+
+Handle all three cases of `period`:
+
+- `null`: the limit never refills (`refill` is `"never"`), and `used` is the running total.
+- `end` is a time: the limit refills at that moment, which belongs to the next period. With `calendar_month` the end is always known.
+- `end` is `null`: the limit refills, but BillFn does not know when. No current rule gives this answer.
+
+The answer is `null` when there is no quota to use: no billing account, no active entitlement, or a plan without this limit. `reserveUsage` refuses a new reservation in these cases. A resource that neither the account's entitlements nor any plan lists throws `BILLFN_VALIDATION_ERROR` (400). After you remove a limit from the catalog, a paid account keeps it until its entitlements are recomputed, here and in `reserveUsage`. When the account, its entitlements or its usage cannot be read, the call throws the database error, so `null` never stands for an error. If BillFn cannot get a consistent reading in five attempts, it throws `BILLFN_CONFLICT` (409); try again.
+
+The answer is a reading, not a promise: other callers can use the room before you act on it. Only `reserveUsage` admits work. When the limit or its refill rule changes or the month ends during the call, BillFn reads again. Two changes during the call can still go unnoticed:
+
+- A plan that changes and changes back: `used` and `reserved` can be from the moment in between.
+- A hold that expires: it can still be in `reserved`. The next read leaves it out.
+
+The call never creates a billing account and never starts a refill. For a limit that refills, it shows the new period after a month ends, with only what was already counted in it. Like every meter read, it releases expired holds and completes a write that was interrupted. When that write is a reservation, completing it can store its refill.
 
 Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 

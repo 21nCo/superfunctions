@@ -290,8 +290,8 @@ function splitJobs(lines) {
  */
 export const DROPPED_STEP_HASHES = Object.freeze({
   'plan/Refresh common target branches': 'd14078a70d1bbd736abeab88b900c5e060df797a68ea4b167592a954ebd8da3e',
-  'javascript/Turbo cache key': '7c3d6a3fb9337a258aca9709a99c6760a9ad1aae04a7ac44fdc6485b250bccbf',
-  'javascript/Restore Turbo cache': '63d1abaac5d137b64d3b219ed2a01ab914b3856fd0524c3c1e2ed40af6d06801',
+  'javascript/Turbo cache key': '07383bc4f66fbf3599ee7c2b354d7083db4a77a8be863001c84239511f87d4e5',
+  'javascript/Restore Turbo cache': '05e5d4748a90bc0542388da4b59579431c49f7636f20cd89f5f952699668ae63',
   'javascript/Set the restored Turbo cache aside': '7aace89b8adaa8880dbdc95a28e121a08de73d973823c7d4134dd104ba01f1c9',
   'javascript/Record the Turbo task hashes and the restored cache': 'e4401d070446aee0b60f8d1fff06e29f3731a721f29e9a1d3509bd985f25092d',
   'javascript/Merge and prune the Turbo cache': '51a4dccdd2da4781f149058233f517e0a2375ff62030c047f35f80e359e75f52',
