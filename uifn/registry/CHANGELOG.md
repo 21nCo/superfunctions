@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.46
+## 0.0.47
 
 - Refresh the catalog for the arrow-key focus and item id fixes in @uifn/core.
+
+## 0.0.46
+
+- Regenerate the catalog for the touch text size of fields.
 
 ## 0.0.45
 

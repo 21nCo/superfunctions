@@ -1,7 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createBillFn, type BillFnConfig, type BillFnPlanDefinition } from '../../../../billfn/core/src/index.js';
 import { looseStore } from '../../../../billfn/core/src/__tests__/loose-store.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { createApiKeyRateLimitAdmission } from '../core/api-key-limit-admission.js';
@@ -9,70 +8,21 @@ import {
   createApiKeyQuotaAdmission,
   resolveApiKeyQuota,
   type ApiKeyQuota,
+  type ApiKeyQuotaAdmissionOptions,
   type ApiKeyQuotaOptions
 } from '../core/api-key-quota-admission.js';
 import { createAuthFnGatewayKeyAdmission } from '../core/gateway-key-admission.js';
-import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, verifyApiKey, type ApiKeyAdmission, type VerifiedApiKey } from '../core/api-keys.js';
+import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, verifyApiKey, type VerifiedApiKey } from '../core/api-keys.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
-import { postApiKeyVerification } from './api-key-helpers.js';
 import { LIMITS, now, start } from './api-key-limit-helpers.js';
+import { billing, keyOf, resource, serve, SERVICE_ERROR } from './api-key-quota-helpers.js';
 
 const [NOVEMBER, DECEMBER, JANUARY] = ['2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z'];
-const resource = 'api_requests';
-const SERVICE_ERROR = { code: 'AUTHFN_INTERNAL_ERROR', status: 500, message: 'The API key could not be admitted' };
-
-const plan = (planKey: string, limits: Record<string, number>, refills = false): BillFnPlanDefinition => ({
-  productKey: 'test-product', planKey, displayName: planKey, features: {}, prices: [], limits,
-  ...(refills ? { limitRefills: { [resource]: 'calendar_month' as const } } : {})
-});
-const plans = [
-  plan('monthly', { [resource]: 10 }, true), plan('monthly twenty', { [resource]: 20 }, true), plan('running', { [resource]: 10 }),
-  plan('unlimited', { [resource]: -1 }), plan('nothing', { [resource]: 0 }), plan('other', { storage: 5 })
-];
-
-/** The real BillFn on its memory adapter, with a clock of its own. */
-function billing(at = '2026-11-15T12:00:00.000Z', config: Partial<BillFnConfig> = {}) {
-  let clock = Date.parse(at);
-  const db = memoryAdapter({ debug: false });
-  const billfn = createBillFn({ db: db as never, catalog: { plans }, now: () => new Date(clock), ...config });
-  const calls = vi.spyOn(billfn, 'getUsageQuota');
-  let grants = 0;
-  return {
-    billfn, calls, db,
-    to: (iso: string) => { clock = Date.parse(iso); },
-    entitle: (planKey: string, owner: string, type: 'user' | 'organization' = 'user', expiresAt = '2027-06-01T00:00:00.000Z') =>
-      billfn.services.grants.create({
-        billingAccountId: `ba_${type}_${owner}`, planKey, kind: 'comp', expiresAt,
-        subject: type === 'user' ? { principalId: owner } : { tenantId: owner },
-        operator: { id: `test-operator-${grants += 1}`, type: 'service' }
-      }),
-    use: (principalId: string, amount: number) => billfn.recordUsage({ subject: { principalId }, resource, amount })
-  };
-}
-
-const keyOf = (userId: string | null, externalIdentity: string | null = null): VerifiedApiKey =>
-  ({ keyId: 'key_test', userId, externalIdentity, expiresAt: null });
 const quotaOf = async (options: ApiKeyQuotaOptions, key: VerifiedApiKey): Promise<ApiKeyQuota> => {
   const found = await resolveApiKeyQuota(options, key);
   if (found.state !== 'quota') throw new Error(`Expected a quota, got ${found.state}`);
   return found.quota;
 };
-
-/** A server whose keys are checked by `step`; `check` gives the code, `post` the answer of the route. */
-async function serve(step: ApiKeyAdmission, cache = false) {
-  const context = await start(cache);
-  const config: AuthFnRuntimeConfig = { ...context.config, apiKeyAdmission: step };
-  return {
-    ...context, config,
-    check: (secret: string) => context.verify(secret, config),
-    async post(secret: string) {
-      const { status, body, text } = await postApiKeyVerification(
-        config, { authorization: `Bearer ${context.rootSecret}` }, JSON.stringify({ secret })
-      );
-      return { status, code: body.data?.code ?? body.error?.code ?? body.code, text };
-    }
-  };
-}
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -116,8 +66,6 @@ describe('resolving a quota from BillFn', () => {
     const quota = { billingAccountId: 'ba_test', resource, limit: 10, used: 1, reserved: 0, refill: 'test_rule', period: { start: NOVEMBER, end: null } };
     const source = { getUsageQuota: async () => ({ ...quota, extra: 'left out' }) };
     expect(await quotaOf({ billing: source, resource }, keyOf('test-owner'))).toEqual(quota);
-    expect(await createApiKeyQuotaAdmission({ billing: source, resource })({ key: keyOf('test-owner'), root: {} as never }))
-      .toEqual({ code: 'admitted' });
   });
 
   it('never reads one owner or tenant for another', async () => {
@@ -146,8 +94,9 @@ describe('resolving a quota from BillFn', () => {
     await env.entitle('monthly', 'test-cafe', 'organization');
     const step = createApiKeyQuotaAdmission({ billing: env.billfn, resource, subject: ({ externalIdentity }) => ({ tenantId: externalIdentity! }) });
     const admit = (tenant: string) => step({ key: keyOf('test-owner', tenant), root: {} as never });
-    expect(await admit('test-cafe')).toEqual({ code: 'admitted' });
-    for (const tenant of ['Test-Cafe', 'test-café', 'test-cafe ']) expect(await admit(tenant)).toEqual({ code: 'usage_exceeded' });
+    expect(await admit('test-cafe')).toMatchObject({ code: 'admitted' });
+    for (const tenant of ['Test-Cafe', 'test-café', 'test-cafe ']) await expect(admit(tenant)).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(await env.holds()).toEqual(['active']);
   });
 
   it('chooses the meter by the key, and does not ask BillFn for a key without one', async () => {
@@ -165,23 +114,6 @@ describe('resolving a quota from BillFn', () => {
 });
 
 describe.each([false, true])('the quota step with the verification cache %s', (cache) => {
-  it('reads once per check, changes no usage and admits also a used-up quota', async () => {
-    const env = billing();
-    const { ada, issue, check, post } = await serve(createApiKeyQuotaAdmission({ billing: env.billfn, resource }), cache);
-    await env.entitle('monthly', ada.id);
-    await env.use(ada.id, 10);
-    const { secret } = await issue();
-    const meters = () => env.db.findMany({ model: 'usageMeters', where: [], namespace: 'billfn' });
-    const before = await meters();
-    for (let count = 1; count <= 3; count += 1) {
-      expect(await check(secret)).toBe('allowed');
-      expect(env.calls).toHaveBeenCalledTimes(count);
-    }
-    expect(await post(secret)).toMatchObject({ status: 200, code: 'allowed' });
-    expect(env.calls).toHaveBeenCalledTimes(4);
-    expect(await meters()).toEqual(before);
-  });
-
   it('refuses a key whose owner has no quota to use, from the next check on', async () => {
     const env = billing();
     const { ada, bob, issue, check, post } = await serve(createApiKeyQuotaAdmission({ billing: env.billfn, resource }), cache);
@@ -203,7 +135,7 @@ describe.each([false, true])('the quota step with the verification cache %s', (c
     const { issue, check } = await serve(createApiKeyQuotaAdmission({ billing: env.billfn, resource: () => null }), cache);
     expect(await check((await issue()).secret)).toBe('allowed');
     expect(await check('unknown-test-key')).toBe('invalid');
-    expect(env.calls).not.toHaveBeenCalled();
+    expect(env.reserves).not.toHaveBeenCalled();
   });
 
   it('makes no BillFn call for a rate-limited request', async () => {
@@ -223,7 +155,7 @@ describe.each([false, true])('the quota step with the verification cache %s', (c
     const codes = [];
     for (let count = 0; count < 4; count += 1) codes.push(await context.verify(secret, config));
     expect(codes).toEqual(['allowed', 'allowed', 'rate_limited', 'rate_limited']);
-    expect(env.calls).toHaveBeenCalledTimes(2);
+    expect(env.reserves).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -233,10 +165,10 @@ describe('a quota decision that is missing', () => {
     refill: 'calendar_month', period: { start: NOVEMBER, end: DECEMBER }
   };
   const answering = (value: unknown): ApiKeyQuotaOptions => ({ billing: { getUsageQuota: async () => value as never }, resource });
-  const failing = (error: unknown): ApiKeyQuotaOptions => ({ billing: { getUsageQuota: async () => { throw error; } }, resource });
+  const granting: ApiKeyQuotaAdmissionOptions = { billing: { reserveUsage: async () => ({ reservationId: 'usr_test', granted: true }) }, resource };
 
   /** Through the function and the route, each time never allowed and with nothing of the error's text. */
-  async function expectServiceError(options: ApiKeyQuotaOptions, userId?: string | null) {
+  async function expectServiceError(options: ApiKeyQuotaAdmissionOptions, userId?: string | null) {
     const { issue, config, root, post } = await serve(createApiKeyQuotaAdmission(options), true);
     const { secret } = await issue(userId);
     await expect(verifyApiKey(config, root, secret, { now })).rejects.toMatchObject(SERVICE_ERROR);
@@ -275,8 +207,8 @@ describe('a quota decision that is missing', () => {
   });
 
   it('fails at a conflict without asking again', async () => {
-    const options = failing(Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }));
-    const calls = vi.spyOn(options.billing, 'getUsageQuota');
+    const calls = vi.fn(async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); });
+    const options: ApiKeyQuotaAdmissionOptions = { billing: { reserveUsage: calls }, resource };
     await expectServiceError(options);
     expect(calls).toHaveBeenCalledTimes(2);
   });
@@ -299,10 +231,9 @@ describe('a quota decision that is missing', () => {
     ['a period of no time', { ...answer, period: { start: 'soon', end: null } }]
   ])('fails for a malformed answer: %s', async (_name, value) => {
     await expect(resolveApiKeyQuota(answering(value), keyOf('test-owner'))).rejects.toThrow(/Unknown quota/);
-    await expectServiceError(answering(value));
   });
 
-  it.each<[string, Partial<ApiKeyQuotaOptions>]>([
+  it.each<[string, Partial<ApiKeyQuotaAdmissionOptions>]>([
     ['a meter function that returns nothing', { resource: (() => undefined) as never }],
     ['a meter function that returns a blank name', { resource: () => ' ' }],
     ['a meter function that throws', { resource: () => { throw new Error('test failure'); } }],
@@ -324,8 +255,8 @@ describe('a quota decision that is missing', () => {
     ['a subject function that returns null', { subject: () => null }],
     ['a subject function that throws', { subject: async () => { throw new Error('test failure'); } }]
   ])('fails for %s, without asking BillFn', async (_name, change) => {
-    const options = { ...answering(answer), ...change };
-    const calls = vi.spyOn(options.billing, 'getUsageQuota');
+    const calls = vi.fn(granting.billing.reserveUsage);
+    const options = { ...granting, billing: { reserveUsage: calls }, ...change };
     await expectServiceError(options);
     expect(calls).not.toHaveBeenCalled();
   });
@@ -333,14 +264,14 @@ describe('a quota decision that is missing', () => {
   it('fails for a key without an owner, unless the host says who pays', async () => {
     const env = billing();
     await expectServiceError({ billing: env.billfn, resource }, null);
-    expect(env.calls).not.toHaveBeenCalled();
+    expect(env.reserves).not.toHaveBeenCalled();
     await env.entitle('monthly', 'org_service', 'organization');
     expect(await quotaOf({ billing: env.billfn, resource, subject: () => ({ tenantId: 'org_service' }) }, keyOf(null))).toMatchObject({ limit: 10 });
   });
 
   it('fails when BillFn does not answer in time', async () => {
     const { issue, config, root } = await serve(createApiKeyQuotaAdmission({
-      billing: { getUsageQuota: () => new Promise(() => undefined) }, resource
+      billing: { reserveUsage: () => new Promise(() => undefined) }, resource
     }));
     const { secret } = await issue();
     let asked = () => {};
@@ -356,11 +287,11 @@ describe('a quota decision that is missing', () => {
   });
 
   it.each<[string, unknown]>([
-    ['billing', { resource }], ['billing', { billing: {}, resource }], ['resource', { ...answering(answer), resource: undefined }],
-    ['resource', { ...answering(answer), resource: ' ' }], ['resource', { ...answering(answer), resource: null }],
-    ['subject', { ...answering(answer), subject: { principalId: 'test-owner' } }]
+    ['billing', { resource }], ['billing', { billing: {}, resource }], ['resource', { ...granting, resource: undefined }],
+    ['resource', { ...granting, resource: ' ' }], ['resource', { ...granting, resource: null }],
+    ['subject', { ...granting, subject: { principalId: 'test-owner' } }]
   ])('refuses to make a step with a wrong %s', (option, options) => {
-    expect(() => createApiKeyQuotaAdmission(options as ApiKeyQuotaOptions))
+    expect(() => createApiKeyQuotaAdmission(options as ApiKeyQuotaAdmissionOptions))
       .toThrow(expect.objectContaining({ code: 'AUTHFN_CONFIG_INVALID', details: expect.objectContaining({ option }) }));
   });
 });
@@ -372,7 +303,7 @@ describe('options and functions of the host', () => {
     const context = await serve(() => ({ code: 'admitted' }));
     await env.entitle('monthly', context.ada.id);
     const { secret } = await context.issue(context.ada.id);
-    const check = (options: ApiKeyQuotaOptions) =>
+    const check = (options: ApiKeyQuotaAdmissionOptions) =>
       context.verify(secret, { ...context.config, apiKeyAdmission: createApiKeyQuotaAdmission(options) })
         .catch((error: { code: string }) => error.code);
     return { ...context, env, check };
@@ -391,14 +322,14 @@ describe('options and functions of the host', () => {
       subject() { return this.#answer(); }
     }
     expect(await check(new Options())).toBe(code);
-    expect(env.calls.mock.calls.filter(([asked]) => asked.subject.principalId)).toEqual([]);
+    expect(env.reserves.mock.calls.filter(([asked]) => asked.subject.principalId)).toEqual([]);
   });
 
   it('takes options from getters and methods, and a BillFn object that needs its this', async () => {
     const { env, ada, check } = await payers();
     class Source {
       #billfn = env.billfn;
-      getUsageQuota(input: Parameters<ApiKeyQuotaOptions['billing']['getUsageQuota']>[0]) { return this.#billfn.getUsageQuota(input); }
+      reserveUsage(input: Parameters<ApiKeyQuotaAdmissionOptions['billing']['reserveUsage']>[0]) { return this.#billfn.reserveUsage(input); }
     }
     class Getters {
       #source = new Source();
@@ -412,7 +343,7 @@ describe('options and functions of the host', () => {
       resource() { return this.#resource; }
     }
     for (const options of [new Getters(), new Methods()]) expect(await check(options)).toBe('allowed');
-    expect(env.calls.mock.calls).toEqual(Array(2).fill([{ subject: { principalId: ada.id }, resource }]));
+    expect(env.reserves.mock.calls).toEqual(Array(2).fill([expect.objectContaining({ subject: { principalId: ada.id }, resource })]));
   });
 
   it('gives each function its own copy of the key, so that none changes who pays', async () => {
@@ -445,19 +376,21 @@ describe('options and functions of the host', () => {
   it('asks the function of BillFn that it checked', async () => {
     const { env, ada, check } = await payers();
     let reads = 0;
-    const source = { get getUsageQuota() { reads += 1; return reads === 1 ? async () => null : env.billfn.getUsageQuota; } };
+    const source = {
+      get reserveUsage() { reads += 1; return reads === 1 ? async () => ({ reservationId: 'usr_test', granted: false }) : env.billfn.reserveUsage; }
+    };
     expect(await check({ billing: source, resource, subject: () => ({ principalId: ada.id }) })).toBe('usage_exceeded');
     expect(reads).toBe(1);
   });
 
   it('keeps the options that it was made with', async () => {
     const { env, ada, config, verify, issue } = await payers();
-    const options: ApiKeyQuotaOptions = { billing: { getUsageQuota: env.billfn.getUsageQuota }, resource, subject: () => ({ tenantId: 'test-tenant' }) };
+    const options: ApiKeyQuotaAdmissionOptions = { billing: { reserveUsage: env.billfn.reserveUsage }, resource, subject: () => ({ tenantId: 'test-tenant' }) };
     const step = createApiKeyQuotaAdmission(options);
-    options.billing.getUsageQuota = async () => { throw new Error('test failure'); };
+    options.billing.reserveUsage = async () => { throw new Error('test failure'); };
     Object.assign(options, { resource: 'storage', subject: () => ({ principalId: ada.id }) });
     expect(await verify((await issue()).secret, { ...config, apiKeyAdmission: step })).toBe('usage_exceeded');
-    expect(env.calls.mock.calls).toEqual([[{ subject: { tenantId: 'test-tenant' }, resource }]]);
+    expect(env.reserves.mock.calls).toEqual([[expect.objectContaining({ subject: { tenantId: 'test-tenant' }, resource })]]);
   });
 
   it('asks BillFn for the subject that it checked', async () => {
@@ -490,7 +423,7 @@ it('takes the real BillFn object as its source', { timeout: 60_000 }, () => {
   const compile = (body: string) => {
     const source = `
       import type { BillableSubject, BillFnInstance, BillFnUsageQuota } from '../../../../billfn/core/src/index.js';
-      import type { ApiKeyQuota, ApiKeyQuotaSource, ApiKeyQuotaSubject } from '../core/api-key-quota-admission.js';
+      import type { ApiKeyQuota, ApiKeyQuotaSource, ApiKeyQuotaSubject, ApiKeyUsageReserver } from '../core/api-key-quota-admission.js';
       declare const billfn: BillFnInstance;
       ${body}`;
     const options: ts.CompilerOptions = {
@@ -505,15 +438,16 @@ it('takes the real BillFn object as its source', { timeout: 60_000 }, () => {
       .map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n'));
   };
   expect(compile(`
-    export const source: ApiKeyQuotaSource = billfn;
+    export const source: ApiKeyQuotaSource & ApiKeyUsageReserver = billfn;
     // Every field of the answer is known here, so one that BillFn adds or renames is noticed.
     export const fields: Record<keyof BillFnUsageQuota, true> = {} as Record<keyof ApiKeyQuota, true>;`)).toEqual([]);
   // The subjects have the same fields with the same values. One that AuthFn does not know would be refused.
   const sameSubject = (theirs: string) => compile(`
-    type Same<A, B> = [Required<A>, Required<B>] extends [Required<B>, Required<A>] ? true : false;
+    type Same<A, B> = [A, B, Required<A>, Required<B>] extends [B, A, Required<B>, Required<A>] ? true : false;
     export const same: Same<ApiKeyQuotaSubject, ${theirs}> = true;`);
   expect(sameSubject('BillableSubject')).toEqual([]);
   for (const changed of [
+    "BillableSubject & Required<Pick<BillableSubject, 'tenantId'>>",
     'BillableSubject & { regionId?: string }', "Omit<BillableSubject, 'tenantId'> & { customerId?: string }",
     "Omit<BillableSubject, 'actorType'>", "Omit<BillableSubject, 'actorType'> & { actorType?: BillableSubject['actorType'] | 'robot' }"
   ]) expect(sameSubject(changed)).not.toEqual([]);

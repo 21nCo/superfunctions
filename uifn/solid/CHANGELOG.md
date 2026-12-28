@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.45
+## 0.0.46
 
 - Update dependency pins for the arrow-key focus and item id fixes in @uifn/core.
+
+## 0.0.45
+
+- Update exact UIfn dependency pins for the touch text size of fields.
 
 ## 0.0.44
 
