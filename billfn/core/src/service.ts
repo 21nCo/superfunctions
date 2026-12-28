@@ -38,6 +38,7 @@ import {
 import {
   createDefaultBillingAccountResolver,
   defaultIdFactory,
+  isSameAccountId,
   resolvePlan,
   isRestrictedPrice,
   resolvePrice,
@@ -2935,6 +2936,7 @@ async function processReconciliationJob(
         namespace: deps.namespace
       });
       for (const subscription of subscriptions) {
+        if (!isSameAccountId(job.billingAccountId, subscription.billingAccountId)) continue;
         await syncSubscriptionByIdForJob(deps, subscription.id, assertLease);
       }
       return;
@@ -3251,6 +3253,7 @@ async function getOrCreateBillingAccount(
     namespace: deps.namespace
   });
   if (existing) {
+    refuseOtherSpelling(resolved.billingAccountId, existing);
     return {
       billingAccount: existing,
       existed: true
@@ -3282,6 +3285,7 @@ async function getOrCreateBillingAccount(
       namespace: deps.namespace
     });
     if (duplicate) {
+      refuseOtherSpelling(resolved.billingAccountId, duplicate);
       return {
         billingAccount: duplicate,
         existed: true
@@ -3294,6 +3298,16 @@ async function getOrCreateBillingAccount(
     billingAccount: created,
     existed: false
   };
+}
+
+/** Creating the account would add a second row that the database treats as the first, so nothing is written. */
+function refuseOtherSpelling(billingAccountId: string, found: BillFnBillingAccount) {
+  if (!isSameAccountId(billingAccountId, found.id)) {
+    throw createBillFnError({
+      code: 'BILLFN_CONFLICT',
+      message: 'The database treats the billing account ID as equal to the ID of another account'
+    });
+  }
 }
 
 async function resolveBillingAccountReference(deps: ServiceDeps, subject: BillableSubject) {
@@ -3934,11 +3948,12 @@ async function getCheckoutSession(deps: ServiceDeps, checkoutSessionId: string) 
 }
 
 async function getBillingAccountById(deps: ServiceDeps, id: string) {
-  return deps.db.findOne<BillFnBillingAccount>({
+  const account = await deps.db.findOne<BillFnBillingAccount>({
     model: TABLES.billingAccounts,
     where: [{ field: 'id', operator: 'eq', value: id }],
     namespace: deps.namespace
   });
+  return account && isSameAccountId(id, account.id) ? account : null;
 }
 
 async function getSubscriptionById(deps: ServiceDeps, id: string) {
