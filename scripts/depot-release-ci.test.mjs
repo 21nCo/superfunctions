@@ -169,7 +169,7 @@ function evaluate(expression, { github, vars = {}, env = {}, needs = {}, steps =
     cancelled: () => false,
     startsWith: (value, prefix) => value.startsWith(prefix),
     contains: (value, part) => value.includes(part),
-    format: (template, ...values) => template.replace(/\{(\d)\}/g, (_, index) => values[index]),
+    format: (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[index]),
     hashFiles: () => 'test-lockfile-hash',
     join: (values, separator) => values.join(separator),
     fromJson: value => JSON.parse(value),
@@ -324,21 +324,65 @@ test('a result job passes only when Plan passed and every check it selected did'
   }
 });
 
-/** The parts Plan writes for a full run of this repository. */
-function plannedParts(t, event) {
+/** A matrix Plan writes for a full run of this repository. */
+function plannedParts(t, event, output = 'js_parts') {
   const dir = mkdtempSync(path.join(tmpdir(), 'ci-parts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout.trim();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8', env });
+  assert.equal(revision.status, 0, revision.stderr);
+  const head = revision.stdout.trim();
   writeFileSync(path.join(dir, 'event.json'), JSON.stringify({ before: head, merge_group: { base_sha: head } }));
   const { status, stderr } = spawnSync(process.execPath, ['scripts/ci-plan.mjs'], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
-    env: { ...process.env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: path.join(dir, 'event.json'), GITHUB_OUTPUT: path.join(dir, 'outputs'), GITHUB_STEP_SUMMARY: '' },
+    env: { ...env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: path.join(dir, 'event.json'), GITHUB_OUTPUT: path.join(dir, 'outputs'), GITHUB_STEP_SUMMARY: '' },
   });
   assert.equal(status, 0, stderr);
-  return JSON.parse(/^js_parts<<__CI_EOF__\n(.*)\n__CI_EOF__$/m.exec(readFileSync(path.join(dir, 'outputs'), 'utf8'))[1]);
+  return JSON.parse(new RegExp(`^${output}<<__CI_EOF__\\n(.*)\\n__CI_EOF__$`, 'm').exec(readFileSync(path.join(dir, 'outputs'), 'utf8'))[1]);
 }
 const stepOf = (block, name) => block.split(/^ {6}- name: /m).find(step => step.startsWith(`${name}\n`));
+
+test('Python requires a completion output for every selected package', t => {
+  const packages = plannedParts(t, 'push', 'python_matrix');
+  assert.ok(packages.length > 1);
+  const finished = Object.fromEntries(packages.map(({ id }) => [id, id]));
+  const missing = 'authfn-python';
+  const one = packages.filter(({ id }) => id === missing);
+  assert.equal(one.length, 1);
+  const cases = [
+    [packages, finished, 'success', true, 'every selected package reported'],
+    ...packages.map(({ id }) => [packages, { ...finished, [id]: undefined }, 'success', false, `${id} never reported`]),
+    [packages, { ...finished, [missing]: '' }, 'success', false, 'one package reported an empty value'],
+    [packages, { ...finished, [missing]: 'apifn-python' }, 'success', false, 'a package reported another id'],
+    [one, { [missing]: missing }, 'success', true, 'the only selected package reported'],
+    [one, {}, 'success', false, 'the only selected package never reported'],
+    [[], {}, 'skipped', true, 'Plan selected nothing'],
+    [[], {}, 'success', false, 'a successful matrix must have a selection'],
+    [packages, finished, 'failure', false, 'a failed matrix stays red'],
+    [packages, finished, 'cancelled', false, 'a cancelled matrix stays red'],
+  ];
+  for (const text of [source, generate(source).text, generatePullRequest(source)]) {
+    const job = jobBlock(text, 'python');
+    const declared = [...job.matchAll(/^ {6}([\w-]+): \$\{\{ steps\.part-finished\.outputs\.\1 \}\}$/gm)].map(match => match[1]);
+    assert.deepEqual(declared, packages.map(pkg => pkg.path.replaceAll('/', '-')));
+    assert.deepEqual(declared, Object.keys(finished));
+    const report = job.trimEnd().split(/^ {6}- /m).at(-1);
+    assert.match(report, /^name: .+\n {8}id: part-finished\n {8}run: echo "\$\{\{ matrix\.package\.id \}\}=\$\{\{ matrix\.package\.id \}\}" >> "\$GITHUB_OUTPUT"$/);
+    const block = jobBlock(text, 'python-result');
+    const [, check] = /CHECKS_RESULT: >-\n {12}\$\{\{ ([\s\S]+?) \}\}/.exec(block);
+    const [, selected] = /SELECTED: \$\{\{ (.+) \}\}/.exec(block);
+    const script = block.split('        run: |\n')[1];
+    for (const [selection, outputs, result, passes, why] of cases) {
+      const run_python = String(selection.length > 0);
+      const context = { github: {}, needs: { plan: { outputs: { run_python, python_matrix: JSON.stringify(selection) } }, python: { result, outputs } } };
+      const { status } = spawnSync('bash', ['-e', '-c', script], {
+        env: { ...process.env, PLAN_RESULT: 'success', SELECTED: String(evaluate(selected, context)), CHECKS_RESULT: evaluate(check, context) },
+      });
+      assert.equal(status === 0, passes, why);
+    }
+  }
+});
 
 test('JavaScript is red unless every part succeeded, or Plan selected none and the job was skipped', t => {
   const [four, one] = [plannedParts(t, 'merge_group'), plannedParts(t, 'push')];

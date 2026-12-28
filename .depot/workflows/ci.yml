@@ -566,6 +566,24 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.plan.outputs.python_matrix) }}
+    # As with JavaScript, the last step reports completion under its own id. Keep the outputs in Plan's path order.
+    outputs:
+      apifn-python: ${{ steps.part-finished.outputs.apifn-python }}
+      authfn-python: ${{ steps.part-finished.outputs.authfn-python }}
+      billfn-python: ${{ steps.part-finished.outputs.billfn-python }}
+      datafn-python: ${{ steps.part-finished.outputs.datafn-python }}
+      filefn-python: ${{ steps.part-finished.outputs.filefn-python }}
+      langfn-python: ${{ steps.part-finished.outputs.langfn-python }}
+      logfn-python: ${{ steps.part-finished.outputs.logfn-python }}
+      memoryfn-python: ${{ steps.part-finished.outputs.memoryfn-python }}
+      packages-python-core: ${{ steps.part-finished.outputs.packages-python-core }}
+      packages-python-fastapi: ${{ steps.part-finished.outputs.packages-python-fastapi }}
+      packages-python-flask: ${{ steps.part-finished.outputs.packages-python-flask }}
+      packages-python-sqlalchemy: ${{ steps.part-finished.outputs.packages-python-sqlalchemy }}
+      plugfn-python: ${{ steps.part-finished.outputs.plugfn-python }}
+      searchfn-python: ${{ steps.part-finished.outputs.searchfn-python }}
+      secfn-python: ${{ steps.part-finished.outputs.secfn-python }}
+      sendfn-python: ${{ steps.part-finished.outputs.sendfn-python }}
     env:
       TURBO_CACHE: local:rw
     steps:
@@ -629,6 +647,11 @@ jobs:
             "$floors_python" -I -m pytest tests
           done
 
+      # Keep this step last, without a condition: it runs only when every step before it passed.
+      - name: Report that this package ran to its end
+        id: part-finished
+        run: echo "${{ matrix.package.id }}=${{ matrix.package.id }}" >> "$GITHUB_OUTPUT"
+
   python-result:
     name: Python
     needs: [plan, python]
@@ -641,7 +664,16 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           SELECTED: ${{ needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
-          CHECKS_RESULT: ${{ needs.python.result }}
+          CHECKS_RESULT: >-
+            ${{ needs.python.result == 'success' && !(startsWith(needs.plan.outputs.python_matrix, '[{') &&
+            format('{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}{14}{15}',
+            needs.python.outputs.apifn-python, needs.python.outputs.authfn-python, needs.python.outputs.billfn-python,
+            needs.python.outputs.datafn-python, needs.python.outputs.filefn-python, needs.python.outputs.langfn-python,
+            needs.python.outputs.logfn-python, needs.python.outputs.memoryfn-python, needs.python.outputs.packages-python-core,
+            needs.python.outputs.packages-python-fastapi, needs.python.outputs.packages-python-flask, needs.python.outputs.packages-python-sqlalchemy,
+            needs.python.outputs.plugfn-python, needs.python.outputs.searchfn-python, needs.python.outputs.secfn-python,
+            needs.python.outputs.sendfn-python)
+            == join(fromJson(needs.plan.outputs.python_matrix).*.id, '')) && 'a package did not run to its end' || needs.python.result }}
         run: |
           echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, Python checks: ${CHECKS_RESULT}"
           case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
