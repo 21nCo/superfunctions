@@ -1135,7 +1135,8 @@ function readReservation(value: unknown): ApiKeyReservation | undefined {
   if (value === undefined) return undefined;
   if (typeof value === 'object' && value !== null && !Array.isArray(value)
     && [Object.prototype, null].includes(Object.getPrototypeOf(value))
-    && Object.hasOwn(value, 'id') && Object.hasOwn(value, 'expiresAt') && !('then' in value)) {
+    // Not `Object.hasOwn`: a package that compiles this file has an older language library.
+    && ['id', 'expiresAt'].every((field) => Object.prototype.hasOwnProperty.call(value, field)) && !('then' in value)) {
     const { id, expiresAt } = value as Record<keyof ApiKeyReservation, unknown>;
     if (isReservationId(id) && isIsoTime(expiresAt) && !isPast(expiresAt)) return { id, expiresAt };
   }
