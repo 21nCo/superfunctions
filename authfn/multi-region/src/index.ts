@@ -79,8 +79,15 @@ export type {
   AuthFnSignedPlacementContext
 } from 'authfn/core/placement-context';
 
+export {
+  AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS,
+  AUTHFN_GATEWAY_VERIFIER_ID,
+  createAuthFnGatewayKeyAdmission
+} from 'authfn/core/gateway-key-admission';
+export type { AuthFnGatewayKeyAdmissionOptions } from 'authfn/core/gateway-key-admission';
 export type {
   AuthFnGatewayAdmission,
+  AuthFnGatewayAdmissionResult,
   AuthFnGatewayProtectedRoute,
   AuthFnGatewayProtectedRoutesOptions
 } from 'authfn/core/gateway-protected-routes';

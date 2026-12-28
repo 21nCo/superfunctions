@@ -1,9 +1,14 @@
 # Changelog
 
-## 0.0.46
+## 0.0.47
 
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.0.46
+
+- Keep long ContextMenu lists built with `render` or `asChild` reachable in a short viewport, with their nested flyouts visible and clickable. Menus that fit keep their own layout.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
 
 ## 0.0.45
 

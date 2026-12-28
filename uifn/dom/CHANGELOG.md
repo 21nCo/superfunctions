@@ -1,9 +1,14 @@
 # Changelog
 
-## 0.0.44
+## 0.0.45
 
 - A placed popup has `data-reference-hidden` and `data-escaped` only while they are true, without a value, like the other state attributes. They used to be `"true"` or `"false"` all the time: select `[data-escaped]` instead of `[data-escaped="true"]`.
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.0.44
+
+- Let context menu content that the application composes scroll while it is taller than the viewport, keep its open flyout outside the scrolling area, and reveal the row a keyboard move highlights without scrolling the page.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
 
 ## 0.0.43
 

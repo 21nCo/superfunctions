@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.31
+
+- Cap application-composed context menu content to the viewport while it scrolls, without restyling its rows.
+
 ## 0.0.30
 
 - A pressed card button keeps its selection marker and still lifts on hover and flattens on press.

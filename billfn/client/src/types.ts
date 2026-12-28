@@ -62,6 +62,7 @@ export interface BillFnClient {
     subscriptionId?: string;
     targetPriceId: string;
     effectiveAt?: import('@billfn/core').BillFnChangeEffectiveAt;
+    /** The server answers 403 to a request with this field unless the host sets `subscriptions.allowCustomerProration`. Leave it out to use the provider default. */
     prorationBehavior?: import('@billfn/core').BillFnProrationBehavior;
     reason?: string;
   }): Promise<BillFnChangeSubscriptionResponse | BillFnClientErrorEnvelope>;

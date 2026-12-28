@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.0.45
+## 0.0.46
 
 - Every part's props include `data-scope` and `data-part`, so an app can style headless parts from any CSS.
+
+## 0.0.45
+
+- Keep the UIfn front door, Core and Registry aligned for the React context menu viewport update.
+- Keep the UIfn front door, Core and Registry aligned for the composed Svelte form controls.
 
 ## 0.0.44
 

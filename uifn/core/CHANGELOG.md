@@ -1,9 +1,15 @@
 # Changelog
 
-## 0.0.45
+## 0.0.46
 
 - Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
 - `@uifn/core/parts` exports `createUIFnStylingHooks` and `toUIFnStylingName`, which give these names.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls.
+- Select, Combobox and RadioGroup keep a value that the app supplies together with new `items`, also when the old choice is no longer in the list.
 
 ## 0.0.44
 

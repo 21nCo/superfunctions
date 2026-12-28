@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.0.45
+## 0.0.46
 
 - Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Refresh the preset and catalog pins for the composed Svelte form controls.
 
 ## 0.0.44
 

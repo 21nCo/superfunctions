@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `billfn.services.subscriptions.list({ subject })` lists all purchases on a
+  billing account with their price and state, and one-time purchases also with
+  the time they were first stored as paid (`purchasedAt`) when known. A
+  subscription has no `purchasedAt`. The refund authorization hook receives the
+  price the refunded charge paid and the paid time of a one-time purchase,
+  including on keyed retries and after a plan change that kept the charge. The
+  price is left out when BillFn does not know for certain which one the charge
+  paid. A charge that BillFn first links after a plan change is described with
+  the new price. The paid time needs the provider package's proof of a payment
+  (`paymentConfirmed: true`); an active state alone sets none, and a proof that
+  comes after the purchase was already stored as active or ended sets none
+  either. Upgrade `@billfn/provider-dodo` together with this version, because
+  times are missing with an older one.
+- Breaking. `POST /subscriptions/change` returns 403 when the request body sets
+  `prorationBehavior`. Omit it to use the provider's default, or set
+  `subscriptions.allowCustomerProration: true` in the host config to accept
+  `provider_default`, `prorate`, and `none`. Direct service and admin calls can
+  still choose the proration behavior.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
@@ -19,6 +37,10 @@
   month. Reserve and commit where the limit must
   hold; `billfn.recordUsage()` only counts. Do not give a refill
   rule to a resource that FileFn charges: FileFn uses both calls.
+- `billfn.getUsageQuota({ subject, resource })` answers limit, use, holds, refill
+  rule and current period of one usage limit in one server call, or `null` when
+  the subject has no quota to use. It is a reading: only `reserveUsage()` admits
+  work.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
   expires after 15 minutes unless you set `ttlSeconds`.

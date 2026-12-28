@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.1.0-experimental.14
+## 0.1.0-experimental.15
 
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.1.0-experimental.14
+
+- Update exact UIfn dependency pins for the ContextMenu viewport release.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
 
 ## 0.1.0-experimental.13
 

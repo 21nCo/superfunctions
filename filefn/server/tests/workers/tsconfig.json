@@ -10,6 +10,6 @@
       "@filefn/server": ["./src/index.ts"]
     }
   },
-  "include": ["./**/*.ts"],
+  "include": ["./**/*.ts", "../drain-root-types.test.ts"],
   "exclude": ["./**/node_modules"]
 }

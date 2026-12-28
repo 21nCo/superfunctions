@@ -7,7 +7,7 @@
   "requiredSectionCount": 897,
   "mappedFieldCount": 12415,
   "sampleCount": 414,
-  "definitionSha256": "3c8073c4aab5fd930d9774a95d8259be57ca3a47704e8bf4bd1a5b6f98d411e2",
+  "definitionSha256": "08ad8faee3d0257db54dcff162a588be41faca14f3b6374a5c5195bc2ffa090f",
   "generatorSha256": "90335f194aec7c30c6550ee026564b0d3dc70f7771c407b14c662155887f754e",
   "pages": [
     {
@@ -10703,8 +10703,8 @@
         "context-menu-solid-package",
         "context-menu-solid-source"
       ],
-      "markdownSha256": "7ad92d9468ad316ac5a37c2c69c29562beb2fe67f1d1e9e665e3ba30af42c957",
-      "htmlSha256": "3caa1d87945d57dc93f56049375052c9984ec1e3026f2635c476ae21eb40cc75"
+      "markdownSha256": "a04a7bbec03da18e4b08debf9f7aa61ac44dbac36343e6c92e26ab90f890a827",
+      "htmlSha256": "9e97a0940669bdf9985904672a26c2bbad4c53c8f5318180925f8e6a3acaa75d"
     },
     {
       "primitive": "date-input",
