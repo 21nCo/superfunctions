@@ -22,8 +22,12 @@ test('TV-SCOPE-001-P validates the live stable/private/experimental DAG', () => 
   assert.deepEqual(result.cycles, []);
 });
 
-test('the package graph schema accepts both lanes and rejects fields outside each lane', () => {
-  // The stable isolation check temporarily removes the experimental workspaces, including design.
+const experimentalChecks = {
+  skip: process.env.UIFN_PACKAGE_GRAPH_STABLE_ONLY === '1' || process.env.UIFN_EXPERIMENTAL_ABSENT === '1',
+};
+
+test('the package graph schema accepts both lanes and rejects fields outside each lane', experimentalChecks, () => {
+  // Use the validator from the shared tooling workspace.
   const require = createRequire(new URL('../packages/evidence/package.json', import.meta.url));
   const Ajv2020 = require('ajv/dist/2020.js');
   const schema = JSON.parse(readFileSync('uifn/package-graph.schema.json', 'utf8'));
@@ -42,7 +46,7 @@ test('the package graph schema accepts both lanes and rejects fields outside eac
   }
 });
 
-test('the root README experimental lane lists every experimental package', () => {
+test('the root README experimental lane lists every experimental package', experimentalChecks, () => {
   const readme = readFileSync('README.md', 'utf8');
   const lane = readme.match(/^(`@uifn\/[^\n]+?) use the experimental lane\./m)?.[1];
   assert.ok(lane, 'the experimental lane package list is missing');
