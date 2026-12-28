@@ -1,9 +1,15 @@
-import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readDependencies } from '../deps.js';
+import { readMetadataFile } from '../files/metadata-read.mjs';
 import { readWorkspaces } from '../workspaces.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 let cwd: string;
 
@@ -23,6 +29,38 @@ async function project(files: Record<string, string | object>) {
 
 const members = (...names: string[]) => names.map((name) => join(cwd, name));
 const yarn = { packageManager: 'yarn@4.12.0' };
+
+describe('Yarn metadata containment', () => {
+  it.each([
+    ['.yarnrc.yml', 'catalogs: { legacy: { is-odd: 2.0 } }\n'],
+    ['yarn.lock', '__metadata:\n  version: 8\n'],
+  ])('ignores %s outside the project even if it contains valid Yarn metadata', async (file, contents) => {
+    const root = join(cwd, 'tree');
+    await project({
+      'tree/package.json': { workspaces: ['app'] },
+      'tree/app/package.json': { workspaces: ['plugins/*'] },
+      'tree/app/plugins/ui/package.json': {},
+      [`tree-other/${file}`]: contents,
+    });
+    await symlink(join(cwd, 'tree-other', file), join(root, file));
+    expect(await readWorkspaces(root)).toEqual({ patterns: ['app'], directories: members('tree/app'), catalogs: {} });
+  });
+
+  it('checks the opened file before streaming any bytes', async () => {
+    await project({ 'tree/app/package.json': {}, 'tree-other/app/package.json': {} });
+    const root = await realpath(join(cwd, 'tree'));
+    const file = join(root, 'app', 'package.json');
+    const outside = await open(join(cwd, 'tree-other/app/package.json'), 'r');
+    const read = vi.spyOn(outside, 'createReadStream');
+    const close = vi.spyOn(outside, 'close');
+    // Simulate a path changing between resolution and open by substituting the resulting handle.
+    vi.mocked(open).mockResolvedValueOnce(outside);
+    await expect(readMetadataFile(file, { root })).resolves.toBeUndefined();
+    expect(open).toHaveBeenLastCalledWith(file, expect.any(Number));
+    expect(read).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
 
 // The expected results in this file are those of Yarn 4.12.0 and npm 10.9.9.
 describe('Yarn catalogs', () => {

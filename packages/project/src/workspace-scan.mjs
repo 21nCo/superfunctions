@@ -1,17 +1,17 @@
 // The child process behind readWorkspaces. It parses, compiles and walks what an untrusted project
 // declares; the caller kills it at a deadline. It is JavaScript so that Node can start it from src and dist.
 import { once } from 'node:events';
-import { constants } from 'node:fs';
-import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { Glob, hasMagic } from 'glob';
 import { Minimatch } from 'minimatch';
 import { parseDocument, YAMLParseError } from 'yaml';
+import { insideRoot, readMetadataFile } from './files/metadata-read.mjs';
 import { MAX_RESULT_CHARACTERS, SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
 /** @typedef {import('./workspaces.js').WorkspaceScanResult} WorkspaceScanResult */
-/** @typedef {{ root: string, yaml?: string, json?: string, yarnrc?: { source?: string } | { error: unknown }, deadlineMs: number }} ScanInput */
+/** @typedef {{ root: string, physicalRoot?: string, yaml?: string, json?: string, yarnrc?: { source?: string } | { error: unknown }, deadlineMs: number }} ScanInput */
 /** @typedef {'npm' | 'pnpm' | 'yarn'} Manager */
 /** @typedef {(directory: string, physical: string) => boolean} DirectoryBoundary */
 
@@ -241,7 +241,7 @@ function parsePackageJson(source, allowEmpty = false) {
   };
 }
 
-/** The caller owns the one reader with limits on file type and size.
+/** Ask the caller to read the bounded member manifest.
  * @param {string} file @returns {Promise<string>} */
 async function readFromCaller(file) {
   process.send?.({ read: file });
@@ -250,17 +250,11 @@ async function readFromCaller(file) {
 }
 
 /** Yarn 1 marks its lockfile at the top. A lockfile can be longer than the caller reads, so read only its start.
- * @param {string} root */
-async function hasModernYarnLockfile(root) {
-  const handle = await open(join(root, 'yarn.lock'), constants.O_RDONLY | constants.O_NONBLOCK).catch(() => undefined);
-  if (!handle) return false;
-  try {
-    if (!(await handle.stat()).isFile()) return false;
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(1024), 0, 1024, 0);
-    return !buffer.toString('utf8', 0, bytesRead).includes('yarn lockfile v1');
-  } finally {
-    await handle.close();
-  }
+ * @param {string} root @param {string} physicalRoot */
+async function hasModernYarnLockfile(root, physicalRoot) {
+  const prefix = await readMetadataFile(join(root, 'yarn.lock'), { root: physicalRoot, prefixBytes: 1024 })
+    .catch(() => undefined);
+  return prefix !== undefined && !prefix.includes('yarn lockfile v1');
 }
 
 /** @param {string} root */
@@ -273,17 +267,17 @@ async function hasNpmLockfile(root) {
 }
 
 /** Yarn 1 reads neither catalogs nor the workspaces of a member, but hands over to a release in `.yarnrc.yml`.
- * @param {string} root @param {unknown} packageManager @param {ScanInput['yarnrc']} read */
-async function readModernYarn(root, packageManager, read = {}) {
+ * @param {string} root @param {string} physicalRoot @param {unknown} packageManager @param {ScanInput['yarnrc']} read */
+async function readModernYarn(root, physicalRoot, packageManager, read = {}) {
   const named = typeof packageManager === 'string';
   if (named && !packageManager.startsWith('yarn@')) return undefined;
   const npmLockfile = !named && await hasNpmLockfile(root);
   // A leftover .yarnrc.yml is weaker evidence than the project's sole lockfile.
-  if (npmLockfile && !await hasModernYarnLockfile(root)) return undefined;
+  if (npmLockfile && !await hasModernYarnLockfile(root, physicalRoot)) return undefined;
   if ('error' in read) throw read.error;
   const yarnrc = read.source;
   const modern = yarnrc !== undefined
-    || (named ? !/^yarn@[01]\./.test(packageManager) : npmLockfile || await hasModernYarnLockfile(root));
+    || (named ? !/^yarn@[01]\./.test(packageManager) : npmLockfile || await hasModernYarnLockfile(root, physicalRoot));
   return modern ? { yarnrc } : undefined;
 }
 
@@ -299,16 +293,9 @@ async function memberPatterns(directory) {
   }
 }
 
-/** @param {string} root @param {string} file */
-function insideRoot(root, file) {
-  const path = relative(root, file);
-  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-}
-
 /** Yarn also reads the workspaces that each member declares, relative to that member.
- * @param {string} root @param {string[]} rootPatterns */
-async function yarnWorkspaceDirectories(root, rootPatterns) {
-  const physicalRoot = await realpath(root);
+ * @param {string} root @param {string} physicalRoot @param {string[]} rootPatterns */
+async function yarnWorkspaceDirectories(root, physicalRoot, rootPatterns) {
   /** @type {DirectoryBoundary} */
   const insideBoundary = (directory, physical) => insideRoot(root, directory) && insideRoot(physicalRoot, physical);
   // Each directory maps to its real path and those of the members that led to it, so that a symlink cycle ends.
@@ -330,7 +317,7 @@ async function yarnWorkspaceDirectories(root, rootPatterns) {
 }
 
 /** @param {ScanInput} input @returns {Promise<WorkspaceScanResult>} */
-async function readDeclaration({ root, yaml, json, yarnrc }) {
+async function readDeclaration({ root, physicalRoot, yaml, json, yarnrc }) {
   if (yaml !== undefined) {
     // Like pnpm, treat a null field as absent, and absent packages as the root alone.
     const manifest = parsePnpmManifest(yaml);
@@ -338,17 +325,19 @@ async function readDeclaration({ root, yaml, json, yarnrc }) {
     return { patterns, directories: await workspaceDirectories(root, patterns, 'pnpm'), catalogs: readCatalogs(manifest) };
   }
   const { packageManager, patterns } = parsePackageJson(json ?? '{}');
-  const yarn = json === undefined ? undefined : await readModernYarn(root, packageManager, yarnrc);
-  if (!yarn) {
-    return { patterns, directories: await workspaceDirectories(root, patterns, 'npm'), catalogs: {} };
+  if (physicalRoot !== undefined) {
+    const yarn = await readModernYarn(root, physicalRoot, packageManager, yarnrc);
+    if (yarn) {
+      const manifest = yarn.yarnrc === undefined ? undefined : parseYarnrc(yarn.yarnrc);
+      return {
+        patterns,
+        directories: await yarnWorkspaceDirectories(root, physicalRoot, patterns),
+        catalogs: readCatalogs(manifest, true),
+        unnamedYarnCatalog: catalog(manifest?.catalog, true),
+      };
+    }
   }
-  const manifest = yarn.yarnrc === undefined ? undefined : parseYarnrc(yarn.yarnrc);
-  return {
-    patterns,
-    directories: await yarnWorkspaceDirectories(root, patterns),
-    catalogs: readCatalogs(manifest, true),
-    unnamedYarnCatalog: catalog(manifest?.catalog, true),
-  };
+  return { patterns, directories: await workspaceDirectories(root, patterns, 'npm'), catalogs: {} };
 }
 
 /** @param {ScanInput} input @returns {Promise<WorkspaceScanResult>} */

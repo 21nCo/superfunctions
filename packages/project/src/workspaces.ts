@@ -1,9 +1,9 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { realpath } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readMetadataFile } from './files/metadata.js';
+import { insideRoot, readMetadataFile } from './files/metadata-read.mjs';
 import { SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
 const SCAN_DEADLINE_MS = 30_000;
@@ -23,11 +23,6 @@ export interface Workspaces {
 /** @internal The child sends the unnamed Yarn catalog separately because IPC omits symbols. */
 export type WorkspaceScanResult = Workspaces & { unnamedYarnCatalog?: Catalog };
 
-function insideRoot(root: string, file: string): boolean {
-  const path = relative(root, file);
-  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-}
-
 /** Read the workspace declaration at the supplied project root. */
 export async function readWorkspaces(cwd: string): Promise<Workspaces> {
   return scanWorkspaces(cwd, SCAN_DEADLINE_MS);
@@ -38,22 +33,17 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
   const root = resolve(cwd);
   const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'));
   const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json')) : undefined;
+  const physicalRoot = json === undefined ? undefined : await realpath(root);
   // Only a Yarn project uses this file, so the scan decides whether a failed read matters.
-  const yarnrc = json === undefined ? undefined : await readMetadataFile(join(root, '.yarnrc.yml'))
+  const yarnrc = physicalRoot === undefined ? undefined : await readMetadataFile(join(root, '.yarnrc.yml'), { root: physicalRoot })
     .then((source) => ({ source }), (error: unknown) => ({ error }));
 
-  let physicalRoot: Promise<string> | undefined;
-  async function readMember(file: string): Promise<string | undefined> {
-    if (typeof file !== 'string' || !isAbsolute(file) || basename(file) !== 'package.json' || !insideRoot(root, file)) {
+  async function readMember(file: unknown): Promise<string | undefined> {
+    if (physicalRoot === undefined || typeof file !== 'string' || !isAbsolute(file)
+      || basename(file) !== 'package.json' || !insideRoot(root, file)) {
       throw new Error('Invalid workspace manifest path');
     }
-    const physicalFile = await realpath(file).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-    if (physicalFile === undefined) return undefined;
-    physicalRoot ??= realpath(root);
-    if (!insideRoot(await physicalRoot, physicalFile)) throw new Error('Invalid workspace manifest path');
-    return readMetadataFile(physicalFile);
+    return readMetadataFile(file, { root: physicalRoot });
   }
 
   // The declaration comes from the project, and glob, minimatch and yaml can run for ever on a hostile one.
@@ -84,7 +74,7 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
       });
       // Node exits with 1 when the script cannot load. V8 aborts at the memory limit.
       child.once('exit', (code) => code === 1 ? reject(new Error('Workspace discovery could not start')) : exceeded());
-      if (child.pid !== undefined) child.send({ root, yaml, json, yarnrc, deadlineMs });
+      if (child.pid !== undefined) child.send({ root, physicalRoot, yaml, json, yarnrc, deadlineMs });
     });
   } finally {
     clearTimeout(timer);
