@@ -48,8 +48,10 @@ test('the package graph schema accepts both lanes and rejects fields outside eac
 
 test('the root README experimental lane lists every experimental package', experimentalChecks, () => {
   const readme = readFileSync('README.md', 'utf8');
+  const packageName = '`@uifn/[^\\s`]+`';
+  const laneList = new RegExp(`(${packageName}(?:,\\s+${packageName})*,?\\s+and\\s+${packageName})\\s+use\\s+the\\s+experimental\\s+lane\\.`);
   const lane = readme.split(/\r?\n[ \t]*\r?\n/)
-    .map((paragraph) => paragraph.match(/^(`@uifn\/[\s\S]+?)\s+use\s+the\s+experimental\s+lane\./m)?.[1])
+    .map((paragraph) => paragraph.match(laneList)?.[1])
     .find(Boolean);
   assert.ok(lane, 'the experimental lane package list is missing');
   const names = [...lane.matchAll(/`(@uifn\/[^`]+)`/g)].map(([, name]) => name);
