@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { redactSensitive, redactSensitiveString } from "../src/index";
+import { expectLinear } from "./helpers";
 
 // The closed set of secret forms the shared redaction helper hides. Each form
 // has its own vectors; secret-shaped words and userinfo are built at runtime so
 // fixture strings are not mistaken for committed credentials.
 const PW = ["pass", "word"].join("");
+const TOKEN = ["to", "ken"].join("");
 const userinfo = (secret: string) => ["user", secret].join(":");
 const SECRET = "test-secret-value";
 const R = "[REDACTED]";
@@ -15,29 +17,6 @@ function expectHidden(output: string, secret = SECRET): void {
 }
 
 const SCALING_TIMEOUT = 60_000;
-
-/**
- * Times fn at n and at 4n (best of three runs each, after a warm-up). Linear
- * work grows about 4x and quadratic about 16x, so the ratio must stay below 8.
- * A small run under 50 ms counts as 50 ms so timer noise cannot fail a fast
- * run, and the large run has a generous absolute bound.
- */
-function expectLinear(n: number, fn: (size: number) => void): void {
-  fn(Math.max(1, Math.floor(n / 4)));
-  const time = (size: number) => {
-    let best = Number.POSITIVE_INFINITY;
-    for (let run = 0; run < 3; run += 1) {
-      const started = performance.now();
-      fn(size);
-      best = Math.min(best, performance.now() - started);
-    }
-    return best;
-  };
-  const small = time(n);
-  const large = time(4 * n);
-  expect(large).toBeLessThan(8 * Math.max(small, 50));
-  expect(large).toBeLessThan(5_000);
-}
 
 describe("form 1: auth scheme values", () => {
   it.each(["Bearer", "Basic", "Token"])("keeps the %s label after an authorization key and hides the credential", (scheme) => {
@@ -142,6 +121,17 @@ describe("form 3: quoted secret values in a URL query or fragment", () => {
     expectHidden(output);
   });
 
+  it("hides the whole quoted request value when a later parameter contains a URL", () => {
+    const query = `${TOKEN}="a"]${SECRET}"&next=https://example.test/`;
+    expectHidden(redactSensitiveString(`GET /_search?${query}`));
+  });
+
+  it("hides the next-line value of a sensitive key consumed by a request target mask", () => {
+    const query = `${TOKEN}="a"]${SECRET}-quoted"&q=1`;
+    const output = redactSensitiveString(`GET /_search?${query} ${PW}=\n${SECRET}-multiline\nstatus=401`);
+    expect(output).toBe(`GET /_search?token="${R}\nstatus=401`);
+  });
+
   it("never closes an escaped opener on a quote written at another depth in the fragment", () => {
     const output = redactSensitive(
       new URL(`https://example.test/?token=%27a#part'&other=${SECRET}&end%27&q=1`),
@@ -214,6 +204,27 @@ describe("form 4: userinfo passwords", () => {
     expectHidden(output);
   });
 
+  it.each([["?", "?"], ["?", "&"], ["#", "&"], ["&", "?"]])(
+    "hides userinfo across a raw %s before a sensitive key after %s",
+    (delimiter, separator) => {
+      const credentials = userinfo(`test-prefix${delimiter}${SECRET}${separator}${TOKEN}=test-tail`);
+      const target = [credentials, "db.example.test/path"].join("@");
+      expect(redactSensitiveString(`https://${target}`)).toBe(`https://${R}`);
+    },
+  );
+
+  it("hides userinfo when a raw delimiter appears before its colon", () => {
+    const credentials = ["user?x", `${SECRET}?${TOKEN}=test-tail`].join(":");
+    const target = [credentials, "db.example.test/path"].join("@");
+    expect(redactSensitiveString(`https://${target}`)).toBe(`https://${R}`);
+  });
+
+  it.each(["", "@inner'"])("keeps the outer quote open through nested URL text ending in %j", (suffix) => {
+    const inner = encodeURIComponent(`//u:${TOKEN}='a'b'${suffix}`);
+    const credentials = userinfo(`x:${inner}`);
+    expect(redactSensitiveString(`x://${credentials}@h&${SECRET}'`)).toBe(`x://${R}`);
+  });
+
   it.each([["2postgres"], ["-https"], ["1.https"], ["+redis"]])("hides userinfo after a scheme-like prefix %s", (scheme) => {
     expectHidden(redactSensitiveString(`log:${scheme}://${userinfo(SECRET)}@db.example.test/app`));
   });
@@ -251,6 +262,27 @@ describe("form 4: userinfo passwords", () => {
 });
 
 describe("form 5: linear-time scans", () => {
+  it(
+    "scans repeatedly encoded userinfo containing a quote in linear time",
+    () => {
+      const depth = 48;
+      const inputs = new Map<number, string>();
+      for (const levels of [depth / 2, depth, depth * 2]) {
+        let value = `${SECRET}'`;
+        for (let level = 0; level < levels; level += 1) {
+          value = `https://u:${encodeURIComponent(value)}'@h`;
+        }
+        inputs.set(levels ** 2, value);
+      }
+      // Each level adds escapes to the previous levels, so doubling the
+      // depth makes the input about four times as long.
+      expectLinear(depth ** 2, (n) => {
+        expectHidden(redactSensitiveString(inputs.get(n)!));
+      });
+    },
+    SCALING_TIMEOUT,
+  );
+
   it(
     "scans a userinfo span of repeated scheme-word parts in linear time",
     () => {

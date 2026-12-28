@@ -1,4 +1,6 @@
-import { createRouter, type Middleware, type Router } from "@superfunctions/http";
+import { createRouteContext, createRouter, type Middleware, type Router } from "@superfunctions/http";
+import type { BugReports } from "./bug-report-types.js";
+import { identifiedEvents } from "./identified-ingest.js";
 import type { EventQuery, Watch, WatchErrorInfo } from "./types.js";
 
 export interface WatchRouterOptions {
@@ -12,7 +14,16 @@ export interface WatchRouterOptions {
   basePath?: string;
   /** Largest accepted request body. Defaults to 1 MiB. */
   maxBodyBytes?: number;
+  /**
+   * Built with `createBugReports` from `@watchfn/core/bug-reports`. `POST /ingest` then
+   * accepts bug reports, and `POST /issues/status` answers for them. Everyone `authorize`
+   * admits can read any report's status.
+   */
+  bugReports?: BugReports;
 }
+
+/** An issue status request holds one reference. */
+const MAX_STATUS_BODY_BYTES = 4096;
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 
@@ -57,7 +68,8 @@ async function readJson(request: Request, text: () => Promise<string>): Promise<
 /**
  * HTTP routes for a WatchFn runtime on `@superfunctions/http`:
  * `GET /health`, `POST /ingest` (one event or an array batch) and `POST /query`,
- * which returns persisted events. Mount the router with any
+ * which returns persisted events. With `bugReports`, `POST /ingest` also accepts
+ * bug reports and `POST /issues/status` reports on their issues. Mount the router with any
  * `@superfunctions/http-*` framework adapter.
  */
 export function createWatchRouter(watch: Watch, options: WatchRouterOptions): Router {
@@ -67,7 +79,15 @@ export function createWatchRouter(watch: Watch, options: WatchRouterOptions): Ro
   if (typeof options?.authorize !== "function") {
     throw new TypeError("createWatchRouter: options.authorize is required");
   }
+  const bugReports = options.bugReports;
+  if (bugReports !== undefined && typeof bugReports?.ingest !== "function") {
+    throw new TypeError("createWatchRouter: options.bugReports must come from createBugReports");
+  }
+  if (bugReports !== undefined && !identifiedEvents(watch)) {
+    throw new TypeError("createWatchRouter: options.bugReports needs a runtime from createWatch");
+  }
   const authorize = options.authorize;
+  const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024;
   const guard: Middleware = async (request, _context, next) => {
     let allowed = false;
     try {
@@ -80,7 +100,7 @@ export function createWatchRouter(watch: Watch, options: WatchRouterOptions): Ro
 
   return createRouter({
     basePath: options.basePath ?? "/",
-    maxBodyBytes: options.maxBodyBytes ?? 1024 * 1024,
+    maxBodyBytes,
     middleware: [guard],
     routes: [
       {
@@ -94,6 +114,11 @@ export function createWatchRouter(watch: Watch, options: WatchRouterOptions): Ro
         handler: async (request, context) => {
           const body = await readJson(request, context.text);
           if (!body.ok) return body.response;
+          if (bugReports?.includesReport(body.value)) {
+            const result = await bugReports.ingest(watch, body.value);
+            if (result.ok) return json({ accepted: result.accepted }, 202);
+            return result.status === undefined ? failure(result.error as WatchErrorInfo) : json({ error: result.error }, result.status);
+          }
           if (Array.isArray(body.value)) {
             const receipt = await watch.ingestBatch(body.value);
             return receipt.ok ? json({ events: receipt.events, storage: receipt.storage, durable: receipt.durable }, 201) : failure(receipt.error);
@@ -115,6 +140,21 @@ export function createWatchRouter(watch: Watch, options: WatchRouterOptions): Ro
           }
         },
       },
+      ...(bugReports
+        ? [
+            {
+              method: "POST" as const,
+              path: "/issues/status",
+              handler: async (request: Request) => {
+                const { text } = createRouteContext(request, {}, { maxBodyBytes: Math.min(maxBodyBytes, MAX_STATUS_BODY_BYTES) });
+                const body = await readJson(request, text);
+                if (!body.ok) return body.response;
+                const result = await bugReports.issueStatus(body.value);
+                return json(result.body, result.status);
+              },
+            },
+          ]
+        : []),
     ],
   });
 }

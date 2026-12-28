@@ -13,7 +13,7 @@ from urllib.parse import unquote
 
 from superfunctions.http import Middleware, Request, RequestHandler, Response, RouteContext
 
-from .core import Logger, _callable_name
+from .core import Logger
 from .pipeline import parse_w3c_trace_context, redact
 from .redact import REDACTED, is_sensitive_key
 from .sinks import SinkConsole, SinkHttp
@@ -89,18 +89,11 @@ def _one_line_metadata(event: LogEvent) -> LogEvent:
     return cast(LogEvent, {**event, "ctx": {**ctx, **escaped}})
 
 
-def _one_line_sink(sink: Sink) -> Sink:
-    """The sink for the automatic logs: a line break in a path must not start a new record in a
+def _one_line_sink_event(sink: Sink, event: LogEvent) -> LogEvent:
+    """For automatic logs, a line break in a path must not start a new record in a
     line-oriented sink. The logger's own stages have run by now, so redaction saw the original text.
     SinkHttp gets the event as it is: it redacts by itself first, and its JSON escapes line breaks."""
-    if isinstance(sink, SinkHttp):
-        return sink
-
-    def one_line(batch: list[LogEvent]) -> Any:
-        return sink([_one_line_metadata(event) for event in batch])
-
-    one_line.__name__ = _callable_name(sink)  # on_error reports the sink by its own name.
-    return one_line
+    return event if isinstance(sink, SinkHttp) else _one_line_metadata(event)
 
 
 def _request_ids(traceparent: str) -> LogCorrelation:
@@ -165,7 +158,7 @@ def request_logger(
             correlation["tenantId"] = shown(identity["tenantId"])
         request_log = root.child(correlation=correlation)
         automatic_log = request_log.child()
-        automatic_log.sinks = [_one_line_sink(sink) for sink in automatic_log.sinks]
+        automatic_log._prepare_sink_event = _one_line_sink_event
         metadata = {"method": request.method, "path": _shown_path(request.path, context.params) if sampled else ""}
 
         def log(message: str, **details: object) -> None:

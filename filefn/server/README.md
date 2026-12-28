@@ -21,13 +21,14 @@ production, use `@superfunctions/storage-s3` instead of the local adapter.
 
 <!-- region:usage -->
 ```ts
-import { createFileFn } from "@filefn/server";
+import { filefn } from "@filefn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
-const fileFn = createFileFn({
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
   basePath: "/filefn", // the path the routes are served under
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ adapterSchema: fileApp.getSchema() }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -60,11 +61,18 @@ export default {
 };
 ```
 
-`createFileFn()` registers the policies (every upload names one), creates the schema (`files`, `fileVersions`,
-`uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`), wires the upload, file,
+`filefn({ namespace, relatedPaging })` declares the schema (`files`, `fileVersions`,
+`uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`). Export the declaration from a
+module that has no runtime dependencies on a database or storage. The Superfunctions CLI can load that module
+for `generate-schema`. Pass `fileApp.getSchema()` to adapters that accept `adapterSchema`.
+
+`fileApp.createServer({ database, storage, ... })` synchronously registers the policies (every upload names one), wires the upload, file,
 share-link, grant, processing, policy and quota routes into `fileFn.router`, and exposes `fileFn.events` for
 observability. Serve it under the path `basePath` names, on Hono, Express, Bun, SvelteKit or Next.js, and
 upload from the browser with `@filefn/client`.
+
+For an existing one-step setup, `createFileFn({ namespace, database, storage, ... })` still works and is deprecated.
+Its `db` alias is deprecated too. If both `database` and `db` are provided, they must be the same adapter instance.
 
 Share-link routes are on by default; `shares: { enabled: false }` removes them. The grant, processing, policy and quota
 routes are always mounted; only a file's owner can create, list or revoke its grants. Deduplication runs only with `dedup.enabled`,

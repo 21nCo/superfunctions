@@ -19,7 +19,7 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
 | `@logfn/core/conformance/key-decision-events.json` | Key-decision event fixtures for producers and consumers |
-| `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python version in the repository, which is not released yet) |
+| `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package `logfn`, from 0.1.0) |
 
 Each JavaScript entry (`@logfn/core`, `/browser` and `/server`) ships ESM (`.js`),
 CommonJS (`.cjs`) and type declarations. No
@@ -48,8 +48,8 @@ dependencies.
 version 0.2.0 and later. Coming from 0.1? The
 [changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
 lists what to change. Use the scoped name `@logfn/core`: the unscoped `logfn`
-package on npm belongs to someone else. Python has an early `logfn` 0.0.1 on
-PyPI that these pages don't cover.
+package on npm belongs to someone else. The Python package is
+[`logfn` on PyPI](https://pypi.org/project/logfn/); these pages don't cover it.
 
 The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
 
@@ -208,6 +208,15 @@ detach();
   an event logged while it runs can stay behind when a sink is slow.
 - `stats()` lists the attached sinks after the configured ones.
 
+In Python, `logger.add_sink(sink)` follows the same attachment and detach rules.
+`add_sink` is available in versions after 0.1.0.
+For example, `detach = logger.add_sink(events.extend)` attaches to the same
+logger family and `detach()` removes that attachment. Use `await logger.flush()`
+before detaching a buffering sink.
+A sink call that is still running on another thread when `flush()` ends is not
+waited for; its event is written with the next flush, so stop logging, or wait
+for your own threads, before the last flush.
+
 ---
 
 <!-- page:docs:other-stages.md path:/docs/other-stages -->
@@ -351,13 +360,13 @@ an unquoted marker (`password=[redacted]"X"`) and query strings encoded twice
 (`%253Ftoken%253D`) are not redacted. Log credentials as structured context
 under a credential key rather than inside free text.
 
-The rules are shared with the Python version in the repository, which is not
-released yet, through
+The rules are shared with the Python package `logfn` (0.1.0 and later) through
 `conformance/redaction-vectors.json`; both test suites run every vector, and
 whenever `logfn/python` is present the TypeScript suite checks that its copy
 matches byte for byte. Rules JSON cannot express (dates, plain-data output
 for subclassed or proxied arrays, lists and tuples, own `toJSON` functions)
-are covered by each runtime's own tests.
+are covered by each runtime's own tests. The `trusted` field and
+`trustedAllowlist` exist only in the JavaScript package.
 
 ---
 

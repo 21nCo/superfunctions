@@ -2,12 +2,12 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { sql } from "drizzle-orm";
-import { createFileFn } from "@filefn/server";
 import { createS3StorageAdapter } from "@superfunctions/storage-s3";
 import { createThumbnailProcessor } from "@filefn/processing";
 import { adapter, db } from "./db.js";
 import { config } from "dotenv";
 import { stripFileFnPrefix } from "./filefn-path.js";
+import { fileApp } from "./filefn-app.js";
 
 config();
 
@@ -35,8 +35,8 @@ const storage = createS3StorageAdapter({
 // FileFn — all features enabled
 // ---------------------------------------------------------------------------
 
-const fileFn = createFileFn({
-  db: adapter,
+const fileFn = fileApp.createServer({
+  database: adapter,
   storage,
   policies: [
     {

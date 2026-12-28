@@ -33,7 +33,9 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "glob": "^10.3.10"
+    "glob": "^10.3.10",
+    "minimatch": "^9.0.9",
+    "yaml": "2.8.3"
   },
   "peerDependencies": {
     "jiti": "^2.0.0",

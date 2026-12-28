@@ -3,11 +3,32 @@ title: Storage and lifecycle
 description: The detailed storage, migration, scope and lifecycle contract of @memoryfn/core.
 ---
 
-This is the full contract for storage, migrations, scope and the memory lifecycle in `@memoryfn/core` 0.0.8.
+This is the full contract for storage, migrations, scope and the memory lifecycle in `@memoryfn/core` 0.0.9.
 
 ## PostgreSQL and ownership
 
 Apply `migrations/0001-initial.sql`, `0002-memory-lifecycle.sql` and `0003-document-sources.sql` in order, using a migration role against the intended application schema. Existing installations apply 0002 after confirming their baseline matches 0001, and apply 0003 before upgrading to a release that includes it: the PostgreSQL adapter reads its columns. Migrations are additive and repeatable. They do not provision a database, grants, or Hyperdrive. The vector dimension is 1536. An approximate vector index is an operational choice after data loading; exact search works without one.
+
+Pass a `@superfunctions/db` database on Postgres, from its Drizzle or Kysely adapter, as `storage.database`. The app owns the connection.
+
+```ts
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+import { memoryfn } from '@memoryfn/core';
+
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error('DATABASE_URL is required');
+const client = postgres(connectionString, { prepare: false, max: 5 });
+const database = drizzleAdapter({ db: drizzle(client), dialect: 'postgres' });
+const memory = memoryfn({ storage: { kind: 'pg', database } });
+// Supply a supported embedder for vector retrieval.
+// memory.close() does not close this caller-owned client.
+```
+
+For `storage.database`, disable plugins and driver options that rename keys inside JSON results or parse text that looks like JSON, including Kysely's `CamelCasePlugin` and `ParseJSONResultsPlugin`. MemoryFn writes through `rawSql` without table information, so the app's Drizzle cache keeps its entries after a write. Bypass that cache for MemoryFn tables or clear it after MemoryFn writes.
+
+**Deprecated, still supported:** a Drizzle database given to `new PostgresAdapter(...)`. It works as before; use `storage.database` in new code.
 
 ```ts
 import postgres from 'postgres';
@@ -15,6 +36,8 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { memoryfn } from '@memoryfn/core';
 import { PostgresAdapter, memories, memoryRelationships } from '@memoryfn/core/storage/pg';
 
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error('DATABASE_URL is required');
 const client = postgres(connectionString, { prepare: false, max: 5 });
 const storage = new PostgresAdapter(drizzle(client, { schema: { memories, memoryRelationships } }));
 const memory = memoryfn({ storage: { kind: 'adapter', adapter: storage } });
@@ -22,7 +45,7 @@ const memory = memoryfn({ storage: { kind: 'adapter', adapter: storage } });
 // memory.close() does not close this caller-owned client.
 ```
 
-A URL configured with `kind: 'pg'` creates an owned client; `memory.close()` closes it. Injecting an adapter lets the consumer control request/Worker lifecycle, Hyperdrive connection options, and disposal. Local real-Postgres tests are separate from hosted Hyperdrive qualification.
+**Deprecated, still supported:** `storage.url`. A URL configured with `kind: 'pg'` creates an owned client with the first storage call; `memory.close()` closes it. A URL that cannot be read fails that call, not `memoryfn()`. The `postgres` driver is loaded only then: importing `@memoryfn/core` or `@memoryfn/core/storage/pg` does not load it. Passing a database or an adapter lets the consumer control request/Worker lifecycle, Hyperdrive connection options, and disposal. Local real-Postgres tests are separate from hosted Hyperdrive qualification.
 
 ## Scope and forgetting
 
