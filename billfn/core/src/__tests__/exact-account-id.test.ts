@@ -48,7 +48,7 @@ function testProvider() {
   return { provider, asked };
 }
 
-/** The owner has a paid subscription, a trial, a comp, four used units, a hold and stored usage. */
+/** The owner has a paid subscription, a comp but no trial, four used units, a hold and three units of storage. */
 async function setup({ transactions = true, database = memoryAdapter({ debug: false }) as Adapter } = {}) {
   const stored = transactions ? database
     : { ...database, capabilities: { ...database.capabilities, transactions: { ...database.capabilities.transactions, supported: false } } } as Adapter;
@@ -61,7 +61,6 @@ async function setup({ transactions = true, database = memoryAdapter({ debug: fa
   if (!checkout.ok) throw new Error('checkout failed');
   const { checkoutSessionId } = checkout.data.checkoutSession;
   await exact.verifyCheckout({ subject, checkoutSessionId });
-  await exact.services.grants.create({ billingAccountId, planKey: 'pro', kind: 'trial', expiresAt, operator });
   const comp = await exact.services.grants.create({ billingAccountId, planKey: 'pro', kind: 'comp', expiresAt, operator });
   if (!comp.ok) throw new Error('grant failed');
   await exact.recordUsage({ subject, resource, amount: 4 });
