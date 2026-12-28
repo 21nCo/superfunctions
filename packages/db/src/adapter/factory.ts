@@ -346,6 +346,10 @@ function wrapAdapter(
     // Transaction support
     async transaction(callback, options) {
       context.log.debug('transaction');
+      if ((options?.signal !== undefined || options?.commitDeadlineMs !== undefined) &&
+          !capabilities.transactions.postgresTransaction) {
+        throw new OperationNotSupportedError('PostgreSQL commit control', config.adapterId);
+      }
       if (options && (!capabilities.transactions.configurableIsolation || !capabilities.transactions.isolation?.includes(options.isolationLevel))) {
         throw new Error(`Requested transaction isolation is unsupported: ${options.isolationLevel}`);
       }

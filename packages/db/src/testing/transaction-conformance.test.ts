@@ -35,5 +35,5 @@ describe.skipIf(!connectionString)('Drizzle/Postgres', () => {
     } });
     const adapter = drizzleAdapter({ db, dialect: 'postgres' });
     return Object.assign(adapter, { close: () => pool.end() });
-  });
+  }, { postgresTransaction: true });
 });

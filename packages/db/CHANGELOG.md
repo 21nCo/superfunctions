@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+Add `postgresTransaction(tx)` under `@superfunctions/db/adapters/drizzle` for
+Drizzle on a node-postgres pool. It exposes a callback-scoped Drizzle
+transaction and native PostgreSQL queries with numbered parameters and
+`rowCount`. Check `capabilities.transactions.postgresTransaction` before use.
+
+Add `commitDeadlineMs` and `signal` to transaction options for that capability.
+An unconfirmed COMMIT discards the connection and rejects with
+`CommitOutcomeUnknownError`. Opt into the new transaction conformance cases
+with `{ postgresTransaction: true }`.
+
 ## 0.5.0
 
 Add the case-insensitive `icontains` where-operator for reads, counts, updates

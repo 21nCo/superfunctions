@@ -74,7 +74,11 @@ interface Adapter {
   // Advanced
   upsert(params: UpsertParams): Promise<T>;
   count(params: CountParams): Promise<number>;
-  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: { isolationLevel: TransactionIsolation }): Promise<R>;
+  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: {
+    isolationLevel: TransactionIsolation;
+    commitDeadlineMs?: number;
+    signal?: AbortSignal;
+  }): Promise<R>;
   
   // Lifecycle
   initialize(): Promise<void>;
@@ -570,6 +574,69 @@ const adapter = drizzleAdapter({
 - `icontains` on every dialect (see [Case-insensitive substring filters](#case-insensitive-substring-filters))
 - `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
 
+#### Native PostgreSQL transactions
+
+With Drizzle over a node-postgres `Pool`, use `postgresTransaction(tx)` to run
+handwritten SQL and pass a real Drizzle transaction to another library. Both
+use the same checked-out connection as the adapter's CRUD methods. Check
+`adapter.capabilities.transactions.postgresTransaction` before requiring
+native access or commit control. Other drivers, standalone clients and
+replica routers do not advertise this capability.
+
+```typescript
+import {
+  CommitOutcomeUnknownError, postgresTransaction,
+} from '@superfunctions/db/adapters/drizzle';
+
+if (!adapter.capabilities.transactions.postgresTransaction) {
+  throw new Error('A Drizzle node-postgres pool is required');
+}
+
+const controller = new AbortController();
+try {
+  await adapter.transaction(async (tx) => {
+    const pg = postgresTransaction(tx);
+    const { rows, rowCount } = await pg.query<{ id: string }>(
+      'UPDATE orders SET ready = $2 WHERE id = ANY($1::text[]) AND ready <> $2 RETURNING id',
+      [['first', 'second'], true],
+    );
+    if (rowCount) await producer.enqueue('ship', { orders: rows }, { tx: pg.drizzle });
+  }, {
+    isolationLevel: 'read_committed',
+    commitDeadlineMs: Date.now() + 5_000,
+    signal: controller.signal,
+  });
+} catch (error) {
+  if (error instanceof CommitOutcomeUnknownError) {
+    // Reconcile the order state before deciding whether to retry.
+  }
+  throw error;
+}
+```
+
+`query<R>(text, params)` sends one statement and its values directly to
+node-postgres. It preserves numbered placeholders, arrays, dates, JSON
+objects, booleans and nulls, and returns `{ rows: R[], rowCount: number | null }`.
+Like `rawSql`, native access bypasses schema codecs and row-level namespaces.
+Apply your own predicates. Leave transaction boundaries to the adapter and
+await every operation, including enqueue, before returning. The accessor and
+handle reject unsupported or expired use with `PostgresTransactionUnavailableError`.
+Even a saved Drizzle query loses access when the callback settles.
+
+`commitDeadlineMs` is absolute Unix time in milliseconds. It bounds the wait
+for COMMIT. Pool acquisition, callback work and individual statements need
+their own timeouts. An abort during the callback is checked again before
+COMMIT. A callback failure, an abort or an expired deadline before dispatch
+rolls back an open transaction. An abort preserves the signal's reason.
+
+The adapter owns checkout and treats the call to `client.query('COMMIT')` as
+dispatch. The driver exposes no public socket-write notification. Only a
+`COMMIT` command tag confirms success. A missing acknowledgement, timeout,
+disconnect or abort after dispatch raises the non-retryable
+`CommitOutcomeUnknownError`. The adapter discards the client with
+`release(true)` and sends no further SQL. Confirmed server rejections retain
+the usual serialization and unique-constraint error mapping.
+
 ### Prisma Adapter
 
 For Prisma ORM:
@@ -820,7 +887,9 @@ receives the model and table names for each case and returns an adapter
 connected to a test database. The suite creates and drops its two tables for
 adapters exposing PostgreSQL `rawSql`, and calls `adapter.close()` after each
 test. Pass `{ serializable: false }` as the second argument to run the three
-cases supported by the memory adapter.
+cases supported by the memory adapter. Pass `{ postgresTransaction: true }` for
+Drizzle on a node-postgres pool to check shared writes, handle expiry and
+rollback on abort.
 
 `testAdapterContract(config).testJsonArrayMembership()` returns the
 `json_array_contains_any` conformance cases for adapters that report

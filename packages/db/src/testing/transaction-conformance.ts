@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConstraintViolationError, SerializationFailureError } from '../adapter/errors.js';
 import type { Adapter, TransactionAdapter, WhereClause } from '../adapter/types.js';
+import { postgresTransaction, PostgresTransactionUnavailableError } from '../adapters/drizzle/postgres.js';
 
 export interface TransactionConformanceModels {
   records: string;
@@ -25,10 +26,14 @@ function eq(field: string, value: string | number): WhereClause {
  * Map the supplied model names to same-named tables. The suite creates and
  * drops its own PostgreSQL tables, and calls adapter.close() after each case.
  * Pass serializable: false for memory adapters, which run the first three cases.
+ * Pass postgresTransaction: true to require the native Drizzle node-postgres cases.
  */
 export function runTransactionConformance(
   createAdapter: (models: TransactionConformanceModels) => Adapter | Promise<Adapter>,
-  { serializable = true }: { serializable?: boolean } = {},
+  { serializable = true, postgresTransaction: native = false }: {
+    serializable?: boolean;
+    postgresTransaction?: boolean;
+  } = {},
 ): void {
   describe.sequential('transaction conformance', () => {
     let adapter: Adapter | undefined;
@@ -143,6 +148,39 @@ export function runTransactionConformance(
       expect(await readRevision(adapter!)).toEqual({ id, revision: 1 });
       expect(await adapter!.count({ model: models.reservations })).toBe(0);
     });
+
+    if (native) {
+      it('shares uncommitted adapter writes with native SQL and revokes the handle on commit', async () => {
+        expect(adapter!.capabilities.transactions.postgresTransaction).toBe(true);
+        const handle = await adapter!.transaction(async (trx) => {
+          await trx.create({ model: models.records, data: { id, revision: 1 } });
+          const pg = postgresTransaction(trx);
+          const updated = await pg.query<Revision>(
+            `UPDATE ${models.records} SET revision = revision + 1
+             WHERE id = ANY($1::text[]) AND $2::text IS NULL AND cardinality($1) = 1 RETURNING id, revision`,
+            [[id], null],
+          );
+          expect(updated).toEqual({ rows: [{ id, revision: 2 }], rowCount: 1 });
+          expect(await advance(trx, 2)).toBe(1);
+          return pg;
+        }, { isolationLevel: 'read_committed', commitDeadlineMs: Date.now() + 5_000 });
+        expect(await readRevision(adapter!)).toEqual({ id, revision: 3 });
+        await expect(handle.query('SELECT 1')).rejects.toBeInstanceOf(PostgresTransactionUnavailableError);
+      });
+
+      it('rolls back native writes on abort before COMMIT', async () => {
+        const controller = new AbortController();
+        const reason = new Error('cancel write');
+        await expect(adapter!.transaction(async (trx) => {
+          await postgresTransaction(trx).query(
+            `INSERT INTO ${models.records} (id, revision) VALUES ($1, 1)`, [id],
+          );
+          expect(await readRevision(trx)).toEqual({ id, revision: 1 });
+          controller.abort(reason);
+        }, { isolationLevel: 'read_committed', signal: controller.signal })).rejects.toBe(reason);
+        expect(await readRevision(adapter!)).toBeNull();
+      });
+    }
 
     if (serializable) {
       it('allows a failed serializable transaction to retry against a fresh snapshot', async () => {
