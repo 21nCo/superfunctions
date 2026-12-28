@@ -422,9 +422,6 @@ Every rendered headless part in React, Svelte and Solid carries \`data-scope\` a
 | --- | --- | --- | --- |
 ${rows.join('\n')}
 
-A \`submenu-content\` part has the placement hooks only while \`@uifn/dom\` positions that element itself:
-
-- In ContextMenu, while the open menu is taller than the viewport and the binding caps its height. The part must be the outermost absolutely or fixed positioned element of the open submenu. The hooks are absent when your styles keep control of the menu's height or overflow, or already fix the part to the viewport.
-- In ContextMenu and Menu, when the \`submenus\` option of \`@uifn/dom\` lists the part without a positioner.
+\`@uifn/dom\` writes the placement hooks on a \`submenu-content\` part only when it positions that element itself: they can be absent or keep an earlier value, so styles must not rely on them there.
 `;
 }

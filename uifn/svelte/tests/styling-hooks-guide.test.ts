@@ -67,15 +67,10 @@ it.each(['context-menu', 'menu'])('lists %s placement hooks on submenu content w
   expect(lastCell(row).length).toBeLessThan(lastCell(content).length);
 });
 
-it('limits submenu content placement hooks to the element that the binding positions', () => {
-  const [, note] = stylingHooksMarkdown(catalog).split('A `submenu-content` part has the placement hooks only while');
-  const [contextMenu, explicit] = note!.split('\n- ').slice(1);
-  for (const text of [
-    'taller than the viewport and the binding caps its height',
-    'outermost absolutely or fixed positioned element',
-    "absent when your styles keep control of the menu's height or overflow, or already fix the part to the viewport",
-  ]) expect(contextMenu).toContain(text);
-  expect(explicit).toContain('In ContextMenu and Menu, when the `submenus` option of `@uifn/dom` lists the part without a positioner');
+it('tells styles not to rely on submenu content placement hooks', () => {
+  const note = stylingHooksMarkdown(catalog).split('\n').slice(-2).join('\n');
+  expect(note).toBe('`@uifn/dom` writes the placement hooks on a `submenu-content` part only when it positions that element itself: '
+    + 'they can be absent or keep an earlier value, so styles must not rely on them there.\n');
 });
 
 /** The data a parity trace records for one part that renders `attributes`. */
