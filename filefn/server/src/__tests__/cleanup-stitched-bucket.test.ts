@@ -838,6 +838,58 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(await objects(firstBucket)).not.toContain(retry);
   });
 
+  it.each<[string, (key: string, otherKey: string) => string, boolean]>([
+    ['another running upload’s part', (_key, otherKey) => `${otherKey}.part1`, true],
+    ['a key that only begins with the same characters', (key) => `${key}0`, false],
+    ['a stitch of a key that only begins with the same characters', (key) => stitchKey(`${key}0`, 'test-retry'), false],
+  ])('keeps %s listed by a deleted publication and removes its own stitches', async (_case, foreignKey, hasPart) => {
+    const { app, database, storage, key, uploadSessionId, put, updateSession, readSession, objects, warn } = fixture;
+    const rows = (model: string, id: string) => ({
+      model, namespace: 'filefn', where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: id }],
+    });
+    const otherId = await stage(app);
+    const other = (await database.findOne<UploadSession>(rows('uploadSessions', otherId)))!;
+    const foreign = foreignKey(key, other.storageKey);
+    const retakes = [stitchKey(key, 'test-first'), stitchKey(key, 'test-second')];
+    const own = [key, ...retakes];
+    for (const saved of hasPart ? own : [...own, foreign]) await put(firstBucket, saved);
+    await updateSession({
+      status: 'completed',
+      completionClaim: 'file-deleted',
+      completionPublication: {
+        versionId: 'test-version', storageKey: stitchKey(key, 'test-published'),
+        checksumSha256Base64: null, baseVersionId: null, unusedKeys: [foreign, ...own],
+        unusedKeyTargets: Object.fromEntries([foreign, ...own].map((saved) => [saved, firstBucket])),
+      },
+    });
+    await database.deleteMany(rows('uploadParts', uploadSessionId));
+    const deleted = vi.spyOn(storage, 'deleteObject');
+    const lookups = vi.spyOn(database, 'findMany');
+    const referenceLookups = () => lookups.mock.calls.filter(([{ model }]) => model === 'fileVersions');
+    const updates = vi.spyOn(database, 'updateMany');
+    const kept = [[expect.stringContaining('not confirmed as this upload'), { uploadSessionId, keptKeys: 1 }]];
+    warn.mockClear();
+
+    await app.cleanupExpiredSessions();
+    expect(await objects(firstBucket)).toContain(foreign);
+    for (const saved of own) expect(await objects(firstBucket)).not.toContain(saved);
+    expect(deleted.mock.calls.map(([input]) => input.key).sort()).toEqual([...own].sort());
+    expect(referenceLookups()).toHaveLength(1);
+    expect(warn.mock.calls).toEqual(kept);
+    expect(await database.findMany(rows('uploadParts', otherId))).toHaveLength(1);
+    const after = await readSession();
+    expect(after).toMatchObject({ completionClaim: 'file-deleted', completionPublication: { unusedKeys: [foreign] } });
+
+    for (const spy of [deleted, lookups, updates, warn]) spy.mockClear();
+    await app.cleanupExpiredSessions();
+    expect(await objects(firstBucket)).toContain(foreign);
+    expect(deleted).not.toHaveBeenCalled();
+    expect(updates).not.toHaveBeenCalled();
+    expect(referenceLookups()).toHaveLength(0);
+    expect(await readSession()).toEqual(after);
+    expect(warn.mock.calls).toEqual(kept);
+  });
+
   it('resumes the bounded legacy key scan past unreadable sessions on the next sweep', async () => {
     const { database, storage, readSession } = fixture;
     const { id: _id, ...session } = (await readSession())! as UploadSession & { id: string };

@@ -1374,14 +1374,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }));
   }
 
-  // A refused proxy publication can leave its own plain key and retakes.
-  // A dedup target outside those keys belongs to another upload.
+  // A saved key is the session's own when it is its plain key or a retake's.
+  // Any other, such as a dedup target, belongs to another upload.
+  function ownsStitch(session: UploadSession, key: string): boolean {
+    return key === session.storageKey ? ownsFinalObject(session) : key.startsWith(stitchKey(session.storageKey, ''));
+  }
+
+  // What a refused proxy publication can leave: its own plain key and retakes.
   function refusedStitches(session: UploadSession): StitchAttempt[] {
     const publication = recordedPublication(session);
     const attempts = new Map<string, StitchAttempt>();
-    const ownsPlainKey = ownsFinalObject(session);
     // A refused legacy retake can have left a plain object at the policy target.
-    if (ownsPlainKey && session.completionClaim) attempts.set(session.storageKey, { key: session.storageKey });
+    if (ownsFinalObject(session) && session.completionClaim) attempts.set(session.storageKey, { key: session.storageKey });
     if (publication) {
       attempts.set(publication.storageKey, { key: publication.storageKey });
       for (const attempt of unusedStitches(session, publication)) attempts.set(attempt.key, attempt);
@@ -1389,9 +1393,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     for (const attempt of claimStitches(session)) {
       if (attempt.target !== undefined || !attempts.has(attempt.key)) attempts.set(attempt.key, attempt);
     }
-    return [...attempts.values()].filter(({ key }) => (
-      (ownsPlainKey && key === session.storageKey) || key.startsWith(stitchKey(session.storageKey, ''))
-    ));
+    return [...attempts.values()].filter(({ key }) => ownsStitch(session, key));
   }
 
   // Deletes each object from the bucket it was checked on, except those
@@ -3877,7 +3879,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             if (!storage.deleteObject || !publication?.unusedKeys?.length || completedIds.has(session.uploadSessionId)) continue;
             // With no part rows to drive cleanup, use the targets saved in
             // the publication or the bucket snapshot linked to it.
-            const unused = unusedStitches(session, publication).filter(({ target }) => target !== undefined);
+            const saved = unusedStitches(session, publication).filter(({ target }) => target !== undefined);
+            const unused = saved.filter(({ key }) => ownsStitch(session, key));
+            if (unused.length < saved.length) {
+                logger?.warn('Saved stitches of a deleted file kept: their keys are not confirmed as this upload\'s own', {
+                    uploadSessionId: session.uploadSessionId, keptKeys: saved.length - unused.length,
+                });
+            }
             if (!unused.length) continue;
             savedAfterDelete.set(session, unused);
             for (const { key, target } of unused) {
