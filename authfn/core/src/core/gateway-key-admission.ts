@@ -67,7 +67,7 @@ export interface AuthFnGatewayKeyAdmissionOptions {
  * part of that one verification. Without that step no limit is enforced. A failure or a late
  * answer refuses the request. Usage that the step of `createApiKeyQuotaAdmission` reserved is
  * counted when the backend answers with 2xx or 3xx, and given back when it answers otherwise or
- * fails; when the client leaves first, the hold expires.
+ * fails; when the client leaves after its body has arrived and before that, the hold expires.
  */
 export function createAuthFnGatewayKeyAdmission(
   config: VerifierConfig & Pick<AuthFnRuntimeConfig, 'apiKeyRateLimit'>,

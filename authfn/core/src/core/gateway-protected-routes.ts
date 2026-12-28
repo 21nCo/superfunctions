@@ -84,7 +84,8 @@ export type AuthFnGatewayOutcome =
   /**
    * `refused`: the gateway refused the request, for its body for one, and the backend got nothing.
    * `failed`: no usable answer came, or none in time. The backend may have done the work.
-   * `abandoned`: the client left before the backend answered, which may have done the work.
+   * `abandoned`: the client left after its body had arrived and before the backend answered, which may have done the
+   * work. One that leaves earlier is `refused`.
    */
   | { type: 'refused' | 'failed' | 'abandoned' };
 
@@ -168,10 +169,10 @@ export function createProtectedRouteHandler(
   async function serve(request: Request, { route, origin }: CompiledRoute): Promise<Response> {
     const { method, signal } = request;
     const { pathname, search } = new URL(request.url);
-    const unavailable = async (error: unknown) => {
+    const unavailable = async (error: unknown, clientLeft = signal.aborted) => {
       const metadata = { outcome: 'unknown', backendId: route.backend, errorType: transportErrorCode(error) };
       // A client that went away is no failure of the backend.
-      if (!signal.aborted) await gateway.emit(request, 'authfn.routing.backend_unavailable', metadata);
+      if (!clientLeft) await gateway.emit(request, 'authfn.routing.backend_unavailable', metadata);
       return new AuthFnError('AUTHFN_BACKEND_UNAVAILABLE', 'The backend did not return a usable response', { status: 502 });
     };
     try {
@@ -188,7 +189,7 @@ export function createProtectedRouteHandler(
       if (onOutcome !== undefined && typeof onOutcome !== 'function') throw new TypeError('onOutcome must be a function');
       let outcome: AuthFnGatewayOutcome = { type: 'refused' };
       let response: Response | undefined;
-      let failure: Promise<AuthFnError> | undefined;
+      let failure: unknown;
       try {
         const { dropHeaders: named = [] } = decision;
         // One copy, checked and used: it has no holes, which `every` would skip, and cannot change in between.
@@ -207,14 +208,14 @@ export function createProtectedRouteHandler(
           outcome = { type: 'answered', status: answer.status };
         } catch (error) {
           outcome = { type: signal.aborted ? 'abandoned' : 'failed' };
-          // Awaited below: a slow event must not hold up `onOutcome`.
-          failure = unavailable(error);
+          // Reported below: a slow event must not hold up `onOutcome`.
+          failure = error;
         }
       } finally {
         // Decided here once: what becomes of the body afterwards changes nothing, so a client cannot put it off by reading slowly.
         if (onOutcome) await report(request, route.backend, outcome, decision, onOutcome);
       }
-      if (!response) throw await failure;
+      if (!response) throw await unavailable(failure, outcome.type === 'abandoned');
       await gateway.emit(request, 'authfn.routing.forwarded', { outcome: 'success', backendId: route.backend });
       return response;
     } catch (error) {

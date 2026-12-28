@@ -435,23 +435,21 @@ describe('settling that fails', () => {
     expect(await usage()).toEqual({ used: 0, reserved: 1 });
   });
 
-  it('gives the units back while the event about a failed backend is still being delivered', async () => {
+  it('gives the units back before the event about a failed backend is delivered', async () => {
     const env = billing();
     const releases = vi.spyOn(env.billfn, 'releaseUsage');
+    const seen: number[] = [];
     const { config, ada, issue } = await serve(createApiKeyQuotaAdmission({ billing: env.billfn, resource }));
     await env.entitle('running', ada.id);
-    let deliver = () => {};
     const { send } = createHarness(undefined, {
-      onEvent: ({ type }) => type === 'authfn.routing.backend_unavailable' ? new Promise<void>((resolve) => { deliver = resolve; }) : undefined,
+      onEvent: ({ type }) => { if (type === 'authfn.routing.backend_unavailable') seen.push(releases.mock.calls.length); },
       protectedRoutes: {
         backends: { work: { baseUrl: origin } }, routes: [{ path: '/work/**', backend: 'work' }], admit: createAuthFnGatewayKeyAdmission(config)
       }
     });
     BROKEN['closes the connection']!();
-    const answer = send('/work/200', [['authorization', `Bearer ${(await issue()).secret}`]]);
-    await vi.waitFor(() => expect(releases).toHaveBeenCalledTimes(1));
-    deliver();
-    expect((await answer).status).toBe(502);
+    expect((await send('/work/200', [['authorization', `Bearer ${(await issue()).secret}`]])).status).toBe(502);
+    expect(seen).toEqual([1]);
     expect(await env.holds()).toEqual(['released']);
   });
 
