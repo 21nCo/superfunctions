@@ -12,7 +12,7 @@ import {
   type Context,
   type JSX,
 } from 'solid-js';
-import { Dynamic, isServer } from 'solid-js/web';
+import { Dynamic } from 'solid-js/web';
 import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import {
@@ -621,7 +621,7 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     const props = projected();
     return switchLabel() === undefined ? props : { ...props, aria: { ...props.aria, labelledby: undefined } };
   });
-  const spreadProps = createMemo(() => toSolidSpreadProps(isServer ? projected() : boundProps()));
+  const spreadProps = createMemo(() => toSolidSpreadProps(boundProps()));
 
   const register = (element: SolidElement): void => {
     renderedSwitchLabel?.destroy();
