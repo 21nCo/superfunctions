@@ -61,6 +61,14 @@ const sharedRuntime = {
   overlay: 'src/primitives/overlay.ts',
 };
 
+const sharedPublicEntries = {
+  errors: './primitive-runtime/errors.mjs',
+  controller: './primitive-runtime/controller.mjs',
+  environment: './primitive-runtime/environment.mjs',
+  parts: './primitive-runtime/parts.mjs',
+  'primitives/overlay': '../primitive-runtime/overlay.mjs',
+};
+
 function entrySource(names, specifier) {
   return `export { ${names.join(', ')} } from ${JSON.stringify(specifier)};\n`;
 }
@@ -170,6 +178,14 @@ export async function writePrimitiveEntries(destination = outputRoot) {
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, `${code}//# sourceMappingURL=${filename}.map\n`);
     writeFileSync(`${target}.map`, map);
+  }
+
+  // The public entries of these modules re-export them, so an app that uses both does not bundle them twice.
+  for (const [entry, specifier] of Object.entries(sharedPublicEntries)) {
+    const target = path.join(destination, `${entry}.mjs`);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, `export * from ${JSON.stringify(specifier)};\n`);
+    rmSync(`${target}.map`, { force: true });
   }
 
   // The independent CJS bundles retain tsup's original CommonJS export descriptors.

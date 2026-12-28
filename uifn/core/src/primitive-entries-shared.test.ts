@@ -57,3 +57,17 @@ test('primitive entry builds produce identical bytes in independent output direc
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test.each(['errors', 'controller', 'environment', 'parts', 'primitives/overlay'])('the public %s entry shares its code with the primitive entries', async (entry) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uifn-core-entry-test-'));
+  try {
+    await writePrimitiveEntries(root);
+    const file = path.join(root, `${entry}.mjs`);
+    const [{ fileName }] = ts.preProcessFile(readFileSync(file, 'utf8'), true).importedFiles;
+    const shared = path.resolve(path.dirname(file), fileName);
+    expect(path.dirname(shared)).toBe(path.join(root, 'primitive-runtime'));
+    expect(Object.keys(await import(shared)).sort()).toEqual(Object.keys(await import(`./${entry}`)).sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
