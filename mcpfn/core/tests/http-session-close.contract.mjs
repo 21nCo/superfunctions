@@ -86,6 +86,15 @@ async function setup(configure) {
   return { server, closed, initialize };
 }
 
+// The transport closed once and is unbound, the hook ran once and the slot is free.
+async function expectReleased(child, transport, closed, initialize) {
+  await new Promise(setImmediate);
+  assert.equal(transport.closeCount, 1);
+  assert.equal(child.protocol.transport, undefined);
+  assert.deepEqual(closed, ["session-1"]);
+  assert.equal((await initialize()).status, 200);
+}
+
 function wrapConnect(child, wrap) {
   const connect = child.connect.bind(child);
   child.connect = async (transport) => connect(await wrap(transport));
@@ -113,11 +122,7 @@ for (const [name, skip, forward, reject] of [
     assert.equal((await initialize()).status, 200);
     const transport = child.protocol.transport;
     await child.close();
-    await new Promise(setImmediate);
-    assert.equal(transport.closeCount, 1);
-    assert.equal(child.protocol.transport, undefined);
-    assert.deepEqual(closed, ["session-1"]);
-    assert.equal((await initialize()).status, 200);
+    await expectReleased(child, transport, closed, initialize);
   });
 }
 
@@ -137,11 +142,7 @@ for (const skip of [false, true]) {
     t.after(() => server.close());
     assert.equal((await initialize()).status, 200);
     await first.close();
-    await new Promise(setImmediate);
-    assert.equal(owned.closeCount, 1);
-    assert.equal(first.protocol.transport, undefined);
-    assert.deepEqual(closed, ["session-1"]);
-    assert.equal((await initialize()).status, 200);
+    await expectReleased(first, owned, closed, initialize);
   });
 }
 
@@ -165,12 +166,8 @@ for (const skip of [false, true]) {
       assert.equal((await initialize()).status, 200);
       if (reject && !skip) await assert.rejects(first.close(), (error) => error === closeError);
       else await first.close();
-      await new Promise(setImmediate);
-      assert.equal(owned.closeCount, 1);
-      assert.equal(first.protocol.transport, undefined);
+      await expectReleased(first, owned, closed, initialize);
       assert.equal(notified, 1);
-      assert.deepEqual(closed, ["session-1"]);
-      assert.equal((await initialize()).status, 200);
     });
   }
 }
@@ -192,11 +189,7 @@ test("a host close before the transport is bound does not stop the session's own
   t.after(() => server.close());
   assert.equal((await initialize()).status, 200);
   await first.close();
-  await new Promise(setImmediate);
-  assert.equal(owned.closeCount, 1);
-  assert.equal(first.protocol.transport, undefined);
-  assert.deepEqual(closed, ["session-1"]);
-  assert.equal((await initialize()).status, 200);
+  await expectReleased(first, owned, closed, initialize);
 });
 
 test("a delayed fallback close does not free the slot before the HTTP transport closes", async (t) => {
@@ -222,11 +215,7 @@ test("a delayed fallback close does not free the slot before the HTTP transport 
   try {
     // The caller's close does not wait for the host's delay.
     await first.close();
-    await new Promise(setImmediate);
-    assert.equal(owned.closeCount, 1);
-    assert.equal(first.protocol.transport, undefined);
-    assert.deepEqual(closed, ["session-1"]);
-    assert.equal((await initialize()).status, 200);
+    await expectReleased(first, owned, closed, initialize);
   } finally {
     resume.resolve();
   }
