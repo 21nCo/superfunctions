@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.48
+## 0.0.49
 
 - Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.
 - Regenerate the catalog for this release.
+
+## 0.0.48
+
+- Refresh the catalog for the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.47
 

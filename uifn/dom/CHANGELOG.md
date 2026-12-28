@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.47
+## 0.0.48
 
 - A placed popup has `data-reference-hidden` and `data-escaped` only while they are true, without a value, like the other state attributes. They used to be `"true"` or `"false"` all the time: select `[data-escaped]` instead of `[data-escaped="true"]`.
 - Portals can read their default container from an environment of their own: `createUIFnPortal` takes `environment`, the overlay, popup and menu bindings take `portalEnvironment`, and `resolveUIFnPortalTarget` takes it as a third argument. The adapter bindings pass the `container` of a Positioner or Content part to the portal. An input-only popup stays in place unless it has a container. An environment that sets no default container leaves the scope's in force, and one that sets neither `mode` nor `warn` leaves the warnings to the scope. Adapter bindings that portal a popup say so in `popup`, for an adapter whose framework has to own that portal.
@@ -11,6 +11,10 @@
 - `acquireUIFnDomPlatformForAdapter` gives framework bindings a platform without the modal manager's code. Reading `modals` from such a platform throws until a modal overlay has opened; use `acquireUIFnDomPlatform` for direct access.
 - The package no longer reads `import.meta`, so an app bundled as a plain script builds without a warning.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.46
 

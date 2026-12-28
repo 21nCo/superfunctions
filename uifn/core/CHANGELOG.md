@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.48
+## 0.0.49
 
 - Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
 - `@uifn/core/parts` exports `createUIFnStylingHooks` and `toUIFnStylingName`, which give these names.
@@ -9,6 +9,14 @@
 - `BadgeProps` accept the `warning` and `info` variants.
 - Tab enters a RadioGroup and a SegmentGroup at the checked choice also when the app set it. It used to land on the choice from before.
 - The `errors`, `controller`, `environment`, `parts` and `primitives/overlay` ES module entries share their code with the primitive entries, so an app that uses an adapter no longer bundles a second copy.
+
+## 0.0.48
+
+- Listbox: the arrow keys, Home and End move focus with the highlight, so the keyboard reaches every item and the item scrolls into view. CheckboxGroup, SegmentGroup and ToggleGroup do the same.
+- RadioGroup and SegmentGroup: an arrow key moves focus to the next enabled item and chooses it, as in a native radio group, and reports the new value once. All four arrow keys work whatever the orientation. A read-only group moves focus only. Home and End move focus without choosing.
+- Focus follows the replacement radio when the app refreshes the items after an arrow choice, including inside a shadow root.
+- These keys no longer scroll the page as well, and with Control, Alt or Meta held they are left to the browser.
+- Typing in a Listbox moves focus only while the list is still enabled and not destroyed after the highlight moves.
 
 ## 0.0.47
 

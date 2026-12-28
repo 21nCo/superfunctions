@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
 import { MenuSelectScenario } from './MenuSelectScenario';
+import { SelectionArrowsScenario } from './SelectionArrowsScenario';
 import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
@@ -16,6 +17,7 @@ const scenarios: Record<string, React.ComponentType> = {
   'long-popups': LongPopupsScenario,
   'modal-background': ModalBackgroundScenario,
   'menu-select': MenuSelectScenario,
+  'selection-arrows': SelectionArrowsScenario,
   tabs: TabsScenario,
   typeahead: TypeaheadScenario,
   ...Object.fromEntries(Object.entries(TOOLBAR_SCENARIOS).map(([name, options]) => [name, () => <ToolbarScenario {...options} />])),

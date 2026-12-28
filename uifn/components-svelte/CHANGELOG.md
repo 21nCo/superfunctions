@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.48
+## 0.0.49
 
 - Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.
 - Input and Textarea: typed text stays when another prop changes, a value the app takes away empties the field, and a form reset goes back to the `defaultValue`; see `@uifn/svelte` 0.0.46.
@@ -11,6 +11,10 @@
 - The composed `Tooltip` passes `container` on to its bubble.
 - Badge accepts the `warning` and `info` variants.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.48
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.47
 

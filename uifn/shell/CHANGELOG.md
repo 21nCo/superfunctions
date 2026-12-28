@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.1.0-experimental.15
+## 0.1.0-experimental.16
 
 - Update exact UIfn dependency pins for this release.
+
+## 0.1.0-experimental.15
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
 
 ## 0.1.0-experimental.14
 

@@ -9,6 +9,7 @@ import {
 import {
   AuthFnApiKeyRevokedError,
   AuthFnConfigError,
+  AuthFnConflictError,
   AuthFnError,
   AuthFnRateLimitedError,
   AuthFnUnauthenticatedError
@@ -135,6 +136,9 @@ function refusalOf(verification: Exclude<ApiKeyVerification, { code: 'allowed' }
     }
     case 'usage_exceeded':
       return new AuthFnError('AUTHFN_USAGE_EXCEEDED', 'The usage allowed for this API key is used up', { status: 429 });
+    // Only from a step of the host: the gateway passes no operation key.
+    case 'operation_repeated':
+      return new AuthFnConflictError('This operation was admitted before');
   }
 }
 

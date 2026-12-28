@@ -3,6 +3,7 @@ import { render } from 'solid-js/web';
 import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
 import { MenuSelectScenario } from './MenuSelectScenario';
+import { SelectionArrowsScenario } from './SelectionArrowsScenario';
 import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
@@ -17,6 +18,7 @@ const scenarios: Record<string, Component> = {
   'long-popups': LongPopupsScenario,
   'modal-background': ModalBackgroundScenario,
   'menu-select': MenuSelectScenario,
+  'selection-arrows': SelectionArrowsScenario,
   tabs: TabsScenario,
   typeahead: TypeaheadScenario,
   ...Object.fromEntries(toolbarScenarios.map(([name, options]) => [name, () => <ToolbarScenario {...options} />])),

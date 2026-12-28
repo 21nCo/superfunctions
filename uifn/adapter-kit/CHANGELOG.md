@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.47
+## 0.0.48
 
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.46
 

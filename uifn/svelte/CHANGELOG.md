@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.49
+## 0.0.50
 
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it. Generated ARIA references to such a popup are kept while its container is not attached yet.
@@ -19,6 +19,10 @@
 - Button, Input, Textarea, Badge, Label and the other static parts no longer bundle the focus and pop-up code.
 - Parts without a modal no longer bundle the modal manager.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.49
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.48
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.49
+## 0.0.50
 
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - `container` accepts a selector, a shadow root or a function as well as an element, on portaled parts and on `Portal`.
@@ -12,6 +12,10 @@
 - `Switch.Root` accepts `readOnly`: the switch shows its value and ignores changes by the user.
 - Parts without a modal no longer bundle the modal manager.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.49
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
 
 ## 0.0.48
 
