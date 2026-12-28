@@ -1,5 +1,12 @@
 import { execa } from 'execa';
-import { Logger } from '../utils/logger.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve } from 'path';
+import { knownHostLine } from './known-hosts.js';
+import { keyAlgorithms, type VerifiedServer } from './server-identity.js';
+
+/** Stands in for the server where its own name or address cannot be used */
+const SERVER_NAME = 'hostfn-verified-server';
 
 export interface SyncOptions {
   exclude?: string[];
@@ -38,79 +45,82 @@ export class FileSync {
   }
 
   /**
-   * Sync local directory to remote server
+   * The ssh command for rsync. It accepts exactly the key the server proved to
+   * hold on HostFn's own connection, whatever the user's ssh config says.
+   */
+  private static sshCommand(server: VerifiedServer, directory: string): string {
+    const isIPv6 = server.host.includes(':');
+    const hostKeyAlias = isIPv6 ? server.host : SERVER_NAME;
+    writeFileSync(join(directory, 'known_hosts'), `${knownHostLine(hostKeyAlias, server.hostKey)}\n`, { mode: 0o600 });
+    const command = ['ssh', '-p', String(server.port)];
+
+    // CI/CD mode: the key comes base64-encoded from the environment. Without it,
+    // ssh uses ~/.ssh/config and the ssh-agent.
+    if (process.env.HOSTFN_SSH_KEY) {
+      writeFileSync(join(directory, 'id'), Buffer.from(process.env.HOSTFN_SSH_KEY, 'base64'), { mode: 0o600 });
+      command.push('-i', 'id');
+    }
+
+    // ssh takes the first value it finds, so these win over the user's ssh config.
+    for (const option of [
+      // Older versions of ssh do not know every option below. A list of names here
+      // would replace the user's own IgnoreUnknown, and ssh would then stop at their file.
+      'IgnoreUnknown=*',
+      'StrictHostKeyChecking=yes',
+      'UserKnownHostsFile=known_hosts',
+      'GlobalKnownHostsFile=/dev/null',
+      // A server can have several keys; ask for the one that was checked.
+      // An RSA key also has a SHA-1 way (ssh-rsa), which ssh itself no longer takes
+      `HostKeyAlgorithms=${keyAlgorithms(server.hostKey).filter(name => name !== 'ssh-rsa').join(',')}`,
+      'KnownHostsCommand=none',
+      `HostKeyAlias=${hostKeyAlias}`,
+      'NoHostAuthenticationForLocalhost=no',
+      'NoHostAuthenticationForProxyCommand=no',
+      // This way to connect trusts Kerberos instead of the server's key
+      'GSSAPIKeyExchange=no',
+      'CheckHostIP=no',
+      'VerifyHostKeyDNS=no',
+      'UpdateHostKeys=no',
+      // HostFn's own connection is direct too. A server in between would get a sign-in unchecked.
+      'ProxyCommand=none',
+      'ProxyJump=none',
+      // A shared connection would skip the check
+      'ControlMaster=no',
+      'ControlPath=none',
+      'BatchMode=yes',
+      // ssh reads a % here as the start of a placeholder
+      ...(isIPv6 ? [`HostName=${server.host.replace('%', '%%')}`] : []),
+    ]) {
+      command.push('-o', option);
+    }
+    return command.join(' ');
+  }
+
+  /**
+   * Sync local directory to a server whose identity was checked
    */
   static async sync(
     localPath: string,
     remotePath: string,
-    sshConnection: string, // user@host
+    server: VerifiedServer,
     options: SyncOptions = {}
   ): Promise<void> {
     const args = this.buildBaseArgs(options);
+    const source = resolve(localPath);
+    // Not every rsync can read an IPv6 address, so ssh gets it instead (see sshCommand).
+    const destination = `${server.username}@${server.host.includes(':') ? SERVER_NAME : server.host}:${remotePath}`;
 
-    // Handle SSH authentication for CI/CD mode
-    let tempKeyPath: string | undefined;
-    if (process.env.HOSTFN_SSH_KEY) {
-      // CI/CD mode: create temporary key file from base64-encoded env var
-      const { writeFileSync, mkdtempSync } = await import('fs');
-      const { join } = await import('path');
-      const { tmpdir } = await import('os');
-      
-      const tempDir = mkdtempSync(join(tmpdir(), 'hostfn-ssh-'));
-      tempKeyPath = join(tempDir, 'id_rsa');
-      
-      // Decode and write the SSH key
-      const keyBuffer = Buffer.from(process.env.HOSTFN_SSH_KEY, 'base64');
-      writeFileSync(tempKeyPath, keyBuffer, { mode: 0o600 });
-      
-      // Build SSH command with the temporary key
-      const sshCmd = `ssh -i ${tempKeyPath} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes`;
-      args.push('-e', sshCmd);
-    } else {
-      // Local mode: use default SSH config (respects ~/.ssh/config and ssh-agent)
-      args.push('-e', 'ssh -o StrictHostKeyChecking=no -o BatchMode=yes');
-    }
-
-    // Ensure trailing slash on source (rsync behavior)
-    const source = localPath.endsWith('/') ? localPath : `${localPath}/`;
-    const destination = `${sshConnection}:${remotePath}`;
-
-    args.push(source, destination);
+    // rsync runs in this private directory, so the ssh command can name the files
+    // in it without quoting a path.
+    const directory = mkdtempSync(join(tmpdir(), 'hostfn-ssh-'));
 
     try {
-      const result = await execa('rsync', args, {
-        stdio: options.verbose ? 'inherit' : 'pipe',
-      });
-
-      if (result.exitCode !== 0) {
-        throw new Error(`rsync failed with exit code ${result.exitCode}`);
-      }
-    } catch (error) {
-      if (error instanceof Error) {
-        // Check if rsync is not installed
-        if (error.message.includes('ENOENT') || error.message.includes('not found')) {
-          throw new Error(
-            'rsync is not installed on your system.\n' +
-            'Please install it:\n' +
-            '  - macOS: brew install rsync\n' +
-            '  - Ubuntu/Debian: apt-get install rsync\n' +
-            '  - Windows: Install via WSL or use Git Bash'
-          );
-        }
-      }
-      throw error;
+      args.push('-e', this.sshCommand(server, directory));
+      // Ensure trailing slash on source (rsync behavior)
+      args.push(source.endsWith('/') ? source : `${source}/`, destination);
+      await this.runRsync(args, options.verbose, directory);
     } finally {
-      // Cleanup temporary key file if it was created
-      if (tempKeyPath) {
-        try {
-          const { unlinkSync, rmdirSync } = await import('fs');
-          const { dirname } = await import('path');
-          unlinkSync(tempKeyPath);
-          rmdirSync(dirname(tempKeyPath));
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
+      rmSync(directory, { recursive: true, force: true });
     }
   }
 
@@ -127,26 +137,28 @@ export class FileSync {
     const source = sourcePath.endsWith('/') ? sourcePath : `${sourcePath}/`;
 
     args.push(source, destinationPath);
+    await this.runRsync(args, options.verbose);
+  }
 
+  private static async runRsync(args: string[], verbose?: boolean, cwd?: string): Promise<void> {
     try {
       const result = await execa('rsync', args, {
-        stdio: options.verbose ? 'inherit' : 'pipe',
+        cwd,
+        stdio: verbose ? 'inherit' : 'pipe',
       });
 
       if (result.exitCode !== 0) {
         throw new Error(`rsync failed with exit code ${result.exitCode}`);
       }
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message.includes('ENOENT') || error.message.includes('not found')) {
-          throw new Error(
-            'rsync is not installed on your system.\n' +
-            'Please install it:\n' +
-            '  - macOS: brew install rsync\n' +
-            '  - Ubuntu/Debian: apt-get install rsync\n' +
-            '  - Windows: Install via WSL or use Git Bash'
-          );
-        }
+      if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(
+          'rsync is not installed on your system.\n' +
+          'Please install it:\n' +
+          '  - macOS: brew install rsync\n' +
+          '  - Ubuntu/Debian: apt-get install rsync\n' +
+          '  - Windows: Install via WSL or use Git Bash'
+        );
       }
       throw error;
     }
