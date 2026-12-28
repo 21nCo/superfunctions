@@ -40,13 +40,22 @@ describe('Yarn catalogs', () => {
     ]);
   });
 
-  it.each([
-    ['a repeated key', 'catalog: { is-odd: ^3.0.0 }\ncatalog: { is-odd: ^2.0.0 }\n', { default: { 'is-odd': '^2.0.0' } }],
-    ['an empty field', 'catalog:\n', {}],
-    ['an empty file', '# nothing set\n', {}],
-  ])('reads %s like Yarn', async (_case, yarnrc, catalogs) => {
-    await project({ 'package.json': yarn, '.yarnrc.yml': yarnrc });
-    expect((await readWorkspaces(cwd)).catalogs).toEqual(catalogs);
+  it.each<[string, string, string | undefined, string | undefined, string?]>([
+    ['both catalogs', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^2.0.0'],
+    ['the named default alone', 'catalogs: { default: { is-odd: ^2.0.0 } }\n', undefined, '^2.0.0'],
+    ['a repeated key', 'catalog: { is-odd: ^3.0.0 }\ncatalog: { is-odd: ^2.0.0 }\n', '^2.0.0', undefined],
+    ['an empty field', 'catalog:\n', undefined, undefined],
+    ['an empty file', '# nothing set\n', undefined, undefined],
+    ['both pnpm spellings', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^3.0.0', 'pnpm-workspace.yaml'],
+  ])('resolves catalog: and catalog:default with %s', async (_case, yaml, unnamed, named, file = '.yarnrc.yml') => {
+    await project({ 'package.json': yarn, [file]: yaml });
+    const { catalogs } = await readWorkspaces(cwd);
+    expect(readDependencies({
+      dependencies: { 'is-odd': 'catalog:' }, devDependencies: { 'is-odd': 'catalog:default' },
+    }, catalogs).map(({ source }) => source)).toEqual([
+      { kind: 'catalog', spec: 'catalog:', catalog: 'default', resolvedSpec: unnamed },
+      { kind: 'catalog', spec: 'catalog:default', catalog: 'default', resolvedSpec: named },
+    ]);
   });
 
   it.each(['npm@10.9.9', 'pnpm@10.0.0'])('ignores .yarnrc.yml in a project of %s', async (packageManager) => {
@@ -164,6 +173,20 @@ describe('workspaces of a Yarn member', () => {
       'packages/app', 'packages/one', 'packages/one/plugins/ui', 'packages/two', 'packages/two/plugins/ui',
     )));
     expect(directories).not.toContain(join(cwd, 'packages/app/loop/app'));
+  });
+
+  it('keeps workspace discovery and manifest reads inside the Yarn root', async () => {
+    const root = join(cwd, 'tree');
+    await project({
+      'tree/package.json': { ...yarn, workspaces: ['packages/*'] },
+      'tree/packages/app/package.json': { workspaces: ['plugins/*', '../../../tree-other/*', join(cwd, 'tree-other/*')] },
+      'tree/packages/app/plugins/ui/package.json': {},
+      'tree-other/external/package.json': 'invalid fixture JSON',
+    });
+    await mkdir(join(root, 'packages/file-link'));
+    await symlink(join(cwd, 'tree-other/external'), join(root, 'packages/directory-link'), 'dir');
+    await symlink(join(cwd, 'tree-other/external/package.json'), join(root, 'packages/file-link/package.json'));
+    expect((await readWorkspaces(root)).directories).toEqual(members('tree/packages/app', 'tree/packages/app/plugins/ui'));
   });
 
   it('reads a member manifest with a byte order mark, and applies the file limits', async () => {

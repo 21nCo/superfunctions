@@ -10,9 +10,10 @@ import { Minimatch } from 'minimatch';
 import { parseDocument, YAMLParseError } from 'yaml';
 import { MAX_RESULT_CHARACTERS, SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
-/** @typedef {import('./workspaces.js').Workspaces} Workspaces */
+/** @typedef {import('./workspaces.js').WorkspaceScanResult} WorkspaceScanResult */
 /** @typedef {{ root: string, yaml?: string, json?: string, yarnrc?: { source?: string } | { error: unknown }, deadlineMs: number }} ScanInput */
 /** @typedef {'npm' | 'pnpm' | 'yarn'} Manager */
+/** @typedef {(directory: string, physical: string) => boolean} DirectoryBoundary */
 
 const npmManifests = ['package.json'];
 const pnpmManifests = ['package.json', 'package.json5', 'package.yaml'];
@@ -35,7 +36,8 @@ function catalog(value) {
   return Object.fromEntries(entries(value).flatMap(([name, spec]) => typeof spec === 'string' ? [[name, spec]] : []));
 }
 
-function followedDirectoryTraversal() {
+/** @param {DirectoryBoundary} [insideBoundary] */
+function followedDirectoryTraversal(insideBoundary) {
   /** @type {Map<string, Promise<string | undefined>>} */
   const realDirectories = new Map();
 
@@ -67,7 +69,8 @@ function followedDirectoryTraversal() {
   const fs = {
     readdir(directory, _options, callback) {
       void realDirectory(directory)
-        .then((physical) => physical ? readdir(physical, { withFileTypes: true }) : [])
+        .then((physical) => physical && (!insideBoundary || insideBoundary(directory, physical))
+          ? readdir(physical, { withFileTypes: true }) : [])
         .then((entries) => callback(null, entries), (error) => callback(error));
     },
   };
@@ -89,8 +92,8 @@ function startDirectory(root, pattern) {
   return directory;
 }
 
-/** @param {string} root @param {string[]} patterns @param {Manager} manager */
-async function workspaceDirectories(root, patterns, manager) {
+/** @param {string} root @param {string[]} patterns @param {Manager} manager @param {DirectoryBoundary} [insideBoundary] */
+async function workspaceDirectories(root, patterns, manager, insideBoundary) {
   const npm = manager === 'npm';
   const yarn = manager === 'yarn';
   /** @type {{ directory: string, normalized: string }[]} */
@@ -142,7 +145,7 @@ async function workspaceDirectories(root, patterns, manager) {
   const pruning = negative.filter(({ prunes }) => prunes);
   /** @param {string} directory */
   const pruned = (directory) => excluded(join(directory, 'package.json'), pruning);
-  const traversal = npm ? undefined : followedDirectoryTraversal();
+  const traversal = npm ? undefined : followedDirectoryTraversal(insideBoundary);
   const glob = new Glob(positive, {
     cwd: root,
     absolute: true,
@@ -207,11 +210,11 @@ function parseYarnrc(source) {
   }
 }
 
-/** @param {{ catalog?: unknown, catalogs?: unknown } | null | undefined} manifest */
-function readCatalogs(manifest) {
-  /** @type {Workspaces['catalogs']} */
+/** @param {{ catalog?: unknown, catalogs?: unknown } | null | undefined} manifest @param {boolean} [yarn] */
+function readCatalogs(manifest, yarn = false) {
+  /** @type {WorkspaceScanResult['catalogs']} */
   const catalogs = Object.fromEntries(entries(manifest?.catalogs).map(([name, value]) => [name, catalog(value)]));
-  if (manifest?.catalog != null) catalogs.default = catalog(manifest.catalog);
+  if (!yarn && manifest?.catalog != null) catalogs.default = catalog(manifest.catalog);
   return catalogs;
 }
 
@@ -271,26 +274,37 @@ async function memberPatterns(directory) {
   }
 }
 
+/** @param {string} root @param {string} file */
+function insideRoot(root, file) {
+  const path = relative(root, file);
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
 /** Yarn also reads the workspaces that each member declares, relative to that member.
  * @param {string} root @param {string[]} rootPatterns */
 async function yarnWorkspaceDirectories(root, rootPatterns) {
+  const physicalRoot = await realpath(root);
+  /** @type {DirectoryBoundary} */
+  const insideBoundary = (directory, physical) => insideRoot(root, directory) && insideRoot(physicalRoot, physical);
   // Each directory maps to its real path and those of the members that led to it, so that a symlink cycle ends.
-  const found = new Map([[root, [await realpath(root)]]]);
+  const found = new Map([[root, [physicalRoot]]]);
   // The loop also visits the members that it adds.
   for (const [directory, ancestors] of found) {
     const patterns = directory === root ? rootPatterns : await memberPatterns(directory);
     if (!patterns.length) continue;
-    for (const member of await workspaceDirectories(directory, patterns, 'yarn')) {
-      if (found.has(member)) continue;
+    for (const member of await workspaceDirectories(directory, patterns, 'yarn', insideBoundary)) {
+      if (found.has(member) || !insideRoot(root, member)) continue;
       const physical = await realpath(member);
-      if (!ancestors.includes(physical)) found.set(member, [...ancestors, physical]);
+      if (!insideRoot(physicalRoot, physical) || ancestors.includes(physical)) continue;
+      const manifest = await realpath(join(member, 'package.json')).catch(() => undefined);
+      if (manifest && insideRoot(physicalRoot, manifest)) found.set(member, [...ancestors, physical]);
     }
   }
   found.delete(root);
   return [...found.keys()].sort();
 }
 
-/** @param {ScanInput} input @returns {Promise<Workspaces>} */
+/** @param {ScanInput} input @returns {Promise<WorkspaceScanResult>} */
 async function readDeclaration({ root, yaml, json, yarnrc }) {
   if (yaml !== undefined) {
     // Like pnpm, treat a null field as absent, and absent packages as the root alone.
@@ -303,11 +317,16 @@ async function readDeclaration({ root, yaml, json, yarnrc }) {
   if (!yarn) {
     return { patterns, directories: await workspaceDirectories(root, patterns, 'npm'), catalogs: {} };
   }
-  const catalogs = yarn.yarnrc === undefined ? {} : readCatalogs(parseYarnrc(yarn.yarnrc));
-  return { patterns, directories: await yarnWorkspaceDirectories(root, patterns), catalogs };
+  const manifest = yarn.yarnrc === undefined ? undefined : parseYarnrc(yarn.yarnrc);
+  return {
+    patterns,
+    directories: await yarnWorkspaceDirectories(root, patterns),
+    catalogs: readCatalogs(manifest, true),
+    unnamedYarnCatalog: catalog(manifest?.catalog),
+  };
 }
 
-/** @param {ScanInput} input @returns {Promise<Workspaces>} */
+/** @param {ScanInput} input @returns {Promise<WorkspaceScanResult>} */
 async function scan(input) {
   const workspaces = await readDeclaration(input);
   let size = 0;

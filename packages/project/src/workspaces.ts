@@ -1,6 +1,7 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { join, resolve } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readMetadataFile } from './files/metadata.js';
 import { SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
@@ -8,13 +9,23 @@ import { SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 const SCAN_DEADLINE_MS = 30_000;
 const SCAN_MEMORY_MB = 512;
 
-export type Catalogs = Record<string, Record<string, string>>;
+const yarnCatalog = Symbol('unnamed Yarn catalog');
+type Catalog = Record<string, string>;
+export type Catalogs = Record<string, Catalog> & { [yarnCatalog]?: Catalog };
 
 export interface Workspaces {
   patterns: string[];
   /** Absolute paths to member package directories, excluding the root itself. */
   directories: string[];
   catalogs: Catalogs;
+}
+
+/** @internal The child sends the unnamed Yarn catalog separately because IPC omits symbols. */
+export type WorkspaceScanResult = Workspaces & { unnamedYarnCatalog?: Catalog };
+
+function insideRoot(root: string, file: string): boolean {
+  const path = relative(root, file);
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }
 
 /** Read the workspace declaration at the supplied project root. */
@@ -31,6 +42,20 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
   const yarnrc = json === undefined ? undefined : await readMetadataFile(join(root, '.yarnrc.yml'))
     .then((source) => ({ source }), (error: unknown) => ({ error }));
 
+  let physicalRoot: Promise<string> | undefined;
+  async function readMember(file: string): Promise<string | undefined> {
+    if (typeof file !== 'string' || !isAbsolute(file) || basename(file) !== 'package.json' || !insideRoot(root, file)) {
+      throw new Error('Invalid workspace manifest path');
+    }
+    const physicalFile = await realpath(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (physicalFile === undefined) return undefined;
+    physicalRoot ??= realpath(root);
+    if (!insideRoot(await physicalRoot, physicalFile)) throw new Error('Invalid workspace manifest path');
+    return readMetadataFile(physicalFile);
+  }
+
   // The declaration comes from the project, and glob, minimatch and yaml can run for ever on a hostile one.
   // Killing a process covers every such input. A worker thread does not: at its memory limit, V8 can abort
   // the whole program.
@@ -45,10 +70,17 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
       const exceeded = () => reject(new Error(SCAN_LIMIT_MESSAGE));
       timer = setTimeout(exceeded, deadlineMs);
       child.on('error', reject);
-      child.on('message', (message: { workspaces: Workspaces } | { error: Error } | { read: string }) => {
+      child.on('message', (message: { workspaces: WorkspaceScanResult } | { error: Error } | { read: string }) => {
         if ('error' in message) reject(message.error);
-        else if ('workspaces' in message) resolveScan(message.workspaces);
-        else readMetadataFile(message.read).then((source) => child.send({ source })).catch(reject);
+        else if ('workspaces' in message) {
+          const { unnamedYarnCatalog, ...workspaces } = message.workspaces;
+          if (unnamedYarnCatalog) Object.defineProperty(workspaces.catalogs, yarnCatalog, { value: unnamedYarnCatalog });
+          resolveScan(workspaces);
+        } else {
+          readMember(message.read).then((source) => {
+            if (child.connected) child.send({ source });
+          }).catch(reject);
+        }
       });
       // Node exits with 1 when the script cannot load. V8 aborts at the memory limit.
       child.once('exit', (code) => code === 1 ? reject(new Error('Workspace discovery could not start')) : exceeded());
@@ -61,7 +93,8 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
   }
 }
 
-export function resolveCatalogSpec(catalogs: Catalogs, name: string, dependency: string): string | undefined {
-  const catalog = Object.hasOwn(catalogs, name) ? catalogs[name] : undefined;
+export function resolveCatalogSpec(catalogs: Catalogs, name: string, dependency: string, unnamed = false): string | undefined {
+  const key = unnamed && Object.hasOwn(catalogs, yarnCatalog) ? yarnCatalog : name;
+  const catalog = Object.hasOwn(catalogs, key) ? catalogs[key] : undefined;
   return catalog && Object.hasOwn(catalog, dependency) ? catalog[dependency] : undefined;
 }
