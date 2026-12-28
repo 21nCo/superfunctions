@@ -19,11 +19,10 @@ interface UIFnFocusableItem extends UIFnFocusableTarget {
 
 export interface UIFnItemFocus {
   readonly key: string;
-  /** The item took native focus, or there is no DOM focus to read. */
-  readonly taken: boolean;
   owned(): boolean;
   blurred(event: UIFnPartEvent | undefined): void;
-  restore(): void;
+  /** Whether the item now has focus, or there is no DOM focus to read. */
+  restore(): boolean;
 }
 
 interface UIFnFocusableCurrentTarget {
@@ -74,21 +73,14 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
     /** Moves native focus to the item part with this id and key. */
     focus(id: string, key: string): UIFnItemFocus {
       let item = find(id, key);
+      const taken = () => root?.activeElement === undefined || root.activeElement === item;
       const replaced = () => item?.isConnected === false
         && (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body);
-      const restore = () => {
-        if (!replaced()) return;
-        const replacement = find(id, key);
-        if (!replacement) return;
-        item = replacement;
-        item.focus?.();
-      };
       item?.focus?.();
       // With no DOM focus to read, the headless request still owns its logical focus.
-      const owned = () => root?.activeElement === undefined || root.activeElement === item || replaced();
+      const owned = () => taken() || replaced();
       return {
         key,
-        get taken() { return root?.activeElement === undefined || root.activeElement === item; },
         owned,
         blurred(event) {
           // Removing the item can fire blur before the node disconnects. Check after the DOM update to distinguish that
@@ -96,7 +88,13 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
           if (event?.relatedTarget || item?.isConnected === false) item = undefined;
           else queueMicrotask(() => { if (!owned()) item = undefined; });
         },
-        restore,
+        restore() {
+          if (replaced()) {
+            item = find(id, key) ?? item;
+            item?.focus?.();
+          }
+          return taken();
+        },
       };
     },
   };

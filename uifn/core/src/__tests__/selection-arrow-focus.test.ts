@@ -336,7 +336,7 @@ it('finds a replacement by id in the original shadow root after the event target
     const radio = '<button id="banana" data-value="custom-banana">Banana</button>';
     root.innerHTML = '<button>Apple</button>' + radio;
     const focus = getUIFnItemTargets({ type: 'keydown', currentTarget: root.firstElementChild }).focus('banana', 'banana');
-    expect(focus.taken).toBe(true);
+    expect(focus.restore()).toBe(true);
 
     root.innerHTML = radio;
     focus.restore();

@@ -408,7 +408,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let torndown = false;
   // Focus can outlive the selection request, and Home and End move it without asking for a value.
   let radioFocus: UIFnItemFocus | undefined;
-  let arrowRequests: Map<string, number> | undefined;
+  let arrowRequests: string[] = [];
   const currentFilter = (): UIFnSelectionFilter | undefined => {
     // Once torn down nothing is shown, without reading the live filter or building a locale matcher.
     if (torndown) return matchNothing;
@@ -573,11 +573,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (controlled) {
         partial.requestedValue = nextValue;
         partial.pendingSequence = state.pendingSequence + 1;
-        if (arrow) {
-          const requests = arrowRequests ??= new Map();
-          const key = nextKeys[0]!;
-          requests.set(key, (requests.get(key) ?? 0) + 1);
-        } else arrowRequests = undefined;
+        if (arrow) arrowRequests.push(nextKeys[0]!);
+        else arrowRequests = [];
       } else {
         partial.selectedKeys = nextKeys;
         partial.requestedValue = undefined;
@@ -622,23 +619,19 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   const radioRef = (element: unknown) => { if (element) restoreRadio(radioFocus); };
 
   // Capture focus before publishing a supplied value, since subscribers can replace the focused radio.
-  const settleSelection = (selectedKeys: readonly string[], sequence: number, syncSequence?: number) => {
-    const focus = ownedRadio();
+  const settleSelection = (selectedKeys: readonly string[], sequence: number, keepOlder: boolean) => {
     // Only a matching older request can explain a different unsequenced answer.
     const key = selectedKeys[0]!;
-    const older = focus && syncSequence === undefined && key !== getQueuedState().requestedValue
-      && arrowRequests?.get(key);
-    if (!older) arrowRequests = undefined;
-    else if (older === 1) arrowRequests!.delete(key);
-    else arrowRequests!.set(key, older - 1);
+    const state = getQueuedState();
+    const older = keepOlder && key !== state.requestedValue ? arrowRequests.indexOf(key) : -1;
+    if (older < 0) arrowRequests = [];
+    else arrowRequests.splice(older, 1);
     return {
-      focus,
-      settled: {
-        selectedKeys,
-        lastErrorCode: null,
-        lastError: null,
-        ...(older ? {} : { requestedValue: undefined, settledSequence: sequence }),
-      },
+      selectedKeys,
+      lastErrorCode: null,
+      lastError: null,
+      requestedValue: older < 0 ? undefined : state.requestedValue,
+      settledSequence: older < 0 ? sequence : state.settledSequence,
     };
   };
 
@@ -649,9 +642,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       patch({ staleSyncCount: state.staleSyncCount + 1, lastErrorCode: 'UIFN_CONTROLLED_UPDATE_STALE' });
       return;
     }
-    const nextKeys = controlled ? normalizeSelectionValue(value, mode) : validKeys(normalizeSelectionValue(value, mode));
-    const { settled, focus } = settleSelection(nextKeys, sequence, syncSequence);
-    patch(settled);
+    const keys = normalizeSelectionValue(value, mode);
+    const focus = ownedRadio();
+    patch(settleSelection(controlled ? keys : validKeys(keys), sequence, !!focus && syncSequence === undefined));
     restoreRadio(focus);
   };
 
@@ -688,10 +681,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     let repaired = validKeys(state.selectedKeys);
     if (!state.nullable && repaired.length === 0 && enabledKeys().length > 0) repaired = Object.freeze([enabledKeys()[0]!]);
     const selection = suppliedSelection(supplied);
+    const focus = ownedRadio();
+    const highlight = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
     if (selection) {
       const queued = getQueuedState();
-      const highlight = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
-      const { settled, focus } = settleSelection(selection.keys, selection.sequence, supplied?.syncSequence);
+      const settled = settleSelection(selection.keys, selection.sequence, !!focus && supplied?.syncSequence === undefined);
       const accepted = materialize({ ...queued, ...settled, nullable: selection.nullable, ...highlight });
       if (torndown) return false;
       // The app's filter ran once more for that state. A request it made is newer: it stays, and update() then syncs the
@@ -704,14 +698,13 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       restoreRadio(focus);
       return true;
     }
-    const focus = ownedRadio();
     if (controlled && !equalKeys(repaired, state.selectedKeys)) {
       const requested = selectionValue(repaired, mode);
-      arrowRequests = undefined;
-      patch({ focusedItem: repairedFocus, highlightedItem: repairedFocus, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
+      arrowRequests = [];
+      patch({ ...highlight, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
       if (!torndown) inputs.onValueChange?.(requested);
     } else {
-      patch({ selectedKeys: repaired, focusedItem: repairedFocus, highlightedItem: repairedFocus });
+      patch({ ...highlight, selectedKeys: repaired });
     }
     restoreRadio(focus);
     return false;
@@ -1059,7 +1052,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const changed = !equalKeys(state.selectedKeys, resetKeys) || state.indeterminate !== indeterminate;
       if (controlled) {
         const requested = selectionValue(resetKeys, mode);
-        arrowRequests = undefined;
+        arrowRequests = [];
         patch({ requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
         // A subscriber can destroy the controller on that request; the reset then stops.
         if (torndown) return;
@@ -1119,8 +1112,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const focus = targets.focus(ids.item(itemPart, next), next);
     if (radio && reached(next)) {
       // A focus handler can replace the button during focus(), or change the group before it returns.
-      focus.restore();
-      if (!focus.taken || !reached(next)) return true;
+      if (!focus.restore() || !reached(next)) return true;
       radioFocus = focus;
       if (arrow && !getQueuedState().readOnly
         && requestSelection(selectRequest(next), 'select', undefined, true)
@@ -1356,7 +1348,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       role: part === 'itemControl' ? (config.itemRole === 'checkbox' ? 'checkbox' : 'radio') : config.itemRole,
       tabIndex: !listOptions && state.focusedItem === key ? 0 : -1,
       disabled: state.disabled || itemDisabled,
-      ref: config.itemRole === 'radio' && key === radioFocus?.key ? radioRef : undefined,
+      ref: key === radioFocus?.key ? radioRef : undefined,
       aria: {
         selected: config.selectionAria === 'selected' ? selected : undefined,
         checked: config.selectionAria === 'checked'
