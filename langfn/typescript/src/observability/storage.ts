@@ -2,7 +2,7 @@ import { Adapter, WhereClause } from "@superfunctions/db";
 
 import { TraceNotFoundError, ValidationError } from "../core/errors.js";
 import { Cost, TokenUsage, TraceScope } from "../core/types.js";
-import { secureSha256Hex } from "../utils/random.js";
+import { secureRandomUUID, secureSha256Hex } from "../utils/random.js";
 
 export interface TraceRecord extends TraceScope {
   traceId: string;
@@ -42,13 +42,21 @@ export interface FeedbackRecord extends TraceScope {
   createdAt?: number;
 }
 
+export interface TraceStorageOptions {
+  /** Generate an ID for feedback without a client key. Enable this with getSchema() tables. */
+  feedbackIds?: boolean;
+}
+
 export class TraceStorage {
   readonly supportsScope = true;
   private readonly traceTableName = "langfn_traces";
   private readonly spanTableName = "langfn_trace_spans";
   private readonly feedbackTableName = "langfn_trace_feedback";
+  private readonly feedbackIds: boolean;
 
-  constructor(private readonly db: Adapter) {}
+  constructor(private readonly db: Adapter, { feedbackIds = false }: TraceStorageOptions = {}) {
+    this.feedbackIds = feedbackIds;
+  }
 
   async save(trace: TraceRecord): Promise<void> {
     await this.saveTrace(trace);
@@ -114,11 +122,12 @@ export class TraceStorage {
       });
     }
 
+    const data = this.feedbackIds ? { ...record, id: `feedback_${secureRandomUUID()}` } : record;
     await this.db.create({
       model: this.feedbackTableName,
-      data: record
+      data
     });
-    return record;
+    return data;
   }
 
   async listFeedback(traceId: string): Promise<FeedbackRecord[]> {

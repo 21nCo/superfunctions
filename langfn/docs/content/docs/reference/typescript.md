@@ -44,5 +44,22 @@ console.log(response.content);
 
 See [Provider compatibility](/docs/reference/compatibility) for first-party provider support across completion, chat, streaming, tools, embeddings, and evaluation.
 
-CLI schema discovery is not supported: this package does not export the shared
-`getSchema` contract. Hosts must provision adapter tables explicitly.
+Starting with LangFn 0.3.0, the root export `getSchema()` returns `{ version: 1, schemas }` without a database or environment configuration.
+Use the result in your app's migration configuration to provision tables. Existing apps with their own tables
+can keep their current setup.
+
+```typescript
+import { getSchema } from "langfn";
+
+export const langStorageSchema = getSchema({ include: ["traces", "prompts"] });
+```
+
+| Part | Storage class | Tables |
+| --- | --- | --- |
+| `traces` | `TraceStorage` | `langfn_traces`, `langfn_trace_spans`, `langfn_trace_feedback` |
+| `prompts` | `PromptRegistry` | `langfn_prompts` |
+| `cache` | `ResponseCache` | `langfn_cache` |
+| `documents` | `DbVectorStore` | `langfn_documents` |
+
+Omit `include` for all six tables. Pass your adapter as the first argument to each storage class.
+Times use milliseconds, except `ResponseCache`, which uses seconds.

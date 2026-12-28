@@ -262,6 +262,8 @@ The adapter can produce a manifest and serve supported transports. Treat model a
 
 `DbVectorStore` defaults to `mode: "reference"`, an application-side scan that pages through at most `maxScan` (512) rows and reranks them in process. That default is not a production retrieval backend. For production use, construct it with `mode: "production"` and an `indexedSearch` callback backed by adapter-native vector search, or use the MemoryFn bridge; in production mode a store without `indexedSearch` throws `NonProductionBackendError` on search.
 
+To provision the reference store's document table, add `getSchema({ include: ["documents"] })` from `langfn` to your app's migration configuration. Pass the configured database adapter as the first argument to `DbVectorStore`. The schema stores embeddings as JSON. An indexed search backend supplies its own vector index.
+
 OpenAI is the only first-party embeddings adapter. The bridge calls an injected `search(query, { k, filter })` or `retrieve(query, options)` interface; it does not directly implement MemoryFn’s `{ q, tenantId, containerTags }` search contract. Supply a host adapter that maps the query/options, injects trusted tenant and container-tag scope, and converts results to LangFn documents. The bridge itself neither passes nor enforces that authorization scope. Keep application authorization and deletion state at the host boundary, and do not treat retrieval tags as membership authority.
 
 Inspect [memory exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/memory/index.ts) and [RAG exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/rag/index.ts) before selecting an adapter. LangFn doesn't create adapter tables for you; create them in your own migrations.
@@ -346,6 +348,8 @@ for await (const event of model.stream({
 `langfn/observability` exports tracer, storage, cost meter, exporter, redaction, and span contracts. `langfn/evaluation` exports datasets, metrics, and evaluator helpers. Use them to measure configured model behavior and keep trace data scoped to the trusted tenant and actor. `Evaluator.evaluate()` calls `lang.complete(item.input)` without request metadata, so traces recorded during an evaluation run carry no tenant or user scope; treat them as local, unowned measurements and keep them out of scoped HTTP trace views.
 
 `TraceStorage.saveFeedback` normalizes top-level tenant/user fields or nested `scope` and rejects conflicts. `LangFn.feedback()` accepts nested `scope` only; HTTP `/feedback` derives scope from the authenticated actor and does not accept caller-supplied tenant/user scope. Cached completions create a fresh scoped trace, so feedback can refer to each returned trace ID. For SQL-backed custom trace stores, include tenant and user columns and query predicates. A local evaluator result only describes the frozen dataset, model, prompt, context, and budget used for that run.
+
+Provision the trace, span, and feedback tables with `getSchema({ include: ["traces"] })` from `langfn`, then use `new TraceStorage(db, { feedbackIds: true })`. The option generates an ID for every feedback row without a client key. Keyed feedback retains its stable ID and retry behavior. Leave the option off to keep the existing behavior with custom tables that generate their own IDs. Trace IDs must be unique across tenants within a table. Use custom tables if tenant scopes must be able to share a trace ID. A span is identified within its trace by the pair `(traceId, spanId)`.
 
 [Operations and limits](/docs/operations-and-limits) details HTTP scope and trace-store requirements. See [observability exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/observability/index.ts) and [evaluation exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/evaluation/index.ts) for integration APIs.
 
@@ -559,8 +563,25 @@ console.log(response.content);
 
 See [Provider compatibility](/docs/reference/compatibility) for first-party provider support across completion, chat, streaming, tools, embeddings, and evaluation.
 
-CLI schema discovery is not supported: this package does not export the shared
-`getSchema` contract. Hosts must provision adapter tables explicitly.
+Starting with LangFn 0.3.0, the root export `getSchema()` returns `{ version: 1, schemas }` without a database or environment configuration.
+Use the result in your app's migration configuration to provision tables. Existing apps with their own tables
+can keep their current setup.
+
+```typescript
+import { getSchema } from "langfn";
+
+export const langStorageSchema = getSchema({ include: ["traces", "prompts"] });
+```
+
+| Part | Storage class | Tables |
+| --- | --- | --- |
+| `traces` | `TraceStorage` | `langfn_traces`, `langfn_trace_spans`, `langfn_trace_feedback` |
+| `prompts` | `PromptRegistry` | `langfn_prompts` |
+| `cache` | `ResponseCache` | `langfn_cache` |
+| `documents` | `DbVectorStore` | `langfn_documents` |
+
+Omit `include` for all six tables. Pass your adapter as the first argument to each storage class.
+Times use milliseconds, except `ResponseCache`, which uses seconds.
 
 ---
 

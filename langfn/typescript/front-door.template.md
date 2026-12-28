@@ -93,8 +93,23 @@ import { ReActAgent } from "langfn/agents";
 See [COMPATIBILITY.md](../COMPATIBILITY.md) for first-party provider support across completion, chat, streaming, tools,
 embeddings, and evaluation.
 
-CLI schema discovery is not supported: this package does not export the shared `getSchema` contract. Hosts must
-provision adapter tables explicitly.
+Import `getSchema()` to describe the tables for the optional `TraceStorage`, `PromptRegistry`, `ResponseCache`,
+and `DbVectorStore` helpers. It returns `{ version, schemas }` without a database. Pass the result to your
+app's migration setup and use `include` to choose only the storage you use.
+
+```typescript
+import { getSchema } from "langfn";
+import { TraceStorage } from "langfn/observability";
+
+export const traceSchema = getSchema({ include: ["traces"] });
+// After provisioning the tables and creating your adapter:
+const traceStorage = new TraceStorage(db, { feedbackIds: true });
+```
+
+Omit `include` for all six tables. The available parts are `traces`, `prompts`, `cache`, and `documents`.
+The host provisions the tables and passes its adapter as the first constructor argument. Enable `feedbackIds`
+for the published trace schema. Apps with their own tables can keep their current setup. Trace IDs must be
+unique across tenants within a table.
 
 ## Documentation
 

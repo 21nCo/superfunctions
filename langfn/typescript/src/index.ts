@@ -5,6 +5,7 @@ export * from "./http/index.js";
 export * from "./models/base.js";
 export * from "./tools/base.js";
 export * from "./orchestration/chain.js";
+export * from "./schema.js";
 
 // Re-export common sub-modules
 export * as orchestration from "./orchestration/index.js";

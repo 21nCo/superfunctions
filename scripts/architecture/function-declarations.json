@@ -48,8 +48,7 @@
     "hostfn": { "outside": "No server and no tables: a deployment CLI." },
     "iconfn": { "outside": "No server and no tables: icons." },
     "langfn": {
-      "schema": { "module": "langfn", "export": "getSchema" },
-      "exception": { "issue": "LANG-11", "missing": "the storage classes use tables without a getSchema()" }
+      "schema": { "module": "langfn", "export": "getSchema" }
     },
     "logfn": { "outside": "No server and no tables: a logging library." },
     "mailfn": {
