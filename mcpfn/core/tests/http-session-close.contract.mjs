@@ -30,10 +30,10 @@ class WebStandardStreamableHTTPServerTransport {
     return new Response(null, { headers: { "mcp-session-id": this.sessionId } });
   }
 
+  // Counts every call, also one that has nothing left to close.
   async close() {
-    if (this.closeCount) return;
     this.closeCount += 1;
-    this.onclose?.();
+    if (this.closeCount === 1) this.onclose?.();
   }
 }
 
@@ -144,6 +144,60 @@ for (const skip of [false, true]) {
     assert.equal((await initialize()).status, 200);
   });
 }
+
+for (const skip of [false, true]) {
+  for (const reject of [false, true]) {
+    test(`own close unbinds a substitute that never reports closure (skipping wrapper: ${skip}, rejecting: ${reject})`, async (t) => {
+      const closeError = new Error("substitute close failed");
+      let first;
+      let owned;
+      let notified = 0;
+      const { server, closed, initialize } = await setup((child) => {
+        if (first) return;
+        first = child;
+        if (skip) child.protocol.close = async () => {};
+        wrapConnect(child, (transport) => {
+          owned = transport;
+          return { onclose: () => { notified += 1; }, async close() { if (reject) throw closeError; } };
+        });
+      });
+      t.after(() => server.close());
+      assert.equal((await initialize()).status, 200);
+      if (reject && !skip) await assert.rejects(first.close(), (error) => error === closeError);
+      else await first.close();
+      await new Promise(setImmediate);
+      assert.equal(owned.closeCount, 1);
+      assert.equal(first.protocol.transport, undefined);
+      assert.equal(notified, 1);
+      assert.deepEqual(closed, ["session-1"]);
+      assert.equal((await initialize()).status, 200);
+    });
+  }
+}
+
+test("a host close before the transport is bound does not stop the session's own close", async (t) => {
+  let first;
+  let owned;
+  const { server, closed, initialize } = await setup((child) => {
+    if (first) return;
+    first = child;
+    wrapConnect(child, async (transport) => {
+      owned = transport;
+      // This close comes before the binding, so it does not count.
+      await transport.close();
+      transport.closeCount = 0;
+      return transport;
+    });
+  });
+  t.after(() => server.close());
+  assert.equal((await initialize()).status, 200);
+  await first.close();
+  await new Promise(setImmediate);
+  assert.equal(owned.closeCount, 1);
+  assert.equal(first.protocol.transport, undefined);
+  assert.deepEqual(closed, ["session-1"]);
+  assert.equal((await initialize()).status, 200);
+});
 
 test("a delayed fallback close does not free the slot before the HTTP transport closes", async (t) => {
   const resume = Promise.withResolvers();

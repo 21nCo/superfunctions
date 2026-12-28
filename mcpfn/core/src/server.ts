@@ -1526,7 +1526,7 @@ export class McpFnServer<TContext = undefined> {
       };
       let teardownFinished = false;
       let wasBound = false;
-      let transportClosed = false;
+      let ownedClose: Promise<void> | undefined;
       let closingTransport: Transport | undefined;
       const closeTransportAfterTeardown = () => {
         const bound = requestServer.protocol.transport;
@@ -1537,10 +1537,16 @@ export class McpFnServer<TContext = undefined> {
         // The SDK can be bound to a transport supplied by the host's connect wrapper.
         if (bound && bound !== closingTransport) {
           closingTransport = bound;
-          void (async () => bound.close())().catch(() => undefined);
+          void (async () => bound.close())().catch(() => undefined).then(() => {
+            if (requestServer.protocol.transport !== bound) return;
+            // It never reported closure, so report it here to end the binding.
+            const reportClosed = bound.onclose;
+            bound.onclose = undefined;
+            reportClosed?.();
+          }).catch(() => undefined);
         }
         // A host transport can report closure, or wait, without closing this one.
-        if (wasBound && !transportClosed) void closeTransport().catch(() => undefined);
+        if (wasBound && !ownedClose) void closeTransport().catch(() => undefined);
       };
       const close = () => {
         if (closing) return closing;
@@ -1625,9 +1631,17 @@ export class McpFnServer<TContext = undefined> {
         onsessionclosed: stopSession,
       });
       const closeSdkTransport = transport.close.bind(transport);
-      const closeTransport = async () => {
-        transportClosed = true;
-        await closeSdkTransport();
+      const closeTransport = () => {
+        if (requestServer.protocol.transport) wasBound = true;
+        // The SDK can still bind a transport that was closed before.
+        if (!wasBound) return closeSdkTransport();
+        if (!ownedClose) {
+          // Set before the SDK reports closure, which can call this again.
+          let settle!: (result: Promise<void>) => void;
+          ownedClose = new Promise((resolve) => { settle = resolve; });
+          settle(closeSdkTransport());
+        }
+        return ownedClose;
       };
       // Host code can replace this method, but not the one the cleanup calls.
       transport.close = closeTransport;
