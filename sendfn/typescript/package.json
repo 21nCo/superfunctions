@@ -128,7 +128,7 @@
   },
   "dependencies": {
     "@superfunctions/delivery": "0.1.1",
-    "@superfunctions/http": "0.3.1",
+    "@superfunctions/http": "0.3.2",
     "uuid": "^11.1.1"
   },
   "peerDependencies": {
