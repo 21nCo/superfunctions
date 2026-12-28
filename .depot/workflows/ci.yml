@@ -146,8 +146,7 @@ jobs:
       - name: Verify next sync notifier workflow
         run: node --test scripts/notify-next-sync-workflow.test.mjs
 
-      # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to
-      # dev/next/main (which the release CI gate reads), the nightly run and manual runs plan every job.
+      # Every run of Plan names a new set of completion reports, so reports made for an earlier Plan never count.
       - name: Set the completion report ID
         id: report-set
         run: node -e 'console.log("id=" + crypto.randomUUID())' >> "$GITHUB_OUTPUT"
@@ -171,6 +170,8 @@ jobs:
           PASSED_BEFORE: ${{ steps.passed.outputs.cache-hit }}
         run: node scripts/depot-release-ci.mjs decide
 
+      # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to
+      # dev/next/main (which the release CI gate reads), the nightly run and manual runs plan every job.
       - name: Build CI plan
         id: plan
         env:
@@ -192,8 +193,8 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJson(needs.plan.outputs.js_parts) }}
-    # The last step of a part writes the output named after that part, so an output that is there means the part ran to its
-    # end. Every part id Plan can write is listed here; JavaScript below is red for a part that is not.
+    # GitHub can report a matrix as success although it cancelled a machine that never got a runner. So the last step of
+    # each part uploads a completion report, and JavaScript below is red unless the reports are exactly the parts of Plan.
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
     # enabled by the runner: a push run must run every task on its own commit.
     env:
@@ -378,7 +379,8 @@ jobs:
           (steps.uifn-canvas.outcome == 'failure' || steps.reviewfn-contracts.outcome == 'failure')
         run: exit 1
 
-      # Report completion only after all checks have succeeded.
+      # Keep these two steps last, the upload at the very end, both without a condition: they run only when every step
+      # before them passed.
       - name: Write the completion report
         env:
           PART_ID: ${{ matrix.part.id }}
@@ -642,7 +644,8 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.plan.outputs.python_matrix) }}
-    # As with JavaScript, the last step reports completion under its own id. Keep the outputs in Plan's path order.
+    # As with JavaScript, the last step of each package uploads its completion report, and Python below compares the
+    # reports with the packages of Plan.
     env:
       TURBO_CACHE: local:rw
     steps:
@@ -706,7 +709,8 @@ jobs:
             "$floors_python" -I -m pytest tests
           done
 
-      # Report completion only after all checks have succeeded.
+      # Keep these two steps last, the upload at the very end, both without a condition: they run only when every step
+      # before them passed.
       - name: Write the completion report
         env:
           PART_ID: ${{ matrix.package.id }}
