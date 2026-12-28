@@ -84,7 +84,8 @@ async function workspaceDirectories(root, patterns, pnpm) {
       continue;
     }
     // npm cancels earlier exclusions against the written declaration, before
-    // converting backslashes to separators for the filesystem glob.
+    // converting backslashes to separators for the filesystem glob. Removing an
+    // entry skips the next one, exactly as npm's own loop does.
     for (const [index, { declaration }] of excludes.entries()) {
       if (declaration?.match(directory)) excludes.splice(index, 1);
     }

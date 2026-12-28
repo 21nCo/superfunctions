@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, writeFi
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { classifySpec, readDependencies, readLocalWorktreeLock } from '../deps.js';
 import { createRegistryClient } from '../registry.js';
 import { readWorkspaces, scanWorkspaces } from '../workspaces.js';
@@ -107,6 +107,8 @@ describe('workspaces', () => {
   it.each([
     { workspaces: ['packages/*', '!packages/app', 'packages/app'], members: ['app', 'sibling'] },
     { workspaces: ['packages/*', '!packages/*', 'packages/app'], members: ['app', 'sibling'] },
+    // npm skips the exclusion after one that it cancels, so the second one here still applies.
+    { workspaces: ['packages/*', '!packages/app', '!packages/app*', 'packages/app'], members: ['sibling'] },
     { workspaces: ['!packages/app', 'packages/*'], members: ['sibling'] },
     { workspaces: ['packages/*', '!packages/app', 'packages/**'], members: ['sibling'] },
     { workspaces: ['!!packages/app'], members: ['app'] },
@@ -350,10 +352,10 @@ catalogs:\n${lines(30_000, (index) => `  catalog-${index}: { <<: *base }`)}\n`);
     await fixture(`${'a'.repeat(200)}/package.json`, '{}');
     let ticks = 0;
     const timer = setInterval(() => ticks++, 20);
-    const scan = scanWorkspaces(cwd, deadlineMs);
+    onTestFinished(() => clearInterval(timer));
+    const ended = expect(scanWorkspaces(cwd, deadlineMs)).rejects.toThrow(limitMessage);
     await vi.waitFor(() => expect(processes()).toBe(before + 1));
-    await expect(scan).rejects.toThrow(limitMessage);
-    clearInterval(timer);
+    await ended;
     expect(ticks).toBeGreaterThan(10);
     await vi.waitFor(() => expect(processes()).toBe(before));
   });
@@ -384,6 +386,7 @@ catalogs:\n${lines(30_000, (index) => `  catalog-${index}: { <<: *base }`)}\n`);
 
   it('ends a busy scan whose caller is gone', async () => {
     const child = fork(fileURLToPath(new URL('../workspace-scan.mjs', import.meta.url)), { serialization: 'advanced' });
+    onTestFinished(() => void child.kill('SIGKILL'));
     const exited = once(child, 'exit');
     // Once it answers, the process listens and cannot miss the next message.
     child.send({ root: cwd, deadlineMs: 60_000 });
@@ -516,6 +519,9 @@ describe('registry', () => {
     const key = createHash('sha256').update(distTagsEndpoint).digest('hex');
     await fixture(`node_modules/.cache/superfunctions/${key}.json`,
       JSON.stringify({ savedAt: Date.now(), data: { latest: '6.6.6' } }));
+    const previous = process.cwd();
+    onTestFinished(() => process.chdir(previous));
+    process.chdir(cwd);
     const fetcher = vi.fn<typeof fetch>(async () => Response.json(tags));
     const offline = createRegistryClient({ registry, fetch: fetcher, offline: true });
     await expect(offline.getDistTags('@authfn/core')).resolves.toMatchObject({ ok: false, error: { code: 'offline' } });
