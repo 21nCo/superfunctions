@@ -1,6 +1,6 @@
 import type { Diagnostic } from "../diagnostics.js";
 import { classifyRunnerError } from "../errors.js";
-import { ancestorFlags, optionOverwritesCommandMember, parsedGlobals, runnerOptionsFor, type OpenApiProgram } from "../openapi/generate.js";
+import { ancestorFlags, helpSpellings, optionOverwritesCommandMember, parsedGlobals, runnerOptionsFor, type OpenApiProgram } from "../openapi/generate.js";
 import { parseJsonDocument, readJsonArgument, type BodyInput } from "../openapi/body.js";
 import { isObject } from "../openapi/params.js";
 import { terminalSafe } from "../openapi/problems.js";
@@ -323,6 +323,7 @@ export function commandsFromMcpRegistry<TProgram extends McpProgram>(
   const include = options.include ?? (() => true);
   const naming = options.naming ?? ((tool: McpToolLike) => kebabCase(tool.name));
   const claimed = ancestorFlags(options.program);
+  for (const flag of helpSpellings(options.program).flags) claimed.add(flag);
   const plans = registry
     .listTools()
     .filter((tool) => include(tool))

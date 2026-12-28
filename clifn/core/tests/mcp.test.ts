@@ -167,6 +167,19 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     expect(program.commands).toEqual([]);
   });
 
+  it("keeps inherited help spellings available when a tool property has the same name", async () => {
+    const h = harness({
+      tools: [{
+        ...DELETE,
+        inputSchema: { type: "object", properties: { usage: { type: "string" } }, required: ["usage"] },
+      }],
+      configure: (program) => { program.helpOption("-h, --usage"); },
+    });
+    expect(await h.refused("delete-item", "--usage")).toBe("commander.helpDisplayed");
+    expect(await h.run("delete-item", "--input", '{"usage":"sample"}')).toBe(0);
+    expect(h.calls).toEqual([{ name: "delete_item", args: { usage: "sample" } }]);
+  });
+
   it("keeps tool properties from overwriting command members", async () => {
     const h = harness({
       tools: [{
