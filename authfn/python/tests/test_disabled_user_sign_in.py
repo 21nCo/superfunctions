@@ -11,13 +11,14 @@ from .test_two_factor import TEST_2FA_KEY, _generate_totp
 # Test support makes the workspace Python packages importable from the repo root.
 from authfn import (
     AuthFnConfig,
+    ConfigError,
+    EmailOtpPluginConfig,
+    EmailOtpService,
     authfn_email_otp_plugin,
     authfn_password_plugin,
     authfn_two_factor_plugin,
     create_authfn,
 )
-from authfn.errors import ConfigError
-from authfn.plugins.email_otp import EmailOtpPluginConfig, EmailOtpService
 from authfn.plugins.two_factor import TwoFactorPluginConfig, TwoFactorService
 
 EMAIL = "disabled-user@example.com"
