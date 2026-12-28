@@ -81,7 +81,7 @@ async function open({ revisions = true, search = true }: { revisions?: boolean; 
   };
   const updates = () => updateIndices.mock.calls.map(([params]) => params);
   const find = (query: string) => memory.search({ resource, query });
-  return { db, events, find, logger, mutate, seed, transact, updateIndices, updates };
+  return { db, events, find, logger, mutate, seed, transact, updateIndices, updates, index: memory.updateIndices };
 }
 
 describe("transact search index updates", () => {
@@ -174,6 +174,19 @@ describe("transact search index updates", () => {
     await expect(find("Missed")).resolves.toEqual(["task"]);
   });
 
+  it.each([true, false])("does not index a different record on replay (atomic: %s)", async (atomic) => {
+    const { seed, transact, updateIndices } = await open();
+    await seed("unrelated");
+    const step = { id: "task", operation: "insert", title: "Original", mutationId: "insert-task" };
+    expect((await transact([step], atomic)).body.result.ok).toBe(true);
+    updateIndices.mockClear();
+
+    const { body } = await transact([{ ...step, id: "unrelated" }], atomic);
+
+    expect(body.result.results[0]).toMatchObject({ ok: true, deduped: true, affectedIds: ["task"] });
+    expect(updateIndices).not.toHaveBeenCalled();
+  });
+
   it("logs a provider failure and leaves the response unchanged", async () => {
     const steps = [
       { id: "one", operation: "insert", title: "One", mutationId: "insert-one" },
@@ -203,33 +216,51 @@ describe("transact search index updates", () => {
   });
 
   describe("without revisions", () => {
-    it("sends the final stored rows unversioned and skips replayed steps", async () => {
+    it("uses internal revisions for search without exposing them in mutation results", async () => {
       const { mutate, transact, updateIndices, updates } = await open({ revisions: false });
       const steps = [
         { id: "kept", operation: "insert", title: "First", mutationId: "insert-kept" },
         { id: "kept", operation: "merge", title: "Second", mutationId: "merge-kept" },
       ];
-      expect((await transact(steps)).body.result.ok).toBe(true);
+      const { body } = await transact(steps);
+      expect(body.result.ok).toBe(true);
+      for (const result of body.result.results) expect(result).not.toHaveProperty("rev");
       expect(updates()).toHaveLength(1);
-      expect(updates()[0]).toMatchObject({ operation: "upsert", records: [{ id: "kept", title: "Second" }] });
-      expect(updates()[0]).not.toHaveProperty("revisions");
+      expect(updates()[0]).toMatchObject({
+        operation: "upsert", records: [{ id: "kept", title: "Second" }], revisions: { kept: 2 },
+      });
+      expect(updates()[0]!.records[0]).not.toHaveProperty("revision");
 
       await mutate({ id: "kept", operation: "delete" });
       updateIndices.mockClear();
       expect((await transact(steps)).body.result.ok).toBe(true);
-      expect(updateIndices).not.toHaveBeenCalled();
+      expect(updates()).toMatchObject([{ operation: "delete", records: [{ id: "kept" }], revisions: { kept: 3 } }]);
     });
 
-    it("sends a delete when the row is gone before the update reads it", async () => {
-      const { db, transact, updates } = await open({ revisions: false });
-      const transaction = db.transaction.bind(db);
-      vi.spyOn(db, "transaction").mockImplementationOnce(async (work, options) => {
-        const result = await transaction(work, options);
-        await db.delete({ model: resource, where: [{ field: "id", operator: "eq", value: "task" }], namespace: "datafn" });
-        return result;
+    it("keeps a newer app-indexed edit when a transact update arrives late", async () => {
+      const { find, index, mutate, transact, updateIndices } = await open({ revisions: false });
+      let started!: () => void;
+      const hasIndexUpdate = new Promise<void>((resolve) => { started = resolve; });
+      let release!: () => void;
+      const canIndex = new Promise<void>((resolve) => { release = resolve; });
+      updateIndices.mockImplementationOnce(async (params) => {
+        started();
+        await canIndex;
+        await index(params);
       });
-      expect((await transact([{ id: "task", operation: "insert", title: "Gone" }])).body.result.ok).toBe(true);
-      expect(updates()).toEqual([{ resource, operation: "delete", records: [{ id: "task", __ns: "datafn" }] }]);
+      const pending = transact([{ id: "task", operation: "insert", title: "Original" }]);
+      try {
+        await Promise.race([hasIndexUpdate, pending.then(() => { throw new Error("Expected a search update"); })]);
+        await mutate({ id: "task", operation: "merge", title: "Edited" });
+        await index({
+          resource, operation: "upsert", records: [{ id: "task", title: "Edited", __ns: "datafn" }], revisions: { task: 2 },
+        });
+      } finally {
+        release();
+        await pending;
+      }
+      await expect(find("Original")).resolves.toEqual([]);
+      await expect(find("Edited")).resolves.toEqual(["task"]);
     });
   });
 });
