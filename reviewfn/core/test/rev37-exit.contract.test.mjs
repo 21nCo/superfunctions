@@ -5,6 +5,7 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 import { sha256 } from "../src/canonical.ts";
+import { credentialForms, environmentCredential, namedCredential, plainDiagnostics } from "./fixtures/rev101-credentials.mjs";
 import { completedGateReceipt, memoryArtifactStore } from "./fixtures/rev37-gate-proof.mjs";
 import { trusted as policyFixtures } from "./fixtures/rev37-gates.mjs";
 
@@ -17,7 +18,7 @@ const {
   gateReceiptId,
 } = await import("../src/panel/gates.ts");
 const { runPanelGates } = await import("../src/panel/gate-runner.ts");
-const { redactArgv, redactDisplayText } = await import("../src/redaction.ts");
+const { collectRunSecrets, redactArgv, redactDisplayText, redactRetainedLog } = await import("../src/redaction.ts");
 
 const exitFixture = JSON.parse(
   readFileSync(new URL("./fixtures/rev37-exit-gates.json", import.meta.url), "utf8"),
@@ -1275,4 +1276,170 @@ test("text redaction masks whole headers whose names have an underscore prefix",
 test("text redaction masks flag values after an opening quote or bracket", () => {
   assert.equal(redactDisplayText("missing (--client-secret test-value) exit=1"), "missing (--client-secret [REDACTED] exit=1");
   assert.equal(redactDisplayText(String.raw`run [\"--oidc.client-secret\" test-value exit=1`), String.raw`run [\"--oidc.client-secret\" [REDACTED] exit=1`);
+});
+
+const credentialSurfaces = {
+  display: redactDisplayText,
+  command: (text, secrets, argv = [text]) => redactArgv(argv, secrets).join(" "),
+  retainedLog: redactRetainedLog,
+};
+const address = (credential, rest) => ["postgresql://" + credential, rest].join("@");
+const escapedValue = 'fixture-"quoted"/value\\with\nline';
+const lineForms = [
+  ["a quoted name with a nested assignment", '{"token":"password=x","pin":"9999"}', '{"token":[REDACTED]'],
+  ["a quoted name with a nested header", '{"credentials":"Cookie: sid=test-session","sid":"test-session"}', '{"credentials":[REDACTED]'],
+  ["a quoted name with a quote inside its value", '{"password":"test"private phrase","exit":1}', '{"password":[REDACTED]'],
+  ["a quoted name with an unquoted value", '{"password":test-private-value,"exit":1}', '{"password":[REDACTED]'],
+  ["a quoted name inside an encoded message", String.raw`{"message":"request failed {\"password\":\"test-value\"}"}`, String.raw`{"message":"request failed {\"password\":[REDACTED]`],
+  ["a single-quoted name", "{ 'secretKey' : 'test value', exit: 1 }", "{ 'secretKey' : [REDACTED]"],
+  ["an address without a host", `connect ${address("app:test-pass", "/orders?host=/x")} failed`, `connect ${address("app:[REDACTED]", "/orders?host=/x")} failed`],
+  ["an address password with at signs", `connect ${address("app:test@private@value", "db.example.test/orders")} failed`, `connect ${address("app:[REDACTED]", "db.example.test/orders")} failed`],
+  ["an address password with an apostrophe", `connect ${address("app:test'o-value", "db.example.test")} failed`, `connect ${address("app:[REDACTED]", "db.example.test")} failed`],
+  ["an address password with a slash", `connect ${address("app:test/private", "db.example.test")} failed`, `connect ${address("app:[REDACTED]", "db.example.test")} failed`],
+  ["an address password with an at sign and a slash", `connect ${address("app:test@private/value", "db.example.test/orders")} failed`, `connect ${address("app:[REDACTED]", "db.example.test/orders")} failed`],
+  ["an address password with angle brackets", `connect ${address("app:test<private>value", "db.example.test")} failed`, `connect ${address("app:[REDACTED]", "db.example.test")} failed`],
+  ["an address password that starts with an angle bracket", `connect ${address("alice:<test-private>", "db.example.test")} failed`, `connect ${address("alice:[REDACTED]", "db.example.test")} failed`],
+  ["an address with an email user", `connect ${address("test@example.test:test-pass", "db.example.test")} failed`, `connect ${address("test@example.test:[REDACTED]", "db.example.test")} failed`],
+  ["an assignment before a quote", 'size 5 " password=" my private value"', 'size 5 " password=[REDACTED]'],
+  ["a flag before a quote", 'size 5 " --password " my private value"', 'size 5 " --password [REDACTED]'],
+  ["a quoted flag inside a sentence", 'Expected "--passphrase" to be absent.', 'Expected "--passphrase" [REDACTED] be absent.'],
+  ["a header with an equals sign", "Cookie=theme=test-dark; session=test-session", "Cookie=[REDACTED]"],
+];
+const deeperLineForms = [
+  ["a nested object", '{\n  "credentials": {\n    "login": {\n      "value": "test-value"\n    }\n  },\n  "exit": 1\n}', '{\n  "credentials": [REDACTED]\n  },\n  "exit": 1\n}'],
+  ["a list", '  "token": [\r\n    "test-one",\r\n\r\n    "test-two"\r\n  ],\r\n  "exit": 1', '  "token": [REDACTED]\r\n  ],\r\n  "exit": 1'],
+  ["a list of objects", '"credentials": [{\n  "value": "test-value"\n}]', '"credentials": [REDACTED]\n}]'],
+  ["a value on the next line", '{\n  "password":\n    "test-value",\n  "exit": 1\n}', '{\n  "password":[REDACTED]\n  "exit": 1\n}'],
+  ["a second name at the end of the line", '{"token": "test-one", "password":\n  "test-two"\n}', '{"token": [REDACTED]\n}'],
+  ["an object that never closes", '"credentials": {\n\t"value": "test-value"\nfixture failed\n  detail', '"credentials": [REDACTED]\nfixture failed\n  detail'],
+  ["an object at the end of the text", '"credentials": {\n  "value": "test-value"\n', '"credentials": [REDACTED]\n'],
+  ["following lines of the same depth", '  "password":\n  "fixture failed"\n  "exit": 1', '  "password":\n  "fixture failed"\n  "exit": 1'],
+  ["an object with text after its bracket", '{"credentials": {"login":"test-value"\n{"message":"fixture failed"}\nnext line', '{"credentials": [REDACTED]\n{"message":"fixture failed"}\nnext line'],
+];
+const longDeeperLines = {
+  "many opening lines": ['"password": {\n'.repeat(12_000), 12_000],
+  "deeper opening lines": [Array.from({ length: 560 }, (_, depth) => " ".repeat(depth) + '"password": {\n').join(""), 1],
+  "deep indentation": [" ".repeat(80_000) + '"password": {\n' + " ".repeat(80_001) + '"test-value"\n', 1],
+  "many deeper lines": ['"password": {\n' + '  "test-value",\n'.repeat(10_000), 1],
+  "many empty lines": ['"password": {\n' + "\n".repeat(160_000), 1],
+};
+
+for (const [surface, redact] of Object.entries(credentialSurfaces)) {
+  test(`${surface} hides the shared credential forms and keeps plain diagnostics`, () => {
+    const secrets = [namedCredential, environmentCredential];
+    for (const { input, expected, commandExpected, argv } of credentialForms) {
+      assert.equal(redact(input, secrets, argv), surface === "command" ? commandExpected ?? expected : expected, input);
+    }
+    for (const input of plainDiagnostics) {
+      // Literal argv intentionally masks beyond newlines inside the same value argument.
+      if (surface !== "command" || !input.includes("\n")) assert.equal(redact(input, secrets), input);
+    }
+  });
+
+  for (const [name, input, expected] of [...lineForms, ...deeperLineForms]) {
+    test(`${surface} hides the value of ${name}`, () => assert.equal(redact(input, []), expected));
+  }
+
+  test(`${surface} keeps addresses without a password`, () => {
+    for (const text of ["http://localhost:4873/@fixture/package", "http://[::1]:4873/@fixture/package", "https://example.test:443/help",
+      "http://localhost:8080/a@b", "https://example.com/a:b@c", "https://example.com/?mail=a@b.example",
+      ...["<", ">"].map(end => ["https://example.com:8080", "mail", "b.example"].join(end).replace(`mail${end}`, "mail@"))]) {
+      assert.equal(redact(text, []), text);
+    }
+  });
+
+  test(`${surface} hides a known value that is repeated with JSON escapes`, () => {
+    const once = JSON.stringify({ message: `before ${escapedValue} after` });
+    const unicode = `before ${[...escapedValue].map(character => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0")).join("")} after`;
+    for (const text of [once, JSON.stringify({ message: once }), once.replaceAll("/", String.raw`\/`), unicode]) {
+      assert.match(redact(text, [escapedValue]), /before \[REDACTED\] after/);
+      assert.ok(!redact(text, [escapedValue]).includes("quoted"));
+    }
+  });
+
+  test(`${surface} hides a known value without special characters in plain and encoded text`, () => {
+    const plain = `before ${namedCredential} after`;
+    const once = JSON.stringify({ message: `"${plain}"` });
+    for (const text of [plain, once, JSON.stringify({ message: once })]) {
+      assert.equal(redact(text, [namedCredential]), text.replace(namedCredential, "[REDACTED]"));
+    }
+  });
+
+  for (const [ending, lines, tail] of [["a line continuation", 3_277, "docker run \\\n"], ["many backslashes", 6_600, "\\".repeat(512)]]) {
+    test(`${surface} keeps a log with many known values that ends with ${ending}`, () => {
+      const line = shown => `value ${shown} ok\n`;
+      const result = redact(line(namedCredential).repeat(lines) + tail, [namedCredential]);
+      assert.ok(result === line("[REDACTED]").repeat(lines) + tail, "expected only the known values to be masked");
+    });
+  }
+
+  test(`${surface} hides a known value in 160 KB of JSON escapes within a second`, () => {
+    for (const escapes of [String.raw`\\\"`.repeat(40_000), "\\" + "u005c".repeat(32_000) + " ", "\\".repeat(160_000)]) {
+      const started = performance.now();
+      const result = redact(escapes + JSON.stringify(escapedValue), [escapedValue]);
+      assert.ok(performance.now() - started < 1_000);
+      assert.ok(result.endsWith("[REDACTED]\"") && !result.includes("quoted"));
+    }
+  });
+
+  for (const [form, prefix] of [["assignment", "a_".repeat(81_920) + " DB_PASSWORD="], ["flag", "--" + "a-".repeat(81_920) + "private-key "]]) {
+    test(`${surface} masks a 160 KiB repetitive ${form} within a second`, () => {
+      const started = performance.now();
+      const result = redact(prefix + "test-credential-value", []);
+      assert.ok(result === prefix + "[REDACTED]", "expected only the value to be masked");
+      assert.ok(performance.now() - started < 1_000);
+    });
+  }
+
+  for (const [name, [text, masks]] of Object.entries(longDeeperLines)) {
+    test(`${surface} hides ${name} of 160 KB within a second`, () => {
+      const started = performance.now();
+      const result = redact(text, []);
+      assert.ok(performance.now() - started < 1_000);
+      assert.equal(result.split("[REDACTED]").length - 1, masks);
+      assert.ok(!result.includes("test-value"));
+    });
+  }
+}
+
+test("command arguments hide a value that follows a name at the end of an argument", () => {
+  for (const [argv, expected] of [
+    [["fixture", "access_key=password=", "my private phrase"], "fixture access_key=[REDACTED] [REDACTED]"],
+    [["fixture", "passphrase=", "my private phrase", "next"], "fixture passphrase= [REDACTED] next"],
+    [["fixture", "--secret-key", "my private phrase", "next"], "fixture --secret-key [REDACTED] next"],
+    [["fixture", "-proxy-authorization", ': <a b="test-value', "next"], "fixture -proxy-authorization [REDACTED] next"],
+  ]) {
+    assert.equal(redactArgv(argv).join(" "), expected);
+  }
+});
+
+test("command arguments that end with a backslash take about as long as other arguments", () => {
+  // Compared on the same machine, so its speed does not matter. The ratio is below 2, and grows with every further layer of escapes.
+  const secrets = Array.from({ length: 60 }, (_, index) => `test-known-value-${index}`);
+  const fastest = { "\\": Infinity, "/": Infinity };
+  for (let run = 0; run < 3; run += 1) {
+    for (const argument of Object.keys(fastest)) {
+      const argv = Array.from({ length: 8_000 }, () => argument);
+      const started = performance.now();
+      const result = redactArgv(argv, secrets);
+      fastest[argument] = Math.min(fastest[argument], performance.now() - started);
+      assert.ok(result.join(" ") === argv.join(" "), "expected the arguments to stay unchanged");
+    }
+  }
+  assert.ok(fastest["\\"] < 4 * fastest["/"], `${fastest["\\"]} ms against ${fastest["/"]} ms`);
+});
+
+test("gate displays hide environment values under every credential name", async () => {
+  const names = ["PRIVATE_KEY", "ACCESSKEY", "PASSPHRASE", "PASSWD", "CREDENTIALS", "PASSWORD"];
+  const environment = Object.fromEntries(names.map((name, index) => [`FIXTURE_${name}`, `test-environment-value-${index}`]));
+  const values = Object.values(environment);
+  const { store } = memoryArtifactStore();
+  const gate = { ...exitFixture.gates[0], argv: ["fixture-check", ...values], category: `check ${values[0]}` };
+  const result = await runPanelGates({
+    ...stageRequest({ gates: [gate], store, runGate: req => liveCompletedReceipt(store, req, 1) }),
+    secrets: collectRunSecrets({ ...environment, FIXTURE_NAME: "test-plain-value" }),
+  });
+  assert.equal(result.findings[0].category, "check [REDACTED]");
+  assert.equal(result.receipts[0].command.join(" "), `fixture-check ${values.map(() => "[REDACTED]").join(" ")}`);
+  assert.ok(values.every(value => !JSON.stringify(result).includes(value)));
 });

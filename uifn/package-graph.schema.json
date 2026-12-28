@@ -18,7 +18,11 @@
   "$defs": {
     "publicNode": {
       "type": "object",
-      "additionalProperties": false,
+      "$ref": "#/$defs/publicNodeFields",
+      "unevaluatedProperties": false
+    },
+    "publicNodeFields": {
+      "type": "object",
       "required": ["name", "path", "layer", "owner", "allowedDependencies", "allowedPeerDependencies", "publicEntrypoints"],
       "properties": {
         "name": { "type": "string", "pattern": "^@uifn/" },
@@ -32,14 +36,11 @@
       }
     },
     "experimentalNode": {
-      "allOf": [
-        { "$ref": "#/$defs/publicNode" },
-        {
-          "type": "object",
-          "required": ["distTag", "stableBlocking"],
-          "properties": { "distTag": { "const": "experimental" }, "stableBlocking": { "const": false } }
-        }
-      ]
+      "type": "object",
+      "$ref": "#/$defs/publicNodeFields",
+      "required": ["distTag", "stableBlocking"],
+      "properties": { "distTag": { "const": "experimental" }, "stableBlocking": { "const": false } },
+      "unevaluatedProperties": false
     },
     "privateNode": {
       "type": "object",
