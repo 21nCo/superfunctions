@@ -798,7 +798,10 @@ class VersionReplacedError extends Error {}
  * A read that tells whether a run's version is still stored failed. Its IDs may
  * name another file now, so the failure is logged without an event.
  */
-class UnconfirmedVersionError extends Error {}
+class UnconfirmedVersionError extends Error {
+  /** The run had only begun: a backfill, which has just read the file itself, reports it. */
+  first?: true;
+}
 
 function confirmed<T>(read: Promise<T>): Promise<T> {
   return read.catch((error: unknown) => { throw new UnconfirmedVersionError(errorMessage(error), { cause: error }); });
@@ -2259,7 +2262,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (managed === null) return dropped();
     const read = findVersion(input.fileId, input.versionId);
     // A triggered run may start after its IDs name another file.
-    const found = await (managed === undefined ? read : confirmed(read));
+    const found = await (managed === undefined ? read : confirmed(read).catch((error: UnconfirmedVersionError) => {
+      error.first = true;
+      throw error;
+    }));
     const bound = managed === 'unstored' ? undefined : managed;
     if (bound && !sameGeneration(found, bound)) return dropped();
     if (found && !isVersionOfFile(found.file, found.version)) return dropped();
@@ -2982,7 +2988,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               logger?.error('backfill processing failed', { fileId: input.fileId, versionId: input.versionId, error: message });
-              if (started && !(error instanceof UnconfirmedVersionError)) {
+              if (started && (!(error instanceof UnconfirmedVersionError) || error.first)) {
                 // As a background run does: a started run that fails ends with an event.
                 emitIsolated(events, logger, 'processing.failed', {
                   requestId: ctx.requestId,
