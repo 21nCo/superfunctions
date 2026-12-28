@@ -294,6 +294,10 @@ describe('the quota', () => {
     }
     const passing = Object.assign(own, { readQuota: config.apiKeyAdmission!.readQuota });
     expect(await read(keyId, OPERATOR, { ...config, apiKeyAdmission: passing })).toMatchObject({ limit: 10 });
+    // A function is called, never awaited, also one that has a `then`.
+    const thenable = Object.assign(passing.readQuota!.bind(own), { then: (done: (value?: unknown) => void) => done() });
+    const withThen = Object.assign((async () => ({ code: 'admitted' })) as ApiKeyAdmission, { readQuota: thenable });
+    expect(await read(keyId, OPERATOR, { ...config, apiKeyAdmission: withThen })).toMatchObject({ limit: 10 });
     const throwing = Object.defineProperty((async () => ({ code: 'admitted' })) as ApiKeyAdmission, 'readQuota', { get: () => { throw new Error('test-private-detail'); } });
     await expect(read(keyId, OPERATOR, { ...config, apiKeyAdmission: throwing })).rejects.toMatchObject(UNREADABLE);
     for (const wrong of [undefined, {}, { resource }, { quota: { ...answer, resource: undefined } }, { quota: null }, { resource: '', quota: null }]) {

@@ -691,8 +691,8 @@ export async function getApiKeyQuota(
   if (readApiKeyRole(record) === 'root') throw new AuthFnValidationError('A root key has no quota', { field: 'keyId' });
   const failed = 'The API key quota could not be read';
   const { apiKeyAdmission } = config;
-  // It can be a getter of the host.
-  const readQuota = await askInTime(async () => apiKeyAdmission?.readQuota, failed);
+  // It can be a getter of the host. Wrapped, so that a function with a `then` is not awaited.
+  const { readQuota } = await askInTime(async () => ({ readQuota: apiKeyAdmission?.readQuota }), failed);
   if (typeof readQuota !== 'function') {
     throw new AuthFnConfigError('The quota of an API key needs an apiKeyAdmission with readQuota', { option: 'apiKeyAdmission' });
   }
