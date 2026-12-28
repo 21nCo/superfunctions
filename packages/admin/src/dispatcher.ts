@@ -103,16 +103,25 @@ function immutableDispatchRequest(request: AdminDispatchRequest): AdminDispatchR
   };
 }
 
-/** The one place that masks result data, for a new, a stored and a replayed result alike. */
-function outwardAdminData<T>(data: T, entry: AdminRegistryOperation): T {
+/** Masked result data. Without a list every field stays, which only a compensator may see. */
+function maskedAdminData<T>(
+  data: T,
+  entry: AdminRegistryOperation,
+  allowOutputFields?: Readonly<Record<string, readonly string[]>>,
+): T {
   const redaction = entry.operation.redaction;
   return redactAdminOutputValue(
     data,
     redaction?.outputFields,
     redaction?.allowOutputPaths,
     undefined,
-    redaction?.allowOutputFields,
+    allowOutputFields,
   ) as T;
+}
+
+/** The result data a caller may see, for a new, a stored and a replayed result alike. */
+function outwardAdminData<T>(data: T, entry: AdminRegistryOperation): T {
+  return maskedAdminData(data, entry, entry.operation.redaction?.allowOutputFields);
 }
 
 function outwardAdminResult<T>(
@@ -390,6 +399,10 @@ export class AdminDispatcher {
         correlationId: request.context.correlationId,
         ...(externalMeta ? { meta: externalMeta } : {}),
       };
+      // A rollback may need a field that callers never see, such as the ID to revoke.
+      compensationDomainResponse = entry.operation.redaction?.allowOutputFields
+        ? { ...domainResponse, data: maskedAdminData(result.data, entry) }
+        : domainResponse;
       terminalAuditId = this.shouldAudit(entry) ? this.createAuditId() : undefined;
       if (idempotencyClaim && idempotencyIdentity && this.idempotency) {
         try {
@@ -451,6 +464,7 @@ export class AdminDispatcher {
         entry &&
         domainCompleted &&
         domainResponse &&
+        compensationDomainResponse &&
         terminalAuditAttempted &&
         !terminalAuditWritten &&
         entry.operation.safety.audit === "required"
@@ -493,7 +507,7 @@ export class AdminDispatcher {
                   },
                   compensation: {
                     status: "pending",
-                    domainResult: domainResponse,
+                    domainResult: compensationDomainResponse,
                     updatedAt: preparedAt,
                   },
                   createdAt: preparedAt,
@@ -517,12 +531,11 @@ export class AdminDispatcher {
             );
           }
           if (compensationPrepared) {
-            compensationDomainResponse = domainResponse;
             try {
               await compensator({
                 input: request.input,
                 context: request.context,
-                result: domainResponse,
+                result: compensationDomainResponse,
                 cause: error,
               });
               domainCompleted = false;
@@ -583,7 +596,7 @@ export class AdminDispatcher {
                     },
                     compensation: {
                       status: "failed",
-                      domainResult: compensationDomainResponse!,
+                      domainResult: compensationDomainResponse,
                       updatedAt: failedAt,
                     },
                     createdAt: preparedAt,

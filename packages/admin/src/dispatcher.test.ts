@@ -1346,6 +1346,43 @@ describe("AdminDispatcher", () => {
         .toMatchObject({ ok: false, error: { code: "internal" } });
     });
 
+    it("gives a compensator the unlisted fields at once and on a retry, and callers none of them", async () => {
+      const store = new MemoryAdminIdempotencyStore();
+      const complete = vi.spyOn(store, "complete");
+      const compensate = vi.fn(async (_request: { result: unknown }) => undefined)
+        .mockRejectedValueOnce(new Error("transient compensation failure"));
+      const adapter = scanAdapter({ outputFields: ["label"], allowOutputFields }, async () => hostData());
+      const dispatcher = createAdminDispatcher({
+        registry: createAdminRegistry({
+          adapters: [{ ...adapter, compensators: { [operationId]: compensate } }],
+          enabledModules: ["examplefn"],
+        }),
+        audit: {
+          idempotentById: true,
+          write: (event) => {
+            if (event.outcome === "succeeded") throw new AdminAuditNotPersistedError("not persisted");
+          },
+        },
+        idempotency: store,
+      });
+      const dispatch = () => dispatcher.dispatch({
+        operationId,
+        input: {},
+        context: context({ actor: { id: "user_1", permissions: [operationId] }, idempotencyKey: "scan-1" }),
+      });
+
+      const results = [await dispatch(), await dispatch(), await dispatch()];
+
+      expect(compensate).toHaveBeenCalledTimes(2);
+      for (const [request] of compensate.mock.calls) {
+        expect(request.result).toHaveProperty("data.findings[0].match", "raw-match");
+        expect(request.result).toHaveProperty("data.findings[0].token", "[REDACTED]");
+        expect(request.result).toHaveProperty("data.findings[0].label", "[REDACTED]");
+      }
+      expect(complete.mock.calls[0]![1].result).toHaveProperty("data", listedData);
+      expect(JSON.stringify([results, complete.mock.calls.map(([, record]) => record.result)])).not.toContain("raw-");
+    });
+
     it("leaves error details unchanged", async () => {
       const details = { findings: [{ id: "one", match: "kept" }] };
       expect(await scan({ allowOutputFields }, async () => {

@@ -81,15 +81,21 @@ function outputPathResolves(schema: AdminJsonSchema, path: string): boolean {
   );
 }
 
-/** Fails closed: every step must be declared as exactly one array or object type, optionally nullable. */
-function outputObjectPathResolves(schema: AdminJsonSchema, path: string): boolean {
-  if (path !== "$" && !EXACT_OUTPUT_PATH_PATTERN.test(path)) return false;
+/**
+ * The schemas from the root to the object a path names. Fails closed: every step
+ * must be declared as exactly one array or object type, optionally nullable.
+ * Unions and compositions are refused even beside an explicit type, because a
+ * result with dropped fields may no longer satisfy one of their branches.
+ */
+function outputObjectSteps(schema: AdminJsonSchema, path: string): AdminJsonSchema[] | undefined {
+  if (path !== "$" && !EXACT_OUTPUT_PATH_PATTERN.test(path)) return undefined;
   const isOnly = (candidate: AdminJsonSchema, type: "array" | "object") => {
     const types = allowedTypes(candidate).filter((name) => name !== "null");
     return types.length === 1 && types[0] === type &&
       !candidate.anyOf?.length && !candidate.oneOf?.length && !candidate.allOf?.length;
   };
   let current: AdminJsonSchema = schema;
+  const steps = [schema];
   for (const segment of path.match(/\.[A-Za-z][A-Za-z0-9_-]*|\[\*\]/g) ?? []) {
     let next: AdminJsonSchema | undefined;
     if (segment === "[*]") {
@@ -97,10 +103,17 @@ function outputObjectPathResolves(schema: AdminJsonSchema, path: string): boolea
     } else if (isOnly(current, "object") && Object.hasOwn(current.properties ?? {}, segment.slice(1))) {
       next = current.properties?.[segment.slice(1)];
     }
-    if (!next) return false;
+    if (!next) return undefined;
     current = next;
+    steps.push(current);
   }
-  return isOnly(current, "object");
+  return isOnly(current, "object") ? steps : undefined;
+}
+
+/** Whether a valid result stays valid for the published schema once unlisted fields are dropped. */
+function outputStaysValid(steps: readonly AdminJsonSchema[], fields: readonly string[]): boolean {
+  return (steps.at(-1)?.required ?? []).every((field) => fields.includes(field)) &&
+    steps.every((step) => step.const === undefined && !step.enum && !step.uniqueItems);
 }
 
 function compiledPattern(schema: AdminJsonSchema): RegExp | undefined {
@@ -987,10 +1000,19 @@ export function validateAdminCapabilityManifest(
         issues.push({ path, message: "must contain simple, nonblank field names rather than paths" });
       if (lists.some(([, fields]) => new Set(fields).size !== fields.length))
         issues.push({ path, message: "must contain unique field names for each path" });
-      if (!operation.outputSchema || lists.some(([target]) => !outputObjectPathResolves(operation.outputSchema!, target)))
+      const resolved = lists.map(([target, fields]) => ({
+        steps: operation.outputSchema && outputObjectSteps(operation.outputSchema, target),
+        fields,
+      }));
+      if (resolved.some(({ steps }) => !steps))
         issues.push({
           path,
           message: "must use exact JSON paths that resolve through declared non-union properties and array wildcards to an object",
+        });
+      if (resolved.some(({ steps, fields }) => steps && !outputStaysValid(steps, fields)))
+        issues.push({
+          path,
+          message: "must list every field the output schema requires and must not cross const, enum, or uniqueItems",
         });
     }
     if (

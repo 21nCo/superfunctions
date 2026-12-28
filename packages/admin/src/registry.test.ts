@@ -501,6 +501,10 @@ describe("manifest validation", () => {
             union: { type: "object", anyOf: [open] },
             untyped: {},
             title: { type: "string" },
+            strict: { type: "array", items: { ...open, required: ["id", "rule"] } },
+            fixed: { ...open, const: { id: "one" } },
+            listed: { ...open, enum: [{ id: "one" }] },
+            distinct: { type: "array", uniqueItems: true, items: open },
           },
           additionalProperties: true,
         },
@@ -532,6 +536,20 @@ describe("manifest validation", () => {
         path,
         message: "must use exact JSON paths that resolve through declared non-union properties and array wildcards to an object",
       }]);
+    });
+
+    it.each(["$.strict[*]", "$.fixed", "$.listed", "$.distinct[*]"])(
+      "rejects the list for %s, which could break the published output schema",
+      (target) => {
+        expect(issuesFor({ [target]: ["id"] })).toEqual([{
+          path,
+          message: "must list every field the output schema requires and must not cross const, enum, or uniqueItems",
+        }]);
+      },
+    );
+
+    it("accepts a list that names every required field", () => {
+      expect(issuesFor({ "$.strict[*]": ["id", "rule"] })).toEqual([]);
     });
 
     it("requires audit", () => {

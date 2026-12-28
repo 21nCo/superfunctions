@@ -141,7 +141,9 @@ function redactValue(
     const redacted = Array.isArray(current)
       ? current.map((item, index) => visit(item, `${path}[${index}]`))
       : Object.fromEntries(Object.entries(current as Record<string, unknown>).filter(([key]) => !listed || listed.has(key)).map(([key, item]) => {
-          const itemPath = `${path}.${key}`;
+          // Declared paths hold simple names only. Quoting any other key keeps a
+          // literal `items[0]` or `a.b` from passing for a path step.
+          const itemPath = `${path}.${/^[\w-]+$/.test(key) ? key : JSON.stringify(key)}`;
           const wildcardPath = itemPath.replace(/\[\d+\]/g, "[*]");
           const explicitlyAllowed = allowed.has(itemPath) || allowed.has(wildcardPath);
           return [

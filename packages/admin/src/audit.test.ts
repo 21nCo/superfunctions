@@ -23,4 +23,21 @@ describe("administration result redaction", () => {
       credentialConfigured: "[REDACTED]", tokenAvailable: "[REDACTED]",
     });
   });
+
+  it("does not take a literal key for a step of a declared path", () => {
+    const item = { id: "one", token: "raw-token" };
+    const visit = (value: unknown) =>
+      redactAdminOutputValue(value, [], ["$.items[*].token", "$.a.b.token"], undefined, {
+        "$.items[*]": ["token"],
+        "$.a.b": ["token"],
+      });
+    expect(visit({ items: [item], a: { b: item } })).toEqual({
+      items: [{ token: "raw-token" }],
+      a: { b: { token: "raw-token" } },
+    });
+    const masked = { id: "one", token: "[REDACTED]" };
+    expect(visit({ "items[0]": item, "items[*]": item, "a.b": item })).toEqual({
+      "items[0]": masked, "items[*]": masked, "a.b": masked,
+    });
+  });
 });
