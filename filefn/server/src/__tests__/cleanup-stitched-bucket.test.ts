@@ -260,51 +260,53 @@ describe('cleanup of proxy stitches across buckets', () => {
     else expect(await objects(currentBucket)).not.toContain(oldStitch);
   });
 
-  it('records and cleans a stitch in the router default when the policy is absent at completion', async () => {
-    const { storage, start, uploadSessionId, key, expire, objects } = fixture;
+  it('cleans its own failed stitch in the router default when the policy is absent at completion', async () => {
+    const { storage, start, uploadSessionId, key, objects } = fixture;
     failStitchStats(fixture, () => undefined);
-    const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValueOnce(new Error('test delete failure'));
-    const withoutPolicy = start();
+    const written = vi.spyOn(storage, 'openUploadStream');
+    const deleted = vi.spyOn(storage, 'deleteObject');
 
-    await expect(withoutPolicy.completeUploadSession({ uploadSessionId }, owner))
+    await expect(start().completeUploadSession({ uploadSessionId }, owner))
       .rejects.toMatchObject({ code: 'FILEFN_STORAGE_STAT_UNAVAILABLE' });
-    expect(await objects(firstBucket)).toContain(key);
-    await expire();
-    deleted.mockClear();
-    await withoutPolicy.cleanupExpiredSessions();
+    expect(written).toHaveBeenCalledWith(expect.objectContaining({ key, target: undefined }));
     expect(await objects(firstBucket)).not.toContain(key);
-    expect(deleted).toHaveBeenCalledWith({ key, target: firstBucket });
+    expect(deleted).toHaveBeenCalledWith({ key, target: undefined });
   });
 
-  it('omits the target when a custom adapter exposes a default bucket that is not an explicit route', async () => {
-    const { storage, start, uploadSessionId, key, put, expire, objects } = fixture;
-    const route = (target?: string) => {
-      if (target !== undefined && target !== currentBucket) throw new Error('unknown test storage target');
-      return target ?? firstBucket;
+  it.each([false, true])('keeps a failed stitch when the implicit route changes (lists physical buckets: %s)', async (listsBuckets) => {
+    const { storage, start, uploadSessionId, key, put, expire, readSession, objects, warn } = fixture;
+    const route = (implicitBucket: string, target?: string) => {
+      if (target === undefined) return implicitBucket;
+      if (target === 'docs-alias') return firstBucket;
+      throw new Error('unknown test storage target');
     };
-    const adapter: StorageAdapter & { defaultTarget: string } = {
+    const adapter = (implicitBucket: string): StorageAdapter & { defaultTarget: string; targets?: string[] } => ({
       name: 'test-implicit-default',
       capabilities: storage.capabilities,
-      defaultTarget: firstBucket,
-      statObject: (input) => storage.statObject({ ...input, target: route(input.target) }),
-      deleteObject: (input) => storage.deleteObject({ ...input, target: route(input.target) }),
-      openUploadStream: (input) => storage.openUploadStream!({ ...input, target: route(input.target) }),
-      openDownloadStream: (input) => storage.openDownloadStream!({ ...input, target: route(input.target) }),
-    };
+      defaultTarget: implicitBucket,
+      ...(listsBuckets ? { targets: [firstBucket, currentBucket] } : {}),
+      statObject: (input) => storage.statObject({ ...input, target: route(implicitBucket, input.target) }),
+      deleteObject: (input) => storage.deleteObject({ ...input, target: route(implicitBucket, input.target) }),
+      openUploadStream: (input) => storage.openUploadStream!({ ...input, target: route(implicitBucket, input.target) }),
+      openDownloadStream: (input) => storage.openDownloadStream!({ ...input, target: route(implicitBucket, input.target) }),
+    });
     failStitchStats(fixture, () => undefined);
     const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValueOnce(new Error('test delete failure'));
-    await expect(start(undefined, adapter).completeUploadSession({ uploadSessionId }, owner))
+    await expect(start(undefined, adapter(firstBucket)).completeUploadSession({ uploadSessionId }, owner))
       .rejects.toMatchObject({ code: 'FILEFN_STORAGE_STAT_UNAVAILABLE' });
     expect(await objects(firstBucket)).toContain(key);
+    const claim = (await readSession())!.completionClaim;
+    expect(claim).toBeTruthy();
     await put(currentBucket, key);
     await expire();
 
     deleted.mockClear();
-    expect(await start(currentBucket, adapter).cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
-    expect(await objects(firstBucket)).not.toContain(key);
+    expect(await start('docs-alias', adapter(currentBucket)).cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await readSession()).toMatchObject({ status: 'aborted', completionClaim: claim });
+    expect(await objects(firstBucket)).toContain(key);
     expect(await objects(currentBucket)).toContain(key);
-    expect(deleted).toHaveBeenCalledWith({ key, target: firstBucket });
-    expect(deleted).not.toHaveBeenCalledWith({ key, target: currentBucket });
+    expect(deleted).not.toHaveBeenCalledWith(expect.objectContaining({ key }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('storage target'), expect.objectContaining({ uploadSessionId }));
   });
 
   it('deletes a recorded stitch even when its policy is gone after a restart', async () => {

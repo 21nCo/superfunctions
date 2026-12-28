@@ -196,7 +196,7 @@ export interface CompletionPublication {
   /** The file insert succeeded, or this publication's own row was read back. */
   fileCreationConfirmed?: true;
   unusedKeys: string[];
-  /** Recorded buckets for unused proxy stitches. Null denotes the adapter's unnamed default. */
+  /** Recorded buckets for unused proxy stitches. Null means the write used an unresolved adapter default. */
   unusedKeyTargets?: Record<string, RecordedStitchTarget>;
   /** The call that completed the session. */
   finishedBy?: string;
@@ -902,13 +902,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   function proxyStitchTarget(session: UploadSession): RecordedStitchTarget {
     const policy = policies.get(session.policy);
-    if (policy) return resolveStorageTarget(policy);
-    // A routed adapter lists the names it accepts as explicit targets.
-    const target = 'defaultTarget' in storage ? storage.defaultTarget : undefined;
-    if (typeof target === 'string' && 'targets' in storage && Array.isArray(storage.targets) && storage.targets.includes(target)) {
-      return target;
-    }
-    return null;
+    // StorageAdapter does not say which explicit target its omitted target uses.
+    return policy ? resolveStorageTarget(policy) : null;
   }
 
   // What uses these objects: one lookup, whatever their number or buckets.
@@ -917,8 +912,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return { ...fallback, use: await findStorageRefUse({ db, namespace, policies, anyTarget: true }, candidates) };
   }
 
-  function stitchCheck(attempt: StitchAttempt, fallback: ReferenceCheck): ReferenceCheck {
-    return attempt.target === undefined ? fallback : { target: stitchStorageTarget(attempt), use: fallback.use };
+  function stitchCheck(session: UploadSession, attempt: StitchAttempt, fallback: ReferenceCheck): ReferenceCheck | undefined {
+    if (attempt.target === null) {
+      // The adapter's implicit route may differ from the one the writer used.
+      warnUnconfirmedTarget(session);
+      return undefined;
+    }
+    return attempt.target === undefined ? fallback : { target: attempt.target, use: fallback.use };
   }
 
   function legacyStitchTarget(session: UploadSession): CleanupTarget {
@@ -1348,14 +1348,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // whose keys can still be imported (see `isUploadKey`). Returns
   // false when an unfinished import claims one, or when a delete failed, unless
   // storage answered that the object is gone.
-  async function deleteUnreferenced(attempts: StitchAttempt[], fallback: ReferenceCheck): Promise<boolean> {
+  async function deleteUnreferenced(session: UploadSession, attempts: StitchAttempt[], fallback: ReferenceCheck): Promise<boolean> {
     if (!storage.deleteObject) return true;
     let allDeleted = true;
     for (const attempt of attempts) {
       const { key } = attempt;
       if (!isUploadKey(key)) continue;
-      const check = stitchCheck(attempt, fallback);
-      if (!isConfirmed(check)) {
+      const check = stitchCheck(session, attempt, fallback);
+      if (!check || !isConfirmed(check)) {
         allDeleted = false;
         continue;
       }
@@ -1385,7 +1385,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const attempts = proxy ? refusedStitches(session) : [{ key: session.storageKey }];
     const check = await checkReferences(attempts, fallback);
     const deleted = proxy
-      ? await deleteUnreferenced(attempts, check)
+      ? await deleteUnreferenced(session, attempts, check)
       : await deleteOwnUnpublishedObject(session, check, completionCleanup !== undefined);
     if (partsDeleted && deleted) {
       await db.deleteMany({
@@ -1439,7 +1439,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     if (!check) return false;
     let allDeleted = true;
     for (const attempt of attempts) {
-      if ((await removeAttemptObject(session, attempt.key, stitchCheck(attempt, check))) === 'failed') allDeleted = false;
+      const attemptCheck = stitchCheck(session, attempt, check);
+      if (!attemptCheck || (await removeAttemptObject(session, attempt.key, attemptCheck)) === 'failed') allDeleted = false;
     }
     return allDeleted;
   }
@@ -2145,7 +2146,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     // Outside the sweep the part objects are deleted where the policy says now,
     // not on the target the completion wrote its object to.
     const partsDeleted = (!partsTarget || isConfirmed(partsTarget)) && await deleteProxyTempPartObjects(session, partsTarget);
-    const unusedDeleted = await deleteUnreferenced(unused, check);
+    const unusedDeleted = await deleteUnreferenced(session, unused, check);
     // Recheck even after a delete fails so a moved policy is logged.
     if ((partsTarget && !isConfirmed(partsTarget)) || !partsDeleted || !unusedDeleted) return;
     await db.deleteMany({
@@ -3697,7 +3698,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 attempts = [{ key: session.storageKey }];
             }
             for (const attempt of attempts) {
-                if (attempt.target !== undefined || target !== undefined) {
+                if (attempt.target !== null && (attempt.target !== undefined || target !== undefined)) {
                     candidateRefs.add(attemptRef(attempt.key, stitchStorageTarget(attempt, target)));
                 }
             }
@@ -3777,7 +3778,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             const partsDeleted = isConfirmed(check) && await deleteProxyTempPartObjects(session, check);
             let objectDeleted = session.status === 'refused'
                 ? proxy
-                    ? await deleteUnreferenced(refusedStitches(session), check)
+                    ? await deleteUnreferenced(session, refusedStitches(session), check)
                     : await deleteOwnUnpublishedObject(session, check)
                 : true;
             if (!proxy && !isConfirmed(check)) {
