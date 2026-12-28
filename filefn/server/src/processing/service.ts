@@ -328,8 +328,8 @@ export interface FileArtifactRecord {
   createdAt: string;
 }
 
-/** An object an artifact row named, or was about to name. */
 type StoredArtifact = FileArtifactRecord & { generationId?: string | null };
+/** An object an artifact row named, or was about to name. */
 type DisplacedObject = Pick<StoredArtifact, 'fileId' | 'versionId' | 'storageKey' | 'metadata' | 'generationId'>;
 
 interface FileRecord {
@@ -658,7 +658,6 @@ function processorEntriesFor(processors: Processor[]): ProcessorEntry[] {
 interface ProcessingWrites {
   artifactsRecorded: number;
   uploadedKeys: Set<string>;
-  /** Artifact rows this run inserted and has not yet confirmed to belong to the version it was started for. */
 }
 
 function emptyWrites(): ProcessingWrites {
