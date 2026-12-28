@@ -1,18 +1,32 @@
 import type { CookieJar } from "../types.js";
-import type { ScriptExecutionError, ScriptRequestContext } from "./script-sandbox.js";
+import type { ScriptExecutionError, ScriptRequestContext, ScriptResponseContext } from "./script-sandbox.js";
+import type { TransportOp, TransportValue } from "./response-transport.js";
 
 interface ScriptWorkerRequest {
   req: ScriptRequestContext;
   urlIsObject: boolean;
 }
 
-export interface ScriptWorkerInput extends ScriptWorkerRequest {
+interface ScriptWorkerTiming {
   code: string;
-  env: Record<string, string>;
-  cookieSignal?: Int32Array;
   deadline: number;
   timeoutMs: number;
 }
+
+export interface PreRequestWorkerInput extends ScriptWorkerTiming, ScriptWorkerRequest {
+  env: Record<string, string>;
+  tests?: never;
+}
+
+export interface TestWorkerInput extends ScriptWorkerTiming {
+  tests: Pick<ScriptResponseContext, "status" | "responseTime">;
+}
+
+export type ScriptWorkerInput = (PreRequestWorkerInput | TestWorkerInput) & { cookieSignal?: Int32Array };
+
+export type TestWorkerFeedMessage =
+  | { kind: "ops"; ops: TransportOp[] }
+  | { kind: "end"; roots: TransportValue[] };
 
 export interface ScriptWorkerResult extends ScriptWorkerRequest {
   kind: "result";
@@ -21,8 +35,15 @@ export interface ScriptWorkerResult extends ScriptWorkerRequest {
   error?: ScriptExecutionError;
 }
 
+export interface TestWorkerResult {
+  kind: "test-result";
+  error?: ScriptExecutionError;
+}
+
 export type ScriptWorkerMessage =
   | ScriptWorkerResult
+  | TestWorkerResult
+  | { kind: "assertions"; assertions: Uint8Array }
   | { kind: "cookie"; method: keyof CookieJar; args: ScriptArgument[] }
   | { kind: "error"; error: string };
 
@@ -65,4 +86,16 @@ export function scriptErrorMessage(error: unknown): string {
   } catch {
     return "An error was thrown without a readable message";
   }
+}
+
+const MAX_TEST_ERROR_CHARS = 16 * 1024;
+const MAX_TEST_ERROR_SLICE_CHARS = 64 * 1024;
+
+/** Keep terminal test errors small before they cross the worker boundary. */
+export function boundedTestError(message: string): string {
+  if (message.length <= MAX_TEST_ERROR_CHARS) return message;
+  // Slicing a concatenated string can flatten the entire diagnostic first.
+  if (message.length > MAX_TEST_ERROR_SLICE_CHARS) return `[text of ${message.length} characters left out]`;
+  const prefix = message.slice(0, MAX_TEST_ERROR_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "");
+  return `${prefix}…`;
 }
