@@ -7,8 +7,8 @@ import { SQLITE_EVENTS_TABLE, createSqliteStorage, getSchema } from "../src/sqli
 interface Column { name: string; type: string; notnull: number; pk: number }
 interface Index { name: string; unique: number; origin: string }
 
-/** The SQLite column type that holds each described field type. */
-const COLUMN_TYPES: Record<string, string> = { number: "INTEGER", bigint: "INTEGER", string: "TEXT", json: "TEXT" };
+/** The SQLite column type that the Superfunctions CLI maps each field type to. */
+const COLUMN_TYPES: Record<string, string> = { number: "INTEGER", bigint: "BLOB", string: "TEXT", json: "TEXT" };
 
 describe("getSchema of the SQLite storage", () => {
   it("returns version 1 and one table without a database", () => {
@@ -20,6 +20,28 @@ describe("getSchema of the SQLite storage", () => {
   it("returns a fresh description on every call", () => {
     getSchema().schemas[0].fields = {};
     expect(Object.keys(getSchema().schemas[0].fields)).not.toEqual([]);
+  });
+
+  it("keeps an edit of one column away from the other columns and later calls", () => {
+    const untouched = structuredClone(getSchema());
+    for (const name of Object.keys(untouched.schemas[0].fields)) {
+      const edited = getSchema();
+      const { [name]: field, ...others } = edited.schemas[0].fields;
+      field.required = !field.required;
+      field.type = "boolean";
+      const { [name]: _, ...expected } = untouched.schemas[0].fields;
+      expect(others, name).toEqual(expected);
+      expect(getSchema(), name).toEqual(untouched);
+    }
+  });
+
+  it("shares no object between two calls", () => {
+    const objects = (value: unknown): object[] =>
+      typeof value === "object" && value !== null ? [value, ...Object.values(value).flatMap(objects)] : [];
+    const first = objects(getSchema());
+    expect(new Set(first).size).toBe(first.length);
+    const second = new Set(objects(getSchema()));
+    expect(first.filter((object) => second.has(object))).toEqual([]);
   });
 
   describe("compared with the table that open() creates", () => {

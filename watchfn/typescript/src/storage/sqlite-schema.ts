@@ -1,8 +1,11 @@
 import type { FieldSchema, TableSchema } from "@superfunctions/db";
 import { SQLITE_EVENTS_TABLE } from "./sqlite.js";
 
-/** Epoch milliseconds, stored as INTEGER. `bigint` because they do not fit the 32-bit column that `number` stands for. */
-const time: FieldSchema = { type: "bigint", required: true };
+/**
+ * Epoch milliseconds. On SQLite, `number` stands for INTEGER, which holds 64 bits; `bigint` would stand for BLOB.
+ * A new object for each column, so that a caller's edit reaches neither another column nor a later description.
+ */
+const time = (): FieldSchema => ({ type: "number", required: true });
 
 /**
  * Describes the table of `createSqliteStorage` for tools and apps, without a database.
@@ -19,8 +22,8 @@ export function getSchema(): { version: number; schemas: TableSchema[] } {
           seq: { type: "number", required: true, unique: true },
           id: { type: "string", required: true, unique: true },
           type: { type: "string", required: true },
-          ts: time,
-          received_at: time,
+          ts: time(),
+          received_at: time(),
           // JSON in TEXT columns.
           attributes: { type: "json", required: true, jsonStorageType: "json-text" },
           data: { type: "json", required: false, jsonStorageType: "json-text" },
