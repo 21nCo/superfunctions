@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { Adapter, WhereClause } from '@superfunctions/db';
 import type { MetricsEmitter } from '@superfunctions/metrics';
-import { toIsoString } from './helpers.js';
+import { isSameAccountId, toIsoString } from './helpers.js';
 import type {
   BillFnDispatchEventsRequest,
   BillFnDispatchEventsResult,
@@ -918,21 +918,23 @@ export function createLifecycleEvents(deps: LifecycleDeps) {
     }
   }
 
-  function list(input: BillFnListEventsRequest = {}) {
+  async function list(input: BillFnListEventsRequest = {}) {
     const where: WhereClause[] = [];
     if (input.status) {
       where.push({ field: 'status', operator: 'eq', value: input.status });
     }
-    if (input.billingAccountId) {
-      where.push({ field: 'billingAccountId', operator: 'eq', value: input.billingAccountId });
+    const { billingAccountId } = input;
+    if (billingAccountId) {
+      where.push({ field: 'billingAccountId', operator: 'eq', value: billingAccountId });
     }
-    return deps.db.findMany<BillFnLifecycleEventRecord>({
+    const events = await deps.db.findMany<BillFnLifecycleEventRecord>({
       model: EVENTS_TABLE,
       where,
       orderBy: [{ field: 'createdAt', direction: 'desc' }],
       limit: readLimit(input.limit),
       namespace: deps.namespace
     });
+    return billingAccountId ? events.filter((event) => isSameAccountId(billingAccountId, event.billingAccountId)) : events;
   }
 
   function findEvent(id: string, db: Adapter = deps.db) {
