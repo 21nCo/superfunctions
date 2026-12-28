@@ -1463,6 +1463,24 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       expect((await rows('ocr-text')).map((row) => row.versionId)).toEqual([source.versionId]);
     });
 
+    it.each(['triggerProcessing', 'runProcessing'] as const)('checks and runs %s for one reading of the input', async (method) => {
+      const { app, inner, settle, rows } = wrappedService('passes both arguments on', false);
+      const source = await app.source(alice, 'src/one.txt');
+      const mark = await markOf(app.database, source.versionId);
+      await app.database.create({ model: 'fileVersions', data: {
+        fileId: source.fileId, versionId: 'ver_newer', storageKey: 'src/two.txt', mimeType: 'text/plain', size: 3, generationId: mark,
+      }, namespace: NAMESPACE });
+      const wrapper = { triggerProcessing: async (given: Parameters<Trigger>[0], ctx: Caller) => {
+        const answers = ['ver_newer'];
+        Object.defineProperty(given, 'versionId', { enumerable: true, get: () => answers.shift() ?? source.versionId });
+        await inner[method](given, ctx);
+        return { enqueued: false };
+      } };
+      await triggerStoredProcessing(wrapper as unknown as ProcessingService, input(source), alice, { file: mark, version: mark });
+      await settle();
+      expect(await rows('ocr-text')).toEqual([]);
+    });
+
     it('runs runProcessing with the options as they were given, whatever the host changes in them afterwards', async () => {
       const { app, inner, rows } = wrappedService('passes both arguments on', false);
       const source = await app.source(alice, 'src/one.txt');

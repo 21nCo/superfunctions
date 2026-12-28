@@ -2223,13 +2223,14 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * the process route is refused for any other stored file, since nothing tells
    * which import of it the host meant, unless FileFn has just authorized the
    * caller for it (`own`, the rows it read). A host that stores no rows for the
-   * version is not bound.
+   * version is not bound. `passed` is the host's own object when `input` is a
+   * copy of it: it only tells which hand-off the call is part of.
    */
   async function handedOff(
     input: { fileId: string; versionId: string },
-    own?: { file: FileRecord; version: FileVersionRecord },
+    { passed = input, own }: { passed?: object; own?: { file: FileRecord; version: FileVersionRecord } } = {},
   ): Promise<RunBinding | undefined> {
-    const current = currentHandoff(input);
+    const current = currentHandoff(passed);
     if (!current) return undefined;
     const { fileId, versionId } = input;
     const { handoff: { files, single, deferred }, ended } = current;
@@ -2447,7 +2448,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const version = await getVersionChecked(file, versionId || file.currentVersionId);
     const input = fileTriggerInput(file, version, ctx, force);
     // A wrapper may call this inside a hand-off, where what that one is authorized for decides.
-    const binding = await handedOff(input, { file, version });
+    const binding = await handedOff(input, { own: { file, version } });
     const managed = binding === undefined ? fileVersionGeneration(file, version) : binding;
     return withoutHandoff(() => scheduleProcessing(input, ctx, managed));
   };
@@ -2475,7 +2476,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       if (!enabled || processors.length === 0) return { enqueued: false };
       // What is checked here is what runs later, whatever the host changes in its input meanwhile.
       const given = { ...input, ...(input.owner && { owner: { ...input.owner } }) };
-      let binding = await handedOff(input);
+      let binding = await handedOff(given, { passed: input });
       if (binding === undefined) {
         // Read before anything is deferred, so the run never binds to a file imported meanwhile.
         const found = await findVersion(given.fileId, given.versionId);
@@ -2501,7 +2502,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       const given = { ...input };
       const { force, owner } = options;
       const givenOptions = { force, owner: owner && { ...owner } };
-      const managed = await handedOff(input);
+      const managed = await handedOff(given, { passed: input });
       const handoff = currentHandoff(input)?.handoff;
       const { artifactsCreated, errors, dropped } = await withoutHandoff(() =>
         runVersion(given, ctx, givenOptions, managed));
