@@ -992,15 +992,18 @@ export function validateAdminCapabilityManifest(
     }
     const allowOutputFields = operation.redaction?.allowOutputFields;
     if (allowOutputFields !== undefined) {
-      // A hole becomes undefined and is refused, also when an inherited index would fill it.
-      const lists = Object.entries(allowOutputFields ?? {}).map(
-        ([target, fields]) => [
-          target,
-          Array.isArray(fields)
-            ? Array.from<unknown, unknown>(fields, (field, position) => Object.hasOwn(fields, position) ? field : undefined)
-            : [],
-        ] as const,
-      );
+      const lists = Object.entries(allowOutputFields ?? {}).map(([target, fields]) => {
+        if (!Array.isArray(fields)) return [target, []] as const;
+
+        // A custom iterator can skip holes. Check the declared indexes before consuming it.
+        for (let position = 0; position < fields.length; position++) {
+          if (!Object.hasOwn(fields, position)) return [target, [undefined]] as const;
+        }
+        const values = Array.from<unknown, unknown>(fields, (field, position) =>
+          Object.hasOwn(fields, position) ? field : undefined,
+        );
+        return [target, values] as const;
+      });
       const path = `$.operations[${index}].redaction.allowOutputFields`;
       if (lists.length === 0 || lists.some(([, fields]) => fields.length === 0))
         issues.push({ path, message: "must list at least one field for at least one path" });

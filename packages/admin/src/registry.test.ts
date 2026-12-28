@@ -527,6 +527,9 @@ describe("manifest validation", () => {
       ["a list with a hole", { "$.items[*]": new Array<string>(1) }, "must contain simple, nonblank field names rather than paths"],
       ["a hole beside a name", { "$.items[*]": Object.assign(new Array<string>(2), { 0: "id" }) }, "must contain simple, nonblank field names rather than paths"],
       ["a hole that an inherited index fills", { "$.items[*]": Object.setPrototypeOf(new Array<string>(1), Object.assign(Object.create(Array.prototype), { 0: "id" })) }, "must contain simple, nonblank field names rather than paths"],
+      ["a hole that the list iterator skips", {
+        "$.items[*]": Object.assign(new Array<string>(2), { 0: "id", [Symbol.iterator]: () => ["id"].values() }),
+      }, "must contain simple, nonblank field names rather than paths"],
       ["a name that is no string", { "$.items[*]": [["id"] as never] }, "must contain simple, nonblank field names rather than paths"],
       ["a bare name instead of a list", { "$.items[*]": "id" as never }, "must list at least one field for at least one path"],
       ["a repeated name", { "$.items[*]": ["id", "id"] }, "must contain unique field names for each path"],
