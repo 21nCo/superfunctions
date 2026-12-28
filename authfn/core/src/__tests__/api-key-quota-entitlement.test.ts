@@ -269,7 +269,7 @@ describe('a quota decision that is missing', () => {
     ['a period left out', { ...answer, period: undefined }], ['a period without a rule', { ...answer, refill: 'never' }],
     ['a period without a start', { ...answer, period: { end: DECEMBER } }], ['a period without an end', { ...answer, period: { start: NOVEMBER } }],
     ['a period that ends at its start', { ...answer, period: { start: NOVEMBER, end: NOVEMBER } }],
-    ['holds below zero', { ...answer, reserved: -1 }],
+    ['use below zero', { ...answer, used: -1 }], ['holds below zero', { ...answer, reserved: -1 }],
     ['a day that does not exist', { ...answer, period: { start: '2026-11-31T00:00:00.000Z', end: JANUARY } }],
     ['a period of no time', { ...answer, period: { start: 'soon', end: null } }]
   ])('fails for a malformed answer: %s', async (_name, value) => {

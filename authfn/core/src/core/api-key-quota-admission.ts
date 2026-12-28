@@ -127,7 +127,7 @@ function readQuota(value: unknown, asked: string): ApiKeyQuota {
   const { billingAccountId, resource, limit, used, reserved, refill, period } = (value ?? {}) as Record<keyof ApiKeyQuota, unknown>;
   if (
     !isName(billingAccountId) || resource !== asked || !isName(refill)
-    || !Number.isFinite(limit) || !Number.isFinite(used) || !Number.isFinite(reserved) || (reserved as number) < 0
+    || !Number.isFinite(limit) || !isUse(used) || !isUse(reserved)
     || (refill === 'never') !== (period === null)
   ) {
     throw new TypeError('Unknown quota');
@@ -136,11 +136,15 @@ function readQuota(value: unknown, asked: string): ApiKeyQuota {
     billingAccountId,
     resource: asked,
     limit: limit as number,
-    used: used as number,
-    reserved: reserved as number,
+    used,
+    reserved,
     refill,
     period: period === null ? null : readPeriod(period)
   };
+}
+
+function isUse(value: unknown): value is number {
+  return Number.isFinite(value) && (value as number) >= 0;
 }
 
 function readPeriod(value: unknown): NonNullable<ApiKeyQuota['period']> {
