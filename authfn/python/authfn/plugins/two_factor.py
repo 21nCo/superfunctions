@@ -370,7 +370,11 @@ class TwoFactorService:
 
         async def complete(database: Any) -> tuple[Dict[str, Any], Any]:
             current_user = await lock_completion_user(
-                database, self.config.namespace, user["id"], "Two-factor"
+                database,
+                self.config.namespace,
+                user["id"],
+                "Two-factor",
+                updated_at=self.plugin_config.now(),
             )
             if is_authfn_user_disabled(current_user):
                 raise SessionRevokedError("User is disabled")

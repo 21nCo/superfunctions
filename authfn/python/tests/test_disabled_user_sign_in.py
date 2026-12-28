@@ -1,5 +1,5 @@
-import asyncio
 import os
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -103,76 +103,20 @@ def test_only_completion_plugins_require_transactions(database, monkeypatch, sta
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("start", [create_authfn, create_authfn_routes], ids=["server", "routes"])
 @pytest.mark.parametrize(
-    ("start", "plugin", "method"),
-    [
-        (create_authfn, authfn_password_plugin, "Email OTP"),
-        (create_authfn_routes, authfn_email_otp_plugin, "Email OTP"),
-        (create_authfn_routes, authfn_two_factor_plugin, "Two-factor"),
-    ],
+    "plugin", [authfn_password_plugin, authfn_email_otp_plugin, authfn_two_factor_plugin]
 )
-async def test_startup_refuses_transaction_without_conditional_writes(
-    database, monkeypatch, start, plugin, method
-):
+async def test_startup_does_not_open_transaction(database, monkeypatch, start, plugin):
+    calls = []
+
     async def transaction(callback):
-        return await callback(SimpleNamespace())
+        calls.append(callback)
+        return await callback(database)
 
     monkeypatch.setattr(database, "transaction", transaction)
-    with pytest.raises(ConfigError, match=f"{method}.*transaction.*update_many"):
-        start(AuthFnConfig(database=database, plugins=[plugin()]))
-
-
-def test_startup_tolerates_transaction_that_cannot_open(database, monkeypatch):
-    attempts = []
-
-    async def transaction(_callback):
-        attempts.append("open")
-        raise ConnectionError("test database is unavailable")
-
-    monkeypatch.setattr(database, "transaction", transaction)
-    config = AuthFnConfig(database=database)
-    create_authfn(config)
-    assert attempts == []
-
-    config.plugins = [authfn_password_plugin(), authfn_email_otp_plugin(), authfn_two_factor_plugin()]
-    create_authfn(config)
-    assert attempts == ["open"]
-
-
-def test_startup_tolerates_transaction_open_timeout(database, monkeypatch):
-    from authfn import _completion
-
-    attempted = []
-
-    async def transaction(_callback):
-        attempted.append("open")
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(_completion, "_STARTUP_PROBE_TIMEOUT", 0.2, raising=False)
-    monkeypatch.setattr(database, "transaction", transaction)
-    config = AuthFnConfig(database=database, plugins=[authfn_password_plugin()])
-    create_authfn(config)
-    assert attempted == ["open"]
-
-
-@pytest.mark.asyncio
-async def test_completion_refuses_transaction_without_conditional_writes(
-    database, otp_auth, monkeypatch
-):
-    auth, delivery = otp_auth
-    await _post(auth, "/auth/otp/send", email=EMAIL, purpose="verify-email")
-
-    async def transaction_without_conditional_writes(callback):
-        return await callback(SimpleNamespace())
-
-    monkeypatch.setattr(database, "transaction", transaction_without_conditional_writes)
-    refused = await _post(
-        auth, "/auth/otp/verify", email=EMAIL, purpose="verify-email",
-        code=delivery.codes[f"verify-email:{EMAIL}"],
-    )
-    assert refused.body["error"]["code"] == "AUTHFN_CONFIG_INVALID"
-    assert database.storage["otp_challenges"][0]["consumedAt"] is None
-    assert database.storage["users"][0]["emailVerifiedAt"] is None
+    start(AuthFnConfig(database=database, plugins=[plugin()]))
+    assert calls == []
 
 
 def _before_transaction(database, monkeypatch, change_user):
@@ -516,31 +460,40 @@ def sql_database(request, tmp_path):
         engine.dispose()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("purpose", "method"),
-    [("sign-in", None), ("verify-email", None), ("reset-password", None),
-     ("two-factor", "totp"), ("two-factor", "recovery-code")],
-)
-async def test_database_completion_refuses_user_disabled_before_write(
-    sql_database, monkeypatch, purpose, method
-):
-    db = sql_database
+COMPLETIONS = [
+    ("sign-in", None),
+    ("verify-email", None),
+    ("reset-password", None),
+    ("two-factor", "totp"),
+    ("two-factor", "recovery-code"),
+]
+
+
+async def _prepare_completion(db, purpose, method):
     delivery = DeliveryRecorder()
     two_factor = TwoFactorPluginConfig(encryption_key_resolver=lambda _ref: TEST_2FA_KEY, now=lambda: NOW)
-    config = AuthFnConfig(
-        database=db, namespace="authfn",
-        plugins=[
+    if purpose == "two-factor":
+        plugins = [authfn_two_factor_plugin(two_factor)]
+    else:
+        plugins = [
             authfn_email_otp_plugin(
                 EmailOtpPluginConfig(delivery=delivery, code_generator=lambda: "123456", now=lambda: NOW)
             ),
-            authfn_password_plugin(), authfn_two_factor_plugin(two_factor),
-        ],
-    )
+        ]
+        if purpose == "reset-password":
+            plugins.append(authfn_password_plugin())
+    config = AuthFnConfig(database=db, namespace="authfn", plugins=plugins)
     auth = create_authfn(config)
     await db.create(
         model="users", namespace="authfn",
-        data={"id": USER_ID, "primaryEmail": EMAIL, "metadata": {}, "createdAt": NOW, "updatedAt": NOW},
+        data={
+            "id": USER_ID,
+            "primaryEmail": EMAIL,
+            "emailVerifiedAt": None,
+            "metadata": {},
+            "createdAt": NOW,
+            "updatedAt": NOW - timedelta(seconds=1),
+        },
     )
     if purpose == "two-factor":
         service = TwoFactorService(config, two_factor)
@@ -564,18 +517,34 @@ async def test_database_completion_refuses_user_disabled_before_write(
         if purpose == "reset-password":
             path = "/auth/password/reset/complete"
             body["newPassword"] = "test-new-password"
+    return auth, path, body, challenge_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("purpose", "method"), COMPLETIONS)
+async def test_database_completion_refuses_user_disabled_before_write(
+    sql_database, monkeypatch, purpose, method
+):
+    db = sql_database
+    auth, path, body, challenge_model = await _prepare_completion(db, purpose, method)
 
     async def rows(model):
         return await db.find_many(model=model, where=[], namespace="authfn")
 
+    async def disable_user():
+        await _set_disabled(db, True)
+        refused_user.update((await rows("users"))[0])
+
+    refused_user = {}
     with monkeypatch.context() as patch:
-        _before_transaction(db, patch, lambda: _set_disabled(db, True))
+        _before_transaction(db, patch, disable_user)
         refused = await _post(auth, path, **body)
     assert refused.status == 401, refused.body
     assert refused.body["error"]["code"] == "AUTHFN_SESSION_REVOKED"
     assert refused.cookies == []
     assert (await rows(challenge_model))[0]["consumedAt"] is None
-    assert (await rows("users"))[0]["emailVerifiedAt"] is None
+    assert await rows("users") == [refused_user]
+    assert refused_user["emailVerifiedAt"] is None
     assert await rows("sessions") == []
     assert await rows("password_credentials") == []
     assert all(row["usedAt"] is None for row in await rows("two_factor_recovery_codes"))
@@ -586,7 +555,88 @@ async def test_database_completion_refuses_user_disabled_before_write(
     assert (await rows(challenge_model))[0]["consumedAt"] is not None
     assert bool(await rows("sessions")) == (purpose in ("sign-in", "two-factor"))
     assert bool(await rows("password_credentials")) == (purpose == "reset-password")
-    assert ((await rows("users"))[0]["emailVerifiedAt"] is not None) == (purpose == "verify-email")
+    completed_user = (await rows("users"))[0]
+    assert completed_user["updatedAt"] > refused_user["updatedAt"]
+    assert (completed_user["emailVerifiedAt"] is not None) == (purpose == "verify-email")
     assert sum(row["usedAt"] is not None for row in await rows("two_factor_recovery_codes")) == (
         method == "recovery-code"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("purpose", "method"), COMPLETIONS)
+@pytest.mark.parametrize("failure", ["missing", "write-error"])
+async def test_completion_refuses_faulty_scoped_adapter(purpose, method, failure, monkeypatch, caplog):
+    db = InMemoryDatabaseAdapter()
+    auth, path, body, _ = await _prepare_completion(db, purpose, method)
+    config = auth.config
+    transaction = db.transaction
+    before = deepcopy(db.storage)
+    attempted = []
+    writes = []
+
+    async def transaction_with_fault(callback):
+        attempted.append(None)
+
+        async def complete(scoped):
+            async def fail_after_write(**kwargs):
+                count = await scoped.update_many(**kwargs)
+                writes.append((kwargs["model"], kwargs["data"], count))
+                raise RuntimeError("test conditional write failed")
+
+            adapter = SimpleNamespace()
+            if failure == "write-error":
+                adapter.update_many = fail_after_write
+            return await callback(adapter)
+
+        return await transaction(complete)
+
+    monkeypatch.setattr(db, "transaction", transaction_with_fault)
+    create_authfn_routes(config)
+    assert not attempted
+
+    if failure == "missing":
+        # The same diagnostic is logged at completion as is raised at startup
+        # when the required operation is missing from the outer adapter.
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "update_many", None)
+            with pytest.raises(ConfigError) as startup:
+                create_authfn_routes(config)
+        expected = "Two-factor" if purpose == "two-factor" else "Email OTP"
+        assert expected in str(startup.value)
+        assert "update_many" in str(startup.value)
+
+    for count in (1, 2):
+        caplog.clear()
+        refused = await _post(auth, path, **body)
+        assert refused.status == 500, refused.body
+        assert refused.body["error"]["code"] == "AUTHFN_INTERNAL_ERROR"
+        assert refused.body["error"]["message"] == "Internal server error"
+        assert refused.cookies == []
+        assert db.storage == before
+        assert len(attempted) == count
+        if failure == "missing":
+            assert str(startup.value) in caplog.messages
+        else:
+            assert writes == [("users", {"updatedAt": NOW}, 1)] * count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", ["sign-in", "verify-email", "reset-password"])
+async def test_email_completion_accepts_mixed_case_stored_address(purpose, monkeypatch):
+    db = InMemoryDatabaseAdapter()
+    auth, path, body, challenge_model = await _prepare_completion(db, purpose, None)
+    stored_email = EMAIL.upper()
+    db.storage["users"][0]["primaryEmail"] = stored_email
+    find_one = db.find_one
+
+    async def case_insensitive_lookup(model, where, namespace):
+        matching_email = {"field": "primaryEmail", "operator": "eq", "value": EMAIL}
+        if model == "users" and where == [matching_email]:
+            where = [{**matching_email, "value": stored_email}]
+        return await find_one(model, where, namespace)
+
+    monkeypatch.setattr(db, "find_one", case_insensitive_lookup)
+    response = await _post(auth, path, **body)
+    assert response.status == 200, response.body
+    assert db.storage[challenge_model][0]["consumedAt"] is not None

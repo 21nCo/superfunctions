@@ -14,7 +14,7 @@ from .._completion import (
     PrepareCompletion,
     lock_completion_user,
     require_completion_transaction,
-    require_update_many,
+    require_scoped_update_many,
 )
 from ..config import resolve_runtime
 from ..limits import AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH, assert_database_key_length
@@ -264,15 +264,24 @@ class EmailOtpService:
             current_user = user
             if requires_user and user is not None:
                 current_user = await lock_completion_user(
-                    database, self.config.namespace, user["id"], "Email OTP"
+                    database,
+                    self.config.namespace,
+                    user["id"],
+                    "Email OTP",
+                    updated_at=self.plugin_config.now(),
                 )
-                if (
-                    current_user.get("primaryEmail") != challenge["email"]
-                    or _is_otp_user_ineligible(current_user, purpose)
-                ):
+                stored_email = current_user.get("primaryEmail")
+                try:
+                    matches_email = (
+                        isinstance(stored_email, str)
+                        and _normalize_email(stored_email) == _normalize_email(challenge["email"])
+                    )
+                except ValidationError:
+                    matches_email = False
+                if not matches_email or _is_otp_user_ineligible(current_user, purpose):
                     raise SessionRevokedError("User is disabled")
             else:
-                require_update_many(database, "Email OTP transaction")
+                require_scoped_update_many(database, "Email OTP")
             claim = await self._record_attempt(challenge, consume=True, database=database)
             if claim is None:
                 raise OtpReplayedError("OTP code has already been used")

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from superfunctions.http import HttpMethod, Response, Route, RouteContext, SetCookie
 
-from ._completion import CompletionWrite, check_startup_transaction, lock_completion_user
+from ._completion import CompletionWrite, lock_completion_user
 from .config import get_plugin, get_plugin_config, resolve_runtime
 from .errors import to_authfn_error
 from .limits import (
@@ -174,16 +174,8 @@ def validate_authfn_plugins(config: AuthFnConfig) -> None:
 
 def create_authfn_routes(config: AuthFnConfig) -> List[Route]:
     validate_authfn_plugins(config)
-    password_enabled = get_plugin(config, "password") is not None
-    if password_enabled:
+    if get_plugin(config, "password") is not None:
         require_otp_conditional_writes(config)
-    completion_methods = []
-    if password_enabled or get_plugin(config, "emailOtp") is not None:
-        completion_methods.append("Email OTP")
-    if get_plugin(config, "twoFactor") is not None:
-        completion_methods.append("Two-factor")
-    if completion_methods:
-        check_startup_transaction(config, ", ".join(completion_methods))
     return _build_authfn_routes(config)
 
 
@@ -507,7 +499,7 @@ async def _persist_challenge_session(
     # the same transaction as the account that answered the challenge.
     target_id = prepared.record["userId"]
     if target_id != user["id"]:
-        target = await lock_completion_user(database, namespace, target_id, method)
+        target = await lock_completion_user(database, namespace, target_id, method, updated_at=_utcnow())
         if is_authfn_user_disabled(target):
             raise SessionRevokedError("User is disabled")
     return await _persist_session(database, namespace, user, prepared)
