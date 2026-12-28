@@ -4,7 +4,7 @@ import type {
   NavigationMenuController,
   UIFnChangeMeta,
 } from '@uifn/core';
-import modalPopups from './modal';
+import { mountPopup } from './popup-ownership';
 import type { UIFnDomPlatform } from './platform';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnFocusScopeHandle } from './focus-scope';
@@ -265,7 +265,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   if (managesContextViewport) rootContent.setAttribute(scrollAttribute, '');
 
   const openRootResources = () => {
-    releasePopup = modalPopups.mount(scope, trigger(), positioner());
+    releasePopup = mountPopup(scope, trigger(), positioner());
     portal?.refreshContext();
     if (!rootFocus) {
       rootFocus = platform.focusScopes.register({

@@ -13,7 +13,7 @@ import {
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import type { createMenuItemSelectHandlers, MenuItemSelectHandlers } from '@uifn/core/primitives/menu';
 import {
-  acquireUIFnDomPlatform,
+  acquireUIFnDomPlatformForAdapter,
   createUIFnNativeFormResetBinding,
   observeUIFnPortalContext,
   resolveUIFnPortalTarget,
@@ -485,7 +485,7 @@ function useDomOwnership<TInputs extends object>(bridge: ReactPrimitiveBridge<TI
   React.useEffect(() => {
     const root = bridge.getElement(bridge.definition.rootPart);
     if (!root) return undefined;
-    const lease = acquireUIFnDomPlatform({ root: root.ownerDocument });
+    const lease = acquireUIFnDomPlatformForAdapter({ root: root.ownerDocument });
     const bindings: UIFnAdapterDomBindingHandle[] = [];
     const controller = bridge.getController();
     const reset = controller?.actions.reset;
@@ -605,7 +605,7 @@ export interface ReactPrimitivePartBehavior {
 
 /** Resolves in the document's shared scope, as a DOM-owned portal does, so an app's default there applies as well. */
 function resolveInSharedScope(ownerDocument: Document, container?: UIFnPortalTarget | null, environment?: UIFnPortalEnvironment) {
-  const lease = acquireUIFnDomPlatform({ root: ownerDocument });
+  const lease = acquireUIFnDomPlatformForAdapter({ root: ownerDocument });
   try {
     return resolveUIFnPortalTarget(lease.platform.scope, container, environment);
   } finally {

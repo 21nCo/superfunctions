@@ -1,5 +1,5 @@
 import type { UIFnController } from '@uifn/core';
-import modalPopups from './modal';
+import { mountPopup } from './popup-ownership';
 import type { UIFnDomPlatform } from './platform';
 import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import {
@@ -185,7 +185,7 @@ export function createUIFnPopupDomBinding(
     revealPending = true;
     cancelDeferredStart();
     const floatingNode = floating();
-    releasePopup = modalPopups.mount(scope, trigger() ?? reference(), floatingNode);
+    releasePopup = mountPopup(scope, trigger() ?? reference(), floatingNode);
     if (floatingNode) delete floatingNode.dataset.uifnPositioned;
     // Frameworks publish controller state before committing `hidden=false`.
     // Defer one task so Floating UI measures the visible, portalled surface.

@@ -6,9 +6,11 @@ import {
 } from '@uifn/core/primitives/overlay';
 import type { UIFnController } from '@uifn/core/controller';
 import type { UIFnPartProps } from '@uifn/core/parts';
+import { modalFactories } from './adapter-platform';
 import type { UIFnFocusScopeHandle } from './focus-scope';
 import type { UIFnDismissableLayerHandle } from './layers';
-import modalPopups, { type UIFnModalHandle } from './modal';
+import { createUIFnModalManager, type UIFnModalHandle } from './modal';
+import { mountPopup, watchOwnedPopups } from './popup-ownership';
 import type { UIFnDomPlatform } from './platform';
 import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
@@ -262,7 +264,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       assertUIFnOverlayAccessibleName(current.policy, accessibleNameEvidence(node));
     }
     if (!current.modal && !parent) {
-      releasePopups = modalPopups.mount(scope, trigger(), elementNode(portalNode) ?? node);
+      releasePopups = mountPopup(scope, trigger(), elementNode(portalNode) ?? node);
     }
     if (!focusScope && (current.trapFocus || current.policy.restoreFocus || current.policy.initialFocus !== 'none')) {
       focusScope = platform.focusScopes.register({
@@ -283,6 +285,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     }
     if (!modal && current.modal) {
       const wrapper = elementNode(portalNode);
+      modalFactories.set(platform, createUIFnModalManager);
       modal = platform.modals.acquire({
         id: `${current.ids.rootId}-modal`,
         // The backdrop and positioner are part of the modal too.
@@ -292,7 +295,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
         disableOutsidePointerEvents: current.policy.preventOutsideInteraction || current.modal,
         lockScroll: current.scrollLock,
       });
-      releasePopups = modalPopups.watch(scope, node, (element) => {
+      releasePopups = watchOwnedPopups(scope, node, (element) => {
         const releaseLayer = layer.addBranch(element);
         const releaseFocus = focusScope?.addBranch(element as HTMLElement);
         return () => { releaseLayer(); releaseFocus?.(); };

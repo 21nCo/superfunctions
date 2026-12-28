@@ -29,7 +29,7 @@ import {
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import type { createMenuItemSelectHandlers, MenuItemSelectHandlers } from '@uifn/core/primitives/menu';
 import {
-  acquireUIFnDomPlatform,
+  acquireUIFnDomPlatformForAdapter,
   createUIFnNativeFormResetBinding,
   createUIFnPortal,
   type UIFnAdapterDomBinding,
@@ -469,7 +469,7 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
     const ownerDocument = root.ownerDocument?.defaultView
       ? root.ownerDocument
       : globalThis.document;
-    const lease = acquireUIFnDomPlatform({ root: ownerDocument });
+    const lease = acquireUIFnDomPlatformForAdapter({ root: ownerDocument });
     const bindings: Array<{ destroy(): void }> = [];
     const controller = this.current;
     try {

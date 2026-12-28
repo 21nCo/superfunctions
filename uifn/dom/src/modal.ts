@@ -1,4 +1,6 @@
 import { createUIFnError } from '@uifn/core/errors';
+import { once } from './once';
+import { composedParent, ownedPopups, popupState } from './popup-ownership';
 import type { UIFnDomRoot, UIFnDomScope } from './scope';
 
 export interface UIFnModalOptions {
@@ -61,15 +63,6 @@ interface ScrollSnapshot {
   readonly releaseViewport: () => void;
 }
 
-function once(callback: () => void): () => void {
-  let active = true;
-  return () => {
-    if (!active) return;
-    active = false;
-    callback();
-  };
-}
-
 function resolveContent(record: ModalRecord): HTMLElement | null {
   return typeof record.options.content === 'function'
     ? record.options.content()
@@ -81,10 +74,6 @@ function isolationContainer(root: UIFnDomRoot, document: Document): ParentNode &
   return root as ParentNode & Node;
 }
 
-function parent(node: Node): ParentNode | null {
-  return node.parentNode ?? (node.nodeType === 11 && 'host' in node ? (node as ShadowRoot).host : null);
-}
-
 // Walk only the paths to the protected surfaces. Where paths meet, neither path
 // is background. A branch inside the dialog must not isolate its other controls.
 function background(container: ParentNode, surfaces: readonly Element[]): Set<Element> {
@@ -93,10 +82,10 @@ function background(container: ParentNode, surfaces: readonly Element[]): Set<El
   const parents = new Set<ParentNode>([container]);
   for (const surface of surfaces) {
     const ancestors: ParentNode[] = [];
-    let node = parent(surface);
+    let node = composedParent(surface);
     while (node && !protectedNodes.has(node) && !parents.has(node)) {
       ancestors.push(node);
-      node = parent(node);
+      node = composedParent(node);
     }
     if (node && parents.has(node)) ancestors.forEach((ancestor) => parents.add(ancestor));
   }
@@ -106,85 +95,6 @@ function background(container: ParentNode, surfaces: readonly Element[]): Set<El
   }
   return result;
 }
-
-// A popup may bind before its dialog, or stay mounted while another dialog
-// takes over. Follow its actual trigger (including a trigger in another popup)
-// each time the set of open surfaces changes.
-interface PopupState {
-  readonly triggers: Map<Element, Element>;
-  readonly listeners: Set<() => void>;
-}
-
-const popupStates = new WeakMap<UIFnDomScope, PopupState>();
-
-function popupState(scope: UIFnDomScope): PopupState {
-  let state = popupStates.get(scope);
-  if (!state) {
-    state = { triggers: new Map(), listeners: new Set() };
-    popupStates.set(scope, state);
-  }
-  return state;
-}
-
-function ownedPopups(scope: UIFnDomScope, surfaces: readonly Element[]): Element[] {
-  const { triggers } = popupState(scope);
-  const owned: Element[] = [];
-  for (const [element, trigger] of triggers) {
-    const seen = new Set<Node>();
-    for (let node: Node | null = trigger; node && !seen.has(node); node = triggers.get(node as Element) ?? parent(node)) {
-      if (surfaces.includes(node as Element)) {
-        owned.push(element);
-        break;
-      }
-      seen.add(node);
-    }
-  }
-  return owned;
-}
-
-// Internal to the DOM bindings. Only named exports are part of @uifn/dom.
-export default {
-  mount(scope: UIFnDomScope, trigger: Element | null, element: Element | null): () => void {
-    if (!trigger || !element) return () => undefined;
-    const { triggers, listeners } = popupState(scope);
-    triggers.set(element, trigger);
-    const notify = () => listeners.forEach((sync) => sync());
-    notify();
-    // A detached host has no path back to the app until the app inserts it.
-    let disconnect: (() => void) | undefined;
-    if (element.isConnected === false) {
-      disconnect = scope.observeMutation(element.ownerDocument, () => {
-        if (!element.isConnected) return;
-        disconnect?.();
-        notify();
-      }, { childList: true, subtree: true }, true);
-    }
-    return once(() => {
-      disconnect?.();
-      triggers.delete(element);
-      notify();
-    });
-  },
-  watch(scope: UIFnDomScope, content: Element, add: (branch: Element) => () => void): () => void {
-    const releases = new Map<Element, () => void>();
-    const { listeners } = popupState(scope);
-    const sync = () => {
-      const branches = ownedPopups(scope, [content]);
-      for (const [element, release] of releases) {
-        if (branches.includes(element)) continue;
-        release();
-        releases.delete(element);
-      }
-      for (const element of branches) if (!releases.has(element)) releases.set(element, add(element));
-    };
-    listeners.add(sync);
-    sync();
-    return () => {
-      listeners.delete(sync);
-      releases.forEach((release) => release());
-    };
-  },
-};
 
 function isIOS(window: Window): boolean {
   const navigator = window.navigator;
