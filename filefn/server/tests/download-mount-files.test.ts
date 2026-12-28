@@ -147,4 +147,45 @@ describe('download mount over FileFn services', () => {
       source: 'signed', fileId: file.fileId, versionId: file.versionId,
     });
   });
+
+  it('uses the replacement version’s recorded target and reads the file once for a current stream', async () => {
+    rootDir = await mkdtemp(join(tmpdir(), 'filefn-download-mount-'));
+    const database = memoryAdapter();
+    const findOne = vi.spyOn(database, 'findOne');
+    const original = createLocalStorageAdapter({ rootDir: join(rootDir, 'original') });
+    const replacement = createLocalStorageAdapter({ rootDir: join(rootDir, 'replacement') });
+    const signedUrl = 'https://replacement.example.test/download';
+    const signDownloadUrl = vi.fn(async (_input: { key: string }) => ({ url: signedUrl }));
+    const fileFn = createFileFn({
+      database,
+      storage: createRoutedStorageAdapter({ adapters: { original, replacement } }),
+      policies: [
+        { ...DOCS_POLICY, storageTarget: 'original' },
+        { ...DOCS_POLICY, name: 'replacement', storageTarget: 'replacement' },
+      ],
+    });
+    const { fileId, versionId: originalId } = await uploadText(fileFn, OWNER, 'fixture.txt', firstText);
+    const { versionId } = await uploadText(fileFn, OWNER, 'fixture.txt', secondText, 'replacement', { fileId });
+    original.capabilities = { ...original.capabilities, proxyStreamingDownload: false };
+    original.openDownloadStream = undefined;
+    replacement.capabilities = { ...replacement.capabilities, signedDownloadUrls: true };
+    replacement.signDownloadUrl = signDownloadUrl;
+
+    const { downloads, files } = fileFn.services;
+    const stored = await files.getFile(fileId, OWNER, versionId);
+    expect(stored.policy).toBe('docs');
+    expect(await downloads.getVersion(fileId, originalId, OWNER)).toEqual({ fileId, versionId: originalId, canStream: false });
+    expect(await downloads.getDownloadUrl(fileId, originalId, OWNER)).toEqual({ source: 'proxy' });
+    expect.soft(await downloads.getVersion(fileId, undefined, OWNER)).toEqual({ fileId, versionId, canStream: true });
+    expect.soft(await downloads.getDownloadUrl(fileId, versionId, OWNER)).toMatchObject({
+      source: 'signed', fileId, versionId, url: signedUrl,
+    });
+    expect.soft(signDownloadUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: stored.storageKey }));
+
+    findOne.mockClear();
+    const download = downloads.getDownloadStream(fileId, undefined, OWNER);
+    await expect.soft(download).resolves.toMatchObject({ fileId, versionId });
+    await expect.soft(download.then(({ stream }) => new Response(stream).text())).resolves.toBe(secondText);
+    expect(findOne.mock.calls.filter(([query]) => query.model === 'files')).toHaveLength(1);
+  });
 });

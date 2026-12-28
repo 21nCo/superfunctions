@@ -8,9 +8,10 @@
 
 import type { FileProviderContext } from '@superfunctions/files';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
-import { ErrorCodes, FileFnError } from './errors.js';
-import type { FileService } from './files/service.js';
-import { resolveStorageTarget, type PolicyRegistry } from './policies.js';
+import type { createFileServiceWithDownloadReader, FileService } from './files/service.js';
+import { requireVersionStorageTarget } from './files/versions.js';
+import type { Logger } from './observability/logger.js';
+import type { PolicyRegistry } from './policies.js';
 
 /**
  * Content types served inline. None of them can run script in the page's
@@ -295,32 +296,29 @@ export interface DownloadMountFiles<Ctx> {
 /**
  * The `DownloadMountFiles` behind `fileFn.services.downloads`. It signs with
  * the storage adapter itself, so the branch that makes a descriptor states its
- * `source`, and reads capabilities for the file's own storage target: a routed
+ * `source`, and reads capabilities for the version's storage target: a routed
  * adapter has every method even when that target cannot stream or sign.
  */
 export function createFileDownloads(config: {
   service: Pick<FileService, 'getFile'>;
+  readVersionForDownload: ReturnType<typeof createFileServiceWithDownloadReader>['readVersionForDownload'];
   storage: StorageAdapter;
   policies: Pick<PolicyRegistry, 'get'>;
+  logger?: Logger;
   signedUrlTtlSeconds?: number;
 }): DownloadMountFiles<FileProviderContext> {
-  const { service, storage, policies, signedUrlTtlSeconds = 900 } = config;
+  const { service, readVersionForDownload, storage, policies, logger, signedUrlTtlSeconds = 900 } = config;
 
   /** The authorised version (the current one by default) and what its storage target can do. */
   async function resolveVersion(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
-    const targetVersionId = versionId || (await service.getFile(fileId, ctx)).currentVersionId;
-    // With a version ID, `getFile` also requires that version of the file to exist.
-    const file = targetVersionId ? await service.getFile(fileId, ctx, targetVersionId) : undefined;
-    if (!file?.versionId || !file.storageKey) {
-      throw new FileFnError(ErrorCodes.NOT_FOUND, 'Version not found', 404);
-    }
-    const target = resolveStorageTarget(policies.get(file.policy) ?? {});
+    const { file, version } = await readVersionForDownload(fileId, versionId, ctx);
+    const target = requireVersionStorageTarget(storage, version, policies.get(file.policy), logger);
     return {
       fileId: file.fileId,
-      versionId: file.versionId,
-      storageKey: file.storageKey,
-      mimeType: file.mimeType,
-      size: file.size,
+      versionId: version.versionId,
+      storageKey: version.storageKey,
+      mimeType: version.mimeType,
+      size: version.size,
       fileName: file.name,
       target,
       capabilities: getStorageCapabilities(storage, target),

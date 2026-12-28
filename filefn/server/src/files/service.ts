@@ -407,6 +407,11 @@ function selectArtifactByKind(
 }
 
 export function createFileService(config: FileServiceConfig) {
+  return createFileServiceWithDownloadReader(config).files;
+}
+
+/** The FileService and its internal reader for version-bound downloads. */
+export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
   const {
     db,
     storage,
@@ -1152,6 +1157,15 @@ export function createFileService(config: FileServiceConfig) {
     return version;
   }
 
+  async function readVersionForDownload(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
+    const file = await readFile(fileId, ctx);
+    const targetVersionId = versionId || file.currentVersionId;
+    if (!targetVersionId) throw errors.notFound('Version');
+    const version = await getVersionChecked(file, targetVersionId);
+    if (!version.versionId || !version.storageKey) throw errors.notFound('Version');
+    return { file, version };
+  }
+
   async function getArtifactDownloadUrl(
     file: Pick<FileRecord, 'policy' | 'fileId'>,
     artifact: FileArtifactRecord,
@@ -1202,7 +1216,7 @@ export function createFileService(config: FileServiceConfig) {
     db, storage, policies, quota, logger, namespace, databaseIdentity: config.databaseIdentity,
   });
 
-  return {
+  const files = {
     /**
      * Registers an object already in storage as a new file and version without
      * copying it, after a HEAD confirms it exists with the given size. A trusted
@@ -1925,6 +1939,8 @@ export function createFileService(config: FileServiceConfig) {
       return this.getDownloadUrl(fileId, versionId, ctx);
     },
   };
+
+  return { files, readVersionForDownload };
 }
 
 export type FileService = ReturnType<typeof createFileService>;

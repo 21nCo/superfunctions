@@ -11,7 +11,7 @@ import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEven
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
 import { createUploadSessionRoutes } from './upload-sessions/routes.js';
 import { createFileDownloads, type DownloadMountFiles } from './download-headers.js';
-import { createFileService, type Authorizer, type FileService } from './files/service.js';
+import { createFileServiceWithDownloadReader, type Authorizer, type FileService } from './files/service.js';
 import type { ListCursorKey } from './files/list-cursor.js';
 import { createFileRoutes } from './files/routes.js';
 import { createDeduplicationService } from './dedup/service.js';
@@ -315,7 +315,7 @@ function startFileFn(
   const legacyGlobalRateLimit = Boolean(rateLimiter && !rateLimit);
 
   // Create file service first so we can use it for authorization checks
-  const fileService = createFileService({
+  const { files: fileService, readVersionForDownload } = createFileServiceWithDownloadReader({
     db: observedDb,
     storage: observedStorage,
     policies: policyRegistry,
@@ -538,8 +538,10 @@ function startFileFn(
       files: fileService,
       downloads: createFileDownloads({
         service: fileService,
+        readVersionForDownload,
         storage: observedStorage,
         policies: policyRegistry,
+        logger,
         signedUrlTtlSeconds,
       }),
       uploads: uploadService,
