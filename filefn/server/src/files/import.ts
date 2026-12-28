@@ -7,9 +7,13 @@ import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
 import { storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
-import { deriveImportId, isUploadKey, isUploadPartKey } from '../ids.js';
+import { isVersionOfFile } from './versions.js';
+import { deriveImportId, generateFileGenerationId, isUploadKey, isUploadPartKey, matchesFileGeneration, withoutFileGeneration } from '../ids.js';
 import { isGeneratedArtifactKey } from '../processing/artifact-keys.js';
 import type { FileRecord, FileVersionRecord } from './service.js';
+
+type ImportedFileRow = FileRecord & { generationId?: string | null };
+type ImportedVersionRow = FileVersionRecord & { generationId?: string | null };
 
 /** Policy recorded on an imported file when the caller names none. */
 export const DEFAULT_IMPORT_POLICY = 'default';
@@ -206,12 +210,12 @@ export function createImportObject(deps: ImportObjectDeps) {
   // let only one import create the file.
   const evictableAt = lock.uniqueConstraints ? 0 : undefined;
 
-  const findFile = (fileId: string) => db.findOne<FileRecord>({
+  const findFile = (fileId: string) => db.findOne<ImportedFileRow>({
     model: 'files',
     where: [{ field: 'fileId', operator: 'eq', value: fileId }],
     namespace,
   });
-  const findVersion = (versionId: string) => db.findOne<FileVersionRecord>({
+  const findVersion = (versionId: string) => db.findOne<ImportedVersionRow>({
     model: 'fileVersions',
     where: [{ field: 'versionId', operator: 'eq', value: versionId }],
     namespace,
@@ -225,6 +229,16 @@ export function createImportObject(deps: ImportObjectDeps) {
   });
 
   /**
+   * Whether a version row carries the mark of a file that is gone: a late
+   * insert of an earlier import. It never holds the ID against a new import.
+   */
+  async function isLeftover(version: ImportedVersionRow): Promise<boolean> {
+    if (version.generationId == null) return false;
+    const file = await findFile(version.fileId);
+    return !(file && isVersionOfFile(file, version));
+  }
+
+  /**
    * The file this object was already imported as. A `files` row of the caller's
    * file ID that points at the import version but lost it to another file
    * (a race loser interrupted before its cleanup) is removed.
@@ -232,7 +246,7 @@ export function createImportObject(deps: ImportObjectDeps) {
   async function existingImport(
     request: ParsedImport,
     fileId: string,
-    version: FileVersionRecord,
+    version: ImportedVersionRow,
     target: string,
   ): Promise<ImportObjectResult> {
     if (version.fileId !== fileId) {
@@ -246,7 +260,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       });
     }
     const file = await findFile(version.fileId);
-    if (!file) {
+    if (!file || !isVersionOfFile(file, version)) {
       // A delete of the file in progress leaves its version without it, and so
       // does a delete that interleaved an import of this object (a known gap,
       // FILE-14): imports of the object then fail until that row is removed.
@@ -268,7 +282,7 @@ export function createImportObject(deps: ImportObjectDeps) {
         throw reservedUploadKey(request.storageKey);
       }
     }
-    return { file, version, created: false };
+    return { file: withoutFileGeneration(file), version: withoutFileGeneration(version), created: false };
   }
 
   async function statImported(request: ParsedImport, target: string): Promise<StorageObjectStat> {
@@ -304,34 +318,36 @@ export function createImportObject(deps: ImportObjectDeps) {
   }
 
   /**
-   * The last check of an import of an upload's own key, after its version is
-   * inserted: the file must still point at that version. If it moved on or was
-   * deleted, cleanup may have looked in between, seen neither the claim nor the
-   * version, and be deleting the object (see findStorageRefUse), so the version
-   * is removed again and the import fails. Nothing points a file back at an
-   * import's version: only a new import writes that, and those are refused for
-   * upload keys. With `certain` false the row may be another call's that
-   * succeeded, so it stays. When the file cannot be read, the version is removed
-   * too: a file that still points at it is again an unfinished import, whose
-   * object cleanup keeps and which a rerun finishes.
+   * Confirm the file generation after inserting a version. For an upload's
+   * own key, the file must also still point at the import version. If it moved
+   * on, cleanup may be deleting the object (see findStorageRefUse). Remove
+   * only a version this call is known to have inserted. For an upload key,
+   * also roll it back if the file cannot be read, so a rerun can finish safely.
    */
-  async function confirmClaim(request: ParsedImport, fileId: string, versionId: string, certain: boolean): Promise<void> {
+  async function confirmClaim(
+    request: ParsedImport, fileId: string, versionId: string, generationId: string | null, resumeOnly: boolean, certain: boolean,
+  ): Promise<void> {
     let failure: unknown;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        if (isOwnClaim(await findFile(fileId), request, versionId)) return;
+        const current = await findFile(fileId);
+        if (current && matchesFileGeneration(generationId, current.generationId)
+          && (!resumeOnly || isOwnClaim(current, request, versionId))) {
+          return;
+        }
         failure = undefined;
         break;
       } catch (error) {
         failure = error;
       }
     }
-    if (certain) {
+    if (certain && (failure === undefined || resumeOnly)) {
       const removed = await db.deleteMany({
         model: 'fileVersions',
         where: [
           { field: 'versionId', operator: 'eq', value: versionId },
           { field: 'fileId', operator: 'eq', value: fileId },
+          { field: 'generationId', operator: 'eq', value: generationId },
         ],
         namespace,
       });
@@ -341,7 +357,8 @@ export function createImportObject(deps: ImportObjectDeps) {
       if (removed > 0) await takeBackUsage(request, fileId);
     }
     if (failure !== undefined) throw failure;
-    throw reservedUploadKey(request.storageKey);
+    if (resumeOnly) throw reservedUploadKey(request.storageKey);
+    throw errors.notFound('File');
   }
 
   /**
@@ -359,7 +376,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     target: string,
   ): Promise<ImportObjectResult> {
     const raced = await findVersion(versionId);
-    if (raced) return existingImport(request, fileId, raced, target);
+    if (raced && !(await isLeftover(raced))) return existingImport(request, fileId, raced, target);
 
     // A row of this file ID pointing at the import version was written by an
     // import of this object (an interrupted one, or a concurrent one with the
@@ -378,8 +395,9 @@ export function createImportObject(deps: ImportObjectDeps) {
     if (file) assertResumable(file);
     if (!file) {
       if (resumeOnly) throw reservedUploadKey(request.storageKey);
-      const data: FileRecord = {
+      const data: ImportedFileRow = {
         fileId,
+        generationId: generateFileGenerationId(),
         currentVersionId: versionId,
         ownerId: request.principalId,
         tenantId: request.tenantId,
@@ -393,7 +411,7 @@ export function createImportObject(deps: ImportObjectDeps) {
         updatedAt: createdAt,
       };
       try {
-        file = (await db.create<FileRecord>({ model: 'files', data, namespace })) ?? data;
+        file = (await db.create<ImportedFileRow>({ model: 'files', data, namespace })) ?? data;
       } catch (err) {
         // Lost the insert to another writer of this file ID: re-read its row.
         file = await findFile(fileId);
@@ -401,6 +419,11 @@ export function createImportObject(deps: ImportObjectDeps) {
         assertResumable(file);
       }
     }
+
+    // Resolve the version slot before recording usage. A failed read here
+    // says nothing about whether a concurrent import wrote a version.
+    const held = await findVersion(versionId);
+    if (held && !(await isLeftover(held))) return existingImport(request, fileId, held, target);
 
     // Usage is recorded before the version insert, so the version row also
     // records that it was: a rerun after a failed or interrupted record finds no
@@ -419,29 +442,66 @@ export function createImportObject(deps: ImportObjectDeps) {
         throw error;
       }
     }
-    const version: FileVersionRecord = {
+    const generationId = file.generationId ?? null;
+    const version: ImportedVersionRow = {
       versionId,
       fileId,
+      generationId,
       storageKey: request.storageKey,
       mimeType: request.mimeType,
       size: request.size,
       checksumSha256Base64: null,
       createdAt,
     };
-    let created: FileVersionRecord;
+    let created: ImportedVersionRow;
     try {
-      created = (await db.create<FileVersionRecord>({
-        model: 'fileVersions',
-        data: { ...version, tenantId: request.tenantId },
-        namespace,
-      })) ?? version;
+      created = await writeVersion({ ...version, tenantId: request.tenantId }, held);
     } catch (err) {
       const settled = await afterFailedInsert(request, fileId, versionId, err, file, target);
-      if (resumeOnly && settled.created) await confirmClaim(request, fileId, versionId, false);
+      if (settled.created) await confirmClaim(request, fileId, versionId, generationId, resumeOnly, false);
       return settled;
     }
-    if (resumeOnly) await confirmClaim(request, fileId, versionId, true);
+    await confirmClaim(request, fileId, versionId, generationId, resumeOnly, true);
     return { file, version: created, created: true };
+  }
+
+  /**
+   * Inserts the import's version, or puts it in the place of a leftover (see
+   * isLeftover) that holds its ID.
+   */
+  async function writeVersion(
+    version: ImportedVersionRow & { tenantId: string | null },
+    held: ImportedVersionRow | null,
+  ): Promise<ImportedVersionRow> {
+    const { versionId } = version;
+    if (!held) {
+      try {
+        return (await db.create<ImportedVersionRow>({ model: 'fileVersions', data: version, namespace })) ?? version;
+      } catch (error) {
+        if (!isDuplicateKeyError(error)) throw error;
+        try {
+          held = await findVersion(versionId);
+          if (held && !(await isLeftover(held))) held = null;
+        } catch {
+          // Keep the evidence that the database rejected this call's write.
+          throw error;
+        }
+        if (!held) throw error;
+      }
+    }
+    // Conditional on the leftover's mark: a row that fits its file stays.
+    const replaced = await db.updateMany({
+      model: 'fileVersions',
+      where: [
+        { field: 'versionId', operator: 'eq', value: versionId },
+        { field: 'generationId', operator: 'eq', value: held.generationId },
+      ],
+      data: version,
+      namespace,
+    });
+    // Another import holds the ID by now (see afterFailedInsert).
+    if (!replaced) throw Object.assign(new Error(`Version ${versionId} already exists`), { code: 'ADAPTER_DUPLICATE_KEY' });
+    return version;
   }
 
   /**
@@ -458,17 +518,21 @@ export function createImportObject(deps: ImportObjectDeps) {
     fileId: string,
     versionId: string,
     insertError: unknown,
-    file: FileRecord,
+    file: ImportedFileRow,
     target: string,
   ): Promise<ImportObjectResult> {
-    const found = await findVersion(versionId);
-    if (found && found.fileId === fileId && !isDuplicateKeyError(insertError)) {
-      return { file, version: found, created: true };
-    }
     // The insert's error is the one to report when the take-back fails. The
     // bytes stay counted, as after a stop between the record and the insert; a
     // rerun that finds the winner's version records nothing more.
-    if (!(await takeBackUsage(request, fileId))) throw insertError;
+    const duplicate = isDuplicateKeyError(insertError);
+    if (duplicate && !(await takeBackUsage(request, fileId))) throw insertError;
+    const found = await findVersion(versionId);
+    if (!duplicate) {
+      if (found && found.fileId === fileId && (found.generationId ?? null) === (file.generationId ?? null)) {
+        return { file, version: found, created: true };
+      }
+      if (!(await takeBackUsage(request, fileId))) throw insertError;
+    }
     if (!found) throw insertError;
     return existingImport(request, fileId, found, target);
   }
@@ -485,7 +549,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     const fileId = request.fileId ?? deriveImportId('file', ref);
 
     const imported = await findVersion(versionId);
-    if (imported) return existingImport(request, fileId, imported, target);
+    if (imported && !(await isLeftover(imported))) return existingImport(request, fileId, imported, target);
     // A new import never binds an object in the generated-artifact namespace; a retry of an earlier import still resolves above.
     if (isGeneratedArtifactKey(request.storageKey)) {
       throw errors.invalidRequest('storageKey is in the namespace FileFn keeps for generated artifacts', { field: 'storageKey' });
@@ -527,6 +591,10 @@ export function createImportObject(deps: ImportObjectDeps) {
         size: request.size,
       });
     }
-    return outcome;
+    return {
+      file: withoutFileGeneration(outcome.file),
+      version: withoutFileGeneration(outcome.version),
+      created: outcome.created,
+    };
   };
 }

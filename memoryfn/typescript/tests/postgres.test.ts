@@ -7,6 +7,8 @@ import { PostgresAdapter } from '../src/storage/pg/adapter';
 import { MAX_SOURCE_CHUNKS, MAX_SOURCE_REPLACE_BYTES } from '../src/storage/adapter';
 import { MemoryFn } from '../src/core/pipeline';
 import * as schema from '../src/storage/pg/schema';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+import { describeDatabaseContract } from './database-contract';
 import { describeSourceContract } from './source-contract';
 
 const migrations = ['0001-initial.sql', '0002-memory-lifecycle.sql', '0003-document-sources.sql'];
@@ -397,5 +399,12 @@ suite('Postgres lifecycle integration', () => {
     const [memory] = await adapter.insertMemories([{ tenantId: 'a', containerTags: [], content: 'secret', embedding: vector(0) }]);
     await expect(adapter.deleteMemory({ id: memory.id, tenantId: 'b', containerTags: [] })).rejects.toThrow();
     expect(await adapter.getMemory({ id: memory.id, tenantId: 'a', containerTags: [] })).toMatchObject({ content: 'secret' });
+  });
+  describe('through storage.database', () => {
+    describeDatabaseContract('storage.database', () => ({
+      database: drizzleAdapter({ db: drizzle(client), dialect: 'postgres' }),
+      query: async sql => [...await client.unsafe(sql)],
+      failedStatementEndsTransaction: true,
+    }));
   });
 });

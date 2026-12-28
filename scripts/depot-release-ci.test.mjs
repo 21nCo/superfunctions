@@ -67,7 +67,7 @@ test('the Depot workflow runs only on release tag pushes, with every push job of
 test('generate refuses a ci.yml it cannot port faithfully', () => {
   const withJob = source.replace('\njobs:\n', '\njobs:\n  extra:\n    name: Extra\n    if: github.repository == \'21nCo/superfunctions\'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n');
   assert.throws(() => generate(withJob), /job extra has no Depot runner/);
-  const unguarded = source.replace("  public-boundary:\n    name: Public boundary\n    if: github.repository == '21nCo/superfunctions'\n", '  public-boundary:\n    name: Public boundary\n');
+  const unguarded = source.replace("  public-boundary:\n    name: Public boundary\n    if: github.repository == '21nCo/superfunctions' && (github.event_name != 'merge_group')\n", '  public-boundary:\n    name: Public boundary\n');
   assert.throws(() => generate(unguarded), /job public-boundary must have a one-line if:/);
   assert.throws(() => generate(source.replace('  uifn-version-bump:', '  uifn-bump:')), /job uifn-bump has no Depot runner|no uifn-version-bump job/);
   assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs|top-level line the Depot workflow does not reproduce: jobs :/);
@@ -160,11 +160,21 @@ const jobBlock = (text, id) => text.slice(text.indexOf('\njobs:\n')).split(new R
 const stepNames = block => [...block.matchAll(/^ {6}- name: (.+)$/gm)].map(match => match[1]);
 
 /** Evaluates the subset of GitHub expressions the scope conditions use; a missing property is null, as on GitHub. */
-function evaluate(expression, { github, vars = {}, env = {}, needs = {} }) {
-  const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs });
-  const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs)(?:\.[A-Za-z_-]+)+/g, token =>
-    token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`);
-  return new Function('get', 'always', `return ${js}`)(get, () => true);
+function evaluate(expression, { github, vars = {}, env = {}, needs = {}, steps = {}, matrix = {} }) {
+  const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs, steps, matrix });
+  const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs|steps|matrix)(?:\.[A-Za-z0-9_-]+)+/g, token =>
+    token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`).replace(/\.\*\.([\w-]+)/g, '.map(item => item["$1"])');
+  const functions = {
+    always: () => true,
+    cancelled: () => false,
+    startsWith: (value, prefix) => value.startsWith(prefix),
+    contains: (value, part) => value.includes(part),
+    format: (template, ...values) => template.replace(/\{(\d)\}/g, (_, index) => values[index]),
+    hashFiles: () => 'test-lockfile-hash',
+    join: (values, separator) => values.join(separator),
+    fromJson: value => JSON.parse(value),
+  };
+  return new Function('get', ...Object.keys(functions), `return ${js}`)(get, ...Object.values(functions));
 }
 const field = (block, key) => new RegExp(`^ {2,6}${key}: (?:\\$\\{\\{ (.+) \\}\\}|(.+))$`, 'm').exec(block);
 const evaluateField = (block, key, context) => {
@@ -256,6 +266,42 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
   assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Decide whether this push was already tested', 'Build CI plan']);
 });
 
+test('GitHub and Depot route required checks for pull requests and queue commits during the overlap', () => {
+  assert.match(source, /^ {2}merge_group:\n {4}types: \[checks_requested\]$/m);
+  const depot = generatePullRequest(source);
+  const plan = jobBlock(source, 'plan');
+  const mode = /CI_PLAN_MODE: \$\{\{ (.+) \}\}/.exec(plan)[1];
+  const events = [
+    [pullRequest().github, true, 'affected'],
+    [mergeGroup().github, true, 'affected'],
+    [pullRequest({ head: 'someone/superfunctions' }).github, false, 'affected'],
+    [{ repository: REPO, event_name: 'push', event: {} }, false, 'full'],
+    [{ repository: REPO, event_name: 'workflow_dispatch', event: {} }, false, 'full'],
+  ];
+  for (const depotValue of ['', 'false', 'true']) {
+    for (const githubValue of ['', 'false', 'true']) {
+      for (const [github, depotEligible, planMode] of events) {
+        const context = { github, vars: { CI_PR_CHECKS_ON_DEPOT: depotValue, CI_PR_CHECKS_ON_GITHUB: githubValue } };
+        const onDepot = depotEligible && depotValue === 'true';
+        const onGitHub = !onDepot || githubValue === 'true';
+        assert.equal(evaluate(mode, context), planMode);
+        for (const [id, name] of Object.entries(REQUIRED)) {
+          const own = jobBlock(source, id);
+          const didRun = evaluateField(own, 'if', context);
+          assert.equal(Boolean(didRun && evaluateField(own, 'name', context) === name), onGitHub, `${id}: ${github.event_name}`);
+          assert.equal(Boolean(evaluateField(jobBlock(depot, id), 'if', context)),
+            onDepot || github.event_name === 'workflow_dispatch');
+        }
+        if (github.event_name === 'merge_group') {
+          for (const id of ['devfn', 'mcpfn-node20', 'public-boundary', 'release-scripts', 'mcpfn', 'mcpfn-node18-cjs']) {
+            assert.equal(evaluateField(jobBlock(source, id), 'if', { ...context, needs: planned }), false, id);
+          }
+        }
+      }
+    }
+  }
+});
+
 test('a result job passes only when Plan passed and every check it selected did', () => {
   const text = generatePullRequest(source);
   const [block, python] = ['javascript-result', 'python-result'].map(id => jobBlock(text, id));
@@ -278,6 +324,169 @@ test('a result job passes only when Plan passed and every check it selected did'
   }
 });
 
+/** The parts Plan writes for a full run of this repository. */
+function plannedParts(t, event) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ci-parts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout.trim();
+  writeFileSync(path.join(dir, 'event.json'), JSON.stringify({ before: head, merge_group: { base_sha: head } }));
+  const { status, stderr } = spawnSync(process.execPath, ['scripts/ci-plan.mjs'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: path.join(dir, 'event.json'), GITHUB_OUTPUT: path.join(dir, 'outputs'), GITHUB_STEP_SUMMARY: '' },
+  });
+  assert.equal(status, 0, stderr);
+  return JSON.parse(/^js_parts<<__CI_EOF__\n(.*)\n__CI_EOF__$/m.exec(readFileSync(path.join(dir, 'outputs'), 'utf8'))[1]);
+}
+const stepOf = (block, name) => block.split(/^ {6}- name: /m).find(step => step.startsWith(`${name}\n`));
+
+test('JavaScript is red unless every part succeeded, or Plan selected none and the job was skipped', t => {
+  const [four, one] = [plannedParts(t, 'merge_group'), plannedParts(t, 'push')];
+  assert.deepEqual([four.length, one.length], [4, 1]);
+  const finished = parts => Object.fromEntries(parts.map(({ id }) => [id, id]));
+  for (const text of [source, generate(source).text, generatePullRequest(source)]) {
+    const job = jobBlock(text, 'javascript');
+    assert.match(job, /^ {4}name: \$\{\{ matrix\.part\.name \}\}$/m);
+    assert.match(job, /^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}part: \$\{\{ fromJson\(needs\.plan\.outputs\.js_parts\) \}\}$/m);
+    assert.doesNotMatch(job, /continue-on-error: true\n {4}\w/, 'the job itself never swallows a failure');
+    assert.match(jobBlock(text, 'plan'), /^ {6}js_parts: \$\{\{ steps\.plan\.outputs\.js_parts \}\}$/m);
+    const block = jobBlock(text, 'javascript-result');
+    const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+    const parts = '[{"id":"checks"}]';
+    const done = { checks: 'checks' };
+    for (const [plan, run_js, js_parts, result, passes, why, outputs = done, mcpfn_only = 'false'] of [
+      ['success', 'true', parts, 'success', true, 'every part passed'],
+      // GitHub can report success although it cancelled a part that never got a runner: only the outputs tell.
+      ...[
+        [four, finished(four), true, 'all four parts ran to their end'],
+        ...four.map(({ id }) => [four, { ...finished(four), [id]: undefined }, false, `${id} is missing`]),
+        [four, { ...finished(four), 'tests-2': '' }, false, 'one part is empty'],
+        [four, { ...finished(four), 'tests-2': 'tests-1' }, false, 'one part has the name of another'],
+        [four, {}, false, 'no part ran to its end'],
+        [four, { ...finished(four), all: 'all' }, false, 'a part Plan did not list'],
+        [[...four, { id: 'tests-4' }], { ...finished(four), 'tests-4': 'tests-4' }, false, 'a part the job does not declare'],
+        [four.filter(({ id }) => id !== 'tests-1'), finished(four.filter(({ id }) => id !== 'tests-1')), true, 'a part Plan left out'],
+        [one, finished(one), true, 'the only part ran to its end'],
+        [one, {}, false, 'the only part is missing'],
+        [one, { all: '' }, false, 'the only part is empty'],
+      ].map(([planned, outputs, passes, why]) => ['success', 'true', JSON.stringify(planned), 'success', passes, why, outputs]),
+      ['success', 'true', JSON.stringify(four), 'failure', false, 'a failed part, although each part has its output', finished(four)],
+      ['success', 'true', JSON.stringify(one), 'skipped', true, 'only McpFn changed: the job is skipped on purpose', {}, 'true'],
+      ['success', 'false', JSON.stringify(one), 'skipped', true, 'the push was already tested: the job is skipped on purpose', {}],
+      ['success', 'false', '[]', 'skipped', true, 'nothing selected'],
+      // GitHub gives a matrix one result: failure when a part failed or timed out, cancelled when one was cancelled.
+      ['success', 'true', parts, 'failure', false, 'a part failed or timed out'],
+      ['success', 'true', parts, 'cancelled', false, 'a part was cancelled'],
+      ['success', 'true', parts, 'skipped', false, 'skipped although selected'],
+      ['success', 'true', '[]', 'success', false, 'an empty list of parts'],
+      ['success', 'true', '[]', 'skipped', false, 'an empty list of parts, skipped'],
+      ['success', 'true', '', 'success', false, 'no list of parts'],
+      ['success', 'false', '[]', 'failure', false, 'a failure although nothing was selected'],
+      ['failure', '', '', 'skipped', false, 'Plan failed'],
+      ['cancelled', '', '', 'skipped', false, 'Plan was cancelled'],
+    ]) {
+      const context = { github: {}, needs: { plan: { result: plan, outputs: { run_js, js_parts, mcpfn_only } }, javascript: { result, outputs } } };
+      const env = Object.fromEntries(['PLAN_RESULT', 'SELECTED', 'CHECKS_RESULT'].map(key => {
+        const value = evaluate(new RegExp(`^ {10}${key}: \\$\\{\\{ (.+) \\}\\}$`, 'm').exec(block)[1], context);
+        return [key, String(value)];
+      }));
+      const { status } = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, ...env } });
+      assert.equal(status === 0, passes, why);
+    }
+  }
+});
+
+test('the last step of each part writes the output named after it, and the job declares one for every part of Plan', t => {
+  const parts = [...plannedParts(t, 'merge_group'), ...plannedParts(t, 'push')];
+  for (const text of [source, generate(source).text, generatePullRequest(source)]) {
+    const job = jobBlock(text, 'javascript');
+    const declared = [.../^ {4}outputs:\n((?: {6}.*\n)+)/m.exec(job)[1].matchAll(/^ {6}([\w-]+): \$\{\{ steps\.part-finished\.outputs\.([\w-]+) \}\}$/gm)];
+    assert.deepEqual(declared.map(match => match[1]).sort(), parts.map(part => part.id).sort());
+    assert.ok(declared.every(([, name, output]) => name === output));
+    const last = job.trimEnd().split(/^ {6}- /m).at(-1);
+    // No condition and no continue-on-error: it runs only when every step before it passed.
+    const [, script] = /^name: .+\n {8}id: part-finished\n {8}run: (.+)$/.exec(last) ?? assert.fail(last);
+    for (const part of parts) {
+      const dir = mkdtempSync(path.join(tmpdir(), 'ci-part-'));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const filled = script.replace(/\$\{\{ (.+?) \}\}/g, (_, expression) => evaluate(expression, { matrix: { part } }));
+      assert.equal(spawnSync('bash', ['-e', '-c', filled], { env: { ...process.env, GITHUB_OUTPUT: path.join(dir, 'outputs') } }).status, 0);
+      assert.equal(readFileSync(path.join(dir, 'outputs'), 'utf8'), `${part.id}=${part.id}\n`);
+    }
+  }
+});
+
+test('each check of the JavaScript job runs in exactly one part of a long run, and all of them in a run with one part', t => {
+  const [parts, one] = [plannedParts(t, 'merge_group'), plannedParts(t, 'push')];
+  assert.deepEqual(one.map(part => part.name), ['JavaScript packages']);
+  const job = jobBlock(source, 'javascript');
+  const outputs = { full_js: 'true', has_js_build: 'true', has_js_test: 'true', has_js_lint: 'true', has_js_typecheck: 'true', js_build_filters: '' };
+  const runs = (step, part) => {
+    const [, line, folded] = /^ {8}if: (?:>-\n((?: {10}.*\n)+)|(.+)\n)/m.exec(step) ?? [];
+    const condition = (line ?? folded ?? 'true').trim().replace(/\s*\n\s*/g, ' ').replace(/^\$\{\{ (.+) \}\}$/, '$1');
+    return Boolean(evaluate(condition, { github: { event_name: 'pull_request' }, needs: { plan: { outputs } }, matrix: { part } }));
+  };
+  const everywhere = ['checks', 'tests-1', 'tests-2', 'tests-3'];
+  for (const [name, ids] of Object.entries({
+    'Install dependencies': everywhere,
+    Build: everywhere,
+    'Verify UIFn canvas catalog on Node.js 22': ['checks'],
+    'Verify offline ReviewFn contracts': ['checks'],
+    "Load every function's declaration without a database": ['checks'],
+    'Check the packed SvelteKit adapter on Kit 2 and 3': ['checks'],
+    Typecheck: ['checks'],
+    Lint: ['checks'],
+    'Install Chromium for ProbeFn tests': ['tests-2'],
+    Test: ['tests-1', 'tests-2', 'tests-3'],
+    'Upload test results': ['tests-1', 'tests-2', 'tests-3'],
+  })) {
+    const step = stepOf(job, name);
+    assert.ok(step, name);
+    assert.deepEqual(parts.filter(part => runs(step, part)).map(part => part.id), ids, name);
+    assert.ok(runs(step, one[0]), name);
+  }
+  assert.match(stepOf(job, 'Test'), /turbo run test --concurrency="\$TEST_CONCURRENCY" --summarize \$\{\{ matrix\.part\.test_filters \}\}/);
+});
+
+test('the parts have report and cache names of their own, and a run with one part cannot restore the cache of a part', t => {
+  const job = jobBlock(source, 'javascript');
+  const fill = (text, context) => text.replace(/\$\{\{ (.+?) \}\}/g, (_, expression) => evaluate(expression, context));
+  const names = part => {
+    const github = { sha: 'test-sha', run_attempt: '1' };
+    const script = fill(stepOf(job, 'Turbo cache key').split('        run: |\n')[1].replace(/^ {10}/gm, ''), { github, matrix: { part } });
+    const dir = mkdtempSync(path.join(tmpdir(), 'ci-cache-key-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { status, stderr } = spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env: { ...process.env, RUNNER_OS: 'Linux', GITHUB_JOB: 'javascript', GITHUB_OUTPUT: path.join(dir, 'outputs') } });
+    assert.equal(status, 0, stderr);
+    const outputs = Object.fromEntries([...readFileSync(path.join(dir, 'outputs'), 'utf8').matchAll(/^([\w-]+)=(.+)$/gm)].map(match => [match[1], match[2]]));
+    const context = { github, matrix: { part }, steps: { 'turbo-cache-key': { outputs } } };
+    const restore = stepOf(job, 'Restore Turbo cache');
+    return {
+      report: fill(/^ {10}name: (.+)$/m.exec(stepOf(job, 'Upload test results'))[1], context),
+      key: fill(/^ {10}key: (.+)$/m.exec(restore)[1], context),
+      // actions/cache ignores empty lines.
+      restore: fill(restore.split('restore-keys: |\n')[1], context).split('\n').map(line => line.trim()).filter(Boolean),
+    };
+  };
+  const [one] = plannedParts(t, 'push').map(names);
+  const parts = plannedParts(t, 'merge_group').map(names);
+  const start = `turbo-Linux-node${process.versions.node.split('.')[0]}-javascript-`;
+  assert.deepEqual(one, {
+    report: 'javascript-test-results-1',
+    key: `${start}test-lockfile-hash-test-sha-1`,
+    restore: [`${start}test-lockfile-hash-test-sha-`, `${start}test-lockfile-hash-`, start],
+  });
+  assert.equal(new Set([one, ...parts].map(part => part.report)).size, 5);
+  assert.equal(new Set([one, ...parts].map(part => part.key)).size, 5);
+  for (const part of parts) {
+    assert.ok(!one.restore.some(key => part.key.startsWith(key)), part.key);
+    // Its own entry first, and one that a run with one part saved when it has none; never another part's.
+    assert.ok(part.key.startsWith(part.restore[0]));
+    assert.ok(part.restore.some(key => one.key.startsWith(key)));
+    for (const other of parts.filter(other => other !== part)) assert.ok(!part.restore.some(key => other.key.startsWith(key)), other.key);
+  }
+});
+
 test('neither Depot workflow has the already tested dev push of ci.yml, and a change to it the port does not know refuses', () => {
   assert.match(source, /steps\.scope\.outputs\.reduced/);
   for (const text of [generate(source).text, generatePullRequest(source)]) {
@@ -290,13 +499,13 @@ test('neither Depot workflow has the already tested dev push of ci.yml, and a ch
 });
 
 test('generate refuses a change to how ci.yml hands its checks to Depot CI that the port does not know', () => {
-  const changed = source.replace("vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev'", "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref != 'main'");
+  const changed = source.replace("(github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name", "(github.base_ref != 'main' && github.event.pull_request.head.repo.full_name");
   assert.notEqual(changed, source);
   for (const port of [generate, generatePullRequest]) {
     assert.throws(() => port(changed), /line about Depot CI pull requests the port does not know/);
     assert.throws(() => port(source.replace("env.SELECT_ONLY != 'true'", "env.SELECT_ONLY == 'false'")), /line about Depot CI pull requests the port does not know/);
   }
-  const otherMode = source.replace("(github.event_name == 'pull_request' || steps.scope.outputs.reduced == 'true') && 'affected'", "github.event_name != 'push' && 'affected'");
+  const otherMode = source.replace("(github.event_name == 'pull_request' || github.event_name == 'merge_group' || steps.scope.outputs.reduced == 'true') && 'affected'", "github.event_name != 'push' && 'affected'");
   assert.notEqual(otherMode, source);
   assert.throws(() => generatePullRequest(otherMode), /sets CI_PLAN_MODE to something the pull request checks do not know/);
   assert.throws(() => generatePullRequest(source.replace('  python:\n', '  python-packages:\n')), /has no python job for the pull request checks/);

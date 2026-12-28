@@ -1,12 +1,12 @@
 # @uifn/solid
 
-Native, permanently headless Solid compounds for all 69 stable uifn primitives and their 466 catalog-defined anatomy parts. Controllers come from `@uifn/core`; portals, focus, layers, positioning, presence, and form integration come from `@uifn/dom`. The adapter owns Solid composition and reactivity only.
+Native, permanently headless Solid compounds for all 69 uifn primitives and their 466 catalog-defined anatomy parts. Controllers come from `@uifn/core`; portals, focus, layers, positioning, presence, and form integration come from `@uifn/dom`. The adapter owns Solid composition and reactivity only.
 
 This package never ships visual CSS, tokens, themes, or component styling. Use
 it to build a design system; use `@uifn/components-solid` plus
 `@uifn/components/styles.css` for the maintained styled compounds.
 
-Status: `ga-candidate`. Requires Solid `>=1.9.0 <2`.
+Status: `beta`. Requires Solid `>=1.9.0 <2`.
 
 ## Install and use
 

@@ -25,11 +25,13 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `storageUploadId` | string? | Adapter-specific multipart id. |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
-| `idempotencyKey` | string? (max 255) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. |
+| `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.9.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
+| `idempotencyKey` | string? (max 255) | Keys stored by earlier servers: the client's raw key (0.6 and earlier) or the hashed one (0.7 and 0.8); unique. 0.9.0 reads it for the session's own owner and tenant and never gives it a value; the expiry sweep clears it. |
 | `idempotencyPayloadHash` | string? | |
 | `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
-| `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, unusedKeys }`, what the completion publishes (`baseVersionId` is the file version it replaces, `null` for a new file), plus `finishedBy` (the call that completed it) and `fileDeleted` and `fileDeletedAt` (set by a file delete). Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
+| `completionStitchBuckets` | json? | Buckets of proxy completion attempts, recorded with the claim nonce before writing. A retake also records the first plain key's nonce here, using the policy fallback for an older attempt whose bucket is absent. A null bucket means the adapter accepted an omitted target and did not expose a known name. Added in `@filefn/server` 0.9.0 (schema version 3). |
+| `completionPublication` | json? | Internal journal. Init records the file the upload replaces, or that there is none, with `targetAtInit`. On the move to `publishing`, the journal records `{ versionId, storageKey, checksumSha256Base64, baseVersionId, baseGenerationId, unusedKeys }`. The optional `unusedKeyTargets` records the buckets of unused stitches separately, including after file deletion. The base fields identify the file row and version this upload replaces. They are null for a new file. A file without a mark gets its `gen_legacy_` mark before it is recorded. The journal records `createdGenerationId` before inserting a new file, `finishedBy` at completion, and `fileDeleted` and `fileDeletedAt` on delete. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
 | `createdAt` | string | ISO. |
 
@@ -37,7 +39,58 @@ Indexes:
 
 - PK on `uploadSessionId`.
 - Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
+- Unique `<namespace>_sessions_scoped_idem_idx` on `scopedIdempotencyKey`, declared the same way.
 - `(expiresAt)` for sweepers.
+
+### Upgrade to schema version 3
+
+`@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
+
+The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
+
+```sql
+BEGIN;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "scopedIdempotencyKey" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "completionStitchBuckets" JSONB;
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
+ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+ALTER TABLE filefn_file_artifacts ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+COMMIT;
+```
+
+On SQLite and D1 (`ADD COLUMN` has no `IF NOT EXISTS` there, so run it once):
+
+```sql
+ALTER TABLE filefn_upload_sessions ADD COLUMN "scopedIdempotencyKey" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN "completionStitchBuckets" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
+ALTER TABLE filefn_files ADD COLUMN "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN "generationId" TEXT;
+ALTER TABLE filefn_file_artifacts ADD COLUMN "generationId" TEXT;
+```
+
+On MySQL:
+
+```sql
+ALTER TABLE filefn_upload_sessions ADD COLUMN scopedIdempotencyKey VARCHAR(80) NULL;
+ALTER TABLE filefn_upload_sessions ADD COLUMN completionStitchBuckets JSON NULL;
+CREATE UNIQUE INDEX filefn_sessions_scoped_idem_idx ON filefn_upload_sessions (scopedIdempotencyKey);
+ALTER TABLE filefn_files ADD COLUMN generationId VARCHAR(80) NULL;
+ALTER TABLE filefn_file_versions ADD COLUMN generationId VARCHAR(80) NULL;
+ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
+```
+
+Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
+
+After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
+
+- **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
+- **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
+- **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
+- **Stop older servers first:** do not run 0.9.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.9.0 server take uploads. For a rollback, stop every 0.9.0 server the same way before an older one starts again. An older server uses its existing cleanup rules. After a retake, its claim still lists only the suffixed stitches. The first plain stitch may remain until 0.9.0 runs again. Uploads are paused during the change. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
+
+### Upgrade to schema version 2
 
 Pause writes to the upload sessions table during reconciliation and the upgrade to schema version 2. Make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails.
 
@@ -223,6 +276,7 @@ Index: `UNIQUE (uploadSessionId, partNumber)`.
 | `fileId` | string (PK) | |
 | `currentVersionId` | string | |
 | `originVersionId` | string? | The version an upload created the file with; never changed afterwards. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
+| `generationId` | string? | Internal mark for this stored file. The first upload into a row from before schema version 3 gives it a `gen_legacy_` mark. |
 | `ownerId` | string | |
 | `tenantId` | string? | |
 | `visibility` | string | `"public" | "private" | "shared"` |
@@ -242,6 +296,7 @@ Indexes: `(ownerId)`, `(tenantId)`.
 | --- | --- | --- |
 | `versionId` | string (PK) | |
 | `fileId` | string | |
+| `generationId` | string? | Internal mark of the file row this version was published into. |
 | `storageKey` | string | |
 | `mimeType` | string | |
 | `size` | number | |
@@ -258,6 +313,7 @@ Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for dedup lookups.
 | `artifactId` | string (PK) | |
 | `fileId` | string | |
 | `versionId` | string | |
+| `generationId` | string? | Reserved for linking artifacts to the stored file. Schema version 3 leaves this column empty. |
 | `kind` | string | e.g. `"thumbnail-thumb"`. |
 | `storageKey` | string | |
 | `mimeType` | string | |

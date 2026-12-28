@@ -2,6 +2,8 @@
 
 Offline-first, reactive client for DataFn. Provides fluent Table and KV APIs, reactive signals for UI binding, browser-owned IndexedDB storage, native-backed Core Data storage through `@datafn/swift-bridge`, bidirectional synchronization, an event bus, transactions, plugins, and multi-user data isolation.
 
+**Status:** stable. DataFn packages are 0.x, so a minor release can include breaking changes.
+
 ## Installation
 
 ```bash
@@ -725,6 +727,20 @@ const storage = IndexedDbStorageAdapter.createForUser(
 // Creates database: "my-app-db_tenant-456_user-123"
 ```
 
+To find out whether a namespace already has a database, without creating one, use
+`probeNamespace` with the same first two arguments as `createForNamespace`,
+`baseDbName` and `namespace`:
+
+```typescript
+const presence = await IndexedDbStorageAdapter.probeNamespace("my-app-db", "org-456:user-123");
+// "present" | "absent" | "unsupported"
+```
+
+`"unsupported"` means that the host has no `indexedDB.databases()`, so presence is
+unknown; do not treat it as absent. The call rejects when the host fails to list its
+databases. The result is a snapshot: another tab can create or delete the database
+right after it.
+
 ### MemoryStorageAdapter
 
 In-memory storage for testing — data is lost on page refresh.
@@ -1032,7 +1048,7 @@ export { matchesFilter, type EventFilter }
 export { type DatafnStorageAdapter, type DatafnStorageFactory }
 export { type DatafnHydrationState, type DatafnChangelogEntry }
 export { MemoryStorageAdapter }
-export { IndexedDbStorageAdapter }
+export { IndexedDbStorageAdapter, type DatafnStoragePresence }
 
 // KV API
 export type { DatafnKvApi }

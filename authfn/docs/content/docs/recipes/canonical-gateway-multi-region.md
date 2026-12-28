@@ -174,6 +174,138 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## Protected routes
+
+The gateway can also stand in front of backends of your own that have nothing to do with regions or identity placement. Declare each route and the backend that serves it:
+
+```ts
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  protectedRoutes: {
+    backends: {
+      notes: { baseUrl: 'http://notes.internal:8080' },
+      billing: { baseUrl: 'https://billing.internal' },
+    },
+    routes: [
+      { path: '/v1/notes/**', backend: 'notes' },
+      { path: '/v1/billing/*', methods: ['GET', 'POST'], backend: 'billing' },
+    ],
+    admit: async ({ request, route }) => ({ admitted: await mayUse(request, route) }),
+    maxBodyBytes: 1024 * 1024, // default 64 KiB
+  },
+});
+```
+
+**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). For `AUTHFN_RATE_LIMITED`, a whole number of seconds in `details.retryAfterSeconds` also becomes the `Retry-After` header. An answer can name request headers the backend must not get: `{ admitted: true, dropHeaders: ['authorization'] }`. To check AuthFn's API keys, use the [`admit` that AuthFn makes](#api-keys-and-rate-limits). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
+
+**Matching.**
+
+- A path segment is literal text, `*` for any one segment, or a final `**` for any number of segments, none included. The most specific path wins, whatever the order: from the left, literal text comes before `*`, which comes before `**`.
+- `methods` lists upper-case methods; leave it out for all of them. The most specific path owns the request, so a method it does not declare is refused with `AUTHFN_METHOD_NOT_ALLOWED` (405) and falls through to no other route. `HEAD` and `OPTIONS` are methods like any other.
+- Paths are compared percent-decoded, without regard to letter case, one trailing slash or `;parameters`. The backend receives the path as the request's URL has it. Dot segments are resolved before matching, as in every URL.
+- A path that can be read as a declared route in some other way is refused, as the next part says. An ID that contains an encoded slash, `?` or `#` cannot be used in a protected route.
+- AuthFn's own routes come first: everything under `basePath`, and `GET /environment`, `GET /discovery`, `GET /.well-known/*` and `POST /regions/lookup`. A declaration that names one is refused. Any path that no declaration owns is served as without this option, `resourceRoutes` included.
+
+**What the gateway guarantees.**
+
+1. A declared backend is reached only through a route declared for it, and only after `admit` has admitted the request. This holds for every request.
+2. A path is matched as a declared route, or refused with `AUTHFN_VALIDATION_ERROR` (400), if any of these readings turns it into one:
+   - percent-decoding, up to four layers;
+   - dot segments, repeated slashes and a trailing slash;
+   - path parameters after `;`;
+   - an encoded `/`, `\`, `?` or `#`;
+   - ASCII upper and lower case.
+
+**A path declared as protected must not also be served from the host's own public routes**, a cell or `resourceRoutes`: serve it only from its backend. A host that breaks this rule can answer the spellings below publicly, without `admit`.
+
+The list is closed: a server that reads paths in any other way is not covered. The gateway also folds Unicode characters, so a Kelvin sign reads as `k`, but only as extra protection, not as a guarantee. With `/v1/notes/**` declared, two spellings are known to pass as public paths:
+
+- a full-width percent sign, which folding turns into a percent escape: `/v1/%EF%BC%856eotes/1`;
+- an invisible character that Unicode's comparison folding drops, such as a soft hyphen: `/v1/not%C2%ADes/1`.
+
+AuthFn's own routes are decided first and are not covered either: `/auth/..%2Fv1/notes` goes to the cell.
+
+With `protectedRoutes` set, a path outside AuthFn's own routes is always refused if it has an encoded control character, an ASCII character under more than four layers of encoding, or percent-encoded bytes that are not valid UTF-8. The check leans towards refusing, so it can also refuse a public path: with `/catalog/*/index` declared, the public path `/catalog/summer/collection%2Findex` gets 400.
+
+**What the backend receives.** The request goes to the configured `baseUrl`, an `http` or `https` origin without a path; nothing in a request can change that. The gateway:
+
+- removes the [reserved headers](#reserved-headers), hop-by-hop headers and those named in `Connection`, `Sec-Fetch-Mode`, `X-Forwarded-Port`, `X-Forwarded-Prefix`, the headers some frameworks route by instead of the URL (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override` and its variants), and those with which an edge offers to [assemble pages](#protected-routes);
+- sets `X-Forwarded-Host` and `X-Forwarded-Proto` from `publicAuthority`, `x-request-id`, and `Accept-Encoding: identity`, plus `Cache-Control: max-age=0` on a conditional request that has no `Cache-Control`;
+- removes the headers that `admit` names in `dropHeaders`, which for [`createAuthFnGatewayKeyAdmission`](#api-keys-and-rate-limits) are the ones that can hold the API key;
+- passes every other header, other credentials and cookies included. Normalize `Forwarded` and `X-Forwarded-For` at the ingress, as described above;
+- sends no routing assertion and no `x-authfn-caller-*` header, so a backend cannot yet tell the gateway from another sender. Make it reachable only through the gateway.
+
+**Responses.** Request bodies are read in full, up to `maxBodyBytes`, before they are sent; response bodies are streamed. A backend that compresses all the same may use `gzip`, in lower case, which reaches the client uncompressed; any `Content-Encoding` other than `gzip` or `identity` is not a usable response. Redirects go to the client as they are, so a backend should build them from a relative path or the forwarded host. WebSocket upgrades are not supported.
+
+When a backend cannot be reached, closes the connection early or sends something that is not a valid response, the client gets `AUTHFN_BACKEND_UNAVAILABLE` (502) without any detail, and `onEvent` receives `authfn.routing.backend_unavailable` with the backend's ID and the runtime's error code. The backend may have executed the request, so do not repeat it blindly. If the backend breaks off after the response has started, the status is already sent: the body then fails with the same error instead of ending as if it were complete.
+
+**Caches in front of the gateway.** A shared cache, such as a CDN, that follows the HTTP caching rules ([RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html)) does not store an answer or a refusal of a protected route. Otherwise it could give them to clients that `admit` has not seen, and a backend cannot prevent that, because it is not told that the request was checked. Whatever the backend says, the gateway:
+
+- adds `private` to `Cache-Control` and takes out `public`, `s-maxage` and `proxy-revalidate`. Other directives stay, so `public, max-age=60` becomes `private, max-age=60`, which the client's own cache may still use. An answer without `Cache-Control` gets `private`, and one whose `Cache-Control` the gateway cannot read gets `private, no-store` instead;
+- removes the headers that well-known caches obey ahead of `Cache-Control`: `CDN-Cache-Control` and every other name that ends in `-Cache-Control`, `Surrogate-Control`, `Edge-Control` and `X-Accel-Expires`. `Expires` stays, because `private` comes before it;
+- sends its own refusals and errors on these routes, those of `admit` included, with `private, no-store`.
+
+The gateway cannot read a malformed `Cache-Control`, and neither one with an escaped quote, non-ASCII text, an empty list member or a wrong value for a known directive, such as `max-age=soon`. The client's own cache then does not keep the answer either.
+
+**Purge the shared cache when you declare a path as protected.** It keeps what it stored while the path was public, and gives that out without asking the gateway until the entry expires.
+
+Not covered is a cache that its operator has configured to ignore or override these headers, because no response header can prevent that. Examples are Akamai with its "Honor private" option off, a lifetime forced by a rule, and a custom header that the backend and the cache have agreed on. With such a setup, let protected paths bypass the shared cache.
+
+Two things follow for a backend of a protected route:
+
+- Edge includes (ESI or SSI) are not available. The gateway removes `Surrogate-Capability`, `X-LSCACHE` and `X-LITEMAGE` from the request, so a backend that looks for them assembles the page itself. One that writes include tags without looking must not do so here.
+- A backend that signs its responses should leave `Cache-Control` and the removed headers above out of the signature, because the gateway changes them.
+
+No setting turns this off for a route. Answers on public paths are not changed.
+
+The gateway sets no time limit of its own on a backend. Node's `fetch` gives up when no response headers arrive for 300 seconds, which counts as a failure as above; on Cloudflare Workers the platform's limits apply.
+
+### API keys and rate limits
+
+`createAuthFnGatewayKeyAdmission` makes an `admit` that lets a request through when its [API key](../plugins/api-keys) may act now. It verifies the key in the gateway's own process, against the database that holds the keys, and runs your [admission step](../plugins/api-keys#admit-each-request) as part of that verification. With the [rate limit step](../plugins/api-keys#enforcing-it):
+
+```ts
+import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
+import { createAuthFnCanonicalGateway, createAuthFnGatewayKeyAdmission } from '@authfn/multi-region';
+
+const apiKeyRateLimit = { maxLimit: 1000, minWindowSeconds: 60, default: { limit: 100, windowSeconds: 60 } };
+const keys = { database, namespace, scopes, observability, apiKeyRateLimit };
+
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  protectedRoutes: {
+    backends,
+    routes,
+    admit: createAuthFnGatewayKeyAdmission({
+      ...keys,
+      apiKeyAdmission: createApiKeyRateLimitAdmission(keys, { atomicStore }),
+    }),
+  },
+});
+```
+
+- **Use the settings of the server that issues the keys**: the same `database` and `namespace`, and the same `scopes` if you set them. Several gateways that share `atomicStore` share each key's count, also with servers that verify the key with the same step.
+- **Without `apiKeyAdmission` no limit applies**, and every key that may act is let through. A config with `apiKeyRateLimit` and no `apiKeyAdmission` is refused with `AuthFnConfigError`. The step is taken from the config once, when `admit` is created.
+- **It says which key may act, not what for.** The key's scopes are not compared with the route, so any valid key passes on every protected route.
+- **Whose keys.** By default all customer keys of the installation. `rootScope: { type: 'tenant', userId, externalIdentity }` accepts only one tenant's; the others are then unknown keys. `rootScope: undefined` is refused with `AuthFnConfigError`, so a tenant you failed to look up does not open the installation. The gateway needs no root key, and a root key that a client presents is an unknown key. One database is read, so on a multi-region deployment the keys of other regions are unknown too.
+- **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
+- **The backend does not get the key.** All the headers in `headers` are removed before the request is sent. The backend is not told who the caller is either.
+- **One evaluation per request.** Each request for a protected route is verified once, and your step is asked at most once, with or without the [verification cache](../plugins/api-keys#verification-cache). A missing or malformed key is refused without a lookup. Public paths, and requests refused for their path or method, are not evaluated. A request that is admitted and then refused for the size of its body, or fails at the backend, has still used its unit of the limit.
+
+The client gets the usual error envelope, without the ID, the owner or any other detail of a key:
+
+| The key | Answer |
+| --- | --- |
+| Missing, malformed, unknown, or outside `rootScope` | 401 `AUTHFN_UNAUTHENTICATED`, the same for all |
+| Neither revoked nor expired, but disabled, or its owner is disabled or missing | 401 `AUTHFN_API_KEY_DISABLED` |
+| Expired and not revoked | 401 `AUTHFN_API_KEY_EXPIRED` |
+| Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
+| Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
+| Refused by a step of your own with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
+| Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
+
+None of these requests reaches a backend, and their bodies are not read. A 500 can come after your step has counted the request, for example when the store or the event sink is slow, so a retry can use another unit of the limit. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
+
 ## Request binding
 
 The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
@@ -230,6 +362,7 @@ Invalidate gateway placement caches after every claim, move, tombstone, and oper
 - Placement `deleting`: return `AUTHFN_PLACEMENT_MOVING`; the durable deletion fence must be finalized or restored before identity traffic resumes.
 - Missing/tombstoned established placement: fail closed. Do not enumerate the identity through the public lookup route.
 - Cell missing or internal dispatch failure: `AUTHFN_ROUTING_CELL_UNAVAILABLE`.
+- No usable response from a [protected route](#protected-routes)'s backend: `AUTHFN_BACKEND_UNAVAILABLE`.
 - Gateway outage: restore the canonical gateway. Do not expose regional authorities as an automatic fallback because that changes issuer, callback, cookie, and topology contracts.
 - Direct mode remains a separately configured compatibility mode for existing regional clients.
 

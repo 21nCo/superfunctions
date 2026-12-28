@@ -4,6 +4,7 @@ import type { Adapter, RuntimeStores, TableSchema } from '@superfunctions/db';
 import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
 import type { ApiKeyAdmission } from './core/api-keys.js';
+import type { ApiKeyRateLimitConfig } from './core/api-key-rate-limits.js';
 import type { AuthFnErrorCode } from './core/errors.js';
 import type { AuthFnScopeRegistry } from './core/scopes.js';
 import type { AuthFnCredentialPlacementSource } from './core/credential-placement-lifecycle.js';
@@ -172,6 +173,9 @@ export interface AuthFnApiKeyRecord {
   displayPrefix?: string | null;
   /** A key without a stored value (created before schema v5) is enabled. */
   enabled?: boolean | null;
+  /** The key's own request limit; it counts only together with `rateLimitWindowSeconds`. */
+  rateLimit?: number | null;
+  rateLimitWindowSeconds?: number | null;
   name?: string;
   scopes?: string[];
   metadata?: Record<string, unknown>;
@@ -314,6 +318,8 @@ export type AuthFnEventType =
   | 'authfn.api_key.rotated'
   | 'authfn.api_key.revoked'
   | 'authfn.api_key.verified'
+  | 'authfn.api_key.last_used_failed'
+  | 'authfn.api_key.rate_limit_updated'
   | 'authfn.2fa.enabled'
   | 'authfn.2fa.challenged'
   | 'authfn.region.lookup'
@@ -326,6 +332,7 @@ export type AuthFnEventType =
   | 'authfn.routing.assertion_rejected'
   | 'authfn.routing.directory_unavailable'
   | 'authfn.routing.cell_unavailable'
+  | 'authfn.routing.backend_unavailable'
   | 'authfn.placement_context.issued'
   | 'authfn.placement_context.rejected'
   | 'authfn.placement_context.verified'
@@ -668,7 +675,9 @@ export interface AuthFnConfig<TPlugins extends AuthFnPluginList = AuthFnPluginLi
   scopes?: AuthFnScopeRegistry;
   /**
    * Lets a repeated `verifyApiKey` call for one key and root scope ask for the
-   * key and its owner at once and write nothing. `lastUsedAt` and `updatedAt`
+   * key and its owner at once and write nothing. All checks of a key, requests
+   * made with it included, mark it as used at most about once every 60
+   * seconds, and a failure to mark it does not fail the check. `lastUsedAt` and `updatedAt`
    * can then be up to 60 seconds behind. Every call reads the stored key, so a
    * revocation applies to the next call. With read replicas or a query cache,
    * such as Hyperdrive's default one, a revocation can arrive late while this
@@ -730,6 +739,14 @@ export interface AuthFnServerConfig {
    * The check fails when it throws or its answer is still pending after 3 seconds.
    */
   apiKeyAdmission?: ApiKeyAdmission;
+  /**
+   * Bounds and defaults of the request limit that a key's owner, or the holder
+   * of a root key, can set per key. AuthFn stores and resolves the limits;
+   * they are enforced by the `apiKeyAdmission` step that
+   * `createApiKeyRateLimitAdmission` of `authfn/core/api-key-limit-admission`
+   * makes. Without it, a key has no limit and none can be set.
+   */
+  apiKeyRateLimit?: ApiKeyRateLimitConfig;
   /** Resolves request-specific authority, base URL, region, cookie, and OAuth environment values. */
   environment?: AuthFnEnvironmentResolver;
   /** Lifecycle hooks for overriding or observing core AuthFn user, session, account, and plugin behavior. */

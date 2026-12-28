@@ -21,9 +21,11 @@ For S3-style storage in production you'd add `@superfunctions/storage-s3`. For P
 filefn writes through `@superfunctions/db`'s `Adapter` interface. For local development:
 
 ```ts
+import { filefn } from "@filefn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 
-const db = memoryAdapter({ debug: false });
+const fileApp = filefn();
+const db = memoryAdapter({ adapterSchema: fileApp.getSchema() });
 ```
 
 The in-memory adapter is fine for tests and quickstarts; data is lost on restart. For production wiring see [Adapters › Database](./adapters/db).
@@ -43,9 +45,7 @@ The local adapter is filesystem-backed and supports the proxy-download path that
 ## 4. Create the kernel
 
 ```ts
-import { createFileFn } from "@filefn/server";
-
-const fileFn = createFileFn({
+const fileFn = fileApp.createServer({
   database: db,
   storage,
   policies: [
@@ -73,9 +73,11 @@ const fileFn = createFileFn({
 This call:
 
 - registers the `public-image` and `private-document` policies (uploads must reference one of them by name)
-- creates the canonical schema (`files`, `fileVersions`, `uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`)
+- uses the seven tables described by `fileApp.getSchema()`
 - wires the upload, file, share-link, grant, processing, policy, and quota route trees into a single `fileFn.router`
 - exposes a `fileFn.events` emitter you can subscribe to for observability
+
+For schema generation, export `fileApp` from a separate module that only declares the app. See [DB adapters](./adapters/db) for CLI setup.
 
 ## 5. Mount the router
 

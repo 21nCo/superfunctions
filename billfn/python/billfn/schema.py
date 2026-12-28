@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-BILLFN_SCHEMA_VERSION = 9
+BILLFN_SCHEMA_VERSION = 10
 
 
 def get_schema() -> Dict[str, Any]:
@@ -124,6 +124,7 @@ def get_schema() -> Dict[str, Any]:
             "usageRevision": {"type": "string", "required": False},
             "pendingUsage": {"type": "json", "required": False},
             "pendingUsageAt": {"type": "string", "required": False},
+            "periodStart": {"type": "string", "required": False},
             "updatedAt": {"type": "string", "required": True},
         },
         "indexes": [

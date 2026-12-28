@@ -12,10 +12,17 @@ npm install @filefn/server @superfunctions/storage @superfunctions/db
 ## Top-level API
 
 ```ts
-import { createFileFn, type FileFnConfig, type FileFn } from "@filefn/server";
+import { filefn, type FileFn } from "@filefn/server";
 
-const fileFn: FileFn = createFileFn(config);
+const fileApp = filefn({ namespace: "filefn" });
+const fileFn: FileFn = fileApp.createServer({ database, storage });
 ```
+
+`filefn()` returns a `FileFnApp`. Its `getSchema()` works before you configure any runtime dependencies.
+`createServer()` takes `FileFnServerConfig` and returns a `FileFn` synchronously.
+
+The deprecated `createFileFn({ namespace, database, storage, ... })` accepts `FileFnConfig` and returns the same
+server interface. It accepts the deprecated `db` alias. If both names are present they must reference the same adapter.
 
 `FileFn` exposes:
 
@@ -30,6 +37,10 @@ interface FileFn extends FileProvider {
 ```
 
 ## `FileFnConfig`
+
+Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
+To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
+See [DB adapters](../adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -106,8 +117,9 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it. The sweep deletes and aborts nothing of a
-session whose storage target it cannot confirm: its policy is missing or changed
+target answers `NoSuchUpload` for it. The sweep uses the bucket recorded for each proxy stitch, even if the
+policy has changed or been removed. For other upload objects and legacy
+stitches, it skips deletes and aborts when it cannot confirm the target: its policy is missing or changed
 target while the sweep ran, or another policy moved onto or off that target
 meanwhile. It keeps the session and its part rows for the next sweep, logs one
 warning with the session ID and the policy name, and never uses the default
@@ -285,6 +297,7 @@ See [Core Concepts › Events](../core-concepts/events).
 import {
   composeAuthorizers,
   createDefaultAuthorizer,
+  filefn,
   type AuthorizerStrategy,
 } from "@filefn/server";
 
@@ -300,8 +313,9 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({
-  db,
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
+  database: db,
   storage,
   authorizer,
   listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,

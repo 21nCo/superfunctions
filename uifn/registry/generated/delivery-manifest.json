@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatorVersion": "16.6.0",
   "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-  "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
-  "catalogSha256": "a6e94d568605f16eb4e2e79a2ab3552af3e05f7f2df21eaf92ae58f90dd2aecf",
+  "generatorSha256": "8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e",
+  "catalogSha256": "c19a36166887516759fc6ae2f913aa0ccff104be79076393f6b99d49a4bf95e1",
   "componentCount": 69,
   "partCount": 466,
   "outputCount": 1351,
@@ -3390,13 +3390,13 @@
     },
     {
       "path": "uifn/components/src/generated/catalog.ts",
-      "sha256": "527bd7a4c62a458347b2dad6dae58b58e8662cb1d144f372922b14f6784d7dba",
-      "bytes": 502060
+      "sha256": "771e825c02c2f5cbbfb596e0cc4b706ba96dfdb21e110050fece33aa785b1726",
+      "bytes": 502267
     },
     {
       "path": "uifn/components/styles.css",
-      "sha256": "c821e89245d703bf02a741aa4855db60834c2fa93adf1b83cb276e15e53cf5e5",
-      "bytes": 197714
+      "sha256": "c284ea2d9f1e670d58c42ad437a7c7f2be813ca2e372b8057bc35faa105958cd",
+      "bytes": 198664
     },
     {
       "path": "uifn/registry/generated/templates/react/accordion.ts",

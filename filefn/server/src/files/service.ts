@@ -18,7 +18,8 @@ import {
 } from '../processing/service.js';
 import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
-import { isUploadKey } from '../ids.js';
+import { findFileVersion, isVersionOfFile } from './versions.js';
+import { isUploadKey, withoutFileGeneration } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
@@ -66,6 +67,7 @@ interface FileArtifactRecord {
 interface UploadSessionRecord {
   uploadSessionId: string;
   status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused' | 'expired';
+  completionClaim?: string | null;
   completionPublication?: (Record<string, unknown> & { fileDeleted?: boolean }) | null;
   policy: string;
   uploadMode: string;
@@ -528,7 +530,7 @@ export function createFileService(config: FileServiceConfig) {
     ctx: FileProviderContext,
     readableGrantFileIds?: Set<string>
   ): Promise<boolean> {
-    if (await authorizer.canRead(file, ctx)) {
+    if (await authorizer.canRead(withoutFileGeneration(file), ctx)) {
       return true;
     }
 
@@ -1007,7 +1009,7 @@ export function createFileService(config: FileServiceConfig) {
     const anchor = await findListAnchor(fileId);
     const readable = anchor !== null
       && (!tuple || tuple.updatedAt === anchor.updatedAt)
-      && (await authorizer.canRead(anchor, ctx) || (await readListGrants(ctx, [fileId])).has(fileId));
+      && (await authorizer.canRead(withoutFileGeneration(anchor), ctx) || (await readListGrants(ctx, [fileId])).has(fileId));
     return { cursor: readable ? toBoundListCursor(anchor.updatedAt, anchor.fileId) : null, used: 1 };
   }
 
@@ -1048,7 +1050,7 @@ export function createFileService(config: FileServiceConfig) {
       if (!file) return { files };
       if (budget > 0) {
         budget -= 1;
-        const readable = await authorizer.canRead(file, ctx)
+        const readable = await authorizer.canRead(withoutFileGeneration(file), ctx)
           || (granted ??= await readListGrants(ctx, batchIds)).has(file.fileId);
         if (!readable || files.length < limit) {
           if (readable) files.push(file);
@@ -1117,21 +1119,32 @@ export function createFileService(config: FileServiceConfig) {
     }
   }
 
-  async function getVersionChecked(fileId: string, versionId: string): Promise<FileVersionRecord> {
-    const version = await db.findOne<FileVersionRecord>({
-      model: 'fileVersions',
-      where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+  /** The file as stored, when the principal may read it. */
+  async function readFile(fileId: string, ctx: FileProviderContext): Promise<FileRecord> {
+    const file = await db.findOne<FileRecord>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: fileId }],
       namespace,
     });
 
+    if (!file) {
+      throw errors.notFound('File');
+    }
+
+    const readableGrantFileIds = await getReadableGrantFileIds(ctx);
+    const canRead = await canReadFile(file, ctx, readableGrantFileIds);
+    if (!canRead) {
+      throw errors.forbidden();
+    }
+
+    return file;
+  }
+
+  async function getVersionChecked(file: FileRecord, versionId: string): Promise<FileVersionRecord> {
+    const version = await findFileVersion<FileVersionRecord>(db, namespace, file, versionId);
     if (!version) {
       throw errors.notFound('Version');
     }
-
-    if (version.fileId !== fileId) {
-      throw errors.notFound('Version');
-    }
-
     return version;
   }
 
@@ -1195,30 +1208,16 @@ export function createFileService(config: FileServiceConfig) {
     importObject,
 
     async getFile(fileId: string, ctx: FileProviderContext, versionId?: string): Promise<FileReadResult> {
-      const file = await db.findOne<FileRecord>({
-        model: 'files',
-        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-        namespace,
-      });
-
-      if (!file) {
-        throw errors.notFound('File');
-      }
-
-      const readableGrantFileIds = await getReadableGrantFileIds(ctx);
-      const canRead = await canReadFile(file, ctx, readableGrantFileIds);
-      if (!canRead) {
-        throw errors.forbidden();
-      }
+      const file = await readFile(fileId, ctx);
 
       if (!versionId) {
-        return file;
+        return withoutFileGeneration(file);
       }
 
-      const version = await getVersionChecked(fileId, versionId);
+      const version = await getVersionChecked(file, versionId);
 
       return {
-        ...file,
+        ...withoutFileGeneration(file),
         currentVersionId: version.versionId,
         mimeType: version.mimeType,
         size: version.size,
@@ -1237,28 +1236,32 @@ export function createFileService(config: FileServiceConfig) {
         ? Math.floor(options.limit)
         : 20;
       const limit = Math.min(100, Math.max(1, requested));
+      const publicPage = ({ files, nextCursor }: { files: FileRecord[]; nextCursor?: string }) => ({
+        files: files.map(withoutFileGeneration),
+        ...(nextCursor !== undefined && { nextCursor }),
+      });
       if (!usesBuiltInReadRules) {
         // The guard above leaves no service with an authorizer and no sealer.
-        return listWithAuthorizer(ctx, listCursorSealer!, options.cursor, limit);
+        return publicPage(await listWithAuthorizer(ctx, listCursorSealer!, options.cursor, limit));
       }
       if (typeof db.findRelatedPage === 'function') {
         const related = await listByRelatedPage(ctx, await resolveListCursor(options.cursor, ctx, null), limit);
-        if (related) return related;
+        if (related) return publicPage(related);
       }
       // The built-in rules list no granted file to a guest.
       const grants = listGrants(isAnonymousContext(ctx) ? new Set<string>() : await getReadableGrantFileIds(ctx));
       // The store selects what the built-in rules allow, a page per rule.
       const cursor = await resolveListCursor(options.cursor, ctx, grants);
-      return listBuiltIn(ctx, grants, cursor, limit);
+      return publicPage(await listBuiltIn(ctx, grants, cursor, limit));
     },
 
     async getDownloadUrl(fileId: string, versionId: string | undefined, ctx: FileProviderContext): Promise<{
       url: string;
       headers?: Record<string, string>;
     }> {
-      const file = await this.getFile(fileId, ctx);
+      const file = await readFile(fileId, ctx);
       const targetVersionId = versionId || file.currentVersionId;
-      const version = await getVersionChecked(fileId, targetVersionId);
+      const version = await getVersionChecked(file, targetVersionId);
       const storageTarget = resolveStorageTarget(policies?.get(file.policy) ?? {});
 
       if (getStorageCapabilities(storage, storageTarget).signedDownloadUrls && storage.signDownloadUrl) {
@@ -1284,9 +1287,9 @@ export function createFileService(config: FileServiceConfig) {
       size: number;
       fileName: string;
     }> {
-      const file = await this.getFile(fileId, ctx);
+      const file = await readFile(fileId, ctx);
       const targetVersionId = versionId || file.currentVersionId;
-      const version = await getVersionChecked(fileId, targetVersionId);
+      const version = await getVersionChecked(file, targetVersionId);
       const storageTarget = resolveStorageTarget(policies?.get(file.policy) ?? {});
 
       if (!storage.openDownloadStream) {
@@ -1307,9 +1310,9 @@ export function createFileService(config: FileServiceConfig) {
       options: { intent: RenderIntent; versionId?: string },
       ctx: FileProviderContext,
     ): Promise<RenderDescriptor> {
-      const file = await this.getFile(fileId, ctx);
+      const file = await readFile(fileId, ctx);
       const versionId = options.versionId || file.currentVersionId;
-      const version = await getVersionChecked(fileId, versionId);
+      const version = await getVersionChecked(file, versionId);
       const artifacts = await db.findMany<FileArtifactRecord>({
         model: 'fileArtifacts',
         where: [
@@ -1447,7 +1450,7 @@ export function createFileService(config: FileServiceConfig) {
         throw errors.notFound('File');
       }
 
-      const canDelete = await authorizer.canDelete(file, ctx);
+      const canDelete = await authorizer.canDelete(withoutFileGeneration(file), ctx);
       if (!canDelete) {
         throw errors.forbidden();
       }
@@ -1479,12 +1482,16 @@ export function createFileService(config: FileServiceConfig) {
         throw errors.uploadCompletionInProgress();
       }
       const pendingSessions: UploadSessionRecord[] = [];
+      const refusedVersionIds = new Set<string>();
       for (const session of unfinishedSessions) {
-        if (session.status === 'refused') continue;
+        if (session.status === 'refused') {
+          if (session.completionVersionId) refusedVersionIds.add(session.completionVersionId);
+          continue;
+        }
         const sessionWhere: WhereClause[] = [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }];
-        let ended: unknown;
+        let ended: UploadSessionRecord | undefined;
         try {
-          ended = await db.update({
+          ended = await db.update<UploadSessionRecord>({
             model: 'uploadSessions',
             where: [...sessionWhere, { field: 'status', operator: 'eq', value: session.status }],
             data: { status: 'aborted' },
@@ -1495,10 +1502,15 @@ export function createFileService(config: FileServiceConfig) {
         }
         if (!ended) {
           const current = await db.findOne<UploadSessionRecord>({ model: 'uploadSessions', where: sessionWhere, namespace });
-          if (current?.status === 'refused' || !current) continue;
+          if (!current) continue;
+          if (current.status === 'refused') {
+            if (current.completionVersionId) refusedVersionIds.add(current.completionVersionId);
+            continue;
+          }
           if (current.status !== 'aborted') throw errors.uploadCompletionInProgress();
+          ended = current;
         }
-        pendingSessions.push(session);
+        pendingSessions.push(ended);
       }
 
       // A completion call of a completed session may still be finishing its
@@ -1541,8 +1553,8 @@ export function createFileService(config: FileServiceConfig) {
 
       // The expiry sweep finishes the storage cleanup of a session whose
       // multipart upload storage has not confirmed aborted (see the sweep), or
-      // that has its own key, where a failed completion may have finalized an
-      // object no version names. Such a session keeps its row, ended as aborted
+      // whose failed completion may have left a finalized object or proxy
+      // stitch no version names. Such a session keeps its row, ended as aborted
       // and detached from the file (so the delete below and a retried delete
       // leave it), as the sweep's record.
       for (const session of pendingSessions) {
@@ -1565,7 +1577,7 @@ export function createFileService(config: FileServiceConfig) {
             released = isUploadAbsent(error, session.storageUploadId);
           }
         }
-        if (!released || (session.uploadMode !== 'proxy' && session.completionVersionId)) {
+        if (!released || (session.completionVersionId && (session.uploadMode !== 'proxy' || session.completionClaim))) {
           await db.updateMany({
             model: 'uploadSessions',
             where: [
@@ -1635,28 +1647,25 @@ export function createFileService(config: FileServiceConfig) {
       const filePolicy = policies?.get(file.policy) ?? {};
       const fileStorageTarget = resolveStorageTarget(filePolicy);
       const artifactStorageTarget = resolveArtifactStorageTarget(filePolicy);
-      const versionBytesByStorageRef = new Map<string, number>();
       const versionIdByStorageRef = new Map<string, string>();
       for (const version of versions) {
         const ref = storageRef(fileStorageTarget, version.storageKey);
-        const existing = versionBytesByStorageRef.get(ref) ?? 0;
-        versionBytesByStorageRef.set(ref, Math.max(existing, version.size));
         // The smallest version ID, so a retry, whatever order it reads the rows in, writes the same record.
         const recorded = versionIdByStorageRef.get(ref);
         if (recorded === undefined || version.versionId < recorded) versionIdByStorageRef.set(ref, version.versionId);
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
         { db, namespace, policies },
-        new Set(versionBytesByStorageRef.keys()),
+        new Set(versionIdByStorageRef.keys()),
         { fileId },
       );
       const versionRecordIds = new Map<string, string>();
-      for (const ref of versionBytesByStorageRef.keys()) {
+      for (const [ref, versionId] of versionIdByStorageRef) {
         if (versionRefsReferencedElsewhere.has(ref)) continue;
         const { key } = parseStorageRef(ref);
         versionRecordIds.set(ref, await recordFileDeletionObject(
           { db, namespace },
-          { fileId, versionId: versionIdByStorageRef.get(ref)!, storageKey: key },
+          { fileId, versionId, storageKey: key },
           fileStorageTarget,
           'version',
         ));
@@ -1669,10 +1678,16 @@ export function createFileService(config: FileServiceConfig) {
       const remaining = await db.findMany<FileVersionRecord>({
         model: 'fileVersions',
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-        select: ['storageKey'],
+        select: ['versionId', 'storageKey', 'size'],
         namespace,
       });
-      const chargedRefs = new Set(remaining.map((version) => storageRef(fileStorageTarget, version.storageKey)));
+      const chargedBytesByRef = new Map<string, number>();
+      for (const version of remaining) {
+        // A charged version may still reference the same object as a refused one.
+        if (refusedVersionIds.has(version.versionId)) continue;
+        const ref = storageRef(fileStorageTarget, version.storageKey);
+        chargedBytesByRef.set(ref, Math.max(chargedBytesByRef.get(ref) ?? 0, version.size));
+      }
 
       await db.deleteMany({
         model: 'fileVersions',
@@ -1682,7 +1697,7 @@ export function createFileService(config: FileServiceConfig) {
 
       let totalBytesFreed = 0;
       for (const [ref, recordId] of versionRecordIds) {
-        if (chargedRefs.has(ref)) totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        totalBytesFreed += chargedBytesByRef.get(ref) ?? 0;
         await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 
@@ -1809,7 +1824,7 @@ export function createFileService(config: FileServiceConfig) {
       ctx: FileProviderContext,
       page?: { limit?: number; offset?: number },
     ): Promise<{ versions: FileVersionRecord[] }> {
-      await this.getFile(fileId, ctx);
+      const file = await readFile(fileId, ctx);
 
       const versions = await db.findMany<FileVersionRecord>({
         model: 'fileVersions',
@@ -1818,12 +1833,15 @@ export function createFileService(config: FileServiceConfig) {
           { field: 'createdAt', direction: 'desc' },
           { field: 'versionId', direction: 'desc' },
         ],
-        limit: page?.limit,
-        offset: page?.offset,
         namespace,
       });
+      const offset = page?.offset ?? 0;
+      const end = page?.limit === undefined ? undefined : offset + page.limit;
 
-      return { versions };
+      // Paged after the filter, so a page is never short of the file's versions.
+      return {
+        versions: versions.filter((version) => isVersionOfFile(file, version)).slice(offset, end).map(withoutFileGeneration),
+      };
     },
 
     /** Whether the principal may read an existing file: the authorizer or a read grant. Missing files read as false. */
@@ -1850,13 +1868,13 @@ export function createFileService(config: FileServiceConfig) {
         return true;
       }
 
-      return authorizer.canWrite(file, ctx);
+      return authorizer.canWrite(withoutFileGeneration(file), ctx);
     },
 
     async getVersion(fileId: string, versionId: string, ctx: FileProviderContext): Promise<FileVersionRecord & { fileId: string }> {
-      await this.getFile(fileId, ctx);
-      const version = await getVersionChecked(fileId, versionId);
-      return { ...version, fileId };
+      const file = await readFile(fileId, ctx);
+      const version = await getVersionChecked(file, versionId);
+      return { ...withoutFileGeneration(version), fileId };
     },
 
     async getDownloadUrlWithBinding(fileId: string, versionId: string, ctx: FileProviderContext): Promise<{

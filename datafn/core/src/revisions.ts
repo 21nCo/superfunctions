@@ -35,6 +35,12 @@ export interface DatafnPushRevision {
 export interface DatafnServerCapabilities {
   /** The server issues revisions (`revisions: { enabled: true }`). */
   revisions?: boolean;
+  /**
+   * DATA-87: the partial-record envelope versions the server can send, to a
+   * caller that opts in. Absent means none. A newer server may list versions
+   * this package does not know; see `negotiatePartialRecordVersion`.
+   */
+  partialRecords?: readonly string[];
 }
 
 /**

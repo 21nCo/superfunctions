@@ -2,12 +2,12 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { sql } from "drizzle-orm";
-import { createFileFn } from "@filefn/server";
 import { createS3StorageAdapter } from "@superfunctions/storage-s3";
 import { createThumbnailProcessor } from "@filefn/processing";
 import { adapter, db } from "./db.js";
 import { config } from "dotenv";
 import { stripFileFnPrefix } from "./filefn-path.js";
+import { fileApp } from "./filefn-app.js";
 
 config();
 
@@ -35,8 +35,8 @@ const storage = createS3StorageAdapter({
 // FileFn — all features enabled
 // ---------------------------------------------------------------------------
 
-const fileFn = createFileFn({
-  db: adapter,
+const fileFn = fileApp.createServer({
+  database: adapter,
   storage,
   policies: [
     {
@@ -285,6 +285,11 @@ async function bootstrap() {
       applied_at TEXT NOT NULL
     )
   `);
+
+  // Schema version 3 also applies when the example starts on an existing database.
+  await db.execute(sql`ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS generation_id TEXT`);
+  await db.execute(sql`ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS generation_id TEXT`);
+  await db.execute(sql`ALTER TABLE filefn_file_artifacts ADD COLUMN IF NOT EXISTS generation_id TEXT`);
 
   // Create indexes (IF NOT EXISTS supported in Postgres 9.5+)
   await db.execute(
