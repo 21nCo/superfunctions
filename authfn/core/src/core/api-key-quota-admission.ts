@@ -141,6 +141,8 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     const check = { key: copyKey(key), root: { keyId: root.keyId, rootScope: { ...root.rootScope } } };
     const payer = await findPayer(rules, check.key);
     if (!payer) return Object.assign({ code: 'admitted' as const }, { [FOR_TENANT]: true });
+    // Read before `units`, which can change what it gets: these name the operation.
+    const { keyId, userId, externalIdentity } = check.key;
     const amount: unknown = units ? await units(check) : 1;
     if (!Number.isInteger(amount) || (amount as number) < 1 || (amount as number) > MAX_UNITS) {
       throw new TypeError('The units of an API key request must be a whole number from 1 to 2^31 - 1');
@@ -148,7 +150,6 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     assertInTime(start);
     // Taken before the call, so that BillFn's own expiry is not earlier on the same clock.
     const expiresAt = new Date(Date.now() + holdSeconds * 1_000).toISOString();
-    const { keyId, userId, externalIdentity } = check.key;
     const { state, repeated, reservationId } = readReply(await ask.reserveUsage({
       ...payer,
       amount: amount as number,

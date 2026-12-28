@@ -365,6 +365,20 @@ describe('an operation key', () => {
     expect(JSON.stringify(seen)).not.toContain(operation);
   });
 
+  it('names the same operation when the function for the units changes the key it got', async () => {
+    let calls = 0;
+    const { ask, usage, env } = await quotaServer({
+      units: ({ key }) => {
+        calls += 1;
+        Object.assign(key, { keyId: `key_${calls}`, externalIdentity: `org_${calls}` });
+        return 1;
+      }
+    });
+    expect([(await ask(OPERATION)).code, (await ask(OPERATION)).code]).toEqual(['allowed', 'operation_repeated']);
+    expect(await usage()).toEqual({ used: 0, reserved: 1 });
+    expect(await env.holds()).toEqual(['active']);
+  });
+
   it('with another number of units is a fault of the host, and changes nothing', async () => {
     let units = 2;
     const { ask, usage } = await quotaServer({ units: () => units });
