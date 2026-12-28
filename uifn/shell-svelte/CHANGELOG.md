@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-experimental.9
+
+- `SidebarItem` and `SidebarSection` also work outside `AppShell`: labels stay visible, and lists can be nested.
+- Update exact UIfn dependency pins for this release.
+
 ## 0.1.0-experimental.8
 
 - Update exact UIfn dependency pins for the ContextMenu viewport release.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-experimental.1
+
+- The React compiler emits `readOnly` for Switch, which the component now accepts.
+- Update exact UIfn dependency pins for this release.
+
 ## 0.1.0-experimental.0
 
 - Add the UIfn design v1 JSON Schema, offline validator and migration API.

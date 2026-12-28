@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.47
+
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.46
 
 - Update exact UIfn pins for the Switch accessible name fix.

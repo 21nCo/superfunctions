@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.49
+
+- Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
+- Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it. Generated ARIA references to such a popup are kept while its container is not attached yet.
+- A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
+- In an app that already sets a shadow root as the container, popups now open there, and styled ones need the UIfn stylesheet (`@uifn/components/styles.css`) inside it. In development, the environment's `warn` reports a shadow root that lacks it as `UIFN_PORTAL_STYLESHEET_MISSING`.
+- `Textarea.Root` supports `bind:value`, also for text typed before the scripts load. Typing in the middle keeps the caret and undo.
+- Input and Textarea: text typed while the app gives no value stays when another prop changes, when the props come as one rebuilt object, and when the app swaps the element it draws. A value the app takes away empties the field, also when it started as `undefined`.
+- Input and Textarea: a form reset puts typed text back to the `defaultValue`, also when the app took the text with `bind:value` or `oninput` from an unset value. This lifts the known limit of 0.0.41. Text the app gave shows again on the next update; clear it in the form's `onreset`.
+- Input and Textarea: what the app stores or clears in the form's `onreset` is shown, on a real click as well as after `form.reset()`.
+- Input and Textarea call an input handler given as `on:input` or in an `on` object too. A Textarea did before; an Input dropped it.
+- Changed: an Input without a `value` now also tells the app once of text typed before the scripts loaded.
+- Dates and numbers typed in an Input with a `defaultValue` and no value are not rewritten while they are typed.
+- `Menu.Item`, `ContextMenu.Item` and `Menubar.Item` accept `onSelect`. It receives the menu's select event once each time the item is chosen by click, Enter or Space, before the root's `onItemSelect`; `event.preventDefault()` keeps the menu open. It used to listen for the DOM `select` event, which reports selected text; `onselect` still does.
+- `closeOnSelect` is a declared input of the Menu, ContextMenu and Menubar roots.
+- `Switch.Root` accepts `readOnly`: the switch shows its value and ignores changes by the user.
+- Button, Input, Textarea, Badge, Label and the other static parts no longer bundle the focus and pop-up code.
+- Parts without a modal no longer bundle the modal manager.
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.48
 
 - `Switch.Control` is named by the rendered `Switch.Label`. An explicit `aria-label` or `aria-labelledby` on the control wins, also when the app writes it on the element through `bind:ref`; when that name is removed, the label names the control again. The default `Switch.Label` span no longer has a `for`; a label rendered through a snippet keeps it, and an app's own `for` now wins there.

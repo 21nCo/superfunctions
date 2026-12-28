@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.47
+
+- Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
+- Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
+- A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
+- In an app that already sets a shadow root as the container, popups now open there, and styled ones need the UIfn stylesheet (`@uifn/components/styles.css`) inside it. In development, the environment's `warn` reports a shadow root that lacks it as `UIFN_PORTAL_STYLESHEET_MISSING`.
+- `Menu.Item`, `ContextMenu.Item` and `Menubar.Item` accept `onSelect`. It receives the menu's select event once each time the item is chosen by click, Enter or Space, before the root's `onItemSelect`; `event.preventDefault()` keeps the menu open. It used to listen for the DOM event of the same name, which reports selected text.
+- `closeOnSelect` is a declared input of the Menu, ContextMenu and Menubar roots.
+- `Switch.Root` accepts `readOnly`: the switch shows its value and ignores changes by the user.
+- Parts without a modal no longer bundle the modal manager.
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.46
 
 - Update exact UIfn pins for the Switch accessible name fix.

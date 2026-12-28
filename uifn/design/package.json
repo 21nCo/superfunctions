@@ -1,6 +1,6 @@
 {
   "name": "@uifn/design",
-  "version": "0.1.0-experimental.0",
+  "version": "0.1.0-experimental.1",
   "description": "Versioned design documents for UIfn components, themes and alternatives",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -31,7 +31,7 @@
     "@iterbar/react": "0.6.0",
     "@iterbar/svelte": "0.6.0",
     "@types/react": "^18.2.0",
-    "@uifn/components-react": "0.0.46",
+    "@uifn/components-react": "0.0.47",
     "@uifn/components-svelte": "0.0.33",
     "ajv": "8.20.0",
     "esbuild": "0.21.5",

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.33
+
+- The component catalog lists `closeOnSelect` as an input of Menu, ContextMenu and Menubar.
+- `@uifn/components/styles/base.css` and one file per component, such as `@uifn/components/styles/button.css`, carry only the rules those components need. `styles.css` stays the complete stylesheet.
+- Badge has `warning` and `info` tones.
+- The native select and the colour input look like the other fields, in every size and state.
+- Menu items marked `data-tone="danger"` show the danger colour, and menu links look like the other items.
+- The page-wide tooltip paints above dialogs.
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.32
 
 - On devices whose main pointer is a finger, text in inputs, text areas, native selects and date segments is at least 16px in every size, so focusing a field on an iPhone does not zoom the page. A theme with larger text keeps it, and nothing changes with a mouse.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.48
+
+- Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
+- `@uifn/core/parts` exports `createUIFnStylingHooks` and `toUIFnStylingName`, which give these names.
+- The `primitives/menu`, `primitives/context-menu` and `primitives/menubar` entries export `createMenuItemSelectHandlers` and the `MenuItemSelectEvent` type, for adapters that give each item its own select handler. Such a handler runs before the root's `onItemSelect` and shares its event.
+- Space changes a Switch once. It used to change it on the key press and again on the native button click. `readOnly` on Switch now blocks every change by the user.
+- `BadgeProps` accept the `warning` and `info` variants.
+- The `errors`, `controller`, `environment`, `parts` and `primitives/overlay` ES module entries share their code with the primitive entries, so an app that uses an adapter no longer bundles a second copy.
+
 ## 0.0.47
 
 - `Switch.Control` carries `aria-labelledby` naming the `Switch.Label` part, so the label's text names the `role="switch"` control. An explicit `aria-label` or `aria-labelledby` on the control wins. `Switch.Label`, which renders as a `span`, no longer carries a `for`.

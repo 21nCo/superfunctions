@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components-react",
-  "version": "0.0.46",
+  "version": "0.0.47",
   "description": "Framework-isolated React styled component boundary for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -28,9 +28,9 @@
     "prepack": "npm run generate:check && npm run build"
   },
   "dependencies": {
-    "@uifn/components": "0.0.32",
-    "@uifn/react": "0.0.48",
-    "@uifn/recipes": "0.0.18"
+    "@uifn/components": "0.0.33",
+    "@uifn/react": "0.0.49",
+    "@uifn/recipes": "0.0.19"
   },
   "peerDependencies": {
     "react": ">=18.3.0 <20",

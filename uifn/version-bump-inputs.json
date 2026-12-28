@@ -43,7 +43,13 @@
       }
     },
     "@uifn/components": {
+      "inputs": {
+        "uifn/catalog/generated/catalog.json": "scripts/split-styles.mjs names the per-component style files in dist/styles after the catalog's components."
+      },
       "excluded": {
+        "scripts/badge-tones.check.mjs": "Test only: it reads the stylesheet and the generated recipes; not in files and no lifecycle script runs it.",
+        "scripts/native-field-styles.check.mjs": "Test only: it reads the stylesheet; not in files and no lifecycle script runs it.",
+        "scripts/split-styles.check.mjs": "Test only: it compares the per-component style files with the stylesheet; not in files and no lifecycle script runs it.",
         "scripts/touch-text-size.check.mjs": "Test only: it reads the stylesheet and the catalog; not in files and no lifecycle script runs it.",
         "registry": "Per-component contract JSON. Not in files and src does not import it; read only by src/__tests__/registry-contract.ts and scripts/verify-uifn-{a11y,examples,secrets,stories}.mjs."
       }

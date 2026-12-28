@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.49
+
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.48
 
 - Update generated stories for the refreshed registry catalog.

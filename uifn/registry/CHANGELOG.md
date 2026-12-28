@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.48
+
+- Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.
+- Regenerate the catalog for this release.
+
 ## 0.0.47
 
 - Refresh the catalog for the Switch accessible name fix.
