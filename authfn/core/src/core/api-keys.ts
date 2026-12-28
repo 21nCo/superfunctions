@@ -1022,9 +1022,7 @@ export async function verifyApiKey(
   const reservation = verification.code === 'allowed' ? verification.reservation : undefined;
   const assertHeld = () => {
     // The units of an expired hold can belong to another request by now.
-    if (reservation && isPast(reservation.expiresAt)) {
-      throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be admitted', { status: 500, retryable: true });
-    }
+    if (reservation && isPast(reservation.expiresAt)) throw notAdmitted();
   };
   assertHeld();
   await emitAuthEvent(config, {
@@ -1150,6 +1148,9 @@ export function isReservationId(value: unknown): value is string {
 }
 
 const isPast = (time: string) => Date.parse(time) <= Date.now();
+
+const notAdmitted = () =>
+  new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be admitted', { status: 500, retryable: true });
 
 /**
  * Runs a function of the host's admission step, or a gateway's whole verification. One that throws or takes too long
@@ -1334,26 +1335,25 @@ async function checkApiKey(
 
   // One tenant may not pay for another, or use another's exemption from a quota.
   const forTenant = admitted !== undefined && (admitted.reservation !== undefined || admitted.forTenant);
-  // With an expired hold, `verifyApiKey` fails a check that would be allowed, so the key is only read.
-  const current = admitted?.reservation && isPast(admitted.reservation.expiresAt)
-    ? await find()
-    : await markApiKeyUsed(config, record, now, within, find, forTenant, options?.requestId);
+  const lapsed = admitted?.reservation !== undefined && isPast(admitted.reservation.expiresAt);
+  const current = await markApiKeyUsed(config, record, now, within, find, { forTenant, lapsed }, options?.requestId);
   // A key that changed hands during the check has an owner nobody checked.
   if (!isCovered(current) || (current.userId ?? null) !== (record.userId ?? null)) return { code: 'invalid' };
   if (forTenant && (current.externalIdentity ?? null) !== (record.externalIdentity ?? null)) return { code: 'invalid' };
   // The key may have been revoked, disabled or expired since it was read above.
   const updatedStatus = readApiKeyStatus(current, now);
-  return updatedStatus === 'active'
-    ? { code: 'allowed', record: current, owner, reservation: admitted?.reservation }
-    : { code: updatedStatus, record: current };
+  if (updatedStatus !== 'active') return { code: updatedStatus, record: current };
+  if (lapsed) throw notAdmitted();
+  return { code: 'allowed', record: current, owner, reservation: admitted?.reservation };
 }
 
 /**
  * Marks a key that a check accepted as used at `now` and returns its current
  * row, null when it is gone. In one statement, the time is stored only while
  * the key may still act for the same owner, and with `forTenant` for the same
- * `externalIdentity`, and never replaces a later one. A stored time a whole
- * interval or more ahead of this clock is wrong, and is replaced.
+ * `externalIdentity`, as the database compares it, and never replaces a later
+ * one. A stored time a whole interval or more ahead of this clock is wrong, and
+ * is replaced. With `lapsed`, for a hold that has expired, no time is stored.
  *
  * Without `apiKeyVerificationCache`, every check writes, and the row comes from
  * the write: that still sees a revocation when reads are old. With it, reads
@@ -1366,7 +1366,7 @@ async function markApiKeyUsed(
   now: Date,
   within: WhereClause[],
   find: () => Promise<AuthFnApiKeyRecord | null>,
-  forTenant: boolean,
+  { forTenant, lapsed }: { forTenant: boolean; lapsed: boolean },
   requestId = eventRequestId()
 ): Promise<AuthFnApiKeyRecord | null> {
   const isKey: WhereClause[] = [{ field: 'id', operator: 'eq', value: record.id }, ...within];
@@ -1401,7 +1401,7 @@ async function markApiKeyUsed(
   const markedLately = record.lastUsedAt != null && wasJustUsed(record.lastUsedAt, now);
 
   if (config.apiKeyVerificationCache === true) {
-    const marked = markedLately ? null : await mark().catch(async (error: AuthFnError) => {
+    const marked = markedLately || lapsed ? null : await mark().catch(async (error: AuthFnError) => {
       const { name, message } = error.cause as Error;
       await emitAuthEvent(config, {
         type: 'authfn.api_key.last_used_failed',
@@ -1417,7 +1417,7 @@ async function markApiKeyUsed(
   try {
     const hasLaterTime = markedLately && new Date(record.lastUsedAt!).getTime() > now.getTime();
     // Returns the row, with only a column that every check writes, so the same database rights suffice.
-    return (hasLaterTime ? null : await mark()) ?? await write(isKey, { updatedAt: now });
+    return (hasLaterTime || lapsed ? null : await mark()) ?? await write(isKey, { updatedAt: now });
   } catch (error) {
     // A key deleted or moved since it was read cannot be marked.
     if (await find()) throw error;

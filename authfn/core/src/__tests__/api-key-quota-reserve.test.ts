@@ -449,7 +449,7 @@ describe('a reservation from a step of the host', () => {
   });
 
   /** Checks an owned key whose owner takes `milliseconds` to read again after the step; the hold ends after one second. */
-  async function checkWithSlowOwner(milliseconds: number, cache: boolean, keyExpiresAt?: Date, changeMeanwhile?: Parameters<typeof updateApiKey>[3]) {
+  async function checkWithSlowOwner(milliseconds: number, cache: boolean, keyExpiresAt?: Date, changeMeanwhile?: Parameters<typeof updateApiKey>[3], prepare?: (config: { database: object }) => void) {
     vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
     const { config, root, issue, events } = await serve(
       () => ({ code: 'admitted', reservation: { id: 'test-hold', expiresAt: new Date(Date.now() + 1_000).toISOString() } }), cache
@@ -467,12 +467,28 @@ describe('a reservation from a step of the host', () => {
       }
       return row as never;
     });
+    prepare?.(config);
     const answer = await verifyApiKey(config, root, secret, { now: () => new Date() }).catch((error: unknown) => error);
     return { answer, owners, events, lastUsedAt: (await findApiKeyById(config, keyId))?.lastUsedAt ?? null };
   }
 
   it.each([false, true])('that expires while the owner is read again fails the check, and the key is not marked as used (cache %s)', async (cache) => {
     expect(await checkWithSlowOwner(1_000, cache)).toMatchObject({ answer: SERVICE_ERROR, owners: 2, events: [], lastUsedAt: null });
+  });
+
+  it.each([false, true])('that had expired is not returned when the clock is set back before the answer (cache %s)', async (cache) => {
+    const back = (config: { database: object }) => {
+      // The next call for the key after the owner was read again.
+      const database = config.database as Record<'update' | 'findOne', (query: { model: string }) => Promise<unknown>>;
+      for (const method of ['update', 'findOne'] as const) {
+        const run = database[method].bind(database);
+        vi.spyOn(database, method).mockImplementation(async (query) => {
+          if (query.model === 'api_keys' && Date.now() > NOW.getTime()) vi.setSystemTime(NOW);
+          return run(query);
+        });
+      }
+    };
+    expect(await checkWithSlowOwner(1_000, cache, undefined, undefined, back)).toMatchObject({ answer: SERVICE_ERROR, events: [], lastUsedAt: null });
   });
 
   it.each([false, true])('that is still held after that is returned, and the key is marked as used (cache %s)', async (cache) => {
