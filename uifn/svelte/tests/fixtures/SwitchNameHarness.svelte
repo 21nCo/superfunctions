@@ -17,6 +17,9 @@
     label, ariaLabel, ariaLabelledby, customRenderer = false, nativeLabelText, externalLabelText,
     withHiddenInput = true, environment,
   }: Props = $props();
+  let hiddenInputMounted = $state(false);
+  /** Mounts the hidden input from local state, so that no prop of another part changes with it. */
+  export function mountHiddenInput(): void { hiddenInputMounted = true; }
   let control = $state<HTMLElement | SVGElement | null>(null);
 </script>
 
@@ -24,7 +27,7 @@
 <Switch.Root {environment}>
   {nativeLabelText}
   {#if label === 'before'}<Switch.Label data-testid="label">Notify me</Switch.Label>{/if}
-  {#if withHiddenInput}<Switch.HiddenInput />{/if}
+  {#if withHiddenInput || hiddenInputMounted}<Switch.HiddenInput />{/if}
   {#if customRenderer}
     <Switch.Control>
       {#snippet render(payload)}

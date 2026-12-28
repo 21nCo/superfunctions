@@ -97,7 +97,7 @@ describe('Switch.Control accessible name', () => {
   it('warns when the hidden input mounts later and takes the wrapping label', async () => {
     const view = await renderSwitch({ nativeLabelText: 'Notify me', withHiddenInput: false });
     expectNoWarning();
-    await view.rerender({ withHiddenInput: true });
+    view.component.mountHiddenInput();
     await settle();
     expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
     expect(warn).toHaveBeenCalledTimes(1);
