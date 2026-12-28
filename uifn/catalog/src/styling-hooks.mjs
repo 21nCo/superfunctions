@@ -399,21 +399,17 @@ export function createStylingHooks(catalog, source = STYLING_HOOKS_SOURCE) {
   });
 }
 
-/** When `@uifn/dom` places this part itself; a positioner always is. */
-function placementCondition({ scope, id }) {
-  if (id === 'content') return ' (placement hooks apply when no positioner is rendered)';
-  if (id !== 'submenuContent') return '';
-  const explicit = 'the `submenus` option of `@uifn/dom` lists it without a positioner';
-  return scope === 'context-menu'
-    ? ` (placement hooks apply when it is the out-of-flow flyout of an open menu taller than the viewport, or when ${explicit})`
-    : ` (placement hooks apply when ${explicit})`;
-}
+/** When `@uifn/dom` places this part itself; a positioner always is. A longer condition would widen the table's columns. */
+const PLACEMENT_CONDITIONS = {
+  content: ' (placement hooks apply when no positioner is rendered)',
+  submenuContent: ' (placement hooks: see below the table)',
+};
 
 /** The generated reference: one table row per part. */
 export function stylingHooksMarkdown(catalog) {
   const rows = createStylingHooks(catalog).flatMap((primitive) => primitive.parts.map((part) => {
     const attributes = part.attributes.map(({ name, kind }) => `\`${name}${kind === 'value' ? '="…"' : ''}\``).join(', ');
-    const condition = part.attributes.some(({ source }) => source === 'dom') ? placementCondition(part) : '';
+    const condition = part.attributes.some(({ source }) => source === 'dom') ? PLACEMENT_CONDITIONS[part.id] ?? '' : '';
     return `| ${primitive.name} | \`${part.scope}\` | \`${part.part}\` | ${attributes || 'none'}${condition} |`;
   }));
   return `# Styling hooks
@@ -425,5 +421,10 @@ Every rendered headless part in React, Svelte and Solid carries \`data-scope\` a
 | Primitive | \`data-scope\` | \`data-part\` | Other attributes |
 | --- | --- | --- | --- |
 ${rows.join('\n')}
+
+A \`submenu-content\` part has the placement hooks only while \`@uifn/dom\` positions that element itself:
+
+- In ContextMenu, while the open menu is taller than the viewport and the binding caps its height. The part must be the outermost absolutely or fixed positioned element of the open submenu. The hooks are absent when your styles keep control of the menu's height or overflow, or already fix the part to the viewport.
+- In ContextMenu and Menu, when the \`submenus\` option of \`@uifn/dom\` lists the part without a positioner.
 `;
 }

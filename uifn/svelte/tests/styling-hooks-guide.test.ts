@@ -55,15 +55,27 @@ it.each([
   expect(contentRow).toContain('when no positioner is rendered');
 });
 
-it.each([
-  ['context-menu', ['taller than the viewport', 'without a positioner']],
-  ['menu', ['without a positioner']],
-])('lists %s placement hooks on submenu content with their condition', (scope, conditions) => {
-  const row = stylingHooksMarkdown(catalog).split('\n')
-    .find((line) => line.includes(`| \`${scope}\` | \`submenu-content\` |`));
-  for (const text of ['data-state="…"', 'data-side="…"', 'data-align="…"', '`data-reference-hidden`', '`data-escaped`', ...conditions]) {
+it.each(['context-menu', 'menu'])('lists %s placement hooks on submenu content without widening the table', (scope) => {
+  const rows = stylingHooksMarkdown(catalog).split('\n').filter((line) => line.startsWith('| '));
+  const row = rows.find((line) => line.includes(`| \`${scope}\` | \`submenu-content\` |`))!;
+  for (const text of ['data-state="…"', 'data-side="…"', 'data-align="…"', '`data-reference-hidden`', '`data-escaped`', 'see below the table']) {
     expect(row).toContain(text);
   }
+  // The longest cell sets the column widths, so this one must stay shorter than the content part's.
+  const content = rows.find((line) => line.includes(`| \`${scope}\` | \`content\` |`))!;
+  const lastCell = (line: string) => line.split(' | ').at(-1)!;
+  expect(lastCell(row).length).toBeLessThan(lastCell(content).length);
+});
+
+it('limits submenu content placement hooks to the element that the binding positions', () => {
+  const [, note] = stylingHooksMarkdown(catalog).split('A `submenu-content` part has the placement hooks only while');
+  const [contextMenu, explicit] = note!.split('\n- ').slice(1);
+  for (const text of [
+    'taller than the viewport and the binding caps its height',
+    'outermost absolutely or fixed positioned element',
+    "absent when your styles keep control of the menu's height or overflow, or already fix the part to the viewport",
+  ]) expect(contextMenu).toContain(text);
+  expect(explicit).toContain('In ContextMenu and Menu, when the `submenus` option of `@uifn/dom` lists the part without a positioner');
 });
 
 /** The data a parity trace records for one part that renders `attributes`. */

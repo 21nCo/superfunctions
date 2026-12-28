@@ -104,7 +104,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | ContextMenu | `context-menu` | `group` | none |
 | ContextMenu | `context-menu` | `group-label` | none |
 | ContextMenu | `context-menu` | `submenu-trigger` | `data-state="…"`, `data-highlighted`, `data-value="…"` |
-| ContextMenu | `context-menu` | `submenu-content` | `data-state="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when it is the out-of-flow flyout of an open menu taller than the viewport, or when the `submenus` option of `@uifn/dom` lists it without a positioner) |
+| ContextMenu | `context-menu` | `submenu-content` | `data-state="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks: see below the table) |
 | DateInput | `date-input` | `root` | `data-state="…"`, `data-locale="…"`, `data-calendar="…"` |
 | DateInput | `date-input` | `label` | none |
 | DateInput | `date-input` | `segment` | `data-state="…"`, `data-segment="…"` |
@@ -224,7 +224,7 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Menu | `menu` | `group` | none |
 | Menu | `menu` | `group-label` | none |
 | Menu | `menu` | `submenu-trigger` | `data-state="…"`, `data-highlighted`, `data-value="…"` |
-| Menu | `menu` | `submenu-content` | `data-state="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks apply when the `submenus` option of `@uifn/dom` lists it without a positioner) |
+| Menu | `menu` | `submenu-content` | `data-state="…"`, `data-side="…"`, `data-align="…"`, `data-reference-hidden`, `data-escaped` (placement hooks: see below the table) |
 | Menubar | `menubar` | `root` | `data-dir="…"` |
 | Menubar | `menubar` | `menu` | `data-value="…"` |
 | Menubar | `menubar` | `trigger` | `data-state="…"`, `data-value="…"` |
@@ -472,3 +472,8 @@ Every rendered headless part in React, Svelte and Solid carries `data-scope` and
 | Table | `table` | `cell` | `data-state="…"`, `data-striped` |
 | Table | `table` | `caption` | `data-state="…"`, `data-striped` |
 | Textarea | `textarea` | `root` | `data-state="…"`, `data-resize="…"` |
+
+A `submenu-content` part has the placement hooks only while `@uifn/dom` positions that element itself:
+
+- In ContextMenu, while the open menu is taller than the viewport and the binding caps its height. The part must be the outermost absolutely or fixed positioned element of the open submenu. The hooks are absent when your styles keep control of the menu's height or overflow, or already fix the part to the viewport.
+- In ContextMenu and Menu, when the `submenus` option of `@uifn/dom` lists the part without a positioner.
