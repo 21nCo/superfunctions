@@ -20,12 +20,58 @@ Server connections are specified in `hostfn.config.json` using the `server` fiel
 }
 ```
 
-The connection string supports two formats:
+The connection string supports these formats:
 
 | Format | Example | Description |
 |---|---|---|
 | `user@host` | `ubuntu@prod.example.com` | Connect on default port 22 |
 | `user@host:port` | `ubuntu@prod.example.com:2222` | Connect on a custom SSH port |
+| `user@[address]:port` | `ubuntu@[2001:db8::1]:2222` | Connect to an IPv6 address; the port is optional |
+
+## Server Identity
+
+Every SSH server has a key that identifies it. HostFn checks that key each time it connects, for every command and for the file sync. The check comes before the sign-in: a server that does not pass receives no credentials, no files and no settings.
+
+### At the Terminal
+
+The first time you connect to a server, HostFn shows its identity and asks:
+
+```
+HostFn has not connected to this server before.
+  Server:      prod.example.com
+  Port:        22
+  Kind of key: ssh-ed25519
+  Fingerprint: SHA256:<43 characters>
+Compare the fingerprint with the one your provider or the server itself shows.
+
+? Is this your server? HostFn remembers a yes. (y/N)
+```
+
+To see the fingerprint on the server itself, for example in your provider's web console, run:
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+HostFn does not ask about a server that is already in your own `~/.ssh/known_hosts` or in `/etc/ssh/ssh_known_hosts`. It only reads those files. It remembers a yes in its own file, `~/.hostfn/known_hosts`, which has the same format.
+
+### In Automatic Runs
+
+With `--ci`, with the `CI` environment variable set, or without a terminal, HostFn never asks. It takes the identity from the `HOSTFN_KNOWN_HOSTS` environment variable only. If the variable is missing or does not match the server, HostFn stops. See [Server Identity in CI/CD](/docs/documentation/deployment/ci-cd#server-identity).
+
+When `HOSTFN_KNOWN_HOSTS` is set at a terminal, HostFn uses it there too instead of the files.
+
+### When the Identity Has Changed
+
+HostFn stops and shows the remembered fingerprint and the new one. Another server may be answering at that address. If you replaced the server or its keys yourself, check the new fingerprint, remove the old entry with the command HostFn prints, and run your command again:
+
+```bash
+ssh-keygen -R 'prod.example.com' -f "$HOME/.hostfn/known_hosts"
+```
+
+For a port other than 22, the name is `[prod.example.com]:2222`.
+
+The check cannot be turned off.
 
 ## SSH Key Lookup Order
 
@@ -80,6 +126,10 @@ Password authentication is less secure than key-based authentication and is not 
 
 In CI/CD environments (GitHub Actions, GitLab CI, etc.), SSH keys are typically stored as secrets. HostFn supports loading keys from environment variables.
 
+### Setting Up the Server's Identity
+
+Automatic runs need the server's identity in `HOSTFN_KNOWN_HOSTS`. [Server Identity in CI/CD](/docs/documentation/deployment/ci-cd#server-identity) shows how to get the value.
+
 ### Setting Up the SSH Key
 
 Base64-encode your private key and store it as a CI/CD secret:
@@ -114,6 +164,7 @@ jobs:
         run: hostfn deploy production --ci
         env:
           HOSTFN_SSH_KEY: ${{ secrets.HOSTFN_SSH_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
 ```
 
 ### Passphrase-Protected Keys in CI/CD
@@ -126,6 +177,7 @@ If your SSH key has a passphrase, set it with the `HOSTFN_SSH_PASSPHRASE` enviro
   env:
     HOSTFN_SSH_KEY: ${{ secrets.HOSTFN_SSH_KEY }}
     HOSTFN_SSH_PASSPHRASE: ${{ secrets.HOSTFN_SSH_PASSPHRASE }}
+    HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
 ```
 
 ### Overriding the Server Host
@@ -137,7 +189,7 @@ env:
   HOSTFN_HOST: ubuntu@staging-2.example.com
 ```
 
-This is useful for deploying the same codebase to different servers without modifying the config file.
+This is useful for deploying the same codebase to different servers without modifying the config file. `HOSTFN_KNOWN_HOSTS` needs a line for each of these servers.
 
 ## NVM in Non-Interactive SSH Sessions
 
@@ -162,6 +214,14 @@ SSH connection failed: connect ECONNREFUSED
 - Verify the server IP and port are correct
 - Check that the SSH daemon is running: `systemctl status sshd`
 - Check firewall rules: `ufw status` or `iptables -L`
+
+### Identity Not Set, Not Accepted or Changed
+
+```
+Cannot check the identity of prod.example.com: HOSTFN_KNOWN_HOSTS is not set. Nothing was sent.
+```
+
+See [Server Identity](#server-identity) above.
 
 ### Permission Denied
 

@@ -1,5 +1,6 @@
 import { createHmac } from 'crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { createServer, type AddressInfo } from 'net';
 import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkServerIdentities, createSSHConnection, readServerIdentity } from '../../core/ssh.js';
@@ -256,6 +257,21 @@ describe('hostfn server identity', () => {
     vi.stubEnv('HOSTFN_KNOWN_HOSTS', identity.settingValue);
     await connect(target(), { ci: true });
   });
+});
+
+it('says so when the server hangs up during the handshake', async () => {
+  const closing = createServer(socket => {
+    socket.on('error', () => {});
+    socket.end('SSH-2.0-test\r\n');
+  });
+  await new Promise<void>(resolve => closing.listen(0, '127.0.0.1', resolve));
+  try {
+    const to = target((closing.address() as AddressInfo).port);
+    await expect(connect(to)).rejects.toThrow('closed the connection');
+    await expect(readServerIdentity(to)).rejects.toThrow('closed the connection');
+  } finally {
+    closing.close();
+  }
 });
 
 it('opens SSH connections in one place only', () => {

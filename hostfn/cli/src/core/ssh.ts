@@ -10,6 +10,8 @@ import {
   type VerifiedServer,
 } from './server-identity.js';
 
+const CLOSED_EARLY = 'SSH connection failed: the server closed the connection';
+
 export interface SSHConnectionOptions {
   host: string;
   port: number;
@@ -138,6 +140,8 @@ export class SSHConnection {
         .on('error', (err) => {
           reject(new Error(`SSH connection failed: ${err.message}`));
         })
+        // ssh2 reports no error when the server hangs up during the handshake
+        .on('close', () => reject(new Error(CLOSED_EARLY)))
         .connect(this.config);
     });
   }
@@ -350,6 +354,7 @@ export async function readServerIdentity(
         if (identity.hostKey) resolve();
         else reject(new Error(`SSH connection failed: ${error.message}`));
       })
+      .on('close', () => reject(new Error(CLOSED_EARLY)))
       .connect({
         ...address,
         algorithms: { serverHostKey: identity.algorithms as ServerHostKeyAlgorithm[] },

@@ -141,6 +141,8 @@ This installs:
 - PM2 (process manager)
 - Required system dependencies
 
+The first time HostFn connects to a server, it shows the server's fingerprint and asks whether it is yours. Compare it with the one your provider or the server itself shows. HostFn remembers a yes in `~/.hostfn/known_hosts`, does not ask about servers already in your `~/.ssh/known_hosts`, and stops if a server's identity changes. Nothing is sent before this check.
+
 ### 3. Setup environment variables and deploy
 
 ```bash
@@ -438,6 +440,9 @@ hostfn server setup ubuntu@your-server.com [options]
 
 # View server information
 hostfn server info ubuntu@your-server.com
+
+# Check a server's identity and print the HOSTFN_KNOWN_HOSTS value for automatic deploys
+hostfn server identity ubuntu@your-server.com
 ```
 
 ### Deployment
@@ -559,6 +564,7 @@ jobs:
       - name: Deploy
         env:
           HOSTFN_SSH_KEY: ${{ secrets.HOSTFN_SSH_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
           HOSTFN_SSH_PASSPHRASE: ${{ secrets.HOSTFN_SSH_PASSPHRASE }}
         run: hostfn deploy production --ci
 ```
@@ -573,6 +579,16 @@ jobs:
 2. Add to GitHub repository secrets:
    - `HOSTFN_SSH_KEY`: Base64-encoded private key
    - `HOSTFN_SSH_PASSPHRASE`: SSH key passphrase (if any)
+
+3. Get the server's identity at your own terminal, and compare the fingerprint it shows with the one your provider or the server itself shows:
+   ```bash
+   hostfn server identity ubuntu@your-server.com
+   ```
+
+4. Add the line it prints to GitHub repository variables:
+   - `HOSTFN_KNOWN_HOSTS`: The server's identity, one line per server (not a secret)
+
+Without `HOSTFN_KNOWN_HOSTS`, or when the server does not match it, an automatic deploy stops before anything is sent.
 
 #### Self-Hosted Runner (Local Deployment)
 
@@ -607,12 +623,14 @@ jobs:
 **For CI/CD:**
 - `HOSTFN_SSH_KEY`: Base64-encoded SSH private key
 - `HOSTFN_SSH_PASSPHRASE`: SSH key passphrase (optional)
+- `HOSTFN_KNOWN_HOSTS`: Identity of the server, from `hostfn server identity <host>` (required)
 - `HOSTFN_HOST`: Override server host
 
 **In GitHub Actions, these are set automatically from secrets:**
 ```yaml
 env:
   HOSTFN_SSH_KEY: ${{ secrets.HOSTFN_SSH_KEY }}
+  HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
   HOSTFN_SSH_PASSPHRASE: ${{ secrets.HOSTFN_SSH_PASSPHRASE }}
 ```
 
@@ -635,6 +653,7 @@ deploy:
     - hostfn deploy production --ci
   variables:
     HOSTFN_SSH_KEY: $CI_SSH_KEY
+    HOSTFN_KNOWN_HOSTS: $CI_KNOWN_HOSTS
     HOSTFN_SSH_PASSPHRASE: $CI_SSH_PASSPHRASE
   only:
     - main
@@ -651,6 +670,7 @@ deploy:
     - run: hostfn deploy production --ci
   environment:
     HOSTFN_SSH_KEY: $HOSTFN_SSH_KEY
+    HOSTFN_KNOWN_HOSTS: $HOSTFN_KNOWN_HOSTS
     HOSTFN_SSH_PASSPHRASE: $HOSTFN_SSH_PASSPHRASE
 ```
 
@@ -953,6 +973,7 @@ jobs:
         run: hostfn deploy production --ci
         env:
           HOSTFN_HOST: ${{ secrets.PRODUCTION_HOST }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
 ```
 
 For monorepo, deploy only changed services:
