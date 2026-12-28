@@ -230,7 +230,7 @@ export interface ApiKeyAdmission {
 /** The rate limit details count only for `rate_limited`. */
 export interface ApiKeyAdmissionResult extends ApiKeyRateLimitRefusal {
   code: 'admitted' | ApiKeyAdmissionRefusal;
-  /** Counts only for `admitted`. A plain object with both fields of its own; anything else fails the check. */
+  /** Counts only for `admitted`. A plain object with both fields of its own and no `then`; anything else fails the check. */
   reservation?: ApiKeyReservation;
 }
 
