@@ -219,7 +219,7 @@ function copyKey({ keyId, userId, externalIdentity, expiresAt }: VerifiedApiKey)
 }
 
 function isPlainObject(value: unknown): value is Record<PropertyKey, unknown> {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === null || prototype === Object.prototype;
 }

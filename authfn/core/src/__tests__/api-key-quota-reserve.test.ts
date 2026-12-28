@@ -262,6 +262,7 @@ describe('a reservation call that does not succeed', () => {
     ['a conflict', { reserveUsage: async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); } }],
     ['no answer', answering(undefined)], ['null', answering(null)], ['an empty object', answering({})],
     ['a list that looks like a grant', answering(Object.assign([], GRANT))], ['text', answering('granted')],
+    ['a list without a prototype', answering(Object.setPrototypeOf(Object.assign([], GRANT), null))],
     ['a function that looks like a grant', answering(Object.assign(() => {}, GRANT))],
     ['a class instance', answering(new (class { reservationId = 'usr_test'; get granted() { return true; } })())],
     ['a grant that is inherited', answering(Object.create(GRANT))],
