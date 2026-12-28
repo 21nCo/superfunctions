@@ -768,13 +768,13 @@ authfn never owns your database, your mail provider, or your OAuth credentials. 
 | Concern | Contract | Built-in implementations |
 | --- | --- | --- |
 | Database | `@superfunctions/db` `Adapter` | memory, Drizzle (Postgres / MySQL / SQLite), raw Postgres, raw SQLite, Cloudflare D1 |
-| Mail | `AuthFnDeliveryProvider` | none — you write a `send` function |
+| Mail | `AuthFnDeliveryProvider` | SendFn bridge, or your own `send` function |
 | OAuth providers | `OAuthProviderPolicy` | Google, Apple, GitHub |
 
 If you need something that's not bundled, the contracts are intentionally small. See:
 
 - [Database adapters](./database) — built-in adapters and how to write a custom one.
-- [Mail adapters](./mail) — drop-in implementations for Resend, Postmark, SendGrid, AWS SES, and a custom contract.
+- [Mail adapters](./mail) — [SendFn](./mail/sendfn), the recommended path, drop-in implementations for Resend, Postmark, SendGrid, AWS SES, and a custom contract.
 - [OAuth adapters](./oauth) — built-in social providers and how to add your own.
 
 ## Why adapters?
@@ -860,12 +860,14 @@ const myDelivery: AuthFnDeliveryProvider = {
 <!-- page:docs:adapters/mail/index.md path:/docs/adapters/mail -->
 # Mail adapters
 
-> authfn never bundles a mail provider. Implement the delivery contract for the provider you already use.
+> Send authfn's mail through SendFn, or implement the delivery contract for the provider you already use.
 
 
 # Mail adapters
 
-authfn doesn't ship a mail SDK. Instead, the email-OTP plugin (`authFnEmailOtpPlugin`) takes a `delivery` provider with a single `send` method:
+authfn doesn't ship a mail SDK. The recommended path is [SendFn](./sendfn): `createSendFnDeliveryProvider` gives you a ready `delivery` provider, with Cloudflare Email first and Resend as the fallback.
+
+You can also write your own. The email-OTP plugin (`authFnEmailOtpPlugin`) takes a `delivery` provider with a single `send` method:
 
 ```ts
 interface AuthFnDeliveryProvider {
@@ -873,13 +875,22 @@ interface AuthFnDeliveryProvider {
   emit?(event: AuthFnOtpChallengeLifecycleEvent): Promise<void> | void;
 }
 
-interface AuthFnDeliveryRequest {
+interface AuthFnDeliveryRequest extends EmailDeliveryRequest {
   channel: 'email';
+  kind: 'authfn.otp';
   challengeId: string;
   purpose: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password';
   email: string;
   code: string;
+
+  // Inherited from EmailDeliveryRequest
+  to: string | string[]; // the same address as `email`
+  userId?: string; // the challenge ID, not the ID of a user record
+  subject?: string; // authfn's default, or yours
+  text?: string;
+  html?: string;
   metadata?: Record<string, unknown>;
+  // Also cc, bcc, attachments and tags: set only when your message resolver returns them
 }
 
 interface AuthFnDeliveryResult {
@@ -888,10 +899,11 @@ interface AuthFnDeliveryResult {
 }
 ```
 
-Pick the provider you already use — the recipes below are 1-file integrations.
+Start with SendFn. If you'd rather call one vendor directly, the other recipes below are 1-file integrations.
 
 | Provider | Page |
 | --- | --- |
+| SendFn (recommended) | [SendFn](./sendfn) |
 | Resend | [Resend](./resend) |
 | Postmark | [Postmark](./postmark) |
 | SendGrid | [SendGrid](./sendgrid) |
@@ -900,7 +912,7 @@ Pick the provider you already use — the recipes below are 1-file integrations.
 
 ## Templating
 
-authfn passes you the OTP `code`, the `purpose`, and any `metadata` you supplied. The email body is yours to template — give different copy per `purpose`:
+authfn passes you a ready `subject`, `text` and `html` for each purpose, beside the OTP `code`, the `purpose`, and any `metadata` you supplied. Set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver) to customize the request before delivery. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does. You can also choose the copy directly in your own `send` per `purpose`:
 
 ```ts
 const subjects = {
@@ -1016,6 +1028,86 @@ function bodyFor(purpose: string, code: string) {
 ```
 
 Pass `resendDelivery` to `authFnEmailOtpPlugin({ delivery: resendDelivery })`.
+
+---
+
+<!-- page:docs:adapters/mail/sendfn.md path:/docs/adapters/mail/sendfn -->
+# SendFn
+
+> The recommended mail adapter. Send authfn codes through SendFn, with Cloudflare Email first and Resend as the fallback.
+
+
+# SendFn
+
+SendFn is the recommended way to send authfn's mail. `createSendFnDeliveryProvider` turns a SendFn email client into the `delivery` provider that authfn needs, and SendFn handles the vendors, including the fallback from one to the next.
+
+```bash
+npm install sendfn
+```
+
+## Cloudflare Email first, Resend as the fallback
+
+This setup runs in a Cloudflare Worker. `env.EMAIL` is a `send_email` binding, and `env.RESEND_API_KEY` is a secret.
+
+Verify the sender domain in `email.from` with both Cloudflare Email and Resend. SendFn uses the same sender for both providers.
+
+```ts
+import type { AuthFnDeliveryProvider } from 'authfn';
+import {
+  cloudflareEmailAdapter,
+  createSendFn,
+  createSendFnDeliveryProvider,
+  resendAdapter,
+  type CloudflareSendEmailBinding,
+} from 'sendfn/edge';
+
+interface MailEnv {
+  EMAIL: CloudflareSendEmailBinding;
+  RESEND_API_KEY: string;
+}
+
+export function createDelivery(env: MailEnv): AuthFnDeliveryProvider {
+  const client = createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { from: 'AcmeApp <auth@acme.example>' },
+  });
+  return createSendFnDeliveryProvider(client);
+}
+```
+
+Pass it to the server as runtime config. With the password plugin, set the same `delivery` in `pluginRuntime.password.otp` too:
+
+```ts
+authApp.createServer({
+  database,
+  pluginRuntime: { emailOtp: { delivery: createDelivery(env) } },
+});
+```
+
+`emailProviders` needs a `sendfn` release after 0.0.8, or a build from source. With 0.0.8, set one provider instead: `emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL })`.
+
+## When the fallback is used
+
+- SendFn tries Resend only when the Cloudflare failure shows that the message was not sent, such as a rate limit.
+- When Cloudflare may already have accepted the message, SendFn stops, so nobody gets the same code twice. `failoverOnUncertain: true` tries Resend then too, and a user can get two emails.
+- When no provider sends the message, authfn answers with `AUTHFN_DELIVERY_FAILED`.
+
+On Workers Free, Cloudflare Email sends only to verified destination addresses. Sending to other recipients requires Workers Paid. Cloudflare refuses those recipients on Workers Free with `E_RECIPIENT_PLAN_RESTRICTED`, and SendFn does not try Resend.
+
+The challenge's `deliveryMetadata` records the `provider` that sent the message, and SendFn's `transactionId`.
+
+## Store what was sent
+
+`sendfn/edge` stores nothing. To keep transactions and events in your database, install the database client's peers with `npm install sendfn @superfunctions/db@0.4.3 zod@4`. Import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn`, add `database` to the config, and use `email: { fromEmail: 'auth@acme.example', fromName: 'AcmeApp' }` as the sender config. `fromName` is optional. Keep the same provider list.
+
+Before switching to the database-backed client, use your migration tooling to apply the schema returned by `getSchema()` from `sendfn` to the configured database. See the [SendFn persistence guide](https://sendfn.com/docs/persistence-and-events#tables) for the table definitions.
+
+## Change the message
+
+authfn supplies a subject, text and HTML for each purpose, and SendFn sends them as they are. To use your own words, set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver).
 
 ---
 
@@ -6381,6 +6473,7 @@ authApp.createServer({
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
 | `delivery` | `pluginRuntime.emailOtp` | required | The mail provider — see below. |
+| `message` | `pluginRuntime.emailOtp` | authfn's own text | Function that changes the message before delivery — see [Message resolver](#message-resolver). |
 | `codeGenerator` | `pluginRuntime.emailOtp` | 6-digit numeric | Function that returns the OTP. Override for vanity codes / longer alphabets. |
 | `now` | `pluginRuntime.emailOtp` | `() => new Date()` | Clock injection (for tests). |
 | `challengeTtlSeconds` | `pluginRuntime.emailOtp` | `600` | OTP lifetime. |
@@ -6391,19 +6484,30 @@ authApp.createServer({
 
 ### Delivery provider
 
+The recommended provider is [SendFn](../adapters/mail/sendfn). To write your own, implement this contract. The `AuthFn*` types are exported from `authfn`, and `EmailDeliveryRequest` from `@superfunctions/delivery`.
+
 ```ts
 interface AuthFnDeliveryProvider {
   send(input: AuthFnDeliveryRequest): Promise<AuthFnDeliveryResult> | AuthFnDeliveryResult;
   emit?(event: AuthFnOtpChallengeLifecycleEvent): Promise<void> | void;
 }
 
-interface AuthFnDeliveryRequest {
+interface AuthFnDeliveryRequest extends EmailDeliveryRequest {
   channel: 'email';
+  kind: 'authfn.otp';
   challengeId: string;
   purpose: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password';
   email: string;
   code: string;
+
+  // Inherited from EmailDeliveryRequest
+  to: string | string[]; // the same address as `email`
+  userId?: string; // the challenge ID, not the ID of a user record
+  subject?: string; // authfn's default, or yours
+  text?: string;
+  html?: string;
   metadata?: Record<string, unknown>;
+  // Also cc, bcc, attachments and tags: set only when your message resolver returns them
 }
 
 interface AuthFnDeliveryResult {
@@ -6415,6 +6519,32 @@ interface AuthFnDeliveryResult {
 If `send` throws, the kernel surfaces `AUTHFN_DELIVERY_FAILED` (HTTP 503, retryable).
 
 The optional `emit` is a per-provider observability hook — it fires when the kernel records `authfn.otp.sent` and `authfn.otp.verified`. Useful for vendor-specific instrumentation without adding a global observability sink.
+
+### Message resolver
+
+authfn fills in `subject`, `text` and `html` for each purpose. To change them, set `pluginRuntime.emailOtp.message`. It gets the full delivery request and runs before `delivery.send`, so each provider receives the resolved request. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does.
+
+```ts
+import type { AuthFnDeliveryMessageResolver } from 'authfn';
+
+const message: AuthFnDeliveryMessageResolver = ({ purpose, code }) => {
+  if (purpose !== 'sign-in') return undefined; // keep authfn's default
+  return {
+    subject: 'Sign in to AcmeApp',
+    text: `Your AcmeApp code is ${code}.`,
+    html: `<p>Your AcmeApp code is <strong>${code}</strong>.</p>`,
+  };
+};
+
+authApp.createServer({
+  database,
+  pluginRuntime: { emailOtp: { delivery, message } },
+});
+```
+
+It can return `subject`, `text`, `html`, `cc`, `bcc`, `attachments`, `tags` and `metadata`. Fields you leave out keep authfn's value, so replace `text` and `html` together. `metadata` is merged with the request's own.
+
+To customize password reset mail, set `pluginRuntime.password.otp.message` to a resolver that handles `reset-password`. The example only customizes `sign-in`.
 
 ## Routes
 
@@ -6533,7 +6663,7 @@ The OTP is single-use and short-lived, so this gives you the magic-link UX with 
 - [Core concepts → Account linking](../core-concepts/account-linking)
 - [Recipes → Magic link sign-in](../recipes/magic-link)
 - [Recipes → Email verification](../recipes/email-verification)
-- [Adapters → Mail](../adapters/mail) — Resend / Postmark / SendGrid / SES drop-ins.
+- [Adapters → Mail](../adapters/mail) — SendFn (recommended), and Resend / Postmark / SendGrid / SES drop-ins.
 - [Examples → otp-recovery](../examples/otp-recovery)
 
 ---
