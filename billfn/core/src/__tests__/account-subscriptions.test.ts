@@ -467,6 +467,30 @@ describe('account subscriptions', () => {
     expect(purchase.purchasedAt).toBe(purchasedAt);
   });
 
+  it.each(['year', 'month'] as const)('keeps the access of an account with a newer %s purchase when a payment names no subscription', async (interval) => {
+    const { billfn, checkout, verify, event, list, setTime, changeStatus } = setup();
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true, currentPeriodStart: first,
+      currentPeriodEnd: '2026-12-15T00:00:00.000Z', providerSubscriptionId: 'sub-waiting', providerChargeId: 'charge-waiting'
+    });
+    const waiting = await verify(await checkout());
+    setTime(second);
+    const newer = await verify(await checkout(interval));
+    const undated = async () => (await list()).find(({ id }) => id === waiting.id);
+    const active = { data: { entitlements: { status: 'active', planKey: 'pro' } } };
+    setTime(third);
+    // As the Dodo package reports such a payment; BILL-133 covers its renewal intent.
+    await event(waiting, 'event-unnamed', third, { providerSubscriptionId: undefined, autoRenew: false });
+    expect(await undated()).toMatchObject({ status: 'active' });
+    expect(await undated()).not.toHaveProperty('purchasedAt');
+    expect(await billfn.getEntitlements(subject)).toMatchObject(active);
+    setTime(fourth);
+    await event(waiting, 'event-paid', fourth, {});
+    expect(await undated()).toMatchObject({ status: 'active', autoRenew: true, purchasedAt: fourth });
+    expect((await list()).find(({ id }) => id === newer.id)).toMatchObject({ status: 'active', purchasedAt: second });
+    expect(await billfn.getEntitlements(subject)).toMatchObject(active);
+  });
+
   it('gives a purchase no time from the payment event of another provider that names the same references', async () => {
     const { config, checkout, verify, event, list, setTime, changeStatus } = setup();
     const binding = { providerSubscriptionId: 'sub-shared', providerChargeId: 'charge-shared' };
