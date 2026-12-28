@@ -289,10 +289,12 @@ describe('settling', () => {
 
   it.each([['no step', undefined], ['a step without settle', async () => ({ code: 'admitted' as const })]])(
     'is a configuration error with %s', async (_name, apiKeyAdmission) => {
-      const { config, root, keyId } = await quotaServer();
+      const { ask, config, root } = await quotaServer();
+      const held = heldOf(await ask());
       for (const settle of [commitApiKeyUsage, cancelApiKeyUsage]) {
-        await expect(settle({ ...config, apiKeyAdmission }, root, { keyId, reservationId: 'usr_test' }))
-          .rejects.toMatchObject({ code: 'AUTHFN_CONFIG_INVALID' });
+        await expect(settle({ ...config, apiKeyAdmission }, root, held)).rejects.toMatchObject({ code: 'AUTHFN_CONFIG_INVALID' });
+        // An ID that is no handle belongs to a step of the host, which needs no settle.
+        expect(await settle({ ...config, apiKeyAdmission }, root, { ...held, reservationId: 'test-hold' })).toEqual(NOT_FOUND);
       }
     }
   );

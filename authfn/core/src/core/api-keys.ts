@@ -1103,22 +1103,23 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
   codes: readonly Code[],
   ...[config, { rootScope }, { keyId, reservationId }]: SettleInput
 ): Promise<Code | 'not_found'> {
+  if (!isStorableText(keyId)) return 'not_found';
+  const record = await readRateLimitRow(config, keyId, ['expiresAt']);
+  if (!record || record.id !== keyId || readApiKeyRole(record) === 'root' || !coversApiKey(rootScope, record)) return 'not_found';
+  const failed = 'The API key usage could not be settled';
+  const held = await askInTime(() => openUsageHandle(record, reservationId), failed);
+  if (held === null) return 'not_found';
   const { apiKeyAdmission } = config;
   const settle = apiKeyAdmission?.settle;
   if (typeof settle !== 'function') {
     throw new AuthFnConfigError('Settling API key usage needs an apiKeyAdmission with settle', { option: 'apiKeyAdmission' });
   }
-  if (!isStorableText(keyId)) return 'not_found';
-  const record = await readRateLimitRow(config, keyId, ['expiresAt']);
-  if (!record || record.id !== keyId || readApiKeyRole(record) === 'root' || !coversApiKey(rootScope, record)) return 'not_found';
   return askInTime(async () => {
-    const held = await openUsageHandle(record, reservationId);
-    if (held === null) return 'not_found';
     const answer = await settle.call(apiKeyAdmission, action, describeVerifiedKey(record), held);
     const code = codes.find((known) => known === answer);
     if (!code) throw new TypeError('Unknown settlement');
     return code;
-  }, 'The API key usage could not be settled');
+  }, failed);
 }
 
 async function checkApiKeyInRootScope(

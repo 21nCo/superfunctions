@@ -5832,7 +5832,7 @@ A key that needs a quota but has no subject fails the check too: without a `subj
 
 Each check that reaches the step makes one BillFn call for a key that has a `resource` and a `subject`, with or without the [verification cache](#verification-cache). AuthFn keeps no copy of the answer, so a changed entitlement counts from the next check on. A change of the plans in your catalog reaches an entitlement that BillFn stored for a paid plan when BillFn recomputes it (`recomputeEntitlements`).
 
-To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)`. The rate limit comes first, so nothing is reserved for a request that it refuses.
+To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)` and `{ readStatus: rateLimit.readStatus, settle: quota.settle }` as the last argument. Without `settle` nothing can be counted. The rate limit comes first, so nothing is reserved for a request that it refuses.
 
 ### The reservation
 
@@ -5860,7 +5860,8 @@ try {
   await cancelApiKeyUsage(config, root, held);
   throw error;
 }
-await commitApiKeyUsage(config, root, held);
+const { code } = await commitApiKeyUsage(config, root, held);
+if (code !== 'committed') reportUncounted(held, code); // the work took longer than the hold, for example
 ```
 
 `config` and `root` are those of [`verifyApiKey`](#verifying-a-key-with-a-root-key). A server that verifies over HTTP sends the same two IDs with its root key to `POST /auth/api-keys/usage/commit` or `/auth/api-keys/usage/cancel`. Both answer 200 with one of these as `data`:
@@ -5876,9 +5877,10 @@ await commitApiKeyUsage(config, root, held);
 - **A failed call can be repeated.** When BillFn fails, answers something else or does not answer within 3 seconds, the call throws the retryable `AUTHFN_INTERNAL_ERROR`. The units can be counted already. Repeat the same call: it never counts twice. If you do not, and they were not counted, the hold expires and the usage is lost.
 - **A key settles only its own reservations.** A handle of another key, also one of the same payer, a changed or malformed one, BillFn's own ID, a key outside the root key's scope and a root key all get the same `not_found`, and BillFn is not asked. Otherwise AuthFn finds the payer and the resource of the key again and gives them to BillFn with its ID, so a key without a quota, or with another payer or resource by now, gets `not_found` too.
 - **Only reservations of the quota step.** One that a step of your own made keeps the ID you gave it. Settle it yourself; here it is `not_found`.
-- **The key may be disabled, revoked or expired by then.** Its work was admitted. A key that was deleted, moved to another payer or given another resource is `not_found`, and the hold expires.
+- **The key may be disabled, revoked or expired by then.** Its work was admitted. A key that was deleted, moved to another owner or `externalIdentity`, or given another payer or resource is `not_found`, and the hold expires.
 - **After a [rotation](#rotating-a-key)** the reservation still belongs to the old key: settle it with the old key's ID, which works as long as that key is stored, also when it is revoked. With the new key's ID it is `not_found`.
-- **A step of your own** that calls the quota step needs its `settle` too: `Object.assign(yourStep, { settle: quota.settle })`. Without it both functions fail with `AUTHFN_CONFIG_INVALID`.
+- **A step of your own** that calls the quota step needs its `settle` too: `Object.assign(yourStep, { settle: quota.settle })`. Without it both functions fail with `AUTHFN_CONFIG_INVALID` for a reservation of the quota step.
+- **Over HTTP the [built-in limiter](../core-concepts/rate-limiting) counts these calls too**, when it is on: in the `account` category per client IP, together with verifications. A commit that is refused with 429 counts nothing, so repeat it before the hold ends. Give that category room for two calls per request, or call the functions instead.
 
 ### Retrying an operation
 
@@ -5911,7 +5913,7 @@ Usage counts when it is committed, in the month of the commit for a limit that r
 
 - **Usage that nobody commits is not counted.** Its hold ends after `holdSeconds` and the units are free again. If your server never commits, a limit of 100 a month means at most 100 units held at the same moment, not 100 a month.
 - **Usage behind the gateway is not counted yet.** The gateway's [key admission](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) reserves, but it takes no operation key and settles nothing.
-- **Every check that BillFn grants or refuses adds a reservation row there**, and nothing removes these rows yet.
+- **Every new attempt that BillFn grants or refuses can add a reservation row there**, and nothing removes these rows yet. A repeat of an operation that is held or counted adds none.
 - **A payer that BillFn does not know gets a billing account** with the first check, although that check is refused.
 - **Many checks at the same moment on one account can fail.** BillFn takes one account's reservations, commits and cancellations one after the other, and one reservation costs 16 to 18 database calls. A check that waits longer than 3 seconds, or loses 50 races, gets `AUTHFN_INTERNAL_ERROR`. Nothing is wrongly allowed, but a late grant holds its units until the hold expires.
 
@@ -6126,12 +6128,12 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 | --- | --- |
 | `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys, a malformed body when verifying one, a rate limit that is malformed or outside the bounds, or any rate limit call for a root key by its owner. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
-| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session), or `POST /auth/api-keys/verify` or a `managed` rate limit route was called without a root key that may act. |
+| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session), or `POST /auth/api-keys/verify`, a `usage` route or a `managed` rate limit route was called without a root key that may act. |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, or setting its rate limit, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key, or setting its rate limit, without the recent sign-in `recentAuthenticationSeconds` asks for. |
-| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key or its owner was looked up to authenticate or verify it, or while its rate limit or the status of it was read (as when the table or the ORM model lacks the two columns), or `apiKeyAdmission` failed or did not answer in time. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
-| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. Setting a rate limit without `apiKeyRateLimit`, an invalid `apiKeyRateLimit`, or reading the status of a limit without a step that has `readStatus`. |
+| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key or its owner was looked up to authenticate or verify it, or while its rate limit or the status of it was read (as when the table or the ORM model lacks the two columns), or `apiKeyAdmission` failed or did not answer in time, also when [settling](#counting-the-usage): repeat that call. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
+| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. Setting a rate limit without `apiKeyRateLimit`, an invalid `apiKeyRateLimit`, reading the status of a limit without a step that has `readStatus`, or settling a reservation of the quota step without a step that has `settle`. |
 | `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else, a rate limit call with a root key that does not cover the key, or issuing a root key for a scope that is not the caller's. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 

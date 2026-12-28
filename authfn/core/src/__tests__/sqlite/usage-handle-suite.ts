@@ -121,13 +121,28 @@ export function describeApiKeyUsageHandles(driver: string, createHarness: () => 
       const handle = await reserve(two);
       const other = await issue('org_two');
       expect(await settle(two.root, other.keyId, handle)).toEqual(refused);
-      const { secretHash } = (await findApiKeyById(config, two.keyId))!;
-      expect(await openUsageHandle({ id: other.keyId, secretHash }, handle)).toBeNull();
+      const stored = (await findApiKeyById(config, two.keyId))!;
+      expect(await openUsageHandle(stored, handle)).toMatch(/^usr_/);
+      expect(await openUsageHandle({ ...stored, id: other.keyId }, handle)).toBeNull();
       expect(await usage()).toEqual({ used: 0, reserved: 1 });
     });
 
+    it('stays with the tenant it was made for when its key is moved to another one', async () => {
+      const { config, one, two, reserve, settle, refused, usage } = await twoTenants();
+      const handle = await reserve(two);
+      const move = (externalIdentity: string) => config.database.update({
+        model: 'api_keys', where: [{ field: 'id', operator: 'eq', value: two.keyId }], data: { externalIdentity }, namespace: 'authfn'
+      });
+      await move('org_one');
+      expect(await settle(one.root, two.keyId, handle)).toEqual(refused);
+      expect(await settle(two.root, two.keyId, handle)).toEqual(refused);
+      expect(await usage()).toEqual({ used: 0, reserved: 1 });
+      await move('org_two');
+      expect((await settle(two.root, two.keyId, handle)).answers).toEqual([{ code: 'committed' }, { code: 'ended' }]);
+    });
+
     it('is refused when it is changed, bare, malformed or too long, and BillFn is not asked', async () => {
-      const { two, reserve, rows, settle, refused, usage } = await twoTenants();
+      const { config, two, reserve, rows, settle, refused, usage } = await twoTenants();
       const handle = await reserve(two);
       const [{ id: bare }] = await rows() as [{ id: string }];
       const changed = [...handle].map((character, index) => `${handle.slice(0, index)}${character === 'A' ? 'B' : 'A'}${handle.slice(index + 1)}`);
@@ -141,19 +156,19 @@ export function describeApiKeyUsageHandles(driver: string, createHarness: () => 
       ]) {
         expect(await settle(two.root, two.keyId, wrong)).toEqual(refused);
       }
-      const apiKey = { id: two.keyId, secretHash: hashSecret(two.secret) };
+      const apiKey = (await findApiKeyById(config, two.keyId))!;
       expect(await openUsageHandle(apiKey, handle)).toBe(bare);
       expect(await Promise.all([...changed, ...lastBits].map((text) => openUsageHandle(apiKey, text)))).toEqual(Array(changed.length + lastBits.length).fill(null));
       expect(await usage()).toEqual({ used: 0, reserved: 1 });
     });
 
     it('cannot be made anew by a holder of another key who only learned the handle', async () => {
-      const { one, two, reserve, rows, settle, refused, usage } = await twoTenants();
+      const { user, one, two, reserve, rows, settle, refused, usage } = await twoTenants();
       const handle = await reserve(two);
       const [{ id: bare }] = await rows() as [{ id: string }];
       expect(Buffer.from(handle.slice(16), 'base64url').toString('latin1')).not.toContain(bare.slice(0, 8));
       // The stored hash of a key can be worked out from its secret, so the holder can make handles, but of nothing they know.
-      const own = { id: one.keyId, secretHash: hashSecret(one.secret) };
+      const own = { id: one.keyId, userId: user.id, externalIdentity: 'org_one', secretHash: hashSecret(one.secret) };
       expect(await openUsageHandle(own, handle)).toBeNull();
       expect(await settle(one.root, one.keyId, await sealUsageHandle(own, handle))).toEqual({ answers: [NOT_FOUND, NOT_FOUND], asked: [1, 1] });
       expect(await settle(two.root, two.keyId, await sealUsageHandle(own, bare))).toEqual(refused);
@@ -161,17 +176,18 @@ export function describeApiKeyUsageHandles(driver: string, createHarness: () => 
     });
 
     it('made for a stolen BillFn ID reaches no hold of another payer, and only the shared account of the same payer', async () => {
-      const { config, entitle, issue, rootOf, one, two, reserve, rows, usage, settle } = await twoTenants();
+      const { config, entitle, issue, rootOf, user, one, two, reserve, rows, usage, settle } = await twoTenants();
       const stranger = await createUser(config, { primaryEmail: 'eve@example.com' });
       await entitle(stranger.id);
       const theirs = { ...await issue('org_one', stranger.id), root: await rootOf({ type: 'tenant', userId: stranger.id, externalIdentity: 'org_one' }) };
       await reserve(two);
       const [{ id: bare }] = await rows() as [{ id: string }];
-      const forge = ({ keyId, secret }: { keyId: string; secret: string }) => sealUsageHandle({ id: keyId, secretHash: hashSecret(secret) }, bare);
-      expect((await settle(theirs.root, theirs.keyId, await forge(theirs))).answers).toEqual([NOT_FOUND, NOT_FOUND]);
+      const forge = ({ keyId, secret }: { keyId: string; secret: string }, userId: string) =>
+        sealUsageHandle({ id: keyId, userId, externalIdentity: 'org_one', secretHash: hashSecret(secret) }, bare);
+      expect((await settle(theirs.root, theirs.keyId, await forge(theirs, stranger.id))).answers).toEqual([NOT_FOUND, NOT_FOUND]);
       expect(await usage()).toEqual({ used: 0, reserved: 1 });
       // BillFn binds a hold to the account and the meter, not to a key. So its ID must never leave the server.
-      expect((await settle(one.root, one.keyId, await forge(one))).answers).toEqual([{ code: 'committed' }, { code: 'ended' }]);
+      expect((await settle(one.root, one.keyId, await forge(one, user.id))).answers).toEqual([{ code: 'committed' }, { code: 'ended' }]);
       expect(await usage()).toEqual({ used: 1, reserved: 0 });
     });
 
@@ -220,7 +236,7 @@ export function describeApiKeyUsageHandles(driver: string, createHarness: () => 
     });
 
     it('is at most 256 characters long, or not made', async () => {
-      const apiKey = { id: 'key_test', secretHash: hashSecret('test-secret') };
+      const apiKey = { id: 'key_test', userId: null, externalIdentity: null, secretHash: hashSecret('test-secret') };
       expect((await sealUsageHandle(apiKey, 'x'.repeat(152))).length).toBe(256);
       await expect(sealUsageHandle(apiKey, 'x'.repeat(153))).rejects.toThrow(TypeError);
     });
