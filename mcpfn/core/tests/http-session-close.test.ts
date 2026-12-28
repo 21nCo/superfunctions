@@ -296,6 +296,41 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     }
   });
 
+  it.each([false, true])("ends an SDK GET stream when a substitute transport only reports closure (skipping wrapper: %s)", async (skips) => {
+    fake.useSdk = true;
+    const { server, children, send, onClosed } = await setup({
+      enableJsonResponse: true,
+      configureRequestServer: (child) => {
+        if (children.push(child) !== 1) return;
+        if (skips) wrapProtocolClose(child, false, Infinity);
+        const connect = child.connect.bind(child);
+        child.connect = (transport) => connect(new Proxy(transport, {
+          get(target, property) {
+            if (property === "close") return async () => target.onclose?.();
+            const value: unknown = Reflect.get(target, property, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+          set: (target, property, value) => Reflect.set(target, property, value, target),
+        }));
+      },
+    });
+    expect((await send("POST")).status).toBe(200);
+    const stream = await send("GET", "session-1");
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    try {
+      await children[0]!.close();
+      const ended = (async () => { while (!(await reader.read()).done); })();
+      expect(await settled(ended)).toBe("settled");
+      expect(children[0]!.protocol.transport).toBeUndefined();
+      expect(onClosed).toHaveBeenCalledExactlyOnceWith("session-1");
+      expect((await send("POST")).status).toBe(200);
+    } finally {
+      await reader.cancel();
+      await server.close();
+    }
+  });
+
   it("cleans up once when server closes overlap a DELETE teardown", async () => {
     const context = await setup();
     await context.send("POST");

@@ -1525,24 +1525,22 @@ export class McpFnServer<TContext = undefined> {
         if (claimedId !== undefined) claimedIds.delete(claimedId);
       };
       let teardownFinished = false;
+      let wasBound = false;
+      let transportClosed = false;
       let closingTransport: Transport | undefined;
-      const closeBoundTransport = async () => {
-        const bound = requestServer.protocol.transport;
-        requestServer.connected = false;
-        if (!bound || bound === closingTransport) return;
-        // The SDK can be bound to a transport supplied by the host's connect wrapper.
-        closingTransport = bound;
-        try {
-          await bound.close();
-          if (requestServer.protocol.transport !== bound) return;
-        } catch {
-          // The wrapper can fail before reaching the handler's transport.
-        }
-        if (bound !== transport) await transport.close();
-      };
       const closeTransportAfterTeardown = () => {
+        const bound = requestServer.protocol.transport;
+        if (bound) wasBound = true;
         // The close already in progress gets first use of the bound transport.
-        if (teardownFinished) void closeBoundTransport().catch(() => undefined);
+        if (!teardownFinished) return;
+        requestServer.connected = false;
+        // The SDK can be bound to a transport supplied by the host's connect wrapper.
+        if (bound && bound !== closingTransport) {
+          closingTransport = bound;
+          void (async () => bound.close())().catch(() => undefined);
+        }
+        // A host transport can report closure, or wait, without closing this one.
+        if (wasBound && !transportClosed) void closeTransport().catch(() => undefined);
       };
       const close = () => {
         if (closing) return closing;
@@ -1626,6 +1624,13 @@ export class McpFnServer<TContext = undefined> {
         },
         onsessionclosed: stopSession,
       });
+      const closeSdkTransport = transport.close.bind(transport);
+      const closeTransport = async () => {
+        transportClosed = true;
+        await closeSdkTransport();
+      };
+      // Host code can replace this method, but not the one the cleanup calls.
+      transport.close = closeTransport;
       const session: Session = {
         principal,
         transport,

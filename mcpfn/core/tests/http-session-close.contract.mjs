@@ -121,6 +121,66 @@ for (const [name, skip, forward, reject] of [
   });
 }
 
+for (const skip of [false, true]) {
+  test(`own close releases the HTTP transport when a substitute only reports closure (skipping wrapper: ${skip})`, async (t) => {
+    let first;
+    let owned;
+    const { server, closed, initialize } = await setup((child) => {
+      if (first) return;
+      first = child;
+      if (skip) child.protocol.close = async () => {};
+      wrapConnect(child, (transport) => {
+        owned = transport;
+        return { async close() { this.onclose?.(); } };
+      });
+    });
+    t.after(() => server.close());
+    assert.equal((await initialize()).status, 200);
+    await first.close();
+    await new Promise(setImmediate);
+    assert.equal(owned.closeCount, 1);
+    assert.equal(first.protocol.transport, undefined);
+    assert.deepEqual(closed, ["session-1"]);
+    assert.equal((await initialize()).status, 200);
+  });
+}
+
+test("a delayed fallback close does not free the slot before the HTTP transport closes", async (t) => {
+  const resume = Promise.withResolvers();
+  let first;
+  let owned;
+  const { server, closed, initialize } = await setup((child) => {
+    if (first) return;
+    first = child;
+    child.protocol.close = async () => {};
+    wrapConnect(child, (transport) => {
+      owned = transport;
+      const close = transport.close.bind(transport);
+      transport.close = async () => {
+        await resume.promise;
+        await close();
+      };
+      return transport;
+    });
+  });
+  t.after(() => server.close());
+  assert.equal((await initialize()).status, 200);
+  try {
+    // The caller's close does not wait for the host's delay.
+    await first.close();
+    await new Promise(setImmediate);
+    assert.equal(owned.closeCount, 1);
+    assert.equal(first.protocol.transport, undefined);
+    assert.deepEqual(closed, ["session-1"]);
+    assert.equal((await initialize()).status, 200);
+  } finally {
+    resume.resolve();
+  }
+  await new Promise(setImmediate);
+  assert.equal(owned.closeCount, 1);
+  assert.deepEqual(closed, ["session-1"]);
+});
+
 test("a synchronous fallback close error leaves the hook and slot available", async (t) => {
   const closeError = new Error("host protocol close failed");
   let first;
