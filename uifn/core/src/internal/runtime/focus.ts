@@ -74,14 +74,21 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
     /** Moves native focus to the item part with this id and key. */
     focus(id: string, key: string): UIFnItemFocus {
       let item = find(id, key);
-      item?.focus?.();
       const replaced = () => item?.isConnected === false
         && (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body);
+      const restore = () => {
+        if (!replaced()) return;
+        const replacement = find(id, key);
+        if (!replacement) return;
+        item = replacement;
+        item.focus?.();
+      };
+      item?.focus?.();
       // With no DOM focus to read, the headless request still owns its logical focus.
       const owned = () => root?.activeElement === undefined || root.activeElement === item || replaced();
       return {
         key,
-        taken: root?.activeElement === undefined || root.activeElement === item,
+        get taken() { return root?.activeElement === undefined || root.activeElement === item; },
         owned,
         blurred(event) {
           // Removing the item can fire blur before the node disconnects. Check after the DOM update to distinguish that
@@ -89,12 +96,7 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
           if (event?.relatedTarget || item?.isConnected === false) item = undefined;
           else queueMicrotask(() => { if (!owned()) item = undefined; });
         },
-        restore() {
-          // Use the original root after a replacement, leaving focus alone when an app handler moved it elsewhere.
-          if (!replaced()) return;
-          item = find(id, key) ?? item;
-          item?.focus?.();
-        },
+        restore,
       };
     },
   };

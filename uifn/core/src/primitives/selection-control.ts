@@ -408,7 +408,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let torndown = false;
   // Focus can outlive the selection request, and Home and End move it without asking for a value.
   let radioFocus: UIFnItemFocus | undefined;
-  let arrowRequest = false;
+  let arrowRequests: Map<string, number> | undefined;
   const currentFilter = (): UIFnSelectionFilter | undefined => {
     // Once torn down nothing is shown, without reading the live filter or building a locale matcher.
     if (torndown) return matchNothing;
@@ -573,7 +573,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (controlled) {
         partial.requestedValue = nextValue;
         partial.pendingSequence = state.pendingSequence + 1;
-        arrowRequest = arrow;
+        if (arrow) {
+          const requests = arrowRequests ??= new Map();
+          const key = nextKeys[0]!;
+          requests.set(key, (requests.get(key) ?? 0) + 1);
+        } else arrowRequests = undefined;
       } else {
         partial.selectedKeys = nextKeys;
         partial.requestedValue = undefined;
@@ -614,20 +618,26 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (radioFocus === focus && reached(focus.key)) focus.restore();
     });
   };
+  // A keyed renderer can replace the button without publishing new selection inputs.
+  const radioRef = (element: unknown) => { if (element) restoreRadio(radioFocus); };
 
   // Capture focus before publishing a supplied value, since subscribers can replace the focused radio.
   const settleSelection = (selectedKeys: readonly string[], sequence: number, syncSequence?: number) => {
     const focus = ownedRadio();
-    // A different unsequenced answer can belong to an earlier arrow while the group still owns focus.
-    arrowRequest = Boolean(arrowRequest && focus && syncSequence === undefined
-      && selectedKeys[0] !== getQueuedState().requestedValue);
+    // Only a matching older request can explain a different unsequenced answer.
+    const key = selectedKeys[0]!;
+    const older = focus && syncSequence === undefined && key !== getQueuedState().requestedValue
+      && arrowRequests?.get(key);
+    if (!older) arrowRequests = undefined;
+    else if (older === 1) arrowRequests!.delete(key);
+    else arrowRequests!.set(key, older - 1);
     return {
       focus,
       settled: {
         selectedKeys,
         lastErrorCode: null,
         lastError: null,
-        ...(arrowRequest ? {} : { requestedValue: undefined, settledSequence: sequence }),
+        ...(older ? {} : { requestedValue: undefined, settledSequence: sequence }),
       },
     };
   };
@@ -697,7 +707,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const focus = ownedRadio();
     if (controlled && !equalKeys(repaired, state.selectedKeys)) {
       const requested = selectionValue(repaired, mode);
-      arrowRequest = false;
+      arrowRequests = undefined;
       patch({ focusedItem: repairedFocus, highlightedItem: repairedFocus, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
       if (!torndown) inputs.onValueChange?.(requested);
     } else {
@@ -1049,7 +1059,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const changed = !equalKeys(state.selectedKeys, resetKeys) || state.indeterminate !== indeterminate;
       if (controlled) {
         const requested = selectionValue(resetKeys, mode);
-        arrowRequest = false;
+        arrowRequests = undefined;
         patch({ requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
         // A subscriber can destroy the controller on that request; the reset then stops.
         if (torndown) return;
@@ -1107,8 +1117,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const next = moveHighlight(key, currentKey, axis, (item) => isNativeDisabled(ids.item(itemPart, item), item));
     if (!next || next === currentKey || !reached(next)) return true;
     const focus = targets.focus(ids.item(itemPart, next), next);
-    // Choose only an item that took focus. A focus handler of the app can disable or destroy the group too.
-    if (radio && focus.taken && reached(next)) {
+    if (radio && reached(next)) {
+      // A focus handler can replace the button during focus(), or change the group before it returns.
+      focus.restore();
+      if (!focus.taken || !reached(next)) return true;
       radioFocus = focus;
       if (arrow && !getQueuedState().readOnly
         && requestSelection(selectRequest(next), 'select', undefined, true)
@@ -1344,6 +1356,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       role: part === 'itemControl' ? (config.itemRole === 'checkbox' ? 'checkbox' : 'radio') : config.itemRole,
       tabIndex: !listOptions && state.focusedItem === key ? 0 : -1,
       disabled: state.disabled || itemDisabled,
+      ref: config.itemRole === 'radio' && key === radioFocus?.key ? radioRef : undefined,
       aria: {
         selected: config.selectionAria === 'selected' ? selected : undefined,
         checked: config.selectionAria === 'checked'
@@ -1364,8 +1377,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           activate(key, 'pointer');
         },
         keydown: (event) => {
-          // The box is a button: without this, the click the browser makes of the key would change it a second time.
-          if (labelledChoice && (event?.key === ' ' || event?.key === 'Enter')) event.preventDefault?.();
+          // The button's native click would repeat the activation handled here.
+          if ((labelledChoice || config.itemRole === 'radio') && (event?.key === ' ' || event?.key === 'Enter')) event.preventDefault?.();
           if (!typeaheadEvent(event, key, part) && !moveEvent(event, key, part)) actions.handleKeyDown(event?.key ?? '', key);
         },
       },
