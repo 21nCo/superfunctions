@@ -1709,7 +1709,7 @@ async function createRequestAssertion(
     requestMac: keyedRequestBinding(secret, {
       nonce: base.nonce,
       method: base.method,
-      pathAndQuery: keyedRequestTarget(request),
+      pathAndQuery: requestPathAndQuery(request),
       bodyDigest
     }).toString('base64url')
   };
@@ -1749,7 +1749,7 @@ async function validateRequestAssertion(
     const expected = keyedRequestBinding(secret, {
       nonce: assertion.nonce,
       method: request.method,
-      pathAndQuery: keyedRequestTarget(request),
+      pathAndQuery: requestPathAndQuery(request),
       bodyDigest
     });
     const actual = Buffer.from(assertion.requestMac, 'base64url');
@@ -1995,10 +1995,6 @@ async function requestBodyDigest(request: Request): Promise<Buffer> {
  * The path and query the keyed binding covers: exactly the WHATWG serialization a Fetch request
  * holds and the router matches. A Python gateway forwards the same form.
  */
-function keyedRequestTarget(request: Request): string {
-  return requestPathAndQuery(request);
-}
-
 function requestPathAndQuery(request: Request): string {
   const url = new URL(request.url);
   return `${url.pathname}${url.search}`;

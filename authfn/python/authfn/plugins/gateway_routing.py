@@ -509,7 +509,7 @@ def create_cell_routing_middleware(
 
 
 def classify_route(request: Any, base_path: str = "/auth") -> RouteClassification:
-    path = urlparse(request.url).path
+    path = urlsplit(request.url).path
     normalized_base = _normalize_base_path(base_path)
     if normalized_base != "/" and (path == normalized_base or path.startswith(f"{normalized_base}/")):
         path = path[len(normalized_base) :] or "/"
@@ -966,7 +966,7 @@ def _request_target(url: str) -> str:
 
 def _raw_request_target(url: str) -> str:
     """The path and query of ``url`` exactly as received, without a fragment or a bare ``?``."""
-    scheme_end = url.find("://")
+    scheme_end = -1 if url.startswith("/") else url.find("://")
     start = scheme_end + 3 if scheme_end >= 0 else 0
     target_start = next((index for index in range(start, len(url)) if url[index] in "/?#"), len(url))
     target = url[target_start:].split("#", 1)[0]
