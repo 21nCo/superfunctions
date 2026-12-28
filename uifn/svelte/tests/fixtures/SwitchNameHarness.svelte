@@ -6,10 +6,18 @@
     ariaLabel?: string;
     ariaLabelledby?: string;
     actionLabelledby?: string;
+    actionLabelledbyBeforeSpread?: boolean;
     customRenderer?: boolean;
   }
 
-  let { label, ariaLabel, ariaLabelledby, actionLabelledby, customRenderer = false }: Props = $props();
+  let {
+    label,
+    ariaLabel,
+    ariaLabelledby,
+    actionLabelledby,
+    actionLabelledbyBeforeSpread = false,
+    customRenderer = false,
+  }: Props = $props();
   let control = $state<HTMLElement | SVGElement | null>(null);
   /** The element an app reaches through `bind:ref`. */
   export function controlElement(): HTMLElement | SVGElement | null { return control; }
@@ -25,7 +33,9 @@
           {...payload.props}
           use:payload.action={actionLabelledby === undefined ? payload.actionParams : {
             ...payload.actionParams,
-            aria: { ...payload.actionParams.aria, labelledby: actionLabelledby },
+            aria: actionLabelledbyBeforeSpread
+              ? { labelledby: actionLabelledby, ...payload.actionParams.aria }
+              : { ...payload.actionParams.aria, labelledby: actionLabelledby },
           }}
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledby}

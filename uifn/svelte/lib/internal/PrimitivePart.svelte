@@ -132,9 +132,11 @@
     return typeof reference === 'string' ? reference : null;
   });
   // Leave the generated reference to the action before handing props to a snippet.
-  const actionParams = $derived(isSwitchControl && ownReference === null && partProps.aria?.labelledby !== undefined
-    ? { ...partProps, aria: { ...partProps.aria, labelledby: undefined } }
-    : partProps);
+  const actionParams = $derived.by(() => {
+    if (!isSwitchControl || ownReference !== null || partProps.aria?.labelledby === undefined) return partProps;
+    const { labelledby: _labelledby, ...aria } = partProps.aria;
+    return { ...partProps, aria };
+  });
   const referenceAction = isSwitchControl || isSwitchLabel ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
     const readOwn = () => untrack(() => ownReference);
     const readGenerated = () => untrack(() => generatedReference);

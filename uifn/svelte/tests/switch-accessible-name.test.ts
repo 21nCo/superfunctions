@@ -81,8 +81,13 @@ describe('Switch.Control accessible name', () => {
     expect(screen.getByRole('switch').getAttribute('aria-labelledby')).toBe('app-heading');
   });
 
-  it('preserves an explicit aria-labelledby in snippet action parameters until it is removed', async () => {
-    const view = await renderSwitch({ customRenderer: true, label: 'after', actionLabelledby: 'app-heading' });
+  it.each([false, true])('preserves an explicit aria-labelledby in snippet action parameters (before spread: %s)', async (actionLabelledbyBeforeSpread) => {
+    const view = await renderSwitch({
+      customRenderer: true,
+      label: 'after',
+      actionLabelledby: 'app-heading',
+      actionLabelledbyBeforeSpread,
+    });
     const control = screen.getByRole('switch');
     expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
 
