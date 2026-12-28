@@ -887,7 +887,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   function previousStitchClaim(session: UploadSession): StitchClaim {
     return {
       completionClaim: session.completionClaim ?? null,
-      ...(session.uploadMode === 'proxy' && { completionStitchBuckets: session.completionStitchBuckets ?? null }),
+      // Prisma's nullable JSON inputs need a sentinel for SQL null. An empty
+      // nonce clears the snapshot without requiring an adapter-specific write.
+      ...(session.uploadMode === 'proxy' && { completionStitchBuckets: session.completionStitchBuckets ?? { nonce: '' } }),
     };
   }
 
@@ -1425,14 +1427,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // the objects, stays for the expiry sweep, which retries the rest.
   async function deleteRefusedUploads(session: UploadSession, completionCleanup?: CleanupTarget): Promise<void> {
     const fallback = completionCleanup ?? legacyStitchTarget(session);
-    const partsDeleted = await deleteProxyTempPartObjects(session);
     const proxy = session.uploadMode === 'proxy';
+    const partsTarget = proxy ? legacyStitchTarget(session) : undefined;
+    const partsDeleted = (!partsTarget || isConfirmed(partsTarget)) && await deleteProxyTempPartObjects(session, partsTarget);
     const attempts = proxy ? refusedStitches(session) : [{ key: session.storageKey }];
     const check = await checkReferences(attempts, fallback);
     const deleted = proxy
       ? await deleteUnreferenced(session, attempts, check)
       : await deleteOwnUnpublishedObject(session, check, completionCleanup !== undefined);
-    if (partsDeleted && deleted) {
+    if (partsDeleted && deleted && (!partsTarget || isConfirmed(partsTarget))) {
       await db.deleteMany({
         model: 'uploadParts',
         where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
@@ -3226,20 +3229,21 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
               session = fresh;
               continue;
             }
-            // A stale claim this call cannot take over is ended (claimed and
-            // released at once, the row keeping the stale claim for the object
-            // it may have stitched), so the owner can abort the session instead
-            // of waiting for it to expire. A stale holder that moved on
-            // meanwhile (to 'publishing', or completed) makes the end-claim
-            // lost: decide again from the session as it is now.
+            // End a stale claim without replacing its stitch record, so the
+            // owner can abort the session instead of waiting for expiry.
             if (session.status === 'completing') {
-              const ended = await claimCompletion(session);
-              if (!('claim' in ended)) {
+              const previousClaim = session.completionClaim ?? null;
+              const ended = await updateSessionIf(
+                uploadSessionId,
+                { status: 'completing', completionClaim: previousClaim },
+                { status: 'in_progress' },
+                (row) => row.status === 'in_progress' && (row.completionClaim ?? null) === previousClaim,
+              );
+              if (!ended.applied) {
                 if (!ended.current) throw errors.sessionNotFound();
                 session = ended.current;
                 continue;
               }
-              await releaseClaim(uploadSessionId, ended.claim, 'in_progress', previousStitchClaim(session));
             }
             if (admission.failure === 'quota') recordQuotaDenial(metrics);
             if (admission.failure === 'parts_missing') recordUploadFailure(metrics, 'parts_missing');
@@ -3323,9 +3327,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const attempts = proxy ? claimStitches(claimed) : undefined;
         const currentPolicyTarget = policy ? resolveStorageTarget(policy) : undefined;
         const policyStorageTarget = proxy ? writeTarget : currentPolicyTarget;
-        // Direct completion resolves the legacy fallback after acquiring the
-        // claim, independently of the target captured for this call's write.
-        const completionCleanup: CleanupTarget = proxy && currentPolicyTarget === undefined
+        // Resolve legacy cleanup after acquisition, as on dev. If acquisition
+        // crossed a policy move, only use the different fallback while it holds.
+        const completionCleanup: CleanupTarget = proxy && (currentPolicyTarget === undefined || currentPolicyTarget !== writeTarget)
           ? legacyStitchTarget(session)
           : { target: currentPolicyTarget };
         const attemptKey = attemptStorageKey(session, claim);
@@ -3543,6 +3547,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           // A legacy session may use another session's plain key.
           if (key !== session.storageKey || session.completionVersionId || key === attemptKey) unused.set(key, target);
         }
+        // A legacy retake may have omitted a previous plain stitch from its claim.
+        if (session.completionVersionId && !unused.has(session.storageKey)) unused.set(session.storageKey, undefined);
         unused.delete(finalStorageKey);
         const unusedKeyTargets = Object.fromEntries([...unused].filter((entry): entry is [string, RecordedStitchTarget] => entry[1] !== undefined));
         const publication: CompletionPublication = {
