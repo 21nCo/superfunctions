@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { wrapWithSchema } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createRoutedStorageAdapter, type StorageAdapter } from '@superfunctions/storage';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
@@ -575,5 +576,161 @@ describe('cleanup of proxy stitches across buckets', () => {
     move(firstBucket);
     expect(await app.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
     expect(await objects(firstBucket)).not.toContain(stitched);
+  });
+
+  it.each(['expired', 'completed', 'completed without parts', 'deleted publication'] as const)('isolates unreadable stitch buckets for session state %s', async (state) => {
+    const { app, database, storage, key, uploadSessionId, put, expire, updateSession, readSession, objects } = fixture;
+    const validId = await stage(app);
+    const validQuery = {
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: validId }],
+    };
+    const expiresAt = new Date(0).toISOString();
+    await database.update({ ...validQuery, data: { expiresAt } });
+    const { uploadSessionId: validCompletedId } = await app.createUploadSession({
+      policy: name, fileName: 'empty.txt', size: 0, mimeType: 'text/plain',
+    }, owner);
+    const validCompletedQuery = {
+      ...validQuery,
+      where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: validCompletedId }],
+    };
+    await database.update({ ...validCompletedQuery, data: {
+      expiresAt, status: 'completed', idempotencyKey: 'test-valid-legacy-key', idempotencyPayloadHash: 'test-valid-payload',
+    } });
+    const claim = `${expiresAt} test-stitch`;
+    const corrupt = state === 'completed' ? JSON.stringify({ nonce: 'test-stitch', plain: { nonce: 'test-stitch', target: 42 } }) : '{';
+    await put(firstBucket, key);
+    await expire();
+    await database.update({
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { completionStitchBuckets: corrupt },
+    });
+    if (state !== 'expired') {
+      await updateSession({
+        status: 'completed',
+        completionClaim: state === 'deleted publication' ? 'file-deleted' : claim,
+        idempotencyKey: 'test-corrupt-legacy-key',
+        idempotencyPayloadHash: 'test-corrupt-payload',
+      });
+    } else {
+      await updateSession({ completionClaim: claim });
+    }
+    if (state === 'completed without parts') {
+      await database.deleteMany({
+        model: 'uploadParts', namespace: 'filefn',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      });
+    }
+    const before = await readSession();
+    const warn = vi.fn();
+    const sweepingApp = createFileFn({
+      database: wrapWithSchema(database, {
+        uploadSessions: {
+          modelName: 'uploadSessions',
+          fields: { completionStitchBuckets: { type: 'json', jsonStorageType: 'json-text' } },
+        },
+      }),
+      storage,
+      policies: [{ ...DOCS_POLICY, storageTarget: firstBucket }],
+      observability: { logger: { warn } },
+    });
+
+    expect(await sweepingApp.cleanupExpiredSessions()).toEqual({ deletedSessions: 1, abortedMultipart: 0 });
+    expect(await database.findOne(validQuery)).toBeNull();
+    expect(await database.findOne(validCompletedQuery)).toMatchObject({ idempotencyKey: null, idempotencyPayloadHash: null });
+    expect(await readSession()).toEqual(before);
+    expect(await objects(firstBucket)).toEqual(expect.arrayContaining([key, `${key}.part1`]));
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('cleanup record could not be read'), expect.objectContaining({ uploadSessionId }),
+    );
+  });
+
+  it('describes unconfirmed legacy cleanup during a live abort', async () => {
+    const { start, uploadSessionId, key, put, updateSession, readSession, objects, warn } = fixture;
+    const claim = previousClaim({ completionClaim: null }, 'test-legacy');
+    await put(firstBucket, key);
+    await updateSession({ completionClaim: claim });
+
+    await start().services.uploads.abortSession(uploadSessionId, owner);
+
+    expect(warn).toHaveBeenCalledWith('Upload cleanup deferred: its storage target could not be confirmed',
+      expect.objectContaining({ uploadSessionId }));
+    expect(await readSession()).toMatchObject({ status: 'aborted', completionClaim: claim });
+    expect(await objects(firstBucket)).toContain(key);
+  });
+
+  it('recovers an earlier publisher’s unused stitches after file deletion without part rows', async () => {
+    const { app, database, storage, key, uploadSessionId, move, complete, put, readSession, updateSession, objects } = fixture;
+    const failedStats = failStitchStats(fixture, () => undefined);
+    const failedDelete = vi.spyOn(storage, 'deleteObject').mockRejectedValue(new Error('test delete failure'));
+    await expect(complete()).rejects.toThrow();
+    move(retryBucket);
+    await put(retryBucket, `${key}.part1`);
+    await expect(complete()).rejects.toThrow();
+    const saved = (await readSession())!.completionStitchBuckets!;
+    const unusedRetry = stitchKey(key, saved.nonce);
+    expect(await objects(firstBucket)).toContain(key);
+    expect(await objects(retryBucket)).toContain(unusedRetry);
+
+    failedStats.mockRestore();
+    const { fileId } = await complete();
+    const publication = (await readSession())!.completionPublication!;
+    expect(publication).toMatchObject({ finishedBy: expect.any(String), unusedKeys: expect.arrayContaining([key, unusedRetry]) });
+    // 0.8.4 finished the journal without bucket data and dropped the part
+    // rows before attempting the unused deletes. The earlier snapshot stays.
+    await updateSession({ completionStitchBuckets: saved, completionPublication: { ...publication, unusedKeyTargets: undefined } });
+    await database.deleteMany({
+      model: 'uploadParts', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+    });
+    failedDelete.mockRestore();
+    await app.deleteFile({ fileId }, owner);
+    expect(await readSession()).toMatchObject({ status: 'completed', completionClaim: 'file-deleted' });
+    move(currentBucket);
+    await put(currentBucket, key);
+    await put(currentBucket, unusedRetry);
+
+    expect(await app.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+
+    expect(await objects(firstBucket)).not.toContain(key);
+    expect(await objects(retryBucket)).not.toContain(unusedRetry);
+    expect(await objects(currentBucket)).toEqual(expect.arrayContaining([key, unusedRetry]));
+    expect(await readSession()).toMatchObject({ completionClaim: 'file-deleted', completionPublication: { unusedKeys: [] } });
+  });
+
+  it.each(['storage delete', 'part lookup'] as const)('names the unused zero-byte dedup stitch after a failed %s', async (failure) => {
+    const { start, storage, database, objects, warn } = fixture;
+    const app = start(firstBucket, storage, true);
+    const upload = { policy: name, fileName: 'empty.txt', size: 0, mimeType: 'text/plain' };
+    const first = await app.createUploadSession(upload, owner);
+    const existing = await app.completeUploadSession(first, owner);
+    const second = await app.createUploadSession(upload, owner);
+    const session = (await database.findOne<UploadSession>({
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: second.uploadSessionId }],
+    }))!;
+    if (failure === 'storage delete') {
+      vi.spyOn(storage, 'deleteObject').mockRejectedValue(new Error('test delete failure'));
+    } else {
+      const findMany = database.findMany.bind(database);
+      vi.spyOn(database, 'findMany').mockImplementation((query) => {
+        if (query.model === 'uploadParts' && query.select?.includes('partNumber')) {
+          throw new Error('test part lookup failure');
+        }
+        return findMany(query);
+      });
+    }
+
+    const completion = await app.completeUploadSession(second, owner);
+    const published = await app.services.files.getVersion(completion.fileId, completion.versionId, owner);
+    const original = await app.services.files.getVersion(existing.fileId, existing.versionId, owner);
+    expect(published.storageKey).toBe(original.storageKey);
+    expect(await objects(firstBucket)).toContain(session.storageKey);
+    const message = failure === 'storage delete' ? 'Unused stitched upload object remains in storage'
+      : 'Upload session cleanup failed; unused stitched objects remain in storage';
+    const keys = failure === 'storage delete' ? { key: session.storageKey } : { keys: [session.storageKey] };
+    expect(warn).toHaveBeenCalledWith(message, expect.objectContaining({ uploadSessionId: second.uploadSessionId, ...keys }));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('expiry sweep retries'), expect.anything());
   });
 });

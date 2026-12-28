@@ -448,13 +448,28 @@ interface StitchAttempt {
   target?: RecordedStitchTarget;
 }
 
-// An older reader treats this kind as the plain key and reads every suffix
-// from the history. The current nonce is in that history too.
 interface CompletionStitchBuckets {
   /** The snapshot belongs to this nonce, including across publication revisions. */
   nonce: string;
   plain?: { nonce: string; target?: RecordedStitchTarget };
   retakes?: Record<string, RecordedStitchTarget>;
+}
+
+function isStitchBucketRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isRecordedStitchTarget(value: unknown): value is RecordedStitchTarget {
+  return value === null || typeof value === 'string';
+}
+
+function hasReadableStitchBuckets(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (!isStitchBucketRecord(value) || typeof value.nonce !== 'string') return false;
+  const { plain, retakes } = value;
+  return (plain === undefined || (isStitchBucketRecord(plain) && typeof plain.nonce === 'string' &&
+    (plain.target === undefined || isRecordedStitchTarget(plain.target)))) &&
+    (retakes === undefined || (isStitchBucketRecord(retakes) && Object.values(retakes).every(isRecordedStitchTarget)));
 }
 
 type StitchClaim = Pick<UploadSession, 'completionClaim' | 'completionStitchBuckets'>;
@@ -959,7 +974,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   function warnUnconfirmedTarget(session: UploadSession): void {
-    logger?.warn('Expired upload session kept: its storage target could not be confirmed; the next sweep retries it', {
+    logger?.warn('Upload cleanup deferred: its storage target could not be confirmed', {
       uploadSessionId: session.uploadSessionId,
       policy: session.policy,
     });
@@ -1332,12 +1347,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   function unusedStitches(session: UploadSession, publication = session.completionPublication): StitchAttempt[] {
     if (!publication) return [];
+    const unusedKeys = publication.unusedKeys ?? [];
     const saved = new Map(claimStitches(session).map(({ key, target }) => [key, target]));
     const buckets = session.completionStitchBuckets;
     if (session.completionClaim === FILE_DELETED_CLAIM && buckets?.retakes) {
       // A publisher from before the column may have carried these keys into
       // its journal. Match its suffixed keys by nonce even after file deletion.
-      const keys = new Set([publication.storageKey, ...publication.unusedKeys]);
+      const keys = new Set([publication.storageKey, ...unusedKeys]);
       for (const [nonce, target] of Object.entries(buckets.retakes)) {
         saved.set(stitchKey(session.storageKey, nonce), target);
       }
@@ -1345,7 +1361,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         saved.set(session.storageKey, buckets.plain.target);
       }
     }
-    return (publication.unusedKeys ?? []).map((key) => ({
+    return unusedKeys.map((key) => ({
       key,
       target: publication.unusedKeyTargets && Object.hasOwn(publication.unusedKeyTargets, key)
         ? publication.unusedKeyTargets[key]
@@ -1378,7 +1394,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // whose keys can still be imported (see `isUploadKey`). Returns
   // false when an unfinished import claims one, or when a delete failed, unless
   // storage answered that the object is gone.
-  async function deleteUnreferenced(session: UploadSession, attempts: StitchAttempt[], fallback: ReferenceCheck): Promise<boolean> {
+  async function deleteUnreferenced(
+    session: UploadSession, attempts: StitchAttempt[], fallback: ReferenceCheck, canRetry = true,
+  ): Promise<boolean> {
     if (!storage.deleteObject) return true;
     let allDeleted = true;
     for (const attempt of attempts) {
@@ -1398,7 +1416,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         await storage.deleteObject({ key, target: check.target });
       } catch (error) {
         if (!isObjectAbsent(error, key)) {
-          if (session.uploadMode === 'proxy') warnStitchDeleteFailed(session);
+          if (session.uploadMode === 'proxy') {
+            if (!canRetry) {
+              logger?.warn('Unused stitched upload object remains in storage', {
+                uploadSessionId: session.uploadSessionId, policy: session.policy, key,
+              });
+            } else {
+              warnStitchDeleteFailed(session);
+            }
+          }
           allDeleted = false;
         }
       }
@@ -2098,8 +2124,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // The effects of a completion, run once by the call that completed the
   // session: usage, the file:uploaded event and processing. Cleanup runs after
-  // the usage and the event and never stops them: an object that cannot be
-  // deleted keeps the part rows, and the expiry sweep finishes the cleanup.
+  // the usage and the event. For uploads with parts, a failed delete keeps
+  // the part rows so the expiry sweep can finish the cleanup.
   async function finishCompletedSession(
     session: UploadSession,
     fileId: string,
@@ -2128,9 +2154,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
     logger?.info('Upload session completed', { uploadSessionId, fileId, versionId, requestId: ctx.requestId });
 
+    let unused: StitchAttempt[] = [];
+    let objectsCleaned = false;
     try {
       if (cleanUp) {
-        const unused = unusedStitches(session, publication).filter(({ key }) => key !== storageKey);
+        unused = unusedStitches(session, publication).filter(({ key }) => key !== storageKey);
         // An object older than this call may have been imported before
         // importObject refused such keys. Only a proxy upload's first attempt
         // that finishes its own publication has none: it wrote its one object.
@@ -2138,13 +2166,19 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           !!session.completionClaim && stitchClaim(session).kind !== 'retake';
         const fallback = completionCleanup ?? legacyStitchTarget(session);
         const check = await checkReferences(firstAttempt ? [] : unused, fallback);
-        await deleteCompletedUploads(session, unused, check);
+        objectsCleaned = await deleteCompletedUploadObjects(session, unused, check);
+        if (objectsCleaned) await deleteCompletedPartRows(uploadSessionId);
       }
     } catch (err) {
-      logger?.warn('Upload session cleanup failed; the expiry sweep retries it', {
-        uploadSessionId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      const error = err instanceof Error ? err.message : String(err);
+      if (session.totalParts > 0) {
+        logger?.warn('Upload session cleanup failed; the expiry sweep retries it', { uploadSessionId, error });
+      } else {
+        const keys = objectsCleaned ? [] : unused.map(({ key }) => key);
+        logger?.warn(keys.length
+          ? 'Upload session cleanup failed; unused stitched objects remain in storage'
+          : 'Upload session cleanup failed', { uploadSessionId, keys, error });
+      }
     }
 
     if (processingService) {
@@ -2160,21 +2194,24 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  // Deletes a completed session's proxy part objects and the objects its
-  // version does not use (`unusedKeys`, see the publication), then its part
-  // rows. The rows are kept while any delete failed, an unfinished import
-  // claims an object or the sweep could not confirm the target: they are how
-  // the expiry sweep finds the session again.
-  async function deleteCompletedUploads(session: UploadSession, unused: StitchAttempt[], check: ReferenceCheck, partsTarget?: CleanupTarget): Promise<void> {
+  // Reports whether both the part objects and unused stitches are resolved.
+  // The caller keeps the part rows after a failed delete, an unfinished
+  // import or an unconfirmed target so the sweep can find the session again.
+  async function deleteCompletedUploadObjects(
+    session: UploadSession, unused: StitchAttempt[], check: ReferenceCheck, partsTarget?: CleanupTarget,
+  ): Promise<boolean> {
     // Outside the sweep the part objects are deleted where the policy says now,
     // not on the target the completion wrote its object to.
     const partsDeleted = (!partsTarget || isConfirmed(partsTarget)) && await deleteProxyTempPartObjects(session, partsTarget);
-    const unusedDeleted = await deleteUnreferenced(session, unused, check);
+    const unusedDeleted = await deleteUnreferenced(session, unused, check, session.totalParts > 0);
     // Recheck even after a delete fails so a moved policy is logged.
-    if ((partsTarget && !isConfirmed(partsTarget)) || !partsDeleted || !unusedDeleted) return;
+    return (!partsTarget || isConfirmed(partsTarget)) && partsDeleted && unusedDeleted;
+  }
+
+  async function deleteCompletedPartRows(uploadSessionId: string): Promise<void> {
     await db.deleteMany({
       model: 'uploadParts',
-      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
       namespace,
     });
   }
@@ -3643,25 +3680,59 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             return target;
         };
         const now = new Date().toISOString();
+        const unreadable = new Set<string>();
+        const warnUnreadable = (uploadSessionId: string, reason: string) => {
+            unreadable.add(uploadSessionId);
+            logger?.warn('Upload session kept: its cleanup record could not be read', { uploadSessionId, reason });
+        };
+        const readable = (session: UploadSession) => {
+            if (unreadable.has(session.uploadSessionId)) return false;
+            if (hasReadableStitchBuckets(session.completionStitchBuckets)) return true;
+            warnUnreadable(session.uploadSessionId, 'Invalid completionStitchBuckets');
+            return false;
+        };
+        const readForSweep = async (uploadSessionId: string) => {
+            if (unreadable.has(uploadSessionId)) return null;
+            try {
+                const session = await readSession(uploadSessionId);
+                return session && readable(session) ? session : null;
+            } catch {
+                warnUnreadable(uploadSessionId, 'Could not read the session row or decode its stitch buckets');
+                return null;
+            }
+        };
+        const findForSweep = async (where: WhereClause[]) => {
+            const query = { model: 'uploadSessions', where, namespace };
+            try {
+                return (await db.findMany<UploadSession>(query)).filter(readable);
+            } catch {
+                // A decoder can fail the whole result. Read the IDs without
+                // decoding JSON, then isolate any failures to individual rows.
+                const ids = await db.findMany<Pick<UploadSession, 'uploadSessionId'>>({ ...query, select: ['uploadSessionId'] });
+                const sessions: UploadSession[] = [];
+                for (const { uploadSessionId } of ids) {
+                    const session = await readForSweep(uploadSessionId);
+                    if (session) sessions.push(session);
+                }
+                return sessions;
+            }
+        };
         // A 'publishing' session is finished by its next completion call, even
         // past its expiry (the file may already point at its version), and a
         // 'completing' one whose claim is live is still running: the sweep
         // leaves both. A stale claim's holder writes nothing once the sweep
         // deleted its row (see the conditional delete below).
-        const unfinished = await db.findMany<UploadSession>({
-            model: 'uploadSessions',
-            where: [
-                { field: 'expiresAt', operator: 'lt', value: now },
-                { field: 'status', operator: 'ne', value: 'completed' }
-            ],
-            namespace
-        });
+        const unfinished = await findForSweep([
+            { field: 'expiresAt', operator: 'lt', value: now },
+            { field: 'status', operator: 'ne', value: 'completed' },
+        ]);
         // A partly published session of an earlier FileFn is adopted as a
         // publication (adoptLegacyPublication) and finished with them; one
         // whose check fails is left for the next sweep.
         const toFinish: UploadSession[] = [];
         const expiredSessions: UploadSession[] = [];
         for (const session of unfinished) {
+            if (session.status === 'completed' || session.expiresAt >= now) continue;
             if (session.status === 'publishing') {
                 toFinish.push(session);
                 continue;
@@ -3719,8 +3790,27 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const sessionsWithParts = new Set(partRows.map((row) => row.uploadSessionId));
         const completedSessions: UploadSession[] = [];
         for (const uploadSessionId of new Set([...toFinish, ...partRows].map((row) => row.uploadSessionId))) {
-            const session = await readSession(uploadSessionId);
+            const session = await readForSweep(uploadSessionId);
             if (session?.status === 'completed') completedSessions.push(session);
+        }
+        const deletedPublications = (await findForSweep([
+            { field: 'status', operator: 'eq', value: 'completed' },
+            { field: 'completionClaim', operator: 'eq', value: FILE_DELETED_CLAIM },
+        ])).filter((session) => session.status === 'completed' && session.completionClaim === FILE_DELETED_CLAIM);
+        const completedIds = new Set(completedSessions.map(({ uploadSessionId }) => uploadSessionId));
+        const savedAfterDelete = new Map<UploadSession, StitchAttempt[]>();
+        for (const session of deletedPublications) {
+            const publication = session.completionPublication;
+            if (!storage.deleteObject || !publication?.unusedKeys?.length || publication.unusedKeyTargets ||
+                completedIds.has(session.uploadSessionId)) continue;
+            // Older publishers cleared their part rows before trying unused
+            // stitches. The delete marker still carries any recoverable buckets.
+            const unused = unusedStitches(session, publication).filter(({ target }) => target !== undefined);
+            if (!unused.length) continue;
+            savedAfterDelete.set(session, unused);
+            for (const { key, target } of unused) {
+                if (typeof target === 'string') candidateRefs.add(attemptRef(key, target));
+            }
         }
         for (const session of [...expiredSessions, ...completedSessions]) {
             const policy = snapshot.registry.get(session.policy);
@@ -3905,14 +3995,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // (see rollForward). deleteFile records such a session (its claim),
         // and the record is kept: a completion call may resume after any
         // delay, so every sweep removes such rows again.
-        const deletedPublications = await db.findMany<UploadSession>({
-            model: 'uploadSessions',
-            where: [
-                { field: 'status', operator: 'eq', value: 'completed' },
-                { field: 'completionClaim', operator: 'eq', value: FILE_DELETED_CLAIM },
-            ],
-            namespace
-        });
         for (const session of deletedPublications) {
             const publication = session.completionPublication;
             try {
@@ -3923,6 +4005,23 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                     ...redactSecrets({ error: err instanceof Error ? err.message : String(err) }),
                 });
             }
+            const unused = savedAfterDelete.get(session);
+            if (!publication || !unused || !(await deleteUnreferenced(session, unused, { target: undefined, use }))) continue;
+            const drained = new Set(unused.map(({ key }) => key));
+            await db.updateMany({
+                model: 'uploadSessions', namespace,
+                where: [
+                    { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
+                    { field: 'completionClaim', operator: 'eq', value: FILE_DELETED_CLAIM },
+                ],
+                data: { completionPublication: {
+                    ...publication, unusedKeys: publication.unusedKeys.filter((key) => !drained.has(key)),
+                } },
+            }).catch(() => {
+                logger?.warn('Could not record cleaned stitches for a deleted file; the next sweep retries it', {
+                    uploadSessionId: session.uploadSessionId,
+                });
+            });
         }
 
         for (const session of completedSessions) {
@@ -3930,7 +4029,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // With no object of its own left, only the part rows remain: they name no bucket.
             const hasObjects = session.uploadMode === 'proxy' || unused.length > 0;
             const check = hasObjects ? checkFor(session, confirmedTarget(session)) : { target: undefined, use };
-            await deleteCompletedUploads(session, unused, check, hasObjects ? check : undefined);
+            if (await deleteCompletedUploadObjects(session, unused, check, hasObjects ? check : undefined)) {
+                await deleteCompletedPartRows(session.uploadSessionId);
+            }
         }
 
         // An earlier server's key ends with its completed session's expiry. The
@@ -3938,27 +4039,42 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // resuming late and a running file delete still read it. Last and in
         // bounded batches, since an upgraded app has all its old rows at once;
         // a cleared row leaves the selection, so the next sweep goes on.
+        // Advance past unreadable rows within this sweep without changing them.
         try {
+            let after: string | undefined;
+            const eligible: WhereClause[] = [
+                { field: 'expiresAt', operator: 'lt', value: now },
+                { field: 'status', operator: 'eq', value: 'completed' },
+                { field: 'idempotencyKey', operator: 'ne', value: null },
+            ];
             for (let batch = 0; batch < LEGACY_KEY_BATCHES; batch++) {
                 const rows = await db.findMany<{ uploadSessionId: string }>({
                     model: 'uploadSessions',
-                    where: [
-                        { field: 'expiresAt', operator: 'lt', value: now },
-                        { field: 'status', operator: 'eq', value: 'completed' },
-                        { field: 'idempotencyKey', operator: 'ne', value: null },
+                    where: after === undefined ? eligible : [
+                        ...eligible, { field: 'uploadSessionId', operator: 'gt', value: after },
                     ],
+                    orderBy: [{ field: 'uploadSessionId', direction: 'asc' }],
                     select: ['uploadSessionId'],
                     limit: LEGACY_KEY_BATCH,
                     namespace,
                 });
                 if (rows.length === 0) break;
-                await db.updateMany({
-                    model: 'uploadSessions',
-                    where: [{ field: 'uploadSessionId', operator: 'in', value: rows.map((row) => row.uploadSessionId) }],
-                    data: { idempotencyKey: null, idempotencyPayloadHash: null },
-                    namespace,
-                });
+                const ids = rows.map(({ uploadSessionId }) => uploadSessionId).filter((id) => !unreadable.has(id));
+                const sessions = ids.length === 0 ? [] : await findForSweep([
+                    ...eligible, { field: 'uploadSessionId', operator: 'in', value: ids },
+                ]);
+                if (sessions.length > 0) {
+                    await db.updateMany({
+                        model: 'uploadSessions',
+                        where: [{
+                            field: 'uploadSessionId', operator: 'in', value: sessions.map(({ uploadSessionId }) => uploadSessionId),
+                        }, ...eligible],
+                        data: { idempotencyKey: null, idempotencyPayloadHash: null },
+                        namespace,
+                    });
+                }
                 if (rows.length < LEGACY_KEY_BATCH) break;
+                after = rows[rows.length - 1].uploadSessionId;
             }
         } catch (err) {
             logger?.warn('Expired idempotency keys of earlier servers not cleared; the next sweep retries it', {

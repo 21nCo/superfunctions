@@ -35,6 +35,16 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `expiresAt` | string | ISO. |
 | `createdAt` | string | ISO. |
 
+The `completionStitchBuckets` snapshot can store the first plain stitch's nonce
+and bucket and map later retake nonces to buckets. The `completionClaim` keeps
+its earlier format. In the publication, `unusedKeyTargets` maps unused stitch
+keys to their saved buckets, including after file deletion.
+
+For legacy stitches without a saved bucket and for temporary proxy parts,
+the sweep uses the policy's target when it can confirm it. A saved null means
+the adapter used an unknown default. The sweep logs a warning and keeps that
+stitch and the session even if the policy returns.
+
 Indexes:
 
 - PK on `uploadSessionId`.
@@ -87,8 +97,12 @@ After the migration is applied, record schema version 3 for the namespace if the
 
 - **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
-- **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
-- **Stop older servers first:** do not run 0.9.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.9.0 server take uploads. For a rollback, stop every 0.9.0 server the same way before an older one starts again. An older server uses its existing cleanup rules. After a retake, its claim still lists only the suffixed stitches. The first plain stitch may remain until 0.9.0 runs again. Uploads are paused during the change. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
+- **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The sweep skips unreadable rows and logs why it kept them. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
+- **Stop older servers first:** do not run 0.9.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.9.0 server take uploads. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
+
+  For a rollback, pause uploads and let running requests finish. Keep 0.9.0 available to run `cleanupExpiredSessions()` until a sweep reports `deletedSessions: 0` and `abortedMultipart: 0`. These counts cover removed sessions and successful multipart aborts. Check the cleanup warnings and any remaining uploads before stopping all 0.9.0 servers and starting the earlier version. A zero count can coincide with work on completed publications or with unexpired sessions and sessions that are still held for later cleanup.
+
+  An earlier server cleans unused stitches only in the bucket the policy names at cleanup time. After a policy move it can delete an unused copy in that bucket and drop the cleanup record, leaving the original unused object in the first bucket. After a retake the earlier claim format lists only the suffixed stitches. If you return to 0.9.0, it can recover the first plain stitch from the saved bucket data only while the session row and the recorded nonce still connect it to the upload. If the earlier server removed the session or took it over and dropped the nonce, the unused object remains in storage.
 
 ### Upgrade to schema version 2
 
