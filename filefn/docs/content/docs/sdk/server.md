@@ -117,14 +117,26 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it. The sweep uses the bucket recorded for each proxy stitch, even if the
-policy has changed or been removed. For other upload objects and legacy
-stitches, it skips deletes and aborts when it cannot confirm the target: its policy is missing or changed
+target answers `NoSuchUpload` for it. Proxy completions record each attempt's
+bucket in `completionStitchBuckets` before writing. The publication can also
+record buckets by unused object key in `unusedKeyTargets`. The sweep uses those
+buckets even if the policy has changed or been removed. When a record says the
+adapter's default bucket was unknown, the sweep logs a warning and keeps the
+stitch and its session even after the policy returns. If the bucket record is
+unreadable, the sweep logs the session ID and leaves that session and its
+objects in place while it processes the other sessions. After file deletion,
+if an earlier server already removed the part rows for its publication, the
+sweep can recover only unused stitches with a saved bucket name. It leaves
+the other unused keys in the publication even if the policy target is known.
+
+For temporary proxy parts, other upload objects, and the remaining legacy
+stitches without a saved bucket, the sweep uses the policy's target when it
+can confirm it. It skips deletes and aborts when the policy is missing or changed
 target while the sweep ran, or another policy moved onto or off that target
 meanwhile. It keeps the session and its part rows for the next sweep, logs one
 warning with the session ID and the policy name, and never uses the default
 target for a missing policy. A policy that moved before the sweep started is not
-detected. An unfinished session it keeps is ended as
+detected. An unfinished session kept because its target could not be confirmed is ended as
 aborted, so a stale completion claim does not hold up deleting its file; a
 refused one stays refused. One that an earlier FileFn left partly published
 is finished from its version row. If that row is missing, the session stays as it
