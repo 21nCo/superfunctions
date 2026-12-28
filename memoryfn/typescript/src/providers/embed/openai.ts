@@ -1,5 +1,5 @@
-import OpenAI from 'openai';
-import { Embedder } from '../types';
+import { openAIRequestOptions, requestOpenAI } from '../langfn';
+import type { Embedder } from '../types';
 
 /**
  * OpenAI's limit on the tokens of all inputs of one embeddings request. A
@@ -22,15 +22,15 @@ function utf8Length(text: string): number {
 }
 
 export class OpenAIEmbedder implements Embedder {
-  private client: OpenAI;
-  private model: string;
-  private dims?: number;
-  private batchSize: number;
+  private readonly options;
+  private readonly batchSize: number;
 
   constructor(config: { apiKey: string; model?: string; dims?: number; batchSize?: number }) {
-    this.client = new OpenAI({ apiKey: config.apiKey });
-    this.model = config.model || 'text-embedding-3-small';
-    this.dims = config.dims;
+    this.options = {
+      ...openAIRequestOptions(config.apiKey),
+      model: config.model || 'text-embedding-3-small',
+      dimensions: config.dims,
+    };
     this.batchSize = config.batchSize ?? 2048;
     if (!Number.isSafeInteger(this.batchSize) || this.batchSize < 1 || this.batchSize > 2048) {
       throw new RangeError('OpenAI embedding batchSize must be an integer between 1 and 2048');
@@ -38,12 +38,23 @@ export class OpenAIEmbedder implements Embedder {
   }
 
   async embed(text: string): Promise<number[]> {
-    const response = await this.client.embeddings.create({
-      model: this.model,
-      input: text,
-      dimensions: this.dims
-    });
-    return response.data[0].embedding;
+    const [embedding] = await this.embedRequest([text]);
+    return embedding;
+  }
+
+  private async embedRequest(batch: string[]): Promise<number[][]> {
+    const { OpenAIEmbeddings } = await import('langfn/rag');
+    try {
+      return await requestOpenAI(fetchImpl => new OpenAIEmbeddings({ ...this.options, fetchImpl }).embedDocuments(batch));
+    } catch (error) {
+      const { ProviderError } = await import('langfn');
+      // LANG-12 validates count and indices in LangFn, with both counts in metadata.
+      if (error instanceof ProviderError && error.provider === 'openai' &&
+          error.metadata.expected === batch.length && typeof error.metadata.received === 'number') {
+        throw new Error('MEMORY_EMBEDDING_RESPONSE_MISMATCH', { cause: error });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -65,16 +76,7 @@ export class OpenAIEmbedder implements Embedder {
       }
       const batch = texts.slice(offset, end);
       offset = end;
-      const response = await this.client.embeddings.create({
-        model: this.model,
-        input: batch,
-        dimensions: this.dims
-      });
-      const ordered = [...response.data].sort((left, right) => left.index - right.index);
-      if (ordered.length !== batch.length || ordered.some((item, index) => item.index !== index)) {
-        throw new Error('MEMORY_EMBEDDING_RESPONSE_MISMATCH');
-      }
-      embeddings.push(...ordered.map(item => item.embedding));
+      embeddings.push(...await this.embedRequest(batch));
     }
     return embeddings;
   }
