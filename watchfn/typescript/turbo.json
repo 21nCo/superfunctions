@@ -2,8 +2,39 @@
   "$schema": "https://turbo.build/schema.json",
   "extends": ["//"],
   "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/watchfn/agents/browser/src/**",
+        "$TURBO_ROOT$/botfn/github-integration/src/**",
+        "$TURBO_ROOT$/botfn/linear-integration/src/**"
+      ]
+    },
     "test": {
-      "dependsOn": ["^build", "build"]
+      "dependsOn": ["^build", "build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/watchfn/agents/browser/src/**",
+        "$TURBO_ROOT$/botfn/github-integration/src/**",
+        "$TURBO_ROOT$/botfn/linear-integration/src/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
+      ]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/watchfn/agents/browser/src/**",
+        "$TURBO_ROOT$/botfn/github-integration/src/**",
+        "$TURBO_ROOT$/botfn/linear-integration/src/**"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/watchfn/agents/browser/src/**",
+        "$TURBO_ROOT$/botfn/github-integration/src/**",
+        "$TURBO_ROOT$/botfn/linear-integration/src/**"
+      ]
     }
   }
 }

@@ -1,0 +1,53 @@
+import type { FieldSchema, TableSchema } from "@superfunctions/db";
+import { payloadFields } from "./payload.js";
+
+/** Delivery state, one row per report. */
+export const BUG_ISSUES_TABLE = "watchfn_bug_issues";
+/** Encoded report envelopes, written in the same transaction as their issue row. */
+export const BUG_REPORTS_TABLE = "watchfn_bug_reports";
+
+/** Epoch milliseconds. `number` would become a 32-bit column on Postgres and MySQL, which cannot hold them. */
+// Keep this a numeric field so driver-returned BIGINT strings bypass the adapter's date codec.
+const time: FieldSchema = { type: "bigint", required: true };
+
+/** The two tables delivery needs. MySQL needs a `maxLength` on every key column. The host migrates them before it accepts reports. */
+export function getSchema(): { version: number; schemas: TableSchema[] } {
+  return {
+    version: 1,
+    schemas: [
+      {
+        modelName: BUG_REPORTS_TABLE,
+        fields: {
+          id: { type: "string", required: true, unique: true, maxLength: 80 },
+          ...payloadFields,
+          receivedAt: time,
+        },
+      },
+      {
+        modelName: BUG_ISSUES_TABLE,
+        fields: {
+          id: { type: "string", required: true, unique: true, maxLength: 80 },
+          namespace: { type: "string", required: true, maxLength: 64 },
+          app: { type: "string", required: true },
+          reportId: { type: "string", required: true },
+          fingerprint: { type: "string", required: true },
+          eventId: { type: "string", required: true },
+          routeKey: { type: "string", required: true },
+          target: { type: "string", required: true },
+          project: { type: "string", required: true },
+          state: { type: "string", required: true, maxLength: 32 },
+          revision: { type: "number", required: true },
+          attempts: { type: "number", required: true },
+          leaseToken: { type: "string" },
+          leaseExpiresAt: time,
+          createdAt: time,
+          updatedAt: time,
+          issueId: { type: "string" },
+          issueUrl: { type: "string" },
+          failure: { type: "string" },
+        },
+        indexes: [{ name: "watchfn_bug_issues_queue", fields: ["namespace", "state", "id"] }],
+      },
+    ],
+  };
+}
