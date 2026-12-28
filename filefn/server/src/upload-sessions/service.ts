@@ -450,16 +450,10 @@ interface StitchAttempt {
 
 // An older reader treats this kind as the plain key and reads every suffix
 // from the history. The current nonce is in that history too.
-const RETAKE_WITH_PLAIN_STITCH = 'retake-with-plain-stitch';
-
-function isRetake(kind: string | undefined): boolean {
-  return kind === 'retake' || kind === RETAKE_WITH_PLAIN_STITCH;
-}
-
 interface CompletionStitchBuckets {
   /** The snapshot belongs to this nonce, including across publication revisions. */
   nonce: string;
-  plain?: { nonce: string; target: RecordedStitchTarget };
+  plain?: { nonce: string; target?: RecordedStitchTarget };
   retakes?: Record<string, RecordedStitchTarget>;
 }
 
@@ -750,18 +744,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     let claim = `${new Date().toISOString()} ${nonce}`;
     const previous = stitchClaim(session);
     if (session.completionClaim) {
-      const { nonce: previousNonce, kind, history, hasPlain } = previous;
-      const nonces = [...history];
-      if (isRetake(kind) && previousNonce && !history.includes(previousNonce)) nonces.push(previousNonce);
-      if (session.uploadMode === 'proxy' && hasPlain) {
-        claim += ` ${RETAKE_WITH_PLAIN_STITCH} ${[...nonces, nonce].join(',')}`;
-      } else {
-        claim += nonces.length > 0 ? ` retake ${nonces.join(',')}` : ' retake';
-      }
+      const { nonce: previousNonce, kind, history } = previous;
+      const nonces = kind === 'retake' && previousNonce ? [...history, previousNonce] : history;
+      claim += nonces.length > 0 ? ` retake ${nonces.join(',')}` : ' retake';
     }
     let buckets: CompletionStitchBuckets | undefined;
     if (stitchTarget !== undefined) {
-      const plain = previous.buckets?.plain;
+      const { plain } = previous;
       buckets = session.completionClaim
         ? { nonce, ...(plain && { plain }), retakes: { ...previous.buckets?.retakes, [nonce]: stitchTarget } }
         : { nonce, plain: { nonce, target: stitchTarget } };
@@ -879,7 +868,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // completions ever write one object.
   function attemptStorageKey(session: UploadSession, claim: string): string {
     const [, nonce, kind] = claim.split(' ');
-    return session.uploadMode === 'proxy' && isRetake(kind) && nonce
+    return session.uploadMode === 'proxy' && kind === 'retake' && nonce
       ? stitchKey(session.storageKey, nonce)
       : session.storageKey;
   }
@@ -900,23 +889,20 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     // A rollback writer may leave the column untouched. An unrelated claim
     // cannot inherit it. A takeover of a retake preserves its nonce in history.
     const buckets = saved && (saved.nonce === nonce || history.includes(saved.nonce)) ? saved : undefined;
-    const hasPlain = kind === RETAKE_WITH_PLAIN_STITCH ||
-      (isRetake(kind) ? buckets?.plain !== undefined : !!nonce);
-    return { nonce, kind, history, buckets, hasPlain };
+    const plain = kind === 'retake' || buckets?.plain?.nonce === nonce
+      ? buckets?.plain : nonce ? { nonce } : undefined;
+    return { nonce, kind, history, buckets, plain };
   }
 
   function claimStitches(session: UploadSession): StitchAttempt[] {
-    const { nonce, kind, history, buckets, hasPlain } = stitchClaim(session);
+    const { nonce, kind, history, buckets, plain } = stitchClaim(session);
     if (session.uploadMode !== 'proxy' || !nonce) return [];
-    const retakes = isRetake(kind) ? [nonce, ...history.filter((earlier) => earlier !== nonce)] : history;
+    const retakes = kind === 'retake' ? [nonce, ...history.filter((earlier) => earlier !== nonce)] : history;
     const attempts: StitchAttempt[] = retakes.map((earlier) => ({
       key: stitchKey(session.storageKey, earlier),
       target: buckets?.retakes?.[earlier],
     }));
-    if (hasPlain) {
-      const plain = buckets?.plain;
-      attempts.push({ key: session.storageKey, target: isRetake(kind) || plain?.nonce === nonce ? plain?.target : undefined });
-    }
+    if (plain) attempts.push({ key: session.storageKey, target: plain.target });
     return attempts;
   }
 
@@ -2161,7 +2147,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // importObject refused such keys. Only a proxy upload's first attempt
         // that finishes its own publication has none: it wrote its one object.
         const firstAttempt = completionCleanup !== undefined && session.uploadMode === 'proxy' &&
-          !!session.completionClaim && !isRetake(stitchClaim(session).kind);
+          !!session.completionClaim && stitchClaim(session).kind !== 'retake';
         const fallback = completionCleanup ?? legacyStitchTarget(session);
         const check = await checkReferences(firstAttempt ? [] : unused, fallback);
         await deleteCompletedUploads(session, unused, check);
@@ -3781,7 +3767,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             ).catch(() => undefined);
         };
 
-        const checkFor = (session: UploadSession, target = confirmedTarget(session)): ReferenceCheck => ({
+        const checkFor = (session: UploadSession, target: string | undefined): ReferenceCheck => ({
             target, use,
             confirm: () => target !== undefined && confirmedTarget(session) !== undefined,
             warnUnconfirmed: () => warnKept(session),
@@ -3955,7 +3941,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             const unused = unusedStitches(session);
             // With no object of its own left, only the part rows remain: they name no bucket.
             const hasObjects = session.uploadMode === 'proxy' || unused.length > 0;
-            const check = hasObjects ? checkFor(session) : { target: undefined, use };
+            const check = hasObjects ? checkFor(session, confirmedTarget(session)) : { target: undefined, use };
             await deleteCompletedUploads(session, unused, check, hasObjects ? check : undefined);
         }
 

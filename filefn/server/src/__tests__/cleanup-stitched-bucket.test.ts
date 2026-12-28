@@ -15,6 +15,7 @@ const currentBucket = 'current';
 const owner = { principalId: 'test-owner' };
 const body = Buffer.from('test upload');
 const { name, ...policy } = DOCS_POLICY;
+const previousServer = process.env.FILE173_PREVIOUS_SERVER;
 
 async function stage(app: ReturnType<typeof createFileFn>, ctx = owner) {
   const { uploadSessionId } = await app.createUploadSession({
@@ -79,17 +80,11 @@ function failStitchStats({ storage, key }: Fixture, onStitch: (key: string) => v
 
 // Key parser and claim construction from filefn-server-v0.8.4. The fixture
 // supplies the time and nonce, and applies the old writer's claim to the row.
-function previousAttemptStorageKey(session: Pick<UploadSession, 'uploadMode' | 'storageKey'>, claim: string): string {
-  const [, nonce, retake] = claim.split(' ');
-  return session.uploadMode === 'proxy' && retake === 'retake' && nonce
-    ? stitchKey(session.storageKey, nonce)
-    : session.storageKey;
-}
-
 function previousStitchKeys(session: Pick<UploadSession, 'uploadMode' | 'storageKey'>, claim: string): string[] {
-  const history = session.uploadMode === 'proxy' ? (claim.split(' ')[3] ?? '') : '';
+  const [, nonce, retake, history = ''] = claim.split(' ');
+  if (session.uploadMode !== 'proxy') return [session.storageKey];
   return [
-    previousAttemptStorageKey(session, claim),
+    retake === 'retake' && nonce ? stitchKey(session.storageKey, nonce) : session.storageKey,
     ...history.split(',').filter(Boolean).map((nonce) => stitchKey(session.storageKey, nonce)),
   ];
 }
@@ -164,8 +159,8 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(deleted).not.toHaveBeenCalledWith({ key, target: currentBucket });
   });
 
-  it.each(['abort', 'publish', 'refuse'] as const)('carries earlier attempts through claim retakes and %s', async (finish) => {
-    const { app, uploadSessionId, storage, key, move, complete, put, readSession, objects } = fixture;
+  it.each(['abort', 'publish', 'refuse', ...(previousServer ? ['rollback'] as const : [])] as const)('carries earlier attempts through claim retakes and %s', async (finish) => {
+    const { app, database, uploadSessionId, storage, key, move, complete, put, readSession, updateSession, objects } = fixture;
     const keys: string[] = [];
     const failedStats = failStitchStats(fixture, (key) => { keys.push(key); });
     const remove = storage.deleteObject.bind(storage);
@@ -179,19 +174,34 @@ describe('cleanup of proxy stitches across buckets', () => {
     const first = (await readSession())!;
     expect(previousStitchKeys(first, first.completionClaim!)).toEqual([key]);
     expect(first.completionStitchBuckets).toMatchObject({ plain: { nonce: first.completionClaim!.split(' ')[1], target: firstBucket } });
-    move(retryBucket);
-    await put(retryBucket, `${key}.part1`);
+    const retakeBucket = finish === 'rollback' ? firstBucket : retryBucket;
+    if (finish === 'rollback') await updateSession({ completionStitchBuckets: null });
+    move(retakeBucket);
+    await put(retakeBucket, `${key}.part1`);
     await expect(complete()).rejects.toThrow();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(key);
     const retaken = (await readSession())!;
-    expect(previousStitchKeys(retaken, retaken.completionClaim!)).toEqual(keys);
+    expect(previousStitchKeys(retaken, retaken.completionClaim!)).toEqual([keys[1]]);
     expect(retaken.completionStitchBuckets).toMatchObject({
-      plain: { target: firstBucket }, retakes: { [retaken.completionClaim!.split(' ')[1]]: retryBucket },
+      plain: { nonce: first.completionClaim!.split(' ')[1] }, retakes: { [retaken.completionClaim!.split(' ')[1]]: retakeBucket },
     });
-    move(currentBucket);
-
     failedStats.mockRestore();
+    if (finish === 'rollback') {
+      expect(retaken.completionStitchBuckets!.plain!.target).toBeUndefined();
+      const { createFileFn: createPreviousFileFn } = await import(/* @vite-ignore */ previousServer!) as typeof import('../index.js');
+      const old = createPreviousFileFn({ database, storage, policies: [{ ...DOCS_POLICY, storageTarget: firstBucket }] });
+      const { version } = await old.services.files.importObject({
+        ...owner, tenantId: null, policy: name, storageKey: key, fileName: 'imported.txt', mimeType: 'text/plain', size: body.length,
+      });
+      blocked = false;
+      await old.services.uploads.abortSession(uploadSessionId, owner);
+      expect(await objects(firstBucket)).toContain(version.storageKey);
+      expect(await objects(firstBucket)).not.toContain(keys[1]);
+      return;
+    }
+    expect(retaken.completionStitchBuckets!.plain!.target).toBe(firstBucket);
+    move(currentBucket);
     if (finish === 'abort') {
       blocked = false;
       deleted.mockClear();
@@ -217,7 +227,7 @@ describe('cleanup of proxy stitches across buckets', () => {
           unusedKeyTargets: { [keys[0]]: firstBucket, [keys[1]]: retryBucket },
         });
         expect(session.completionPublication!.unusedKeys).toHaveLength(2);
-        expect(previousStitchKeys(session, session.completionClaim!)).toEqual([...keys, session.completionPublication!.storageKey]);
+        expect(previousStitchKeys(session, session.completionClaim!)).toEqual([session.completionPublication!.storageKey, keys[1]]);
         expect(session.completionClaim).toMatch(/^\S+\/\S+ /);
         blocked = false;
         deleted.mockClear();
@@ -384,13 +394,10 @@ describe('cleanup of proxy stitches across buckets', () => {
     const session = (await readSession())!;
     const oldNonce = 'test-old-retry';
     const claim = previousClaim(session, oldNonce);
-    const oldStitch = previousAttemptStorageKey(session, claim);
-    expect(previousStitchKeys(session, claim)).toEqual([oldStitch, stitchedKeys[1]]);
+    const [oldStitch, ...oldHistory] = previousStitchKeys(session, claim);
+    expect(oldHistory).toEqual([stitchedKeys[1]]);
     // 0.8.4 includes the predecessor and the plain key in the publication.
-    const unusedKeys = [...new Set([
-      ...previousStitchKeys(session, claim).slice(1), session.storageKey,
-      previousAttemptStorageKey(session, session.completionClaim!),
-    ])];
+    const unusedKeys = [...oldHistory, session.storageKey];
     await updateSession(state === 'pending' ? { completionClaim: claim } : {
       status: state === 'deleted' ? 'publishing' : 'completed',
       completionClaim: claim,
