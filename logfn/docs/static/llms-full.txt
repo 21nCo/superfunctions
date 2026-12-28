@@ -365,7 +365,8 @@ The rules are shared with the Python package `logfn` (0.1.0 and later) through
 whenever `logfn/python` is present the TypeScript suite checks that its copy
 matches byte for byte. Rules JSON cannot express (dates, plain-data output
 for subclassed or proxied arrays, lists and tuples, own `toJSON` functions)
-are covered by each runtime's own tests.
+are covered by each runtime's own tests. The `trusted` field and
+`trustedAllowlist` exist only in the JavaScript package.
 
 ---
 
