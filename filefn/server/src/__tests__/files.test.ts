@@ -751,6 +751,12 @@ describe('@filefn/server files', () => {
         },
       );
 
+      const version = await db.findOne<any>({
+        model: 'fileVersions',
+        namespace: 'filefn',
+        where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+      });
+
       await db.create({
         model: 'fileArtifacts',
         namespace: 'filefn',
@@ -764,6 +770,7 @@ describe('@filefn/server files', () => {
           size: 1024,
           metadata: {},
           createdAt: '2026-03-22T00:00:00.000Z',
+          generationId: version.generationId,
         },
       });
 

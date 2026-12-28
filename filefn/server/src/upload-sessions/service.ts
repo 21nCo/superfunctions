@@ -14,7 +14,7 @@ import {
 import type { FileFnEventEmitter } from '../events.js';
 import { redactSecrets, type Logger } from '../observability/logger.js';
 import type { DeduplicationService } from '../dedup/service.js';
-import type { ProcessingService } from '../processing/service.js';
+import { triggerStoredProcessing, type ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
 import { createHash, randomBytes } from 'crypto';
 import { generateClaimNonce, generateFileFnId, generateFileGenerationId, isUploadKey, matchesFileGeneration, stitchKey } from '../ids.js';
@@ -22,7 +22,7 @@ import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isDuplicateKeyError } from '../files/import.js';
-import { isVersionOfFile } from '../files/versions.js';
+import { fileVersionGeneration, hasSameGeneration, isVersionOfFile } from '../files/versions.js';
 import { isAnonymousContext } from '../authz/ownership.js';
 import { findImportedKeys, findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
 import {
@@ -58,7 +58,8 @@ export interface UploadSessionServiceConfig {
   quota?: QuotaProvider;
   dedup?: DeduplicationService;
   fileWriteChecker?: FileWriteAuthChecker;
-  processingService?: ProcessingService;
+  /** A whole service, or only its `triggerProcessing`, which each completed upload calls. */
+  processingService?: ProcessingService | Pick<ProcessingService, 'triggerProcessing'>;
   namespace?: string;
   defaultChunkSizeBytes?: number;
   uploadSessionTtlSeconds?: number;
@@ -243,7 +244,7 @@ interface StoredFile {
 }
 
 type PublishOutcome =
-  | { kind: 'completed'; versionId: string; storageKey: string; quotaAccount: QuotaAccount }
+  | { kind: 'completed'; versionId: string; storageKey: string; quotaAccount: QuotaAccount; generation: ReturnType<typeof fileVersionGeneration> | null }
   | { kind: 'refused'; session: UploadSession }
   | { kind: 'other'; current: UploadSession | null };
 
@@ -2033,13 +2034,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // completes it is told by a token of its own. The version's object is
       // read first: nothing may fail between completing the session and its
       // effects.
-      const storageKey = (await findOwnVersion())?.storageKey || publication.storageKey;
+      const ownVersion = await findOwnVersion();
+      const storageKey = ownVersion?.storageKey || publication.storageKey;
       // The account the completion charges, fixed now from the published
       // file's owner (the session owner when this upload created it), so the
       // charge never depends on a later lookup the file may be deleted under.
       const quotaAccount: QuotaAccount = published?.ownerId
         ? quotaAccountOf(published.ownerId, published.tenantId)
         : sessionQuotaAccount(session);
+      const generation = published && ownVersion?.fileId === fileId &&
+        hasSameGeneration(ownVersion, published)
+        ? fileVersionGeneration(published, ownVersion)
+        : null;
       const finishedBy = randomBytes(6).toString('hex');
       const finished = await updateSessionIf(
         uploadSessionId,
@@ -2047,7 +2053,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         { status: 'completed', completionVersionId: versionId, completionPublication: { ...publication, finishedBy } },
         (row) => row.status === 'completed' && row.completionPublication?.finishedBy === finishedBy,
       );
-      if (finished.applied) return { kind: 'completed', versionId, storageKey, quotaAccount };
+      if (finished.applied) return { kind: 'completed', versionId, storageKey, quotaAccount, generation };
       if (finished.current?.status !== 'publishing') return { kind: 'other', current: finished.current };
       session = finished.current;
     }
@@ -2092,7 +2098,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       if (cleanUp) await deleteRefusedUploads(outcome.session, completionCleanup);
       throw errors.forbidden({ fileId, operation: 'replace' });
     }
-    await finishCompletedSession(session, fileId, publication, outcome.storageKey, outcome.quotaAccount, ctx, cleanUp, completionCleanup);
+    await finishCompletedSession(session, fileId, publication, outcome.storageKey, outcome.quotaAccount, outcome.generation, ctx, cleanUp, completionCleanup);
     return { uploadSessionId: session.uploadSessionId, fileId, versionId: outcome.versionId };
   }
 
@@ -2139,6 +2145,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     publication: CompletionPublication,
     storageKey: string,
     quotaAccount: QuotaAccount,
+    generation: ReturnType<typeof fileVersionGeneration> | null,
     ctx: FileProviderContext,
     cleanUp: boolean,
     completionCleanup: CleanupTarget | undefined,
@@ -2189,7 +2196,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
 
     if (processingService) {
-      await processingService.triggerProcessing({
+      await triggerStoredProcessing(processingService, {
         fileId,
         versionId,
         storageKey,
@@ -2197,7 +2204,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         size: session.size,
         fileName: session.fileName,
         tenantId: session.tenantId || undefined,
-      }, ctx);
+      }, ctx, generation);
     }
   }
 
