@@ -890,6 +890,82 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(warn.mock.calls).toEqual(kept);
   });
 
+  it('keeps another upload’s object whose custom key continues this upload’s key like a stitch', async () => {
+    const { app, database, key, uploadSessionId, put, updateSession, readSession, objects, warn } = fixture;
+    app.definePolicy(name, {
+      ...policy, storageTarget: firstBucket, storagePath: ({ versionId }) => stitchKey(key, versionId),
+    });
+    const otherId = await stage(app);
+    const other = (await database.findOne<UploadSession>({
+      model: 'uploadSessions', namespace: 'filefn', where: [{ field: 'uploadSessionId', operator: 'eq', value: otherId }],
+    }))!;
+    expect(other.storageKey.startsWith(stitchKey(key, 'ver_'))).toBe(true);
+    const foreign = `${other.storageKey}.part1`;
+    const retry = stitchKey(key, 'test-retry');
+    await put(firstBucket, retry);
+    const unusedKeys = [foreign, retry];
+    await updateSession({
+      status: 'completed',
+      completionClaim: 'file-deleted',
+      completionPublication: {
+        versionId: 'test-version', storageKey: stitchKey(key, 'test-published'), checksumSha256Base64: null,
+        baseVersionId: null, unusedKeys, unusedKeyTargets: { [foreign]: firstBucket, [retry]: firstBucket },
+      },
+    });
+    await database.deleteMany({
+      model: 'uploadParts', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+    });
+
+    await app.cleanupExpiredSessions();
+
+    expect(await objects(firstBucket)).toContain(foreign);
+    expect(await objects(firstBucket)).not.toContain(retry);
+    expect(await readSession()).toMatchObject({ completionPublication: { unusedKeys: [foreign] } });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not confirmed as this upload'), { uploadSessionId, keptKeys: 1 });
+  });
+
+  it.each(['file-deleted', null])('keeps another upload’s part while it cleans up a completed upload with part rows (claim: %s)', async (completionClaim) => {
+    const { app, database, storage, key, uploadSessionId, put, updateSession, readSession, objects, warn } = fixture;
+    const partRows = async () => (await database.findMany<{ uploadSessionId: string }>({
+      model: 'uploadParts', namespace: 'filefn', where: [],
+    })).map((row) => row.uploadSessionId);
+    const known = new Set(await objects(firstBucket));
+    const otherId = await stage(app);
+    const [foreign] = (await objects(firstBucket)).filter((object) => !known.has(object));
+    const own = [key, stitchKey(key, 'test-retry')];
+    for (const saved of own) await put(firstBucket, saved);
+    await updateSession({
+      status: 'completed', completionClaim, completionPublication: {
+        versionId: 'test-version', storageKey: stitchKey(key, 'test-published'), checksumSha256Base64: null, baseVersionId: null,
+        unusedKeys: [...own, foreign], unusedKeyTargets: Object.fromEntries([...own, foreign].map((saved) => [saved, firstBucket])),
+      },
+    });
+    expect((await partRows()).sort()).toEqual([uploadSessionId, otherId].sort());
+    const deleted = vi.spyOn(storage, 'deleteObject');
+    const updates = vi.spyOn(database, 'updateMany');
+    warn.mockClear();
+
+    await app.cleanupExpiredSessions();
+    expect(await objects(firstBucket)).toEqual([foreign]);
+    expect(await partRows()).toEqual([otherId]);
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('not confirmed as this upload'), { uploadSessionId, keptKeys: 1 }]]);
+
+    // A deleted file's record still lists the upload's own keys, which the
+    // second sweep retires. Nothing is left to do for the kept key.
+    await app.cleanupExpiredSessions();
+    expect(deleted.mock.calls.map(([input]) => input.key)).not.toContain(foreign);
+    expect(updates).toHaveBeenCalledTimes(completionClaim ? 1 : 0);
+    const after = await readSession();
+    expect(after!.completionPublication!.unusedKeys).toEqual(completionClaim ? [foreign] : [...own, foreign]);
+    for (const spy of [deleted, updates]) spy.mockClear();
+    await app.cleanupExpiredSessions();
+    expect(deleted).not.toHaveBeenCalled();
+    expect(updates).not.toHaveBeenCalled();
+    expect(await readSession()).toEqual(after);
+    expect(await objects(firstBucket)).toEqual([foreign]);
+  });
+
   it('resumes the bounded legacy key scan past unreadable sessions on the next sweep', async () => {
     const { database, storage, readSession } = fixture;
     const { id: _id, ...session } = (await readSession())! as UploadSession & { id: string };
