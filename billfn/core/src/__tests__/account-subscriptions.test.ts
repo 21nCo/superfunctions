@@ -160,6 +160,26 @@ function pauseSubscriptionWrite(db: ReturnType<typeof setup>['db'], status: Bill
   return pause;
 }
 
+/** Makes BillFn's reads of the billing events or its writes of a subscription's facts fail until the returned call. */
+function breakBillingEvents(db: ReturnType<typeof setup>['db'], failing: 'read' | 'written', failure: Error) {
+  const { findOne, create } = { findOne: db.findOne.bind(db), create: db.create.bind(db) };
+  const spy = failing === 'read'
+    ? vi.spyOn(db, 'findOne').mockImplementation(async (args) => {
+        if (args.model === 'billingEvents') throw failure;
+        return findOne(args);
+      })
+    : vi.spyOn(db, 'create').mockImplementation(async (args) => {
+        if (String((args.data as { type?: unknown }).type).endsWith('.attested')) throw failure;
+        return create(args);
+      });
+  return () => spy.mockRestore();
+}
+
+function expectNoPrice(authorized: BillFnRefundAuthorizationInput | undefined, { providerChargeId }: BillFnSubscription) {
+  expect(authorized).toMatchObject({ providerChargeId, currency: 'USD' });
+  for (const field of ['planKey', 'priceId', 'priceKind', 'interval', 'purchasedAt']) expect(authorized).not.toHaveProperty(field);
+}
+
 describe('account subscriptions', () => {
   it('lists every accepted purchase by most recent change and exposes only the summary fields', async () => {
     const { checkout, verify, list, setTime, billfn, config, month } = setup();
@@ -373,21 +393,12 @@ describe('account subscriptions', () => {
       .filter(({ type }) => type.endsWith('.attested')).length;
     const before = await attested();
     const failure = new Error(`billing events cannot be ${failing}`);
-    const { findOne, create } = { findOne: db.findOne.bind(db), create: db.create.bind(db) };
-    const spies = failing === 'read'
-      ? [vi.spyOn(db, 'findOne').mockImplementation(async (args) => {
-          if (args.model === 'billingEvents') throw failure;
-          return findOne(args);
-        })]
-      : [vi.spyOn(db, 'create').mockImplementation(async (args) => {
-          if (String((args.data as { type?: unknown }).type).endsWith('.attested')) throw failure;
-          return create(args);
-        })];
+    const repair = breakBillingEvents(db, failing, failure);
     setTime(second);
     await expect(event(waiting, 'event-paid', second, {})).rejects.toThrow(failure);
     await event(paid, 'event-ended', third, { subscriptionStatus: status, paymentConfirmed: true });
     await event(waiting, 'event-ended-unpaid', third, { subscriptionStatus: status, paymentConfirmed: true });
-    for (const spy of spies) spy.mockRestore();
+    repair();
     expect(await billfn.getEntitlements(subject)).toMatchObject({ data: { entitlements: { status: 'inactive' } } });
     const entries = await list();
     expect(entries.map((entry) => entry.status)).toEqual([status, status]);
@@ -637,12 +648,84 @@ describe('account subscriptions', () => {
     setTime(second);
     await event(purchase, 'event-plan-changed', second, {}, 'price-plus');
     expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
-    const authorized = authorize.mock.lastCall?.[0];
-    expect(authorized).toMatchObject({ providerChargeId: purchase.providerChargeId });
-    for (const field of ['planKey', 'priceId', 'priceKind', 'interval', 'purchasedAt']) expect(authorized).not.toHaveProperty(field);
+    expectNoPrice(authorize.mock.lastCall?.[0], purchase);
   });
 
-  it('ignores a charge price that provider or checkout metadata planted before this version', async () => {
+  it.each([
+    ['written', 'expired'], ['written', 'canceled'], ['read', 'expired']
+  ] as const)('names no price for a charge when billing events cannot be %s while an %s notice names another plan', async (failing, status) => {
+    const { db, billfn, checkout, verify, event, refund, list, setTime, authorize, sellPlus } = setup();
+    const purchase = await verify(await checkout());
+    sellPlus();
+    setTime(second);
+    const repair = breakBillingEvents(db, failing, new Error(`billing events cannot be ${failing}`));
+    await event(purchase, 'event-ended', second, { subscriptionStatus: status }, 'price-plus');
+    repair();
+    expect(await list()).toMatchObject([{ status, priceId: 'price-plus' }]);
+    expect(await billfn.getEntitlements(subject)).toMatchObject({ data: { entitlements: { status: 'inactive' } } });
+    const partial = { providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 } as const;
+    expect((await refund(partial)).status).toBe(200);
+    expectNoPrice(authorize.mock.lastCall?.[0], purchase);
+    // Later writes that can record it again, with this price and with the first one, leave it unknown.
+    for (const [index, priceId] of ['price-plus', 'price-monthly'].entries()) {
+      setTime([third, fourth][index]);
+      await event(purchase, `event-later-${index}`, [third, fourth][index], {}, priceId);
+      expect((await refund(partial)).status).toBe(200);
+      expectNoPrice(authorize.mock.lastCall?.[0], purchase);
+    }
+  });
+
+  it.each(['written', 'read'] as const)('keeps the known price of a charge when billing events cannot be %s while an expiry names another plan', async (failing) => {
+    const { db, checkout, verify, event, refund, list, setTime, authorize, sellPlus } = setup();
+    const purchase = await verify(await checkout('year'));
+    await sellPlus()(purchase);
+    setTime(second);
+    const repair = breakBillingEvents(db, failing, new Error(`billing events cannot be ${failing}`));
+    await event(purchase, 'event-expired', second, { subscriptionStatus: 'expired' }, 'price-monthly');
+    repair();
+    expect(await list()).toMatchObject([{ status: 'expired', priceId: 'price-monthly' }]);
+    expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
+    expect(authorize.mock.lastCall?.[0]).toMatchObject({ planKey: 'pro', priceId: 'price-yearly', priceKind: 'one_time', interval: 'year' });
+  });
+
+  it('names no price for a charge whose stored price lost its proof, also after later plan changes', async () => {
+    const { db, checkout, verify, event, refund, setTime, authorize, sellPlus } = setup();
+    const purchase = await verify(await checkout());
+    const changeToPlus = sellPlus();
+    await changeToPlus(purchase);
+    await db.deleteMany({
+      model: 'billingEvents', where: [{ field: 'type', operator: 'eq', value: 'billfn.charge_price.attested' }], namespace: 'billfn'
+    });
+    const refundNamesNoPrice = async () => {
+      expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
+      expectNoPrice(authorize.mock.lastCall?.[0], purchase);
+    };
+    await refundNamesNoPrice();
+    setTime(second);
+    await event(purchase, 'event-changed-back', second, {}, 'price-monthly');
+    await refundNamesNoPrice();
+    setTime(third);
+    await changeToPlus(purchase);
+    await refundNamesNoPrice();
+  });
+
+  it('names the price of a purchase that an earlier version stored without a charge price', async () => {
+    const { db, checkout, verify, event, refund, setTime, authorize } = setup();
+    const purchase = await verify(await checkout());
+    await db.update<BillFnSubscription>({
+      model: 'subscriptions', where: [{ field: 'id', operator: 'eq', value: purchase.id }], data: { metadata: {} }, namespace: 'billfn'
+    });
+    const refundNamesPrice = async () => {
+      expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
+      expect(authorize.mock.lastCall?.[0]).toMatchObject({ planKey: 'pro', priceId: 'price-monthly', priceKind: 'subscription', interval: 'month' });
+    };
+    await refundNamesPrice();
+    setTime(second);
+    await event(purchase, 'event-updated', second, {});
+    await refundNamesPrice();
+  });
+
+  it('names no price for a charge whose stored price provider or checkout metadata planted before this version', async () => {
     const { db, checkout, verify, refund, authorize } = setup();
     const purchase = await verify(await checkout());
     await db.update<BillFnSubscription>({
@@ -655,7 +738,7 @@ describe('account subscriptions', () => {
       }
     });
     expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
-    expect(authorize.mock.lastCall?.[0]).toMatchObject({ planKey: 'pro', priceId: 'price-monthly' });
+    expectNoPrice(authorize.mock.lastCall?.[0], purchase);
   });
 
   it('reauthorizes a keyed refund against its reserved purchase before admission and after it is abandoned', async () => {

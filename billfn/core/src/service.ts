@@ -4699,9 +4699,14 @@ async function applyVerificationState(
     const providerChargeId = (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId;
     const priceKind = previousKind ?? input.price?.kind;
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
+    const storedChargePrice = baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY];
+    // A charge kept through a price change that cannot be recorded has no known price, unless one is stored for it.
+    const losesChargePrice = providerChargeId && baseSubscription?.providerChargeId === providerChargeId &&
+      (baseSubscription.planKey !== planKey || baseSubscription.priceId !== priceId) &&
+      asRecord(storedChargePrice)?.providerChargeId !== providerChargeId;
     const keptFacts = {
       [PURCHASED_AT_METADATA_KEY]: baseSubscription?.metadata?.[PURCHASED_AT_METADATA_KEY],
-      [CHARGE_PRICE_METADATA_KEY]: baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY]
+      [CHARGE_PRICE_METADATA_KEY]: losesChargePrice ? { providerChargeId } : storedChargePrice
     };
     const facts = await unlessAccessEnds(input.state, async () => {
       const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
@@ -4711,7 +4716,7 @@ async function applyVerificationState(
       if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
         await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, [purchasedAt], writeTime);
       }
-      if (chargePrice && chargePrice !== keptFacts[CHARGE_PRICE_METADATA_KEY]) {
+      if (chargePrice && chargePrice !== storedChargePrice) {
         await attestSubscriptionFact(deps, row, CHARGE_PRICE_ATTESTATION, chargePriceFacts(chargePrice), writeTime);
       }
       return {
@@ -4941,11 +4946,13 @@ function chargePriceFacts({ providerChargeId, planKey, priceId, priceKind }: Cha
   return [providerChargeId, planKey, priceId, priceKind];
 }
 
-/** The stored price of the subscription's current charge; undefined while the subscription's own price is the one it paid. */
+/** The stored price of the subscription's current charge, unknown without its proof; undefined while the charge paid the subscription's own. */
 async function readChargePrice(deps: ServiceDeps, subscription: BillFnSubscription) {
   const stored = asRecord(subscription.metadata?.[CHARGE_PRICE_METADATA_KEY]) as ChargePrice | null;
   if (!stored || !subscription.providerChargeId || stored.providerChargeId !== subscription.providerChargeId) return undefined;
-  return await isSubscriptionFactAttested(deps, subscription, CHARGE_PRICE_ATTESTATION, chargePriceFacts(stored)) ? stored : undefined;
+  return await isSubscriptionFactAttested(deps, subscription, CHARGE_PRICE_ATTESTATION, chargePriceFacts(stored))
+    ? stored
+    : { providerChargeId: stored.providerChargeId };
 }
 
 /**
