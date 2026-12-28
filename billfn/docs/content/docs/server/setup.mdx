@@ -646,9 +646,9 @@ const billfn = createBillFn({
 
 ## Billing Account IDs
 
-BillFn compares billing account IDs exactly, character for character: `acme`, `ACME` and `acme ` are three IDs. Give the `billingAccounts.id` and `billingAccountId` columns a text type and collation that compare the same way and return the text unchanged. PostgreSQL `text` and SQLite, including D1, do so by default. MySQL's default collations ignore case and accents, and some ignore trailing spaces; use a binary collation such as `utf8mb4_0900_bin` there.
+BillFn compares billing account IDs exactly, character for character: `acme`, `ACME` and `acme ` are three IDs. Give every text column of the BillFn tables a type and collation that compare the same way and return the text unchanged. One column is not enough: `billingAccountId` and the `id` of other tables hold the account ID too. PostgreSQL `text` and SQLite, including D1, do so by default. MySQL's default collations ignore case and accents, and some ignore trailing spaces; use a binary collation such as `utf8mb4_0900_bin` there.
 
-If the database finds an account under another spelling, BillFn treats that account as not found. A call that would create the missing account, such as `createCheckout`, `reserveUsage` or `recordUsage`, throws `BILLFN_CONFLICT` and writes nothing. The second account then cannot be created until the column compares exactly.
+If the database finds an account under another spelling, BillFn treats that account as not found. A call that would create the missing account, such as `createCheckout`, `reserveUsage` or `recordUsage`, throws `BILLFN_CONFLICT` and writes nothing. The second account then cannot be created until all these columns compare exactly, so change them together.
 
 ## Subject Precedence
 

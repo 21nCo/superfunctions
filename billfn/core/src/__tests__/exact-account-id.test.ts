@@ -192,6 +192,19 @@ describe.each(SPELLINGS)('a database that finds an account by %s', (_name, lookA
     expect(env.asked).toHaveBeenCalledTimes(1);
   });
 
+  it('lists the events of an account behind newer ones of the look-alike', async () => {
+    const env = await setup();
+    const list = (limit?: number, billfn = env.billfn) => billfn.services.events.list({ billingAccountId: idOf(OWNER), limit });
+    const own = await list(undefined, env.exact);
+    for (const id of ['event-one', 'event-two', 'event-three']) {
+      await env.database.create({
+        model: 'lifecycleEvents', data: { ...own[0], id, billingAccountId: idOf(lookAlike), createdAt: '2026-11-16T00:00:00.000Z' }, namespace
+      });
+    }
+    expect(own.length).toBeGreaterThan(2);
+    for (const limit of [1, 2, undefined]) expect(await list(limit)).toEqual(own.slice(0, limit));
+  });
+
   it('stores a provider event that names the look-alike account as unlinked', async () => {
     const env = await setup();
     const { subscriptions } = await env.rows();
@@ -228,9 +241,13 @@ describe.each(SPELLINGS)('a database that finds an account by %s', (_name, lookA
 it('makes the same store calls as before on a database that compares exactly', async () => {
   const { server, database } = await setup();
   let calls = 0;
-  const counting = Object.fromEntries(['findOne', 'findMany', 'create', 'update', 'updateMany', 'transaction'].map((name) =>
-    [name, (...args: unknown[]) => { calls += 1; return (database as any)[name](...args); }]));
-  const billfn = server({ ...database, ...counting } as Adapter);
+  const counting = (db: any): Adapter => ({
+    ...db,
+    ...Object.fromEntries(['findOne', 'findMany', 'create', 'update', 'updateMany'].map((name) =>
+      [name, (...args: unknown[]) => { calls += 1; return db[name](...args); }])),
+    transaction: (run: (tx: Adapter) => unknown) => { calls += 1; return db.transaction((tx: unknown) => run(counting(tx))); }
+  });
+  const billfn = server(counting(database));
   const subject = { principalId: OWNER };
   const count = async (call: () => Promise<unknown>) => { calls = 0; await call(); return calls; };
   let reservationId = '';
@@ -245,9 +262,11 @@ it('makes the same store calls as before on a database that compares exactly', a
     checkQuota: await count(() => billfn.quotaProvider.checkQuota({ ...subject, requestedBytes: 1 })),
     legacyRecord: await count(() => billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 })),
     getEntitlements: await count(() => billfn.getEntitlements(subject)),
-    isActive: await count(() => billfn.subscriptionProvider.isActive(subject))
+    isActive: await count(() => billfn.subscriptionProvider.isActive(subject)),
+    listEvents: await count(() => billfn.services.events.list({ billingAccountId: idOf(OWNER) })),
+    listOneEvent: await count(() => billfn.services.events.list({ billingAccountId: idOf(OWNER), limit: 1 }))
   }).toEqual({
     getUsageQuota: 6, reserveUsage: 14, commitUsage: 8, recordUsage: 8, newAccount: 7,
-    checkQuota: 5, legacyRecord: 3, getEntitlements: 4, isActive: 2
+    checkQuota: 5, legacyRecord: 6, getEntitlements: 4, isActive: 2, listEvents: 1, listOneEvent: 1
   });
 });
