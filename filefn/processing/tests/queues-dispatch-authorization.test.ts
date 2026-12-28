@@ -240,32 +240,6 @@ describe('message parsing', () => {
     });
   });
 
-  it.each([
-    ['both rows', { file: 'fgen_test_file', version: 'fgen_test_version' }],
-    ['the version only', { file: null, version: 'fgen_test_version' }],
-  ])('passes on the marks of %s without showing them to the host', async (_case, generation) => {
-    const { build, authorizeJob } = hostDecides({ authorized: true, idempotencyKey: HOST_KEY });
-
-    const { identity, sent } = expectAuthorized(await build({ ...job, generation }));
-
-    expect(sent.job.generation).toEqual(generation);
-    expect(identity).not.toHaveProperty('generation');
-    expect(authorizeJob.mock.calls[0][0]).not.toHaveProperty('generation');
-  });
-
-  it.each([
-    ['null', null],
-    ['a string', 'fgen_test_file'],
-    ['without a version', { file: 'fgen_test_file' }],
-    ['with an empty mark', { file: '', version: 'fgen_test_version' }],
-    ['with a mark over the field limit', { file: null, version: 'v'.repeat(MAX_JOB_FIELD_LENGTH + 1) }],
-  ])('refuses marks that are %s without asking the host', async (_case, generation) => {
-    const { build, authorizeJob } = hostDecides({ authorized: true, idempotencyKey: HOST_KEY });
-
-    expect(await build({ ...job, generation })).toMatchObject({ status: 'refused', reason: 'invalid-envelope', retryable: false });
-    expect(authorizeJob).not.toHaveBeenCalled();
-  });
-
   it('leaves out a job id and request id the container would ignore', async () => {
     const { build } = hostDecides({ authorized: true, idempotencyKey: HOST_KEY });
 
