@@ -20,7 +20,7 @@
   ],
   "scripts": {
     "prebuild": "npm run build:deps",
-    "build": "tsc",
+    "build": "tsc && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
     "build:deps": "node ../../scripts/build-outside-turbo.mjs --filter=@superfunctions/cli^... --filter=authfn",
     "pretest": "npm run build:deps",
     "test": "vitest",
