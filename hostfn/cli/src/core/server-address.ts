@@ -50,10 +50,5 @@ export function parseSSHConnection(connectionString: string): ServerAddress {
 /** The connection string for an address, as parseSSHConnection reads it */
 export function formatSSHConnection({ username, host, port }: ServerAddress): string {
   const suffix = port === undefined || port === DEFAULT_SSH_PORT ? '' : `:${port}`;
-  return `${username}@${bracketIPv6(host)}${suffix}`;
-}
-
-/** Put an IPv6 address in brackets, as rsync and connection strings need it */
-export function bracketIPv6(host: string): string {
-  return host.includes(':') ? `[${host}]` : host;
+  return `${username}@${host.includes(':') ? `[${host}]` : host}${suffix}`;
 }

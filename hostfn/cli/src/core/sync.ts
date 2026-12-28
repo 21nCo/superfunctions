@@ -3,11 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { knownHostLine } from './known-hosts.js';
-import { bracketIPv6 } from './server-address.js';
 import type { VerifiedServer } from './server-identity.js';
 
-/** The name the verified key is filed under for rsync's ssh */
-const HOST_KEY_ALIAS = 'hostfn-verified-server';
+/** Stands in for the server where its own name or address cannot be used */
+const SERVER_NAME = 'hostfn-verified-server';
 
 export interface SyncOptions {
   exclude?: string[];
@@ -50,7 +49,9 @@ export class FileSync {
    * hold on HostFn's own connection, whatever the user's ssh config says.
    */
   private static sshCommand(server: VerifiedServer, directory: string): string {
-    writeFileSync(join(directory, 'known_hosts'), `${knownHostLine(HOST_KEY_ALIAS, server.hostKey)}\n`, { mode: 0o600 });
+    const isIPv6 = server.host.includes(':');
+    const hostKeyAlias = isIPv6 ? server.host : SERVER_NAME;
+    writeFileSync(join(directory, 'known_hosts'), `${knownHostLine(hostKeyAlias, server.hostKey)}\n`, { mode: 0o600 });
     const command = ['ssh', '-p', String(server.port)];
 
     // CI/CD mode: the key comes base64-encoded from the environment. Without it,
@@ -60,11 +61,20 @@ export class FileSync {
       command.push('-i', 'id');
     }
 
+    // ssh takes the first value it finds, so these win over the user's ssh config.
     for (const option of [
+      // Older versions of ssh do not know every option below. A list of names here
+      // would replace the user's own IgnoreUnknown, and ssh would then stop at their file.
+      'IgnoreUnknown=*',
       'StrictHostKeyChecking=yes',
       'UserKnownHostsFile=known_hosts',
       'GlobalKnownHostsFile=/dev/null',
-      `HostKeyAlias=${HOST_KEY_ALIAS}`,
+      'KnownHostsCommand=none',
+      `HostKeyAlias=${hostKeyAlias}`,
+      'NoHostAuthenticationForLocalhost=no',
+      'NoHostAuthenticationForProxyCommand=no',
+      // This way to connect trusts Kerberos instead of the server's key
+      'GSSAPIKeyExchange=no',
       'CheckHostIP=no',
       'VerifyHostKeyDNS=no',
       'UpdateHostKeys=no',
@@ -72,6 +82,8 @@ export class FileSync {
       'ControlMaster=no',
       'ControlPath=none',
       'BatchMode=yes',
+      // ssh reads a % here as the start of a placeholder
+      ...(isIPv6 ? [`HostName=${server.host.replace('%', '%%')}`] : []),
     ]) {
       command.push('-o', option);
     }
@@ -89,7 +101,8 @@ export class FileSync {
   ): Promise<void> {
     const args = this.buildBaseArgs(options);
     const source = resolve(localPath);
-    const destination = `${server.username}@${bracketIPv6(server.host)}:${remotePath}`;
+    // Not every rsync can read an IPv6 address, so ssh gets it instead (see sshCommand).
+    const destination = `${server.username}@${server.host.includes(':') ? SERVER_NAME : server.host}:${remotePath}`;
 
     // rsync runs in this private directory, so the ssh command can name the files
     // in it without quoting a path.

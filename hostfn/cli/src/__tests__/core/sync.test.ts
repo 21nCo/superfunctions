@@ -1,7 +1,10 @@
-import { existsSync, readFileSync } from 'fs';
+import { execFile, spawn } from 'child_process';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { promisify } from 'util';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { FileSync } from '../../core/sync.js';
+import { makeHome, makeKey, startServer, type TestHome, type TestKey, type TestServer } from './helpers.js';
 
 const { execaMock } = vi.hoisted(() => ({
   execaMock: vi.fn(),
@@ -79,6 +82,7 @@ describe('FileSync.sync', () => {
     expect(run.ssh).toContain('-o StrictHostKeyChecking=yes');
     expect(run.ssh).toContain('-o UserKnownHostsFile=known_hosts');
     expect(run.ssh).toContain('-o GlobalKnownHostsFile=/dev/null');
+    expect(run.ssh).toContain('-o GSSAPIKeyExchange=no');
     expect(run.ssh).not.toMatch(/StrictHostKeyChecking=no|UserKnownHostsFile=\/dev\/null/);
     expect(run.ssh.includes('-i id')).toBe(key !== '');
     const alias = run.ssh.match(/HostKeyAlias=(\S+)/)?.[1];
@@ -90,8 +94,130 @@ describe('FileSync.sync', () => {
     expect(existsSync(run.cwd)).toBe(false);
   });
 
-  it('puts an IPv6 address in brackets', async () => {
+  it('hands an IPv6 address to ssh, because not every rsync can read one', async () => {
     await FileSync.sync('/source', '/var/www/app', { username: 'test-user', host: '::1', port: 22, hostKey });
-    expect(run.args.at(-1)).toBe('test-user@[::1]:/var/www/app');
+    expect(run.args.at(-1)).toBe('test-user@hostfn-verified-server:/var/www/app');
+    expect(run.ssh).toContain('-o HostName=::1');
+    // The key is filed under the address itself, not under the name rsync sees
+    expect(run.ssh).toContain('-o HostKeyAlias=::1 ');
+    expect(run.knownHosts).toBe(`::1 ssh-ed25519 ${hostKey.toString('base64')}\n`);
+  });
+
+  it('names an IPv4 address or host name to rsync and leaves HostName to the user', async () => {
+    for (const host of ['192.0.2.1', 'host.example.test']) {
+      await FileSync.sync('/source', '/var/www/app', { username: 'test-user', host, port: 22, hostKey });
+      expect(run.args.at(-1)).toBe(`test-user@${host}:/var/www/app`);
+      expect(run.ssh).not.toContain('HostName=');
+    }
+  });
+});
+
+describe('the ssh of FileSync.sync with the user\'s own ssh settings', () => {
+  const run = promisify(execFile);
+  let home: TestHome;
+  let verified: TestKey;
+  let other: TestKey;
+  let server: TestServer;
+
+  beforeEach(() => {
+    home = makeHome();
+    verified = makeKey(home.path, 'verified');
+    other = makeKey(home.path, 'other');
+    vi.stubEnv('HOSTFN_SSH_KEY', readFileSync(join(home.path, 'verified')).toString('base64'));
+    vi.stubEnv('SSH_AUTH_SOCK', '');
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await server.close();
+    home.remove();
+  });
+
+  const configFile = () => join(home.path, 'config');
+
+  /** Run the real ssh as rsync would, with this file in place of ~/.ssh/config */
+  async function sync(config: string, host = '127.0.0.1') {
+    writeFileSync(configFile(), config);
+    execaMock.mockReset();
+    execaMock.mockImplementation(async (_command: string, args: string[], { cwd }: { cwd: string }) => {
+      const [ssh, ...options] = args[args.indexOf('-e') + 1].split(' ');
+      const destination = args.at(-1)!.replace(/:\/target$/, '');
+      await run(ssh, ['-F', configFile(), ...options, destination, 'test-command'], { cwd, timeout: 10_000 });
+      return { exitCode: 0 };
+    });
+    await FileSync.sync('/source', '/target', {
+      username: 'test-user', host, port: server.port, hostKey: Buffer.from(verified.line.split(' ')[1], 'base64'),
+    });
+  }
+
+  it.each<[string, () => string, string?]>([
+    ['KnownHostsCommand', () => 'KnownHostsCommand /bin/echo %H %t %K'],
+    ['known_hosts files', () => {
+      home.writeUserFile(`* ${other.line}\n`);
+      return `StrictHostKeyChecking no\nHostKeyAlias other\nUserKnownHostsFile ${home.userFile}\nGlobalKnownHostsFile ${home.userFile}`;
+    }],
+    ['VerifyHostKeyDNS', () => 'VerifyHostKeyDNS yes'],
+    ['NoHostAuthenticationForLocalhost', () => 'NoHostAuthenticationForLocalhost yes'],
+    ['NoHostAuthenticationForProxyCommand', () =>
+      'IgnoreUnknown NoHostAuthenticationForProxyCommand\nNoHostAuthenticationForProxyCommand yes\n' +
+      'ProxyCommand /usr/bin/nc 127.0.0.1 %p'],
+    ['HostName', () => 'HostName 127.0.0.1', 'host.example.test'],
+  ])('refuses another server before the sign-in, whatever %s says', async (_name, config, host) => {
+    server = await startServer([other]);
+    await expect(sync(config(), host)).rejects.toThrow('Host key verification failed');
+    expect(server.signIns).toEqual([]);
+  });
+
+  it('does not use a shared connection to another server', async () => {
+    server = await startServer([other]);
+    const socket = join(home.path, 'shared');
+    const shared = spawn('ssh', [
+      '-F', '/dev/null', '-MN', '-S', socket, '-i', join(home.path, 'verified'), '-o', 'BatchMode=yes',
+      '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-p', String(server.port), 'test-user@127.0.0.1',
+    ], { stdio: 'ignore' });
+    const ended = new Promise(resolve => shared.on('exit', resolve));
+    try {
+      await vi.waitFor(() => expect(existsSync(socket)).toBe(true), 5_000);
+      await expect(sync(`ControlMaster auto\nControlPath ${socket}`)).rejects.toThrow('Host key verification failed');
+      expect(server.commands).toEqual([]);
+    } finally {
+      shared.kill();
+      await ended;
+    }
+  });
+
+  it('reaches the verified server with settings that this ssh does not know', async () => {
+    server = await startServer([verified]);
+    await sync('IgnoreUnknown TestSetting\nTestSetting yes\nHostKeyAlias other');
+    expect(server.commands).toEqual(['test-command']);
+  });
+
+  describe('at an IPv6 address', () => {
+    it.each([
+      ['another key of the same kind', () => other],
+      ['a kind of key that was not checked', () => makeKey(home.path, 'rsa', 'rsa')],
+    ])('refuses a server with %s before the sign-in', async (_name, key) => {
+      server = await startServer([key()], 0, '::1');
+      await expect(sync('', '::1')).rejects.toThrow('Host key verification failed');
+      expect(server.signIns).toEqual([]);
+    });
+
+    it.each(['hostfn-verified-server', '*'])('is not led elsewhere by the user\'s settings for %s', async name => {
+      server = await startServer([verified], 0, '::1');
+      const elsewhere = await startServer([other], server.port);
+      const settings = `Host ${name}\nHostName 127.0.0.1\nPort 1\nUser other\nHostKeyAlias other\n` +
+        'StrictHostKeyChecking no\nKnownHostsCommand /bin/echo %H %t %K\n';
+      try {
+        await sync(settings, '::1');
+        expect(server.commands).toEqual(['test-command']);
+
+        await expect(sync(`${settings}ProxyCommand /usr/bin/nc 127.0.0.1 ${server.port}\n`, '::1'))
+          .rejects.toThrow('Host key verification failed');
+        expect(server.commands).toEqual(['test-command']);
+        expect(elsewhere.signIns).toEqual([]);
+      } finally {
+        await elsewhere.close();
+      }
+    });
   });
 });

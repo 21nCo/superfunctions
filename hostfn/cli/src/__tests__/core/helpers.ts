@@ -30,12 +30,15 @@ export interface TestServer {
   port: number;
   /** Sign-in attempts the server saw, by method */
   signIns: string[];
+  /** Commands the server was given */
+  commands: string[];
   close(): Promise<void>;
 }
 
 /** A real SSH server on this machine that accepts any sign-in and counts them. */
 export async function startServer(keys: TestKey[], port = 0, host = '127.0.0.1'): Promise<TestServer> {
   const signIns: string[] = [];
+  const commands: string[] = [];
   const clients = new Set<{ end(): void }>();
   const server = new Server({ hostKeys: keys.map(key => key.privateKey) }, client => {
     clients.add(client);
@@ -45,11 +48,20 @@ export async function startServer(keys: TestKey[], port = 0, host = '127.0.0.1')
       signIns.push(context.method);
       context.accept();
     });
+    client.on('session', acceptSession => {
+      acceptSession().on('exec', (acceptCommand, _reject, { command }) => {
+        commands.push(command);
+        const stream = acceptCommand();
+        stream.exit(0);
+        stream.end();
+      });
+    });
   });
   await new Promise<void>(resolve => server.listen(port, host, resolve));
   return {
     port: (server.address() as AddressInfo).port,
     signIns,
+    commands,
     close: () => new Promise<void>(resolve => {
       server.close(() => resolve());
       clients.forEach(client => client.end());
