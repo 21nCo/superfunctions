@@ -449,7 +449,7 @@ describe('a reservation from a step of the host', () => {
   });
 
   /** Checks an owned key whose owner takes `milliseconds` to read again after the step; the hold ends after one second. */
-  async function checkWithSlowOwner(milliseconds: number, cache: boolean, keyExpiresAt?: Date) {
+  async function checkWithSlowOwner(milliseconds: number, cache: boolean, keyExpiresAt?: Date, changeMeanwhile?: Parameters<typeof updateApiKey>[3]) {
     vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
     const { config, root, issue, events } = await serve(
       () => ({ code: 'admitted', reservation: { id: 'test-hold', expiresAt: new Date(Date.now() + 1_000).toISOString() } }), cache
@@ -461,7 +461,10 @@ describe('a reservation from a step of the host', () => {
     let owners = 0;
     vi.spyOn(config.database, 'findOne').mockImplementation(async (query) => {
       const row = await find(query);
-      if (query.model === 'users' && (owners += 1) === 2) vi.advanceTimersByTime(milliseconds);
+      if (query.model === 'users' && (owners += 1) === 2) {
+        if (changeMeanwhile) await updateApiKey(config, OPERATOR, keyId, changeMeanwhile, { now });
+        vi.advanceTimersByTime(milliseconds);
+      }
       return row as never;
     });
     const answer = await verifyApiKey(config, root, secret, { now: () => new Date() }).catch((error: unknown) => error);
@@ -478,8 +481,12 @@ describe('a reservation from a step of the host', () => {
     });
   });
 
-  it('that expires together with the key leaves the answer expired', async () => {
-    expect(await checkWithSlowOwner(1_000, false, new Date(NOW.getTime() + 1_000))).toMatchObject({ answer: { code: 'expired' }, lastUsedAt: null });
+  it.each([false, true])('that expires together with the key leaves the answer expired (cache %s)', async (cache) => {
+    const expiry = new Date(NOW.getTime() + 1_000);
+    const expired = { answer: { code: 'expired' }, lastUsedAt: null };
+    expect(await checkWithSlowOwner(1_000, cache, expiry)).toMatchObject(expired);
+    // Also when that expiry was stored after the key was read.
+    expect(await checkWithSlowOwner(1_000, cache, undefined, { expiresAt: expiry })).toMatchObject(expired);
   });
 
   it.each([false, true])('costs no database call: a check that passes makes the same ones with and without it (cache %s)', async (cache) => {
