@@ -7,7 +7,7 @@ function openAIRetryAfter(headers: Headers): number | undefined {
   const milliseconds = Number(headers.get('retry-after-ms')?.trim() || NaN);
   const retryAfter = headers.get('retry-after')?.trim();
   let seconds = milliseconds / 1_000;
-  if (!Number.isFinite(seconds) && retryAfter) {
+  if ((!Number.isFinite(seconds) || seconds === 0) && retryAfter) {
     seconds = Number(retryAfter);
     if (!Number.isFinite(seconds)) seconds = (Date.parse(retryAfter) - Date.now()) / 1_000;
   }
@@ -33,10 +33,11 @@ export async function requestOpenAI<T>(request: (fetchImpl: typeof fetch) => Pro
   const connectionError = (cause: unknown) =>
     new LangFnError('OpenAI connection failed', { code: CONNECTION_ERROR, provider: 'openai', cause });
   let attempt = 0;
-  return retryAsync(async () => {
+  const result = await retryAsync<{ value: T } | { error: unknown }>(async () => {
     attempt += 1;
     // Each attempt has its own response state, including when callers share a provider.
     let response: Response | undefined;
+    let retryVetoed = false;
     const fetchImpl: typeof fetch = async (input, init) => {
       try {
         response = await globalThis.fetch(input, init);
@@ -46,7 +47,8 @@ export async function requestOpenAI<T>(request: (fetchImpl: typeof fetch) => Pro
         throw connectionError(cause);
       }
       const { status } = response;
-      if (attempt < MAX_ATTEMPTS && (status === 408 || status === 409 || status === 429 || (status >= 500 && status < 600))) {
+      retryVetoed = !response.ok && response.headers.get('x-should-retry') === 'false';
+      if (!retryVetoed && attempt < MAX_ATTEMPTS && (status === 408 || status === 409 || status === 429 || (status >= 500 && status < 600))) {
         // Retry from the headers. LangFn reads and classifies the final response as usual.
         void response.body?.cancel().catch(() => {});
         throw new RateLimitError(`Retrying OpenAI request after HTTP ${status}`, {
@@ -58,7 +60,7 @@ export async function requestOpenAI<T>(request: (fetchImpl: typeof fetch) => Pro
       return response;
     };
     try {
-      return await request(fetchImpl);
+      return { value: await request(fetchImpl) };
     } catch (cause) {
       let error = cause;
       // LangFn reads error bodies before classifying HTTP failures. Keep the status if that read fails.
@@ -72,10 +74,14 @@ export async function requestOpenAI<T>(request: (fetchImpl: typeof fetch) => Pro
       if (error instanceof LangFnError && typeof error.metadata.status === 'number') {
         Object.assign(error, { status: error.metadata.status });
       }
+      // A classified error may have a retryable code even when the provider vetoes a retry.
+      if (retryVetoed) return { error };
       throw error;
     }
   }, {
     maxAttempts: MAX_ATTEMPTS,
     retryOnCodes: ['PROVIDER_RATE_LIMIT', 'PROVIDER_TIMEOUT', CONNECTION_ERROR],
   });
+  if ('error' in result) throw result.error;
+  return result.value;
 }

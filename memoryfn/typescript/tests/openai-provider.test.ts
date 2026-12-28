@@ -272,6 +272,39 @@ describe('memoryfn OpenAI settings', () => {
     await check;
   });
 
+  it.each([408, 409, 429, 500])('surfaces the first HTTP %i when OpenAI vetoes retries', async (status) => {
+    const body = { error: { message: 'Do not retry this request' } };
+    const answer = () => Response.json(body, { status, headers: { 'x-should-retry': 'false' } });
+    createEmbedding.mockImplementation(answer);
+    createCompletion.mockImplementation(answer);
+    const memory = memoryWithOpenAI();
+    const results = await Promise.allSettled([
+      memory.search({ ...scope, q: 'Find a fact.' }),
+      memory.add({ ...scope, content: 'Extract a fact.' }),
+    ]);
+    const rejected = { status: 'rejected', reason: { status, metadata: { body } } };
+    expect(results).toMatchObject([rejected, rejected]);
+    expect(createEmbedding).toHaveBeenCalledTimes(1);
+    expect(createCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses Retry-After when retry-after-ms is zero', async () => {
+    vi.useFakeTimers();
+    createEmbedding.mockResolvedValueOnce(Response.json({}, {
+      status: 429,
+      headers: { 'retry-after-ms': '0', 'Retry-After': '2' },
+    }));
+
+    const result = memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
+    const check = expect(result).resolves.toBeDefined();
+    await vi.waitFor(() => expect(createEmbedding).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(createEmbedding).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200);
+    await check;
+    expect(createEmbedding).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     [503, 'seconds'],
     [503, 'HTTP date'],
