@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.49
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.48
+
+- Update exact UIfn pins for the Switch accessible name fix.
+
 ## 0.0.47
 
 - Update exact UIfn dependency pins for the touch text size of fields.

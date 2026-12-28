@@ -9,6 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
+from .._completion import (
+    CompletionWrite,
+    PrepareCompletion,
+    lock_completion_user,
+    require_completion_transaction,
+    require_scoped_update_many,
+)
 from ..config import resolve_runtime
 from ..limits import AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH, assert_database_key_length
 from ..observability import emit_auth_event, event_request_id
@@ -22,8 +29,10 @@ from ..types import (
     OtpInvalidError,
     OtpReplayedError,
     PluginAbortedError,
+    SessionRevokedError,
     ValidationError,
 )
+from .api_keys import is_authfn_user_disabled
 
 
 def _default_code_generator() -> str:
@@ -111,6 +120,7 @@ class EmailOtpService:
     """Lifecycle manager for email OTP challenges."""
 
     def __init__(self, config: AuthFnConfig, plugin_config: Optional[EmailOtpPluginConfig] = None):
+        require_otp_conditional_writes(config)
         self.config = config
         self.plugin_config = plugin_config or EmailOtpPluginConfig()
 
@@ -215,6 +225,18 @@ class EmailOtpService:
         request: Any = None,
         runtime: Any = None,
     ) -> Dict[str, Any]:
+        result, _ = await self._complete_challenge(purpose, email, code, request=request)
+        return result
+
+    async def _complete_challenge(
+        self,
+        purpose: str,
+        email: str,
+        code: str,
+        *,
+        request: Any = None,
+        prepare: Optional[PrepareCompletion] = None,
+    ) -> tuple[Dict[str, Any], Any]:
         challenge = await self._find_latest_challenge(purpose, _normalize_email(email))
         if challenge is None:
             raise OtpInvalidError("OTP code is invalid")
@@ -222,42 +244,62 @@ class EmailOtpService:
         now = self.plugin_config.now()
         if challenge.get("consumedAt") is not None:
             raise OtpReplayedError("OTP code has already been used")
-        if challenge["expiresAt"] <= now:
+        if _as_utc(challenge["expiresAt"]) <= _as_utc(now):
             raise OtpExpiredError("OTP code has expired")
 
-        next_attempt_count = challenge["attemptCount"] + 1
-        if next_attempt_count >= self.plugin_config.max_attempts:
-            await self._touch_attempt(challenge["id"], next_attempt_count, now)
+        if (
+            challenge["attemptCount"] + 1 >= self.plugin_config.max_attempts
+            or not _verify_code_hash(challenge["codeHash"], code)
+        ):
+            await self._record_attempt(challenge, consume=False, database=self.config.database)
             raise OtpInvalidError("OTP code is invalid")
-
-        if not _verify_code_hash(challenge["codeHash"], code):
-            await self._touch_attempt(challenge["id"], next_attempt_count, now)
-            raise OtpInvalidError("OTP code is invalid")
-
-        challenge["attemptCount"] = next_attempt_count
-        challenge["consumedAt"] = now
-        challenge["updatedAt"] = now
-        await self.config.database.update(
-            model="otp_challenges",
-            where=[{"field": "id", "operator": "eq", "value": challenge["id"]}],
-            data={
-                "attemptCount": next_attempt_count,
-                "consumedAt": now,
-                "updatedAt": now,
-            },
-            namespace=self.config.namespace,
-        )
 
         user = await self._find_user_by_email(challenge["email"])
-        if purpose == "verify-email" and user is not None:
-            user["emailVerifiedAt"] = now
-            user["updatedAt"] = now
-            await self.config.database.update(
-                model="users",
-                where=[{"field": "id", "operator": "eq", "value": user["id"]}],
-                data={"emailVerifiedAt": now, "updatedAt": now},
-                namespace=self.config.namespace,
-            )
+        requires_user = purpose in ("sign-in", "verify-email", "reset-password")
+        if _is_otp_user_ineligible(user, purpose):
+            raise SessionRevokedError("User is disabled")
+        if user is None and prepare is not None and purpose == "reset-password":
+            raise OtpInvalidError("Password reset requires an existing user")
+        write = await prepare(user) if prepare is not None and user is not None else None
+
+        async def complete(database: Any) -> tuple[Optional[Dict[str, Any]], Dict[str, Any], Any]:
+            current_user = user
+            if requires_user and user is not None:
+                current_user = await lock_completion_user(
+                    database,
+                    self.config.namespace,
+                    user["id"],
+                    "Email OTP",
+                    updated_at=self.plugin_config.now(),
+                )
+                stored_email = current_user.get("primaryEmail")
+                try:
+                    matches_email = (
+                        isinstance(stored_email, str)
+                        and _normalize_email(stored_email) == _normalize_email(challenge["email"])
+                    )
+                except ValidationError:
+                    matches_email = False
+                if not matches_email or _is_otp_user_ineligible(current_user, purpose):
+                    raise SessionRevokedError("User is disabled")
+            else:
+                require_scoped_update_many(database, "Email OTP")
+            claim = await self._record_attempt(challenge, consume=True, database=database)
+            if claim is None:
+                raise OtpReplayedError("OTP code has already been used")
+            if purpose == "verify-email" and current_user is not None:
+                now = claim["consumedAt"]
+                current_user = await database.update(
+                    model="users",
+                    where=[{"field": "id", "operator": "eq", "value": current_user["id"]}],
+                    data={"emailVerifiedAt": now, "updatedAt": now},
+                    namespace=self.config.namespace,
+                )
+            completed = await write(database, current_user) if write is not None else None
+            return current_user, claim, completed
+
+        user, claim, completed = await self.config.database.transaction(complete)
+        completed_challenge = {**challenge, **claim}
 
         await self._emit(
             {
@@ -284,7 +326,7 @@ class EmailOtpService:
             },
         )
 
-        return {"verified": True, "challenge": challenge, "user": user}
+        return {"verified": True, "challenge": completed_challenge, "user": user}, completed
 
     async def complete_reset_password(
         self,
@@ -298,34 +340,31 @@ class EmailOtpService:
         if len(new_password) < 12:
             raise ValidationError("Password must be at least 12 characters")
 
-        result = await self.verify_challenge(
-            "reset-password",
-            email,
-            code,
-            request=request,
-            runtime=runtime,
-        )
-        user = result.get("user") or await self._find_user_by_email(_normalize_email(email))
-        if user is None:
-            raise OtpInvalidError("Password reset requires an existing user")
+        async def prepare(_user: Dict[str, Any]) -> CompletionWrite:
+            password_hash = _hash_password(new_password)
 
-        credential = await self.config.database.find_one(
-            model="password_credentials",
-            where=[{"field": "userId", "operator": "eq", "value": user["id"]}],
-            namespace=self.config.namespace,
+            async def save(database: Any, user: Dict[str, Any]) -> None:
+                await self._store_reset_password(database, user["id"], password_hash)
+
+            return save
+
+        await self._complete_challenge("reset-password", email, code, request=request, prepare=prepare)
+        return {"passwordUpdated": True}
+
+    async def _store_reset_password(self, database: Any, user_id: str, password_hash: str) -> None:
+        where = [{"field": "userId", "operator": "eq", "value": user_id}]
+        credential = await database.find_one(
+            model="password_credentials", where=where, namespace=self.config.namespace
         )
-        password_hash = _hash_password(new_password)
         updated_at = self.plugin_config.now()
-
         if credential is None:
-            user_id = assert_database_key_length(
-                user["id"], "userId", AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH
-            )
-            await self.config.database.create(
+            await database.create(
                 model="password_credentials",
                 data={
                     "id": _create_id("pwd"),
-                    "userId": user_id,
+                    "userId": assert_database_key_length(
+                        user_id, "userId", AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH
+                    ),
                     "passwordHash": password_hash,
                     "createdAt": updated_at,
                     "updatedAt": updated_at,
@@ -333,14 +372,11 @@ class EmailOtpService:
                 namespace=self.config.namespace,
             )
         else:
-            await self.config.database.update(
-                model="password_credentials",
-                where=[{"field": "userId", "operator": "eq", "value": user["id"]}],
+            await database.update(
+                model="password_credentials", where=where,
                 data={"passwordHash": password_hash, "updatedAt": updated_at},
                 namespace=self.config.namespace,
             )
-
-        return {"passwordUpdated": True}
 
     async def _deliver(self, challenge: Dict[str, Any], code: str) -> Dict[str, Any]:
         provider = self.plugin_config.delivery
@@ -468,13 +504,53 @@ class EmailOtpService:
                 return row
         return None
 
-    async def _touch_attempt(self, challenge_id: str, attempt_count: int, updated_at: datetime) -> None:
-        await self.config.database.update(
-            model="otp_challenges",
-            where=[{"field": "id", "operator": "eq", "value": challenge_id}],
-            data={"attemptCount": attempt_count, "updatedAt": updated_at},
-            namespace=self.config.namespace,
-        )
+    async def _record_attempt(
+        self, challenge: Dict[str, Any], *, consume: bool, database: Any
+    ) -> Optional[Dict[str, Any]]:
+        challenge_key = {"field": "id", "operator": "eq", "value": challenge["id"]}
+        attempt_count = challenge["attemptCount"]
+        while True:
+            now = self.plugin_config.now()
+            if _as_utc(challenge["expiresAt"]) <= _as_utc(now):
+                if consume:
+                    raise OtpExpiredError("OTP code has expired")
+                return None
+
+            next_count = attempt_count + 1
+            data = {"attemptCount": next_count, "updatedAt": now}
+            claimed = consume and next_count < self.plugin_config.max_attempts
+            if claimed:
+                data["consumedAt"] = now
+            count = await database.update_many(
+                model="otp_challenges",
+                where=[
+                    challenge_key,
+                    {"field": "consumedAt", "operator": "eq", "value": None},
+                    {"field": "expiresAt", "operator": "gt", "value": now},
+                    {"field": "attemptCount", "operator": "eq", "value": attempt_count},
+                ],
+                data=data,
+                namespace=self.config.namespace,
+            )
+            if isinstance(count, bool) or not isinstance(count, int):
+                return None
+            if count == 1:
+                if consume and not claimed:
+                    raise OtpInvalidError("OTP code is invalid")
+                return data
+            if count != 0:
+                return None
+
+            # Retry only when another failed attempt moved the counter forward.
+            latest = await database.find_one(
+                model="otp_challenges", where=[challenge_key], namespace=self.config.namespace
+            )
+            if latest is None or latest.get("consumedAt") is not None:
+                return None
+            if latest["attemptCount"] <= attempt_count:
+                return None
+            challenge = latest
+            attempt_count = latest["attemptCount"]
 
     async def _find_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
         return await self.config.database.find_one(
@@ -501,6 +577,17 @@ def _as_utc(value: Any) -> datetime:
     # Compare instants, not wall times (a daylight-saving fall-back repeats an
     # hour in the same zone).
     return value.astimezone(timezone.utc)
+
+
+def _is_otp_user_ineligible(user: Optional[Dict[str, Any]], purpose: str) -> bool:
+    return user is not None and is_authfn_user_disabled(user) and (
+        purpose in ("sign-in", "verify-email")
+        or (purpose == "reset-password" and user.get("emailVerifiedAt") is None)
+    )
+
+
+def require_otp_conditional_writes(config: AuthFnConfig) -> None:
+    require_completion_transaction(config, "Email OTP")
 
 
 def authfn_email_otp_plugin(config: Optional[EmailOtpPluginConfig] = None) -> AuthFnPlugin:
@@ -574,7 +661,7 @@ def authfn_email_otp_plugin(config: Optional[EmailOtpPluginConfig] = None) -> Au
             {"method": "POST", "path": "/password/reset/complete"},
         ],
         hooks=None,
-        validate_config=None,
+        validate_config=require_otp_conditional_writes,
     )
     plugin._authfn_config = resolved
     return plugin

@@ -27,7 +27,7 @@ import { createRouter, normalizeBasePath, stripBasePath, type FileFnRouter } fro
 import { createBackgroundScheduler, type FileFnRuntime } from './runtime.js';
 import type { AuthConfig } from './auth.js';
 import type { RateLimitClientKey } from './rate-limit-key.js';
-import { redactSecrets as redactLogContext, type Logger } from './observability/logger.js';
+import { redactSecrets as redactLogContext, reportError, type Logger } from './observability/logger.js';
 import { createFileFnObservability } from './metrics.js';
 
 export interface RateLimitCategory {
@@ -415,6 +415,7 @@ function startFileFn(
     policies: policyRegistry,
     namespace,
     signedUrlTtlSeconds,
+    logger,
     options: { requireAuth: config.shares?.requireAuth, maxTtlSeconds: config.shares?.maxTtlSeconds },
   });
 
@@ -732,7 +733,8 @@ function fileFnLoggerFromObservability(logger: ObservationLogger | undefined): L
   return {
     info: (message, context) => logger.info?.(message, safe(context)),
     warn: (message, context) => logger.warn?.(message, safe(context)),
-    error: (message, context) => logger.error?.(message, safe(context)),
+    // A host may give only some levels: an error goes to the most severe one that works.
+    error: (message, context) => reportError(logger, message, safe(context)),
     debug: (message, context) => logger.debug?.(message, safe(context)),
   };
 }
