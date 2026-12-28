@@ -9608,6 +9608,10 @@ and bucket and map later retake nonces to buckets. The `completionClaim` keeps
 its earlier format. In the publication, `unusedKeyTargets` maps unused stitch
 keys to their saved buckets, including after file deletion.
 
+On a completed session marked `file-deleted`, the sweep can also store an
+internal cleanup revision in `admission`. It uses that revision to preserve
+confirmed stitch removals when sweeps overlap.
+
 The ordinary sweep uses a confirmed policy target for temporary proxy parts
 and legacy stitches without a saved bucket.
 After file deletion, if an earlier server already removed the publication's
