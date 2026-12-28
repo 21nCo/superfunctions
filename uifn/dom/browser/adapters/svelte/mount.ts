@@ -6,6 +6,7 @@ import LongPopupsScenario from './LongPopupsScenario.svelte';
 import MenuFilterScenario from './MenuFilterScenario.svelte';
 import MenubarControlScenario from './MenubarControlScenario.svelte';
 import TabsScenario from './TabsScenario.svelte';
+import TextValueScenario from './TextValueScenario.svelte';
 import TypeaheadScenario from './TypeaheadScenario.svelte';
 import ToolbarScenario from './ToolbarScenario.svelte';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
@@ -19,6 +20,7 @@ const scenarios: Record<string, Component> = {
   'menu-filter': MenuFilterScenario,
   'menubar-control': MenubarControlScenario,
   tabs: TabsScenario,
+  'text-value': TextValueScenario,
   typeahead: TypeaheadScenario,
 };
 
