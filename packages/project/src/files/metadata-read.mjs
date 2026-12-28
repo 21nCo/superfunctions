@@ -7,6 +7,13 @@ const MAX_METADATA_BYTES = 5 * 1024 * 1024;
 const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
 const noFollow = process.platform === 'darwin' ? DARWIN_O_NOFOLLOW_ANY : constants.O_NOFOLLOW ?? 0;
 
+export class UnverifiableMetadataError extends Error {
+  /** @param {string} file */
+  constructor(file) {
+    super(`Cannot verify that Yarn metadata stays inside the project on ${process.platform}: ${file}`);
+  }
+}
+
 /** @param {string} root @param {string} file */
 export function insideRoot(root, file) {
   const path = relative(root, file);
@@ -45,14 +52,17 @@ async function openedInsideRoot(handle, opened, root, file) {
  * @returns {Promise<string | undefined>}
  */
 export async function readMetadataFile(file, { root, prefixBytes } = {}) {
-  // Without descriptor-path validation or a symlink-safe open, skip confined reads.
-  if (root !== undefined && process.platform !== 'linux' && process.platform !== 'darwin') return undefined;
   const flags = constants.O_RDONLY | constants.O_NONBLOCK;
   let path;
   let handle;
   try {
     path = root === undefined ? file : await realpath(file);
     if (root !== undefined && !insideRoot(root, path)) return undefined;
+    // Missing paths and external links are still ignored. An in-root file needs a
+    // descriptor-path check or a symlink-safe open before it can be read.
+    if (root !== undefined && process.platform !== 'linux' && process.platform !== 'darwin') {
+      throw new UnverifiableMetadataError(file);
+    }
     // Without O_NONBLOCK, opening a named pipe waits for a writer.
     handle = await open(path, root === undefined ? flags : flags | noFollow);
   } catch (error) {
