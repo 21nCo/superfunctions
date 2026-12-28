@@ -1028,6 +1028,10 @@ export async function verifyApiKey(
       ...(verification.code === 'invalid' ? {} : { keyId: verification.key.keyId })
     }
   });
+  // The units of an expired hold can belong to another request by now.
+  if (verification.code === 'allowed' && verification.reservation && Date.parse(verification.reservation.expiresAt) <= Date.now()) {
+    throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be admitted', { status: 500, retryable: true });
+  }
   return verification;
 }
 
@@ -1306,6 +1310,8 @@ async function checkApiKey(
   const current = await markApiKeyUsed(config, record, now, within, find, options?.requestId);
   // A key that changed hands during the check has an owner nobody checked.
   if (!isCovered(current) || (current.userId ?? null) !== (record.userId ?? null)) return { code: 'invalid' };
+  // Nor has the step decided about another tenant, which may pay.
+  if (admitted && (current.externalIdentity ?? null) !== (record.externalIdentity ?? null)) return { code: 'invalid' };
   // The key may have been revoked, disabled or expired since it was read above.
   const updatedStatus = readApiKeyStatus(current, now);
   return updatedStatus === 'active'

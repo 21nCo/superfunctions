@@ -44,7 +44,11 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe.each([['memory', false], ['memory', true], ['sqlite', false], ['sqlite', true]] as const)(
   'checks at once with BillFn on %s and the verification cache %s', (kind, cache) => {
     const start = () => quotaServer(cache, {}, billing(undefined, kind === 'sqlite' ? { db: sqliteBillingDatabase() } : {}));
-    const atOnce = (ask: () => Promise<ApiKeyVerification>) => Promise.all(Array.from({ length: 10 }, () => ask()));
+    const atOnce = (ask: () => Promise<ApiKeyVerification>) => {
+      // A slow machine must not run into the time limit here; other tests cover it.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      return Promise.all(Array.from({ length: 10 }, () => ask()));
+    };
 
     it('admits exactly one request for the last unit', async () => {
       const { env, ada, ask, quota } = await start();
@@ -151,7 +155,8 @@ describe('a reservation', () => {
   });
 
   it('is the one BillFn stored, and its expiry is not later than BillFn\'s on the same clock', async () => {
-    const env = billing(undefined, { now: () => new Date() });
+    vi.useFakeTimers({ now: new Date('2026-11-15T12:00:00.000Z'), toFake: ['Date'] });
+    const env = billing(undefined, { now: () => { vi.advanceTimersByTime(1); return new Date(); } });
     const { ask } = await quotaServer(false, {}, env);
     const reservation = reservationOf(await ask())!;
     const [stored] = await env.db.findMany<{ id: string; expiresAt: string }>({ model: 'usageReservations', where: [], namespace: 'billfn' });
@@ -159,6 +164,30 @@ describe('a reservation', () => {
     expect(reservation.expiresAt <= stored!.expiresAt).toBe(true);
     await env.billfn.commitUsage(reservation.id);
     expect(await env.holds()).toEqual(['committed']);
+  });
+
+  it('is never returned after it expired, however slow the rest of the check was', async () => {
+    vi.useFakeTimers({ now: new Date('2026-11-15T12:00:00.000Z'), toFake: ['Date'] });
+    const { config, root, secret } = await quotaServer();
+    const after = (milliseconds: number) => verifyApiKey({
+      ...config, observability: { events: { emit: async () => { vi.advanceTimersByTime(milliseconds); } } } as never
+    }, root, secret, { now });
+    expect(reservationOf(await after(AUTHFN_API_KEY_QUOTA_HOLD_SECONDS * 1_000 - 1))).toBeDefined();
+    await expect(after(AUTHFN_API_KEY_QUOTA_HOLD_SECONDS * 1_000)).rejects.toMatchObject(SERVICE_ERROR);
+  });
+
+  it.each([false, true])('is not returned with a key that was moved to another tenant meanwhile (cache %s)', async (cache) => {
+    const { config, root, issue } = await quotaServer(cache);
+    const { keyId, secret } = await issue(undefined, 'org_one');
+    const step = config.apiKeyAdmission!;
+    const moving: ApiKeyAdmission = async (check) => {
+      const answer = await step(check);
+      await config.database.update({
+        model: 'api_keys', where: [{ field: 'id', operator: 'eq', value: keyId }], data: { externalIdentity: 'org_two' }, namespace: 'authfn'
+      });
+      return answer;
+    };
+    expect(await verifyApiKey({ ...config, apiKeyAdmission: moving }, root, secret, { now })).toEqual({ code: 'invalid' });
   });
 
   it('is never taken from another owner or tenant', async () => {
@@ -230,6 +259,7 @@ describe('a reservation call that does not succeed', () => {
     ['a store error', { reserveUsage: async () => { throw new Error('test store down'); } }],
     ['a conflict', { reserveUsage: async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); } }],
     ['no answer', answering(undefined)], ['null', answering(null)], ['an empty object', answering({})],
+    ['a refusal without an ID', answering({ granted: false })],
     ['granted as text', answering({ reservationId: 'usr_test', granted: 'true' })], ['granted as a number', answering({ reservationId: 'usr_test', granted: 1 })],
     ['a grant without an ID', answering({ granted: true })], ['a grant with a blank ID', answering({ reservationId: ' ', granted: true })],
     ['a grant with an ID that is no text', answering({ reservationId: 7, granted: true })],
@@ -277,7 +307,7 @@ describe('a reservation call that does not succeed', () => {
 });
 
 describe('a reservation from a step of the host', () => {
-  const expiresAt = '2026-12-01T00:01:00.000Z';
+  const expiresAt = '2099-12-01T00:01:00.000Z';
   const answered = async (result: unknown, cache = false) => {
     const { issue, config, root } = await serve(() => result as ApiKeyAdmissionResult, cache);
     const { secret } = await issue();
@@ -303,6 +333,7 @@ describe('a reservation from a step of the host', () => {
   it.each<[string, unknown]>([
     ['null', null], ['text', 'test-hold'], ['two of them', [{ id: 'one', expiresAt }, { id: 'two', expiresAt }]],
     ['no ID', { expiresAt }], ['a blank ID', { id: '', expiresAt }], ['no expiry', { id: 'test-hold' }],
+    ['one that has expired', { id: 'test-hold', expiresAt: '2026-11-01T00:00:00.000Z' }],
     ['a date object', { id: 'test-hold', expiresAt: new Date(expiresAt) }], ['a time in another form', { id: 'test-hold', expiresAt: '2026-12-01' }]
   ])('fails the check when it is %s', async (_name, reservation) => {
     await expect((await answered({ code: 'admitted', reservation }))()).rejects.toMatchObject(SERVICE_ERROR);
@@ -339,6 +370,7 @@ describe('an option with an unknown name', () => {
     ['misspelled as a class method', 'subjects', new (class { billing = base.billing; resource = resource; subjects() { return subjects(); } })()],
     ['inherited', 'subjects', Object.assign(Object.create({ subjects }), base)],
     ['undefined', 'unit', { ...base, unit: undefined }],
+    ['a name that every object has', 'toString', { ...base, toString: subjects }],
     ['a symbol', 'Symbol(subject)', { ...base, [Symbol('subject')]: subjects }]
   ])('is refused when it is %s, so the owner never pays instead', async (_name, option, options) => {
     const expected = expect.objectContaining({ code: 'AUTHFN_CONFIG_INVALID', details: expect.objectContaining({ option }) });

@@ -140,10 +140,8 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
       idempotencyKey: `authfn:${randomUUID()}`,
       ttlSeconds: AUTHFN_API_KEY_QUOTA_HOLD_SECONDS
     });
-    if (granted === false) return { code: 'usage_exceeded' };
-    if (granted !== true) throw new TypeError('Unknown reservation result');
-    // `verifyApiKey` checks the ID, as for every step.
-    return { code: 'admitted', reservation: { id: reservationId, expiresAt } };
+    if (typeof granted !== 'boolean' || !isName(reservationId)) throw new TypeError('Unknown reservation result');
+    return granted ? { code: 'admitted', reservation: { id: reservationId, expiresAt } } : { code: 'usage_exceeded' };
   };
 }
 
@@ -178,8 +176,10 @@ function readOptions<Name extends 'getUsageQuota' | 'reserveUsage'>(
   options: Rules & { billing: Record<Name, unknown>; units?: ApiKeyQuotaAdmissionOptions['units'] },
   name: Name
 ): Rules & Pick<ApiKeyQuotaAdmissionOptions, 'units'> & { ask: (ApiKeyQuotaSource & ApiKeyUsageReserver)[Name] } {
-  for (let part: object | null = options; part; part = Object.getPrototypeOf(part) as object | null) {
-    const unknown = Reflect.ownKeys(part).find((key) => !OPTIONS.includes(key) && !(key in Object.prototype));
+  for (let part: object | null = options; part && part !== Object.prototype; part = Object.getPrototypeOf(part) as object | null) {
+    // The prototype of a class has its constructor.
+    const own = part === options;
+    const unknown = Reflect.ownKeys(part).find((key) => !OPTIONS.includes(key) && (own || key !== 'constructor'));
     if (unknown !== undefined) {
       throw new AuthFnConfigError('An API key quota has an unknown option', { option: String(unknown) });
     }
