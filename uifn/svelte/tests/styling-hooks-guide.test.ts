@@ -7,6 +7,8 @@ import { tick } from 'svelte';
 import { afterEach, expect, it } from 'vitest';
 import catalog from '../../catalog/generated/catalog.json';
 import { createStylingHooks, stylingHooksMarkdown } from '../../catalog/src/styling-hooks.mjs';
+import vectors from '../../evidence/generated/phase-14/phase-14-public-vectors.json';
+import { assemblePhase14Trace, capturePhase14Checkpoint, phase14TraceMarkers } from '../../parity/src/trace.mjs';
 import StylingHooksExample from './fixtures/StylingHooksExample.svelte';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +53,45 @@ it.each([
   const contentRow = stylingHooksMarkdown(catalog).split('\n')
     .find((row) => row.includes(`| \`${scope}\` | \`content\` |`));
   expect(contentRow).toContain('when no positioner is rendered');
+});
+
+it.each([
+  ['context-menu', ['taller than the viewport', 'without a positioner']],
+  ['menu', ['without a positioner']],
+])('lists %s placement hooks on submenu content with their condition', (scope, conditions) => {
+  const row = stylingHooksMarkdown(catalog).split('\n')
+    .find((line) => line.includes(`| \`${scope}\` | \`submenu-content\` |`));
+  for (const text of ['data-state="…"', 'data-side="…"', 'data-align="…"', '`data-reference-hidden`', '`data-escaped`', ...conditions]) {
+    expect(row).toContain(text);
+  }
+});
+
+/** The data a parity trace records for one part that renders `attributes`. */
+function tracedData(primitiveId: string, part: string, attributes: Record<string, string>) {
+  const vector = vectors.vectors.find((candidate) => candidate.primitiveId === primitiveId)!;
+  const element = document.body.appendChild(document.createElement('div'));
+  const markers = { [phase14TraceMarkers.run]: vector.id, [phase14TraceMarkers.part]: part };
+  for (const [name, value] of Object.entries({ ...markers, 'data-state': 'open', ...attributes })) element.setAttribute(name, value);
+  const checkpoint = capturePhase14Checkpoint(vector.id, 'initial', { getSnapshot: () => ({ state: {} }) }, 1);
+  element.remove();
+  return assemblePhase14Trace({
+    vector, runtime: { environmentErrors: [], callbacks: [] }, run: { actions: [], checkpoints: [checkpoint] }, cleanup: {},
+  }).parts[0].parts[0].data;
+}
+
+it.each([
+  ['accordion', 'root', 'root'],
+  ['menu', 'submenuTrigger', 'submenu-trigger'],
+  // The shared vector mounts Toast's root as Toast.Provider, which renders the viewport.
+  ['toast', 'root', 'viewport'],
+])('records the styling hooks of %s.%s in a parity trace only when they differ', (scope, id, part) => {
+  const hooks = { 'data-scope': scope, 'data-part': part };
+  expect(tracedData(scope, id, hooks)).toEqual({ state: 'open' });
+  expect(tracedData(scope, id, { ...hooks, 'data-scope': 'other' })).toEqual({ state: 'open', scope: 'other' });
+  expect(tracedData(scope, id, { ...hooks, 'data-part': 'other' })).toEqual({ state: 'open', part: 'other' });
+  expect(tracedData(scope, id, { 'data-part': part })).toEqual({ state: 'open', scope: null });
+  expect(tracedData(scope, id, { 'data-scope': scope })).toEqual({ state: 'open', part: null });
+  expect(tracedData(scope, id, {})).toEqual({ state: 'open', scope: null, part: null });
 });
 
 it('styles a Tabs trigger and a Menu item through their attributes', async () => {

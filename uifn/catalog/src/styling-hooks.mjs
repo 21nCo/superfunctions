@@ -87,8 +87,8 @@ export const STYLING_HOOKS_SOURCE = {
   ],
   'context-menu': [
     ['root', 'state= dir='],
-    ['trigger submenuContent', 'state='],
-    ['positioner', `state= ${POSITIONED}`],
+    ['trigger', 'state='],
+    ['positioner submenuContent', `state= ${POSITIONED}`],
     ['content', `state= active-item= ${POSITIONED}`],
     ['item', 'highlighted disabled value='],
     ['itemIndicator', 'selected'],
@@ -167,8 +167,8 @@ export const STYLING_HOOKS_SOURCE = {
   ],
   menu: [
     ['root', 'state= dir='],
-    ['trigger submenuContent', 'state='],
-    ['positioner', `state= ${POSITIONED}`],
+    ['trigger', 'state='],
+    ['positioner submenuContent', `state= ${POSITIONED}`],
     ['content', `state= active-item= ${POSITIONED}`],
     ['item', 'highlighted disabled value='],
     ['itemIndicator', 'selected'],
@@ -399,12 +399,21 @@ export function createStylingHooks(catalog, source = STYLING_HOOKS_SOURCE) {
   });
 }
 
+/** When `@uifn/dom` places this part itself; a positioner always is. */
+function placementCondition({ scope, id }) {
+  if (id === 'content') return ' (placement hooks apply when no positioner is rendered)';
+  if (id !== 'submenuContent') return '';
+  const explicit = 'the `submenus` option of `@uifn/dom` lists it without a positioner';
+  return scope === 'context-menu'
+    ? ` (placement hooks apply when it is the out-of-flow flyout of an open menu taller than the viewport, or when ${explicit})`
+    : ` (placement hooks apply when ${explicit})`;
+}
+
 /** The generated reference: one table row per part. */
 export function stylingHooksMarkdown(catalog) {
   const rows = createStylingHooks(catalog).flatMap((primitive) => primitive.parts.map((part) => {
     const attributes = part.attributes.map(({ name, kind }) => `\`${name}${kind === 'value' ? '="…"' : ''}\``).join(', ');
-    const condition = part.id === 'content' && part.attributes.some(({ source }) => source === 'dom')
-      ? ' (placement hooks apply when no positioner is rendered)' : '';
+    const condition = part.attributes.some(({ source }) => source === 'dom') ? placementCondition(part) : '';
     return `| ${primitive.name} | \`${part.scope}\` | \`${part.part}\` | ${attributes || 'none'}${condition} |`;
   }));
   return `# Styling hooks
