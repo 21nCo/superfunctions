@@ -116,7 +116,10 @@ if (page.cursor !== undefined) {
 }
 ```
 
-`putObject` streams one R2 put with a known length. Both `sha256` (64 hex
+`putObject` requires a known length. Without `checkedWrites`, the
+binding receives byte arrays through the same bounded upload path as
+`openUploadStream`. With `checkedWrites`, the adapter streams a single R2
+put. Both `sha256` (64 hex
 digits) and `ifAbsent` require a binding explicitly configured with
 `checkedWrites: true`. Without it, those options fail before storage is called.
 R2 rejects a digest mismatch before

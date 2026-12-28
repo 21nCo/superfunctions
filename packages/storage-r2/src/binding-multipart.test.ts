@@ -266,6 +266,20 @@ describe('Workers R2 bucket', () => {
     expect(await download()).toBe('original');
   });
 
+  it('writes an ordinary object through a binding that accepts only bytes', async () => {
+    const byteOnly: R2BucketBinding = {
+      ...binding,
+      put(key, body, options) {
+        expect(body).toBeInstanceOf(Uint8Array);
+        return binding.put(key, body, options);
+      },
+    };
+    const storage = createR2StorageAdapter({ binding: byteOnly });
+    const input = { key, body: stream('hello'), bytes: 5, contentType: 'text/plain' };
+    await expect(storage.putObject!(input)).resolves.toMatchObject({ key, size: 5, contentType: 'text/plain' });
+    expect(await download()).toBe('hello');
+  });
+
   it('continues a prefix listing with the returned cursor until the final page', async () => {
     for (const name of ['a/1', 'a/3', 'b/1', 'a/2']) await put(name, '');
     const input = { prefix: 'a/', limit: 2 };

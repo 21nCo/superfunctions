@@ -41,6 +41,32 @@ interface R2BindingReadableStream {
   };
 }
 
+type StreamRead<T> = { done: false; value: T } | { done: true; value?: undefined };
+type BindingReader<T> = Pick<ReadableStreamDefaultReader<T>, 'closed' | 'cancel' | 'releaseLock'>;
+
+// Workers and DOM have different reader results and stream overloads.
+interface BindingWriteStream<T> extends R2BindingReadableStream {
+  getReader(): BindingReader<T> & { read(): Promise<StreamRead<T>> };
+  getReader(options: { mode: 'byob' }): BindingReader<T> & {
+    read<V extends ArrayBufferView>(view: V): Promise<StreamRead<V>>;
+    readAtLeast<V extends ArrayBufferView>(min: number, view: V): Promise<StreamRead<V>>;
+  };
+  pipeThrough<U>(transform: { readable: { locked: boolean }; writable: { locked: boolean } }): BindingWriteStream<U>;
+  pipeTo(destination: { locked: boolean }): Promise<void>;
+  tee(): [BindingWriteStream<T>, BindingWriteStream<T>];
+  values(options?: { preventCancel?: boolean }): AsyncIterableIterator<T>;
+  [Symbol.asyncIterator](options?: { preventCancel?: boolean }): AsyncIterableIterator<T>;
+}
+
+interface BindingHeaders extends Pick<Headers, 'get' | 'set' | 'delete' | 'append' | 'has'> {
+  getAll(name: string): string[];
+  forEach<This>(callback: (this: This, value: string, key: string, parent: BindingHeaders) => void, thisArg?: This): void;
+  entries(): IterableIterator<[string, string]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
+
 /** The subset of the Workers R2Bucket API used by the adapter. */
 export interface R2BucketBinding {
   head(key: string): Promise<R2BindingObject | null>;
@@ -61,8 +87,8 @@ export interface R2BucketBinding {
 export interface R2CheckedWriteBinding extends R2BucketBinding {
   put: (
     key: string,
-    value: Uint8Array | (WorkerStream & ReadableStream<Uint8Array>),
-    options?: R2WriteOptions & { sha256?: string; onlyIf?: WorkerHeaders & Headers },
+    value: Uint8Array | (BindingWriteStream<Uint8Array> & ReadableStream<Uint8Array>),
+    options?: R2WriteOptions & { sha256?: string; onlyIf?: BindingHeaders & Headers },
   ) => Promise<R2BindingObject | null>;
 }
 
@@ -112,7 +138,7 @@ export function bindingStat(key: string, object: Partial<R2BindingObject>): R2Ob
 async function sendStream<T>(
   body: ReadableStream<Uint8Array>,
   bytes: number,
-  send: (stream: WorkerStream) => Promise<T>
+  send: (stream: ReadableStream<Uint8Array>) => Promise<T>
 ): Promise<T> {
   if (!Number.isSafeInteger(bytes) || bytes < 0 || body.locked) {
     throw createStorageError('Expected an unlocked stream and a non-negative byte length', 'STORAGE_UPLOAD_INVALID');
@@ -135,7 +161,7 @@ async function sendStream<T>(
   const controller = new AbortController();
   const pipe = body.pipeTo(stream.writable, { signal: controller.signal });
   try {
-    const [result] = await Promise.all([send(stream.readable as WorkerStream & ReadableStream), pipe]);
+    const [result] = await Promise.all([send(stream.readable), pipe]);
     return result;
   } catch (error) {
     controller.abort(error);
@@ -146,15 +172,27 @@ async function sendStream<T>(
   }
 }
 
-export async function putBindingObject(binding: R2BucketBinding, input: R2PutObjectInput): Promise<R2ObjectStat> {
+export async function putBindingObject(
+  binding: R2BucketBinding, input: R2PutObjectInput, checkedWrites: boolean,
+): Promise<R2ObjectStat> {
   const { key, contentType, sha256, ifAbsent } = input;
+  if (!checkedWrites) {
+    let stored: unknown;
+    const sink = createBindingUploadStream(binding, key, contentType, (object) => { stored = object; });
+    await sendStream(input.body, input.bytes, (stream) => stream.pipeTo(sink));
+    const object = stored && typeof stored === 'object' && 'size' in stored
+      ? stored as R2BindingObject
+      : await binding.head(key);
+    if (!object) throw createStorageError('R2 binding returned no object metadata', 'STORAGE_UPLOAD_FAILED');
+    return bindingStat(key, object);
+  }
   if (sha256 !== undefined && (typeof sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(sha256))) {
     throw createStorageError('Expected a hex SHA-256 digest', 'STORAGE_CHECKSUM_INVALID');
   }
   // Keep Workers-only overloads out of the published structural binding type.
   const bucket = binding as unknown as Pick<R2Bucket, 'put'>;
   return sendStream(input.body, input.bytes, async (stream) => {
-    const object = await bucket.put(key, stream, {
+    const object = await bucket.put(key, stream as WorkerStream & ReadableStream, {
       ...(contentType !== undefined && { httpMetadata: { contentType } }),
       ...(sha256 !== undefined && { sha256 }),
       ...(ifAbsent && { onlyIf: new Headers({ 'If-None-Match': '*' }) as WorkerHeaders & Headers }),
@@ -188,7 +226,8 @@ export function createProxyMultipart(binding: R2BucketBinding, validateKey: (key
         throw createMultipartInvalidError('Expected a part number from 1 to 10,000');
       }
       const upload = resume(key, uploadId) as Pick<R2MultipartUpload, 'uploadPart'>;
-      const { etag } = await sendStream(body, bytes, (stream) => upload.uploadPart(partNumber, stream));
+      const { etag } = await sendStream(body, bytes, (stream) =>
+        upload.uploadPart(partNumber, stream as WorkerStream & ReadableStream));
       return { partNumber, etag, size: bytes };
     },
     async complete(key, uploadId, parts) {
@@ -208,7 +247,9 @@ export function createProxyMultipart(binding: R2BucketBinding, validateKey: (key
   };
 }
 
-export function createBindingUploadStream(binding: R2BucketBinding, key: string, contentType?: string): WritableStream {
+export function createBindingUploadStream(
+  binding: R2BucketBinding, key: string, contentType?: string, onStored?: (object: unknown) => void,
+): WritableStream {
   const options = contentType === undefined ? undefined : { httpMetadata: { contentType } };
   // R2 requires a known byte length. Keep one part in memory and send full
   // parts as more data arrives. A stream that fits in one part uses a single put.
@@ -261,11 +302,13 @@ export function createBindingUploadStream(binding: R2BucketBinding, key: string,
       if (!upload) {
         const object = await binding.put(key, buffer.subarray(0, buffered), options);
         if (!object) throw createStorageError('R2 binding did not store the object', 'STORAGE_UPLOAD_FAILED');
+        onStored?.(object);
         return;
       }
       try {
         await uploadPart();
-        await upload.complete(parts);
+        const object = await upload.complete(parts);
+        onStored?.(object);
       } catch (error) {
         await abort().catch(() => {});
         throw error;

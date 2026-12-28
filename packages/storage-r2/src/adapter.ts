@@ -333,7 +333,7 @@ export function createR2StorageAdapter(
       if (!checkedWrites && (input.sha256 !== undefined || input.ifAbsent === true)) {
         throw createStorageError('R2 binding checked writes are not enabled', 'STORAGE_CAPABILITY_UNSUPPORTED');
       }
-      return putBindingObject(binding, input);
+      return putBindingObject(binding, input, checkedWrites);
     },
 
     async getObject(input) {
