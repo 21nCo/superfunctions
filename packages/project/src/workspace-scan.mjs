@@ -1,20 +1,22 @@
 // The child process behind readWorkspaces. It parses, compiles and walks what an untrusted project
 // declares; the caller kills it at a deadline. It is JavaScript so that Node can start it from src and dist.
 import { once } from 'node:events';
-import { readdir, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { Glob } from 'glob';
+import { Glob, hasMagic } from 'glob';
 import { Minimatch } from 'minimatch';
 import { parseDocument, YAMLParseError } from 'yaml';
 import { MAX_RESULT_CHARACTERS, SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
 /** @typedef {import('./workspaces.js').Workspaces} Workspaces */
-/** @typedef {{ root: string, yaml?: string, json?: string, yarnrc?: string, deadlineMs: number }} ScanInput */
+/** @typedef {{ root: string, yaml?: string, json?: string, yarnrc?: { source?: string } | { error: unknown }, deadlineMs: number }} ScanInput */
 /** @typedef {'npm' | 'pnpm' | 'yarn'} Manager */
 
 const npmManifests = ['package.json'];
 const pnpmManifests = ['package.json', 'package.json5', 'package.yaml'];
+const yarnIgnores = ['**/node_modules', '**/.git', '**/.yarn'];
 // On these platforms npm's glob ignores case, also in exclusions. Yarn and pnpm match case everywhere.
 const npmIgnoresCase = process.platform === 'darwin' || process.platform === 'win32';
 
@@ -33,7 +35,7 @@ function catalog(value) {
   return Object.fromEntries(entries(value).flatMap(([name, spec]) => typeof spec === 'string' ? [[name, spec]] : []));
 }
 
-function pnpmDirectoryTraversal() {
+function followedDirectoryTraversal() {
   /** @type {Map<string, Promise<string | undefined>>} */
   const realDirectories = new Map();
 
@@ -72,20 +74,37 @@ function pnpmDirectoryTraversal() {
   return { fs, realDirectory };
 }
 
+/** The directory that the leading names of a pattern lead to.
+ * @param {string} root @param {import('glob').Glob<{}>['patterns'][number]} pattern */
+function startDirectory(root, pattern) {
+  let directory = root;
+  /** @type {typeof pattern | null} */
+  let current = pattern;
+  for (let rest = current.rest(); rest; rest = current.rest()) {
+    const name = current.pattern();
+    if (typeof name !== 'string') break;
+    directory = resolve(directory, name);
+    current = rest;
+  }
+  return directory;
+}
+
 /** @param {string} root @param {string[]} patterns @param {Manager} manager */
 async function workspaceDirectories(root, patterns, manager) {
-  const pnpm = manager === 'pnpm';
+  const npm = manager === 'npm';
+  const yarn = manager === 'yarn';
   /** @type {{ directory: string, normalized: string }[]} */
   const includes = [];
   /** @type {{ directory: string, declaration?: Minimatch }[]} */
-  const excludes = [];
+  const excludes = yarn ? yarnIgnores.map((directory) => ({ directory })) : [];
   for (const pattern of patterns) {
-    // In pnpm, !(...) starts an extglob; a separate ! negates the pattern.
-    const markers = pattern.match(pnpm ? /^!(?!\()/ : /^!+/)?.[0].length ?? 0;
-    const directory = pattern.slice(markers).replace(/^\.?\/+/, '');
+    // In pnpm and Yarn, !(...) starts an extglob; a separate ! negates the pattern.
+    const markers = pattern.match(npm ? /^!+/ : /^!(?!\()/)?.[0].length ?? 0;
+    // Yarn reads a leading slash as the root of the file system.
+    const directory = pattern.slice(markers).replace(yarn ? /^\.\/+/ : /^\.?\/+/, '');
     if (!directory) continue;
     if (markers % 2 === 1) {
-      excludes.push({ directory, declaration: pnpm ? undefined : new Minimatch(directory) });
+      excludes.push({ directory, declaration: npm ? new Minimatch(directory) : undefined });
       continue;
     }
     // npm cancels earlier exclusions against the written declaration, before
@@ -94,11 +113,11 @@ async function workspaceDirectories(root, patterns, manager) {
     for (const [index, { declaration }] of excludes.entries()) {
       if (declaration?.match(directory)) excludes.splice(index, 1);
     }
-    const normalized = pnpm ? directory : directory.replace(/\\/g, '/').replace(/^\.?\/+/, '');
+    const normalized = npm ? directory.replace(/\\/g, '/').replace(/^\.?\/+/, '') : directory;
     includes.push({ directory, normalized });
   }
 
-  const manifests = pnpm ? pnpmManifests : npmManifests;
+  const manifests = manager === 'pnpm' ? pnpmManifests : npmManifests;
   /** @param {string} directory */
   const manifestPatterns = (directory) => manifests.map((name) => `${directory.replace(/\/+$/, '')}/${name}`);
   const positive = includes
@@ -107,25 +126,51 @@ async function workspaceDirectories(root, patterns, manager) {
   // Compile manifest exclusions once. Glob's string ignores recompile expanded
   // patterns, which can reinterpret an escaped brace as an active brace.
   const negative = excludes.flatMap(({ directory }) =>
-    manifestPatterns(directory).map((pattern) =>
-      new Minimatch(pattern, {
-        dot: true, nonegate: true, nocomment: true, optimizationLevel: 2, nocase: manager === 'npm' && npmIgnoresCase,
-      })));
-  const traversal = pnpm ? pnpmDirectoryTraversal() : undefined;
-  const files = await new Glob(positive, {
+    manifestPatterns(directory).map((pattern) => ({
+      matcher: new Minimatch(pattern, {
+        dot: true, nonegate: true, nocomment: true, optimizationLevel: 2, nocase: npm && npmIgnoresCase,
+      }),
+      // Yarn does not search below a directory that such an exclusion matches.
+      prunes: yarn && !directory.endsWith('/')
+        && (directory.endsWith('/**') || !hasMagic(directory.slice(directory.lastIndexOf('/') + 1))),
+    })));
+  /** @param {string} file @param {typeof negative} [exclusions] */
+  const excluded = (file, exclusions = negative) => {
+    const relativePath = relative(root, file).split(sep).join('/');
+    return exclusions.some(({ matcher }) => matcher.match(isAbsolute(matcher.pattern) ? file : relativePath));
+  };
+  const pruning = negative.filter(({ prunes }) => prunes);
+  /** @param {string} directory */
+  const pruned = (directory) => excluded(join(directory, 'package.json'), pruning);
+  const traversal = npm ? undefined : followedDirectoryTraversal();
+  const glob = new Glob(positive, {
     cwd: root,
     absolute: true,
     nodir: true,
-    follow: pnpm,
+    follow: !npm,
     fs: traversal?.fs,
-    ignore: ['**/node_modules/**', '**/bower_components/**'],
-  }).walk();
+    ignore: yarn
+      ? { childrenIgnored: (path) => pruned(path.fullpath()) }
+      : ['**/node_modules/**', '**/bower_components/**'],
+  });
+  // Yarn starts at the directory that the leading names of a pattern lead to, also inside an excluded one.
+  const starts = new Set(yarn ? glob.patterns.map((pattern) => startDirectory(root, pattern)) : []);
+  /** Glob does not ask about a directory that it reaches by name.
+   * @param {string} member */
+  const belowPruned = (member) => {
+    for (let directory = member; !starts.has(directory); directory = dirname(directory)) {
+      if (pruned(directory)) return true;
+      if (directory === dirname(directory)) break;
+    }
+    return false;
+  };
+  const files = await glob.walk();
   /** @type {Set<string>} */
   const members = new Set();
   for (const file of files) {
-    const relativePath = relative(root, file).split(sep).join('/');
-    if (negative.some((pattern) => pattern.match(isAbsolute(pattern.pattern) ? file : relativePath))) continue;
+    if (excluded(file)) continue;
     const member = resolve(dirname(file));
+    if (yarn && belowPruned(member)) continue;
     if (member !== root && (!traversal || await traversal.realDirectory(member))) members.add(member);
   }
   return [...members].sort();
@@ -180,13 +225,6 @@ function parsePackageJson(source) {
   };
 }
 
-/** Yarn 1 reads neither catalogs nor the workspaces of a member, but hands over to a release in `.yarnrc.yml`.
- * @param {unknown} packageManager @param {string | undefined} yarnrc */
-function usesModernYarn(packageManager, yarnrc) {
-  if (typeof packageManager !== 'string') return yarnrc !== undefined;
-  return packageManager.startsWith('yarn@') && (yarnrc !== undefined || !/^yarn@[01]\./.test(packageManager));
-}
-
 /** The caller owns the one reader with limits on file type and size.
  * @param {string} file @returns {Promise<string>} */
 async function readFromCaller(file) {
@@ -195,14 +233,41 @@ async function readFromCaller(file) {
   return source ?? '{}';
 }
 
+/** Yarn 1 marks its lockfile at the top. A lockfile can be longer than the caller reads, so read only its start.
+ * @param {string} root */
+async function hasModernYarnLockfile(root) {
+  const handle = await open(join(root, 'yarn.lock'), constants.O_RDONLY | constants.O_NONBLOCK).catch(() => undefined);
+  if (!handle) return false;
+  try {
+    if (!(await handle.stat()).isFile()) return false;
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(1024), 0, 1024, 0);
+    return !buffer.toString('utf8', 0, bytesRead).includes('yarn lockfile v1');
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Yarn 1 reads neither catalogs nor the workspaces of a member, but hands over to a release in `.yarnrc.yml`.
+ * @param {string} root @param {unknown} packageManager @param {ScanInput['yarnrc']} read */
+async function readModernYarn(root, packageManager, read = {}) {
+  const named = typeof packageManager === 'string';
+  if (named && !packageManager.startsWith('yarn@')) return undefined;
+  if ('error' in read) throw read.error;
+  const yarnrc = read.source;
+  const modern = yarnrc !== undefined
+    || (named ? !/^yarn@[01]\./.test(packageManager) : await hasModernYarnLockfile(root));
+  return modern ? { yarnrc } : undefined;
+}
+
 /** @param {string} directory */
 async function memberPatterns(directory) {
   const file = join(directory, 'package.json');
   const source = await readFromCaller(file);
   try {
     return parsePackageJson(source).patterns;
-  } catch (cause) {
-    throw new Error(`Cannot parse ${file}`, { cause });
+  } catch {
+    // The path can be a link to a private file, and the parser's message quotes the source.
+    throw new Error(`Cannot parse ${file}`);
   }
 }
 
@@ -234,10 +299,11 @@ async function readDeclaration({ root, yaml, json, yarnrc }) {
     return { patterns, directories: await workspaceDirectories(root, patterns, 'pnpm'), catalogs: readCatalogs(manifest) };
   }
   const { packageManager, patterns } = parsePackageJson(json ?? '{}');
-  if (!usesModernYarn(packageManager, yarnrc)) {
+  const yarn = json === undefined ? undefined : await readModernYarn(root, packageManager, yarnrc);
+  if (!yarn) {
     return { patterns, directories: await workspaceDirectories(root, patterns, 'npm'), catalogs: {} };
   }
-  const catalogs = yarnrc === undefined ? {} : readCatalogs(parseYarnrc(yarnrc));
+  const catalogs = yarn.yarnrc === undefined ? {} : readCatalogs(parseYarnrc(yarn.yarnrc));
   return { patterns, directories: await yarnWorkspaceDirectories(root, patterns), catalogs };
 }
 

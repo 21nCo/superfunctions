@@ -27,7 +27,9 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
   const root = resolve(cwd);
   const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'));
   const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json')) : undefined;
-  const yarnrc = json === undefined ? undefined : await readMetadataFile(join(root, '.yarnrc.yml'));
+  // Only a Yarn project uses this file, so the scan decides whether a failed read matters.
+  const yarnrc = json === undefined ? undefined : await readMetadataFile(join(root, '.yarnrc.yml'))
+    .then((source) => ({ source }), (error: unknown) => ({ error }));
 
   // The declaration comes from the project, and glob, minimatch and yaml can run for ever on a hostile one.
   // Killing a process covers every such input. A worker thread does not: at its memory limit, V8 can abort
