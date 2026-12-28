@@ -129,6 +129,19 @@ it.each(['0.2', '0.3'])('accounts for usage on D1 adapter %s after an additive m
   await first.releaseUsage(recovered.reservationId);
   await second.releaseUsage(recovered.reservationId);
   await expect(second.commitUsage(recovered.reservationId)).rejects.toMatchObject({ status: 409 });
+  const attempts = await Promise.all([first, second, first, second].map((server) => server.reserveUsage(work)));
+  expect(new Set(attempts.map(({ reservationId, granted }) => `${reservationId} ${granted}`)).size).toBe(1);
+  expect(attempts.filter(({ repeated }) => !repeated).length).toBeLessThanOrEqual(1);
+  const again = attempts[0]!;
+  expect(again).toMatchObject({ granted: true, state: 'active', amount: 6 });
+  expect(again.reservationId).not.toBe(recovered.reservationId);
+  await second.releaseUsage(recovered.reservationId);
+  await expect(first.reserveUsage(work)).resolves.toEqual({ ...again, repeated: true });
+  // This database compares resource names without case.
+  await expect(first.releaseUsage(again.reservationId, { subject, resource: 'storage' })).rejects.toMatchObject({ status: 404 });
+  await first.releaseUsage(again.reservationId, { subject, resource: 'JOBS' });
+  await expect(first.reserveUsage(work)).resolves.toMatchObject({ granted: true, state: 'active', repeated: false });
+  await first.releaseUsage((await first.reserveUsage(work)).reservationId);
   const expiry = await first.reserveUsage({ ...work, idempotencyKey: 'test-d1-expiry', ttlSeconds: 1 });
   expect(expiry.granted).toBe(true);
   clock += 1000;
@@ -172,7 +185,7 @@ it.each(['0.2', '0.3'])('recovers a D1 %s commit after the ledger insert loses i
   const request = { subject: identity, resource: 'STORAGE', amount: 6, idempotencyKey: 'test-recover-commit' };
   const reservation = await billfn.reserveUsage(request);
   expect(reservation.granted).toBe(true);
-  await expect(billfn.reserveUsage({ ...request, resource: 'storage' })).resolves.toEqual(reservation);
+  await expect(billfn.reserveUsage({ ...request, resource: 'storage' })).resolves.toEqual({ ...reservation, repeated: true });
   await expect(billfn.commitUsage(reservation.reservationId)).rejects.toThrow('test commit lost acknowledgement');
   await create().commitUsage(reservation.reservationId);
   await expect(adapter.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))

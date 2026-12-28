@@ -290,8 +290,33 @@ export interface BillFnReserveUsageInput extends BillFnRecordUsageInput {
 
 export interface BillFnUsageReservationResult {
   reservationId: string;
+  /** True only while the reservation is `active`: its units are held for this idempotency key. */
   granted: boolean;
+  state: BillFnUsageReservationState;
+  /** The units reserved, or asked for when `denied`. They are held only while `active`. */
+  amount: number;
+  /** When the hold ends unless it is committed or released before. */
+  expiresAt: string;
+  /**
+   * False when this call made the reservation, true when it found it. At most one call gets false for a
+   * reservation. The call that made it can get true when the database adapter does not report whether a write applied.
+   */
+  repeated: boolean;
 }
+
+/** `released`, `expired` and `denied` ended without being counted: the same idempotency key can reserve again. */
+export type BillFnUsageReservationState = 'active' | 'committed' | 'released' | 'expired' | 'denied';
+
+/** `details.reason` of a `BILLFN_CONFLICT` from a usage call. After `concurrent_writes` the same call can be repeated. */
+export type BillFnUsageConflictReason = 'reservation_expired' | 'reservation_inactive' | 'concurrent_writes';
+
+/**
+ * Whose hold a reservation ID must be, with the subject and resource it was reserved for. The hold of another billing
+ * account or resource is answered like an unknown ID. Give both or neither.
+ */
+export type BillFnUsageReservationOwner =
+  | Pick<BillFnRecordUsageInput, 'subject' | 'resource'>
+  | { subject?: never; resource?: never };
 
 /** A reading of one usage limit, not a promise. Only `reserveUsage` admits work. */
 export interface BillFnUsageQuota {
@@ -1546,8 +1571,8 @@ export interface BillFnInstance {
   /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
   recordUsage(input: BillFnRecordUsageInput): Promise<void>;
   reserveUsage(input: BillFnReserveUsageInput): Promise<BillFnUsageReservationResult>;
-  commitUsage(reservationId: string, input?: { amount?: number }): Promise<void>;
-  releaseUsage(reservationId: string): Promise<void>;
+  commitUsage(reservationId: string, input?: { amount?: number } & BillFnUsageReservationOwner): Promise<void>;
+  releaseUsage(reservationId: string, input?: BillFnUsageReservationOwner): Promise<void>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;
   enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
   getReconciliationJob(input: BillFnGetReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
