@@ -18,7 +18,8 @@ import {
 } from '../processing/service.js';
 import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
-import { findFileVersion, isVersionOfFile } from './versions.js';
+import { noteFile } from './handoff.js';
+import { findFileVersion, hasSameGeneration, isVersionOfFile } from './versions.js';
 import { isUploadKey, withoutFileGeneration } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
@@ -52,7 +53,10 @@ export interface FileVersionRecord {
   createdAt: string;
 }
 
+type StoredFileVersion = FileVersionRecord & { generationId?: string | null };
+
 interface FileArtifactRecord {
+  generationId?: string | null;
   artifactId: string;
   fileId: string;
   versionId: string;
@@ -1137,11 +1141,11 @@ export function createFileService(config: FileServiceConfig) {
       throw errors.forbidden();
     }
 
-    return file;
+    return noteFile(file);
   }
 
-  async function getVersionChecked(file: FileRecord, versionId: string): Promise<FileVersionRecord> {
-    const version = await findFileVersion<FileVersionRecord>(db, namespace, file, versionId);
+  async function getVersionChecked(file: FileRecord, versionId: string): Promise<StoredFileVersion> {
+    const version = await findFileVersion<StoredFileVersion>(db, namespace, file, versionId);
     if (!version) {
       throw errors.notFound('Version');
     }
@@ -1237,7 +1241,7 @@ export function createFileService(config: FileServiceConfig) {
         : 20;
       const limit = Math.min(100, Math.max(1, requested));
       const publicPage = ({ files, nextCursor }: { files: FileRecord[]; nextCursor?: string }) => ({
-        files: files.map(withoutFileGeneration),
+        files: files.map((file) => withoutFileGeneration(noteFile(file))),
         ...(nextCursor !== undefined && { nextCursor }),
       });
       if (!usesBuiltInReadRules) {
@@ -1329,7 +1333,9 @@ export function createFileService(config: FileServiceConfig) {
       // names an artifact URL its proxy would refuse.
       const guestOnPrivate = (!ctx.principalId || ctx.principalId === 'anonymous') && file.visibility !== 'public';
       const previewArtifacts = (guestOnPrivate ? [] : artifacts).filter(
-        (artifact) => contentTypeEssence(artifact.mimeType).startsWith('image/') && isInlineSafeContentType(artifact.mimeType),
+        (artifact) => hasSameGeneration(artifact, version)
+          && contentTypeEssence(artifact.mimeType).startsWith('image/')
+          && isInlineSafeContentType(artifact.mimeType),
       );
 
       const originalDescriptor = async (): Promise<RenderDescriptor> => {
@@ -1854,7 +1860,9 @@ export function createFileService(config: FileServiceConfig) {
       if (!file) {
         return false;
       }
-      return canReadFile(file, ctx, await getReadableGrantFileIds(ctx));
+      if (!(await canReadFile(file, ctx, await getReadableGrantFileIds(ctx)))) return false;
+      noteFile(file);
+      return true;
     },
 
     async canWriteFile(fileId: string, ctx: FileProviderContext): Promise<boolean> {
@@ -1868,7 +1876,9 @@ export function createFileService(config: FileServiceConfig) {
         return true;
       }
 
-      return authorizer.canWrite(withoutFileGeneration(file), ctx);
+      if (!(await authorizer.canWrite(withoutFileGeneration(file), ctx))) return false;
+      noteFile(file);
+      return true;
     },
 
     async getVersion(fileId: string, versionId: string, ctx: FileProviderContext): Promise<FileVersionRecord & { fileId: string }> {
