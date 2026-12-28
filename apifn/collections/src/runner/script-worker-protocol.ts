@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import type { CookieJar } from "../types.js";
 import type { ScriptExecutionError, ScriptRequestContext, ScriptResponseContext } from "./script-sandbox.js";
 import type { TransportOp, TransportValue } from "./response-transport.js";
@@ -103,6 +104,62 @@ export function decodeScriptRequest({ req, urlIsObject }: ScriptWorkerRequest): 
   // The public context declares a string, but JavaScript scripts can assign URL objects.
   if (urlIsObject) Object.assign(req, { url: decodeScriptUrl(req.url) });
   return req;
+}
+
+function isPlainValue(value: unknown): boolean {
+  return value === null || typeof value !== "object" || types.isDate(value) || types.isBoxedPrimitive(value);
+}
+
+function isFieldValue(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0) return Array.isArray(value) || isPlainValue(value);
+  // Index keys come first, so a list with gaps has another key, or none, in the last position.
+  // Copy the list before the check, because a script can give it a property named like a list method.
+  const last = value.length - 1;
+  return Object.keys(value)[last] === String(last) && Array.from(value).every(isPlainValue);
+}
+
+function checkField(value: unknown, field: string): void {
+  if (!isFieldValue(value)) throw new TypeError(`${field} must be text, a number, true, false, null, a date ` +
+    "or a flat list of these; turn an object into text first, for example with JSON.stringify");
+}
+
+function checkUrl(isValid: boolean, field: string): void {
+  if (!isValid) throw new TypeError(`${field} must be a valid address, given as text or a URL object`);
+}
+
+/** Decodes the request a pre-request script leaves, and refuses values that cannot be a request field. */
+export function decodeScriptResult(result: ScriptWorkerResult): ScriptRequestContext {
+  const req = decodeScriptRequest(result);
+  const url: unknown = req.url;
+  checkUrl(url instanceof URL || isFieldValue(url), "req.url");
+  checkField(req.method, "req.method");
+  checkField(req.body, "req.body");
+  for (const headers of new Set<unknown>([req.headers, result.originalHeaders])) {
+    if (isPlainValue(headers) && !types.isDate(headers)) continue;
+    if (Object.prototype.toString.call(headers) !== "[object Object]") {
+      throw new TypeError("req.headers must be an object of header names and values");
+    }
+    for (const [name, value] of Object.entries(headers as object)) checkField(value, `req.headers["${boundedTestError(name)}"]`);
+  }
+  return req;
+}
+
+/** Refuses what a pre-request script sends to the cookie jar if it cannot be an argument of `method`. */
+export function checkCookieArguments(method: keyof CookieJar, args: unknown[]): void {
+  const urlIndex = { get: 1, set: 2, delete: 1, getCookieHeader: 0, storeFromResponse: 0, clear: -1, toJSON: -1 }[method];
+  const isText = (value: unknown) => typeof value === "string" || types.isStringObject(value);
+  args.forEach((value, index) => {
+    if (method === "storeFromResponse" && index === 1) {
+      if (isText(value) || (Array.isArray(value) && isFieldValue(value) && Array.from(value).every(isText))) return;
+      throw new TypeError("cookies.storeFromResponse headers must be a list of texts");
+    }
+    if (index === urlIndex || value instanceof URL) return;
+    checkField(value, `cookies.${method} ${["name", "value"][index] ?? `argument ${index + 1}`}`);
+  });
+  const url = args[urlIndex];
+  // These remove expired cookies before they read the address. `get` and `delete` treat an empty one as omitted.
+  const readsUrl = method === "getCookieHeader" || ((method === "get" || method === "delete") && Boolean(url));
+  checkUrl((url instanceof URL || isFieldValue(url)) && (!readsUrl || URL.canParse(String(url))), `cookies.${method} url`);
 }
 
 export function scriptErrorMessage(error: unknown): string {
