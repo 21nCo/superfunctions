@@ -3467,7 +3467,7 @@ import { filefn } from "@filefn/server";
 export const fileApp = filefn();
 ```
 
-`src/db.ts` passes `fileApp.getSchema()` to `drizzleAdapter` alongside the host-owned Drizzle schema and `uploadParts` upsert key:
+`src/db.ts` loads `.env`, validates `DATABASE_URL`, and passes `fileApp.getSchema()` to `drizzleAdapter` alongside the host-owned Drizzle schema and `uploadParts` upsert key:
 
 ```ts
 // src/db.ts
@@ -3475,11 +3475,19 @@ import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { schema, __superfunctions_schema_versions } from "./schema.js";
+import { config } from "dotenv";
 import { fileApp } from "./filefn-app.js";
+
+config();
 
 const { Pool } = pg;
 
-export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+  throw new Error("DATABASE_URL is required");
+}
+
+export const pool = new Pool({ connectionString: DATABASE_URL });
 export const db = drizzle(pool, { schema });
 
 export const adapter = drizzleAdapter({
