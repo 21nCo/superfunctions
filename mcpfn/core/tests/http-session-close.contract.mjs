@@ -95,9 +95,13 @@ async function expectReleased(child, transport, closed, initialize) {
   assert.equal((await initialize()).status, 200);
 }
 
-function wrapConnect(child, wrap) {
+function wrapConnect(child, wrap, connected) {
   const connect = child.connect.bind(child);
-  child.connect = async (transport) => connect(await wrap(transport));
+  child.connect = async (transport) => {
+    const bound = await wrap(transport);
+    await connect(bound);
+    connected?.(bound);
+  };
 }
 
 for (const [name, skip, forward, reject] of [
@@ -147,19 +151,39 @@ for (const skip of [false, true]) {
 }
 
 for (const skip of [false, true]) {
-  for (const reject of [false, true]) {
-    test(`own close unbinds a substitute that never reports closure (skipping wrapper: ${skip}, rejecting: ${reject})`, async (t) => {
+  for (const [name, { reject, clear, receiver }] of [
+    ["never reports closure", {}],
+    ["rejects its close", { reject: true }],
+    ["clears its callback and rejects its close", { reject: true, clear: true }],
+    ["needs the receiver of its callback", { receiver: true }],
+  ]) {
+    test(`own close unbinds a substitute that ${name} (skipping wrapper: ${skip})`, async (t) => {
       const closeError = new Error("substitute close failed");
       let first;
       let owned;
       let notified = 0;
+      let closeCalls = 0;
       const { server, closed, initialize } = await setup((child) => {
         if (first) return;
         first = child;
         if (skip) child.protocol.close = async () => {};
         wrapConnect(child, (transport) => {
           owned = transport;
-          return { onclose: () => { notified += 1; }, async close() { if (reject) throw closeError; } };
+          return {
+            onclose: () => { notified += 1; },
+            async close() {
+              closeCalls += 1;
+              if (clear) this.onclose = undefined;
+              if (reject) throw closeError;
+            },
+          };
+        }, (substitute) => {
+          if (!receiver) return;
+          const { onclose } = substitute;
+          substitute.onclose = function () {
+            assert.equal(this, substitute);
+            onclose();
+          };
         });
       });
       t.after(() => server.close());
@@ -168,6 +192,7 @@ for (const skip of [false, true]) {
       else await first.close();
       await expectReleased(first, owned, closed, initialize);
       assert.equal(notified, 1);
+      assert.equal(closeCalls, 1);
     });
   }
 }

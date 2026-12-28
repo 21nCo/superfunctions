@@ -1527,22 +1527,50 @@ export class McpFnServer<TContext = undefined> {
       let teardownFinished = false;
       let wasBound = false;
       let ownedClose: Promise<void> | undefined;
-      let closingTransport: Transport | undefined;
-      const closeTransportAfterTeardown = () => {
+      type Binding = { transport: Transport; reportClosed?: () => void; closed?: Promise<void>; settled?: boolean };
+      let binding: Binding | undefined;
+      let unbinding: Binding | undefined;
+      const recordBinding = () => {
         const bound = requestServer.protocol.transport;
-        if (bound) wasBound = true;
+        if (!bound) {
+          binding = undefined;
+          return;
+        }
+        wasBound = true;
+        if (binding?.transport !== bound) binding = { transport: bound };
+        // Keep the callback installed before teardown, which can clear it.
+        if (!binding.reportClosed || (!closing && !binding.closed && bound.onclose)) binding.reportClosed = bound.onclose;
+        return binding;
+      };
+      const closeSdkProtocol = requestServer.protocol.close.bind(requestServer.protocol);
+      requestServer.protocol.close = async () => {
+        const current = recordBinding();
+        // The cleanup repeats an own close. A pending one is not awaited here:
+        // the transport's close can itself close this server.
+        if (current?.settled) return current.closed;
+        const closed = closeSdkProtocol();
+        if (current) current.closed = closed;
+        try {
+          await closed;
+        } finally {
+          if (current) current.settled = true;
+          recordBinding();
+        }
+      };
+      const closeTransportAfterTeardown = () => {
+        const current = recordBinding();
         // The close already in progress gets first use of the bound transport.
         if (!teardownFinished) return;
         requestServer.connected = false;
         // The SDK can be bound to a transport supplied by the host's connect wrapper.
-        if (bound && bound !== closingTransport) {
-          closingTransport = bound;
-          void (async () => bound.close())().catch(() => undefined).then(() => {
+        if (current && current !== unbinding) {
+          unbinding = current;
+          const { transport: bound, reportClosed } = current;
+          void (async () => current.closed ?? bound.close())().catch(() => undefined).then(() => {
             if (requestServer.protocol.transport !== bound) return;
             // It never reported closure, so report it here to end the binding.
-            const reportClosed = bound.onclose;
             bound.onclose = undefined;
-            reportClosed?.();
+            reportClosed?.call(bound);
           }).catch(() => undefined);
         }
         // A host transport can report closure, or wait, without closing this one.
@@ -1550,6 +1578,7 @@ export class McpFnServer<TContext = undefined> {
       };
       const close = () => {
         if (closing) return closing;
+        recordBinding();
         clearTimeout(timer);
         if (acceptedId !== undefined) sessions.delete(acceptedId);
         this.httpTransportClosers.delete(requestServer);
