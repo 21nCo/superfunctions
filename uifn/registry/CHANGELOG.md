@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.46
+
+- Regenerate the catalog for the touch text size of fields.
+
 ## 0.0.45
 
 - Update exact UIfn pins for the React context menu viewport update.
