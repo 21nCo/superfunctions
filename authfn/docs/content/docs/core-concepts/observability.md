@@ -73,7 +73,7 @@ interface AuthFnEvent {
 | `authfn.api_key.enabled` | An API key was enabled. |
 | `authfn.api_key.rotated` | A key was issued to replace an API key. |
 | `authfn.api_key.revoked` | An API key was revoked. |
-| `authfn.api_key.verified` | A key was checked for the holder of a root key. |
+| `authfn.api_key.verified` | A key was checked for the holder of a root key, or by a gateway protected route. |
 | `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. |
 | `authfn.api_key.last_used_failed` | The time of a key's use could not be stored. |
 | `authfn.2fa.enabled` | A user enrolled in 2FA. |

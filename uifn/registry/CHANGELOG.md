@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Refresh the preset and catalog pins for the composed Svelte form controls.
+
 ## 0.0.44
 
 - When a project write fails part-way, rollback now touches only paths it can still verify inside the project. It skips a target, or a parent directory, that has become a symlink, and restores files by renaming the original back into place instead of writing through the target.
