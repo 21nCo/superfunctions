@@ -1,0 +1,929 @@
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+import { describe, expect, it } from 'vitest';
+import {
+  isGeneratedArtifactKey,
+  refusedProcessorKeyReason,
+  versionBoundArtifactKey,
+  type ArtifactKeyScope,
+} from '../src/processing/artifact-keys.js';
+import {
+  createEventEmitter,
+  createFileFn,
+  createProcessingJobHandler,
+  createProcessingService,
+  type ArtifactOwner,
+  type FileArtifactRecord,
+  type Processor,
+  type ProcessorInput,
+} from '../src/index.js';
+import { createInspectableMemoryStorage } from './workers/memory-storage.js';
+import { processAndSettle } from './helpers/processing-settled.js';
+
+const NAMESPACE = 'filefn';
+const VERSIONED_KEY = /^filefn\/generated-artifacts\/art_v2[0-9a-z]{32}-/;
+const alice = { principalId: 'alice', tenantId: 'tenant-a' };
+const bob = { principalId: 'bob', tenantId: 'tenant-b' };
+type Caller = typeof alice;
+
+/** A processor that emits one text artifact per key `keysFor` proposes, holding the version it was made from. */
+function proposing(
+  name: string,
+  keysFor: (input: ProcessorInput) => string[],
+  kindFor: (index: number) => string = (index) => `text-${index}`,
+): Processor {
+  return {
+    name,
+    supportedMimeTypes: ['*/*'],
+    process: async (input) => ({
+      success: true,
+      artifacts: keysFor(input).map((storageKey, index) => ({
+        kind: kindFor(index),
+        data: new TextEncoder().encode(`${name}:${input.versionId}`),
+        mimeType: 'text/plain',
+        storageKey,
+      })),
+    }),
+  };
+}
+
+const setup = (...processors: Processor[]) => setupOn(createInspectableMemoryStorage(), ...processors);
+
+function setupOn({ storage, objects }: ReturnType<typeof createInspectableMemoryStorage>, ...processors: Processor[]) {
+  const database = memoryAdapter();
+  const jobs: unknown[] = [];
+  const queue = { name: 'filefn.processing', add: async (job: unknown) => ({ jobId: `job-${jobs.push(job)}` }) };
+  const services = { database, storage, namespace: NAMESPACE };
+  const direct = createFileFn({ ...services, processing: { enabled: true, processors } });
+  const queued = createFileFn({ ...services, processing: { enabled: true, processors, flowFn: { getQueue: () => queue } } });
+
+  return {
+    database,
+    storage,
+    objects,
+    jobs,
+    deleteFile: (caller: Caller, { fileId }: { fileId: string }) => direct.services.files.deleteFile(fileId, caller),
+    processing: queued.services.processing,
+    jobHandler: createProcessingJobHandler(queued),
+    generated: () => objects.keys().filter((key) => isGeneratedArtifactKey(key)),
+    async source(caller: Caller, storageKey: string) {
+      objects.set(storageKey, new Uint8Array([1, 2, 3]));
+      const { file, version } = await direct.services.files.importObject({
+        ...caller, storageKey, fileName: 'source.bin', mimeType: 'text/plain', size: 3,
+      });
+      return { fileId: file.fileId, versionId: version.versionId };
+    },
+    async run(caller: Caller, { fileId, versionId }: { fileId: string; versionId: string }) {
+      await processAndSettle(direct, fileId, caller, versionId);
+      return direct.services.processing.listArtifactsForFile(fileId, caller);
+    },
+    async enqueue(caller: Caller, { fileId, versionId }: { fileId: string; versionId: string }) {
+      await queued.services.processing.triggerProcessingForFile(fileId, caller, versionId);
+      return jobs[jobs.length - 1];
+    },
+  };
+}
+
+const delivery = (attempts: number) => ({ attempts });
+const text = (bytes: Uint8Array | undefined) => new TextDecoder().decode(bytes);
+
+async function markOf(database: ReturnType<typeof memoryAdapter>, versionId: string) {
+  const version = await database.findOne<{ generationId?: string | null }>({
+    model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: versionId }], namespace: NAMESPACE,
+  });
+  return version?.generationId ?? null;
+}
+
+async function legacySource(database: ReturnType<typeof memoryAdapter>, fileId: string) {
+  for (const model of ['files', 'fileVersions']) {
+    await database.updateMany({
+      model, where: [{ field: 'fileId', operator: 'eq', value: fileId }], data: { generationId: null }, namespace: NAMESPACE,
+    });
+  }
+}
+
+const scope: ArtifactKeyScope = {
+  namespace: NAMESPACE,
+  tenantId: 'tenant-a',
+  ownerId: 'alice',
+  fileId: 'file_1',
+  versionId: 'ver_1',
+  processor: 'stamp',
+  instance: 1,
+};
+
+describe('version-bound artifact keys', () => {
+  it.each<[string, Partial<ArtifactKeyScope>]>([
+    ['namespace', { namespace: 'other' }],
+    ['tenant', { tenantId: 'tenant-b' }],
+    ['absent tenant', { tenantId: null }],
+    ['tenant named like an absent one', { tenantId: 'null' }],
+    ['owner', { ownerId: 'bob' }],
+    ['file', { fileId: 'file_2' }],
+    ['version', { versionId: 'ver_2' }],
+    ['generation', { generationId: 'gen_other' }],
+    ['processor', { processor: 'other' }],
+    ['processor instance', { instance: 2 }],
+    ['file and version boundary', { fileId: 'file_1ver', versionId: '_1' }],
+  ])('separates another %s', (_part, change) => {
+    const key = versionBoundArtifactKey(scope, 'text', 'a.txt');
+    expect(versionBoundArtifactKey({ ...scope, ...change }, 'text', 'a.txt')).not.toBe(key);
+    expect(versionBoundArtifactKey({ ...scope }, 'text', 'a.txt')).toBe(key);
+  });
+
+  it('separates kinds whose readable labels are the same', () => {
+    expect(versionBoundArtifactKey(scope, 'a.b', 'x')).not.toBe(versionBoundArtifactKey(scope, 'a:b', 'x'));
+  });
+
+  it('keeps the published key form, which no earlier key has', () => {
+    const stored = versionBoundArtifactKey({ ...scope, generationId: 'gen_example' }, 'text', 'dir.v1/custom name.txt');
+    expect(stored).toBe('filefn/generated-artifacts/art_v2rvhm74vqgn7y0g6f1z8xrtbnm7qxqc2v-text.txt');
+    expect(stored).toMatch(VERSIONED_KEY);
+    expect(isGeneratedArtifactKey(stored)).toBe(true);
+    // An earlier ID is 20 characters, even one that happens to start with `v2`.
+    expect(`filefn/generated-artifacts/art_v2${'0'.repeat(18)}-text.txt`).not.toMatch(VERSIONED_KEY);
+  });
+
+  it.each([
+    ['', 'empty key'],
+    ['/etc/example.txt', 'absolute key'],
+    ['C:/example.txt', 'absolute key'],
+    ['out/../../other/example.txt', 'dot segment'],
+    ['out\\example.txt', 'backslash'],
+    ['out//example.txt', 'empty segment'],
+    ['out/exa\u0000mple.txt', 'control character'],
+    ['filefn/generated-artifacts/art_x-text.txt', 'reserved namespace'],
+    ['FileFn/Generated-Artifacts/art_x-text.txt', 'reserved namespace'],
+  ])('refuses the processor key %j', (key, reason) => {
+    expect(refusedProcessorKeyReason(key, 'uploads/source.png')).toBe(reason);
+  });
+
+  it.each([
+    ['a custom path', 'custom/reports/summary.final.txt', 'uploads/source.png'],
+    ['a key built on an extensionless source', 'uploads.v1/source-thumb.png', 'uploads.v1/source'],
+    ['a key built on an absolute imported source', '/legacy/source-thumb.png', '/legacy/source.png'],
+    ['a key appended to an absolute imported source', '/legacy/source.png.gz', '/legacy/source.png'],
+    ['a key built on an imported source with an empty segment', 'legacy//source.png.gz', 'legacy//source.png'],
+    ['a key built on an absolute source with only an extension', '/.png-thumb.png', '/.png'],
+    ['a key built on the stem of such a source', '/-thumb.png', '/.png'],
+    ['a key appended to an absolute source that ends in a separator', '/legacy/.webp', '/legacy/'],
+    ['a key built on the stem of a source under the prefix with only an extension', 'filefn/generated-artifacts/-thumb.png', 'filefn/generated-artifacts/.png'],
+    ['a key built on a source already under the prefix', 'filefn/generated-artifacts/art_x-thumb.png', 'filefn/generated-artifacts/art_x.png'],
+  ])('accepts %s', (_case, key, source) => {
+    expect(refusedProcessorKeyReason(key, source)).toBeUndefined();
+  });
+
+  it.each([
+    ['/legacy/source/../../other.png', '/legacy/source.png', 'dot segment'],
+    ['/legacy/../other.png', '/legacy/.png', 'absolute key'],
+    ['/_other.png', '/.png', 'absolute key'],
+    ['/.other.png', '/.png', 'absolute key'],
+    ['/-other/name.png', '/.png', 'absolute key'],
+    ['/legacy/_other.png', '/legacy/', 'absolute key'],
+    ['filefn/generated-artifacts/_other.png', 'filefn/generated-artifacts/.png', 'reserved namespace'],
+    ['filefn/generated-artifacts/.other.png', 'filefn/generated-artifacts/.png', 'reserved namespace'],
+    ['/elsewhere/other.png', '/legacy/source.png', 'absolute key'],
+    ['../other.png', '/.png', 'dot segment'],
+    ['/etc/other.png', '/.png', 'absolute key'],
+    ['/legacy/sources/other.png', '/legacy/source.png', 'absolute key'],
+    ['filefn/generated-artifacts/art_y.png', 'filefn/generated-artifacts/art_x.png', 'reserved namespace'],
+  ])('still refuses %j for the unusual source %j', (key, source, reason) => {
+    expect(refusedProcessorKeyReason(key, source)).toBe(reason);
+  });
+});
+
+describe('processing with version-bound keys', () => {
+  it('keeps owners, versions and processor instances apart when every processor proposes one key', async () => {
+    const shared = () => ['shared/summary.txt'];
+    const kinds = ['first', 'second'];
+    const app = setup(...kinds.map((kind) => proposing('stamp', shared, () => kind)));
+    const ofAlice = await app.source(alice, 'src/alice');
+    const ofBob = await app.source(bob, 'src/bob');
+    const row = await app.database.findOne<Record<string, unknown>>({
+      model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: ofAlice.versionId }], namespace: NAMESPACE,
+    });
+    const newer = { fileId: ofAlice.fileId, versionId: 'ver_newer' };
+    await app.database.create({ model: 'fileVersions', data: { ...row, id: undefined, versionId: newer.versionId }, namespace: NAMESPACE });
+
+    await app.run(alice, ofAlice);
+    const rows = [...await app.run(alice, newer), ...await app.run(bob, ofBob)];
+
+    expect(rows).toHaveLength(6);
+    expect(new Set(rows.map((artifact) => artifact.storageKey)).size).toBe(6);
+    expect(app.generated()).toHaveLength(6);
+    expect(app.objects.has('shared/summary.txt')).toBe(false);
+    for (const artifact of rows) {
+      expect(artifact.storageKey).toMatch(VERSIONED_KEY);
+      expect(artifact.storageKey.endsWith('.txt')).toBe(true);
+      expect(text(app.objects.get(artifact.storageKey))).toBe(`stamp:${artifact.versionId}`);
+    }
+  });
+
+  it('keeps two services apart in shared storage when only the stored owner differs', async () => {
+    const shared = createInspectableMemoryStorage();
+    const stamp = proposing('stamp', () => ['out/a.txt']);
+    const ofAlice = setupOn(shared, stamp);
+    const ofBob = setupOn(shared, stamp);
+    const source = await ofAlice.source(alice, 'src/one.txt');
+    const bobInTenantA = { ...alice, principalId: 'bob' };
+    for (const [model, change] of [['files', { ownerId: 'bob' }], ['fileVersions', {}]] as const) {
+      const row = await ofAlice.database.findOne<Record<string, unknown>>({
+        model, where: [{ field: 'fileId', operator: 'eq', value: source.fileId }], namespace: NAMESPACE,
+      });
+      await ofBob.database.create({ model, data: { ...row, ...change }, namespace: NAMESPACE });
+    }
+
+    const [first] = await ofAlice.run(alice, source);
+    const [second] = await ofBob.run(bobInTenantA, source);
+
+    expect(second).toMatchObject({ ...source, kind: first.kind });
+    expect(second.storageKey).not.toBe(first.storageKey);
+    expect(shared.objects.keys().filter(isGeneratedArtifactKey).sort()).toEqual([first.storageKey, second.storageKey].sort());
+  });
+
+  it('gives two instances that emit the same kind separate objects, and the row names the later one', async () => {
+    const same = () => 'summary';
+    const app = setup(proposing('stamp', () => ['out/a.txt'], same), proposing('stamp', () => ['out/a.txt'], same));
+    const rows = await app.run(alice, await app.source(alice, 'src/extensionless'));
+
+    expect(rows).toHaveLength(1);
+    expect(app.generated()).toHaveLength(2);
+    expect(app.generated()).toContain(rows[0].storageKey);
+  });
+
+  it.each([
+    ['direct run', false],
+    ['queued job', true],
+  ])('refuses a whole result with one unsafe key before writing anything: %s', async (_case, viaQueue) => {
+    const app = setup(proposing('stamp', () => ['out/good.txt', '../escape.txt']));
+    const source = await app.source(alice, 'src/one.txt');
+    const before = app.objects.keys();
+
+    if (viaQueue) {
+      const outcome = await app.jobHandler.handle(await app.enqueue(alice, source), delivery(1));
+      expect(outcome).toEqual({ status: 'retry', errors: ['stamp: processor emitted an unsafe storage key for text-1: dot segment'] });
+    } else {
+      expect(await app.run(alice, source)).toEqual([]);
+    }
+
+    expect(app.objects.keys()).toEqual(before);
+    expect(await app.processing.listArtifactsForFile(source.fileId, alice)).toEqual([]);
+  });
+
+  it('writes a redelivered job to the key its interrupted delivery used, and a direct run agrees', async () => {
+    let failing = true;
+    const flaky = proposing('flaky', () => {
+      if (failing) throw new Error('interrupted');
+      return ['out/flaky.txt'];
+    }, () => 'flaky');
+    const app = setup(proposing('stamp', () => ['out/a.txt']), flaky);
+    const source = await app.source(alice, 'src/one.txt');
+    const job = await app.enqueue(alice, source);
+
+    expect(await app.jobHandler.handle(job, delivery(1))).toMatchObject({ status: 'retry' });
+    const interrupted = app.generated();
+    expect(interrupted).toHaveLength(1);
+    // The object landed but its run record was lost, so the redelivery stores it again.
+    await app.database.deleteMany({ model: 'fileArtifacts', where: [{ field: 'fileId', operator: 'eq', value: source.fileId }], namespace: NAMESPACE });
+    failing = false;
+    expect(await app.jobHandler.handle(job, delivery(2))).toMatchObject({ status: 'completed', artifactsCreated: 2 });
+    const settled = app.generated();
+    expect(settled).toHaveLength(2);
+    expect(settled).toContain(interrupted[0]);
+
+    await app.run(alice, source);
+    expect(app.generated()).toEqual(settled);
+  });
+
+  it('drops a queued delivery for a previously deleted generation', async () => {
+    const app = setup(proposing('stamp', () => ['out/a.txt']));
+    const source = await app.source(alice, 'src/one.txt');
+    const job = await app.enqueue(alice, source);
+    await app.deleteFile(alice, source);
+    const replacement = await app.source(alice, 'src/one.txt');
+    expect(replacement).toEqual(source);
+    const [current] = await app.run(alice, replacement);
+
+    expect(await app.jobHandler.handle(job, delivery(1))).toEqual({ status: 'dropped', reason: 'version-deleted' });
+    expect(await app.processing.listArtifactsForFile(source.fileId, alice)).toEqual([current]);
+    expect(app.generated()).toEqual([current.storageKey]);
+  });
+
+  it.each([
+    ['direct run', false],
+    ['queued job', true],
+  ])('stores the key it validated when a later read answers differently: %s', async (_case, viaQueue) => {
+    let reads = 0;
+    const shifting = proposing('stamp', () => ['out/a.txt']);
+    const app = setup({
+      ...shifting,
+      process: async (input, getData) => {
+        const result = await shifting.process(input, getData);
+        Object.defineProperty(result.artifacts[0], 'storageKey', {
+          enumerable: true, get: () => ((reads += 1) === 1 ? 'out/a.txt' : '../escape.html'),
+        });
+        return result;
+      },
+    });
+    const source = await app.source(alice, 'src/one.txt');
+
+    if (viaQueue) await app.jobHandler.handle(await app.enqueue(alice, source), delivery(1));
+    else await app.run(alice, source);
+
+    const [artifact] = await app.processing.listArtifactsForFile(source.fileId, alice);
+    expect(reads).toBe(1);
+    expect(artifact.storageKey).toMatch(/\.txt$/);
+    expect(app.generated()).toEqual([artifact.storageKey]);
+  });
+
+  it('stores under the version being processed even when the processor changes its input', async () => {
+    const app = setup(proposing('stamp', (input) => {
+      input.fileId = 'file_other';
+      input.versionId = 'ver_other';
+      return ['out/a.txt'];
+    }));
+    const source = await app.source(alice, 'src/one.txt');
+    const [artifact] = await app.run(alice, source);
+
+    expect(artifact).toMatchObject(source);
+    expect(app.generated()).toEqual([artifact.storageKey]);
+  });
+
+  it('leaves an artifact stored under an earlier key readable until its version is processed again', async () => {
+    const app = setup(proposing('stamp', () => ['out/a.txt'], () => 'summary'));
+    const source = await app.source(alice, 'src/one.txt');
+    await legacySource(app.database, source.fileId);
+    const earlierKey = `filefn/generated-artifacts/art_${'0'.repeat(20)}-summary.txt`;
+    app.objects.set(earlierKey, new TextEncoder().encode('earlier'));
+    await app.database.create({
+      model: 'fileArtifacts',
+      data: {
+        ...source, artifactId: 'art_earlier', kind: 'summary', storageKey: earlierKey, mimeType: 'text/plain', size: 7,
+        metadata: { processing: { source: 'server', storageTarget: 'default' } }, createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      namespace: NAMESPACE,
+    });
+
+    const read = await app.processing.getArtifactDownloadStreamForFile(source.fileId, 'art_earlier', alice);
+    expect(await new Response(read.stream).text()).toBe('earlier');
+
+    const [replaced] = await app.run(alice, source);
+    expect(replaced.artifactId).toBe('art_earlier');
+    expect(replaced.storageKey).toMatch(VERSIONED_KEY);
+    expect(text(app.objects.get(earlierKey))).toBe('earlier');
+  });
+
+  it('hides an unmarked server row on a marked version and stores tagged client artifacts', async () => {
+    const app = setup(proposing('stamp', () => ['out/a.txt']));
+    const source = await app.source(alice, 'src/one.txt');
+    const [old] = await app.run(alice, source);
+    await app.database.updateMany({
+      model: 'fileArtifacts', where: [{ field: 'artifactId', operator: 'eq', value: old.artifactId }],
+      data: { generationId: null }, namespace: NAMESPACE,
+    });
+    const client = await app.processing.attachClientArtifact({
+      ...source, kind: 'thumbnail-small', mimeType: 'image/png', body: new Blob(['test image']),
+    }, alice);
+
+    expect(client).not.toHaveProperty('generationId');
+    expect(await app.database.findOne({
+      model: 'fileArtifacts', where: [{ field: 'artifactId', operator: 'eq', value: client.artifactId }], namespace: NAMESPACE,
+    })).toHaveProperty('generationId', await markOf(app.database, source.versionId));
+    expect(await app.processing.listArtifactsForFile(source.fileId, alice, { limit: 1 })).toEqual([client]);
+    await expect(app.processing.getArtifactDownloadUrlForFile(source.fileId, old.artifactId, alice)).rejects.toMatchObject({ status: 404 });
+    const read = await app.processing.getArtifactDownloadStreamForFile(source.fileId, client.artifactId, alice);
+    expect(await new Response(read.stream).text()).toBe('test image');
+  });
+});
+
+describe('objects and errors of a run that fails', () => {
+  const DISPLACED = 'filefn.displaced-object';
+
+  /** An app whose artifact rows cannot be written while `failing.on`; `onUpload` runs before each object is stored. */
+  async function failingRows(onUpload: () => Promise<void> = async () => {}) {
+    const failing = { on: false, afterCommit: false };
+    const app = setup(proposing('stamp', () => ['out/a.txt'], () => 'summary'));
+    const { database } = app;
+    const create = database.create.bind(database);
+    const updateMany = database.updateMany.bind(database);
+    const refuse = () => Promise.reject(new Error('row write failed'));
+    database.create = ((params: Parameters<typeof create>[0]) =>
+      failing.on && params.model === 'fileArtifacts' && params.data.kind === 'summary' ? refuse() : create(params)) as typeof database.create;
+    database.updateMany = ((params: Parameters<typeof updateMany>[0]) =>
+      failing.on && params.model === 'fileArtifacts'
+        ? (failing.afterCommit ? updateMany(params) : Promise.resolve()).then(refuse)
+        : updateMany(params)) as typeof database.updateMany;
+    const open = app.storage.openUploadStream!.bind(app.storage);
+    app.storage.openUploadStream = async (...args: Parameters<typeof open>) => {
+      await onUpload();
+      return open(...args);
+    };
+    // By key: this adapter does not enforce the unique `artifactId`, so a replaced object may have two equal records.
+    const records = async () => [...new Set((await database.findMany<{ storageKey: string }>({
+      model: 'fileArtifacts', where: [{ field: 'kind', operator: 'eq', value: DISPLACED }], namespace: NAMESPACE,
+    })).map((row) => row.storageKey))];
+    return { app, failing, records, source: await app.source(alice, 'src/one.txt') };
+  }
+
+  it.each([
+    ['a first artifact', false, false],
+    ['a replacement of an earlier-key artifact', true, false],
+    ['a replacement whose row write landed but was reported as failed', true, true],
+  ])('records the object of %s before its upload, until a row names it', async (_case, replaces, afterCommit) => {
+    const recordedAtUpload: string[][] = [];
+    const { app, failing, records, source } = await failingRows(async () => { recordedAtUpload.push(await records()); });
+    const earlierKey = `filefn/generated-artifacts/art_${'0'.repeat(20)}-summary.txt`;
+    if (replaces) {
+      await legacySource(app.database, source.fileId);
+      app.objects.set(earlierKey, new Uint8Array([1]));
+      await app.database.create({
+        model: 'fileArtifacts',
+        data: {
+          ...source, artifactId: 'art_earlier', kind: 'summary', storageKey: earlierKey, mimeType: 'text/plain', size: 1,
+          metadata: { processing: { source: 'server', storageTarget: 'default' } }, createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        namespace: NAMESPACE,
+      });
+    }
+    const displaced = replaces ? [earlierKey] : [];
+
+    Object.assign(failing, { on: true, afterCommit });
+    await app.run(alice, source);
+    const stored = app.generated().filter((key) => key !== earlierKey);
+    expect(stored).toHaveLength(1);
+    expect(recordedAtUpload).toEqual([stored]);
+    expect((await records()).sort()).toEqual([...stored, ...displaced].sort());
+
+    failing.on = false;
+    const [row] = await app.run(alice, source);
+    expect(row.storageKey).toBe(stored[0]);
+    expect(await records()).toEqual(displaced);
+  });
+
+  it('keeps the record of an object whose row was never written when its file is deleted', async () => {
+    const { app, failing, records, source } = await failingRows();
+    failing.on = true;
+    await app.run(alice, source);
+    failing.on = false;
+    await app.deleteFile(alice, source);
+
+    expect(app.generated()).toHaveLength(1);
+    expect(await records()).toEqual(app.generated());
+  });
+
+  it('removes the object and its record when the version is deleted before a queued job writes the row', async () => {
+    let onUpload = async () => {};
+    const { app, failing, records, source } = await failingRows(() => onUpload());
+    const job = await app.enqueue(alice, source);
+    onUpload = async () => {
+      await app.deleteFile(alice, source);
+      failing.on = true;
+    };
+
+    expect(await app.jobHandler.handle(job, delivery(1))).toEqual({ status: 'dropped', reason: 'version-deleted' });
+    expect(app.generated()).toEqual([]);
+    expect(await records()).toEqual([]);
+  });
+
+  it.each([
+    ['a refused key', ['../escape.txt'], ['processing.completed', 'processing.failed']],
+    ['no error', ['out/a.txt'], ['processing.completed']],
+  ])('reports the errors of a run without a queue: %s', async (_case, keys, expected) => {
+    const events = createEventEmitter();
+    const seen: string[] = [];
+    const messages: unknown[] = [];
+    events.on('processing.completed', () => { seen.push('processing.completed'); });
+    events.on('processing.failed', (event) => {
+      seen.push('processing.failed');
+      messages.push(event.error);
+    });
+    const scheduled: (() => Promise<unknown>)[] = [];
+    const host = createProcessingService({
+      db: memoryAdapter(), storage: createInspectableMemoryStorage().storage, events, namespace: NAMESPACE,
+      processors: [proposing('stamp', () => keys)],
+      background: { schedule: (task) => { scheduled.push(task); }, track: () => {} },
+    });
+    await host.triggerProcessing({
+      fileId: 'file_1', versionId: 'ver_1', storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'one.txt',
+    }, alice);
+    await scheduled[0]();
+
+    expect(seen).toEqual(expected);
+    expect(messages).toEqual(expected.length > 1 ? ['stamp: processor emitted an unsafe storage key for text-0: dot segment'] : []);
+  });
+});
+
+describe('runs without a queue of files FileFn stores', () => {
+  const reader = { principalId: 'reader', tenantId: 'tenant-a' };
+  const createdAt = '2026-01-01T00:00:00.000Z';
+  type Moment = 'before the run reads the file' | 'while the processor runs' | 'while the object is uploaded'
+    | 'before the row is inserted' | 'once the row is inserted' | 'while the file is absent';
+
+  /**
+   * An app whose files the whole tenant may read. The owner deletes the processed file at `deleteAt.moment`, and
+   * `importedBy` then imports the same object, which gets the same IDs, and processes it to the end when `processed`.
+   */
+  function sharedFiles(options: {
+    sameTimestamp?: boolean;
+    observeInsert?: (app: ReturnType<typeof createFileFn>, row: FileArtifactRecord, service: ReturnType<typeof createProcessingService>) => Promise<void>;
+  } = {}) {
+    const { storage, objects } = createInspectableMemoryStorage();
+    const database = memoryAdapter();
+    const deleteAt: { moment?: Moment; importedBy?: Caller; processed?: boolean } = {};
+    const attempts: string[] = [];
+    const sourceMimeType = options.observeInsert ? 'image/png' : 'text/plain';
+    let originalMark: string | null = null;
+    const deletes: string[] = [];
+    const settled: string[] = [];
+    const work: Promise<unknown>[] = [];
+    const reach = async (moment: Moment, fileId: string, beforeImport?: () => Promise<unknown>) => {
+      if (deleteAt.moment !== moment) return;
+      deleteAt.moment = undefined;
+      await app.services.files.deleteFile(fileId, alice);
+      deletes.length = 0;
+      await beforeImport?.();
+      if (!deleteAt.importedBy) return;
+      expect((await importNote(deleteAt.importedBy, options.sameTimestamp ? createdAt : undefined)).fileId).toBe(fileId);
+      if (deleteAt.processed) await app.services.processing.backfillMissingRenders({ mimeTypes: ['text/plain'] });
+    };
+    const importNote = async (caller: Caller, createdAt?: string) => {
+      objects.set('src/note.txt', new Uint8Array([1, 2, 3]));
+      const { file, version } = await app.services.files.importObject({
+        ...caller, policy: 'note', storageKey: 'src/note.txt', fileName: 'note.txt', mimeType: sourceMimeType, size: 3, createdAt,
+      });
+      return { fileId: file.fileId, versionId: version.versionId };
+    };
+    let processing = '';
+    let sequence = 0;
+    const kind = options.observeInsert ? 'thumbnail-small' : 'summary';
+    const stamp = proposing('stamp', () => ['out/a.txt'], () => 'summary');
+    const app = createFileFn({
+      database, storage, namespace: NAMESPACE,
+      policies: [{ name: 'note', contentTypes: [sourceMimeType], visibility: 'shared' }],
+      auth: { resolveSession: async () => reader },
+      runtime: { defer: (task) => { work.push(Promise.resolve(task)); } },
+      processing: {
+        enabled: true,
+        processors: [{
+          ...stamp,
+          process: async (input, getData) => {
+            processing = input.fileId;
+            const run = ++sequence;
+            await reach('while the processor runs', input.fileId);
+            const result = await stamp.process(input, getData);
+            for (const artifact of result.artifacts ?? []) {
+              artifact.kind = kind;
+              if (options.observeInsert) artifact.mimeType = 'image/png';
+              artifact.data = new TextEncoder().encode(`run ${run}`);
+            }
+            return result;
+          },
+        }],
+      },
+    });
+    for (const event of ['processing.completed', 'processing.failed'] as const) app.events.on(event, () => { settled.push(event); });
+
+    const findMany = database.findMany.bind(database);
+    database.findMany = (async (params: Parameters<typeof findMany>[0]) => {
+      const fileId = params.model === 'fileArtifacts' && params.where?.find((part) => 'field' in part && part.field === 'fileId');
+      if (fileId && 'value' in fileId) await reach('before the run reads the file', fileId.value as string);
+      return findMany(params);
+    }) as typeof database.findMany;
+    const create = database.create.bind(database);
+    database.create = (async (params: Parameters<typeof create>[0]) => {
+      if (params.model !== 'fileArtifacts' || !isGeneratedArtifactKey(String(params.data.storageKey))) return create(params);
+      attempts.push('record');
+      if (params.data.kind !== kind) return create(params);
+      await reach('before the row is inserted', processing);
+      // As the schema declares; the memory adapter does not enforce it.
+      const insert = async () => {
+        const taken = await findMany({ model: 'fileArtifacts', where: [{ field: 'artifactId', operator: 'eq', value: params.data.artifactId }], namespace: NAMESPACE });
+        if (taken.length > 0) throw new Error('UNIQUE constraint failed: artifactId');
+        return create(params);
+      };
+      let row: Awaited<ReturnType<typeof insert>> | undefined;
+      await reach('while the file is absent', processing, async () => { row = await insert(); });
+      row ??= await insert();
+      await reach('once the row is inserted', processing);
+      if (options.observeInsert) {
+        const service = createProcessingService({ db: database, storage, namespace: NAMESPACE, events: app.events });
+        await options.observeInsert(app, params.data as unknown as FileArtifactRecord, service);
+      }
+      return row;
+    }) as typeof database.create;
+    const open = storage.openUploadStream!.bind(storage);
+    storage.openUploadStream = async (...args: Parameters<typeof open>) => {
+      if (isGeneratedArtifactKey(args[0].key)) {
+        attempts.push('upload');
+        await reach('while the object is uploaded', processing);
+      }
+      return open(...args);
+    };
+    const remove = storage.deleteObject!.bind(storage);
+    storage.deleteObject = (object) => {
+      deletes.push(object.key);
+      return remove(object);
+    };
+
+    return {
+      app, database, objects, deleteAt, attempts, settled,
+      /** Objects deleted since the owner's delete was over. */
+      deletes,
+      stored: () => objects.keys().filter((key) => isGeneratedArtifactKey(key)),
+      /** Rows that name an artifact, not a record of an object. */
+      rows: () => findMany({ model: 'fileArtifacts', where: [{ field: 'kind', operator: 'eq', value: 'summary' }], namespace: NAMESPACE }),
+      records: async () => (await findMany<{ storageKey: string }>({ model: 'fileArtifacts', where: [], namespace: NAMESPACE }))
+        .map((row) => row.storageKey).filter((key) => isGeneratedArtifactKey(key)),
+      originalMark: () => originalMark,
+      async source() {
+        const ids = await importNote(alice, createdAt);
+        originalMark = await markOf(database, ids.versionId);
+        return ids;
+      },
+      /** Waits for the background work, including work that work schedules. */
+      async finish() {
+        for (let done = 0; done < work.length; done += 1) await work[done];
+      },
+    };
+  }
+
+  type Shared = ReturnType<typeof sharedFiles>;
+  const entryPoints: Record<string, (shared: Shared, arm: () => void) => Promise<unknown>> = {
+    'a trigger by a reader': async ({ app, source }, arm) => {
+      const { fileId, versionId } = await source();
+      arm();
+      return app.services.processing.triggerProcessingForFile(fileId, reader, versionId);
+    },
+    'the process route called by a reader': async ({ app, source }, arm) => {
+      const { fileId } = await source();
+      arm();
+      const response = await app.router.handle(new Request(`http://localhost/${fileId}/process`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+      }));
+      expect(response!.status).toBe(200);
+    },
+    'a backfill': async ({ app, source }, arm) => {
+      await source();
+      arm();
+      expect(await app.services.processing.backfillMissingRenders({ mimeTypes: ['text/plain'] }, reader)).toMatchObject({ failed: 0 });
+    },
+    'an upload': async ({ app }, arm) => {
+      const body = Buffer.from([1, 2, 3]);
+      const { uploadSessionId } = await app.createUploadSession({ policy: 'note', fileName: 'note.txt', size: 3, mimeType: 'text/plain' }, alice);
+      const { etag, size } = await app.services.uploads.uploadPartBytes(uploadSessionId, 1, body, 3, alice);
+      await app.completeUploadPart({ uploadSessionId, partNumber: 1, etag, size }, alice);
+      arm();
+      return app.completeUploadSession({ uploadSessionId }, alice);
+    },
+  };
+
+  it.each(Object.keys(entryPoints).flatMap((entry) => [
+    [entry, 'before the run reads the file', []],
+    [entry, 'while the processor runs', []],
+    [entry, 'while the object is uploaded', ['record', 'upload']],
+    [entry, 'before the row is inserted', ['record', 'upload', 'record']],
+  ] as [string, Moment, string[]][]))('%s publishes nothing of a file its owner deletes %s', async (entry, moment, attempts) => {
+    const shared = sharedFiles();
+    await entryPoints[entry](shared, () => { shared.deleteAt.moment = moment; });
+    await shared.finish();
+
+    expect(shared.deleteAt.moment).toBeUndefined();
+    expect(shared.attempts).toEqual(attempts);
+    // An object already uploaded is kept, with its record; its row is not.
+    expect(shared.stored()).toHaveLength(attempts.includes('upload') ? 1 : 0);
+    expect(await shared.records()).toEqual(shared.stored());
+    // An insert already in flight can land, retaining the old mark and object locator.
+    expect(await shared.rows()).toHaveLength(moment === 'before the row is inserted' ? 1 : 0);
+    expect(shared.deletes).toEqual([]);
+    expect(shared.settled).toEqual([]);
+  });
+
+  const importable = Object.keys(entryPoints).filter((entry) => entry !== 'an upload');
+  const moments: Moment[] = ['before the run reads the file', 'while the processor runs', 'while the object is uploaded', 'before the row is inserted'];
+  const summaryKey = (owner: Caller, ids: { fileId: string; versionId: string }, generationId: string | null) =>
+    versionBoundArtifactKey({ ...scope, ownerId: owner.principalId, tenantId: owner.tenantId, generationId, ...ids }, 'summary', 'out/a.txt');
+
+  /** Runs `entry` while its file is deleted and imported again, and returns the new file's artifacts. */
+  async function reimport(entry: string, deleteAt: Shared['deleteAt'] & { importedBy: Caller }) {
+    const shared = sharedFiles();
+    await entryPoints[entry](shared, () => { Object.assign(shared.deleteAt, deleteAt); });
+    await shared.finish();
+    expect(shared.deleteAt.moment).toBeUndefined();
+    const { files: [row] } = await shared.app.listFiles({}, deleteAt.importedBy);
+    const ids = { fileId: row.fileId, versionId: row.currentVersionId! };
+    const artifacts = await shared.app.services.processing.listArtifactsForFile(ids.fileId, deleteAt.importedBy);
+    return { ...shared, ids, keys: artifacts.map((artifact) => artifact.storageKey) };
+  }
+
+  it.each(importable.flatMap((entry) => [bob, alice].flatMap((owner) => moments.map((moment) => [entry, owner.principalId, moment, owner] as const))))(
+    '%s publishes nothing for the file %s imports again %s', async (entry, _name, moment, importedBy) => {
+      const { ids, keys, stored, records, deletes, settled, originalMark } = await reimport(entry, { moment, importedBy });
+
+      expect(keys).toEqual([]);
+      expect(stored()).toEqual(moments.indexOf(moment) < 2 ? [] : [summaryKey(alice, ids, originalMark())]);
+      expect(new Set(await records())).toEqual(new Set(stored()));
+      expect(deletes).toEqual([]);
+      expect(settled).toEqual([]);
+    },
+  );
+
+  it.each(importable.flatMap((entry) => [bob, alice].flatMap((owner) =>
+    [...moments, 'once the row is inserted' as const].map((moment) => [entry, owner.principalId, moment, owner] as const))))(
+    '%s leaves the artifacts of the file %s imports and processes again %s', async (entry, _name, moment, importedBy) => {
+      const { database, ids, keys, stored, deletes, settled } = await reimport(entry, { moment, importedBy, processed: true });
+
+      const key = summaryKey(importedBy, ids, await markOf(database, ids.versionId));
+      expect(keys).toEqual([key]);
+      expect(stored()).toContain(key);
+      expect(deletes).toEqual([]);
+      // Of the new file's own run only.
+      expect(settled).toEqual(['processing.completed']);
+    },
+  );
+
+  it.each(Object.keys(entryPoints))('%s stores under the owner on the file row', async (entry) => {
+    const shared = sharedFiles();
+    await entryPoints[entry](shared, () => {});
+    await shared.finish();
+
+    const { files: [row] } = await shared.app.listFiles({}, alice);
+    const ids = { fileId: row.fileId, versionId: row.currentVersionId };
+    const key = summaryKey(alice, ids, await markOf(shared.database, ids.versionId));
+    expect(shared.stored()).toEqual([key]);
+    expect(shared.settled).toEqual(['processing.completed']);
+  });
+
+  async function visibleArtifactReads({ services }: ReturnType<typeof createFileFn>, row: FileArtifactRecord, owner: Caller,
+    service: ReturnType<typeof createProcessingService>) {
+    const { fileId, artifactId } = row;
+    const { processing, files } = services;
+    const reads = await Promise.allSettled([
+      service.getArtifactDownloadUrl(artifactId, owner),
+      processing.getArtifactDownloadUrlForFile(fileId, artifactId, owner),
+      processing.getArtifactDownloadStreamForFile(fileId, artifactId, owner),
+    ]);
+    return {
+      list: (await processing.listArtifactsForFile(fileId, owner)).some((artifact) => artifact.artifactId === artifactId),
+      render: (await files.getRenderDescriptor(fileId, { intent: 'thumbnail' }, owner)).source?.mode === 'artifact',
+      downloads: reads.map((read) => read.status === 'fulfilled'),
+    };
+  }
+
+  it('keeps a late artifact row invisible to the new owner while the write is in flight', async () => {
+    const observed: Awaited<ReturnType<typeof visibleArtifactReads>>[] = [];
+    const shared = sharedFiles({ observeInsert: async (app, row, service) => { observed.push(await visibleArtifactReads(app, row, bob, service)); } });
+    await entryPoints['a trigger by a reader'](shared, () => {
+      Object.assign(shared.deleteAt, { moment: 'before the row is inserted', importedBy: bob });
+    });
+    await shared.finish();
+    expect(observed).toEqual([{ list: false, render: false, downloads: [false, false, false] }]);
+  });
+
+  it.each([alice, bob].flatMap((owner) =>
+    (['once the row is inserted', 'while the file is absent', 'before the row is inserted'] as const)
+      .map((moment) => [owner.principalId, moment, owner] as const),
+  ))('hides old artifacts after %s imports a replacement when deletion ran %s', async (_name, moment, owner) => {
+    const observed: Awaited<ReturnType<typeof visibleArtifactReads>>[] = [];
+    const shared = sharedFiles({
+      sameTimestamp: true,
+      async observeInsert(app, row, service) {
+        // Share links read the source version directly, including during this race.
+        const { token } = await app.services.shares.createShareLink({ fileId: row.fileId, versionId: row.versionId }, owner);
+        const source = await app.services.shares.getDownloadStreamViaShareLink(token, owner);
+        expect([...new Uint8Array(await new Response(source.stream).arrayBuffer())]).toEqual([1, 2, 3]);
+        observed.push(await visibleArtifactReads(app, row, owner, service));
+      },
+    });
+    await entryPoints['a trigger by a reader'](shared, () => {
+      Object.assign(shared.deleteAt, { moment, importedBy: owner });
+    });
+    await shared.finish();
+    expect(observed).toEqual([{ list: false, render: false, downloads: [false, false, false] }]);
+  });
+
+  it('keeps the new object intact when a previous generation finishes uploading last', async () => {
+    const shared = sharedFiles();
+    await entryPoints['a trigger by a reader'](shared, () => {
+      Object.assign(shared.deleteAt, { moment: 'while the object is uploaded', importedBy: alice, processed: true });
+    });
+    await shared.finish();
+    const { files: [file] } = await shared.app.listFiles({}, alice);
+    const [artifact] = await shared.app.services.processing.listArtifactsForFile(file.fileId, alice);
+    expect(text(shared.objects.get(artifact.storageKey))).toBe('run 2');
+    expect(shared.stored()).toHaveLength(2);
+  });
+
+  it('drops an old run even when the owner and both creation timestamps are reused', async () => {
+    const shared = sharedFiles({ sameTimestamp: true });
+    await entryPoints['a trigger by a reader'](shared, () => {
+      Object.assign(shared.deleteAt, { moment: 'while the processor runs', importedBy: alice });
+    });
+    await shared.finish();
+    const { files: [file] } = await shared.app.listFiles({}, alice);
+    expect(await shared.app.services.processing.listArtifactsForFile(file.fileId, alice)).toEqual([]);
+    expect(shared.stored()).toEqual([]);
+  });
+});
+
+describe('standalone processing without file rows', () => {
+  const input: ProcessorInput = {
+    fileId: 'file_1', versionId: 'ver_1', storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'one.txt',
+  };
+  const ownedBy = (ownerId: string, tenantId: string | null = 'tenant-a'): { owner: ArtifactOwner } => ({ owner: { ownerId, tenantId } });
+
+  /** A host with its own database on `shared` storage. */
+  function hostOn({ storage }: ReturnType<typeof createInspectableMemoryStorage>) {
+    return createProcessingService({
+      db: memoryAdapter(), storage, events: createEventEmitter(), namespace: NAMESPACE, processors: [proposing('stamp', () => ['out/a.txt'])],
+    });
+  }
+
+  type Run = Parameters<ReturnType<typeof hostOn>['runProcessing']>;
+  const worker = { principalId: 'worker' };
+
+  it.each<[string, Run, Run]>([
+    ['named owners', [input, worker, ownedBy('alice')], [input, worker, ownedBy('bob')]],
+    ['tenants of one named owner', [input, worker, ownedBy('alice')], [input, worker, ownedBy('alice', 'tenant-b')]],
+    ['callers', [input, alice], [input, { ...alice, principalId: 'bob' }]],
+    ['tenants of one caller', [input, alice], [input, { ...alice, tenantId: 'tenant-b' }]],
+    ['input tenants matching the caller', [{ ...input, tenantId: 'tenant-a' }, alice], [{ ...input, tenantId: 'tenant-b' }, { ...alice, tenantId: 'tenant-b' }]],
+    ['a named owner in another tenant than the input', [{ ...input, tenantId: 'tenant-b' }, bob, ownedBy('alice')], [{ ...input, tenantId: 'tenant-b' }, bob]],
+  ])('keeps the same file and version IDs of two hosts apart: %s', async (_case, first, second) => {
+    const shared = createInspectableMemoryStorage();
+    const hosts = [hostOn(shared), hostOn(shared)];
+    const stored = () => shared.objects.keys().filter(isGeneratedArtifactKey).sort();
+
+    expect(await hosts[0].runProcessing(...first)).toEqual({ artifactsCreated: 1, errors: [] });
+    expect(await hosts[1].runProcessing(...second)).toEqual({ artifactsCreated: 1, errors: [] });
+    const keys = stored();
+    expect(keys).toHaveLength(2);
+
+    await hosts[0].runProcessing(...first);
+    expect(stored()).toEqual(keys);
+  });
+
+  const noOwner = 'no owner is known for this file version';
+  const otherTenant = 'the input names a tenant that is not the caller\'s; name the owner to store for another tenant';
+
+  it.each<[string, Run, string]>([
+    ['no caller', [input, {}], noOwner],
+    ['an anonymous caller', [input, { principalId: 'anonymous', tenantId: 'tenant-a' }], noOwner],
+    ['an empty owner', [input, alice, ownedBy('')], noOwner],
+    ['an input tenant other than the caller\'s', [{ ...input, tenantId: 'tenant-b' }, alice], otherTenant],
+    ['an input tenant and a caller without one', [{ ...input, tenantId: 'tenant-b' }, worker], otherTenant],
+  ])('refuses to store an artifact before any write with %s', async (_case, run, reason) => {
+    const shared = createInspectableMemoryStorage();
+    const host = hostOn(shared);
+
+    expect(await host.runProcessing(...run)).toEqual({
+      artifactsCreated: 0, errors: [`stamp: artifacts not stored: ${reason}`],
+    });
+    expect(shared.objects.keys()).toEqual([]);
+    expect(await host.listArtifacts(input.fileId, {})).toEqual([]);
+  });
+
+  it('binds keys to the owner named before the run, whatever a processor changes', async () => {
+    const shared = createInspectableMemoryStorage();
+    const { owner } = ownedBy('alice');
+    const host = createProcessingService({
+      db: memoryAdapter(), storage: shared.storage, events: createEventEmitter(), namespace: NAMESPACE,
+      processors: [proposing('stamp', () => {
+        Object.assign(owner, { ownerId: 'bob', tenantId: 'tenant-b' });
+        return ['out/a.txt'];
+      })],
+    });
+    await host.runProcessing(input, worker, { owner });
+
+    expect(shared.objects.keys()).toEqual([versionBoundArtifactKey(scope, 'text-0', 'out/a.txt')]);
+  });
+
+  it('passes the named owner on from a trigger without a queue, but not to the processor', async () => {
+    const seen: ProcessorInput[] = [];
+    const shared = createInspectableMemoryStorage();
+    const scheduled: (() => Promise<unknown>)[] = [];
+    const host = createProcessingService({
+      db: memoryAdapter(), storage: shared.storage, events: createEventEmitter(), namespace: NAMESPACE,
+      processors: [proposing('stamp', (given) => {
+        seen.push(given);
+        return ['out/a.txt'];
+      })],
+      background: { schedule: (task) => { scheduled.push(task); }, track: () => {} },
+    });
+    await host.triggerProcessing({ ...input, ...ownedBy('alice') }, worker);
+    await scheduled[0]();
+
+    expect(seen).toEqual([input]);
+    expect(shared.objects.keys()).toEqual([versionBoundArtifactKey(scope, 'text-0', 'out/a.txt')]);
+  });
+
+  it('uses the owner on the file row over the one a host names', async () => {
+    const shared = createInspectableMemoryStorage();
+    const db = memoryAdapter();
+    await db.create({ model: 'files', data: { fileId: input.fileId, ownerId: 'alice', tenantId: 'tenant-a', policy: '' }, namespace: NAMESPACE });
+    const host = createProcessingService({
+      db, storage: shared.storage, events: createEventEmitter(), namespace: NAMESPACE, processors: [proposing('stamp', () => ['out/a.txt'])],
+    });
+    await host.runProcessing(input, worker, ownedBy('bob'));
+
+    expect(shared.objects.keys()).toEqual([versionBoundArtifactKey(scope, 'text-0', 'out/a.txt')]);
+  });
+});
