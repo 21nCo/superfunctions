@@ -269,9 +269,9 @@ The gateway sets no time limit of its own on a backend. Node's `fetch` gives up 
 | `{ type: 'answered', status }` | The backend's status and headers have arrived. The body is still to come. |
 | `{ type: 'refused' }` | The gateway refused the request after `admit`, for the size of its body for example. The backend got nothing. |
 | `{ type: 'failed' }` | The backend gave no usable answer, or none in time. It may have done the work. |
-| `{ type: 'abandoned' }` | The client left before the backend answered. The backend may have done the work. |
+| `{ type: 'abandoned' }` | The client left after its body had arrived and before the backend answered. The backend may have done the work. |
 
-The function gets nothing else of the request or the answer, and cannot change the answer. The client waits for it, at most 3 seconds (`AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS`), because some platforms stop work that nothing waits for. When it fails or takes longer, the client gets the same answer, `onEvent` receives `authfn.routing.outcome_failed` with the backend's ID and the error's code, and the gateway does not call it again. It is not called for a request that was not admitted. An `onOutcome` that is no function refuses the request with `AUTHFN_INTERNAL_ERROR` (500) before the backend gets it.
+The function gets nothing else of the request or the answer, and cannot change the answer. The client waits for it, and for the event about its failure, at most 3 seconds together (`AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS`), because some platforms stop work that nothing waits for. When it fails or takes longer, the client gets the same answer, `onEvent` receives `authfn.routing.outcome_failed` with the backend's ID and the error's code, and the gateway does not call it again. It is not called for a request that was not admitted. An `onOutcome` that is no function refuses the request with `AUTHFN_INTERNAL_ERROR` (500) before the backend gets it.
 
 ### API keys and rate limits
 
@@ -332,14 +332,14 @@ With the [quota step](../plugins/api-keys#quota-from-billfn) as `apiKeyAdmission
 | The backend answers 4xx or 5xx, 429 included | is given back |
 | The gateway refuses the body | is given back |
 | The backend fails, times out or gives no usable answer | is given back. The backend may still have done the work, which then goes uncounted. |
-| The client leaves before the backend answers | is not counted, and stays held until the hold expires. The backend may have done the work, which then goes uncounted. |
+| The client leaves after its body has arrived and before the backend answers | is not counted, and stays held until the hold expires. The backend may have done the work, which then goes uncounted. |
 | The answer breaks off after a 2xx or 3xx status | stays counted. The status decides, so a client cannot avoid the charge by reading slowly. |
 
 So a backend says with its status whether a request counts: one that finds out halfway through a streamed answer that the work failed can no longer take the charge back.
 
 **Give the hold more time than your slowest answer.** The units are held from the admission on, for `holdSeconds` of the quota step, 60 seconds by default. An answer that arrives later still reaches the client, but its usage cannot be counted. Allow another 5 seconds for a request body to arrive. The gateway cannot check this for you: it sets no time limit on a backend.
 
-**When settling fails**, the client's answer stays as it is. The gateway asks once, for at most 3 seconds, and does not try again. `onEvent` receives `authfn.routing.outcome_failed` with one of these as `errorType`; unless BillFn had already counted the usage when the call failed, it goes uncounted:
+**When settling fails**, the client's answer stays as it is. The gateway asks once, for at most 3 seconds, and does not try again. `onEvent` receives `authfn.routing.outcome_failed` with one of these as `errorType`; the usage then goes uncounted. Only when BillFn was asked and its answer failed or came too late is the result unknown: BillFn can have counted the usage, or still count it a moment later. The gateway does not ask BillFn after its 3 seconds:
 
 | `errorType` | Meaning |
 | --- | --- |
@@ -349,7 +349,7 @@ So a backend says with its status whether a request counts: one that finds out h
 | `AUTHFN_CONFIG_INVALID` | Your step calls the quota step but has no [`settle`](../plugins/api-keys#counting-the-usage). |
 | `AUTHFN_INTERNAL_ERROR`, `ETIMEDOUT` | BillFn or the database failed or took too long. |
 
-**A client that sends a request again** names its operation in the `Idempotency-Key` header, so that it is not [charged twice](../plugins/api-keys#retrying-an-operation). The value has 1 to 256 visible ASCII characters without spaces.
+**A client that sends a request again** names its operation in the `Idempotency-Key` header, so that it is not [charged twice](../plugins/api-keys#retrying-an-operation). The value has 1 to 256 visible ASCII characters, without spaces or commas: a header that is sent twice arrives as one with a comma, and is refused.
 
 | The last request with this API key and operation key | This request |
 | --- | --- |
@@ -357,6 +357,7 @@ So a backend says with its status whether a request counts: one that finds out h
 | Still holds its units, because it is being worked on, its client left or settling failed | 409 `AUTHFN_CONFLICT`, `details.state` is `active` |
 | Was counted | 409 `AUTHFN_CONFLICT`, `details.state` is `committed` |
 
+- **The operation belongs to the key as it is.** When the key's owner, `externalIdentity`, payer or resource has changed between two requests, the second is a new operation and is charged. When your `units` function returns another number for an operation that is held or counted, the request fails with `AUTHFN_INTERNAL_ERROR` (500).
 - **A repeat does not get the first answer again.** The gateway stores no answers, and the backend does not get the request.
 - **It is compared for equality only.** It chooses no amount, payer, resource or tenant, and the gateway does not look at the rest of the request: the same operation key on another path or with another body is the same operation. Clients need a new one for each operation.
 - **The backend does not get the header.** If your backend uses `Idempotency-Key` itself, choose another name with `operationKeyHeader: 'x-operation-key'`, or turn it off with `operationKeyHeader: false`; the gateway then passes `Idempotency-Key` on. A header that can hold the API key, or that the gateway sets or removes, cannot be chosen.

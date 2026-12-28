@@ -223,7 +223,7 @@ describe('the operation key of a request', () => {
   it.each<[string, [string, string][]]>([
     ['empty', [['idempotency-key', '']]], ['too long', [['idempotency-key', 'x'.repeat(257)]]],
     ['two words', [['idempotency-key', 'test operation']]], ['not ASCII', [['idempotency-key', 'tést']]],
-    ['sent twice', [OPERATION, OPERATION]]
+    ['sent twice', [OPERATION, OPERATION]], ['sent twice, once empty', [OPERATION, ['idempotency-key', '']]], ['with a comma', [['idempotency-key', 'a,b']]]
   ])('is refused before anything is read or held when it is %s', async (_name, headers) => {
     const { send, config, env } = await start();
     const read1 = vi.spyOn(config.database, 'findOne');
@@ -464,7 +464,8 @@ describe('the outcome step of an admission', () => {
   it.each<[string, () => unknown]>([
     ['returns something', () => new Response('other', { status: 500 })],
     ['throws', () => { throw Object.assign(new Error('test-secret'), { code: 'TEST_CODE' }); }],
-    ['rejects', () => Promise.reject(new Error('test-secret'))]
+    ['rejects', () => Promise.reject(new Error('test-secret'))],
+    ['rejects with an error that cannot be read', () => Promise.reject({ get code() { throw new Error('test-secret'); } })]
   ])('cannot change the answer when it %s', async (name, step) => {
     const response = await gatewayOf(() => ({ admitted: true, onOutcome: step as never })).send('/work/200', []);
     const plain = await gatewayOf(() => ({ admitted: true })).send('/work/200', []);
@@ -472,6 +473,33 @@ describe('the outcome step of an admission', () => {
     expect(failures()).toEqual(name === 'returns something' ? [] : [failed(name === 'throws' ? 'TEST_CODE' : 'UNKNOWN')]);
     expect(JSON.stringify(events)).not.toContain('test-secret');
   });
+});
+
+it('holds the answer up no longer than the time limit for the step and the event about it together', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  let asked = () => {};
+  const reached = new Promise<void>((resolve) => { asked = resolve; });
+  const { send } = createHarness(undefined, {
+    onEvent: ({ type }) => type === 'authfn.routing.outcome_failed' ? new Promise<void>(() => undefined) : undefined,
+    protectedRoutes: {
+      backends: { work: { baseUrl: origin } }, routes: [{ path: '/work/**', backend: 'work' }],
+      admit: () => ({
+        admitted: true,
+        onOutcome: () => {
+          // As a step that keeps the process busy for 2 seconds and then waits.
+          vi.advanceTimersByTime(2_000);
+          asked();
+          return new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('test')), 500); });
+        }
+      })
+    }
+  });
+  const start = performance.now();
+  const answer = send('/work/200', []);
+  await reached;
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect((await answer).status).toBe(200);
+  expect(performance.now() - start).toBe(AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS);
 });
 
 it('settles with a config that inherits its settings', async () => {

@@ -139,17 +139,24 @@ export function createProtectedRouteHandler(
     request: Request, backendId: string, outcome: AuthFnGatewayOutcome, decision: AuthFnGatewayAdmissionResult,
     onOutcome: NonNullable<AuthFnGatewayAdmissionResult['onOutcome']>
   ): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = performance.now() + AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS;
+    /** The step and the event about its failure share the time. What takes longer goes on, and nothing waits for it. */
+    const waitFor = async (step: () => unknown) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const running = step();
+        await Promise.race([running, new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), Math.max(0, end - performance.now()));
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     try {
-      // Called before the timer starts, so that a step with this same limit has given up when the client gets its answer.
-      const step = onOutcome.call(decision, outcome);
-      await Promise.race([step, new Promise((_resolve, reject) => {
-        timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS);
-      })]);
+      await waitFor(() => onOutcome.call(decision, outcome));
     } catch (cause) {
-      await gateway.emit(request, 'authfn.routing.outcome_failed', { outcome: 'failed', backendId, errorType: transportErrorCode({ cause }) });
-    } finally {
-      clearTimeout(timer);
+      const metadata = { outcome: 'failed', backendId, errorType: transportErrorCode({ cause }) };
+      await waitFor(() => gateway.emit(request, 'authfn.routing.outcome_failed', metadata)).catch(() => undefined);
     }
   }
 
@@ -447,6 +454,11 @@ function passOn(response: Response, unavailable: (error: unknown) => Promise<Aut
 
 /** The runtime's own code, such as `ECONNREFUSED`, for the operator's event only. */
 function transportErrorCode(error: unknown): string {
-  const code = (error as { cause?: { code?: unknown } } | undefined)?.cause?.code;
-  return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN';
+  try {
+    const code = (error as { cause?: { code?: unknown } } | undefined)?.cause?.code;
+    return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN';
+  } catch {
+    // An error of the host can throw when it is read, and must not replace the answer.
+    return 'UNKNOWN';
+  }
 }

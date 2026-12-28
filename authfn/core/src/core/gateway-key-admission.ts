@@ -16,7 +16,8 @@ import {
   AuthFnConflictError,
   AuthFnError,
   AuthFnRateLimitedError,
-  AuthFnUnauthenticatedError
+  AuthFnUnauthenticatedError,
+  AuthFnValidationError
 } from './errors.js';
 import {
   AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS,
@@ -54,7 +55,7 @@ export interface AuthFnGatewayKeyAdmissionOptions {
   rootScope?: RootApiKeyScope;
   /**
    * The header a client may name its operation in, so that a retry is not charged twice; `idempotency-key` by
-   * default. It holds an operation key as `verifyApiKey` takes it, and does not reach the backend. `false`: none is
+   * default. It holds an operation key as `verifyApiKey` takes it, without a comma, and does not reach the backend. `false`: none is
    * read, and the backend gets every such header.
    */
   operationKeyHeader?: string | false;
@@ -118,8 +119,12 @@ export function createAuthFnGatewayKeyAdmission(
     // The same answer as for an unknown key.
     if (key === null) throw new AuthFnUnauthenticatedError();
     const operationKey = operationHeader === null ? undefined : request.headers.get(operationHeader) ?? undefined;
-    // Here, because `askInTime` hides what it was. Two of these headers arrive joined with `, `, which is refused.
+    // Here, because `askInTime` hides what it was.
     assertOperationKey(operationKey);
+    // Headers sent twice arrive joined with a comma, and the space after it is lost when the second one is empty.
+    if (operationKey?.includes(',')) {
+      throw new AuthFnValidationError('The header with the operation key must be sent once, without a comma', { field: 'operationKey' });
+    }
     const start = performance.now();
     let stored: Pick<VerifierConfig, 'database' | 'namespace'>;
     const verification = await askInTime(() => {
@@ -144,7 +149,8 @@ export function createAuthFnGatewayKeyAdmission(
     return {
       ...admitted,
       onOutcome: async (outcome) => {
-        const deadline = performance.now() + AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS;
+        // A little before the gateway stops waiting, so that nothing is settled after the client has its answer.
+        const deadline = performance.now() + AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS - 100;
         // Nobody knows whether the work was done: the hold stays until it expires, so that hanging up frees no units.
         if (outcome.type === 'abandoned') return;
         const succeeded = outcome.type === 'answered' && outcome.status >= 200 && outcome.status < 400;

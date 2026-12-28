@@ -243,7 +243,7 @@ export interface ApiKeyAdmission {
    * Ends a reservation that the step made for the payer of `key`, for `commitApiKeyUsage` and `cancelApiKeyUsage`.
    * Asked only about a reservation of AuthFn's quota step, with BillFn's ID.
    * The step that `createApiKeyQuotaAdmission` makes has it; copy it to a step of your own that calls that one.
-   * At `deadline`, a time of `performance.now()`, the caller is told that it failed: nothing may be settled from then on.
+   * At `deadline`, a time of `performance.now()`, the caller is told that it failed: BillFn must not be asked from then on.
    */
   settle?: (
     action: 'commit' | 'cancel', key: VerifiedApiKey, reservationId: string, deadline: number
