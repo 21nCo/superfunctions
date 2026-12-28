@@ -53,6 +53,7 @@ describe("package entry points", () => {
     ["sqlite.cjs", []],
     ["http.js", ["@superfunctions/http"]],
     ["collectors.js", []],
+    ["bug-reports.js", ["@superfunctions/db", "crypto", "zod"]],
   ])("limits %s to its declared dependencies", (entry, expected) => {
     const { bare } = closure(entry);
     expect(bare).toEqual(expected);

@@ -351,6 +351,33 @@ async function scopedAuditEvents(server: SecFnServer, input: AuditEventListInput
   return events;
 }
 
+const scanFindingFields = ["id", "ruleId", "ruleName", "severity", "message", "file", "line", "column", "redactedMatch", "fingerprint"] as const;
+
+// Copies only the listed fields that are the finding's own visible ones, each
+// read once. The context is fixed text, never read from the finding, so no
+// scanned content can reach the response through it.
+function scanFinding(value: unknown): JsonRecord {
+  const finding = json(value, "scan finding");
+  const output: JsonRecord = { context: "[REDACTED]" };
+  for (const field of scanFindingFields) {
+    if (!Object.prototype.propertyIsEnumerable.call(finding, field)) continue;
+    const fieldValue = finding[field];
+    const position = field === "line" || field === "column";
+    if (typeof fieldValue === (position ? "number" : "string") || (position && fieldValue === null)) output[field] = fieldValue;
+  }
+  return output;
+}
+
+// An error raised while a finding is read can quote scanned text, so it is
+// replaced by a fixed one.
+function scanFindings(findings: readonly unknown[]): JsonRecord[] {
+  try {
+    return findings.map(scanFinding);
+  } catch {
+    throw new AdminError("internal", "The administration operation could not be completed.");
+  }
+}
+
 export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOptions): SecFnAdminService {
   const execute = async (request: SecFnDomainRequest): Promise<AdminOperationResult<JsonRecord>> => {
       try {
@@ -576,7 +603,7 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             if ((namespaceBound(scope) && !scope.namespaceId) || environmentMissing(scope)) return list([]);
             return list(await scopedAuditEvents(server, input, scope));
           case "secfn.scanner.scan-content": {
-            const findings = server.scanner.scanContent(text(input.content, "content"), { path: text(input.path, "path"), displayPath: optionalText(input.displayPath, "displayPath") });
+            const findings = scanFindings(server.scanner.scanContent(text(input.content, "content"), { path: text(input.path, "path"), displayPath: optionalText(input.displayPath, "displayPath") }));
             return { ok: true, data: { accepted: true, findings, findingCount: findings.length } };
           }
           case "secfn.rate-limits.check":
