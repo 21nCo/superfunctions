@@ -27,7 +27,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ### Upgrading a wrapped processing service
 
-**Breaking (`@filefn/server`).** This applies only when the `service` you give to `createProcessingRoutes` is your own object that passes triggers on to a FileFn processing service. A trigger it passes on runs for the file FileFn handed out or authorized in that request, and is dropped when that file was replaced meanwhile. If your getters answer from your own records or a cache, or your trigger also starts another stored file, ask FileFn for each file first by adding one line:
+**Breaking (`@filefn/server`).** This applies only when the `service` you give to `createProcessingRoutes` is your own object that passes triggers on to a FileFn processing service. A trigger it passes on runs for the file FileFn handed out or authorized while your getters ran, and is dropped when that file was replaced meanwhile. If your getters answer from your own records or a cache, or your trigger also starts another stored file, ask FileFn for each file in the getters by adding one line:
 
 ```ts
 if (!(await fileFn.services.files.canReadFile(fileId, ctx))) throw new Error('Forbidden');
@@ -35,7 +35,7 @@ if (!(await fileFn.services.files.canReadFile(fileId, ctx))) throw new Error('Fo
 
 Use `canWriteFile` for a forced run. Without it a trigger for a stored file is refused with `409 FILEFN_PROCESSING_NOT_AUTHORIZED`. A processing service you wrote entirely yourself, a version FileFn stores no rows for and a direct call to `triggerProcessing` or `runProcessing` work as before. The methods you replace on the FileFn service itself are called as before.
 
-**New: `deferProcessing(service, input, ctx)`.** A wrapper that rebuilds a trigger and sends it later on its own is not bound to the request. Call `deferProcessing` while the request is under way instead: it returns a function that starts exactly that run once, from your own worker in the same process, and refuses it with `FILEFN_PROCESSING_NOT_AUTHORIZED` when the file has been replaced. The function cannot be serialized or stored. For work that leaves the process, use FileFn's own queue (`flowFn`).
+**New: `deferProcessing(service, input, ctx)`.** A wrapper that rebuilds a trigger and sends it later on its own is not bound to the request. Call `deferProcessing` while the request is under way instead: it returns a function that starts exactly that run once, from your own worker in the same process. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function cannot be serialized or stored. For work that leaves the process, use FileFn's own queue (`flowFn`).
 
 ## 0.9.0
 

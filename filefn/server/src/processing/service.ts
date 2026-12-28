@@ -404,7 +404,7 @@ function internalTriggers<Name extends keyof TriggerMethods>(service: Pick<Trigg
 
 /** The hand-off of a run already bound to one version. */
 function boundHandoff({ fileId, versionId }: { fileId: string; versionId: string }, binding: RunBinding): Handoff {
-  return { files: new Map(), upload: { fileId, versionId, binding } };
+  return { files: new Map(), upload: { fileId, versionId, binding }, fixed: true };
 }
 
 /**
@@ -438,9 +438,9 @@ export function deferProcessing(
   ctx: FileProviderContext,
 ): () => Promise<{ enqueued: boolean; jobId?: string }> {
   const current = currentHandoff(input);
-  if (!current || current.ended || current.handoff.since) throw errors.processingNotAuthorized();
+  if (!current || current.ended || current.handoff.ended) throw errors.processingNotAuthorized();
   const { files, upload } = current.handoff;
-  const handoff: Handoff = { files: new Map(files), upload, deferred: true };
+  const handoff: Handoff = { files: new Map(files), upload, deferred: true, fixed: true };
   const run = { ...input, ...(input.owner && { owner: { ...input.owner } }) };
   const caller = { ...ctx };
   let started = false;
@@ -455,7 +455,7 @@ export function deferProcessing(
  * Authorizes the caller and triggers processing of a stored version, bound to
  * its marks. A host's own service does both through its public methods; when it
  * passes the trigger on to FileFn, FileFn runs only for a file it handed out or
- * authorized during the call (see `handedOff`). The HTTP route passes its write
+ * authorized while these getters ran (see `handedOff`). The HTTP route passes its write
  * context as `routeContext`, which also keeps its guest restriction.
  */
 export async function triggerFileProcessing(
@@ -464,10 +464,12 @@ export async function triggerFileProcessing(
 ): Promise<{ enqueued: boolean; jobId?: string }> {
   const triggers = internalTriggers(service, 'triggerProcessing', force ? 'getWritableVersionForFile' : 'getReadableVersionForFile');
   if (triggers) return triggers.forFile(fileId, ctx, versionId, force, routeContext);
-  return withHandoff({ files: new Map() }, async () => {
+  const handoff: Handoff = { files: new Map() };
+  return withHandoff(handoff, async () => {
     const { file, version } = force
       ? await service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
       : await service.getReadableVersionForFile(fileId, ctx, versionId);
+    handoff.fixed = true;
     return service.triggerProcessing(carryHandoff(fileTriggerInput(file, version, ctx, force)), ctx);
   });
 }
@@ -2187,6 +2189,16 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return { status: 'completed', artifactsCreated, skippedProcessors: skipped.map((entry) => entry.instance) };
   }
 
+  /** Whether a file FileFn authorized without a mark still has its row, for hosts that keep no version rows. */
+  async function isStoredUnmarked(fileId: string): Promise<boolean> {
+    const file = await db.findOne<FileRecord>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+      namespace,
+    });
+    return file !== null && matchesFileGeneration(null, file.generationId);
+  }
+
   /**
    * What a run of these IDs is bound to by the hand-off it is part of, or
    * undefined outside one. A hand-off by the process route covers only the
@@ -2198,13 +2210,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const current = currentHandoff(input);
     if (!current) return undefined;
     const { fileId, versionId } = input;
-    const { handoff: { files, upload, deferred, since }, ended } = current;
+    const { handoff: { files, upload, deferred }, ended } = current;
     const refuse = (): never => {
       logger?.error('processing refused: ask FileFn for the file (canReadFile, canWriteFile or getFile) in the same request', { fileId });
       throw errors.processingNotAuthorized();
     };
-    const again = ended ? since?.get(fileId) : undefined;
-    const exact = again === undefined && upload?.fileId === fileId && upload.versionId === versionId;
+    const exact = upload?.fileId === fileId && upload.versionId === versionId;
     const binding = upload?.binding as RunBinding;
     if (exact && !deferred && !ended) return binding;
     const found = await findVersion(fileId, versionId);
@@ -2212,14 +2223,16 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       const kept = binding === 'unstored' ? !found : binding !== null && sameGeneration(found, binding);
       return kept ? binding : refuse();
     }
-    const mark = again === undefined ? files.get(fileId) : again;
+    const mark = files.get(fileId);
     if (mark !== undefined && found && matchesFileGeneration(mark, found.file.generationId)) {
       return fileVersionGeneration(found.file, found.version);
     }
-    if (mark !== undefined && (found || mark !== null)) return deferred || ended ? refuse() : null;
+    if (mark !== undefined && (found || mark !== null || !(await isStoredUnmarked(fileId)))) {
+      return deferred || ended ? refuse() : null;
+    }
     if (!found) return 'unstored';
     // An upload, or a call that is over, says nothing about other files.
-    return upload || ended ? undefined : refuse();
+    return !deferred && (upload || ended) ? undefined : refuse();
   }
 
   /** A managed run can publish only for the generation that was authorized. */
@@ -2244,7 +2257,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return { artifactsCreated: 0, errors: [], dropped: true };
     };
     if (managed === null) return dropped();
-    const found = await findVersion(input.fileId, input.versionId);
+    const read = findVersion(input.fileId, input.versionId);
+    // A triggered run may start after its IDs name another file.
+    const found = await (managed === undefined ? read : confirmed(read));
     const bound = managed === 'unstored' ? undefined : managed;
     if (bound && !sameGeneration(found, bound)) return dropped();
     if (found && !isVersionOfFile(found.file, found.version)) return dropped();
@@ -2315,7 +2330,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<{ artifactsCreated: number; errors: string[]; dropped?: boolean }> {
     const target = receiver ?? service;
     if (!target.runProcessing || target.runProcessing === methods.runProcessing) return runVersion(input, ctx, options, binding);
-    return withHandoff(boundHandoff(input, binding), async () => target.runProcessing!(input, ctx, options));
+    const handoff = boundHandoff(input, binding);
+    const run = await withHandoff(handoff, async () => target.runProcessing!(carryHandoff({ ...input }), ctx, options));
+    return { ...run, dropped: handoff.dropped };
   }
 
   async function scheduleProcessing(
@@ -2451,8 +2468,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       options: { force?: boolean; owner?: ArtifactOwner } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
       const managed = await handedOff(input);
-      const { artifactsCreated, errors } = await withoutHandoff(() =>
+      const handoff = currentHandoff(input)?.handoff;
+      const { artifactsCreated, errors, dropped } = await withoutHandoff(() =>
         runVersion(input, ctx, { force: options.force, owner: options.owner }, managed));
+      if (handoff && dropped) handoff.dropped = true;
       return { artifactsCreated, errors };
     },
 
@@ -2940,7 +2959,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
                 result.skipped += 1;
               } else if (flowFn?.getQueue(QUEUE_NAME)) {
                 if (triggers.triggerProcessing === methods.triggerProcessing) await scheduleProcessing(input, ctx, managed, triggers);
-                else await withHandoff(boundHandoff(input, managed), async () => triggers.triggerProcessing(input, ctx));
+                else await withHandoff(boundHandoff(input, managed), async () => triggers.triggerProcessing(carryHandoff({ ...input }), ctx));
                 result.triggered += 1;
               } else {
                 // Run in turn, not scheduled: a re-run never races a background run it started.

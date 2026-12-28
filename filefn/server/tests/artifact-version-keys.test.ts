@@ -1366,6 +1366,135 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     });
   });
 
+  describe('a hand-off and what other work does meanwhile', () => {
+    const input = (ids: { fileId: string; versionId: string }, storageKey = 'src/one.txt') =>
+      ({ ...ids, storageKey, mimeType: 'text/plain', size: 3, fileName: 'source.bin' });
+
+    it('does not take a file another job checks while the trigger is under way', async () => {
+      const { app, files, process, hooks, settle } = wrappedService('passes both arguments on', false, ({ stored }) => stored);
+      const source = await app.source(alice, 'src/one.txt');
+      hooks.beforeTrigger = async () => { await files.canReadFile(source.fileId, alice); };
+      expect((await process(source.fileId, true)).status).toBe(409);
+      await settle();
+      expect(app.generated()).toEqual([]);
+    });
+
+    it.each(['stays', 'is replaced'] as const)('starts nothing for a second file deferred during an upload that FileFn was not asked for (the file %s)', async (change) => {
+      const { app, inner, settle } = wrappedService('passes both arguments on', false);
+      const [one, two] = [await app.source(alice, 'src/one.txt'), await app.source(alice, 'src/two.txt')];
+      const mark = await markOf(app.database, one.versionId);
+      let start: ReturnType<typeof deferProcessing> | undefined;
+      const wrapper = { triggerProcessing: async (_input: unknown, ctx: Caller) => {
+        start = deferProcessing(inner, input(two, 'src/two.txt'), ctx);
+        return { enqueued: false };
+      } };
+      await triggerStoredProcessing(wrapper as unknown as ProcessingService, input(one), alice, { file: mark, version: mark });
+      if (change === 'is replaced') {
+        await app.deleteFile(alice, two);
+        await app.source(bob, 'src/two.txt');
+      }
+      await expect(start!()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+      await settle();
+      expect(app.generated()).toEqual([]);
+    });
+
+    it.each([false, true])('binds the input it gives a replaced method that passes it to a worker (queue: %s)', async (queued) => {
+      const { app, inner, scheduled, settle } = wrappedService('passes both arguments on', queued);
+      const source = await app.source(alice, 'src/one.txt');
+      let wake: (call: () => Promise<unknown>) => void = () => {};
+      const worker = new Promise<() => Promise<unknown>>((resolve) => { wake = resolve; }).then((call) => call());
+      const replace = async () => {
+        await app.deleteFile(alice, source);
+        await app.source(bob, 'src/one.txt');
+      };
+      if (queued) {
+        const trigger = inner.triggerProcessing;
+        inner.triggerProcessing = async (...args) => {
+          await replace();
+          wake(() => trigger.apply(inner, args));
+          return await worker as Awaited<ReturnType<Trigger>>;
+        };
+        await inner.backfillMissingRenders({ mimeTypes: ['text/plain'] }, alice);
+      } else {
+        const run = inner.runProcessing;
+        inner.runProcessing = async (...args) => {
+          await replace();
+          wake(() => run.apply(inner, args));
+          return await worker as Awaited<ReturnType<ProcessingService['runProcessing']>>;
+        };
+        await inner.triggerProcessing(input(source), alice);
+        for (const task of scheduled.splice(0)) await task();
+      }
+      await settle();
+      expect(app.generated()).toEqual([]);
+    });
+
+    it('counts a dropped run as skipped in a backfill whose replaced runProcessing passes on to the original', async () => {
+      const { app, inner } = wrappedService('passes both arguments on', false);
+      const source = await app.source(alice, 'src/one.txt');
+      const run = inner.runProcessing;
+      inner.runProcessing = async (...args) => {
+        await app.deleteFile(alice, source);
+        return run.apply(inner, args);
+      };
+      expect(await inner.backfillMissingRenders({ mimeTypes: ['text/plain'] }, alice)).toMatchObject({ triggered: 0, skipped: 1, failed: 0 });
+    });
+
+    it.each(['the process route', 'deferProcessing'])('runs nothing through %s for an unmarked file deleted after the authorization', async (through) => {
+      const host = wrappedService('passes both arguments on', false);
+      const { app, inner, service, hooks, process, settle, rows } = host;
+      const source = await app.source(alice, 'src/one.txt');
+      await legacySource(app.database, source.fileId);
+      const remove = async () => { await app.deleteFile(alice, source); };
+      hooks.beforeTrigger = remove;
+      let start: ReturnType<typeof deferProcessing> | undefined;
+      if (through === 'deferProcessing') {
+        service.triggerProcessing = async (...args) => {
+          start = deferProcessing(inner, ...args);
+          return { enqueued: false };
+        };
+      }
+      await process(source.fileId, true);
+      if (start) {
+        await remove();
+        await expect(start()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+      }
+      await settle();
+      expect(await rows('ocr-text')).toEqual([]);
+      expect(app.generated()).toEqual([]);
+    });
+
+    it('runs for an unmarked file of a host that stores no version rows', async () => {
+      const { app, files, inner, settle } = wrappedService('passes both arguments on', false);
+      const ids = { fileId: 'file_host', versionId: 'ver_host' };
+      await app.database.create({ model: 'files', data: {
+        fileId: ids.fileId, currentVersionId: ids.versionId, ownerId: 'alice', tenantId: 'tenant-a', visibility: 'private', policy: '', name: 'one.txt', mimeType: 'text/plain', size: 3,
+      }, namespace: NAMESPACE });
+      const { storageKey, ...rest } = input(ids);
+      const start = await withHandoff({ files: new Map() }, async () => {
+        const file = await files.getFile(ids.fileId, alice);
+        expect(file.fileId).toBe(ids.fileId);
+        return deferProcessing(inner, { ...rest, storageKey }, alice);
+      });
+      await start();
+      await settle();
+      expect(app.generated()).toHaveLength(2);
+    });
+
+    it('reports nothing for a run without a queue whose first read of the version fails', async () => {
+      const { app, seen, scheduled, trigger } = overtaken();
+      const source = await app.source(alice, 'src/one.txt');
+      await trigger(source);
+      const findOne = app.database.findOne.bind(app.database);
+      app.database.findOne = (async (params: Parameters<typeof findOne>[0]) => {
+        if (params.model === 'fileVersions') throw new Error('database unavailable');
+        return findOne(params);
+      }) as typeof app.database.findOne;
+      await scheduled[0]();
+      expect(seen).toEqual([]);
+    });
+  });
+
   describe('a worker a wrapper starts during its first request', () => {
     /** Runs every trigger in one loop, which keeps the first request as its context. */
     function lazyWorker(rebuild = false) {
@@ -1409,7 +1538,7 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       expect(await rows('ocr-text')).toContainEqual(expect.objectContaining({ ...one, generationId: mark }));
     });
 
-    it('runs its own later triggers for other files, and for the first file only once it is checked again after an import', async () => {
+    it('runs its own later triggers for other files, and never for the first file once it was imported again', async () => {
       const { app, files, inner, post, process, settle } = lazyWorker(true);
       const [one, two] = [await app.source(alice, 'src/one.txt'), await app.source(alice, 'src/two.txt')];
       await process(one.fileId, true);
@@ -1425,7 +1554,7 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       const again = () => post(() => inner.triggerProcessing(input(one, 'src/one.txt'), alice));
       await expect(again()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
       expect(await post(() => files.canReadFile(one.fileId, alice))).toBe(true);
-      expect(await again()).toEqual({ enqueued: false });
+      await expect(again()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
     });
   });
 
