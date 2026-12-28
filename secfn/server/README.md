@@ -18,9 +18,15 @@ of database integration readiness.
 
 ## Example
 
+`secfn()` describes the app so the Superfunctions CLI can read its versioned
+schema without a database, network, or key. Pass runtime dependencies to
+`createServer()` when you start the server.
+
 ```ts
 import type { Adapter } from "@superfunctions/db";
-import { createSecFnServer, type SecFnAdminAction, type SecFnRequestContext } from "@secfn/server";
+import { secfn, type SecFnAdminAction, type SecFnRequestContext } from "@secfn/server";
+
+export const secrets = secfn();
 
 interface Principal extends SecFnRequestContext {
   actorId: string;
@@ -32,11 +38,11 @@ interface Context extends SecFnRequestContext {
 }
 
 export function createSecretsServer(
-  db: Adapter,
+  database: Adapter,
   authenticate: (request: Request) => Promise<Principal | null>,
 ) {
-  return createSecFnServer<Context>({
-    db,
+  return secrets.createServer<Context>({
+    database,
     basePath: "/secfn",
     encryption: { masterKey: process.env.SECFN_MASTER_KEY!, keyId: "env:main" },
     context: async (request) => {
@@ -63,6 +69,10 @@ export function createSecretsServer(
 }
 ```
 
+`createSecFnServer({ database, ...options })` is the deprecated one-step setup.
+Its deprecated `db` option still works. When both names are supplied, they must
+refer to the same adapter.
+
 The host supplies a durable database and an `authenticate` callback that verifies the request’s session and returns server-owned action grants. Unauthenticated callers get no admin grants; listing audits requires the explicit `audit-events:list` grant. This tenant-scoped example never enables global operator access. Runtime requests from `@secfn/runtime` carry only a bearer token plus `x-secfn-tenant` and `x-secfn-namespace` headers. The router reads runtime scope from the context and query, not from those headers, so the context factory must map them as shown; the token's tenant and namespace bindings are still verified against that scope, and the resulting context has no actor or admin grants. These headers are client-controlled and untrusted, so issue service tokens bound to both a tenant and a namespace; a token without those bindings accepts whatever tenant or namespace the headers name. Namespace-only runtime calls are unsupported: the server rejects a namespace without a tenant, so the example maps the namespace header only when a tenant is present. Also return trusted `ip`, `userAgent`, and `requestId` values from the host's proxy layer in the context; the server uses them for per-IP rate limits and audit events and does not read them from the request itself. A rate-limit or admin denial gets a namespace ID only when `context` is a fixed object that names the tenant, with the namespace from that object or from `namespaceProvider`; in that setup the provider must not return a namespace the caller selected. With a `context` function, as in this example, the router cannot tell a verified scope from a selected one, also when an `actorId` is set, so these denials are still recorded, without the ID.
 
 The return value contains:
@@ -73,7 +83,8 @@ The return value contains:
 - `rateLimit`
 - `audit`
 - `scanner`
-- `getSchema()`
+- `getSchema()`, which returns the list of tables. The declaration's
+  `getSchema()` returns `{ version, schemas }`.
 
 SecFn does not re-export Express, Hono, Fastify, Next.js, or SvelteKit adapters. Mount the returned router with the existing shared HTTP adapter packages.
 

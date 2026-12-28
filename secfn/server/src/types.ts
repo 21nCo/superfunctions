@@ -61,6 +61,7 @@ export interface SecFnRateLimitConfig extends SecFnRateLimitPolicyConfig {
 }
 
 export interface SecFnServerConfig<TContext extends SecFnRequestContext = SecFnRequestContext> {
+  /** @deprecated Use `database` with `secfn().createServer()`. */
   db: Adapter;
   basePath?: string;
   /** Maximum JSON request body size in bytes. Defaults to 1 MiB. */
@@ -78,6 +79,11 @@ export interface SecFnServerConfig<TContext extends SecFnRequestContext = SecFnR
   logger?: SecFnLogger;
   auditSink?: (event: SecurityAuditEvent) => void | Promise<void>;
   rateLimit?: SecFnRateLimitConfig;
+}
+
+export interface SecFnServerOptions<TContext extends SecFnRequestContext = SecFnRequestContext>
+  extends Omit<SecFnServerConfig<TContext>, "db"> {
+  database: Adapter;
 }
 
 export interface SecretScope {

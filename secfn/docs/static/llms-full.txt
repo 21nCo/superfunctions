@@ -41,17 +41,18 @@ npm install @secfn/server @secfn/runtime @superfunctions/db hono @hono/node-serv
 
 ## Run a server and read a secret
 
-This runs locally with the in-memory database:
+Call `secfn()` to describe the app. Pass the database and runtime options to
+`createServer()`. This example uses the in-memory database.
 
 ```ts
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-import { createSecFnServer } from "@secfn/server";
+import { secfn } from "@secfn/server";
 import { createSecFnRuntime } from "@secfn/runtime";
 
-const secfn = createSecFnServer({
-  db: memoryAdapter(),
+const secrets = secfn().createServer({
+  database: memoryAdapter(),
   basePath: "/secfn",
   encryption: { masterKey: process.env.SECFN_MASTER_KEY!, keyId: "local" },
   // Runtime callers send their tenant and namespace as headers. The server checks
@@ -65,7 +66,7 @@ const secfn = createSecFnServer({
 });
 
 // 1. Store a secret. In production you do this through the admin routes.
-await secfn.vault.createSecret({
+await secrets.vault.createSecret({
   tenantId: "acme",
   namespace: "app",
   environment: "development",
@@ -75,7 +76,7 @@ await secfn.vault.createSecret({
 });
 
 // 2. Issue a service token that may read only that secret.
-const { token } = await secfn.vault.createServiceToken({
+const { token } = await secrets.vault.createServiceToken({
   tenantId: "acme",
   namespace: "app",
   environment: "development",
@@ -86,7 +87,7 @@ const { token } = await secfn.vault.createServiceToken({
 
 // 3. Mount the router.
 const app = new Hono();
-app.all("/secfn/*", (c) => secfn.router.handle(c.req.raw));
+app.all("/secfn/*", (c) => secrets.router.handle(c.req.raw));
 serve({ fetch: app.fetch, port: 3000 });
 
 // 4. Read the secret from another process with the token.
@@ -101,6 +102,10 @@ console.log(await runtime.get("DATABASE_URL"));
 ```
 
 Set `SECFN_MASTER_KEY` to a long random string before you run it. Token scopes are `secret:<key>`, `set:<name>`, `secret:*`, `set:*` or `*`.
+
+Existing apps can still use the deprecated `createSecFnServer()` with either
+`database` or its deprecated alias `db`. If you supply both, use the same
+adapter for each.
 
 This example has no admin access: without an `authorize` callback every admin route is denied. Before you expose admin routes, add `authorize` and a real session check, and take the admin tenant, namespace and allowed actions from the verified session in `context`. Keep the `x-secfn-*` headers for runtime calls only: callers control them, and only runtime routes check them against a service token. See [server setup](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md).
 
@@ -136,6 +141,19 @@ Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/se
 
 
 `getSecFnSchema()` supplies the portable `@superfunctions/db` schema. A fresh installation still needs the PostgreSQL-specific version 4 migration for the null-safe secret-set uniqueness constraint. Migrations are the operator's responsibility; server startup does not apply them.
+
+To generate ORM schema files, export the declaration from a file listed in the
+Superfunctions CLI configuration. The CLI can load it without database
+credentials or a master key.
+
+```ts
+import { secfn } from "@secfn/server";
+
+export const secrets = secfn();
+```
+
+Run `npx superfunctions generate-schema --library secfn`. The declaration
+supplies `{ version, schemas }` and uses the CLI's default table prefix.
 
 The current server guide describes four schema stages. Version 2 adds nullable `tenant_id` to scan runs. Version 3 adds `migrations/0003_scan_run_tenant_index.sql`, which resolves `secfn_scan_runs` through the session `search_path`; set `search_path` to the target schema before running it. Version 4 adds optional immutable environment bindings with `migrations/0004_secret_set_environment.sql`, which requires PostgreSQL 15+ and `NULLS NOT DISTINCT` uniqueness. Apply them in order against the intended deployment schema. These SQL files are PostgreSQL-specific; other adapters apply the generated schema diff instead. For the version 4 script on a shared database, set `secfn.migration_schema`; otherwise that script refuses to guess when it cannot uniquely find the table.
 
@@ -178,6 +196,9 @@ Core contracts and utilities for SecFn V1. The scanner's file, directory, and Gi
 - RBAC, audit event, secret, service token, runtime, and server config types.
 - `SecFnError` variants.
 - `getSecFnSchema()` for `@superfunctions/db` schema discovery.
+- `getSchema()` for the versioned schema `{ version, schemas }`, also used by
+  the `secfn()` declaration in `@secfn/server`. A running server's
+  `getSchema()` returns the table list.
 
 ## Example
 
