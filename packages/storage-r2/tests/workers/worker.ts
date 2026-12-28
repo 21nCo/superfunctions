@@ -9,19 +9,19 @@
  * POST /binding    exercises the adapter through a native R2 binding.
  */
 import { runConformanceTests } from '@superfunctions/storage';
-import { createR2StorageAdapter, type R2BucketBinding } from '@superfunctions/storage-r2';
-import { presignUrl } from '../../src/sigv4.js';
+import { createR2StorageAdapter, type R2CheckedWriteBinding } from '@superfunctions/storage-r2';
+import { presignUrl, sha256Hex } from '../../src/sigv4.js';
 
 interface Env {
-  BUCKET: R2BucketBinding;
+  BUCKET: R2CheckedWriteBinding;
   S3_ENDPOINT?: string;
   S3_BUCKET?: string;
   S3_ACCESS_KEY_ID?: string;
   S3_SECRET_ACCESS_KEY?: string;
 }
 
-async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
-  const storage = createR2StorageAdapter({ binding });
+async function bindingRoundtrip(binding: R2CheckedWriteBinding): Promise<Response> {
+  const storage = createR2StorageAdapter({ binding, checkedWrites: true });
   const conformance = await runConformanceTests(storage);
   const key = 'binding/hello world + %.txt';
   const encoder = new TextEncoder();
@@ -38,6 +38,9 @@ async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
   const stat = await storage.statObject({ key });
   const full = await read(key);
   const range = await read(key, { start: 6, endInclusive: 7 });
+  const firstBytes = await read(key, { start: 0, endInclusive: 1 });
+  const suffix = await read(key, { start: 10, endInclusive: 12 });
+  const outOfRange = await read(key, { start: 14, endInclusive: 15 }).then(() => false, () => true);
 
   const partSize = 5 * 1024 * 1024;
   const firstPart = new Uint8Array(partSize).fill(97);
@@ -54,6 +57,27 @@ async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
   const acrossParts = await read(largeKey, { start: partSize - 2, endInclusive: partSize + 1 });
   await storage.deleteObject({ key: largeKey });
 
+  const proxy = storage.proxyMultipart!;
+  const { uploadId } = await proxy.begin(largeKey);
+  const last = await proxy.putPart(largeKey, uploadId, 2, new Response(lastPart).body!, lastPart.length);
+  const first = await proxy.putPart(largeKey, uploadId, 1, new Response(firstPart).body!, partSize);
+  await proxy.complete(largeKey, uploadId, [first, last]);
+  const resumed = await read(largeKey, { start: partSize - 1, endInclusive: partSize + 2 });
+  await storage.deleteObject({ key: largeKey });
+
+  const checkedKey = 'checked/object';
+  const sha256 = await sha256Hex('abc');
+  const create = () => storage.putObject!({
+    key: checkedKey, body: new Response('abc').body!, bytes: 3, sha256, ifAbsent: true,
+  });
+  await create();
+  const conflict = await create().catch(errorCode);
+  const checked = await storage.getObject!({ key: checkedKey });
+  const checkedBody = await new Response(checked.body).text();
+  const statDigest = (await storage.statObject({ key: checkedKey })).sha256;
+  const listed = await storage.listObjects!({ prefix: 'checked/' });
+  await storage.deleteObject({ key: checkedKey });
+
   const emptyKey = `${key}.empty`;
   await write(emptyKey, []);
   const empty = await read(emptyKey);
@@ -65,7 +89,11 @@ async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
   const missingStat = await storage.statObject({ key }).catch(errorCode);
   const missingDownload = await read(key).catch(errorCode);
 
-  return Response.json({ conformance, stat, full, range, afterAbort, large, acrossParts, empty, emptySize, missingStat, missingDownload });
+  return Response.json({
+    conformance, stat, full, range, afterAbort, large, acrossParts, empty, emptySize, missingStat, missingDownload,
+    firstBytes, suffix, outOfRange, resumed, conflict, checkedBody,
+    storedDigest: checked.sha256 === sha256 && statDigest === sha256, listed,
+  });
 }
 
 async function vector(): Promise<Response> {

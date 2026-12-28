@@ -103,6 +103,10 @@ describe('@superfunctions/storage-r2', () => {
         signedUploadUrls: true,
         signedDownloadUrls: true,
         multipart: true,
+        proxyMultipart: false,
+        storedChecksums: false,
+        conditionalWrites: false,
+        listObjects: false,
         proxyStreamingUpload: false,
         proxyStreamingDownload: true,
       });
@@ -157,6 +161,10 @@ describe('@superfunctions/storage-r2', () => {
         signedUploadUrls: false,
         signedDownloadUrls: false,
         multipart: false,
+        proxyMultipart: false,
+        storedChecksums: false,
+        conditionalWrites: false,
+        listObjects: false,
         proxyStreamingUpload: true,
         proxyStreamingDownload: true,
       });

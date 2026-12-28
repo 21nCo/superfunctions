@@ -1,0 +1,8 @@
+# Changelog
+
+## 0.5.0
+
+- Resume multipart uploads across Worker requests with `proxyMultipart` and an R2 bucket binding. Save the returned part numbers, ETags and sizes to complete the upload.
+- `capabilities.proxyMultipart` reports resumable binding uploads. The shared `multipart` flag and methods still require S3 signing credentials.
+- Add `putObject` for single writes with an exact byte length, optional SHA-256 validation and an optional create-only condition when the adapter is created with `checkedWrites: true`. Read stored SHA-256 values with `statObject` or `getObject`.
+- Add prefix and cursor pagination with `listObjects`. The adapter reports `storedChecksums`, `conditionalWrites` and `listObjects` capabilities.

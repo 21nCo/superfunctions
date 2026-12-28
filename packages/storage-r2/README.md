@@ -22,7 +22,7 @@ const storage = createR2StorageAdapter({
 ## Workers R2 binding
 
 Add an R2 bucket binding named `BUCKET` in your Worker configuration. The
-binding supports stat, delete, and server-side streaming uploads and downloads.
+binding supports stat, delete, listing, and streaming uploads and downloads.
 
 ```ts
 import { createR2StorageAdapter } from '@superfunctions/storage-r2';
@@ -45,13 +45,91 @@ writer closes. The adapter buffers data in 5 MiB parts and uses R2 multipart
 for larger streams, up to 10,000 parts (about 48.8 GiB). Aborting the writer
 cancels the pending upload.
 
-Pass both `binding` and the complete S3 credential configuration for the same
-bucket to enable presigned URLs and signed multipart uploads alongside the
-binding. With only a binding, those capabilities are disabled and their methods
-reject with `STORAGE_CAPABILITY_UNSUPPORTED`.
-
 Use `R2StorageConfig` for credentials with an optional binding, and
 `R2BindingStorageConfig` for a binding-only configuration.
+
+### Choosing an upload mode
+
+`createR2StorageAdapter` returns an `R2StorageAdapter`. Check its
+`capabilities` before choosing a transport. The table assumes a native bucket.
+
+| Capability | Binding | S3 credentials | Both for the same bucket |
+| --- | --- | --- | --- |
+| `multipart` (signed) | no | yes | yes |
+| `proxyMultipart` | yes | no | yes |
+| `storedChecksums` | opt-in | no | opt-in |
+| `conditionalWrites` | opt-in | no | opt-in |
+| `listObjects` | yes | no | yes |
+
+The shared multipart methods, including `signMultipartUploadPartUrl`, require S3
+credentials and otherwise reject with `STORAGE_CAPABILITY_UNSUPPORTED`.
+For partial binding implementations, proxy multipart requires
+`resumeMultipartUpload` and listing requires `list`.
+
+### Resuming across Worker requests
+
+Use `proxyMultipart` for the entire upload to keep it on the binding, even
+when credentials are available. Each step can use a fresh adapter.
+
+```ts
+const storage = createR2StorageAdapter({ binding: env.BUCKET });
+const upload = storage.proxyMultipart!;
+const key = 'archives/backup';
+const { uploadId } = await upload.begin(key, 'application/octet-stream');
+
+// On each part request, load key and uploadId and supply its exact byte count.
+const part = await upload.putPart(key, uploadId, partNumber, request.body!, bytes);
+// Save { partNumber, etag, size } under (key, uploadId, partNumber).
+
+// On the final request, load the saved parts in ascending part-number order.
+await upload.complete(key, uploadId, parts);
+// To abandon an unfinished upload, call await upload.abort(key, uploadId).
+```
+
+Parts can arrive in any order. Retrying a number replaces that part. Keep
+the latest successful receipt for each number. The [Workers binding](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2multipartupload-definition)
+has no operation to list uploaded parts. Check the expected total yourself
+before completing, since an omitted final part is indistinguishable from a
+shorter upload. The adapter requires 1 to 10,000 consecutive entries starting
+at 1 and rejects gaps, duplicates and unsorted lists with
+`STORAGE_MULTIPART_INVALID`. R2 checks the ETags and
+[part sizes](https://developers.cloudflare.com/r2/objects/upload-objects/#part-size-limits).
+All parts except the last must be the same size and at least 5 MiB.
+
+Multipart completion accepts neither a SHA-256 nor a create-only condition.
+Verify a whole-file digest separately when needed. The composite ETag cannot
+serve as a SHA-256.
+
+### Checked writes, reads and listing
+
+```ts
+const storage = createR2StorageAdapter({ binding: env.BUCKET, checkedWrites: true });
+await storage.putObject!({
+  key, body: request.body!, bytes, contentType: 'application/octet-stream',
+  sha256: expectedHex, ifAbsent: true,
+});
+const stat = await storage.statObject({ key });
+const { body, sha256 } = await storage.getObject!({ key, range: { start: 0, endInclusive: 99 } });
+const page = await storage.listObjects!({ prefix: 'archives/', limit: 100 });
+if (page.cursor !== undefined) {
+  const next = await storage.listObjects!({ prefix: 'archives/', cursor: page.cursor, limit: 100 });
+}
+```
+
+`putObject` streams one R2 put with a known length. Both `sha256` (64 hex
+digits) and `ifAbsent` require a binding explicitly configured with
+`checkedWrites: true`. Without it, those options fail before storage is called.
+R2 rejects a digest mismatch before
+committing the write. A failed `If-None-Match: *` condition rejects with
+`STORAGE_PRECONDITION_FAILED` and leaves the existing object intact.
+`putObject`, `statObject` and `getObject` return the stored `sha256` in
+lowercase hex when present. A range read reports the whole object's size
+and digest alongside the requested bytes. `openDownloadStream` still returns
+only the stream. Both read methods propagate binding range errors.
+
+`listObjects` returns `{ keys, cursor? }`. Keep the prefix and pass the
+opaque cursor to the next call until the cursor is absent, even if a page
+has fewer keys than the limit.
 
 ## S3 API behaviour
 

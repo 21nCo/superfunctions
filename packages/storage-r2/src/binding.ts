@@ -1,24 +1,33 @@
-import { createStorageError } from '@superfunctions/storage/internal/errors';
+import type {
+  Headers as WorkerHeaders,
+  R2Bucket,
+  R2MultipartUpload,
+  R2UploadedPart,
+  ReadableStream as WorkerStream,
+} from '@cloudflare/workers-types';
+import type { MultipartPartDescriptor, StorageObjectStat } from '@superfunctions/storage';
+import { createMultipartInvalidError, createStorageError } from '@superfunctions/storage/internal/errors';
+import { toHex } from './sigv4.js';
 
 interface R2BindingObject {
   size: number;
   httpEtag: string;
   uploaded: Date;
   httpMetadata?: { contentType?: string };
+  checksums?: { sha256?: ArrayBuffer };
 }
 
 interface R2WriteOptions {
-  httpMetadata: { contentType: string };
+  httpMetadata?: { contentType: string };
+  customMetadata?: Record<string, string>;
 }
 
-interface R2UploadedPart {
-  partNumber: number;
-  etag: string;
-}
+type Part = Pick<MultipartPartDescriptor, 'partNumber' | 'etag'>;
 
 interface R2BindingMultipartUpload {
-  uploadPart(partNumber: number, value: Uint8Array): Promise<R2UploadedPart>;
-  complete(parts: R2UploadedPart[]): Promise<unknown>;
+  readonly uploadId?: string;
+  uploadPart(partNumber: number, value: Uint8Array): Promise<Part>;
+  complete(parts: Part[]): Promise<unknown>;
   abort(): Promise<void>;
 }
 
@@ -36,14 +45,168 @@ interface R2BindingReadableStream {
 export interface R2BucketBinding {
   head(key: string): Promise<R2BindingObject | null>;
   /** The returned body is a native Workers readable stream. */
-  get(key: string, options?: { range?: { offset: number; length: number } }): Promise<{ body: R2BindingReadableStream } | null>;
+  get(key: string, options?: { range?: { offset: number; length: number } }): Promise<
+    (Partial<R2BindingObject> & { body: R2BindingReadableStream }) | null
+  >;
   delete(key: string): Promise<void>;
   put(key: string, value: Uint8Array, options?: R2WriteOptions): Promise<R2BindingObject | null>;
   createMultipartUpload(key: string, options?: R2WriteOptions): Promise<R2BindingMultipartUpload>;
+  resumeMultipartUpload?(key: string, uploadId: string): R2BindingMultipartUpload;
+  list?(options: { prefix?: string; cursor?: string; limit?: number }): Promise<
+    { objects: { key: string }[] } & ({ truncated: true; cursor: string } | { truncated: false })
+  >;
+}
+
+/** A binding that honors R2's checksummed and conditional streaming writes. */
+export interface R2CheckedWriteBinding extends R2BucketBinding {
+  put: (
+    key: string,
+    value: Uint8Array | (WorkerStream & ReadableStream<Uint8Array>),
+    options?: R2WriteOptions & { sha256?: string; onlyIf?: WorkerHeaders & Headers },
+  ) => Promise<R2BindingObject | null>;
 }
 
 const PART_SIZE = 5 * 1024 * 1024;
 const MAX_PARTS = 10_000;
+
+export interface ProxyMultipart {
+  begin(key: string, contentType?: string, metadata?: Record<string, string>): Promise<{ uploadId: string }>;
+  putPart(key: string, uploadId: string, partNumber: number, body: ReadableStream<Uint8Array>, bytes: number):
+    Promise<MultipartPartDescriptor>;
+  complete(key: string, uploadId: string, parts: readonly Part[]): Promise<void>;
+  abort(key: string, uploadId: string): Promise<void>;
+}
+
+export interface R2ObjectStat extends StorageObjectStat {
+  /** Stored whole-object SHA-256 in lowercase hex, when present. */
+  sha256?: string;
+}
+
+export interface R2PutObjectInput {
+  key: string;
+  body: ReadableStream<Uint8Array>;
+  bytes: number;
+  contentType?: string;
+  /** Expected SHA-256 in hex. R2 checks this before committing the object. */
+  sha256?: string;
+  ifAbsent?: boolean;
+}
+
+export function bindingStat(key: string, object: Partial<R2BindingObject>): R2ObjectStat {
+  if (object.size === undefined) {
+    throw createStorageError('R2 binding returned no object metadata', 'STORAGE_CAPABILITY_UNSUPPORTED');
+  }
+  const sha256 = object.checksums?.sha256;
+  return {
+    key,
+    size: object.size,
+    contentType: object.httpMetadata?.contentType,
+    etag: object.httpEtag,
+    lastModifiedAt: object.uploaded?.toISOString(),
+    ...(sha256 && { sha256: toHex(sha256) }),
+  };
+}
+
+// Workers requires a length-bearing stream. Outside Workers enforce the same
+// contract with a counting transform, without buffering a part in memory.
+async function sendStream<T>(
+  body: ReadableStream<Uint8Array>,
+  bytes: number,
+  send: (stream: WorkerStream) => Promise<T>
+): Promise<T> {
+  if (!Number.isSafeInteger(bytes) || bytes < 0 || body.locked) {
+    throw createStorageError('Expected an unlocked stream and a non-negative byte length', 'STORAGE_UPLOAD_INVALID');
+  }
+  const Fixed = (globalThis as { FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array> })
+    .FixedLengthStream;
+  let remaining = bytes;
+  const stream = Fixed ? new Fixed(bytes) : new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (!(chunk instanceof Uint8Array) || chunk.byteLength > remaining) {
+        throw createStorageError('Invalid upload chunk or length', 'STORAGE_UPLOAD_INVALID');
+      }
+      remaining -= chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    flush() {
+      if (remaining) throw createStorageError('Incomplete upload body', 'STORAGE_UPLOAD_INVALID');
+    },
+  });
+  const controller = new AbortController();
+  const pipe = body.pipeTo(stream.writable, { signal: controller.signal });
+  try {
+    const [result] = await Promise.all([send(stream.readable as WorkerStream & ReadableStream), pipe]);
+    return result;
+  } catch (error) {
+    controller.abort(error);
+    // A binding may fail before reading. Release a pending backpressured write.
+    if (!stream.readable.locked) void stream.readable.cancel(error).catch(() => {});
+    void pipe.catch(() => {});
+    throw error;
+  }
+}
+
+export async function putBindingObject(binding: R2BucketBinding, input: R2PutObjectInput): Promise<R2ObjectStat> {
+  const { key, contentType, sha256, ifAbsent } = input;
+  if (sha256 !== undefined && (typeof sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(sha256))) {
+    throw createStorageError('Expected a hex SHA-256 digest', 'STORAGE_CHECKSUM_INVALID');
+  }
+  // Keep Workers-only overloads out of the published structural binding type.
+  const bucket = binding as unknown as Pick<R2Bucket, 'put'>;
+  return sendStream(input.body, input.bytes, async (stream) => {
+    const object = await bucket.put(key, stream, {
+      ...(contentType !== undefined && { httpMetadata: { contentType } }),
+      ...(sha256 !== undefined && { sha256 }),
+      ...(ifAbsent && { onlyIf: new Headers({ 'If-None-Match': '*' }) as WorkerHeaders & Headers }),
+    });
+    if (!object) {
+      if (ifAbsent) throw createStorageError('Object already exists', 'STORAGE_PRECONDITION_FAILED');
+      throw createStorageError('R2 binding did not store the object', 'STORAGE_UPLOAD_FAILED');
+    }
+    return bindingStat(key, object);
+  });
+}
+
+export function createProxyMultipart(binding: R2BucketBinding, validateKey: (key: string) => void): ProxyMultipart {
+  function resume(key: string, uploadId: string) {
+    validateKey(key);
+    if (typeof uploadId !== 'string' || !uploadId) throw createMultipartInvalidError('Missing upload ID');
+    return binding.resumeMultipartUpload!(key, uploadId);
+  }
+  return {
+    async begin(key, contentType, metadata) {
+      validateKey(key);
+      const { uploadId } = await binding.createMultipartUpload(key, {
+        ...(contentType !== undefined && { httpMetadata: { contentType } }),
+        ...(metadata && { customMetadata: metadata }),
+      });
+      if (!uploadId) throw createMultipartInvalidError('R2 returned no upload ID');
+      return { uploadId };
+    },
+    async putPart(key, uploadId, partNumber, body, bytes) {
+      if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_PARTS) {
+        throw createMultipartInvalidError('Expected a part number from 1 to 10,000');
+      }
+      const upload = resume(key, uploadId) as Pick<R2MultipartUpload, 'uploadPart'>;
+      const { etag } = await sendStream(body, bytes, (stream) => upload.uploadPart(partNumber, stream));
+      return { partNumber, etag, size: bytes };
+    },
+    async complete(key, uploadId, parts) {
+      if (!parts.length || parts.length > MAX_PARTS) throw createMultipartInvalidError('Expected 1 to 10,000 parts');
+      const ordered: R2UploadedPart[] = [];
+      for (const part of parts) {
+        if (part?.partNumber !== ordered.length + 1 || typeof part.etag !== 'string' || !part.etag.trim()) {
+          throw createMultipartInvalidError('Expected consecutive parts starting at 1 with their ETags');
+        }
+        ordered.push({ partNumber: part.partNumber, etag: part.etag });
+      }
+      await resume(key, uploadId).complete(ordered);
+    },
+    async abort(key, uploadId) {
+      await resume(key, uploadId).abort();
+    },
+  };
+}
 
 export function createBindingUploadStream(binding: R2BucketBinding, key: string, contentType?: string): WritableStream {
   const options = contentType === undefined ? undefined : { httpMetadata: { contentType } };
