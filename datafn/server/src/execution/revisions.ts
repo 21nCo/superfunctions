@@ -398,6 +398,15 @@ export function captureRevisionSnapshot(
   return snapshot;
 }
 
+const raisedRecords = new WeakMap<Adapter, Set<string>>();
+
+/** The keys of the records whose revision a write on `db` raised, added as they are raised. */
+export function captureRaisedRecords(db: Adapter): ReadonlySet<string> {
+  const raised = new Set<string>();
+  raisedRecords.set(db, raised);
+  return raised;
+}
+
 /**
  * DATA-41: whether an update's returned row comes from the statement itself:
  * the adapter declares RETURNING (`capabilities.operations.returning`), or
@@ -1123,6 +1132,7 @@ export async function assignWriteRevisions(
         if (!pending) write.pending.set(entry, (pending = {}));
         await raiseFromEvidence(db, namespace, entry, evidence, pending, transactional, snapshot);
         write.bumped.add(entry);
+        raisedRecords.get(db)?.add(key);
       }
       const wholeRow = entry.op !== "delete" && (entry.op !== "merge" || isKvResource(entry.resource));
       const recordsWholeRow = entry.rev !== undefined && wholeRow && completeRow(entry.resource);
