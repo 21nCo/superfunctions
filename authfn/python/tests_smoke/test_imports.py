@@ -6,6 +6,9 @@ from authfn import AuthFnConfig, authfn_password_plugin, create_authfn, get_sche
 
 
 class InMemoryDatabaseAdapter:
+    async def transaction(self, callback: Any) -> Any:
+        return await callback(self)
+
     async def find_one(self, *args: Any, **kwargs: Any) -> None:
         return None
 

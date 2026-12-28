@@ -1,6 +1,6 @@
-import asyncio
+import os
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -22,6 +22,7 @@ from authfn import (
     create_authfn_routes,
 )
 from authfn.plugins.two_factor import TwoFactorPluginConfig, TwoFactorService
+from authfn.schema import get_schema
 
 EMAIL = "disabled-user@example.com"
 USER_ID = "test-user"
@@ -82,15 +83,39 @@ def test_password_reset_requires_conditional_writes_at_startup(database, monkeyp
         start(config)
 
 
-def _before_challenge_claim(database, monkeypatch, challenge_model, change_user):
-    update_many = database.update_many
+@pytest.mark.parametrize("start", [create_authfn, create_authfn_routes], ids=["server", "routes"])
+@pytest.mark.parametrize(
+    ("plugin", "method"),
+    [(authfn_password_plugin, "Email OTP"), (authfn_email_otp_plugin, "Email OTP"),
+     (authfn_two_factor_plugin, "Two-factor")],
+)
+def test_only_completion_plugins_require_transactions(database, monkeypatch, start, plugin, method):
+    monkeypatch.setattr(database, "transaction", None)
+    config = AuthFnConfig(database=database)
+    start(config)
 
-    async def update_with_current_user(model, where, data, namespace):
-        if model == challenge_model and data.get("consumedAt") is not None:
-            change_user()
-        return await update_many(model=model, where=where, data=data, namespace=namespace)
+    config.plugins = [plugin()]
+    with pytest.raises(ConfigError, match=f"{method}.*transaction"):
+        start(config)
 
-    monkeypatch.setattr(database, "update_many", update_with_current_user)
+
+def _before_transaction(database, monkeypatch, change_user):
+    transaction = database.transaction
+
+    async def transaction_with_current_user(callback):
+        await change_user()
+        return await transaction(callback)
+
+    monkeypatch.setattr(database, "transaction", transaction_with_current_user)
+
+
+async def _set_disabled(database, disabled):
+    return await database.update(
+        model="users",
+        where=[{"field": "id", "operator": "eq", "value": USER_ID}],
+        data={"metadata": {"disabled": disabled}},
+        namespace="authfn",
+    )
 
 
 async def _post(auth, path, **body):
@@ -112,15 +137,15 @@ def _assert_disabled(response, database, challenge):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("purpose", ["sign-in", "verify-email"])
-@pytest.mark.parametrize("disable_on_claim", [False, True], ids=["before-verification", "at-claim"])
+@pytest.mark.parametrize("disable_at_write", [False, True], ids=["before-verification", "before-write"])
 async def test_email_code_refuses_disabled_user_until_flag_is_cleared(
-    database, otp_auth, monkeypatch, purpose, disable_on_claim
+    database, otp_auth, monkeypatch, purpose, disable_at_write
 ):
     auth, delivery = otp_auth
     started = await _post(auth, "/auth/otp/send", email=EMAIL, purpose=purpose)
     assert started.status == 200
     user = database.storage["users"][0]
-    user["metadata"]["disabled"] = not disable_on_claim
+    user["metadata"]["disabled"] = not disable_at_write
     challenge = database.storage["otp_challenges"][0]
     code = delivery.codes[f"{purpose}:{EMAIL}"]
 
@@ -128,11 +153,11 @@ async def test_email_code_refuses_disabled_user_until_flag_is_cleared(
     assert invalid.body["error"]["code"] == "AUTHFN_OTP_INVALID"
     attempts_before = challenge["attemptCount"]
     with monkeypatch.context() as patch:
-        if disable_on_claim:
-            _before_challenge_claim(
-                database, patch, "otp_challenges", lambda: user["metadata"].update(disabled=True)
-            )
+        if disable_at_write:
+            _before_transaction(database, patch, lambda: _set_disabled(database, True))
         refused = await _post(auth, "/auth/otp/verify", email=EMAIL, purpose=purpose, code=code)
+    challenge = database.storage["otp_challenges"][0]
+    user = database.storage["users"][0]
     _assert_disabled(refused, database, challenge)
     assert challenge["attemptCount"] == attempts_before
     assert user["emailVerifiedAt"] is None
@@ -151,63 +176,36 @@ async def test_email_code_refuses_disabled_user_until_flag_is_cleared(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("attempt_before_claim", [True, False], ids=["before-claim", "after-claim"])
-async def test_email_code_reopens_disabled_claim_with_overlapping_failed_attempt(
-    database, otp_auth, otp_clock, monkeypatch, attempt_before_claim
+async def test_email_code_preserves_failed_attempt_when_completion_rolls_back(
+    database, otp_auth, monkeypatch
 ):
     auth, delivery = otp_auth
     purpose = "sign-in"
     await _post(auth, "/auth/otp/send", email=EMAIL, purpose=purpose)
-    challenge = database.storage["otp_challenges"][0]
-    user = database.storage["users"][0]
     code = delivery.codes[f"{purpose}:{EMAIL}"]
     path = "/auth/otp/verify"
-    wrong_code_pending = asyncio.Event()
-    allow_failed_attempt = asyncio.Event()
-    failed_attempt_finished = asyncio.Event()
-    update, update_many = database.update, database.update_many
-    overlapped = False
+    update_many = database.update_many
 
-    def coordinate_attempt(write):
-        async def coordinated_write(model, where, data, namespace):
-            nonlocal overlapped
-            if model == "otp_challenges" and data.get("consumedAt") is not None and not overlapped:
-                overlapped = True
-                if not attempt_before_claim:
-                    count = await write(model, where, data, namespace)
-                allow_failed_attempt.set()
-                await failed_attempt_finished.wait()
-                user["metadata"]["disabled"] = True
-                if not attempt_before_claim:
-                    return count
-            if model == "otp_challenges" and "consumedAt" not in data and "attemptCount" in data:
-                wrong_code_pending.set()
-                await allow_failed_attempt.wait()
-                try:
-                    return await write(model, where, data, namespace)
-                finally:
-                    failed_attempt_finished.set()
-            return await write(model, where, data, namespace)
+    async def before_write():
+        invalid = await _post(auth, path, email=EMAIL, purpose=purpose, code="000000")
+        assert invalid.body["error"]["code"] == "AUTHFN_OTP_INVALID"
 
-        return coordinated_write
+    async def unconfirmed_claim(model, where, data, namespace):
+        count = await update_many(model=model, where=where, data=data, namespace=namespace)
+        if model == "otp_challenges" and data.get("consumedAt") is not None and count == 1:
+            return -1
+        return count
 
     with monkeypatch.context() as patch:
-        patch.setattr(database, "update", coordinate_attempt(update))
-        patch.setattr(database, "update_many", coordinate_attempt(update_many))
-        wrong_code = asyncio.create_task(
-            _post(auth, path, email=EMAIL, purpose=purpose, code="000000")
-        )
-        await asyncio.wait_for(wrong_code_pending.wait(), timeout=5)
-        otp_clock.advance(timedelta(seconds=1))
-        refused = await asyncio.wait_for(
-            _post(auth, path, email=EMAIL, purpose=purpose, code=code), timeout=5
-        )
-        invalid = await asyncio.wait_for(wrong_code, timeout=5)
+        _before_transaction(database, patch, before_write)
+        patch.setattr(database, "update_many", unconfirmed_claim)
+        refused = await _post(auth, path, email=EMAIL, purpose=purpose, code=code)
 
-    assert invalid.body["error"]["code"] == "AUTHFN_OTP_INVALID"
-    _assert_disabled(refused, database, challenge)
-    assert challenge["attemptCount"] == int(attempt_before_claim)
-    user["metadata"]["disabled"] = False
+    assert refused.body["error"]["code"] == "AUTHFN_OTP_REPLAYED"
+    challenge = database.storage["otp_challenges"][0]
+    assert challenge["consumedAt"] is None
+    assert challenge["attemptCount"] == 1
+    assert database.storage.get("sessions", []) == []
     assert (await _post(auth, path, email=EMAIL, purpose=purpose, code=code)).status == 200
 
 
@@ -250,7 +248,15 @@ async def test_email_code_requires_one_confirmed_claim(database, otp_auth, monke
     auth, delivery = otp_auth
     started = await _post(auth, "/auth/otp/send", email=EMAIL, purpose="verify-email")
     assert started.status == 200
-    claim = AsyncMock(return_value=affected_rows)
+    update_many = database.update_many
+    claim_predicates = []
+
+    async def claim(model, where, data, namespace):
+        if model == "otp_challenges":
+            claim_predicates.extend(where)
+            return affected_rows
+        return await update_many(model=model, where=where, data=data, namespace=namespace)
+
     monkeypatch.setattr(database, "update_many", claim)
 
     refused = await _post(
@@ -262,7 +268,7 @@ async def test_email_code_requires_one_confirmed_claim(database, otp_auth, monke
     )
 
     assert refused.body["error"]["code"] == "AUTHFN_OTP_REPLAYED"
-    assert {"field": "expiresAt", "operator": "gt", "value": NOW} in claim.await_args.kwargs["where"]
+    assert {"field": "expiresAt", "operator": "gt", "value": NOW} in claim_predicates
     assert database.storage["users"][0]["emailVerifiedAt"] is None
     assert database.storage["otp_challenges"][0]["consumedAt"] is None
 
@@ -270,8 +276,8 @@ async def test_email_code_requires_one_confirmed_claim(database, otp_auth, monke
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("verified", "disable_at"),
-    [(False, "before"), (True, "before"), (False, "claim"), (False, "insert")],
-    ids=["unverified", "verified", "existing-user-at-claim", "new-user-at-claim"],
+    [(False, "before"), (True, "before"), (False, "write"), (False, "removed")],
+    ids=["unverified", "verified", "disabled-before-write", "removed-before-write"],
 )
 async def test_password_reset_refuses_disabled_user_only_if_unverified(
     database, otp_auth, monkeypatch, verified, disable_at
@@ -292,22 +298,25 @@ async def test_password_reset_refuses_disabled_user_only_if_unverified(
         "code": delivery.codes[f"reset-password:{EMAIL}"],
         "newPassword": "test-new-password",
     }
-    if disable_at == "insert":
-        database.storage["users"].clear()
-
-    def store_disabled_user():
-        user["metadata"]["disabled"] = True
-        database.storage["users"] = [user]
+    async def change_user():
+        if disable_at == "removed":
+            database.storage["users"].clear()
+        else:
+            await _set_disabled(database, True)
 
     with monkeypatch.context() as patch:
         if disable_at != "before":
-            _before_challenge_claim(database, patch, "otp_challenges", store_disabled_user)
+            _before_transaction(database, patch, change_user)
         completed = await _post(auth, "/auth/password/reset/complete", **body)
     if not verified:
+        challenge = database.storage["otp_challenges"][0]
+        credential = database.storage["password_credentials"][0]
         _assert_disabled(completed, database, challenge)
         assert credential["passwordHash"] == previous_hash
         assert user["emailVerifiedAt"] is None
-        user["metadata"]["disabled"] = False
+        if disable_at == "removed":
+            database.storage["users"] = [user]
+        await _set_disabled(database, False)
         completed = await _post(auth, "/auth/password/reset/complete", **body)
 
     assert completed.status == 200
@@ -319,9 +328,9 @@ async def test_password_reset_refuses_disabled_user_only_if_unverified(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["totp", "recovery-code"])
-@pytest.mark.parametrize("disable_on_claim", [False, True], ids=["before-verification", "at-claim"])
+@pytest.mark.parametrize("disable_at_write", [False, True], ids=["before-verification", "before-write"])
 async def test_two_factor_refuses_user_disabled_after_challenge_started(
-    database, monkeypatch, method, disable_on_claim
+    database, monkeypatch, method, disable_at_write
 ):
     two_factor = TwoFactorPluginConfig(encryption_key_resolver=lambda _ref: TEST_2FA_KEY, now=lambda: NOW)
     config = AuthFnConfig(
@@ -339,20 +348,20 @@ async def test_two_factor_refuses_user_disabled_after_challenge_started(
     code = totp if method == "totp" else enrollment["recoveryCodes"][0]
 
     user = database.storage["users"][0]
-    user["metadata"]["disabled"] = not disable_on_claim
+    user["metadata"]["disabled"] = not disable_at_write
     path = "/auth/2fa/challenge"
     invalid = await _post(auth, path, challengeId=challenge["id"], code="not-a-code")
     assert invalid.body["error"]["code"] == "AUTHFN_2FA_INVALID_CODE"
     with monkeypatch.context() as patch:
-        if disable_on_claim:
-            _before_challenge_claim(
-                database, patch, "two_factor_challenges", lambda: user["metadata"].update(disabled=True)
-            )
+        if disable_at_write:
+            _before_transaction(database, patch, lambda: _set_disabled(database, True))
         refused = await _post(auth, path, challengeId=challenge["id"], code=code)
+    challenge = database.storage["two_factor_challenges"][0]
+    recovery_rows = database.storage["two_factor_recovery_codes"]
     _assert_disabled(refused, database, challenge)
     assert all(row["usedAt"] is None for row in recovery_rows)
 
-    user["metadata"]["disabled"] = False
+    await _set_disabled(database, False)
     completed = await _post(auth, path, challengeId=challenge["id"], code=code)
     assert completed.status == 200
     assert completed.body["data"]["twoFactorSatisfied"] is True
@@ -360,3 +369,116 @@ async def test_two_factor_refuses_user_disabled_after_challenge_started(
     assert len(database.storage["sessions"]) == 1
     assert challenge["consumedAt"] is not None
     assert sum(row["usedAt"] is not None for row in recovery_rows) == (method == "recovery-code")
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def sql_database(request, tmp_path):
+    url = f"sqlite:///{tmp_path / 'authfn.sqlite'}"
+    if request.param == "postgres":
+        url = os.environ.get("AUTHFN_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("AUTHFN_TEST_POSTGRES_URL is required for the PostgreSQL acceptance cases")
+    sql = pytest.importorskip("sqlalchemy")
+    adapter_module = pytest.importorskip("superfunctions_sqlalchemy")
+    engine = sql.create_engine(url)
+    metadata = sql.MetaData()
+    prefix = f"authfn_test_{uuid4().hex[:12]}"
+    adapter = adapter_module.create_adapter(engine, namespace_prefix=prefix)
+    column_types = {
+        "string": sql.String, "date": lambda: sql.DateTime(timezone=True),
+        "json": sql.JSON, "number": sql.Integer, "boolean": sql.Boolean,
+    }
+    config = AuthFnConfig(
+        database=adapter,
+        plugins=[authfn_email_otp_plugin(), authfn_password_plugin(), authfn_two_factor_plugin()],
+    )
+    for table in get_schema(config)["schemas"]:
+        sql.Table(
+            f"{prefix}_authfn_{table['modelName']}", metadata,
+            *[
+                sql.Column(name, column_types[field["type"]](), primary_key=name == "id")
+                for name, field in table["fields"].items()
+            ],
+        )
+    try:
+        metadata.create_all(engine)
+        yield adapter
+    finally:
+        metadata.drop_all(engine)
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("purpose", "method"),
+    [("sign-in", None), ("verify-email", None), ("reset-password", None),
+     ("two-factor", "totp"), ("two-factor", "recovery-code")],
+)
+async def test_database_completion_refuses_user_disabled_before_write(
+    sql_database, monkeypatch, purpose, method
+):
+    db = sql_database
+    delivery = DeliveryRecorder()
+    two_factor = TwoFactorPluginConfig(encryption_key_resolver=lambda _ref: TEST_2FA_KEY, now=lambda: NOW)
+    config = AuthFnConfig(
+        database=db, namespace="authfn",
+        plugins=[
+            authfn_email_otp_plugin(
+                EmailOtpPluginConfig(delivery=delivery, code_generator=lambda: "123456", now=lambda: NOW)
+            ),
+            authfn_password_plugin(), authfn_two_factor_plugin(two_factor),
+        ],
+    )
+    auth = create_authfn(config)
+    await db.create(
+        model="users", namespace="authfn",
+        data={"id": USER_ID, "primaryEmail": EMAIL, "metadata": {}, "createdAt": NOW, "updatedAt": NOW},
+    )
+    if purpose == "two-factor":
+        service = TwoFactorService(config, two_factor)
+        enrollment = await service.enroll(user_id=USER_ID)
+        totp = _generate_totp(enrollment["secret"], NOW)
+        await service.confirm(user_id=USER_ID, code=totp)
+        started = await service.begin_sign_in_challenge(user_id=USER_ID, primary_method="password")
+        path = "/auth/2fa/challenge"
+        body = {
+            "challengeId": started["id"],
+            "code": totp if method == "totp" else enrollment["recoveryCodes"][0],
+        }
+        challenge_model = "two_factor_challenges"
+    else:
+        start_path = "/auth/password/reset/start" if purpose == "reset-password" else "/auth/otp/send"
+        started = await _post(auth, start_path, email=EMAIL, purpose=purpose)
+        assert started.status == 200, started.body
+        path = "/auth/otp/verify"
+        body = {"email": EMAIL, "purpose": purpose, "code": delivery.codes[f"{purpose}:{EMAIL}"]}
+        challenge_model = "otp_challenges"
+        if purpose == "reset-password":
+            path = "/auth/password/reset/complete"
+            body["newPassword"] = "test-new-password"
+
+    async def rows(model):
+        return await db.find_many(model=model, where=[], namespace="authfn")
+
+    with monkeypatch.context() as patch:
+        _before_transaction(db, patch, lambda: _set_disabled(db, True))
+        refused = await _post(auth, path, **body)
+    assert refused.status == 401, refused.body
+    assert refused.body["error"]["code"] == "AUTHFN_SESSION_REVOKED"
+    assert refused.cookies == []
+    assert (await rows(challenge_model))[0]["consumedAt"] is None
+    assert (await rows("users"))[0]["emailVerifiedAt"] is None
+    assert await rows("sessions") == []
+    assert await rows("password_credentials") == []
+    assert all(row["usedAt"] is None for row in await rows("two_factor_recovery_codes"))
+
+    await _set_disabled(db, False)
+    completed = await _post(auth, path, **body)
+    assert completed.status == 200, completed.body
+    assert (await rows(challenge_model))[0]["consumedAt"] is not None
+    assert bool(await rows("sessions")) == (purpose in ("sign-in", "two-factor"))
+    assert bool(await rows("password_credentials")) == (purpose == "reset-password")
+    assert ((await rows("users"))[0]["emailVerifiedAt"] is not None) == (purpose == "verify-email")
+    assert sum(row["usedAt"] is not None for row in await rows("two_factor_recovery_codes")) == (
+        method == "recovery-code"
+    )
