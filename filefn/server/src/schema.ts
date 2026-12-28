@@ -108,6 +108,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       admission: { type: 'string', required: false, maxLength: 16 },
       completionVersionId: { type: 'string', required: false },
       completionClaim: { type: 'string', required: false },
+      completionStitchBuckets: { type: 'json', required: false },
       completionPublication: { type: 'json', required: false },
       uploadSessionToken: { type: 'string', required: false },
       uploadSessionTokenHash: { type: 'string', required: false },
@@ -214,7 +215,8 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     // 2: uploadSessions.admission, the bounded unique idempotencyKey (FILE-92),
     // and the files list indexes (FILE-99).
     // 3: uploadSessions.scopedIdempotencyKey and its unique index (FILE-44),
-    // and the nullable generationId on files, fileVersions and fileArtifacts (FILE-197).
+    // completionStitchBuckets (FILE-173), and the nullable generationId on
+    // files, fileVersions and fileArtifacts (FILE-197).
     version: 3,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };

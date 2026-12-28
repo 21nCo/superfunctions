@@ -67,6 +67,7 @@ interface FileArtifactRecord {
 interface UploadSessionRecord {
   uploadSessionId: string;
   status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused' | 'expired';
+  completionClaim?: string | null;
   completionPublication?: (Record<string, unknown> & { fileDeleted?: boolean }) | null;
   policy: string;
   uploadMode: string;
@@ -1481,12 +1482,16 @@ export function createFileService(config: FileServiceConfig) {
         throw errors.uploadCompletionInProgress();
       }
       const pendingSessions: UploadSessionRecord[] = [];
+      const refusedVersionIds = new Set<string>();
       for (const session of unfinishedSessions) {
-        if (session.status === 'refused') continue;
+        if (session.status === 'refused') {
+          if (session.completionVersionId) refusedVersionIds.add(session.completionVersionId);
+          continue;
+        }
         const sessionWhere: WhereClause[] = [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }];
-        let ended: unknown;
+        let ended: UploadSessionRecord | undefined;
         try {
-          ended = await db.update({
+          ended = await db.update<UploadSessionRecord>({
             model: 'uploadSessions',
             where: [...sessionWhere, { field: 'status', operator: 'eq', value: session.status }],
             data: { status: 'aborted' },
@@ -1497,10 +1502,15 @@ export function createFileService(config: FileServiceConfig) {
         }
         if (!ended) {
           const current = await db.findOne<UploadSessionRecord>({ model: 'uploadSessions', where: sessionWhere, namespace });
-          if (current?.status === 'refused' || !current) continue;
+          if (!current) continue;
+          if (current.status === 'refused') {
+            if (current.completionVersionId) refusedVersionIds.add(current.completionVersionId);
+            continue;
+          }
           if (current.status !== 'aborted') throw errors.uploadCompletionInProgress();
+          ended = current;
         }
-        pendingSessions.push(session);
+        pendingSessions.push(ended);
       }
 
       // A completion call of a completed session may still be finishing its
@@ -1543,8 +1553,8 @@ export function createFileService(config: FileServiceConfig) {
 
       // The expiry sweep finishes the storage cleanup of a session whose
       // multipart upload storage has not confirmed aborted (see the sweep), or
-      // that has its own key, where a failed completion may have finalized an
-      // object no version names. Such a session keeps its row, ended as aborted
+      // whose failed completion may have left a finalized object or proxy
+      // stitch no version names. Such a session keeps its row, ended as aborted
       // and detached from the file (so the delete below and a retried delete
       // leave it), as the sweep's record.
       for (const session of pendingSessions) {
@@ -1567,7 +1577,7 @@ export function createFileService(config: FileServiceConfig) {
             released = isUploadAbsent(error, session.storageUploadId);
           }
         }
-        if (!released || (session.uploadMode !== 'proxy' && session.completionVersionId)) {
+        if (!released || (session.completionVersionId && (session.uploadMode !== 'proxy' || session.completionClaim))) {
           await db.updateMany({
             model: 'uploadSessions',
             where: [
@@ -1637,28 +1647,25 @@ export function createFileService(config: FileServiceConfig) {
       const filePolicy = policies?.get(file.policy) ?? {};
       const fileStorageTarget = resolveStorageTarget(filePolicy);
       const artifactStorageTarget = resolveArtifactStorageTarget(filePolicy);
-      const versionBytesByStorageRef = new Map<string, number>();
       const versionIdByStorageRef = new Map<string, string>();
       for (const version of versions) {
         const ref = storageRef(fileStorageTarget, version.storageKey);
-        const existing = versionBytesByStorageRef.get(ref) ?? 0;
-        versionBytesByStorageRef.set(ref, Math.max(existing, version.size));
         // The smallest version ID, so a retry, whatever order it reads the rows in, writes the same record.
         const recorded = versionIdByStorageRef.get(ref);
         if (recorded === undefined || version.versionId < recorded) versionIdByStorageRef.set(ref, version.versionId);
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
         { db, namespace, policies },
-        new Set(versionBytesByStorageRef.keys()),
+        new Set(versionIdByStorageRef.keys()),
         { fileId },
       );
       const versionRecordIds = new Map<string, string>();
-      for (const ref of versionBytesByStorageRef.keys()) {
+      for (const [ref, versionId] of versionIdByStorageRef) {
         if (versionRefsReferencedElsewhere.has(ref)) continue;
         const { key } = parseStorageRef(ref);
         versionRecordIds.set(ref, await recordFileDeletionObject(
           { db, namespace },
-          { fileId, versionId: versionIdByStorageRef.get(ref)!, storageKey: key },
+          { fileId, versionId, storageKey: key },
           fileStorageTarget,
           'version',
         ));
@@ -1671,10 +1678,16 @@ export function createFileService(config: FileServiceConfig) {
       const remaining = await db.findMany<FileVersionRecord>({
         model: 'fileVersions',
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-        select: ['storageKey'],
+        select: ['versionId', 'storageKey', 'size'],
         namespace,
       });
-      const chargedRefs = new Set(remaining.map((version) => storageRef(fileStorageTarget, version.storageKey)));
+      const chargedBytesByRef = new Map<string, number>();
+      for (const version of remaining) {
+        // A charged version may still reference the same object as a refused one.
+        if (refusedVersionIds.has(version.versionId)) continue;
+        const ref = storageRef(fileStorageTarget, version.storageKey);
+        chargedBytesByRef.set(ref, Math.max(chargedBytesByRef.get(ref) ?? 0, version.size));
+      }
 
       await db.deleteMany({
         model: 'fileVersions',
@@ -1684,7 +1697,7 @@ export function createFileService(config: FileServiceConfig) {
 
       let totalBytesFreed = 0;
       for (const [ref, recordId] of versionRecordIds) {
-        if (chargedRefs.has(ref)) totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        totalBytesFreed += chargedBytesByRef.get(ref) ?? 0;
         await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 
