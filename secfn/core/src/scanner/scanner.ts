@@ -61,8 +61,13 @@ export class SecurityScanner {
       const shortCaptures = new Set<string>();
       for (const raw of rule.redactionMatches?.({ content, target }) ?? []) {
         rawMatches.push(raw);
+        const [start, end] = raw.span;
         for (const value of raw.values) {
-          if (value.length < MIN_CAPTURE_LENGTH) shortCaptures.add(`${raw.span[0]}:${value}`);
+          if (value.length >= MIN_CAPTURE_LENGTH) continue;
+          const covered = content.slice(start, end).includes(value) || raw.outsideCaptureSpans?.some(
+            ([captureStart, captureEnd]) => content.slice(captureStart, captureEnd) === value,
+          );
+          if (covered) shortCaptures.add(`${start}:${value}`);
         }
       }
       for (const { match, line, column } of ruleFindings) {

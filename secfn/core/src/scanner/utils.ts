@@ -88,18 +88,24 @@ export function redactPrivateKeyBlocks(content: string): string {
 
 /**
  * Redact private-key blocks, whole rule matches, and echoes of captured values
- * at least eight characters long. Explicit secret values are always masked.
+ * at least eight characters long. Explicit secrets and finding match values
+ * are always masked.
  * Locate all spans in the original content so overlapping matches are hidden whole.
  */
 export function redactSecrets(
   content: string,
-  secrets: Iterable<string>,
+  secrets: Iterable<string | { match?: string }>,
   rawMatches: Iterable<SecurityRuleMatch> = [],
 ): string {
   const spans = privateKeySpans(content);
-  const values = new Set(secrets);
-  for (const { span, values: captures } of rawMatches) {
+  const values = new Set<string>();
+  for (const secret of secrets) {
+    const value = typeof secret === "string" ? secret : secret.match;
+    if (value) values.add(value);
+  }
+  for (const { span, values: captures, outsideCaptureSpans } of rawMatches) {
     spans.push(span);
+    for (const capture of outsideCaptureSpans ?? []) spans.push(capture);
     for (const value of captures) {
       if (value.length >= MIN_CAPTURE_LENGTH) values.add(value);
     }

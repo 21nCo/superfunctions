@@ -2,12 +2,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { redactSecrets } from "../index.js";
 import * as matcher from "../redaction/matcher.js";
 import { MAX_REGISTRY_CHARS } from "../redaction/registry.js";
 import { formatFindingsJson, formatFindingsSarif, formatFindingsTable } from "../scanner/reporters.js";
 import { PatternSecurityRule } from "../scanner/rules.js";
 import { createSecurityScanner } from "../scanner/scanner.js";
-import { fingerprintFinding, redactPrivateKeyBlocks, redactSecrets } from "../scanner/utils.js";
+import { fingerprintFinding, redactPrivateKeyBlocks } from "../scanner/utils.js";
 import type { SecurityFinding, SecurityRule, SecurityRuleContext } from "../types.js";
 
 const target = { path: "example.txt" };
@@ -71,6 +72,22 @@ describe("scanner context redaction", () => {
     const findings = scanner.scanContent("check=test\necho(test)", target);
     expect(findings).toHaveLength(1);
     expect(findings[0].context).toBe("[redacted]\necho(test)");
+  });
+
+  it.each([
+    { pattern: /check=(?=([a-z]+))/g, content: "check=test", expected: "[redacted]" },
+    { pattern: /(?<=([a-z]+) safe )check/g, content: "test safe check", expected: "[redacted] safe [redacted]" },
+  ])("masks the short capture of $pattern at its location and keeps unrelated echoes", ({ pattern, content, expected }) => {
+    const scanner = scannerFor(patternRule(pattern, 1));
+    const findings = scanner.scanContent(`${content}\necho(test)`, target);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ match: "test", context: `${expected}\necho(test)` });
+  });
+
+  it("accepts finding objects in the public redactSecrets helper", () => {
+    const content = "check=test\necho(test)";
+    const findings = scannerFor(patternRule(/check=([a-z]+)/g, 1)).scanContent(content, target);
+    expect(redactSecrets(content, findings)).toBe("check=[redacted]\necho([redacted])");
   });
 
   it("redacts overlapping echoes even when the source matches are outside the window", () => {

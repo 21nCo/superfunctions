@@ -261,6 +261,8 @@ export interface SecurityRuleMatch {
   span: [start: number, end: number];
   /** Captured values that can also appear outside the match. */
   values: string[];
+  /** Ranges of captures that extend beyond the consumed text, such as lookaround groups. */
+  outsideCaptureSpans?: Array<[start: number, end: number]>;
 }
 
 export interface SecurityRule {
