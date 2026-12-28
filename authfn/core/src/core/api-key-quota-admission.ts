@@ -3,11 +3,14 @@ import { isIsoTime } from './api-key-rate-limits.js';
 import { AuthFnConfigError } from './errors.js';
 
 /**
- * Whose BillFn account a quota is read from: at least one field, and none blank.
+ * Whose BillFn account a quota is read from: a plain object with at least one ID,
+ * none of them blank, and no other field.
  * A tenant or organization comes before a user in BillFn's own mapping.
  */
 export interface ApiKeyQuotaSubject {
   actorId?: string;
+  /** What kind of actor `actorId` is, for a BillFn account resolver that tells them apart. */
+  actorType?: 'user' | 'api-key' | 'service';
   principalId?: string;
   tenantId?: string;
   organizationId?: string;
@@ -49,7 +52,8 @@ export interface ApiKeyQuotaOptions {
   resource: string | ((key: VerifiedApiKey) => string | null | Promise<string | null>);
   /**
    * Who pays for a key. By default its owner, as `{ principalId: key.userId }`.
-   * Null, a field that is blank or undefined, and by default a key without an owner fail the check. An
+   * Null, any other answer that is no `ApiKeyQuotaSubject`, and by default a key without an owner fail the
+   * check; the owner never pays instead. An
    * `externalIdentity` is unique for its owner only, so it is no tenant ID by itself.
    */
   subject?: (key: VerifiedApiKey) => ApiKeyQuotaSubject | null | Promise<ApiKeyQuotaSubject | null>;
@@ -79,7 +83,7 @@ export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: Verif
     ? await payer(copyKey(stored))
     : stored.userId === null ? null : { principalId: stored.userId });
 
-  const quota: unknown = await billing.getUsageQuota({ subject, resource });
+  const quota: unknown = await billing.getUsageQuota({ subject: { ...subject }, resource });
   if (quota === null) return { state: 'not_entitled', subject, resource };
   return { state: 'quota', quota: readQuota(quota, resource) };
 }
@@ -105,7 +109,8 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaOptions): ApiKeyA
  */
 function readOptions(options: ApiKeyQuotaOptions): ApiKeyQuotaOptions {
   const { billing, resource, subject } = options;
-  if (typeof billing?.getUsageQuota !== 'function') {
+  const read = billing?.getUsageQuota;
+  if (typeof read !== 'function') {
     throw new AuthFnConfigError('An API key quota needs BillFn with getUsageQuota', { option: 'billing' });
   }
   if (typeof resource !== 'function' && !isName(resource)) {
@@ -115,7 +120,7 @@ function readOptions(options: ApiKeyQuotaOptions): ApiKeyQuotaOptions {
     throw new AuthFnConfigError('The quota subject must be a function', { option: 'subject' });
   }
   return {
-    billing,
+    billing: { getUsageQuota: read.bind(billing) },
     resource: typeof resource === 'function' ? resource.bind(options) : resource,
     subject: subject?.bind(options)
   };
@@ -129,17 +134,34 @@ function isName(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
 
-/** The subject with each field read once, so that BillFn gets what was checked. */
-function readSubject(value: ApiKeyQuotaSubject | null): ApiKeyQuotaSubject {
-  const subject: ApiKeyQuotaSubject = {};
-  for (const field of ['actorId', 'principalId', 'tenantId', 'organizationId'] as const) {
-    if (!value || !(field in value)) continue;
-    const id: unknown = value[field];
-    // A tenant that is blank, or was looked up and not found, would silently charge the user next to it.
-    if (!isName(id)) throw new TypeError(`The quota subject of an API key has no usable ${field}`);
-    subject[field] = id;
+/** What each field of a subject must be. BillFn's own subject has the same fields; a test compares the two. */
+const SUBJECT_FIELDS: Record<keyof ApiKeyQuotaSubject, (value: unknown) => boolean> = {
+  actorId: isName,
+  actorType: (value) => value === 'user' || value === 'api-key' || value === 'service',
+  principalId: isName,
+  tenantId: isName,
+  organizationId: isName
+};
+
+/**
+ * A new subject from a plain object, with each field read once, so that BillFn
+ * gets what was checked. Anything else is refused and never left out: without a
+ * misspelled or missing tenant, for one, the user next to it would pay.
+ */
+function readSubject(value: unknown): ApiKeyQuotaSubject {
+  const prototype: unknown = typeof value === 'object' && value !== null ? Object.getPrototypeOf(value) : undefined;
+  if (prototype !== null && prototype !== Object.prototype) {
+    throw new TypeError('The API key has a quota but no subject to read it for');
   }
-  if (Object.keys(subject).length === 0) throw new TypeError('The API key has a quota but no subject to read it for');
+  const subject: Record<string, unknown> = {};
+  for (const field of Reflect.ownKeys(value as object)) {
+    const read = (value as Record<PropertyKey, unknown>)[field];
+    if (typeof field !== 'string' || !Object.hasOwn(SUBJECT_FIELDS, field) || !SUBJECT_FIELDS[field as keyof ApiKeyQuotaSubject](read)) {
+      throw new TypeError('The quota subject of an API key has an unknown field or a wrong value');
+    }
+    subject[field] = read;
+  }
+  if (Object.keys(subject).every((field) => field === 'actorType')) throw new TypeError('The quota subject of an API key names nobody');
   return subject;
 }
 

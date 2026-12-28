@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createBillFn, type BillFnPlanDefinition } from '../../../../billfn/core/src/index.js';
+import { createBillFn, type BillFnConfig, type BillFnPlanDefinition } from '../../../../billfn/core/src/index.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { createApiKeyRateLimitAdmission } from '../core/api-key-limit-admission.js';
 import {
@@ -30,10 +30,10 @@ const plans = [
 ];
 
 /** The real BillFn on its memory adapter, with a clock of its own. */
-function billing(at = '2026-11-15T12:00:00.000Z') {
+function billing(at = '2026-11-15T12:00:00.000Z', config: Partial<BillFnConfig> = {}) {
   let clock = Date.parse(at);
   const db = memoryAdapter({ debug: false });
-  const billfn = createBillFn({ db: db as never, catalog: { plans }, now: () => new Date(clock) });
+  const billfn = createBillFn({ db: db as never, catalog: { plans }, now: () => new Date(clock), ...config });
   const calls = vi.spyOn(billfn, 'getUsageQuota');
   let grants = 0;
   return {
@@ -298,6 +298,16 @@ describe('a quota decision that is missing', () => {
     ['a meter function that throws', { resource: () => { throw new Error('test failure'); } }],
     ['a subject function that returns nothing', { subject: (() => undefined) as never }],
     ['a subject that names nobody', { subject: () => ({}) }],
+    ['a subject with a kind of actor only', { subject: () => ({ actorType: 'user' }) }],
+    ['an unknown kind of actor', { subject: () => ({ actorId: 'test-owner', actorType: 'robot' as never }) }],
+    ['a misspelled tenant beside a user', { subject: () => ({ principalId: 'test-owner', tenantID: 'test-tenant' }) }],
+    ['a field that is a symbol', { subject: () => ({ principalId: 'test-owner', [Symbol('tenantId')]: 'test-tenant' }) }],
+    ['an ID that is a number', { subject: () => ({ principalId: 7 as never }) }],
+    ['a subject that is only text', { subject: () => 'test-owner' as never }],
+    ['a subject that is a list', { subject: () => ['test-owner'] as never }],
+    // Its misspelled getter is not seen among the fields of the object.
+    ['a subject that is a class instance', { subject: () => new (class { principalId = 'test-owner'; get tenantID() { return 'test-tenant'; } })() }],
+    ['a tenant that the subject inherits', { subject: () => Object.assign(Object.create({ tenantId: 'test-tenant' }), { principalId: 'test-owner' }) }],
     ['a blank tenant beside a user', { subject: () => ({ tenantId: ' ', principalId: 'test-owner' }) }],
     ['a tenant that was not found, beside a user', { subject: () => ({ tenantId: undefined, principalId: 'test-owner' }) }],
     ['a tenant that is null', { subject: () => ({ tenantId: null as never, principalId: 'test-owner' }) }],
@@ -410,6 +420,36 @@ describe('options and functions of the host', () => {
     await expect(read).resolves.toMatchObject({ state: 'quota', quota: { billingAccountId: `ba_user_${ada.id}` } });
   });
 
+  it('tells a service from the user with the same ID', async () => {
+    const env = billing(undefined, { billingAccountResolver: { resolve: async ({ actorId, actorType }) => (
+      { billingAccountId: `ba_${actorType}_${actorId}`, ownerType: 'user', ownerId: actorId! }) } });
+    await env.billfn.services.grants.create({
+      billingAccountId: 'ba_user_test-one', planKey: 'monthly', kind: 'comp', expiresAt: '2027-06-01T00:00:00.000Z',
+      subject: { actorId: 'test-one', actorType: 'user' }, operator: { id: 'test-operator', type: 'service' }
+    });
+    const { check } = await payers();
+    const as = (actorType: 'user' | 'service') => check({ billing: env.billfn, resource, subject: () => ({ actorId: 'test-one', actorType }) });
+    expect([await as('user'), await as('service')]).toEqual(['allowed', 'usage_exceeded']);
+  });
+
+  it('asks the function of BillFn that it checked', async () => {
+    const { env, ada, check } = await payers();
+    let reads = 0;
+    const source = { get getUsageQuota() { reads += 1; return reads === 1 ? async () => null : env.billfn.getUsageQuota; } };
+    expect(await check({ billing: source, resource, subject: () => ({ principalId: ada.id }) })).toBe('usage_exceeded');
+    expect(reads).toBe(1);
+  });
+
+  it('keeps the options that it was made with', async () => {
+    const { env, ada, config, verify, issue } = await payers();
+    const options: ApiKeyQuotaOptions = { billing: { getUsageQuota: env.billfn.getUsageQuota }, resource, subject: () => ({ tenantId: 'test-tenant' }) };
+    const step = createApiKeyQuotaAdmission(options);
+    options.billing.getUsageQuota = async () => { throw new Error('test failure'); };
+    Object.assign(options, { resource: 'storage', subject: () => ({ principalId: ada.id }) });
+    expect(await verify((await issue()).secret, { ...config, apiKeyAdmission: step })).toBe('usage_exceeded');
+    expect(env.calls.mock.calls).toEqual([[{ subject: { tenantId: 'test-tenant' }, resource }]]);
+  });
+
   it('asks BillFn for the subject that it checked', async () => {
     const { env } = await payers();
     let reads = 0;
@@ -434,13 +474,13 @@ describe('options and functions of the host', () => {
 });
 
 // Tests are not part of the package's own typecheck, so this compiles the two declarations against each other.
-it('takes the real BillFn object as its source', { timeout: 30_000 }, () => {
+it('takes the real BillFn object as its source', { timeout: 60_000 }, () => {
   const url = (path: string) => fileURLToPath(new URL(path, import.meta.url)).replaceAll('\\', '/');
   const probe = url('./__quota_source.ts');
   const compile = (body: string) => {
     const source = `
-      import type { BillFnInstance, BillFnUsageQuota } from '../../../../billfn/core/src/index.js';
-      import type { ApiKeyQuota, ApiKeyQuotaSource } from '../core/api-key-quota-admission.js';
+      import type { BillableSubject, BillFnInstance, BillFnUsageQuota } from '../../../../billfn/core/src/index.js';
+      import type { ApiKeyQuota, ApiKeyQuotaSource, ApiKeyQuotaSubject } from '../core/api-key-quota-admission.js';
       declare const billfn: BillFnInstance;
       ${body}`;
     const options: ts.CompilerOptions = {
@@ -458,6 +498,15 @@ it('takes the real BillFn object as its source', { timeout: 30_000 }, () => {
     export const source: ApiKeyQuotaSource = billfn;
     // Every field of the answer is known here, so one that BillFn adds or renames is noticed.
     export const fields: Record<keyof BillFnUsageQuota, true> = {} as Record<keyof ApiKeyQuota, true>;`)).toEqual([]);
+  // The subjects have the same fields with the same values. One that AuthFn does not know would be refused.
+  const sameSubject = (theirs: string) => compile(`
+    type Same<A, B> = [Required<A>, Required<B>] extends [Required<B>, Required<A>] ? true : false;
+    export const same: Same<ApiKeyQuotaSubject, ${theirs}> = true;`);
+  expect(sameSubject('BillableSubject')).toEqual([]);
+  for (const changed of [
+    'BillableSubject & { regionId?: string }', "Omit<BillableSubject, 'tenantId'> & { customerId?: string }",
+    "Omit<BillableSubject, 'actorType'>", "Omit<BillableSubject, 'actorType'> & { actorType?: BillableSubject['actorType'] | 'robot' }"
+  ]) expect(sameSubject(changed)).not.toEqual([]);
   // The types are found: without them everything above would pass as any.
   expect(compile('export const wrong: { getUsageQuota(input: number): string } = billfn;')).not.toEqual([]);
 });
