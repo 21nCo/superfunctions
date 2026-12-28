@@ -1,6 +1,6 @@
 {
   "name": "@sendfn/admin",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Function-owned Super Console administration capability for SendFn",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,7 +12,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc",
@@ -40,7 +41,7 @@
   "dependencies": {
     "@superfunctions/admin": "0.1.9",
     "@superfunctions/db": "0.5.0",
-    "sendfn": "0.0.8",
+    "sendfn": "0.1.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
