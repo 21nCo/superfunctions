@@ -559,7 +559,7 @@ function readRootKeyRequest(body: unknown): {
 }
 
 /**
- * The key to verify, from a body of exactly `{ secret }`. The error is always
+ * The key to verify and the client's operation key, if any. The error is always
  * the same: the parser's message or an unknown field's name can hold the key.
  */
 const readVerification = (request: Request) => readTexts(request, ['secret'], ['operationKey']);
