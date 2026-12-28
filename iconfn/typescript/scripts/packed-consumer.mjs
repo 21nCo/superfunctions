@@ -3,16 +3,18 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseAllDocuments } from "yaml";
+import { pnpmPackageGraph, readPnpmLock } from "../../../scripts/workspace-lock.mjs";
 import { verifyExamples, verifySvgAssets } from "./examples-check.mjs";
 import { verifyTreeShaking } from "./tree-shake-check.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const temp = realpathSync(mkdtempSync(join(tmpdir(), "iconfn-packed-")));
 const require = createRequire(import.meta.url);
 const sdkOnly = process.argv.slice(2).includes("--sdk-only");
-const lockPackages = JSON.parse(readFileSync(join(repo, "package-lock.json"), "utf8")).packages;
+const lockPackages = pnpmPackageGraph(readPnpmLock(repo, parseAllDocuments)).packages;
+const temp = realpathSync(mkdtempSync(join(tmpdir(), "iconfn-packed-")));
 
 function run(command, args, cwd, env = process.env) {
   return execFileSync(command, args, {
@@ -46,22 +48,33 @@ function pack(workspace, files) {
   return { workspace, manifest, archive, installed: `node_modules/${manifest.name}` };
 }
 
-function dependencyPath(packages, parent, name) {
-  for (let dir = parent; ; dir = posix.dirname(dir)) {
-    const candidate = posix.join(dir, "node_modules", name);
-    if (Object.hasOwn(packages, candidate)) return candidate;
-    if (dir === ".") throw new Error(`Missing locked dependency ${name} of ${parent}`);
-  }
-}
-
 function consumerLock(consumer, packs) {
   const packages = { "": { name: consumer.name, dependencies: consumer.dependencies } };
-  const pending = packs.map(({ workspace }) => workspace);
-  const seen = new Set(pending);
+  const pending = new Set(packs.map(({ workspace }) => workspace));
+  const lockedInstalls = new Map();
+  const tarballs = new Set();
+  const dependencyEntries = (entry) => Object.fromEntries(
+    Object.keys(entry.dependencies ?? {}).map(name => [name, lockPackages[entry.targets[name]].version]),
+  );
+  function addRegistryPackage(name, id) {
+    const installPath = `node_modules/${name}`;
+    if (lockedInstalls.has(installPath)) {
+      assert.equal(lockedInstalls.get(installPath), id, `Conflicting locked versions of ${name} in the packed consumer`);
+      return;
+    }
+    const entry = lockPackages[id];
+    const { integrity } = entry.resolution ?? {};
+    assert.ok(integrity, `Missing locked integrity for ${id}`);
+    const resolved = entry.resolution.tarball ??
+      `https://registry.npmjs.org/${entry.name}/-/${basename(entry.name)}-${entry.version}.tgz`;
+    packages[installPath] = { version: entry.version, resolved, integrity, dependencies: dependencyEntries(entry) };
+    lockedInstalls.set(installPath, id);
+    tarballs.add(resolved);
+    pending.add(id);
+  }
   for (const { workspace, installed, manifest, archive } of packs) {
     if (!archive) {
-      const { dev: _dev, ...locked } = lockPackages[workspace];
-      packages[installed] = locked;
+      addRegistryPackage(manifest.name, workspace);
       continue;
     }
     packages[installed] = {
@@ -72,22 +85,16 @@ function consumerLock(consumer, packs) {
   }
   for (const parent of pending) {
     for (const name of Object.keys(lockPackages[parent].dependencies ?? {})) {
-      const dependency = dependencyPath(lockPackages, parent, name);
-      if (seen.has(dependency)) continue;
-      seen.add(dependency);
-      const entry = lockPackages[dependency];
-      if (entry.link) {
-        assert.ok(packs.some(({ workspace }) => workspace === entry.resolved), `No packed workspace for ${name}`);
+      const dependency = lockPackages[parent].targets[name];
+      assert.ok(lockPackages[dependency], `Missing locked dependency ${name} of ${parent}`);
+      if (!lockPackages[dependency].resolution) {
+        assert.ok(packs.some(({ workspace }) => workspace === dependency), `No packed workspace for ${name}`);
         continue;
       }
-      const owner = packs.find(({ workspace }) => dependency.startsWith(`${workspace}/`));
-      const path = owner ? owner.installed + dependency.slice(owner.workspace.length) : dependency;
-      const resolved = entry.resolved ?? `https://registry.npmjs.org/${name}/-/${basename(name)}-${entry.version}.tgz`;
-      packages[path] = { ...entry, resolved };
-      pending.push(dependency);
+      addRegistryPackage(name, dependency);
     }
   }
-  return { name: consumer.name, lockfileVersion: 3, requires: true, packages };
+  return { lock: { name: consumer.name, lockfileVersion: 3, requires: true, packages }, tarballs: [...tarballs] };
 }
 
 function install(packs) {
@@ -97,8 +104,10 @@ function install(packs) {
     dependencies: Object.fromEntries(packs.map(({ manifest, archive }) => [manifest.name, archive ? `file:${archive.filename}` : manifest.version])),
   };
   writeFileSync(join(temp, "package.json"), JSON.stringify(consumer));
-  // Reuse locked runtime tarballs so the isolated consumer needs no registry index.
-  writeFileSync(join(temp, "package-lock.json"), JSON.stringify(consumerLock(consumer, packs)));
+  // pnpm and npm have separate caches. Seed npm with the locked tarballs before the offline consumer install.
+  const { lock, tarballs } = consumerLock(consumer, packs);
+  if (tarballs.length) runNpm(["cache", "add", ...tarballs], temp);
+  writeFileSync(join(temp, "package-lock.json"), JSON.stringify(lock));
   runNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
 }
 
@@ -153,7 +162,7 @@ try {
   if (!sdkOnly) {
     const cli = pack("iconfn/cli", ["README.md"]);
     const lucideName = "@iconify-json/lucide";
-    const lucideWorkspace = dependencyPath(lockPackages, core.workspace, lucideName);
+    const lucideWorkspace = lockPackages[core.workspace].targets[lucideName];
     const lucide = {
       workspace: lucideWorkspace,
       installed: `node_modules/${lucideName}`,

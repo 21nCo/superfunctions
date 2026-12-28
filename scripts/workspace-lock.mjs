@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 export const PNPM_FILES = ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs"];
 const require = createRequire(import.meta.url);
 
-export function parsePnpmLock(source) {
-  const documents = require("yaml").parseAllDocuments(source);
+export function parsePnpmLock(source, parseAllDocuments = require("yaml").parseAllDocuments) {
+  const documents = parseAllDocuments(source);
   for (const doc of documents) {
     if (doc.errors.length) throw doc.errors[0];
   }
@@ -18,8 +18,8 @@ export function parsePnpmLock(source) {
   return lock;
 }
 
-export function readPnpmLock(root) {
-  return parsePnpmLock(readFileSync(path.join(root, PNPM_FILES[0]), "utf8"));
+export function readPnpmLock(root, parseAllDocuments) {
+  return parsePnpmLock(readFileSync(path.join(root, PNPM_FILES[0]), "utf8"), parseAllDocuments);
 }
 
 const fields = ["dependencies", "optionalDependencies", "devDependencies"];

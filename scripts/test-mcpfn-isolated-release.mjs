@@ -70,8 +70,8 @@ try {
   for (const [packagePath, slug] of PACKAGES) {
     const cwd = path.join(isolatedRoot, packagePath);
     const { version } = JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8"));
-    // The workflow's install, under CI's lifecycle policy (a frozen workspace install
-    // --ignore-scripts, then a rebuild of the trusted esbuild binding only).
+    // The release workflow installs this package in isolation. This check runs only
+    // the esbuild lifecycle script needed for the build.
     run(npm, ["install", "--workspaces=false", "--package-lock=false", "--ignore-scripts", "--no-audit", "--no-fund"], cwd);
     run(npm, ["rebuild", "esbuild", "--workspaces=false"], cwd);
     // The workflow reads the packed tarball from GITHUB_OUTPUT.

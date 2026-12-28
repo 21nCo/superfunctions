@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import semver from 'semver';
+import { parseAllDocuments } from 'yaml';
+import { pnpmPackageGraph, readPnpmLock } from '../../../scripts/workspace-lock.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const readJson = (path) => JSON.parse(readFileSync(new URL(path, root), 'utf8'));
@@ -20,7 +23,7 @@ const FLOORS = {
 /** Published packages that do not use core. A test below checks that neither their manifest nor their source names it. */
 const WITHOUT_CORE = ['@billfn/swift-bridge'];
 
-const lock = readJson('package-lock.json').packages;
+const lock = pnpmPackageGraph(readPnpmLock(fileURLToPath(root), parseAllDocuments)).packages;
 const core = readJson('billfn/core/package.json');
 const packages = readdirSync(new URL('billfn/', root))
   .map((directory) => `billfn/${directory}`)
@@ -49,15 +52,14 @@ for (const { path, manifest } of published.filter(({ manifest }) => WITHOUT_CORE
 
 for (const { path, manifest } of consumers) {
   test(`${manifest.name} takes core from the app as a required peer`, () => {
-    // The lockfile entry is what npm resolves in this repository, so it must say the same as the manifest.
+    // pnpm records the development dependency in its importer. Published peer metadata lives in the manifest.
     for (const [source, entry] of [['manifest', manifest], ['lockfile', lock[path]]]) {
       assert.equal(entry.dependencies?.[CORE], undefined, `${source} dependencies`);
       assert.equal(entry.optionalDependencies?.[CORE], undefined, `${source} optionalDependencies`);
-      assert.notEqual(entry.peerDependenciesMeta?.[CORE]?.optional, true, `${source} optional peer`);
-      assert.equal(entry.peerDependencies?.[CORE], manifest.peerDependencies?.[CORE], `${source} peerDependencies`);
       assert.equal(entry.devDependencies?.[CORE], manifest.peerDependencies?.[CORE], `${source} devDependencies`);
-      assert.equal(entry.version, manifest.version, `${source} version`);
     }
+    assert.notEqual(manifest.peerDependenciesMeta?.[CORE]?.optional, true, 'optional peer');
+    assert.equal(lock[path].targets[CORE], 'billfn/core', 'locked workspace core');
   });
 
   test(`${manifest.name} refuses a core below its minimum`, () => {
@@ -71,10 +73,11 @@ for (const { path, manifest } of consumers) {
 }
 
 test('the bare package pins the exact core version', () => {
-  for (const [source, entry] of [['manifest', readJson('billfn/bare/package.json')], ['lockfile', lock['billfn/bare']]]) {
+  const manifest = readJson('billfn/bare/package.json');
+  for (const [source, entry] of [['manifest', manifest], ['lockfile', lock['billfn/bare']]]) {
     assert.equal(entry.dependencies?.[CORE], core.version, `${source} dependencies`);
-    // npm lets an optional entry override the exact dependency of the same name.
     assert.equal(entry.optionalDependencies?.[CORE], undefined, `${source} optionalDependencies`);
-    assert.equal(entry.peerDependencies?.[CORE], undefined, `${source} peerDependencies`);
   }
+  assert.equal(manifest.peerDependencies?.[CORE], undefined, 'peerDependencies');
+  assert.equal(lock['billfn/bare'].targets[CORE], 'billfn/core', 'locked workspace core');
 });

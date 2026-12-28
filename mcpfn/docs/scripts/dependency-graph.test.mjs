@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { pnpmPackageGraph, readPnpmLock } from "../../../scripts/workspace-lock.mjs";
 
 const docs = "mcpfn/docs";
-const { packages } = JSON.parse(readFileSync(new URL("../../../package-lock.json", import.meta.url), "utf8"));
+const { packages } = pnpmPackageGraph(readPnpmLock(fileURLToPath(new URL("../../../", import.meta.url))));
 
 // Lowest patched release per major line. A newer release in the same line is fine.
 // Lines that are not listed here (such as js-yaml 4) are not checked.
@@ -18,11 +19,7 @@ const reachable = [
 
 /** Finds the lock entry Node would load for `name` from the package at `from`. */
 function resolveEntry(from, name) {
-  for (let dir = from; ; dir = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "") {
-    const path = `${dir && `${dir}/`}node_modules/${name}`;
-    if (packages[path]) return packages[path].link ? packages[path].resolved : path;
-    if (!dir) return undefined;
-  }
+  return packages[from].targets[name];
 }
 
 /** Lists every lock entry the docs can load, including workspace packages. */
@@ -79,7 +76,7 @@ const entries = reachableEntries();
 for (const [name, floor] of Object.entries(direct)) {
   test(`the docs resolve ${name} at or above ${floor}`, () => {
     const path = resolveEntry(docs, name);
-    assert.ok(path, `${name} is missing from package-lock.json`);
+    assert.ok(path, `${name} is missing from the pnpm lockfile`);
     assertPatched(path, floor);
   });
 }
@@ -87,7 +84,7 @@ for (const [name, floor] of Object.entries(direct)) {
 for (const [name, floor] of reachable) {
   test(`every ${name} ${majorOf(floor)}.x the docs can load is at or above ${floor}`, () => {
     const copies = entries.filter((path) =>
-      path.endsWith(`node_modules/${name}`) && majorOf(packages[path].version) === majorOf(floor));
+      packages[path].name === name && majorOf(packages[path].version) === majorOf(floor));
     assert.ok(copies.length > 0, `no ${name} ${majorOf(floor)}.x is reachable; update this list`);
     for (const path of copies) assertPatched(path, floor);
   });

@@ -1896,6 +1896,9 @@ importers:
       wrangler:
         specifier: 4.49.0
         version: 4.49.0(@cloudflare/workers-types@4.20251120.0)
+      yaml:
+        specifier: 2.8.3
+        version: 2.8.3
 
   billfn/docs:
     dependencies:
@@ -4081,6 +4084,9 @@ importers:
       vitest:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/ui@3.2.4)(jsdom@26.1.0(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+      yaml:
+        specifier: 2.8.3
+        version: 2.8.3
 
   langfn/admin:
     dependencies:

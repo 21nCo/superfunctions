@@ -383,6 +383,15 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Set up pnpm for the Superfunctions workspace
+        id: setup_pnpm
+        if: ${{ !contains(steps.*.outcome, 'failure') && github.repository == '21nCo/superfunctions' && hashFiles('pnpm-lock.yaml') != '' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Fetch CLI lockfile from the workflow revision
         id: workflow_lockfile
         if: >-
@@ -427,7 +436,7 @@ jobs:
           fi
           "$BIN_DIR/apifn" --version
 
-      # Same install and build as the repository's CI: no install scripts except esbuild's, plus the native Rollup package.
+      # This also supports building the workspace CLI at revisions that still use npm.
       - name: Build ApiFn CLI from the workspace
         id: build_cli
         if: ${{ !contains(steps.*.outcome, 'failure') && inputs.cli_source == 'workspace' }}
@@ -436,10 +445,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts
-          npm rebuild esbuild
-          node scripts/ci-install-rollup-native.mjs
-          ./node_modules/.bin/turbo run build --filter='@apifn/cli...'
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile --ignore-scripts
+            pnpm --recursive rebuild esbuild
+            pnpm exec turbo run build --filter='@apifn/cli...'
+          else
+            npm ci --ignore-scripts
+            npm rebuild esbuild
+            node scripts/ci-install-rollup-native.mjs
+            ./node_modules/.bin/turbo run build --filter='@apifn/cli...'
+          fi
           BIN_DIR="$RUNNER_TEMP/apifn-workspace-bin"
           mkdir -p "$BIN_DIR"
           printf '#!/usr/bin/env bash\nexec node %q "$@"\n' "$PWD/apifn/cli/dist/bin.js" > "$BIN_DIR/apifn"
@@ -494,9 +509,17 @@ jobs:
           }
           before="$(tree_state | sha256sum)"
           # Lifecycle scripts (the caller's and its dependencies', prepare included) run only when the caller sets
-          # allow_install_scripts: true; anything else installs with them off. Either way npm ci runs in this read-only
+          # allow_install_scripts: true; anything else installs with them off. Either install runs in this read-only
           # job, and the tree and HEAD checks around it fail closed.
-          if [ "$ALLOW_INSTALL_SCRIPTS" == "true" ]; then
+          if [ "$GITHUB_REPOSITORY" == "21nCo/superfunctions" ] && [ -f pnpm-lock.yaml ] &&
+            [ "$(pwd -P)" == "$(cd "$GITHUB_WORKSPACE" && pwd -P)" ]; then
+            if [ "$ALLOW_INSTALL_SCRIPTS" == "true" ]; then
+              pnpm install --frozen-lockfile --ignore-scripts=false
+              pnpm --recursive rebuild --pending
+            else
+              pnpm install --frozen-lockfile --ignore-scripts
+            fi
+          elif [ "$ALLOW_INSTALL_SCRIPTS" == "true" ]; then
             echo "allow_install_scripts is true: npm ci runs the lifecycle scripts (npm $(npm --version))."
             npm ci --ignore-scripts=false
           else
@@ -523,12 +546,12 @@ jobs:
             npm ci --ignore-scripts
           fi
           if [ "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" != "$CHECKOUT_COMMIT" ]; then
-            echo "::error::npm ci in $PWD moved HEAD away from the checked-out commit $CHECKOUT_COMMIT; apifn check must read the committed router and spec."
+            echo "::error::The install in $PWD moved HEAD away from the checked-out commit $CHECKOUT_COMMIT; apifn check must read the committed router and spec."
             exit 1
           fi
           if [ "$(tree_state | sha256sum)" != "$before" ]; then
             git -C "$GITHUB_WORKSPACE" status --porcelain=v1 --untracked-files=all "${outside_node_modules[@]}"
-            echo "::error::npm ci in $PWD changed the checked-out files (listed above); apifn check must read the committed router and spec. Keep generated files out of install scripts or ignore them."
+            echo "::error::The install in $PWD changed the checked-out files (listed above); apifn check must read the committed router and spec. Keep generated files out of install scripts or ignore them."
             exit 1
           fi
 
@@ -824,6 +847,7 @@ jobs:
             steps.caller_checkout.outcome == 'failure' && 'Checkout' ||
             steps.fetch_base.outcome == 'failure' && 'Pin base' ||
             steps.setup_node.outcome == 'failure' && 'Setup Node' ||
+            steps.setup_pnpm.outcome == 'failure' && 'Set up pnpm for the Superfunctions workspace' ||
             steps.workflow_lockfile.outcome == 'failure' && 'Fetch CLI lockfile from the workflow revision' ||
             steps.install_cli.outcome == 'failure' && 'Install ApiFn CLI' ||
             steps.build_cli.outcome == 'failure' && 'Build ApiFn CLI from the workspace' ||

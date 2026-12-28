@@ -7,19 +7,19 @@
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/package-lock.json"
+        "$TURBO_ROOT$/pnpm-lock.yaml"
       ]
     },
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/package-lock.json"
+        "$TURBO_ROOT$/pnpm-lock.yaml"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/package-lock.json"
+        "$TURBO_ROOT$/pnpm-lock.yaml"
       ]
     }
   }

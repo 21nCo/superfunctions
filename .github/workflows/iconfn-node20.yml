@@ -2,10 +2,10 @@ name: IconFn Node 20 compatibility
 
 on:
   pull_request:
-    paths: ["iconfn/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".github/workflows/iconfn-node20.yml"]
+    paths: ["iconfn/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "scripts/workspace-lock.mjs", ".github/workflows/iconfn-node20.yml"]
   push:
     branches: [dev]
-    paths: ["iconfn/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".github/workflows/iconfn-node20.yml"]
+    paths: ["iconfn/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "scripts/workspace-lock.mjs", ".github/workflows/iconfn-node20.yml"]
 
 permissions:
   contents: read
