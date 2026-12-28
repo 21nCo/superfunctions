@@ -650,6 +650,90 @@ describe('cleanup of proxy stitches across buckets', () => {
     );
   });
 
+  it.each([
+    { unusedKeys: 'invalid keys' },
+    { unusedKeyTargets: { 'test-object': 42 } },
+  ])('isolates a deleted publication with invalid cleanup data %j', async (invalidFields) => {
+    const { app, database, key, uploadSessionId, put, updateSession, readSession, objects, warn } = fixture;
+    const healthyId = await stage(app);
+    await database.update({
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: healthyId }],
+      data: { expiresAt: new Date(0).toISOString() },
+    });
+    await put(firstBucket, key);
+    await updateSession({
+      status: 'completed',
+      completionClaim: 'file-deleted',
+      completionPublication: {
+        storageKey: stitchKey(key, 'test-published'), unusedKeys: [key], ...invalidFields,
+      } as unknown as UploadSession['completionPublication'],
+    });
+    await database.deleteMany({
+      model: 'uploadParts', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+    });
+    const before = await readSession();
+
+    expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 1, abortedMultipart: 0 });
+    expect(await readSession()).toEqual(before);
+    expect(await objects(firstBucket)).toContain(key);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('cleanup record could not be read'), expect.objectContaining({ uploadSessionId }),
+    );
+  });
+
+  it('keeps both confirmed removals when sweeps retire different stitches concurrently', async () => {
+    const { app, start, storage, database, key, uploadSessionId, put, updateSession, readSession, objects } = fixture;
+    const retry = stitchKey(key, 'test-retry');
+    await put(firstBucket, key);
+    await put(firstBucket, retry);
+    await updateSession({
+      status: 'completed',
+      completionClaim: 'file-deleted',
+      completionPublication: {
+        versionId: 'test-version', storageKey: stitchKey(key, 'test-published'),
+        checksumSha256Base64: null, baseVersionId: null, unusedKeys: [key, retry],
+        unusedKeyTargets: { [key]: firstBucket, [retry]: firstBucket },
+      },
+    });
+    await database.deleteMany({
+      model: 'uploadParts', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+    });
+
+    const reachedUpdate = Promise.withResolvers<boolean>();
+    const resumeUpdate = Promise.withResolvers<void>();
+    const update = database.updateMany.bind(database);
+    vi.spyOn(database, 'updateMany').mockImplementationOnce(async (params) => {
+      reachedUpdate.resolve(true);
+      await resumeUpdate.promise;
+      return update(params);
+    });
+    const remove = storage.deleteObject!.bind(storage);
+    const deleted = vi.spyOn(storage, 'deleteObject').mockImplementation(async (input) => {
+      if (input.key === retry) throw new Error('test retry stitch delete failure');
+      return remove(input);
+    });
+    const firstSweep = app.cleanupExpiredSessions();
+    try {
+      expect(await Promise.race([reachedUpdate.promise, firstSweep.then(() => false)])).toBe(true);
+      deleted.mockImplementation(async (input) => {
+        if (input.key === key) throw new Error('test plain stitch delete failure');
+        return remove(input);
+      });
+      await start(firstBucket).cleanupExpiredSessions();
+      expect(await readSession()).toMatchObject({ completionPublication: { unusedKeys: [key] } });
+    } finally {
+      resumeUpdate.resolve();
+      await firstSweep;
+    }
+
+    expect(await readSession()).toMatchObject({ completionClaim: 'file-deleted', completionPublication: { unusedKeys: [] } });
+    expect(await objects(firstBucket)).not.toContain(key);
+    expect(await objects(firstBucket)).not.toContain(retry);
+  });
+
   it('resumes the bounded legacy key scan past unreadable sessions on the next sweep', async () => {
     const { database, storage, readSession } = fixture;
     const { id: _id, ...session } = (await readSession())! as UploadSession & { id: string };

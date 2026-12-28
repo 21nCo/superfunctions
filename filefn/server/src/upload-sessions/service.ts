@@ -154,6 +154,7 @@ export interface UploadSession {
    */
   idempotencyKey?: string | null;
   idempotencyPayloadHash?: string | null;
+  /** Admission state, or the cleanup revision once a completed publication is deleted. */
   admission?: string | null;
   completionVersionId?: string | null;
   /**
@@ -335,6 +336,7 @@ const PENDING_ADMISSION = 'pending';
 // at most 90 session IDs (D1 binds at most 100 parameters).
 const LEGACY_KEY_BATCH = 90;
 const LEGACY_KEY_BATCHES = 10;
+const SWEEP_READ_BATCH = 16;
 
 /**
  * The value stored in `uploadSessions.scopedIdempotencyKey`: the client's key
@@ -3692,9 +3694,21 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         };
         const readable = (session: UploadSession) => {
             if (unreadable.has(session.uploadSessionId)) return false;
-            if (hasReadableStitchBuckets(session.completionStitchBuckets)) return true;
-            warnUnreadable(session.uploadSessionId, 'Invalid completionStitchBuckets');
-            return false;
+            if (!hasReadableStitchBuckets(session.completionStitchBuckets)) {
+                warnUnreadable(session.uploadSessionId, 'Invalid completionStitchBuckets');
+                return false;
+            }
+            const publication = session.completionPublication;
+            if (publication == null) return true;
+            const { unusedKeys, unusedKeyTargets } = publication;
+            if (!isStitchBucketRecord(publication) ||
+                (unusedKeys != null && (!Array.isArray(unusedKeys) || !unusedKeys.every((key) => typeof key === 'string'))) ||
+                (unusedKeyTargets != null && (!isStitchBucketRecord(unusedKeyTargets) ||
+                    !Object.values(unusedKeyTargets).every(isRecordedStitchTarget)))) {
+                warnUnreadable(session.uploadSessionId, 'Invalid completionPublication cleanup keys or targets');
+                return false;
+            }
+            return true;
         };
         const readForSweep = async (uploadSessionId: string) => {
             if (unreadable.has(uploadSessionId)) return null;
@@ -3715,12 +3729,47 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 // decoding JSON, then isolate any failures to individual rows.
                 const ids = await db.findMany<Pick<UploadSession, 'uploadSessionId'>>({ ...query, select: ['uploadSessionId'] });
                 const sessions: UploadSession[] = [];
-                for (const { uploadSessionId } of ids) {
-                    const session = await readForSweep(uploadSessionId);
-                    if (session) sessions.push(session);
+                for (let offset = 0; offset < ids.length; offset += SWEEP_READ_BATCH) {
+                    const batch = await Promise.all(ids.slice(offset, offset + SWEEP_READ_BATCH)
+                        .map(({ uploadSessionId }) => readForSweep(uploadSessionId)));
+                    for (const session of batch) {
+                        if (session) sessions.push(session);
+                    }
                 }
                 return sessions;
             }
+        };
+        const retireRemovedStitches = async (session: UploadSession, removedKeys: ReadonlySet<string>) => {
+            const { uploadSessionId } = session;
+            let current: UploadSession | null = session;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                if (current?.status !== 'completed' || current.completionClaim !== FILE_DELETED_CLAIM) return;
+                const publication = current.completionPublication;
+                if (!publication?.unusedKeys?.length) return;
+                const unusedKeys = publication.unusedKeys.filter((key) => !removedKeys.has(key));
+                if (unusedKeys.length === publication.unusedKeys.length) return;
+                // Admission is finished on a deleted publication. Use its
+                // text field as a revision so adapters can compare it without
+                // comparing JSON and older servers still see 'file-deleted'.
+                // The revision changes as the list shrinks on each write.
+                const updated = await db.updateMany({
+                    model: 'uploadSessions', namespace,
+                    where: [
+                        { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
+                        { field: 'status', operator: 'eq', value: 'completed' },
+                        { field: 'completionClaim', operator: 'eq', value: FILE_DELETED_CLAIM },
+                        { field: 'admission', operator: 'eq', value: current.admission ?? null },
+                    ],
+                    data: {
+                        admission: `cleanup:${unusedKeys.length.toString(36)}`,
+                        completionPublication: { ...publication, unusedKeys },
+                    },
+                });
+                if (updated > 0) return;
+                current = await readForSweep(uploadSessionId);
+                if (!current?.completionPublication?.unusedKeys?.some((key) => removedKeys.has(key))) return;
+            }
+            throw new Error('Deleted publication changed during stitch cleanup');
         };
         // A 'publishing' session is finished by its next completion call, even
         // past its expiry (the file may already point at its version), and a
@@ -4022,16 +4071,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 removedKeys.delete(stitchKey(session.storageKey, buckets.nonce));
             }
             if (removedKeys.size === 0) continue;
-            await db.updateMany({
-                model: 'uploadSessions', namespace,
-                where: [
-                    { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
-                    { field: 'completionClaim', operator: 'eq', value: FILE_DELETED_CLAIM },
-                ],
-                data: { completionPublication: {
-                    ...publication, unusedKeys: publication.unusedKeys.filter((key) => !removedKeys.has(key)),
-                } },
-            }).catch(() => {
+            await retireRemovedStitches(session, removedKeys).catch(() => {
                 logger?.warn('Could not record cleaned stitches for a deleted file; the next sweep retries it', {
                     uploadSessionId: session.uploadSessionId,
                 });
