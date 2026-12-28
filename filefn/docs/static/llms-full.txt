@@ -148,8 +148,11 @@ Configure the shared database adapter and provision FileFn tables.
 FileFn accepts `Adapter` from `@superfunctions/db`. Use `memoryAdapter` for disposable local state or `drizzleAdapter` for PostgreSQL, MySQL, or SQLite.
 
 ```ts
+import { filefn } from "@filefn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-const db = memoryAdapter();
+
+const fileApp = filefn();
+const database = memoryAdapter({ adapterSchema: fileApp.getSchema() });
 ```
 
 The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfunctions/db/adapters/drizzle`. Install `@superfunctions/db` itself; there are no separate per-database packages.
@@ -157,14 +160,54 @@ The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfu
 ## Schema and migrations
 
 ```ts
-import { getSchema } from "@filefn/server";
-const { version, schemas } = getSchema({ namespace: "filefn" });
-console.log(version, schemas.map((table) => table.modelName));
+// filefn-app.ts
+import { filefn } from "@filefn/server";
+export const fileApp = filefn({ namespace: "filefn" });
 ```
 
-For Drizzle, generate the dialect-specific table definitions with your host schema tooling (the repository’s `@superfunctions/cli` provides `generate-schema`) and import the generated `schema` registry. Construct `drizzle(client, { schema })`, then pass that instance to `drizzleAdapter`. The registry is required at runtime even after SQL migrations have created the tables.
+`fileApp.getSchema()` returns the schema version and seven table descriptors. Install the CLI and TypeScript
+in your project with `npm install --save-dev superfunctions typescript@^5.5.0`. For `generate-schema`, point the
+CLI at the declaration module without importing your server setup. For example, in `superfunctions.schema.config.mjs`:
 
-This returns seven table descriptors, including fields and indexes. It does not provision a database. Translate/review these descriptors in your host's migration tooling and apply the migration before serving FileFn requests. The Drizzle adapter reports `schema.migrations: false`; it does not implement automatic DDL. Keep the namespace used in your migrations and `createFileFn` identical.
+```js
+export default { libraries: ["./filefn-app.ts"] };
+```
+
+```bash
+npx superfunctions generate-schema --config superfunctions.schema.config.mjs --library filefn --adapter drizzle --dialect postgres
+```
+
+The generated Drizzle module exports each table individually. Import the module as a namespace to pass all seven tables to Drizzle:
+
+```ts
+import * as schema from "./superfunctions/filefn-schema.js";
+
+const db = drizzle(client, { schema });
+```
+
+Pass that instance to `drizzleAdapter`. The registry is required at runtime even after SQL migrations have created the tables.
+
+Schema generation only writes table definitions. Review the schema descriptors with your host's migration
+tooling and use that tooling to provision the database before serving FileFn requests. The Drizzle adapter
+reports `schema.migrations: false`. Use the same declaration for generation and startup so the namespace agrees.
+For FileFn, the Superfunctions `generate-migration` command only reads modules that call `createFileFn()`.
+
+When preparing a migration, add a unique constraint on the upload parts pair `(uploadSessionId, partNumber)`
+if it is missing. On MySQL, use bounded types for indexed text columns within the database's key length
+limits. The generated module uses the column names declared by FileFn. If your existing database uses different
+names, keep your Drizzle column mappings and extend them with the new columns. Use the upgrade statements for
+your dialect in the [schema reference](../reference/schema), adapting them to your database's names.
+
+To opt into [related paging](../core-concepts/visibility#listing), put `relatedPaging: true` in `filefn()` and
+supply `adapterSchema: fileApp.getSchema()` to a supported adapter (memory or Drizzle on PostgreSQL). Use
+`fileApp.createServer({ database, storage })` to start FileFn with the same schema. Keep the
+`filePermissions.fileId` relation to `files.fileId` in the declaration for related reads. On PostgreSQL, use your
+host's migration tooling to add both grant indexes and the ordered file-list index in the
+[schema reference's List indexes section](../reference/schema#list-indexes). Leave the physical
+foreign key off `filePermissions.fileId` so concurrent file deletion can finish after removing stored data.
+With related paging enabled, the generated Drizzle module `filefn-schema.ts` adds
+`.references(() => files.fileId)` to `filePermissions.fileId`. Remove that call from the generated table
+definition before generating the migration.
 
 FileFn wraps the supplied adapter with its schema internally. For a custom adapter, implement the exported `Adapter` type rather than a positional CRUD interface: methods receive objects such as `findOne({ model, where })` and `create({ model, data })`. Respect the adapter's transaction and constraint capabilities; pretending to support transactions can break consistency guarantees.
 
@@ -5834,9 +5877,11 @@ For S3-style storage in production you'd add `@superfunctions/storage-s3`. For P
 filefn writes through `@superfunctions/db`'s `Adapter` interface. For local development:
 
 ```ts
+import { filefn } from "@filefn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 
-const db = memoryAdapter({ debug: false });
+const fileApp = filefn();
+const db = memoryAdapter({ adapterSchema: fileApp.getSchema() });
 ```
 
 The in-memory adapter is fine for tests and quickstarts; data is lost on restart. For production wiring see [Adapters › Database](./adapters/db).
@@ -5856,9 +5901,7 @@ The local adapter is filesystem-backed and supports the proxy-download path that
 ## 4. Create the kernel
 
 ```ts
-import { createFileFn } from "@filefn/server";
-
-const fileFn = createFileFn({
+const fileFn = fileApp.createServer({
   database: db,
   storage,
   policies: [
@@ -5886,9 +5929,11 @@ const fileFn = createFileFn({
 This call:
 
 - registers the `public-image` and `private-document` policies (uploads must reference one of them by name)
-- creates the canonical schema (`files`, `fileVersions`, `uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`)
+- uses the seven tables described by `fileApp.getSchema()`
 - wires the upload, file, share-link, grant, processing, policy, and quota route trees into a single `fileFn.router`
 - exposes a `fileFn.events` emitter you can subscribe to for observability
+
+For schema generation, export `fileApp` from a separate module that only declares the app. See [DB adapters](./adapters/db) for CLI setup.
 
 ## 5. Mount the router
 
@@ -8755,6 +8800,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- `@filefn/server` now exports `filefn({ namespace, relatedPaging })`. Export the declaration for `superfunctions generate-schema`, pass its `getSchema()` to your adapter, then start the server synchronously with `fileApp.createServer({ database, storage, ... })`. The one-step `createFileFn()` is deprecated and still accepts `db`. It now rejects two different adapters passed as `database` and `db`; previously it silently used `database`.
 - `@filefn/server` renders SVG images from their raster artifacts. For an `image/svg+xml` version, the `thumbnail`, `preview` and `full` render intents name its `thumbnail-small`/`thumbnail-medium`, `thumbnail-large`/`render-full` and `render-full`/`thumbnail-large` PNG artifacts when they exist. Before, `preview` looked only for `thumbnail-large` and `full` always returned the original, which is served as a download. Without artifacts the descriptors are unchanged. The `download` intent and every original download still serve the SVG as an `application/octet-stream` attachment. The SVG check ignores case and parameters. The new `fileFn.services.processing.backfillMissingRenders({ mimeTypes, limit, after })` triggers processing for current versions stored before they could be rendered, SVGs by default. It skips versions that already have a `render-full` artifact and pages with a cursor. It is safe to re-run and never changes or deletes originals. See [Processing › Backfilling existing versions](../features/processing#backfilling-existing-versions).
 - Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. With `getSchemaMap({ relatedPaging: true })` declared on an adapter that serves `findRelatedPage` (`@superfunctions/db` 0.4.3 or later; the memory adapter or Drizzle on PostgreSQL), the store selects the page in one bounded read, grants included, however many grants the caller holds; other adapters use portable reads. Schema version 2 adds two list indexes, and `relatedPaging` declares the relation from `filePermissions.fileId` to `files.fileId` and adds two grant indexes, and you create a files list index by hand (see the visibility page). Run `superfunctions generate-migration filefn` and apply the migration.
 - FileFn server 0.8.0 requires the [schema version 2 upgrade](./schema) before serving traffic. Concurrent keyed inits share one session, and retries see `409 FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` while admission is undecided. Marked inits verify the authenticated replay scope before allocation, and replays report the stored session state and version when available.
@@ -8881,7 +8927,13 @@ Every option in FileFnConfig — types, defaults, and effects.
 
 # Configuration
 
-`createFileFn(config: FileFnConfig)` accepts a single options object.
+Declare the schema with `filefn({ namespace, relatedPaging })`, then pass the runtime options to
+`fileApp.createServer({ database, storage, ... })`. Both declaration options are optional. Set `relatedPaging: true`
+to declare the relation and indexes used by the built-in related list read. See [DB adapters](../adapters/db).
+
+The deprecated `createFileFn(config: FileFnConfig)` still takes `namespace` and runtime options in one object.
+It accepts `database` or the deprecated `db` alias. Passing both requires the same adapter instance, and omitting
+the adapter throws an error naming `database`. `createServer()` accepts `database` only.
 
 ## Required
 
@@ -8965,7 +9017,8 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 ## Example: production config
 
 ```ts
-const fileFn = createFileFn({
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
   database: createPostgresAdapter({ pool }),
   storage: createS3Storage({ region, bucket, cdnPrefix }),
   policies: createNucleusPolicies(),
@@ -10300,10 +10353,17 @@ npm install @filefn/server @superfunctions/storage @superfunctions/db
 ## Top-level API
 
 ```ts
-import { createFileFn, type FileFnConfig, type FileFn } from "@filefn/server";
+import { filefn, type FileFn } from "@filefn/server";
 
-const fileFn: FileFn = createFileFn(config);
+const fileApp = filefn({ namespace: "filefn" });
+const fileFn: FileFn = fileApp.createServer({ database, storage });
 ```
+
+`filefn()` returns a `FileFnApp`. Its `getSchema()` works before you configure any runtime dependencies.
+`createServer()` takes `FileFnServerConfig` and returns a `FileFn` synchronously.
+
+The deprecated `createFileFn({ namespace, database, storage, ... })` accepts `FileFnConfig` and returns the same
+server interface. It accepts the deprecated `db` alias. If both names are present they must reference the same adapter.
 
 `FileFn` exposes:
 
@@ -10318,6 +10378,10 @@ interface FileFn extends FileProvider {
 ```
 
 ## `FileFnConfig`
+
+Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
+To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
+See [DB adapters](../adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -10574,6 +10638,7 @@ See [Core Concepts › Events](../core-concepts/events).
 import {
   composeAuthorizers,
   createDefaultAuthorizer,
+  filefn,
   type AuthorizerStrategy,
 } from "@filefn/server";
 
@@ -10589,8 +10654,9 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({
-  db,
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
+  database: db,
   storage,
   authorizer,
   listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
