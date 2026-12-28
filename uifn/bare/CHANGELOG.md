@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.48
+
+- Align the front door with the arrow-key focus fixes in @uifn/core.
+
 ## 0.0.47
 
 - Keep the UIfn front door, Core and Registry aligned for the Switch accessible name fix.
