@@ -12,7 +12,16 @@ export const devAccountId = "c801efc2879825babdb9b2534199c4dd";
 export const devZoneName = "21n.site";
 
 export const docsProducts = {
+  superfunctions: {
+    packageName: "@superfunctions/docs",
+    docsDir: "docs",
+    kind: "sveltekit-cloudflare",
+    hosts: {
+      dev: "superfunctions.21n.site",
+    },
+  },
   reviewfn: {
+    directoryVisibility: "hidden",
     packageName: "@reviewfn/docs",
     docsDir: "reviewfn/docs",
     kind: "sveltekit-cloudflare",
@@ -143,6 +152,7 @@ export const docsProducts = {
     },
   },
   botfn: {
+    directoryVisibility: "hidden",
     packageName: "@superfunctions/botfn-docs",
     docsDir: "botfn/docs",
     kind: "sveltekit-cloudflare",
@@ -183,6 +193,7 @@ export const docsProducts = {
     },
   },
   devfn: {
+    directoryVisibility: "while-listed",
     packageName: "@devfn/docs",
     docsDir: "devfn/docs",
     kind: "sveltekit-cloudflare",

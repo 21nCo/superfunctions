@@ -38,6 +38,7 @@ on:
           - uifn
           - watchfn
           - apifn
+          - superfunctions
       environment:
         description: Docs route environment
         required: true

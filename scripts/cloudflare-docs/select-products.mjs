@@ -127,6 +127,8 @@ function productsFromChangedFiles(before, after) {
     if (/^uifn\/docs\//.test(file)) selectExisting("uifn");
     if (/^watchfn\/docs\//.test(file)) selectExisting("watchfn");
     if (/^apifn\/docs\//.test(file)) selectExisting("apifn");
+    // The Superfunctions site also renders the README's status tables, the release list and the ownership list.
+    if (/^(docs\/|(README\.md|release-packages\.json|superfunctions\.owners\.json)$)/.test(file)) selectExisting("superfunctions");
   }
 
   return [...selected];
