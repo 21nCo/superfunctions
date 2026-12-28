@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.48
+
+- `Switch.Control` is named by the rendered `Switch.Label`. An explicit `aria-label` or `aria-labelledby` on the control wins, also when the app writes it on the element through `bind:ref`; when that name is removed, the label names the control again. The default `Switch.Label` span no longer has a `for`; a label rendered through a snippet keeps it, and an app's own `for` now wins there.
+
 ## 0.0.47
 
 - Update exact UIfn dependency pins for the touch text size of fields.

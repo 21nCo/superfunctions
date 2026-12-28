@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Listbox",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"listbox","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"c19a36166887516759fc6ae2f913aa0ccff104be79076393f6b99d49a4bf95e1","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"listbox","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"8244b8bfe23c4a967eb02b4ce4c1826e1c3bdc24b1028bbe43df9b6092c821e1","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

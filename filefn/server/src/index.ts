@@ -18,7 +18,7 @@ import { createGrantsService, type GrantsService } from './authz/grants.service.
 import { createGrantsRoutes } from './authz/grants.routes.js';
 import { createSharesService, type ShareLinkOptions, type SharesService } from './shares/service.js';
 import { createSharesRoutes } from './shares/routes.js';
-import { createProcessingService, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
+import { createProcessingService, triggerFileProcessing, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
 import { createProcessingRoutes } from './processing/routes.js';
 import { bindProcessingJobs } from './processing/job-handler.js';
 import { createPolicyRoutes } from './policies.routes.js';
@@ -544,25 +544,7 @@ function startFileFn(
         attachClientArtifact: processingService.attachClientArtifact.bind(processingService),
         backfillMissingRenders: processingService.backfillMissingRenders.bind(processingService),
         async triggerProcessingForFile(fileId, ctx, versionId, options) {
-          const force = options?.force === true;
-          // Forcing replaces client-supplied artifacts: it needs write access,
-          // which the configured write check alone decides.
-          const { file, version } = force
-            ? await processingService.getWritableVersionForFile(fileId, ctx, versionId)
-            : await (async () => {
-              const readable = await fileService.getFile(fileId, ctx);
-              return { file: readable, version: await fileService.getVersion(fileId, versionId ?? readable.currentVersionId, ctx) };
-            })();
-          return processingService.triggerProcessing({
-            fileId: file.fileId,
-            versionId: version.versionId,
-            storageKey: version.storageKey,
-            mimeType: version.mimeType,
-            size: version.size,
-            fileName: file.name,
-            tenantId: file.tenantId ?? ctx.tenantId,
-            force,
-          }, ctx);
+          return triggerFileProcessing(processingService, fileId, ctx, versionId, options?.force === true);
         },
       },
       policies: policyRegistry,
@@ -697,6 +679,7 @@ export type { Logger, LogContext, LoggerOptions } from './observability/logger.j
 // Processing exports
 export { createProcessingService, PROCESSING_QUEUE_NAME, PROCESSING_RUN_KIND } from './processing/service.js';
 export type {
+  ArtifactOwner,
   ArtifactProcessingMetadata,
   BackfillMissingRendersOptions,
   BackfillMissingRendersResult,
@@ -714,6 +697,7 @@ export type {
   FlowFnProvider,
   FlowFnQueue,
 } from './processing/service.js';
+export { deferProcessing } from './processing/service.js';
 export { createProcessingRoutes } from './processing/routes.js';
 export {
   CLIENT_ARTIFACT_KINDS,

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST } from "./owners.mjs";
+import { inspect } from "node:util";
+import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST, loadOwners } from "./owners.mjs";
 import { gitBinary } from "./verify-package-lockfiles.mjs";
 import {
   REPOSITORY_GUARD,
@@ -13,6 +14,7 @@ import {
   REUSABLE_WORKFLOW_GUARD,
   REUSABLE_WORKFLOW_GUARD_ALWAYS,
   SHARED_WORKFLOWS,
+  findOwnershipErrors,
   hasRepositoryGuard,
   pyprojectName,
   repoFromEnv,
@@ -112,6 +114,63 @@ test("unlisted root files, stale entries and a next manifest on public fail", (t
   }
   // Generated root files may be absent (Package.resolved is listed but not in the tree).
   assert.doesNotMatch(result.stderr, /Package\.resolved/);
+});
+
+test("a tracked .depot/workflows/next-*.yml fails on public and passes on next (SFNS-522)", (t) => {
+  const owners = manifest();
+  owners.paths[".depot"] = "public";
+  const files = { ".depot/workflows/ci.yml": "name: CI\n", ".depot/workflows/next-ci.yml": "name: Next CI\n" };
+  const root = fixture(t, { owners, files });
+  assert.deepEqual(verifyOwners({ root, repo: "public" }), [
+    ".depot/workflows/next-ci.yml: next-*.yml Depot workflows are next-owned and must not be tracked in the public repository",
+  ]);
+  assert.deepEqual(verifyOwners({ root, repo: "next" }), []);
+});
+
+test("a tracked path cannot put a runner command into the log (SFNS-522)", (t) => {
+  const owners = manifest();
+  owners.paths[".depot"] = "public";
+  const files = {
+    ".depot/workflows/next-a\n::error::forged.yml": "name: Next\n",
+    ".depot/workflows/next-b\r##[error]forged.yml": "name: Next\n",
+    "::error::forged.txt": "x\n",
+  };
+  const result = run(fixture(t, { owners, files }), "--repo", "public");
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.stderr.trimEnd().split("\n"), [
+    "Ownership manifest and tree disagree (3):",
+    "  .depot/workflows/next-a\\u000a::error::forged.yml: next-*.yml Depot workflows are next-owned and must not be tracked in the public repository",
+    "  .depot/workflows/next-b\\u000d#\\u0023[error]forged.yml: next-*.yml Depot workflows are next-owned and must not be tracked in the public repository",
+    "  \\u003a:error::forged.txt: root file is not listed in superfunctions.owners.json rootFiles",
+  ]);
+
+  const missingRoot = run("/nope\n::error::forged");
+  assert.equal(missingRoot.status, 1);
+  assert.match(missingRoot.stderr, /^error \(manifest-not-found\): [^\n]*\/nope\\u000a::error::forged[^\n]*\n$/);
+});
+
+test("verifyOwners reports log lines, so a failing test cannot print a runner command (SFNS-522)", (t) => {
+  const owners = manifest();
+  owners.paths[".depot"] = "public";
+  const file = ".depot/workflows/next-a\n##[error]forged.yml";
+  const reason = "next-*.yml Depot workflows are next-owned and must not be tracked in the public repository";
+  assert.deepEqual(verifyOwners({ root: fixture(t, { owners, files: { [file]: "name: Next\n" } }), repo: "public" }), [
+    `.depot/workflows/next-a\\u000a#\\u0023[error]forged.yml: ${reason}`,
+  ]);
+  const raw = findOwnershipErrors({ owners: loadOwners(), repo: "public", files: [file], releases: [], python: [] });
+  assert.ok(raw.includes(`${file}: ${reason}`));
+
+  const unreadable = fixture(t, { files: { "datafn/a\n##[error]forged/pyproject.toml": '[project]\nversion = "1"\n' } });
+  assert.throws(
+    () => verifyOwners({ root: unreadable, repo: "public" }),
+    (error) => {
+      assert.ok(error instanceof OwnersError);
+      assert.equal(error.code, "unreadable-pyproject");
+      assert.ok(error.message.startsWith("datafn/a\\u000a#\\u0023[error]forged/pyproject.toml: "), error.message);
+      assert.ok(!inspect(error).includes("##["));
+      return true;
+    },
+  );
 });
 
 test("a release whose path belongs to another owner fails", (t) => {

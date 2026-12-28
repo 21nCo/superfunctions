@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.48
+
+- Update generated stories for the refreshed registry catalog.
+
 ## 0.0.47
 
 - Update exact UIfn dependency pins for the touch text size of fields.
