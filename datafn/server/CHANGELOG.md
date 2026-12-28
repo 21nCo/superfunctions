@@ -13,6 +13,9 @@
   from programs that do not use the DataFn client. Update `@datafn/server` before
   or together with `@datafn/client`. An older server replaces stored text, a
   number, or a list with the patch (DATA-212).
+- On SQLite and PostgreSQL, `readStoredLegacyGrantClassification` returns
+  `unclassified` for an id with an unpaired surrogate without querying the
+  database (DATA-209).
 
 ### You must change this
 
