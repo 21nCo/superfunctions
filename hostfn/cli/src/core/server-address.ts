@@ -77,6 +77,6 @@ export function manualTarget(connectionString: string): { scp: string; to: strin
   };
 }
 
-function shellQuote(text: string): string {
+export function shellQuote(text: string): string {
   return `'${text.replace(/'/g, "'\\''")}'`;
 }

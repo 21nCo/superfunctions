@@ -1,5 +1,5 @@
 import inquirer from 'inquirer';
-import { formatSSHConnection, type ServerAddress } from './server-address.js';
+import { formatSSHConnection, shellQuote, type ServerAddress } from './server-address.js';
 import {
   findKnownHosts,
   fingerprint,
@@ -118,6 +118,9 @@ export class ServerIdentity {
   /** The handshake is complete: the server holds the key it showed */
   proved(): void {
     if (!this.approved) return;
+    // A key can be revoked while the confirmation is open.
+    this.known = readKnownHosts(this.name);
+    this.checkRevocation(this.approved);
     rememberKnownHost(this.name, this.approved);
     this.approved = undefined;
   }
@@ -149,6 +152,14 @@ export class ServerIdentity {
     return this.known.some(entry => entry.revoked && entry.key.equals(key));
   }
 
+  private checkRevocation(key: Buffer): void {
+    if (this.isRevoked(key)) {
+      throw new ServerIdentityError(
+        `The key of ${this.name} is marked as revoked: ${describe(key)}. Nothing was sent.`
+      );
+    }
+  }
+
   private details(key: Buffer): [string, string][] {
     return [
       ['Server', this.server.host],
@@ -160,11 +171,7 @@ export class ServerIdentity {
 
   /** Return only when the person accepted the new server; otherwise say why HostFn stops */
   private async decide(key: Buffer): Promise<void> {
-    if (this.isRevoked(key)) {
-      throw new ServerIdentityError(
-        `The key of ${this.name} is marked as revoked: ${describe(key)}. Nothing was sent.`
-      );
-    }
+    this.checkRevocation(key);
     const remembered = this.known.filter(entry => !entry.revoked);
     if (remembered.length > 0) throw this.changed(key, remembered);
 
@@ -229,8 +236,7 @@ export class ServerIdentity {
     const address = formatSSHConnection(this.server);
     return (
       'To get the value, run this at a terminal and compare the fingerprint it shows:\n' +
-      // Some shells read brackets as a pattern
-      `  hostfn server identity ${address.includes('[') ? `'${address}'` : address}\n` +
+      `  hostfn server identity ${shellQuote(address)}\n` +
       `Then add the line it prints to ${KNOWN_HOSTS_SETTING}.`
     );
   }

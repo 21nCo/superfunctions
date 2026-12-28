@@ -9,4 +9,5 @@
 - New command `hostfn server identity <host>` checks a server's identity without signing in and prints the value for `HOSTFN_KNOWN_HOSTS`.
 - A deploy to several servers checks all of them before it sends anything to the first. A server that it cannot reach then is checked and reported at its own step.
 - The file sync uses the port from `user@host:port`, and server addresses can be IPv6: `user@[2001:db8::1]:2222`.
+- For every server, file sync connects directly over SSH and uses the host key checked by HostFn, so settings such as `ProxyJump`, `ProxyCommand` and `KnownHostsCommand` in your SSH config do not apply to the copy step.
 - `hostfn server setup` refuses a `--port` that is not a whole number between 1 and 65535.

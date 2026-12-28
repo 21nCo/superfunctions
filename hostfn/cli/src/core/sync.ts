@@ -118,28 +118,7 @@ export class FileSync {
       args.push('-e', this.sshCommand(server, directory));
       // Ensure trailing slash on source (rsync behavior)
       args.push(source.endsWith('/') ? source : `${source}/`, destination);
-      const result = await execa('rsync', args, {
-        cwd: directory,
-        stdio: options.verbose ? 'inherit' : 'pipe',
-      });
-
-      if (result.exitCode !== 0) {
-        throw new Error(`rsync failed with exit code ${result.exitCode}`);
-      }
-    } catch (error) {
-      if (error instanceof Error) {
-        // Check if rsync is not installed
-        if (error.message.includes('ENOENT') || error.message.includes('not found')) {
-          throw new Error(
-            'rsync is not installed on your system.\n' +
-            'Please install it:\n' +
-            '  - macOS: brew install rsync\n' +
-            '  - Ubuntu/Debian: apt-get install rsync\n' +
-            '  - Windows: Install via WSL or use Git Bash'
-          );
-        }
-      }
-      throw error;
+      await this.runRsync(args, options.verbose, directory);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -158,26 +137,28 @@ export class FileSync {
     const source = sourcePath.endsWith('/') ? sourcePath : `${sourcePath}/`;
 
     args.push(source, destinationPath);
+    await this.runRsync(args, options.verbose);
+  }
 
+  private static async runRsync(args: string[], verbose?: boolean, cwd?: string): Promise<void> {
     try {
       const result = await execa('rsync', args, {
-        stdio: options.verbose ? 'inherit' : 'pipe',
+        cwd,
+        stdio: verbose ? 'inherit' : 'pipe',
       });
 
       if (result.exitCode !== 0) {
         throw new Error(`rsync failed with exit code ${result.exitCode}`);
       }
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message.includes('ENOENT') || error.message.includes('not found')) {
-          throw new Error(
-            'rsync is not installed on your system.\n' +
-            'Please install it:\n' +
-            '  - macOS: brew install rsync\n' +
-            '  - Ubuntu/Debian: apt-get install rsync\n' +
-            '  - Windows: Install via WSL or use Git Bash'
-          );
-        }
+      if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(
+          'rsync is not installed on your system.\n' +
+          'Please install it:\n' +
+          '  - macOS: brew install rsync\n' +
+          '  - Ubuntu/Debian: apt-get install rsync\n' +
+          '  - Windows: Install via WSL or use Git Bash'
+        );
       }
       throw error;
     }

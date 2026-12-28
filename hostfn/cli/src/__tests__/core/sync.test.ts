@@ -69,6 +69,24 @@ describe('FileSync.sync', () => {
     vi.unstubAllEnvs();
   });
 
+  describe.each([
+    ['remote', () => FileSync.sync('/source', '/target', {
+      username: 'test-user', host: 'host.example.test', port: 22, hostKey,
+    })],
+    ['local', () => FileSync.syncLocal('/source', '/target')],
+  ] as const)('%s rsync errors', (_mode, sync) => {
+    it('preserves the original command failure', async () => {
+      const error = new Error('no matching host key type found: host key not found');
+      execaMock.mockRejectedValueOnce(error);
+      await expect(sync()).rejects.toBe(error);
+    });
+
+    it('reports missing rsync from the spawn error code', async () => {
+      execaMock.mockRejectedValueOnce(Object.assign(new Error('Cannot start rsync'), { code: 'ENOENT' }));
+      await expect(sync()).rejects.toThrow('rsync is not installed');
+    });
+  });
+
   it.each([
     ['', 'the user\'s own key'],
     [Buffer.from('test key').toString('base64'), 'HOSTFN_SSH_KEY'],

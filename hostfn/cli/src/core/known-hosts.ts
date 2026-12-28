@@ -55,8 +55,10 @@ export function knownHostLine(name: string, key: Buffer): string {
 
 function matchesPattern(pattern: string, name: string): boolean {
   if (pattern.startsWith('|1|')) {
-    const [salt, hash = ''] = pattern.slice(3).split('|');
-    return createHmac('sha1', Buffer.from(salt, 'base64')).update(name).digest('base64') === hash;
+    const [encodedSalt, hash = ''] = pattern.slice(3).split('|');
+    const salt = Buffer.from(encodedSalt, 'base64');
+    // OpenSSH uses a 20-byte salt for hashed host names.
+    return salt.length === 20 && createHmac('sha1', salt).update(name).digest('base64') === hash;
   }
   const source = pattern.toLowerCase()
     .replace(/[\\^$+.()|[\]{}]/g, '\\$&')

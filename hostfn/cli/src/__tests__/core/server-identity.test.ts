@@ -105,12 +105,15 @@ describe('at the terminal', () => {
     expect(existsSync(home.hostfnFile)).toBe(false);
   });
 
-  it('reads hashed names', async () => {
-    const salt = Buffer.from('test salt');
+  it.each([
+    [20, 0],
+    [19, 1],
+  ])('only trusts hashed names with an OpenSSH salt (%i bytes)', async (saltLength, prompts) => {
+    const salt = Buffer.alloc(saltLength, 1);
     const hash = createHmac('sha1', salt).update(name()).digest('base64');
     home.writeUserFile(`|1|${salt.toString('base64')}|${hash} ${first.line}\n`);
     await connect();
-    expect(ask).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledTimes(prompts);
   });
 
   it.each(['user', 'hostfn'] as const)('stops when the identity in the %s file has changed', async which => {
@@ -131,6 +134,17 @@ describe('at the terminal', () => {
   it('stops for a revoked key even when another line accepts it', async () => {
     home.writeUserFile(`${name()} ${first.line}\n@revoked * ${first.line}\n`);
     expect(await refusal()).toContain('revoked');
+  });
+
+  it('stops when the key is revoked while the confirmation is open', async () => {
+    ask.mockImplementation(async () => {
+      home.writeUserFile(`@revoked ${name()} ${first.line}\n`);
+      return { accept: true };
+    });
+    const message = await refusal();
+    expect(message).toContain('marked as revoked');
+    expect(message).toContain(first.fingerprint);
+    expect(existsSync(home.hostfnFile)).toBe(false);
   });
 
   it('does not take the identity of one port for another', async () => {
@@ -218,7 +232,7 @@ describe('in an automatic run', () => {
     home.writeUserFile(`${name()} ${first.line}\n`);
     const message = await refusal(target(), start());
     expect(message).toContain('HOSTFN_KNOWN_HOSTS');
-    expect(message).toContain(`hostfn server identity ${target()}`);
+    expect(message).toContain(`hostfn server identity '${target()}'`);
     expect(ask).not.toHaveBeenCalled();
   });
 
@@ -235,6 +249,12 @@ describe('in an automatic run', () => {
     for (const part of ['HOSTFN_KNOWN_HOSTS', first.fingerprint, second.fingerprint, 'hostfn server identity']) {
       expect(message).toContain(part);
     }
+  });
+
+  it('quotes the connection argument in the suggested command', async () => {
+    const address = `test'user@127.0.0.1:${server.port}`;
+    const message = await refusal(address, { ci: true });
+    expect(message).toContain(`hostfn server identity 'test'\\''user@127.0.0.1:${server.port}'`);
   });
 
   it('stops when the setting only has another port', async () => {
