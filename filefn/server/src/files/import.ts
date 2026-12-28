@@ -16,6 +16,7 @@ type ImportedFileRow = FileRecord & { generationId?: string | null };
 type ImportedVersionRow = FileVersionRecord & { generationId?: string | null };
 
 const canonicalStorageKey = Symbol.for('@superfunctions/storage-local/canonical-key');
+type StatWithCanonicalKey = StorageObjectStat & { [canonicalStorageKey]?: { requestedKey: string; key: string } };
 
 /** Policy recorded on an imported file when the caller names none. */
 export const DEFAULT_IMPORT_POLICY = 'default';
@@ -557,29 +558,17 @@ export function createImportObject(deps: ImportObjectDeps) {
     }
 
     let stat = await statImported(request, target);
-    // A new row under a second spelling would register the same object twice.
-    let respelled = refusal ? undefined : await respelledKey(storage, target, request.storageKey, stat.key);
-    if (respelled === null) {
-      stat = await statImported(request, target);
-      // The object may have been recreated since the probe missed it.
-      const recheckedKey = stat.key;
-      respelled = await respelledKey(storage, target, request.storageKey, recheckedKey);
-      if (respelled === null) {
-        // A private key can miss twice, as can a public spelling if the
-        // object keeps disappearing. A fresh local stat attests to its key.
-        stat = await statImported(request, target);
-        if (stat.key && stat.key !== request.storageKey) {
-          if (canonicalStorageKey in stat && stat[canonicalStorageKey] === stat.key) {
-            respelled = stat.key;
-          } else if (stat.key !== recheckedKey) {
-            throw errors.invalidRequest('Storage key spelling changed while checking the object. Retry the import.', { field: 'storageKey' });
-          }
-        }
+    if (!refusal) {
+      // A wrapper may forward a marker for a private key it passed to the local adapter.
+      const canonical = (stat as StatWithCanonicalKey)[canonicalStorageKey];
+      const respelled = canonical?.requestedKey === request.storageKey && canonical.key === stat.key && canonical.key !== request.storageKey
+        ? canonical.key
+        : await respelledKey(storage, target, request.storageKey, stat.key);
+      if (respelled === null) stat = await statImported(request, target);
+      if (typeof respelled === 'string') {
+        refusal = respelledStorageKey(respelled);
+        if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
       }
-    }
-    if (typeof respelled === 'string') {
-      refusal = respelledStorageKey(respelled);
-      if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
     }
     if (stat.size !== request.size) {
       throw errors.importSizeMismatch(request.storageKey, request.size, stat.size);

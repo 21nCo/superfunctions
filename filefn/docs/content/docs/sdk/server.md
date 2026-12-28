@@ -197,9 +197,11 @@ still returns its file or, for the same owner and tenant, resumes. Existing rows
 that share a stored file under different spellings remain vulnerable to deletion
 or cleanup of that file.
 
-FileFn uses the key returned by `statObject` and checks a different spelling
-with a second stat. S3, R2 and GCS return the requested key, so importing from
-them takes one stat. On Linux the local adapter reads directories along the
+The local adapter confirms a different spelling in its first `statObject`
+answer. S3, R2 and GCS return the requested key, so they also take one stat.
+FileFn checks an unconfirmed spelling from another adapter with a second
+stat and rechecks the requested key if that probe reports the object missing.
+On Linux the local adapter reads directories along the
 key's path. It needs read permission on those directories, and large directories
 can slow the lookup. Update `@filefn/server` and
 `@superfunctions/storage-local` (0.3.1 or later) together.

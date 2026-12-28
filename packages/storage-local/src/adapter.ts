@@ -191,8 +191,8 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
         throw Object.assign(createNotFoundError(), { key });
       }
       const result = { key, size: stats.size, lastModifiedAt: stats.mtime.toISOString() };
-      // FileFn can distinguish a public spelling from an adapter-private key.
-      return key === input.key ? result : Object.assign(result, { [canonicalStorageKey]: key });
+      // The spelling is relative to the key this adapter received.
+      return key === input.key ? result : Object.assign(result, { [canonicalStorageKey]: { requestedKey: input.key, key } });
     },
 
     async deleteObject(input: { key: string }): Promise<void> {

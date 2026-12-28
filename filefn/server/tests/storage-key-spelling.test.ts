@@ -112,28 +112,27 @@ describe('importObject with a key the adapter rewrites', () => {
   });
 
   it.each([
-    { outcome: 'disappears', route: 'local', misses: 1, recreate: false, error: { status: 404, details: { storageKey: 'external//a.txt' } } },
-    { outcome: 'is replaced once', route: 'local', misses: 1, recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
-    { outcome: 'is replaced twice', route: 'local', misses: 2, recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
-    { outcome: 'is replaced twice', route: 'routed', misses: 2, recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
-  ])('does not register a second spelling on $route storage when the object $outcome during confirmation', async ({ route, misses, recreate, error }) => {
+    { route: 'local', replacement: null },
+    { route: 'local', replacement: KEY },
+    { route: 'local', replacement: 'external/A.txt' },
+    { route: 'routed', replacement: 'external/A.txt' },
+  ])('refuses the alias after one $route stat if the object is removed or replaced ($replacement)', async ({ route, replacement }) => {
     const storage = createLocalStorageAdapter({ rootDir });
     const stat = storage.statObject.bind(storage);
     const spelling = 'external//a.txt';
-    let remainingMisses = misses;
-    vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
-      if (input.key !== KEY || remainingMisses === 0) return stat(input);
-      remainingMisses -= 1;
-      await rm(join(rootDir, KEY));
-      try {
-        return await stat(input);
-      } finally {
-        if (recreate) await store(KEY);
+    const statObject = vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
+      // Simulate a case-insensitive lookup of the replacement on any host.
+      if (input.key === KEY && replacement) return stat({ key: replacement });
+      const result = await stat(input);
+      if (input.key === spelling) {
+        await rm(join(rootDir, KEY));
+        if (replacement) await store(replacement);
       }
+      return result;
     });
     const app = build(route === 'routed' ? createRoutedStorageAdapter({ adapters: { durable: storage } }) : storage);
-    await expect(importKey(app, spelling)).rejects.toMatchObject(error);
-    expect(remainingMisses).toBe(0);
+    await expect(importKey(app, spelling)).rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } });
+    expect(statObject.mock.calls.map(([input]) => input.key)).toEqual([spelling]);
     expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
     expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
   });
@@ -177,6 +176,28 @@ describe('an adapter that rewrites keys in its own way', () => {
     await expect(importKey(build(storage), ENCODED)).rejects.toMatchObject({ details: { storageKey: PLAIN } });
   });
 
+  it('reports the requested key missing when the unmarked probe and recheck both miss', async () => {
+    const { storage, objects } = literalStorage([PLAIN], decodeURIComponent);
+    const stat = storage.statObject.bind(storage);
+    vi.spyOn(storage, 'statObject').mockImplementation((input) => {
+      if (input.key === PLAIN) objects.delete(PLAIN);
+      return stat(input);
+    });
+    await expect(importKey(build(storage), ENCODED)).rejects.toMatchObject({ status: 404, details: { storageKey: ENCODED } });
+    expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
+    expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
+  });
+
+  it('imports a logical key through a wrapper that forwards a local spelling marker for its private key', async () => {
+    const local = createLocalStorageAdapter({ rootDir });
+    await store('uploads/a.txt');
+    const storage: StorageAdapter = {
+      ...local,
+      statObject: ({ key }) => local.statObject({ key: `uploads//${key}` }),
+    };
+    await expect(importKey(build(storage), 'a.txt')).resolves.toMatchObject({ created: true, version: { storageKey: 'a.txt' } });
+  });
+
   it.each([
     { code: 'STORAGE_NOT_FOUND', key: 'root/root/a.txt', recheck: true },
     { code: 'STORAGE_NOT_FOUND', key: 'root/a.txt', recheck: true },
@@ -193,7 +214,7 @@ describe('an adapter that rewrites keys in its own way', () => {
     expect(created).toBe(true);
     expect(version.storageKey).toBe('a.txt');
     const expectedKeys = ['a.txt', 'root/a.txt'];
-    if (recheck) expectedKeys.push('a.txt', 'root/a.txt', 'a.txt');
+    if (recheck) expectedKeys.push('a.txt');
     expect(statObject.mock.calls.map(([input]) => input.key)).toEqual(expectedKeys);
     expect(await read(app, file.fileId)).toBe(TEXT);
   });
