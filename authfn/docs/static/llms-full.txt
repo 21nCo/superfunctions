@@ -9681,7 +9681,7 @@ A cell from an earlier release accepts only the legacy binding and refuses a key
 
 Change bindings in this order, finishing each step everywhere before the next:
 
-1. Upgrade every cell. Cells keep accepting the legacy binding, so gateways not yet upgraded keep working. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'`.
+1. Upgrade every cell. Cells keep accepting legacy assertions by default, except that upgraded Python cells return 401 when the legacy binding omits semicolon parameters from the received path. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'`.
 2. Switch every gateway to the keyed binding (the default). In TypeScript, the cell's `authfn.routing.placement_lookup` event (`outcome: 'validated'`) and the gateway's `authfn.routing.forwarded` event carry `requestBinding`, so you can confirm that no legacy assertions remain. The Python gateway and cell emit no routing events: confirm that every Python gateway instance runs a release with the keyed binding and does not set `request_binding="legacy"` (an earlier release sends the legacy binding whatever its configuration), and for TypeScript cells that receive Python gateway traffic, check the cell events as well.
 3. Set `acceptLegacyRequestBinding: false` on every cell.
 
