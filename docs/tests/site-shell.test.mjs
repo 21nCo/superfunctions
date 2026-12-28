@@ -69,8 +69,8 @@ test("the README covers each required live docs site and is the source of the pu
 });
 
 test("a new section is found automatically and removing a function also removes its primer and discovery entries", async (t) => {
-  const departing = sites.find(([, product]) => product.directoryVisibility === "while-listed")?.[0]
-    ?? sites[0][0];
+  const listed = sites.filter(([slug]) => readStatuses(readme).has(slug));
+  const [departing] = listed.find(([, product]) => product.directoryVisibility === "while-listed") ?? listed[0];
   const primer = `functions/${departing}.md`;
   const content = {
     ...source,
