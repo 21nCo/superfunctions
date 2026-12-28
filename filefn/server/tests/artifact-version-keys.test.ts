@@ -1379,7 +1379,7 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       expect(app.generated()).toEqual([]);
     });
 
-    it.each(['stays', 'is replaced'] as const)('starts nothing for a second file deferred during an upload that FileFn was not asked for (the file %s)', async (change) => {
+    it.each(['stays', 'is replaced', 'is deleted'] as const)('starts nothing for a second file deferred during an upload that FileFn was not asked for (the file %s)', async (change) => {
       const { app, inner, settle } = wrappedService('passes both arguments on', false);
       const [one, two] = [await app.source(alice, 'src/one.txt'), await app.source(alice, 'src/two.txt')];
       const mark = await markOf(app.database, one.versionId);
@@ -1389,13 +1389,117 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
         return { enqueued: false };
       } };
       await triggerStoredProcessing(wrapper as unknown as ProcessingService, input(one), alice, { file: mark, version: mark });
-      if (change === 'is replaced') {
-        await app.deleteFile(alice, two);
-        await app.source(bob, 'src/two.txt');
-      }
+      if (change !== 'stays') await app.deleteFile(alice, two);
+      if (change === 'is replaced') await app.source(bob, 'src/two.txt');
       await expect(start!()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
       await settle();
       expect(app.generated()).toEqual([]);
+    });
+
+    it.each(['stays', 'is deleted'] as const)('starts nothing for a file deferred during the process route that FileFn was not asked for (the file %s)', async (change) => {
+      const { app, inner, service, process, settle, rows } = wrappedService('passes both arguments on', false, ({ stored }) => stored);
+      const source = await app.source(alice, 'src/one.txt');
+      let start: ReturnType<typeof deferProcessing> | undefined;
+      service.triggerProcessing = async (...args) => {
+        start = deferProcessing(inner, ...args);
+        return { enqueued: false };
+      };
+      expect((await process(source.fileId, true)).status).toBe(200);
+      if (change === 'is deleted') await app.deleteFile(alice, source);
+      await expect(start!()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+      await settle();
+      expect(await rows('ocr-text')).toEqual([]);
+      expect(app.generated()).toEqual([]);
+    });
+
+    it('starts a deferred run of a host that stores no rows in FileFn', async () => {
+      const { app, inner, service, process, settle } = wrappedService('passes both arguments on', false, () => async () => ({
+        file: { fileId: 'file_host', ownerId: 'alice', tenantId: 'tenant-a', name: 'one.txt' } as PublicFile,
+        version: { versionId: 'ver_host', fileId: 'file_host', storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3 } as PublicVersion,
+      }));
+      let start: ReturnType<typeof deferProcessing> | undefined;
+      service.triggerProcessing = async (...args) => {
+        start = deferProcessing(inner, ...args);
+        return { enqueued: false };
+      };
+      expect((await process('file_host', false)).status).toBe(200);
+      await start!();
+      await settle();
+      expect(app.generated()).toHaveLength(2);
+    });
+
+    it.each([false, true])('keeps a deferred trigger bound when the service hands it to a worker of its own (queue: %s)', async (queued) => {
+      const host = wrappedService('passes both arguments on', queued);
+      const { app, inner, service, process, settle } = host;
+      const source = await app.source(alice, 'src/one.txt');
+      let wake: (call: () => Promise<unknown>) => void = () => {};
+      const worker = new Promise<() => Promise<unknown>>((resolve) => { wake = resolve; }).then((call) => call());
+      const outer: Pick<ProcessingService, 'triggerProcessing'> = { triggerProcessing: async (...args) => {
+        wake(() => inner.triggerProcessing(...args));
+        return await worker as Awaited<ReturnType<Trigger>>;
+      } };
+      let start: ReturnType<typeof deferProcessing> | undefined;
+      service.triggerProcessing = async (...args) => {
+        start = deferProcessing(outer, ...args);
+        return { enqueued: false };
+      };
+      await process(source.fileId, true);
+      const replacement = replaceBeforeTrigger(host, source);
+      await host.hooks.beforeTrigger();
+      await expect(start!()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+      await settle();
+      await expectOnlyOwnArtifact(host, replacement);
+    });
+
+    it.each([true, false])('binds a queued backfill whose replaced trigger goes through triggerProcessingForFile (replaced: %s)', async (replaced) => {
+      const host = wrappedService('passes both arguments on', true);
+      const { app, inner, hooks, settle } = host;
+      const source = await app.source(alice, 'src/one.txt');
+      const replacement = replaced ? replaceBeforeTrigger(host, source) : undefined;
+      const jobs = app.jobs.length;
+      inner.triggerProcessing = async ({ fileId, versionId }, ctx) => {
+        await hooks.beforeTrigger();
+        return app.processing.triggerProcessingForFile(fileId, ctx, versionId);
+      };
+      expect(await inner.backfillMissingRenders({ mimeTypes: ['text/plain'] }, replaced ? bob : alice)).toMatchObject({ failed: 0 });
+      expect(app.jobs).toHaveLength(jobs + (replaced ? 0 : 1));
+      await settle();
+      if (replacement) await expectOnlyOwnArtifact(host, replacement);
+      else expect(app.generated()).toHaveLength(2);
+    });
+
+    it.each(['as it is', 'later with deferProcessing'])('refuses a trigger a wrapper passes on %s under its own alias of a stored file', async (how) => {
+      const { app, inner, service, process, settle } = wrappedService('passes both arguments on', false, ({ files }) => async (_id, ctx) => {
+        const { files: [file] } = await files.listFiles(ctx);
+        return { file: file as PublicFile, version: { ...source, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3 } as PublicVersion };
+      });
+      const source = await app.source(alice, 'src/one.txt');
+      let start: ReturnType<typeof deferProcessing> | undefined;
+      if (how !== 'as it is') {
+        service.triggerProcessing = async (...args) => {
+          start = deferProcessing(inner, ...args);
+          return { enqueued: false };
+        };
+      }
+      expect((await process('latest-report', false)).status).toBe(start ? 200 : 409);
+      if (start) await expect(start()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+      await settle();
+      expect(app.generated()).toEqual([]);
+    });
+
+    it('gives a host-written service the ID of the request, also when its getter resolves an alias', async () => {
+      const { app, stored } = wrappedService('passes both arguments on', false);
+      const source = await app.source(alice, 'src/one.txt');
+      const resolve = async () => stored(source.fileId, alice);
+      const triggerProcessing = vi.fn(async (..._args: Parameters<Trigger>) => ({ enqueued: false }));
+      const routes = createProcessingRoutes({
+        service: { getReadableVersionForFile: resolve, getWritableVersionForFile: resolve, triggerProcessing } as unknown as ProcessingService,
+        auth: { resolveSession: async () => alice },
+      });
+      await routes.triggerProcessing(new Request('https://files.example.test/process', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+      }), 'latest-report');
+      expect(triggerProcessing.mock.calls.map(([input]) => [input.fileId, input.versionId])).toEqual([['latest-report', source.versionId]]);
     });
 
     it.each([false, true])('binds the input it gives a replaced method that passes it to a worker (queue: %s)', async (queued) => {

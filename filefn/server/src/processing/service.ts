@@ -36,7 +36,7 @@ import {
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
 import { matchesFileGeneration, withoutFileGeneration } from '../ids.js';
-import { carryHandoff, currentHandoff, noteFile, withHandoff, withoutHandoff, type Handoff } from '../files/handoff.js';
+import { currentHandoff, noteFile, passOn, withHandoff, withoutHandoff, type AuthorizedFile, type Handoff } from '../files/handoff.js';
 import { fileVersionGeneration, findFileVersion, hasSameGeneration, isVersionOfFile } from '../files/versions.js';
 
 export interface Processor {
@@ -394,7 +394,12 @@ type TriggerMethods = Pick<ProcessingService, 'triggerProcessing' | 'getReadable
  * The internal triggers of each service made here, and the public methods they
  * stand in for. A host's own service, or a wrapped copy of one, has none.
  */
-const storedTriggers = new WeakMap<object, { stored: StoredTrigger; forFile: FileTrigger; methods: TriggerMethods }>();
+const storedTriggers = new WeakMap<object, {
+  stored: StoredTrigger;
+  forFile: FileTrigger;
+  isStored: (versionId: string) => Promise<boolean>;
+  methods: TriggerMethods;
+}>();
 
 /** The internal triggers of `service`, unless the host replaced a method they stand in for. */
 function internalTriggers<Name extends keyof TriggerMethods>(service: Pick<TriggerMethods, Name>, ...names: Name[]) {
@@ -404,7 +409,8 @@ function internalTriggers<Name extends keyof TriggerMethods>(service: Pick<Trigg
 
 /** The hand-off of a run already bound to one version. */
 function boundHandoff({ fileId, versionId }: { fileId: string; versionId: string }, binding: RunBinding): Handoff {
-  return { files: new Map(), upload: { fileId, versionId, binding }, fixed: true };
+  const mark = binding && binding !== 'unstored' ? binding.file : undefined;
+  return { files: new Map([[fileId, { mark, version: { versionId, binding } }]]), single: true };
 }
 
 /**
@@ -419,7 +425,7 @@ export function triggerStoredProcessing(
 ): Promise<{ enqueued: boolean; jobId?: string }> {
   const triggers = internalTriggers(service, 'triggerProcessing');
   if (triggers) return triggers.stored(input, ctx, binding);
-  return withHandoff(boundHandoff(input, binding), async () => service.triggerProcessing(carryHandoff({ ...input }), ctx));
+  return passOn(boundHandoff(input, binding), input, (passed) => service.triggerProcessing(passed, ctx));
 }
 
 /**
@@ -439,15 +445,17 @@ export function deferProcessing(
 ): () => Promise<{ enqueued: boolean; jobId?: string }> {
   const current = currentHandoff(input);
   if (!current || current.ended || current.handoff.ended) throw errors.processingNotAuthorized();
-  const { files, upload } = current.handoff;
-  const handoff: Handoff = { files: new Map(files), upload, deferred: true, fixed: true };
+  const files = new Map(current.handoff.files);
   const run = { ...input, ...(input.owner && { owner: { ...input.owner } }) };
   const caller = { ...ctx };
+  // Looked up now: a version stored now and gone later was deleted, one never stored is the host's own.
+  const stored = files.has(run.fileId) || (storedTriggers.get(service)?.isStored(run.versionId).catch(() => true) ?? true);
   let started = false;
   return async () => {
     if (started) return { enqueued: false };
     started = true;
-    return withHandoff(handoff, async () => service.triggerProcessing(run, caller));
+    if (!(await stored)) files.set(run.fileId, { version: { versionId: run.versionId, binding: 'unstored' } });
+    return passOn({ files, deferred: true }, run, (passed) => service.triggerProcessing(passed, caller));
   };
 }
 
@@ -464,14 +472,14 @@ export async function triggerFileProcessing(
 ): Promise<{ enqueued: boolean; jobId?: string }> {
   const triggers = internalTriggers(service, 'triggerProcessing', force ? 'getWritableVersionForFile' : 'getReadableVersionForFile');
   if (triggers) return triggers.forFile(fileId, ctx, versionId, force, routeContext);
-  const handoff: Handoff = { files: new Map() };
-  return withHandoff(handoff, async () => {
-    const { file, version } = force
-      ? await service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
-      : await service.getReadableVersionForFile(fileId, ctx, versionId);
-    handoff.fixed = true;
-    return service.triggerProcessing(carryHandoff(fileTriggerInput(file, version, ctx, force)), ctx);
-  });
+  // A wrapper may come here from a call that is bound already: what that one is authorized for stays.
+  const handoff: Handoff = { files: new Map(currentHandoff()?.handoff.files) };
+  const { file, version } = await withHandoff(handoff, async () => force
+    ? service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
+    : service.getReadableVersionForFile(fileId, ctx, versionId));
+  // The host's service gets the ID it was asked for, which may be its own alias.
+  const input = { ...fileTriggerInput(file, version, ctx, force), fileId };
+  return passOn(handoff, input, (passed) => service.triggerProcessing(passed, ctx));
 }
 
 function fileTriggerInput(file: FileRecord, version: FileVersionRecord, ctx: FileProviderContext, force: boolean): ProcessingTriggerInput {
@@ -2192,6 +2200,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return { status: 'completed', artifactsCreated, skippedProcessors: skipped.map((entry) => entry.instance) };
   }
 
+  /** Whether the version has a row, also under another file ID than the host's own name for the file. */
+  async function isStoredVersion(versionId: string): Promise<boolean> {
+    const where = [{ field: 'versionId', operator: 'eq' as const, value: versionId }];
+    return (await db.findOne<FileVersionRecord>({ model: 'fileVersions', where, namespace })) !== null;
+  }
+
   /** Whether a file FileFn authorized without a mark still has its row, for hosts that keep no version rows. */
   async function isStoredUnmarked(fileId: string): Promise<boolean> {
     const file = await db.findOne<FileRecord>({
@@ -2204,38 +2218,44 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
   /**
    * What a run of these IDs is bound to by the hand-off it is part of, or
-   * undefined outside one. A hand-off by the process route covers only the
-   * files FileFn handed out or authorized during it, and is refused for any
-   * other stored file, since nothing tells which import of it the host meant.
-   * A host that stores no rows for the version is not bound.
+   * undefined outside one. A hand-off covers only the files on its list. One of
+   * the process route is refused for any other stored file, since nothing tells
+   * which import of it the host meant, unless FileFn has just authorized the
+   * caller for it (`own`, the rows it read). A host that stores no rows for the
+   * version is not bound.
    */
-  async function handedOff(input: { fileId: string; versionId: string }): Promise<RunBinding | undefined> {
+  async function handedOff(
+    input: { fileId: string; versionId: string },
+    own?: { file: FileRecord; version: FileVersionRecord },
+  ): Promise<RunBinding | undefined> {
     const current = currentHandoff(input);
     if (!current) return undefined;
     const { fileId, versionId } = input;
-    const { handoff: { files, upload, deferred }, ended } = current;
+    const { handoff: { files, single, deferred }, ended } = current;
     const refuse = (): never => {
       logger?.error('processing refused: ask FileFn for the file (canReadFile, canWriteFile or getFile) in the same request', { fileId });
       throw errors.processingNotAuthorized();
     };
-    const exact = upload?.fileId === fileId && upload.versionId === versionId;
-    const binding = upload?.binding as RunBinding;
-    if (exact && !deferred && !ended) return binding;
-    const found = await findVersion(fileId, versionId);
-    if (exact) {
-      const kept = binding === 'unstored' ? !found : binding !== null && sameGeneration(found, binding);
-      return kept ? binding : refuse();
+    const authorized = files.get(fileId) as AuthorizedFile<RunBinding> | undefined;
+    const exact = authorized?.version?.versionId === versionId ? authorized.version : undefined;
+    if (exact && !own && !deferred && !ended) return exact.binding;
+    const found = own ?? (await findVersion(fileId, versionId));
+    if (!authorized) {
+      if (own) return undefined;
+      if (!found && !deferred && (single || ended || !(await isStoredVersion(versionId)))) return 'unstored';
+      // A call for one version, or one that is over, says nothing about other files.
+      return !deferred && (single || ended) ? undefined : refuse();
     }
-    const mark = files.get(fileId);
-    if (mark !== undefined && found && matchesFileGeneration(mark, found.file.generationId)) {
-      return fileVersionGeneration(found.file, found.version);
+    const { mark, version } = authorized;
+    if (found) {
+      const same = exact
+        ? exact.binding !== null && exact.binding !== 'unstored' && sameGeneration(found, exact.binding)
+        : mark !== undefined && matchesFileGeneration(mark, found.file.generationId);
+      if (same) return exact ? exact.binding : fileVersionGeneration(found.file, found.version);
+    } else if (version?.binding === 'unstored' || (!exact && mark === null && (await isStoredUnmarked(fileId)))) {
+      return 'unstored';
     }
-    if (mark !== undefined && (found || mark !== null || !(await isStoredUnmarked(fileId)))) {
-      return deferred || ended ? refuse() : null;
-    }
-    if (!found) return 'unstored';
-    // An upload, or a call that is over, says nothing about other files.
-    return !deferred && (upload || ended) ? undefined : refuse();
+    return deferred || ended ? refuse() : null;
   }
 
   /** A managed run can publish only for the generation that was authorized. */
@@ -2337,7 +2357,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const target = receiver ?? service;
     if (!target.runProcessing || target.runProcessing === methods.runProcessing) return runVersion(input, ctx, options, binding);
     const handoff = boundHandoff(input, binding);
-    const run = await withHandoff(handoff, async () => target.runProcessing!(carryHandoff({ ...input }), ctx, options));
+    const run = await passOn(handoff, input, (passed) => target.runProcessing!(passed, ctx, options));
     return { ...run, dropped: handoff.dropped };
   }
 
@@ -2421,12 +2441,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       ? await requireWritableFile(fileId, routeContext ?? ctx)
       : await requireReadableFile(fileId, ctx, routeContext === undefined);
     const version = await getVersionChecked(file, versionId || file.currentVersionId);
-    // A wrapper may call this inside a hand-off, where an earlier read of the file decides.
-    const current = currentHandoff();
-    const authorized = current?.ended ? undefined : current?.handoff.files.get(file.fileId);
-    const replaced = authorized !== undefined && !matchesFileGeneration(authorized, file.generationId);
-    const managed = replaced ? null : fileVersionGeneration(file, version);
-    return withoutHandoff(() => scheduleProcessing(fileTriggerInput(file, version, ctx, force), ctx, managed));
+    const input = fileTriggerInput(file, version, ctx, force);
+    // A wrapper may call this inside a hand-off, where what that one is authorized for decides.
+    const binding = await handedOff(input, { file, version });
+    const managed = binding === undefined ? fileVersionGeneration(file, version) : binding;
+    return withoutHandoff(() => scheduleProcessing(input, ctx, managed));
   };
 
   const service = {
@@ -2965,7 +2984,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
                 result.skipped += 1;
               } else if (flowFn?.getQueue(QUEUE_NAME)) {
                 if (triggers.triggerProcessing === methods.triggerProcessing) await scheduleProcessing(input, ctx, managed, triggers);
-                else await withHandoff(boundHandoff(input, managed), async () => triggers.triggerProcessing(carryHandoff({ ...input }), ctx));
+                else await passOn(boundHandoff(input, managed), input, (passed) => triggers.triggerProcessing(passed, ctx));
                 result.triggered += 1;
               } else {
                 // Run in turn, not scheduled: a re-run never races a background run it started.
@@ -3012,7 +3031,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   };
   // As made here; the host may replace them on the service at any time.
   const methods = { ...service };
-  storedTriggers.set(service, { stored: scheduleProcessing, forFile: triggerForFile, methods });
+  storedTriggers.set(service, {
+    stored: scheduleProcessing,
+    forFile: triggerForFile,
+    isStored: isStoredVersion,
+    methods,
+  });
   return service;
 }
 

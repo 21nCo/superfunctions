@@ -33,9 +33,9 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 if (!(await fileFn.services.files.canReadFile(fileId, ctx))) throw new Error('Forbidden');
 ```
 
-Use `canWriteFile` for a forced run. Without it a trigger for a stored file is refused with `409 FILEFN_PROCESSING_NOT_AUTHORIZED`. A processing service you wrote entirely yourself, a version FileFn stores no rows for and a direct call to `triggerProcessing` or `runProcessing` work as before. The methods you replace on the FileFn service itself are called as before.
+Use `canWriteFile` for a forced run. Without it a trigger for a stored file is refused with `409 FILEFN_PROCESSING_NOT_AUTHORIZED`. If your routes take an ID of your own, pass FileFn's file ID on. A processing service you wrote entirely yourself, a version FileFn stores no rows for and a direct call to `triggerProcessing` or `runProcessing` work as before. The methods you replace on the FileFn service itself are called as before.
 
-**New: `deferProcessing(service, input, ctx)`.** A wrapper that rebuilds a trigger and sends it later on its own is not bound to the request. Call `deferProcessing` while the request is under way instead: it returns a function that starts exactly that run once, from your own worker in the same process. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function cannot be serialized or stored. For work that leaves the process, use FileFn's own queue (`flowFn`).
+**New: `deferProcessing(service, input, ctx)`.** A wrapper that rebuilds a trigger and sends it later on its own is not bound to the request. Call `deferProcessing` with FileFn's own processing service while the request is under way instead: it returns a function that starts exactly that run once, from your own worker in the same process. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function cannot be serialized or stored. For work that leaves the process, use FileFn's own queue (`flowFn`).
 
 ## 0.9.0
 
