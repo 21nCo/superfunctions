@@ -354,8 +354,8 @@ catalogs:\n${lines(30_000, (index) => `  catalog-${index}: { <<: *base }`)}\n`);
     const timer = setInterval(() => ticks++, 20);
     onTestFinished(() => clearInterval(timer));
     const ended = expect(scanWorkspaces(cwd, deadlineMs)).rejects.toThrow(limitMessage);
-    await vi.waitFor(() => expect(processes()).toBe(before + 1));
-    await ended;
+    // Also when the wait fails, stay until the scan has ended.
+    await vi.waitFor(() => expect(processes()).toBe(before + 1)).finally(() => ended);
     expect(ticks).toBeGreaterThan(10);
     await vi.waitFor(() => expect(processes()).toBe(before));
   });
