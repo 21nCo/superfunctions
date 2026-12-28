@@ -24,11 +24,9 @@ def require_completion_transaction(config: AuthFnConfig, method: str) -> None:
 
 
 def require_scoped_update_many(database: Any, method: str) -> None:
-    try:
-        require_update_many(database, method)
-    except ConfigError as error:
-        logger.error("%s", error)
-        raise InternalError("Internal server error") from error
+    if not callable(getattr(database, "update_many", None)):
+        logger.error("%s completion: update_many is missing inside the adapter's transaction", method)
+        raise InternalError("Internal server error")
 
 
 async def lock_completion_user(
@@ -44,7 +42,10 @@ async def lock_completion_user(
     except Exception as error:
         logger.error("%s failed to update the user row during completion", method)
         raise InternalError("Internal server error") from error
-    if type(count) is not int or count != 1:
+    if type(count) is not int or count not in (0, 1):
+        logger.error("%s got no usable row count from update_many for the user row", method)
+        raise InternalError("Internal server error")
+    if count == 0:
         raise SessionRevokedError("User is disabled")
     user = await database.find_one(model="users", where=where, namespace=namespace)
     if user is None:

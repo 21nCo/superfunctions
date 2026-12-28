@@ -378,6 +378,48 @@ async def test_password_reset_refuses_disabled_user_only_if_unverified(
     assert database.storage.get("sessions", []) == []
 
 
+async def _complete_without_account(database, otp_auth, purpose):
+    auth, delivery = otp_auth
+    database.storage["users"].clear()
+    reset = purpose == "reset-password"
+    start_path = "/auth/password/reset/start" if reset else "/auth/otp/send"
+    started = await _post(auth, start_path, email=EMAIL, purpose=purpose)
+    assert started.status == 200
+    path = "/auth/password/reset/complete" if reset else "/auth/otp/verify"
+    code = delivery.codes[f"{purpose}:{EMAIL}"]
+    response = await _post(
+        auth, path, email=EMAIL, purpose=purpose, code=code, newPassword="test-new-password"
+    )
+    assert response.cookies == []
+    for model in ("users", "sessions", "password_credentials"):
+        assert database.storage.get(model, []) == []
+    return response, database.storage["otp_challenges"][0]
+
+
+@pytest.mark.asyncio
+async def test_email_verification_without_account_uses_code(database, otp_auth):
+    response, challenge = await _complete_without_account(database, otp_auth, "verify-email")
+    assert response.status == 200
+    assert response.body["data"] == {"verified": True}
+    assert challenge["consumedAt"] is not None
+
+
+@pytest.mark.asyncio
+async def test_email_sign_in_without_account_uses_code_without_session(database, otp_auth):
+    response, challenge = await _complete_without_account(database, otp_auth, "sign-in")
+    assert response.status == 200
+    assert response.body["data"] == {"verified": True}
+    assert challenge["consumedAt"] is not None
+
+
+@pytest.mark.asyncio
+async def test_password_reset_without_account_names_missing_user(database, otp_auth):
+    response, challenge = await _complete_without_account(database, otp_auth, "reset-password")
+    assert response.body["error"]["code"] == "AUTHFN_OTP_INVALID"
+    assert response.body["error"]["message"] == "Password reset requires an existing user"
+    assert challenge["consumedAt"] is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["totp", "recovery-code"])
 @pytest.mark.parametrize("disable_at_write", [False, True], ids=["before-verification", "before-write"])
@@ -595,16 +637,15 @@ async def test_completion_refuses_faulty_scoped_adapter(purpose, method, failure
     create_authfn_routes(config)
     assert not attempted
 
+    expected = "Two-factor" if purpose == "two-factor" else "Email OTP"
     if failure == "missing":
-        # The same diagnostic is logged at completion as is raised at startup
-        # when the required operation is missing from the outer adapter.
+        # Startup names the adapter itself; first use names its transaction.
         with monkeypatch.context() as patch:
             patch.setattr(db, "update_many", None)
             with pytest.raises(ConfigError) as startup:
                 create_authfn_routes(config)
-        expected = "Two-factor" if purpose == "two-factor" else "Email OTP"
-        assert expected in str(startup.value)
-        assert "update_many" in str(startup.value)
+        assert f"{expected} needs a database adapter with update_many" in str(startup.value)
+        assert "transaction" not in str(startup.value)
 
     for count in (1, 2):
         caplog.clear()
@@ -616,14 +657,50 @@ async def test_completion_refuses_faulty_scoped_adapter(purpose, method, failure
         assert db.storage == before
         assert len(attempted) == count
         if failure == "missing":
-            assert str(startup.value) in caplog.messages
+            assert caplog.messages == [
+                f"{expected} completion: update_many is missing inside the adapter's transaction"
+            ]
         else:
             assert writes == [("users", {"updatedAt": NOW}, 1)] * count
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("purpose", "method"), COMPLETIONS)
+@pytest.mark.parametrize("reported", [0, True, None, -1, 2])
+async def test_completion_requires_usable_count_for_user_row(purpose, method, reported, monkeypatch, caplog):
+    db = InMemoryDatabaseAdapter()
+    auth, path, body, _ = await _prepare_completion(db, purpose, method)
+    before = deepcopy(db.storage)
+    update_many = db.update_many
+
+    async def misreport(**kwargs):
+        count = await update_many(**kwargs)
+        return reported if kwargs["model"] == "users" else count
+
+    monkeypatch.setattr(db, "update_many", misreport)
+    refused = await _post(auth, path, **body)
+
+    assert refused.cookies == []
+    assert db.storage == before
+    if reported == 0:
+        assert refused.status == 401
+        assert refused.body["error"]["message"] == "User is disabled"
+        assert caplog.messages == []
+    else:
+        assert refused.status == 500
+        assert refused.body["error"]["message"] == "Internal server error"
+        expected = "Two-factor" if purpose == "two-factor" else "Email OTP"
+        assert caplog.messages == [f"{expected} got no usable row count from update_many for the user row"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("purpose", ["sign-in", "verify-email", "reset-password"])
-async def test_email_completion_accepts_mixed_case_stored_address(purpose, monkeypatch):
+async def test_email_completion_accepts_case_difference_where_database_itself_finds_account(
+    purpose, monkeypatch
+):
+    # The replaced lookup stands for a database whose own comparison ignores
+    # case. PostgreSQL and SQLite compare exactly and do not find this account,
+    # so this test proves nothing about them.
     db = InMemoryDatabaseAdapter()
     auth, path, body, challenge_model = await _prepare_completion(db, purpose, None)
     stored_email = EMAIL.upper()

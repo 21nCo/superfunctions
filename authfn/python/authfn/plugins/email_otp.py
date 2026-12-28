@@ -256,8 +256,10 @@ class EmailOtpService:
 
         user = await self._find_user_by_email(challenge["email"])
         requires_user = purpose in ("sign-in", "verify-email", "reset-password")
-        if requires_user and (user is None or _is_otp_user_ineligible(user, purpose)):
+        if _is_otp_user_ineligible(user, purpose):
             raise SessionRevokedError("User is disabled")
+        if user is None and prepare is not None and purpose == "reset-password":
+            raise OtpInvalidError("Password reset requires an existing user")
         write = await prepare(user) if prepare is not None and user is not None else None
 
         async def complete(database: Any) -> tuple[Optional[Dict[str, Any]], Dict[str, Any], Any]:
