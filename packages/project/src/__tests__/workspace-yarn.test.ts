@@ -29,9 +29,11 @@ async function project(files: Record<string, string | object>) {
 
 const members = (...names: string[]) => names.map((name) => join(cwd, name));
 const yarn = { packageManager: 'yarn@4.12.0' };
+const supportsConfinedReads = process.platform === 'linux' || process.platform === 'darwin';
+const itWithConfinedReads = it.skipIf(!supportsConfinedReads);
 
 describe('Yarn metadata containment', () => {
-  it.each([
+  itWithConfinedReads.each([
     ['.yarnrc.yml', 'catalogs: { legacy: { is-odd: 2.0 } }\n'],
     ['yarn.lock', '__metadata:\n  version: 8\n'],
   ])('ignores %s outside the project even if it contains valid Yarn metadata', async (file, contents) => {
@@ -46,7 +48,7 @@ describe('Yarn metadata containment', () => {
     expect(await readWorkspaces(root)).toEqual({ patterns: ['app'], directories: members('tree/app'), catalogs: {} });
   });
 
-  it('checks the opened file before streaming any bytes', async () => {
+  itWithConfinedReads('checks the opened file before streaming any bytes', async () => {
     await project({ 'tree/app/package.json': {}, 'tree-other/app/package.json': {} });
     const root = await realpath(join(cwd, 'tree'));
     const file = join(root, 'app', 'package.json');
@@ -104,7 +106,7 @@ describe('Yarn metadata containment', () => {
 
 // The expected results in this file are those of Yarn 4.12.0 and npm 10.9.9.
 describe('Yarn catalogs', () => {
-  it('resolves the default and a named catalog of .yarnrc.yml', async () => {
+  itWithConfinedReads('resolves the default and a named catalog of .yarnrc.yml', async () => {
     await project({
       'package.json': {},
       '.yarnrc.yml': 'nodeLinker: node-modules\ncatalog: { is-odd: ^3.0.0 }\ncatalogs: { legacy: { is-odd: 2.0 } }\n',
@@ -118,7 +120,7 @@ describe('Yarn catalogs', () => {
     ]);
   });
 
-  it.each<[string, string, string | undefined, string | undefined, string?, string?]>([
+  it.for<[string, string, string | undefined, string | undefined, string?, string?]>([
     ['both catalogs', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^2.0.0'],
     ['the named default alone', 'catalogs: { default: { is-odd: ^2.0.0 } }\n', undefined, '^2.0.0'],
     ['a repeated key', 'catalog: { is-odd: ^3.0.0 }\ncatalog: { is-odd: ^2.0.0 }\n', '^2.0.0', undefined],
@@ -129,7 +131,8 @@ describe('Yarn catalogs', () => {
     ['an empty field', 'catalog:\n', undefined, undefined],
     ['an empty file', '# nothing set\n', undefined, undefined],
     ['both pnpm spellings', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^3.0.0', 'pnpm-workspace.yaml'],
-  ])('resolves catalog: and catalog:default with %s', async (_case, yaml, unnamed, named, file = '.yarnrc.yml', environment) => {
+  ])('resolves catalog: and catalog:default with %s', async ([_case, yaml, unnamed, named, file = '.yarnrc.yml', environment], { skip }) => {
+    skip(file === '.yarnrc.yml' && !supportsConfinedReads);
     await project({ 'package.json': yarn, [file]: yaml, ...(environment ? { '.env.yarn': environment } : {}) });
     const { catalogs } = await readWorkspaces(cwd);
     expect(readDependencies({
@@ -140,7 +143,7 @@ describe('Yarn catalogs', () => {
     ]);
   });
 
-  it('ignores configured environment files', async () => {
+  itWithConfinedReads('ignores configured environment files', async () => {
     const manifest = { ...yarn, dependencies: { 'is-odd': 'catalog:' } };
     await project({
       'package.json': manifest,
@@ -156,7 +159,10 @@ describe('Yarn catalogs', () => {
   it.each(['npm@10.9.9', 'pnpm@10.0.0'])('ignores .yarnrc.yml in a project of %s', async (packageManager) => {
     const manifest = { packageManager, dependencies: { 'is-odd': 'catalog:' } };
     await project({ 'package.json': manifest, '.yarnrc.yml': 'catalog: { is-odd: ^3.0.0 }\n' });
+    const yarnrc = await realpath(join(cwd, '.yarnrc.yml'));
+    vi.mocked(open).mockClear();
     const { catalogs } = await readWorkspaces(cwd);
+    expect(vi.mocked(open).mock.calls.map(([file]) => file)).not.toContain(yarnrc);
     expect(readDependencies(manifest, catalogs).map(({ source }) => source)).toEqual([
       { kind: 'catalog', spec: 'catalog:', catalog: 'default', resolvedSpec: undefined },
     ]);
@@ -164,13 +170,13 @@ describe('Yarn catalogs', () => {
     expect((await readWorkspaces(cwd)).catalogs).toEqual({});
   });
 
-  it('rejects a .yarnrc.yml over 5 MB', async () => {
+  itWithConfinedReads('rejects a .yarnrc.yml over 5 MB', async () => {
     await project({ 'package.json': yarn, '.yarnrc.yml': '' });
     await truncate(join(cwd, '.yarnrc.yml'), 5 * 1024 * 1024 + 1);
     await expect(readWorkspaces(cwd)).rejects.toThrow('File exceeds the supported size of 5 MB');
   });
 
-  it('names the line of invalid YAML without quoting the file, which can hold tokens', async () => {
+  itWithConfinedReads('names the line of invalid YAML without quoting the file, which can hold tokens', async () => {
     await project({ 'package.json': yarn, '.yarnrc.yml': 'nodeLinker: pnp\nnpmAuthToken: "test-token" test-token\n' });
     const error = await readWorkspaces(cwd).catch((cause: unknown) => cause);
     expect(error).toMatchObject({ message: 'Cannot parse .yarnrc.yml at line 2' });
@@ -188,11 +194,12 @@ describe('workspaces of a Yarn member', () => {
   };
   const nestedMembers = ['packages/app', 'packages/app/plugins/ui', 'packages/app/plugins/ui/themes/dark'];
 
-  it.each<[string, Record<string, string | object>, string[]]>([
+  it.for<[string, Record<string, string | object>, string[]]>([
     ['Yarn 4', { 'package.json': { ...yarn, workspaces: ['packages/*'] } }, nestedMembers],
     ['.yarnrc.yml alone', { 'package.json': { workspaces: ['packages/*'] }, '.yarnrc.yml': '' }, nestedMembers],
-    ['Yarn 1 with .yarnrc.yml', {
-      'package.json': { packageManager: 'yarn@1.22.22', workspaces: ['packages/*'] }, '.yarnrc.yml': '',
+    ['Yarn 1 with a Modern Yarn release selected by yarnPath', {
+      'package.json': { packageManager: 'yarn@1.22.22', workspaces: ['packages/*'] },
+      '.yarnrc.yml': 'yarnPath: .yarn/releases/yarn-4.12.0.cjs\n',
     }, nestedMembers],
     ['a lockfile alone', { 'package.json': { workspaces: ['packages/*'] }, 'yarn.lock': '__metadata:\n  version: 8\n' }, nestedMembers],
     ['an empty lockfile', { 'package.json': { workspaces: ['packages/*'] }, 'yarn.lock': '' }, nestedMembers],
@@ -211,18 +218,42 @@ describe('workspaces of a Yarn member', () => {
     ['Yarn 1', { 'package.json': { packageManager: 'yarn@1.22.22', workspaces: ['packages/*'] } }, ['packages/app']],
     ['npm', { 'package.json': { workspaces: ['packages/*'] } }, ['packages/app']],
     ['pnpm', { 'package.json': yarn, 'pnpm-workspace.yaml': "packages: ['packages/*']" }, ['packages/app']],
-  ])('lists what %s lists', async (_manager, root, expected) => {
+  ])('lists what %s lists', async ([_manager, root, expected], { skip }) => {
+    skip(expected === nestedMembers && !supportsConfinedReads);
     await project({ ...nested, ...root });
     await expect(readWorkspaces(cwd)).resolves.toMatchObject({ directories: members(...expected) });
   });
 
-  it('reads only the start of a long lockfile', async () => {
+  itWithConfinedReads('keeps Yarn 1 workspaces flat with an unrelated .yarnrc.yml', async () => {
+    await project({
+      ...nested,
+      'package.json': { packageManager: 'yarn@1.22.22', workspaces: ['packages/*'] },
+      '.yarnrc.yml': 'nodeLinker: node-modules\ncatalog: { is-odd: ^3.0.0 }\n',
+    });
+    await expect(readWorkspaces(cwd)).resolves.toEqual({
+      patterns: ['packages/*'], directories: members('packages/app'), catalogs: {},
+    });
+  });
+
+  itWithConfinedReads('omits a member whose manifest disappears before it can be read', async () => {
+    await project({ ...nested, 'package.json': { ...yarn, workspaces: ['packages/*'] } });
+    const file = await realpath(join(cwd, 'packages/app/package.json'));
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    await vi.mocked(open).withImplementation(async (path, ...options) => {
+      if (path === file) throw Object.assign(new Error('Missing fixture manifest'), { code: 'ENOENT' });
+      return fs.open(path, ...options);
+    }, async () => {
+      await expect(readWorkspaces(cwd)).resolves.toMatchObject({ directories: [] });
+    });
+  });
+
+  itWithConfinedReads('reads only the start of a long lockfile', async () => {
     await project({ ...nested, 'package.json': { workspaces: ['packages/*'] }, 'yarn.lock': '__metadata:\n' });
     await truncate(join(cwd, 'yarn.lock'), 5 * 1024 * 1024 + 1);
     await expect(readWorkspaces(cwd)).resolves.toMatchObject({ directories: members(...nestedMembers) });
   });
 
-  it.each<[string[], string[]]>([
+  itWithConfinedReads.each<[string[], string[]]>([
     [['!(fixtures)'], ['a', 'ui']],
     [['p/!(fixtures)'], ['p/a', 'p/link', 'p/ui']],
     [['!p/ui', 'p/*'], ['p/a', 'p/fixtures', 'p/link']],
@@ -257,7 +288,7 @@ describe('workspaces of a Yarn member', () => {
     expect(directories).toEqual(members('app', ...expected.map((folder) => `app/${folder}`)));
   });
 
-  it('lists two members that declare each other and the root once', async () => {
+  itWithConfinedReads('lists two members that declare each other and the root once', async () => {
     await project({
       'package.json': { ...yarn, workspaces: ['packages/a'] },
       'packages/a/package.json': { workspaces: ['../b'] },
@@ -268,7 +299,7 @@ describe('workspaces of a Yarn member', () => {
     });
   });
 
-  it.each<[string[], string[]]>([
+  itWithConfinedReads.each<[string[], string[]]>([
     [['plugins/**'], ['plugins/bom', 'plugins/empty']],
     [['plugins/**', 'plugins'], ['plugins', 'plugins/bom', 'plugins/empty']],
     [['plugins/**', 'ui-*'], ['plugins', 'plugins/bom', 'plugins/empty', 'ui-good']],
@@ -285,7 +316,7 @@ describe('workspaces of a Yarn member', () => {
     expect((await readWorkspaces(cwd)).directories).toEqual(members('app', ...expected.map((folder) => `app/${folder}`)));
   });
 
-  it('ends at a symlink back to the member, but follows two links to one folder', async () => {
+  itWithConfinedReads('ends at a symlink back to the member, but follows two links to one folder', async () => {
     await project({
       'package.json': { ...yarn, workspaces: ['packages/*'] },
       'packages/app/package.json': { workspaces: ['loop/*'] },
@@ -302,7 +333,7 @@ describe('workspaces of a Yarn member', () => {
     expect(directories).not.toContain(join(cwd, 'packages/app/loop/app'));
   });
 
-  it('keeps workspace discovery and manifest reads inside the Yarn root', async () => {
+  itWithConfinedReads('keeps workspace discovery and manifest reads inside the Yarn root', async () => {
     const root = join(cwd, 'tree');
     await project({
       'tree/package.json': { ...yarn, workspaces: ['packages/*'] },
@@ -316,7 +347,7 @@ describe('workspaces of a Yarn member', () => {
     expect((await readWorkspaces(root)).directories).toEqual(members('tree/packages/app', 'tree/packages/app/plugins/ui'));
   });
 
-  it('reads a member manifest with a byte order mark, and applies the file limits', async () => {
+  itWithConfinedReads('reads a member manifest with a byte order mark, and applies the file limits', async () => {
     await project({
       'package.json': { ...yarn, workspaces: ['packages/*'] },
       'packages/app/package.json': '\uFEFF{"workspaces":["plugins/*"]}',
@@ -327,7 +358,7 @@ describe('workspaces of a Yarn member', () => {
     await expect(readWorkspaces(cwd)).rejects.toThrow('File exceeds the supported size of 5 MB');
   });
 
-  it('names the member whose manifest is invalid without quoting it', async () => {
+  itWithConfinedReads('names the member whose manifest is invalid without quoting it', async () => {
     await project({ 'package.json': { ...yarn, workspaces: ['packages/*'] }, 'packages/app/package.json': {}, 'private.txt': 'test-token' });
     await rm(join(cwd, 'packages/app/package.json'));
     await symlink('../../private.txt', join(cwd, 'packages/app/package.json'));
@@ -341,10 +372,11 @@ describe('workspaces of a Yarn member', () => {
 describe('the case of an exclusion', () => {
   const npmIgnoresCase = process.platform === 'darwin' || process.platform === 'win32';
 
-  it.each([
+  it.for([
     ['npm', { packageManager: 'npm@10.9.9' }, npmIgnoresCase ? [] : ['packages/project']],
     ['Yarn', yarn, ['packages/project']],
-  ])('matches like %s on this platform', async (_manager, manifest, expected) => {
+  ])('matches like %s on this platform', async ([manager, manifest, expected], { skip }) => {
+    skip(manager === 'Yarn' && !supportsConfinedReads);
     await project({
       'package.json': { ...manifest, workspaces: ['packages/projec?', '!packages/PROJECT'] },
       'packages/project/package.json': {},

@@ -34,14 +34,11 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
   const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'));
   const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json')) : undefined;
   const physicalRoot = json === undefined ? undefined : await realpath(root);
-  // Only a Yarn project uses this file, so the scan decides whether a failed read matters.
-  const yarnrc = physicalRoot === undefined ? undefined : await readMetadataFile(join(root, '.yarnrc.yml'), { root: physicalRoot })
-    .then((source) => ({ source }), (error: unknown) => ({ error }));
 
-  async function readMember(file: unknown): Promise<string | undefined> {
+  async function readYarnMetadata(file: unknown): Promise<string | undefined> {
     if (physicalRoot === undefined || typeof file !== 'string' || !isAbsolute(file)
-      || basename(file) !== 'package.json' || !insideRoot(root, file)) {
-      throw new Error('Invalid workspace manifest path');
+      || !insideRoot(root, file) || (basename(file) !== 'package.json' && file !== join(root, '.yarnrc.yml'))) {
+      throw new Error('Invalid Yarn metadata path');
     }
     return readMetadataFile(file, { root: physicalRoot });
   }
@@ -67,14 +64,14 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
           if (unnamedYarnCatalog) Object.defineProperty(workspaces.catalogs, yarnCatalog, { value: unnamedYarnCatalog });
           resolveScan(workspaces);
         } else {
-          readMember(message.read).then((source) => {
+          readYarnMetadata(message.read).then((source) => {
             if (child.connected) child.send({ source });
           }).catch(reject);
         }
       });
       // Node exits with 1 when the script cannot load. V8 aborts at the memory limit.
       child.once('exit', (code) => code === 1 ? reject(new Error('Workspace discovery could not start')) : exceeded());
-      if (child.pid !== undefined) child.send({ root, physicalRoot, yaml, json, yarnrc, deadlineMs });
+      if (child.pid !== undefined) child.send({ root, physicalRoot, yaml, json, deadlineMs });
     });
   } finally {
     clearTimeout(timer);
