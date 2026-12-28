@@ -62,7 +62,7 @@ Returns a signed URL (or a proxy URL when the storage adapter doesn't sign):
 {
   "ok": true,
   "data": {
-    "url": "https://cdn.example.com/...?Signature=...",
+    "url": "https://cdn.example.com/report.pdf?<signed-query>",
     "fileName": "report.pdf",
     "mimeType": "application/pdf"
   }

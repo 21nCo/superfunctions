@@ -77,12 +77,15 @@ This makes correlating "what happened to upload_xyz" easy: grep the request id, 
 ```ts
 import { redactSecrets } from "@filefn/server";
 
+const url = new URL("https://example.com/report.pdf");
+url.searchParams.set("Signature", "example-signature");
 const safe = redactSecrets({
-  url: "https://...?Signature=ABC",
+  url: url.href,
   authorization: "Bearer eyJ…",
   bystander: "kept as-is",
 });
-// → { url: "https://...?Signature=[REDACTED]", authorization: "[REDACTED]", bystander: "kept as-is" }
+// The Signature query value and authorization are redacted.
+// bystander is kept as-is.
 ```
 
 The redactor strips:

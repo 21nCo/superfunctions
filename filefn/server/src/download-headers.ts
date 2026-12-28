@@ -6,6 +6,7 @@
  * response.
  */
 
+
 /**
  * Content types served inline. None of them can run script in the page's
  * origin: raster images, PDF (rendered by the browser's own viewer), plain
@@ -219,6 +220,8 @@ export function buildDownloadHeaders(input: DownloadHeadersInput): Record<string
     'Content-Security-Policy': inline && essence === 'application/pdf' ? PDF_CSP : SANDBOX_CSP,
   };
 }
+
+export { buildDownloadRangeHeaders } from './range.js';
 
 /**
  * Extra `signDownloadUrl` input for a stored object: a safe type is signed with

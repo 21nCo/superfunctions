@@ -780,7 +780,9 @@ export type { RateLimitClientKey } from './rate-limit-key.js';
 export {
   INLINE_SAFE_CONTENT_TYPES,
   buildDownloadHeaders,
+  buildDownloadRangeHeaders,
   contentDisposition,
   isInlineSafeContentType,
   signedDownloadConstraints,
 } from './download-headers.js';
+export { resolveDownloadRange, type RangePlan } from './range.js';

@@ -20,7 +20,7 @@ If the storage adapter supports `getSignedUrl`, downloads return:
 {
   "ok": true,
   "data": {
-    "url": "https://cdn.example.com/...?Signature=...",
+    "url": "https://cdn.example.com/report.pdf?<signed-query>",
     "fileName": "report.pdf",
     "mimeType": "application/pdf"
   }

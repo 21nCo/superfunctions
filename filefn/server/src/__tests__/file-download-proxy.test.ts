@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
+import type { StorageAdapter } from '@superfunctions/storage';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createFileRoutes } from '../files/routes.js';
 import { createFileService } from '../files/service.js';
+import { DEFAULT_STORAGE_TARGET } from '../policies.js';
 
 describe('Proxy Download', () => {
   const mockDb = {
@@ -12,7 +15,7 @@ describe('Proxy Download', () => {
       signedDownloadUrls: false, // Force proxy
     },
     signDownloadUrl: vi.fn(),
-    openDownloadStream: vi.fn(),
+    openDownloadStream: vi.fn<NonNullable<StorageAdapter['openDownloadStream']>>(),
   };
 
   const mockAuthorizer = {
@@ -61,5 +64,101 @@ describe('Proxy Download', () => {
     const body = await res.json();
     expect(body.data.url).toMatch(/\/proxy\/files\/f1\/versions\/v2\/download$/);
     expect(body.data.url).not.toMatch(/^proxy:\/\//);
+  });
+
+  describe('proxy download bytes', () => {
+    const size = 3 * 1024 * 1024;
+    const start = size - 6;
+    const endInclusive = size - 2;
+    const body = Buffer.alloc(size);
+    body.write('abcdef', start);
+    const checksum = createHash('sha256').update(body).digest('base64');
+    const etag = `"sha256-${checksum}"`;
+    const partial = { range: `bytes=${start}-${endInclusive}` };
+    const wholeStorageRead = { key: 'k1', target: DEFAULT_STORAGE_TARGET };
+
+    function stubVersion(versionId = 'v1', versionChecksum: string | null = checksum, storageTarget?: string) {
+      mockDb.findOne
+        .mockResolvedValueOnce({ fileId: 'f1', currentVersionId: 'v1', name: 'sample.html' })
+        .mockResolvedValueOnce({
+          fileId: 'f1', versionId, storageKey: versionId === 'v1' ? 'k1' : 'k2',
+          mimeType: 'text/html', size, checksumSha256Base64: versionChecksum, storageTarget,
+        });
+      mockStorage.openDownloadStream.mockImplementation(async ({ range }) => {
+        const bytes = range ? body.subarray(range.start, range.endInclusive + 1) : body;
+        return new Blob([new Uint8Array(bytes)]).stream();
+      });
+    }
+
+    it.each<{ label: string; headers: HeadersInit; checksum: string | null }>([
+      { label: 'no Range', headers: {}, checksum },
+      { label: 'a mismatched If-Range', headers: { ...partial, 'if-range': '"old"' }, checksum },
+      { label: 'an If-Range without a validator', headers: { ...partial, 'if-range': etag }, checksum: null },
+    ])('sends the whole file for $label', async ({ headers, checksum: versionChecksum }) => {
+      stubVersion('v1', versionChecksum);
+      const req = new Request('http://localhost/proxy/files/f1/download', { headers });
+      const res = await routes.proxyDownloadFile(req, 'f1');
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('accept-ranges')).toBe('bytes');
+      expect(res.headers.get('content-range')).toBeNull();
+      expect(res.headers.get('content-length')).toBe(String(size));
+      expect(res.headers.get('etag')).toBe(versionChecksum ? etag : null);
+      expect(Buffer.from(await res.arrayBuffer()).equals(body)).toBe(true);
+      expect(mockStorage.openDownloadStream).toHaveBeenCalledExactlyOnceWith(wholeStorageRead);
+    });
+
+    it('allows the existing stream method to be called without a service receiver', async () => {
+      stubVersion();
+      const { getDownloadStream } = service;
+      const result = await getDownloadStream('f1', undefined, {});
+      expect(result).toMatchObject({ size, fileName: 'sample.html' });
+      expect(mockStorage.openDownloadStream).toHaveBeenCalledExactlyOnceWith(wholeStorageRead);
+    });
+
+    it('reads only the requested bytes of the selected version when If-Range matches', async () => {
+      stubVersion('v2', checksum, 'test-originals');
+      const req = new Request('http://localhost/proxy/files/f1/versions/v2/download', {
+        headers: { ...partial, 'if-range': etag },
+      });
+      const res = await routes.proxyDownloadFile(req, 'f1', 'v2');
+
+      expect(res.status).toBe(206);
+      expect(res.headers.get('accept-ranges')).toBe('bytes');
+      expect(res.headers.get('content-range')).toBe(`bytes ${start}-${endInclusive}/${size}`);
+      expect(res.headers.get('content-length')).toBe('5');
+      expect(res.headers.get('etag')).toBe(etag);
+      expect(res.headers.get('content-type')).toBe('application/octet-stream');
+      expect(res.headers.get('content-disposition')).toMatch(/^attachment;/);
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(await res.text()).toBe('abcde');
+      expect(mockStorage.openDownloadStream).toHaveBeenCalledExactlyOnceWith({
+        key: 'k2', target: 'test-originals', range: { start, endInclusive },
+      });
+    });
+
+    it('returns an empty 416 without opening storage', async () => {
+      stubVersion();
+      const req = new Request('http://localhost/proxy/files/f1/download', { headers: { range: `bytes=${size}-` } });
+      const res = await routes.proxyDownloadFile(req, 'f1');
+
+      expect(res.status).toBe(416);
+      expect(res.headers.get('accept-ranges')).toBe('bytes');
+      expect(res.headers.get('content-range')).toBe(`bytes */${size}`);
+      expect(res.headers.get('content-length')).toBe('0');
+      expect(await res.text()).toBe('');
+      expect(mockStorage.openDownloadStream).not.toHaveBeenCalled();
+    });
+
+    it('denies an unauthorized range request before opening storage', async () => {
+      mockDb.findOne.mockResolvedValueOnce({ fileId: 'f1', currentVersionId: 'v1' });
+      mockAuthorizer.canRead.mockResolvedValueOnce(false);
+      const req = new Request('http://localhost/proxy/files/f1/download', { headers: partial });
+      const res = await routes.proxyDownloadFile(req, 'f1');
+
+      expect(res.status).toBe(403);
+      expect(res.headers.get('content-range')).toBeNull();
+      expect(mockStorage.openDownloadStream).not.toHaveBeenCalled();
+    });
   });
 });
