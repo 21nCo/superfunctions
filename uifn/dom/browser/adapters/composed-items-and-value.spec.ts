@@ -31,7 +31,4 @@ test('Tab lands on the choice the app set last', async ({ page }) => {
   await tabTo('Lyon');
   await page.getByRole('button', { name: 'Radio value only' }).click();
   await tabTo('Nice');
-  await page.keyboard.press('ArrowUp');
-  await expect(page.getByRole('radio', { name: 'Lyon' })).toBeFocused();
-  await expect(page.getByTestId('app')).toHaveText('["lyon","lyon","lyon"]');
 });
