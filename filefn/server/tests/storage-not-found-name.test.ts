@@ -67,10 +67,14 @@ const s3Cases = [
   { label: 'the object-specific response omits Key', status: 404, body: s3Error('NoSuchKey'), namedKey: key },
   { label: 'the response names another object', status: 404, body: s3Error('NoSuchKey', 'test-other-key') },
   { label: 'the bucket is missing', status: 404, body: s3Error('NoSuchBucket') },
+  { label: 'a bucket miss includes an object miss in a comment', status: 404, body: '<Error><!--<Code>NoSuchKey</Code>--><Code>NoSuchBucket</Code></Error>' },
+  { label: 'an object miss includes a different key in a comment', status: 404, body: `<Error><Code>NoSuchKey</Code><!--<Key>test-other-key</Key>--><Key>${key}</Key></Error>`, namedKey: key },
+  { label: 'a code only appears in a nested element', status: 404, body: '<Error><Details><Code>NoSuchKey</Code></Details></Error>' },
   { label: 'the route is missing', status: 404, body: '' },
   { label: 'the proxy returned an HTML page', status: 404, body: '<html><body><Code>NoSuchKey</Code></body></html>', type: 'text/html' },
   { label: 'the proxy returned XML outside an S3 error envelope', status: 404, body: '<Page><Code>NoSuchKey</Code></Page>' },
   { label: 'the proxy returned a success page', status: 200, body: '<html>wrong route</html>', type: 'text/html', headers: { etag: '"test-proxy-etag"' } },
+  { label: 'the proxy returned the first byte of a page', status: 206, body: '<', type: 'text/html', headers: { etag: '"test-proxy-etag"', 'content-range': 'bytes 0-0/24' } },
   { label: 'the read redirects', status: 302, body: '', headers: { location: '/fallback' } },
   { label: 'the range is unsatisfiable', status: 416, body: s3Error('InvalidRange') },
   { label: 'the read fails', status: 503, body: s3Error('SlowDown') },
@@ -105,7 +109,7 @@ describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
       response.writeHead(ranged ? 206 : 200, {
         'content-length': ranged ? '1' : '12',
         ...(ranged && { 'content-range': 'bytes 0-0/12' }),
-        ...(result === 'full S3 GET' && { 'x-amz-request-id': 'test-request-id' }),
+        ...(result !== 'HEAD' && { 'x-amz-request-id': 'test-request-id' }),
         'content-type': 'text/plain',
         etag: '"test-etag"',
         'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT',
@@ -128,6 +132,21 @@ it('names an R2 S3 miss with the Workers fetch redirect modes', async () => {
   await expectMissing(createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key }), key);
   expect(fetch.mock.calls.map(([, init]) => [init.method, init.redirect])).toEqual([
     ['HEAD', undefined], ['GET', 'manual'],
+  ]);
+});
+
+it.each([true, false])('checks the R2 response origin when the request ID is absent (same URL: %s)', async (sameUrl) => {
+  const fetch = vi.fn<R2Fetch>(async (url, init) => {
+    if (init.method === 'HEAD') return new Response(null, { status: 404 });
+    const response = new Response('x', { status: 206, headers: { 'content-range': 'bytes 0-0/12' } });
+    vi.spyOn(response, 'url', 'get').mockReturnValue(sameUrl ? url : 'https://test-proxy.local/fallback');
+    return response;
+  });
+  const stat = createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key });
+  if (sameUrl) await expect(stat).resolves.toMatchObject({ key, size: 12 });
+  else await expectMissing(stat);
+  expect(fetch.mock.calls.map(([, init]) => [init.method, new Headers(init.headers).get('range')])).toEqual([
+    ['HEAD', null], ['GET', 'bytes=0-0'],
   ]);
 });
 
@@ -158,10 +177,11 @@ it('names a missing R2 binding object and only calls head', async () => {
 
 it.each([
   { message: `No such object: ${bucket}/${key}`, namedKey: key },
+  { message: `No such object: ${bucket}/${key}`, namedKey: key, configuredBucket: `gs://${bucket}/` },
   { message: `No such object: ${bucket}/test-other-key` },
   { message: 'The specified bucket does not exist.' },
   { message: undefined },
-])('maps GCS 404 with message $message', async ({ message, namedKey }) => {
+])('maps GCS 404 with message $message', async ({ message, namedKey, configuredBucket = bucket }) => {
   let requests = 0;
   const endpoint = await serve((_request, response) => {
     requests += 1;
@@ -174,7 +194,7 @@ it.each([
     }));
   });
   vi.stubEnv('STORAGE_EMULATOR_HOST', endpoint);
-  await expectMissing(createGCSStorageAdapter({ bucket }).statObject({ key }), namedKey);
+  await expectMissing(createGCSStorageAdapter({ bucket: configuredBucket }).statObject({ key }), namedKey);
   expect(requests).toBe(1);
 });
 

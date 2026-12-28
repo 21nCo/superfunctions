@@ -53,7 +53,7 @@ export function createGCSStorageAdapter(config: GCSStorageConfig): StorageAdapte
           // Its structured object error identifies the resource in the message.
           const { errors } = err as { errors?: Array<{ reason?: string; message?: string }> };
           const confirmed = Array.isArray(errors) && errors.length === 1 && errors[0]?.reason === 'notFound' &&
-            errors[0].message === `No such object: ${bucketName}/${input.key}`;
+            errors[0].message === `No such object: ${bucket.name}/${input.key}`;
           throw createNotFoundError(undefined, confirmed ? input.key : undefined);
         }
         throw err;

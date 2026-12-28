@@ -138,6 +138,30 @@ function xmlRootName(xml: string): string | undefined {
   return /^<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)[\s/>]/.exec(body)?.[1];
 }
 
+function isMissingObjectResponse(xml: string, key: string): boolean {
+  const envelope = /^(?:\s|<\?xml\s[^?]*\?>|<!--[\s\S]*?-->)*<((?:[A-Za-z_][\w.-]*:)?Error)(?:\s[^<>]*)?>([\s\S]*)<\/\1\s*>\s*$/.exec(xml);
+  if (!envelope) return false;
+
+  // NoSuchKey has flat fields. Read them in order so a nested tag or a
+  // comment cannot impersonate a Code or Key field of the Error element.
+  const body = envelope[2].trim();
+  const field = /\s*(?:<!--[\s\S]*?-->|<((?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*))(?:\s[^<>]*)?>([^<]*)<\/\1\s*>)/y;
+  let code: string | undefined;
+  let reportedKey: string | undefined;
+  while (field.lastIndex < body.length) {
+    const match = field.exec(body);
+    if (!match) return false;
+    if (match[2] === 'Code') {
+      if (code !== undefined) return false;
+      code = decodeXml(match[3]);
+    } else if (match[2] === 'Key') {
+      if (reportedKey !== undefined) return false;
+      reportedKey = decodeXml(match[3]);
+    }
+  }
+  return code === 'NoSuchKey' && (reportedKey === undefined || reportedKey === key);
+}
+
 // S3 error codes worth retrying whatever the HTTP status (the SDK's throttling
 // and transient codes, plus the server-side codes S3 can embed in a 200).
 const RETRYABLE_CODES = new Set([
@@ -447,10 +471,7 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     }
     const { response, text = '' } = result;
     if (response.ok) return response;
-    const reportedKey = xmlElement(text, 'Key');
-    const confirmed = response.status === 404 && xmlRootName(text) === 'Error' && xmlElement(text, 'Error') !== undefined &&
-      xmlElement(text, 'Code') === 'NoSuchKey' &&
-      (reportedKey === undefined || reportedKey === key);
+    const confirmed = response.status === 404 && isMissingObjectResponse(text, key);
     throw createNotFoundError(undefined, confirmed ? key : undefined);
   }
 
@@ -470,8 +491,14 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
       const etag = response.headers.get('etag') ?? undefined;
       let size = Number(length ?? 0);
       if (probed) {
+        // Cloudflare documents the R2 S3 origin and range response, but does
+        // not promise an AWS request ID. Other endpoints need S3 metadata.
+        const requestUrl = new URL(url);
+        const directR2Response = response.url === requestUrl.href && requestUrl.protocol === 'https:' &&
+          /^[a-z0-9-]+(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com$/.test(requestUrl.hostname);
+        if (!directR2Response && !response.headers.get('x-amz-request-id')) throw createNotFoundError();
         const range = /^bytes 0-0\/([1-9]\d*)$/.exec(response.headers.get('content-range') ?? '');
-        const fullObject = response.status === 200 && response.headers.get('x-amz-request-id') && etag && length !== null;
+        const fullObject = response.status === 200 && etag && length !== null;
         size = response.status === 206 ? Number(range?.[1]) : Number(fullObject ? length : undefined);
         if (!Number.isSafeInteger(size) || size < 0) throw createNotFoundError();
       }

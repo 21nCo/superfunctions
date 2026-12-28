@@ -97,10 +97,11 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     }
     const contentRange = /^bytes 0-0\/([1-9]\d*)$/.exec(response.ContentRange ?? '');
     const { httpStatusCode } = response.$metadata;
-    // A full response also needs S3's request ID. A proxy can return its own ETag.
+    // A proxy can return its own ETag and honor Range on a fallback page.
+    if (!hasS3RequestId) throw createNotFoundError();
     const size = httpStatusCode === 206
       ? Number(contentRange?.[1])
-      : httpStatusCode === 200 && hasS3RequestId && response.ETag ? response.ContentLength : undefined;
+      : httpStatusCode === 200 && response.ETag ? response.ContentLength : undefined;
     if (size === undefined || size < 0 || !Number.isSafeInteger(size)) throw createNotFoundError();
     return {
       key,
