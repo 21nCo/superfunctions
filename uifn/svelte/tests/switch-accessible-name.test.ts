@@ -167,6 +167,21 @@ describe('Switch.Control accessible name', () => {
     expectNoWarning();
   });
 
+  it('warns once when a custom renderer removes its only name', async () => {
+    const view = await renderSwitch({ customRenderer: true, ariaLabel: 'Email alerts' });
+    expectNoWarning();
+
+    await view.rerender({ ariaLabel: undefined });
+    await settle();
+    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'UIFN_ACCESSIBLE_NAME_MISSING' }));
+
+    await view.rerender({ ariaLabel: 'Account alerts' });
+    await view.rerender({ ariaLabel: undefined });
+    await settle();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the rendered label only while a custom renderer supplies no explicit name', async () => {
     const view = await renderSwitch({ customRenderer: true, label: 'after', ariaLabel: 'Email alerts' });
     const control = screen.getByRole('switch', { name: 'Email alerts' });

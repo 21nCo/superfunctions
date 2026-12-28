@@ -52,20 +52,25 @@ describe('React Switch.Control accessible name', () => {
     expect(control.hasAttribute('aria-labelledby')).toBe(false);
   });
 
-  it.each([
-    [{ 'aria-label': 'Email alerts' }, 'Email alerts'],
-    [{ 'aria-label': ' ' }, 'Notify me'],
-    [{ 'aria-labelledby': 'app-heading' }, 'Account alerts'],
-  ] as const)('uses the name from a render callback when supplied (%j)', (targetProps, name) => {
-    render(
-      <Switch.Root>
-        <span id="app-heading">Account alerts</span>
-        <Switch.HiddenInput />
-        <Switch.Control render={({ props }) => <button {...props} {...targetProps} />} />
-        <Switch.Label>Notify me</Switch.Label>
-      </Switch.Root>,
-    );
-    expect(screen.getByRole('switch', { name })).toBeTruthy();
+  describe.each(['direct', 'wrapped'] as const)('with a %s render callback', (shape) => {
+    it.each([
+      [{ 'aria-label': 'Email alerts' }, 'Email alerts'],
+      [{ 'aria-label': ' ' }, 'Notify me'],
+      [{ 'aria-labelledby': 'app-heading' }, 'Account alerts'],
+    ] as const)('uses the name from the returned button (%j)', (targetProps, name) => {
+      render(
+        <Switch.Root>
+          <span id="app-heading">Account alerts</span>
+          <Switch.HiddenInput />
+          <Switch.Control render={({ props }) => {
+            const button = <button {...props} {...targetProps} />;
+            return shape === 'wrapped' ? <span><>{button}</></span> : button;
+          }} />
+          <Switch.Label>Notify me</Switch.Label>
+        </Switch.Root>,
+      );
+      expect(screen.getByRole('switch', { name })).toBeTruthy();
+    });
   });
 
   describe.each(['asChild', 'render'] as const)('with the control composed through %s', (composition) => {

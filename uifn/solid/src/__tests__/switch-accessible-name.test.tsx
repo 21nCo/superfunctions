@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Switch } from '../index.js';
@@ -9,7 +10,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function renderSwitch(controlProps: Record<string, string>, withLabel = true) {
+function renderSwitch(controlProps: Parameters<typeof Switch.Control>[0], withLabel = true) {
   const host = document.createElement('div');
   document.body.append(host);
   disposers.push(render(() => (
@@ -41,5 +42,28 @@ describe('Solid Switch.Control accessible name', () => {
     const { control } = renderSwitch({ 'aria-label': 'Email alerts' }, withLabel);
     expect(control.getAttribute('aria-label')).toBe('Email alerts');
     expect(control.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
+  it('uses the label only while a render callback supplies no explicit name', async () => {
+    const [name, setName] = createSignal<string | undefined>('Email alerts');
+    const [reference, setReference] = createSignal<string | undefined>();
+    const { control, label } = renderSwitch({
+      render: (api) => <span><button {...api.props()} aria-label={name()} aria-labelledby={reference()} /></span>,
+    });
+    await Promise.resolve();
+    expect(control.getAttribute('aria-label')).toBe('Email alerts');
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+
+    setName(undefined);
+    await Promise.resolve();
+    expect(control.getAttribute('aria-labelledby')).toBe(label?.id);
+
+    setReference('app-heading');
+    await Promise.resolve();
+    expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
+
+    setReference(undefined);
+    await Promise.resolve();
+    expect(control.getAttribute('aria-labelledby')).toBe(label?.id);
   });
 });

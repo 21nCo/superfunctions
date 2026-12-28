@@ -501,6 +501,25 @@ function targetNameProps(userProps: AnyRecord, targetProps: AnyRecord): AnyRecor
     .map((name) => [name, targetProps[name]]));
 }
 
+function preferRenderedSwitchName(node: React.ReactElement, fallback: string): React.ReactElement;
+function preferRenderedSwitchName(node: React.ReactNode, fallback: string): React.ReactNode;
+function preferRenderedSwitchName(node: React.ReactNode, fallback: string): React.ReactNode {
+  if (Array.isArray(node)) {
+    const children = node.map((child: React.ReactNode) => preferRenderedSwitchName(child, fallback));
+    return children.some((child, index) => child !== node[index]) ? children : node;
+  }
+  if (!React.isValidElement<AnyRecord>(node)) return node;
+  const props = node.props;
+  if (props['aria-labelledby'] === fallback
+    && typeof props['aria-label'] === 'string' && props['aria-label'].trim()) {
+    return React.cloneElement(node, { 'aria-labelledby': undefined });
+  }
+
+  const children = props.children as React.ReactNode;
+  const resolved = preferRenderedSwitchName(children, fallback);
+  return resolved === children ? node : React.cloneElement(node, undefined, resolved);
+}
+
 function renderReactDefaultPartContent(content: UIFnDefaultPartContent | undefined): React.ReactNode {
   if (content && typeof content === 'object' && content.kind === 'svg-path') {
     return <path d={content.d} fill="currentColor" />;
@@ -654,10 +673,8 @@ export function ReactPrimitivePart({
   const fallbackLabel = coreProps.aria?.labelledby;
   if (switchPart && part === 'control' && typeof render === 'function'
     && userProps['aria-labelledby'] == null && (userProps.aria as UIFnPartProps['aria'])?.labelledby == null
-    && typeof fallbackLabel === 'string' && React.isValidElement<AnyRecord>(rendered)
-    && rendered.props['aria-labelledby'] === fallbackLabel
-    && typeof rendered.props['aria-label'] === 'string' && rendered.props['aria-label'].trim()) {
-    rendered = React.cloneElement(rendered, { 'aria-labelledby': undefined });
+    && typeof fallbackLabel === 'string' && React.isValidElement(rendered)) {
+    rendered = preferRenderedSwitchName(rendered, fallbackLabel);
   }
   // These compounds have no Portal part. React must own their popup portal so
   // delegated events continue to reach the root after the popup opens.

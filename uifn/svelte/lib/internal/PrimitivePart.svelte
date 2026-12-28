@@ -142,7 +142,10 @@
     };
     const inner = action(node, untrack(() => withoutGeneratedLabelledBy(initial)));
     // The snippet can update its name without changing the part's projection.
-    const observer = new MutationObserver(sync);
+    const observer = new MutationObserver(() => {
+      sync();
+      bridge.scheduleNameCheck(initialPart);
+    });
     observer.observe(node, { attributes: true, attributeFilter: ['aria-label', attribute] });
     sync();
     return {

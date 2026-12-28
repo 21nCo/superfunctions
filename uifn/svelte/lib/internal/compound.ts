@@ -561,8 +561,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    * mounted in the same render names the part only after the queued reference
    * refresh, which then takes over the check.
    */
-  private scheduleNameCheck(part: string): void {
-    if (!DEV || (this.environment.mode ?? 'development') !== 'development'
+  scheduleNameCheck(part: string): void {
+    if (part !== this.definition.namedPart || !DEV || (this.environment.mode ?? 'development') !== 'development'
       || this.missingNameWarned || this.nameCheckQueued) return;
     if (typeof globalThis.document === 'undefined') return;
     this.nameCheckQueued = true;

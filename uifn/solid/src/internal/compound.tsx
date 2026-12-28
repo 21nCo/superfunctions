@@ -12,7 +12,7 @@ import {
   type Context,
   type JSX,
 } from 'solid-js';
-import { Dynamic } from 'solid-js/web';
+import { Dynamic, isServer } from 'solid-js/web';
 import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import {
@@ -559,6 +559,27 @@ function withElementSemantics(component: unknown, partProps: UIFnPartProps): UIF
   return { ...partProps, attributes, role: partProps.role ?? (nativeRole ? undefined : 'button') };
 }
 
+// The renderer can write the name after spreading the projected props or
+// change it later. Keep ownership of the generated reference on the DOM node.
+function bindRenderedSwitchLabel(node: HTMLElement, fallback: Accessor<string | undefined>) {
+  const attribute = 'aria-labelledby';
+  let applied = fallback();
+  const update = () => {
+    const reference = node.getAttribute(attribute);
+    if (reference !== null && reference !== applied) {
+      applied = undefined;
+      return;
+    }
+    applied = node.getAttribute('aria-label')?.trim() ? undefined : fallback();
+    if (applied === undefined && reference !== null) node.removeAttribute(attribute);
+    else if (applied !== undefined && applied !== reference) node.setAttribute(attribute, applied);
+  };
+  const observer = new MutationObserver(update);
+  observer.observe(node, { attributes: true, attributeFilter: [attribute, 'aria-label'] });
+  update();
+  return { update, destroy: () => observer.disconnect() };
+}
+
 function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.Element {
   const initial = untrack(runtime.source);
   const render = initial.render as SolidPrimitiveCompositionProps['render'];
@@ -568,8 +589,10 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
   let registeredContainer: UIFnPortalTarget | undefined;
   let currentRef: UIFnPartRef<SolidElement>;
   let partPropsBinding: SolidPartPropsBinding | null = null;
+  let renderedSwitchLabel: ReturnType<typeof bindRenderedSwitchLabel> | undefined;
   let stopObservingOptions: (() => void) | undefined;
   const nativeSelect = runtime.bridge.definition.name === 'Select' && runtime.part === 'native';
+  const customSwitch = Boolean(render) && runtime.bridge.definition.name === 'Switch' && runtime.part === 'control';
   const syncNativeOptions = (): void => {
     if (node) syncUIFnNativeSelectOptions(node, runtime.bridge.getSnapshot().state);
   };
@@ -589,9 +612,20 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     }
     return next;
   });
-  const spreadProps = createMemo(() => toSolidSpreadProps(projected()));
+  const switchLabel = createMemo(() => {
+    if (!customSwitch || userProps().aria?.labelledby != null) return undefined;
+    const reference = projected().aria?.labelledby;
+    return typeof reference === 'string' ? reference : undefined;
+  });
+  const boundProps = createMemo(() => {
+    const props = projected();
+    return switchLabel() === undefined ? props : { ...props, aria: { ...props.aria, labelledby: undefined } };
+  });
+  const spreadProps = createMemo(() => toSolidSpreadProps(isServer ? projected() : boundProps()));
 
   const register = (element: SolidElement): void => {
+    renderedSwitchLabel?.destroy();
+    renderedSwitchLabel = undefined;
     node = element instanceof HTMLElement ? element : null;
     if (!node) return;
     currentRef = projected().ref as UIFnPartRef<SolidElement>;
@@ -600,16 +634,18 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     registeredContainer = runtime.source().container as UIFnPortalTarget | undefined;
     runtime.bridge.registerElement(runtime.part, registeredValue, node, registeredContainer);
     partPropsBinding?.destroy();
-    partPropsBinding = createSolidPartPropsBinding(node, projected());
+    partPropsBinding = createSolidPartPropsBinding(node, boundProps());
+    if (customSwitch) renderedSwitchLabel = bindRenderedSwitchLabel(node, switchLabel);
     // Options added or removed later (the app's own) follow the selection too.
     stopObservingOptions?.();
     stopObservingOptions = nativeSelect ? observeUIFnNativeSelectOptions(node, syncNativeOptions) : undefined;
   };
 
   createEffect(() => {
-    const next = projected();
+    const next = boundProps();
     if (!node) return;
     partPropsBinding?.update(next);
+    renderedSwitchLabel?.update();
   });
 
   createEffect(() => {
@@ -641,6 +677,7 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
 
   onCleanup(() => {
     stopObservingOptions?.();
+    renderedSwitchLabel?.destroy();
     partPropsBinding?.destroy();
     partPropsBinding = null;
     if (currentRef) assignRef(currentRef, null);
