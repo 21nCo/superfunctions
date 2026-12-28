@@ -119,7 +119,7 @@ const removeMemberInputSchema: AdminObjectSchema = { type: "object", properties:
 const auditListInputSchema: AdminObjectSchema = { type: "object", properties: { type: { type: "string", maxLength: 200 }, severity: { type: "string", enum: ["low", "medium", "high", "critical", "info", "warning", "error"] }, actorId: { type: "string", maxLength: 500 }, resolved: { type: "boolean" }, limit: { type: "integer", minimum: 1, maximum: 500, default: 100 } }, additionalProperties: false };
 const scanContentInputSchema: AdminObjectSchema = { type: "object", properties: { content: { type: "string", minLength: 1, maxLength: 1_048_576 }, path: { type: "string", minLength: 1, maxLength: 4096 }, displayPath: { type: "string", maxLength: 4096 } }, required: ["content", "path"], additionalProperties: false };
 const scanOutputSchema: AdminObjectSchema = { type: "object", properties: { accepted: { type: "boolean" }, findings: { type: "array", items: entitySchema }, findingCount: { type: "integer", minimum: 0 } }, required: ["accepted", "findings", "findingCount"], additionalProperties: false };
-const rateLimitInputSchema: AdminObjectSchema = { type: "object", properties: { userId: { type: "string", maxLength: 500 }, ip: { type: "string", maxLength: 200 }, endpoint: { type: "string", maxLength: 2000 } }, additionalProperties: false };
+const rateLimitInputSchema: AdminObjectSchema = { type: "object", properties: { userId: { type: "string", maxLength: 500 }, endpoint: { type: "string", maxLength: 2000 } }, additionalProperties: false };
 
 interface OperationOptions<TId extends SecFnAdminOperationId> {
   id: TId;

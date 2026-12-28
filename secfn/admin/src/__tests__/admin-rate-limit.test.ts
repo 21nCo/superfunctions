@@ -1,7 +1,7 @@
 import { createSecFnServer } from "@secfn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createSecFnAdminAdapter, createSecFnDomainAdminService, type RateLimitCheckInput } from "../index.js";
+import { createSecFnAdminAdapter, createSecFnDomainAdminService, secFnAdminCapability, type RateLimitCheckInput } from "../index.js";
 
 const limits = { perIP: 2, perUser: 3, perEndpoint: 1 };
 const address = "192.0.2.1";
@@ -43,6 +43,14 @@ async function available(identity: Parameters<typeof server.rateLimit.check>[0])
 }
 
 describe("secfn.rate-limits.check", () => {
+  it("advertises no address input, and still redacts one that is supplied", () => {
+    const operation = secFnAdminCapability.operations.find(({ id }) => id === "secfn.rate-limits.check");
+
+    expect(Object.keys(operation?.inputSchema?.properties ?? {})).toEqual(["userId", "endpoint"]);
+    expect(operation?.inputSchema?.additionalProperties).toBe(false);
+    expect(operation?.redaction?.inputFields).toEqual(["ip"]);
+  });
+
   it.each<[string, RateLimitCheckInput, string]>([
     ["another user", { userId: "victim" }, "forbidden"],
     ["another user and an endpoint", { userId: "victim", endpoint }, "forbidden"],
