@@ -6,6 +6,8 @@ import {
   versionBoundArtifactKey,
   type ArtifactKeyScope,
 } from '../src/processing/artifact-keys.js';
+import { forbidden } from '../src/errors.js';
+import { withHandoff } from '../src/files/handoff.js';
 import { withoutFileGeneration } from '../src/ids.js';
 import { triggerStoredProcessing } from '../src/processing/service.js';
 import {
@@ -14,6 +16,7 @@ import {
   createProcessingJobHandler,
   createProcessingRoutes,
   createProcessingService,
+  deferProcessing,
   type ArtifactOwner,
   type FileArtifactRecord,
   type ProcessingService,
@@ -1295,6 +1298,240 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     await inner.triggerProcessing({ ...source, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin' }, alice);
     await settle();
     expect(await rows('ocr-text')).toEqual([expect.objectContaining({ ...source, generationId: await markOf(app.database, source.versionId) })]);
+  });
+
+  describe('a trigger kept for later with deferProcessing', () => {
+    /** A wrapper that keeps the trigger, rebuilt, in a queue of its own and runs it after the request. */
+    function keeping(queued: boolean) {
+      const host = wrappedService('passes both arguments on', queued);
+      const kept: ReturnType<typeof deferProcessing>[] = [];
+      host.service.triggerProcessing = async (input, ctx) => {
+        kept.push(deferProcessing(host.inner, { ...input }, { ...ctx }));
+        return { enqueued: false };
+      };
+      return { ...host, kept };
+    }
+
+    it.each([false, true])('leaves a file imported after the request, and its own preview, alone (queue: %s)', async (queued) => {
+      const host = keeping(queued);
+      const source = await host.app.source(alice, 'src/one.txt');
+      expect((await host.process(source.fileId, true)).status).toBe(200);
+      const replacement = replaceBeforeTrigger(host, source);
+      await host.hooks.beforeTrigger();
+      await expect(host.kept[0]()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED', status: 409 });
+      expect(await host.kept[0]()).toEqual({ enqueued: false });
+      await host.settle();
+      await expectOnlyOwnArtifact(host, replacement);
+    });
+
+    it.each([false, true])('starts the run once for a file that stays (queue: %s)', async (queued) => {
+      const { app, process, kept, scheduled, settle, rows } = keeping(queued);
+      const source = await app.source(alice, 'src/one.txt');
+      await process(source.fileId, true);
+      expect([...app.jobs, ...scheduled]).toEqual([]);
+      expect(await kept[0]()).toMatchObject({ enqueued: queued });
+      expect(await kept[0]()).toEqual({ enqueued: false });
+      expect([...app.jobs, ...scheduled]).toHaveLength(1);
+      await settle();
+      expect(await rows('ocr-text')).toEqual([expect.objectContaining(source)]);
+    });
+
+    it('keeps the run, the caller and the file it was given, whatever the wrapper changes afterwards', async () => {
+      const { app, inner, files } = wrappedService('passes both arguments on', true);
+      const [source, other] = [await app.source(alice, 'src/one.txt'), await app.source(alice, 'src/two.txt')];
+      const calls: unknown[][] = [];
+      const recording = { triggerProcessing: async (...args: Parameters<Trigger>) => { calls.push(args); return inner.triggerProcessing(...args); } };
+      const input = { ...source, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin', force: true };
+      const ctx = { ...alice };
+      const expected = [{ ...input }, { ...ctx }];
+      const start = await withHandoff({ files: new Map() }, async () => {
+        await files.getFile(source.fileId, alice);
+        return deferProcessing(recording, input, ctx);
+      });
+      Object.assign(input, other);
+      Object.assign(ctx, bob);
+      await start();
+      expect(calls).toEqual([expected]);
+      expect(app.jobs).toEqual([expect.objectContaining(source)]);
+    });
+
+    it('is refused outside a request, where a direct call still runs', async () => {
+      const { app, inner, settle, rows } = wrappedService('passes both arguments on', false);
+      const source = await app.source(alice, 'src/one.txt');
+      const input = { ...source, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin' };
+      expect(() => deferProcessing(inner, input, alice)).toThrow(expect.objectContaining({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' }));
+      await inner.triggerProcessing(input, alice);
+      await settle();
+      expect(await rows('ocr-text')).toHaveLength(1);
+    });
+  });
+
+  describe('a worker a wrapper starts during its first request', () => {
+    /** Runs every trigger in one loop, which keeps the first request as its context. */
+    function lazyWorker(rebuild = false) {
+      const host = wrappedService('passes both arguments on', false);
+      const waiting: (() => Promise<void>)[] = [];
+      const wakeUp: (() => void)[] = [];
+      let loop: Promise<void> | undefined;
+      const work = async () => {
+        for (;;) {
+          const next = waiting.shift();
+          if (next) await next();
+          else await new Promise<void>((resolve) => { wakeUp.push(resolve); });
+        }
+      };
+      const passOn = host.service.triggerProcessing;
+      const post = <T,>(call: () => Promise<T>) => {
+        const result = new Promise<T>((resolve, reject) => { waiting.push(() => call().then(resolve, reject)); });
+        loop ??= work();
+        wakeUp.splice(0).forEach((wake) => wake());
+        return result;
+      };
+      host.service.triggerProcessing = (input, ctx) => post(() => passOn(rebuild ? { ...input } : input, ctx));
+      return { ...host, post };
+    }
+
+    it.each([false, true])('runs the triggers of later requests, also for the same file imported again (at the same time: %s)', async (together) => {
+      const { app, process, settle, rows } = lazyWorker();
+      const [one, two] = [await app.source(alice, 'src/one.txt'), await app.source(alice, 'src/two.txt')];
+      const responses = together
+        ? await Promise.all([process(one.fileId, true), process(two.fileId, true)])
+        : [await process(one.fileId, true), await process(two.fileId, true)];
+      expect(responses.map(({ status }) => status)).toEqual([200, 200]);
+      await settle();
+      expect((await rows('ocr-text')).map((row) => row.fileId).sort()).toEqual([one.fileId, two.fileId].sort());
+
+      await app.deleteFile(alice, one);
+      expect(await app.source(alice, 'src/one.txt')).toEqual(one);
+      expect((await process(one.fileId, true)).status).toBe(200);
+      await settle();
+      const mark = await markOf(app.database, one.versionId);
+      expect(await rows('ocr-text')).toContainEqual(expect.objectContaining({ ...one, generationId: mark }));
+    });
+
+    it('runs its own later triggers for other files, and for the first file only once it is checked again after an import', async () => {
+      const { app, files, inner, post, process, settle } = lazyWorker(true);
+      const [one, two] = [await app.source(alice, 'src/one.txt'), await app.source(alice, 'src/two.txt')];
+      await process(one.fileId, true);
+      await settle();
+      const before = app.generated().length;
+      const input = (ids: typeof one, storageKey: string) => ({ ...ids, storageKey, mimeType: 'text/plain', size: 3, fileName: 'source.bin' });
+      await post(() => inner.triggerProcessing(input(two, 'src/two.txt'), alice));
+      await settle();
+      expect(app.generated()).toHaveLength(before + 2);
+
+      await app.deleteFile(alice, one);
+      await app.source(alice, 'src/one.txt');
+      const again = () => post(() => inner.triggerProcessing(input(one, 'src/one.txt'), alice));
+      await expect(again()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+      expect(await post(() => files.canReadFile(one.fileId, alice))).toBe(true);
+      expect(await again()).toEqual({ enqueued: false });
+    });
+  });
+
+  describe('methods a host replaces on the service itself', () => {
+    const input = (ids: { fileId: string; versionId: string }) => ({ ...ids, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin' });
+
+    it.each([false, true])('calls a replaced getter and trigger on the process route, also after a first request (force: %s)', async (force) => {
+      const { app, inner } = wrappedService('passes both arguments on', true);
+      const source = await app.source(alice, 'src/one.txt');
+      const process = () => createProcessingRoutes({ service: inner, auth: { resolveSession: async () => alice } })
+        .triggerProcessing(new Request('https://files.example.test/process', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force }),
+        }), source.fileId);
+      expect((await process()).status).toBe(200);
+      expect(app.jobs).toHaveLength(1);
+
+      const trigger = vi.spyOn(inner, 'triggerProcessing');
+      expect((await process()).status).toBe(200);
+      expect(trigger).toHaveBeenCalledTimes(1);
+      expect(app.jobs).toHaveLength(2);
+
+      const getter = vi.spyOn(inner, force ? 'getWritableVersionForFile' : 'getReadableVersionForFile');
+      trigger.mockRestore();
+      getter.mockRejectedValue(forbidden());
+      expect((await process()).status).toBe(403);
+      expect(getter).toHaveBeenCalledTimes(1);
+      expect(app.jobs).toHaveLength(2);
+    });
+
+    it('calls a replaced trigger for an upload', async () => {
+      const { app, inner } = wrappedService('passes both arguments on', true);
+      const source = await app.source(alice, 'src/one.txt');
+      const mark = await markOf(app.database, source.versionId);
+      const trigger = vi.spyOn(inner, 'triggerProcessing');
+      await triggerStoredProcessing(inner, input(source), alice, { file: mark, version: mark });
+      expect(trigger).toHaveBeenCalledTimes(1);
+      expect(app.jobs).toHaveLength(1);
+    });
+
+    it('calls a replaced runProcessing for a trigger, an upload and a backfill without a queue, bound to the file', async () => {
+      const { app, inner, scheduled } = wrappedService('passes both arguments on', false);
+      const source = await app.source(alice, 'src/one.txt');
+      const mark = await markOf(app.database, source.versionId);
+      const run = vi.spyOn(inner, 'runProcessing');
+      await inner.triggerProcessing(input(source), alice);
+      await triggerStoredProcessing(inner, input(source), alice, { file: mark, version: mark });
+      for (const task of scheduled.splice(0)) await task();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(await inner.backfillMissingRenders({ mimeTypes: ['text/plain'] }, alice)).toMatchObject({ triggered: 1 });
+      expect(run).toHaveBeenCalledTimes(3);
+
+      await inner.triggerProcessing(input(source), alice);
+      await app.deleteFile(alice, source);
+      await app.source(bob, 'src/one.txt');
+      for (const task of scheduled.splice(0)) await task();
+      expect(run).toHaveBeenCalledTimes(4);
+      expect(app.generated()).toEqual([]);
+      expect(await app.processing.listArtifactsForFile(source.fileId, bob)).toEqual([]);
+    });
+
+    it('calls a replaced trigger for a backfill with a queue', async () => {
+      const { app, inner } = wrappedService('passes both arguments on', true);
+      await app.source(alice, 'src/one.txt');
+      const trigger = vi.spyOn(inner, 'triggerProcessing');
+      expect(await inner.backfillMissingRenders({ mimeTypes: ['text/plain'] }, alice)).toMatchObject({ triggered: 1 });
+      expect(trigger).toHaveBeenCalledTimes(1);
+      expect(app.jobs).toHaveLength(1);
+    });
+  });
+
+  it.each(['without a queue', 'from a queue'] as const)('reports nothing for a run %s when the read after its processor fails', async (mode) => {
+    let failing = false;
+    const { app, host, seen, scheduled, trigger } = overtaken(proposing('broken', () => { failing = true; return ['out/b.txt']; }));
+    const source = await app.source(alice, 'src/one.txt');
+    const job = mode === 'from a queue' ? await app.enqueue(alice, source) : undefined;
+    failing = false;
+    if (!job) await trigger(source);
+    const findOne = app.database.findOne.bind(app.database);
+    app.database.findOne = (async (params: Parameters<typeof findOne>[0]) => {
+      if (failing && params.model === 'fileVersions') throw new Error('database unavailable');
+      return findOne(params);
+    }) as typeof app.database.findOne;
+    if (job) expect(await host.processJob(job, { attempts: 1, finalAttempt: true })).toEqual({ status: 'failed', errors: ['database unavailable'] });
+    else await scheduled[0]();
+    expect(failing).toBe(true);
+    expect(seen).toEqual([]);
+  });
+
+  it('serves the artifacts of an unmarked file without version rows when a read check is configured', async () => {
+    const { app } = overtaken();
+    const file = { fileId: 'file_host', currentVersionId: 'ver_host', ownerId: 'alice', tenantId: 'tenant-a', visibility: 'private', policy: '', name: 'one.txt', mimeType: 'text/plain', size: 3 };
+    await app.database.create({ model: 'files', data: file, namespace: NAMESPACE });
+    const service = createProcessingService({
+      db: app.database, storage: app.storage, events: createEventEmitter(), namespace: NAMESPACE,
+      processors: [proposing('stamp', () => ['out/a.txt'])], readChecker: { canReadFile: async () => true },
+    });
+    const ids = { fileId: 'file_host', versionId: 'ver_host' };
+    expect(await service.runProcessing({ ...ids, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'one.txt' }, alice))
+      .toEqual({ artifactsCreated: 1, errors: [] });
+    const [artifact] = await service.listArtifactsForFile('file_host', alice);
+    expect(artifact).toMatchObject(ids);
+    await expect(service.getArtifactDownloadUrlForFile('file_host', artifact.artifactId, alice)).resolves.toBeDefined();
+    await expect(service.getArtifactDownloadUrl(artifact.artifactId, alice)).resolves.toBeDefined();
+
+    await app.database.updateMany({ model: 'files', where: [{ field: 'fileId', operator: 'eq', value: 'file_host' }], data: { generationId: 'gen_example' }, namespace: NAMESPACE });
+    expect(await service.listArtifactsForFile('file_host', alice)).toEqual([]);
   });
 
   it('runs for a version FileFn stores no rows for when the wrapper authorizes it', async () => {

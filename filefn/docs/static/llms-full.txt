@@ -4483,7 +4483,20 @@ The operation changes no file, version or original object, and is safe to stop a
 
 With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. To re-run processors that already finished for a version, send `{ "force": true }`: it needs write access to the file, runs every processor again and replaces client-supplied artifacts of the kinds they emit. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
 
-A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out in that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A trigger you send later from your own worker is a call of its own, for the file as it is stored then, so check the file there again.
+A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out in that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A wrapper that rebuilds the trigger and sends it later on its own is not bound to the request: use `deferProcessing(service, input, ctx)`, called while the request is under way. It returns a function that starts exactly that run once, and refuses it with `FILEFN_PROCESSING_NOT_AUTHORIZED` when the file has been replaced. The function works only inside the same process and cannot be serialized or stored; for work that leaves the process, configure FileFn's own queue (`flowFn`).
+
+```ts
+import { deferProcessing } from '@filefn/server';
+
+const service = {
+  ...processing,
+  async triggerProcessing(input, ctx) {
+    const start = deferProcessing(processing, input, ctx);
+    worker.push(start); // your own in-process worker calls start() later
+    return { enqueued: false };
+  },
+};
+```
 
 ## Events
 
@@ -8891,7 +8904,9 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 if (!(await fileFn.services.files.canReadFile(fileId, ctx))) throw new Error('Forbidden');
 ```
 
-Use `canWriteFile` for a forced run. Without it a trigger for a stored file is refused with `409 FILEFN_PROCESSING_NOT_AUTHORIZED`. A processing service you wrote entirely yourself, a version FileFn stores no rows for and a direct call to `triggerProcessing` or `runProcessing` work as before. A trigger you send later from your own worker is such a direct call, for the file as it is stored then, so check the file there again.
+Use `canWriteFile` for a forced run. Without it a trigger for a stored file is refused with `409 FILEFN_PROCESSING_NOT_AUTHORIZED`. A processing service you wrote entirely yourself, a version FileFn stores no rows for and a direct call to `triggerProcessing` or `runProcessing` work as before. The methods you replace on the FileFn service itself are called as before.
+
+**New: `deferProcessing(service, input, ctx)`.** A wrapper that rebuilds a trigger and sends it later on its own is not bound to the request. Call `deferProcessing` while the request is under way instead: it returns a function that starts exactly that run once, from your own worker in the same process, and refuses it with `FILEFN_PROCESSING_NOT_AUTHORIZED` when the file has been replaced. The function cannot be serialized or stored. For work that leaves the process, use FileFn's own queue (`flowFn`).
 
 ## 0.9.0
 
@@ -9396,7 +9411,7 @@ filefn emits seven typed events. Subscribe via `fileFn.events.on(name, listener)
 | --- | --- | --- |
 | `processing.started` | After upload completes; processors begin. | `fileId`, `versionId` |
 | `processing.completed` | After all processors finish. For a queued job it is at least once: a delivery that fails or is evicted after the last processor finished, but before the job recorded its completion, leaves the next delivery to emit it; overlapping deliveries of one job can each emit it; a delivery that finds the completion recorded emits nothing. For a queued job, `artifactsCreated` counts the job's artifacts across its deliveries. Artifacts and run rows are still written once per idempotency key. | `fileId`, `versionId`, `artifactsCreated` |
-| `processing.failed` | A processor threw / returned `success: false`, or its result was refused or could not be stored. Without a queue, a run triggered in the background emits it once with every error, after the run's `processing.completed`, which counts the artifacts that were stored. A run without a queue whose file version is deleted before it finishes emits neither event and publishes no artifact, also when the same object was imported again meanwhile. For a queued job (`createProcessingJobHandler`), only on the final delivery, once the queue's retries are used up, and never for a job whose file version was deleted (a cleanup of that version's output that fails on the final delivery is logged as an error and not retried). | `fileId`, `versionId`, `error?` |
+| `processing.failed` | A processor threw / returned `success: false`, or its result was refused or could not be stored. Without a queue, a run triggered in the background emits it once with every error, after the run's `processing.completed`, which counts the artifacts that were stored. A run without a queue whose file version is deleted before it finishes emits neither event and publishes no artifact, also when the same object was imported again meanwhile. For a queued job (`createProcessingJobHandler`), only on the final delivery, once the queue's retries are used up, and never for a job whose file version was deleted (a cleanup of that version's output that fails on the final delivery is logged as an error and not retried). A job queued without marks by an earlier server for a marked version emits it on its first delivery. Nothing is emitted when FileFn cannot confirm that the version is still stored; that failure is only logged. | `fileId`, `versionId`, `error?` |
 
 ## Common envelope fields
 

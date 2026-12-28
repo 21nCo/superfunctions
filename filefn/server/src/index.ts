@@ -697,6 +697,7 @@ export type {
   FlowFnProvider,
   FlowFnQueue,
 } from './processing/service.js';
+export { deferProcessing } from './processing/service.js';
 export { createProcessingRoutes } from './processing/routes.js';
 export {
   CLIENT_ARTIFACT_KINDS,
