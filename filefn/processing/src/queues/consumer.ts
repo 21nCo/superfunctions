@@ -42,7 +42,10 @@ export interface ProcessingQueueConsumer {
  * the processing container. A redelivered message goes out with its original
  * body and its new attempt number, and the dispatcher authorizes it again. The
  * container recognizes finished work only under the same run key, so
- * `authorizeJob` must approve the same key on every delivery of a job.
+ * `authorizeJob` must approve the same key on every delivery of a job. With
+ * `trustProducer`, each message must carry its own valid `idempotencyKey`:
+ * without one, the container derives a key from its configured processors, and
+ * a delivery after they change runs finished work again.
  *
  * Messages run one at a time, each for up to the dispatcher's `timeoutMs`. Keep
  * the queue's `max_batch_size` small enough for a batch to finish within the
