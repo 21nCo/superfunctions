@@ -91,10 +91,22 @@ A push made with the workflow's `GITHUB_TOKEN` does not start other workflows. A
 
 After the generator changes land on `dev`, prepare the release branch with
 `node scripts/generate-uifn-registry.mjs --write --canvas-metadata`. Commit the
-generated registry files and use the protected signing workflow above. Subsequent
-registry generation carries the canvas digest forward from the existing catalog.
-The same goes for the framework peer ranges taken from the packages. If the catalog
-needs to be recreated after its JSON is lost or unreadable, pass both flags again:
+generated registry files and use the protected signing workflow above. Once a
+catalog contains a canvas metadata digest (`canvasMetadataSha256`), subsequent
+registry generation keeps canvas metadata generation enabled without re-passing
+`--canvas-metadata`, rather than copying the previous digest from the existing
+catalog. On every write, the generator recomputes `canvasMetadataSha256` from
+the current canvas metadata bytes (and `--check` verifies the committed catalog
+against that recomputed digest). When those bytes change, the catalog changes
+with them, so the release workflow must produce a fresh registry signature
+through the protected signing workflow above and rebuild the matching
+`uifn/catalog/dist/canvas-metadata.json` metadata output. The catalog currently
+on `dev` has no `canvasMetadataSha256` digest yet, so this starts with the first
+canvas signing.
+
+Keeping the opt-in enabled from the existing catalog also applies to the
+framework peer ranges taken from the packages. If the catalog needs to be
+recreated after its JSON is lost or unreadable, pass both flags again:
 `node scripts/generate-uifn-registry.mjs --write --canvas-metadata --package-peer-ranges`.
 
 Build the metadata with `npm run build --workspace @uifn/catalog`. Distribute
