@@ -409,7 +409,7 @@ async def issue_session(
 @dataclass
 class _PreparedSession:
     runtime: Any
-    cookie_policy: Any
+    cookie_policy: CookiePolicy
     region_id: Optional[str]
     record: Dict[str, Any]
     session_token: str

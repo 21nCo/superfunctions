@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Email-code sign-in, email verification, password reset for unverified accounts and two-factor completion refuse disabled users with `AUTHFN_SESSION_REVOKED` (401, "User is disabled") after the code matches. The refusal leaves the challenge and any recovery code unused. Disabled users with a verified email can still reset their password. Python social sign-in still accepts disabled users ([AUTH-123](https://linear.app/21n/issue/AUTH-123)).
 
 ### Changed
-- The password and email OTP plugins require a database adapter with `update_many` that performs conditional writes atomically and returns the number of changed rows. AuthFn checks for the method at initialization, including when the password plugin serves password-reset routes without the email OTP plugin.
+- If you use the password, email OTP, or two-factor plugin with a custom database adapter, implement `transaction()` with rollback on error and conditional `update_many` that returns the number of changed rows both on the adapter and inside its transaction.
 
 ## [0.3.1]
 

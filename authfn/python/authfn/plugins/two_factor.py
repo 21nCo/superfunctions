@@ -13,7 +13,12 @@ from urllib.parse import quote
 
 from cryptography.fernet import Fernet
 
-from .._completion import CompletionWrite, lock_completion_user, require_completion_transaction
+from .._completion import (
+    CompletionWrite,
+    lock_completion_user,
+    require_completion_transaction,
+    require_update_many,
+)
 from ..limits import (
     AUTHFN_DATABASE_KEY_MAX_LENGTH,
     AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
@@ -23,7 +28,6 @@ from ..types import (
     AuthFnConfig,
     AuthFnPlugin,
     AuthFnSession,
-    ConfigError,
     NotFoundError,
     SessionRevokedError,
     TwoFactorInvalidCodeError,
@@ -372,7 +376,7 @@ class TwoFactorService:
                 raise SessionRevokedError("User is disabled")
 
             claimed_at = self.plugin_config.now()
-            claimed = await self._update_outcome(
+            claimed = await self._update_if_matches(
                 "two_factor_challenges",
                 challenge_id,
                 [
@@ -382,11 +386,11 @@ class TwoFactorService:
                 {"consumedAt": claimed_at, "updatedAt": claimed_at},
                 database=database,
             )
-            if claimed != "applied":
+            if not claimed:
                 raise TwoFactorInvalidCodeError("Two-factor challenge is invalid or expired")
             if recovery_row is not None:
                 spent = await self._spend_recovery_code(recovery_row["id"], database=database)
-                if spent != "applied":
+                if not spent:
                     raise TwoFactorInvalidCodeError("Two-factor authentication code is invalid")
             session = AuthFnSession.model_validate(
                 {
@@ -468,7 +472,7 @@ class TwoFactorService:
 
     async def _consume_recovery_code(self, enrollment_id: str, code: str) -> bool:
         row = await self._find_unused_recovery_code(enrollment_id, code)
-        return row is not None and await self._spend_recovery_code(row["id"]) == "applied"
+        return row is not None and await self._spend_recovery_code(row["id"])
 
     async def _find_unused_recovery_code(self, enrollment_id: str, code: str) -> Optional[Dict[str, Any]]:
         rows = await self.config.database.find_many(
@@ -482,11 +486,9 @@ class TwoFactorService:
                 return row
         return None
 
-    async def _spend_recovery_code(self, row_id: str, *, database: Any = None) -> str:
-        """Marks a recovery code used only while it is still unused, so two
-        requests (in this kernel or the TypeScript one) cannot both spend it.
-        Returns "applied", "not-applied" (confirmed no-op) or "unknown"."""
-        return await self._update_outcome(
+    async def _spend_recovery_code(self, row_id: str, *, database: Any = None) -> bool:
+        """Confirms a spend only when the unused code matched exactly one row."""
+        return await self._update_if_matches(
             "two_factor_recovery_codes",
             row_id,
             [{"field": "usedAt", "operator": "eq", "value": None}],
@@ -503,23 +505,9 @@ class TwoFactorService:
         row_id: str,
         guards: List[Dict[str, Any]],
         data: Dict[str, Any],
-    ) -> bool:
-        """Updates one row by id while ``guards`` still match, and reports
-        whether this call wrote it."""
-        return await self._update_outcome(model, row_id, guards, data) == "applied"
-
-    async def _update_outcome(
-        self,
-        model: str,
-        row_id: str,
-        guards: List[Dict[str, Any]],
-        data: Dict[str, Any],
         *,
         database: Any = None,
-    ) -> str:
-        """Conditional update through ``update_many``: "applied" for a count of
-        1, "not-applied" for 0 (no row matched), "unknown" for anything else
-        (a count the driver could not report), which may have applied."""
+    ) -> bool:
         if database is None:
             self._require_conditional_writes()
             database = self.config.database
@@ -529,11 +517,7 @@ class TwoFactorService:
             data=data,
             namespace=self.config.namespace,
         )
-        if isinstance(count, bool) or not isinstance(count, int):
-            return "unknown"
-        if count == 0:
-            return "not-applied"
-        return "applied" if count == 1 else "unknown"
+        return type(count) is int and count == 1
 
     def _verify_totp(self, secret: str, code: str) -> bool:
         now = self.plugin_config.now()
@@ -667,8 +651,7 @@ def _validate_two_factor_config(config: AuthFnConfig) -> None:
 def _require_conditional_writes(config: AuthFnConfig) -> None:
     """Two-factor sign-in needs conditional writes (``update_many`` with an
     affected-row count); without them, confirmed users could not sign in."""
-    if not callable(getattr(config.database, "update_many", None)):
-        raise ConfigError("Two-factor needs a database adapter with update_many for conditional writes")
+    require_update_many(config.database, "Two-factor")
 
 
 __all__ = [
