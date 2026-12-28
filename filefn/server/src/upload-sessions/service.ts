@@ -752,8 +752,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     if (session.completionClaim) {
       const { nonce: previousNonce, kind, history, hasPlain } = previous;
       const nonces = [...history];
-      if (isRetake(kind) && kind !== RETAKE_WITH_PLAIN_STITCH && previousNonce) nonces.push(previousNonce);
-      if (session.uploadMode === 'proxy' && session.completionVersionId && hasPlain) {
+      if (isRetake(kind) && previousNonce && !history.includes(previousNonce)) nonces.push(previousNonce);
+      if (session.uploadMode === 'proxy' && hasPlain) {
         claim += ` ${RETAKE_WITH_PLAIN_STITCH} ${[...nonces, nonce].join(',')}`;
       } else {
         claim += nonces.length > 0 ? ` retake ${nonces.join(',')}` : ' retake';
@@ -761,8 +761,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
     let buckets: CompletionStitchBuckets | undefined;
     if (stitchTarget !== undefined) {
+      const plain = previous.buckets?.plain;
       buckets = session.completionClaim
-        ? { nonce, plain: previous.buckets?.plain, retakes: { ...previous.buckets?.retakes, [nonce]: stitchTarget } }
+        ? { nonce, ...(plain && { plain }), retakes: { ...previous.buckets?.retakes, [nonce]: stitchTarget } }
         : { nonce, plain: { nonce, target: stitchTarget } };
     }
     const outcome = await updateSessionIf(
@@ -812,7 +813,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           { field: 'status', operator: 'eq', value: 'completing' },
           { field: 'completionClaim', operator: 'eq', value: claim },
         ],
-        data: { status, ...previous },
+        data: { status, completionClaim: claim, ...previous },
         namespace,
       });
     } catch {
@@ -904,13 +905,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   function claimStitches(session: UploadSession): StitchAttempt[] {
     const { nonce, kind, history, buckets, hasPlain } = stitchClaim(session);
-    if (!nonce) return [];
+    if (session.uploadMode !== 'proxy' || !nonce) return [];
     const retakes = isRetake(kind) ? [nonce, ...history.filter((earlier) => earlier !== nonce)] : history;
     const attempts: StitchAttempt[] = retakes.map((earlier) => ({
       key: stitchKey(session.storageKey, earlier),
       target: buckets?.retakes?.[earlier],
     }));
-    if (hasPlain) attempts.push({ key: session.storageKey, target: buckets?.plain?.target });
+    if (hasPlain) {
+      const plain = buckets?.plain;
+      attempts.push({ key: session.storageKey, target: isRetake(kind) || plain?.nonce === nonce ? plain?.target : undefined });
+    }
     return attempts;
   }
 
@@ -1367,6 +1371,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const publication = recordedPublication(session);
     const attempts = new Map<string, StitchAttempt>();
     const ownsPlainKey = ownsFinalObject(session);
+    // A refused legacy retake can have left a plain object at the policy target.
+    if (ownsPlainKey && session.completionClaim) attempts.set(session.storageKey, { key: session.storageKey });
     if (publication) {
       attempts.set(publication.storageKey, { key: publication.storageKey });
       for (const attempt of unusedStitches(session, publication)) attempts.set(attempt.key, attempt);
@@ -3781,8 +3787,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 const versionId = (mark && session.completionVersionId) || refusedPublication.versionId;
                 await deletePublicationRows(session.fileId, { ...refusedPublication, versionId }, mark);
             }
-            const storageTarget = confirmedTarget(session);
             const proxy = session.uploadMode === 'proxy';
+            // Early refusal admitted the recorded parts before taking a claim.
+            // No rows now means its immediate cleanup confirmed their deletes.
+            const emptyRefusal = proxy && session.status === 'refused' && !isRecordedExpiry(session) &&
+                !session.completionClaim && !refusedPublication && !sessionsWithParts.has(session.uploadSessionId);
+            const storageTarget = emptyRefusal ? undefined : confirmedTarget(session);
             if (storageTarget === undefined && !proxy) {
                 await endKeptSession(session);
                 continue;
@@ -3822,8 +3832,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
             // If a part object or a refused session's final object cannot be
             // deleted, keep the session and its part rows for the next sweep.
-            const emptyRefusal = proxy && session.status === 'refused' && !session.completionClaim &&
-                !refusedPublication && !sessionsWithParts.has(session.uploadSessionId);
             const partsDeleted = emptyRefusal || (isConfirmed(check) && await deleteProxyTempPartObjects(session, check));
             let objectDeleted = session.status === 'refused'
                 ? proxy
