@@ -637,6 +637,16 @@ disconnect or abort after dispatch raises the non-retryable
 `release(true)` and sends no further SQL. Confirmed server rejections retain
 the usual serialization and unique-constraint error mapping.
 
+The adapter clears affected Drizzle cache entries after a confirmed COMMIT.
+If clearing fails, it logs a warning and returns the committed result.
+After `CommitOutcomeUnknownError`, it starts clearing the cache in the
+background and returns the error right away. If PostgreSQL is still
+committing, another reader can put the old value back in the cache.
+Have affected readers bypass the cache until you check the outcome against
+PostgreSQL and clear those entries again. Check the outcome before retrying
+the write. If a confirmed COMMIT was followed by a cache warning, clear the
+affected entries again before serving cached reads.
+
 ### Prisma Adapter
 
 For Prisma ORM:

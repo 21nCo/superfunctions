@@ -57,7 +57,12 @@ export async function withNodePgTransaction<R>(
   const Session: typeof NodePgSession = db.session.constructor;
   const cache: SessionCache | undefined = sessionOptions?.cache;
   const invalidations: CacheInvalidation[] = [];
-  const invalidate = () => Promise.all(invalidations.map(async (entry) => cache!.onMutate(entry)));
+  async function invalidate() {
+    const settled = await Promise.allSettled(invalidations.map(async (entry) => cache!.onMutate(entry)));
+    if (settled.some((result) => result.status === 'rejected')) {
+      console.warn('PostgreSQL transaction cache invalidation failed');
+    }
+  }
 
   async function work(client: PostgresClient): Promise<R> {
     let phase: 'begin' | 'work' | 'end' = 'begin';
@@ -135,13 +140,9 @@ export async function withNodePgTransaction<R>(
   try {
     result = await runPooledTransaction(db.$client, work, controls);
   } catch (error) {
-    if (error instanceof CommitOutcomeUnknownError) await invalidate().catch(() => {});
+    if (error instanceof CommitOutcomeUnknownError) void invalidate();
     throw error;
   }
-  try {
-    await invalidate();
-  } catch (cause) {
-    throw new TransactionError('PostgreSQL committed but Drizzle cache invalidation failed', { cause, retryable: false });
-  }
+  await invalidate();
   return result;
 }
