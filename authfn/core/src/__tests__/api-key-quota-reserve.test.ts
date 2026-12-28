@@ -260,6 +260,7 @@ describe('a reservation call that does not succeed', () => {
     ['a store error', { reserveUsage: async () => { throw new Error('test store down'); } }],
     ['a conflict', { reserveUsage: async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); } }],
     ['no answer', answering(undefined)], ['null', answering(null)], ['an empty object', answering({})],
+    ['a list that looks like a grant', answering(Object.assign([], { reservationId: 'usr_test', granted: true }))],
     ['a refusal without an ID', answering({ granted: false })],
     ['granted as text', answering({ reservationId: 'usr_test', granted: 'true' })], ['granted as a number', answering({ reservationId: 'usr_test', granted: 1 })],
     ['a grant without an ID', answering({ granted: true })], ['a grant with a blank ID', answering({ reservationId: ' ', granted: true })],

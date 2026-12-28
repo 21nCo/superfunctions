@@ -133,14 +133,15 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     if (performance.now() - start >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('The check took too long');
     // Taken before the call, so that BillFn's own expiry is not earlier on the same clock.
     const expiresAt = new Date(Date.now() + AUTHFN_API_KEY_QUOTA_HOLD_SECONDS * 1_000).toISOString();
-    const { granted, reservationId } = await reserve({
+    const reply = await reserve({
       ...payer,
       amount: amount as number,
       // BillFn answers a key it knows with the first reservation, so no two checks may share one.
       idempotencyKey: `authfn:${randomUUID()}`,
       ttlSeconds: AUTHFN_API_KEY_QUOTA_HOLD_SECONDS
     });
-    if (typeof granted !== 'boolean' || !isName(reservationId)) throw new TypeError('Unknown reservation result');
+    const { granted, reservationId } = reply;
+    if (Array.isArray(reply) || typeof granted !== 'boolean' || !isName(reservationId)) throw new TypeError('Unknown reservation result');
     return granted ? { code: 'admitted', reservation: { id: reservationId, expiresAt } } : { code: 'usage_exceeded' };
   };
 }
