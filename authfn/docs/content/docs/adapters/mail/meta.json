@@ -1,4 +1,4 @@
 {
   "title": "Mail",
-  "pages": ["index", "resend", "postmark", "sendgrid", "ses", "custom"]
+  "pages": ["index", "sendfn", "resend", "postmark", "sendgrid", "ses", "custom"]
 }
