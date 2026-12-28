@@ -1,28 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import SwitchNativeLabelHarness from './fixtures/SwitchNativeLabelHarness.svelte';
 import SwitchNameHarness from './fixtures/SwitchNameHarness.svelte';
+import { serverContainer, useSsrHarness } from './ssr-support';
 
-const build = vi.hoisted(() => ({ production: false }));
-vi.mock('esm-env', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('esm-env')>();
-  return { ...actual, get DEV() { return !build.production && actual.DEV; } };
-});
+const { renderSsr, hydrateStrict } = useSsrHarness('/tests/switch-name-ssr-entry.ts', 'renderSwitchNameSsr', SwitchNameHarness);
 
-const warn = vi.fn();
-const development = { mode: 'development', warn } as const;
-
-beforeEach(() => {
-  build.production = false;
-  warn.mockClear();
-  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-});
+afterEach(() => cleanup());
 
 async function settle(): Promise<void> {
   for (let index = 0; index < 8; index += 1) {
@@ -32,24 +17,21 @@ async function settle(): Promise<void> {
 }
 
 async function renderSwitch(props: Record<string, unknown>) {
-  const view = render(SwitchNameHarness, { props: { environment: development, ...props } });
+  const view = render(SwitchNameHarness, { props });
   await settle();
   return view;
 }
 
-function expectNoWarning(): void {
-  expect(warn).not.toHaveBeenCalled();
-  expect(console.warn).not.toHaveBeenCalled();
+function expectNamedByLabel(control: Element): void {
+  expect(screen.getByRole('switch', { name: 'Notify me' })).toBe(control);
+  expect(control.getAttribute('aria-labelledby')).toBe(screen.getByTestId('label').id);
 }
 
 describe('Switch.Control accessible name', () => {
   it.each(['before', 'after'] as const)('is the text of a Switch.Label rendered %s the hidden input', async (label) => {
     await renderSwitch({ label });
-    const control = screen.getByRole('switch', { name: 'Notify me' });
-    const labelPart = screen.getByTestId('label');
-    expect(control.getAttribute('aria-labelledby')).toBe(labelPart.id);
-    expect(labelPart.hasAttribute('for')).toBe(false);
-    expectNoWarning();
+    expectNamedByLabel(screen.getByRole('switch'));
+    expect(screen.getByTestId('label').hasAttribute('for')).toBe(false);
   });
 
   it('still toggles once when the label text is clicked', async () => {
@@ -59,171 +41,124 @@ describe('Switch.Control accessible name', () => {
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
   });
 
-  it('warns once in development mode when nothing names it', async () => {
-    const view = await renderSwitch({});
-    expect(screen.getByRole('switch').hasAttribute('aria-labelledby')).toBe(false);
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({
-      code: 'UIFN_ACCESSIBLE_NAME_MISSING',
-      component: 'Switch',
-      part: 'control',
-    }));
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Switch.Control has no accessible name'));
+  it.each([false, true])('follows a label that mounts and unmounts (custom renderer: %s)', async (customRenderer) => {
+    const view = await renderSwitch({ customRenderer });
+    const control = screen.getByRole('switch');
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
 
     await view.rerender({ label: 'after' });
     await settle();
+    expectNamedByLabel(control);
+
     await view.rerender({ label: undefined });
     await settle();
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it('accepts text from the wrapping label when it labels the switch control', async () => {
-    await renderSwitch({ nativeLabelText: 'Notify me', withHiddenInput: false });
-    const control = screen.getByRole('switch', { name: 'Notify me' });
     expect(control.hasAttribute('aria-labelledby')).toBe(false);
-    expectNoWarning();
   });
 
-  it('accepts text from a native label explicitly associated with the switch', async () => {
-    await renderSwitch({ externalLabelText: 'Notify me' });
-    expect(screen.getByRole('switch', { name: 'Notify me' })).toBeTruthy();
-    expectNoWarning();
+  it.each([
+    ['default', undefined], ['default', 'after'], ['custom', undefined], ['custom', 'after'],
+  ] as const)('is an explicit aria-label (%s control, Switch.Label: %s)', async (kind, label) => {
+    await renderSwitch({ label, ariaLabel: 'Email alerts', customRenderer: kind === 'custom' });
+    expect(screen.getByRole('switch', { name: 'Email alerts' }).hasAttribute('aria-labelledby')).toBe(false);
   });
 
-  it('warns when the wrapping label names the hidden input before the switch control', async () => {
-    await renderSwitch({ nativeLabelText: 'Notify me' });
-    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'UIFN_ACCESSIBLE_NAME_MISSING' }));
-  });
-
-  it('warns when the hidden input mounts later and takes the wrapping label', async () => {
-    const view = await renderSwitch({ nativeLabelText: 'Notify me', withHiddenInput: false });
-    expectNoWarning();
-    view.component.mountHiddenInput();
-    await settle();
-    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it('follows a label that mounts later and warns when it unmounts', async () => {
-    const view = await renderSwitch({ label: 'after' });
-    expectNoWarning();
-    await view.rerender({ label: undefined });
-    await settle();
-    expect(screen.getByRole('switch').hasAttribute('aria-labelledby')).toBe(false);
-    expect(warn).toHaveBeenCalledTimes(1);
-
-    await view.rerender({ label: 'before' });
-    await settle();
-    expect(screen.getByRole('switch', { name: 'Notify me' })).toBeTruthy();
-  });
-
-  it('does not warn when a label mounts in the update that removes the aria-label', async () => {
-    const view = await renderSwitch({ ariaLabel: 'Email alerts' });
-    await view.rerender({ label: 'after', ariaLabel: undefined });
-    await settle();
-    expect(screen.getByRole('switch', { name: 'Notify me' })).toBeTruthy();
-    expectNoWarning();
-
-    await view.rerender({ label: undefined });
-    await settle();
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it('warns when the aria-label is removed and no label mounts', async () => {
-    const view = await renderSwitch({ ariaLabel: 'Email alerts' });
-    await view.rerender({ ariaLabel: undefined });
-    await settle();
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['aria-label', 'aria-labelledby'])('warns when %s is removed from the default control through bind:ref', async (attribute) => {
-    const view = await renderSwitch(attribute === 'aria-label' ? { ariaLabel: 'Email alerts' } : { ariaLabelledby: 'app-heading' });
-    expectNoWarning();
-    view.component.controlElement()!.removeAttribute(attribute);
-    await settle();
-    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'UIFN_ACCESSIBLE_NAME_MISSING' }));
-  });
-
-  it('warns in a development build with no environment prop', async () => {
-    await renderSwitch({ environment: undefined });
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Switch.Control has no accessible name'));
-  });
-
-  it('does not warn when the mode is production', async () => {
-    await renderSwitch({ environment: { mode: 'production', warn } });
-    expect(screen.getByRole('switch').hasAttribute('aria-labelledby')).toBe(false);
-    expectNoWarning();
-  });
-
-  it.each([undefined, development])('keeps production builds silent (environment: %s)', async (environment) => {
-    build.production = true;
-    await renderSwitch({ environment });
-    expectNoWarning();
-  });
-
-  it.each([undefined, 'after'] as const)('is an explicit aria-label (Switch.Label: %s)', async (label) => {
-    await renderSwitch({ label, ariaLabel: 'Email alerts' });
-    const control = screen.getByRole('switch', { name: 'Email alerts' });
-    expect(control.hasAttribute('aria-labelledby')).toBe(false);
-    expectNoWarning();
-  });
-
-  it('treats a blank aria-label as no name', async () => {
-    await renderSwitch({ ariaLabel: ' ' });
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([undefined, 'after'] as const)('keeps an explicit aria-labelledby (Switch.Label: %s)', async (label) => {
-    await renderSwitch({ label, ariaLabelledby: 'app-heading' });
+  it.each([
+    ['default', undefined], ['default', 'after'], ['custom', undefined], ['custom', 'after'],
+  ] as const)('keeps an explicit aria-labelledby (%s control, Switch.Label: %s)', async (kind, label) => {
+    await renderSwitch({ label, ariaLabelledby: 'app-heading', customRenderer: kind === 'custom' });
     expect(screen.getByRole('switch').getAttribute('aria-labelledby')).toBe('app-heading');
-    expectNoWarning();
   });
 
-  it('accepts a name a custom renderer writes on the element', async () => {
-    await renderSwitch({ customRenderer: true, ariaLabel: 'Email alerts' });
-    expect(screen.getByRole('switch', { name: 'Email alerts' })).toBeTruthy();
-    expectNoWarning();
-  });
-
-  it('warns once when a custom renderer removes its only name', async () => {
-    const view = await renderSwitch({ customRenderer: true, ariaLabel: 'Email alerts' });
-    expectNoWarning();
-
-    await view.rerender({ ariaLabel: undefined });
-    await settle();
-    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'UIFN_ACCESSIBLE_NAME_MISSING' }));
-
-    await view.rerender({ ariaLabel: 'Account alerts' });
-    await view.rerender({ ariaLabel: undefined });
-    await settle();
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it('uses the rendered label only while a custom renderer supplies no explicit name', async () => {
-    const view = await renderSwitch({ customRenderer: true, label: 'after', ariaLabel: 'Email alerts' });
+  it.each([false, true])('returns to the label while the app gives no name (custom renderer: %s)', async (customRenderer) => {
+    const view = await renderSwitch({ customRenderer, label: 'after', ariaLabel: 'Email alerts' });
     const control = screen.getByRole('switch', { name: 'Email alerts' });
-    expect(control.hasAttribute('aria-labelledby')).toBe(false);
 
     await view.rerender({ ariaLabel: ' ' });
     await settle();
-    expect(screen.getByRole('switch', { name: 'Notify me' })).toBe(control);
-    expect(control.getAttribute('aria-labelledby')).toBe(screen.getByTestId('label').id);
+    expectNamedByLabel(control);
 
-    await view.rerender({ ariaLabel: 'Account alerts' });
+    await view.rerender({ ariaLabel: undefined, ariaLabelledby: 'app-heading' });
     await settle();
-    expect(screen.getByRole('switch', { name: 'Account alerts' })).toBe(control);
-    expect(control.hasAttribute('aria-labelledby')).toBe(false);
-    expectNoWarning();
+    expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
+
+    await view.rerender({ ariaLabelledby: undefined });
+    await settle();
+    expectNamedByLabel(control);
   });
 
-  it('preserves the label reference a custom renderer writes on the element', async () => {
-    await renderSwitch({ customRenderer: true, label: 'after', ariaLabelledby: 'custom-heading' });
-    const control = screen.getByRole('switch');
-    expect(control.getAttribute('aria-labelledby')).toBe('custom-heading');
-    expectNoWarning();
+  it('keeps an aria-labelledby prop equal to the generated one beside an aria-label', async () => {
+    const view = await renderSwitch({ label: 'after' });
+    const labelId = screen.getByTestId('label').id;
+    await view.rerender({ ariaLabel: 'Email alerts', ariaLabelledby: labelId });
+    await settle();
+    expect(screen.getByRole('switch').getAttribute('aria-labelledby')).toBe(labelId);
+  });
+});
+
+describe('a name written on the default control through bind:ref', () => {
+  it('wins as aria-label, also after a toggle, and the label returns when it is removed', async () => {
+    const view = await renderSwitch({ label: 'after' });
+    const control = view.component.controlElement()!;
+    control.setAttribute('aria-label', 'Email alerts');
+    await settle();
+    expect(screen.getByRole('switch', { name: 'Email alerts' })).toBe(control);
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+
+    await fireEvent.click(control);
+    await settle();
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('switch', { name: 'Email alerts' })).toBe(control);
+
+    control.removeAttribute('aria-label');
+    await settle();
+    expectNamedByLabel(control);
+  });
+
+  it('wins as aria-labelledby, also after a toggle, and the label returns when it is removed', async () => {
+    const view = await renderSwitch({ label: 'after' });
+    const control = view.component.controlElement()!;
+    control.setAttribute('aria-labelledby', 'app-heading');
+    await settle();
+    await fireEvent.click(control);
+    await settle();
+    expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
+
+    control.removeAttribute('aria-labelledby');
+    await settle();
+    expectNamedByLabel(control);
+  });
+
+  it.each([
+    ['aria-label', { ariaLabel: 'Email alerts' }],
+    ['aria-labelledby', { ariaLabelledby: 'app-heading' }],
+  ])('gives way to the label when the %s passed to the part is removed there', async (attribute, props) => {
+    const view = await renderSwitch({ label: 'after', ...props });
+    const control = view.component.controlElement()!;
+    control.removeAttribute(attribute);
+    await settle();
+    expectNamedByLabel(control);
+  });
+});
+
+describe('Switch.Control across server rendering and hydration', () => {
+  it.each(['after', undefined] as const)('adopts the generated reference from the server (Switch.Label: %s)', async (label) => {
+    const container = serverContainer(renderSsr({ label }));
+    const control = container.querySelector('[role="switch"]')!;
+    // The server cannot know whether a later child renders the label.
+    expect(control.getAttribute('aria-labelledby')).toBeTruthy();
+
+    const { app, assertQuiet } = hydrateStrict(container, { label });
+    await settle();
+    assertQuiet();
+    expect((app as { controlElement(): Element }).controlElement()).toBe(control);
+    if (!label) {
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+      return;
+    }
+    expectNamedByLabel(control);
+    control.setAttribute('aria-label', 'Email alerts');
+    await settle();
+    expect(screen.getByRole('switch', { name: 'Email alerts' }).hasAttribute('aria-labelledby')).toBe(false);
   });
 });
 

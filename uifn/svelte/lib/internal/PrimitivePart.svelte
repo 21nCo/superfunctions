@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { DEV } from 'esm-env';
   import { getContext, onDestroy, untrack } from 'svelte';
   import { resolveUIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
   import PrimitiveElement from './PrimitiveElement.svelte';
@@ -115,85 +114,71 @@
     // A read-only control can still be ticked until the scripts load; that is not an edit.
     bridge.getSnapshot().state.readOnly ? undefined : earlyEditReader(node)
   )));
+  // Switch only: the label names the control through `aria-labelledby`, and a label the app renders itself
+  // points at the control through `for`. An attribute the app gives the part or writes on the element wins, so
+  // the generated one is set on the element, and only while the app has none there.
   const isSwitchControl = initialDefinition.name === 'Switch' && initialPart === 'control';
   const isSwitchLabel = initialDefinition.name === 'Switch' && initialPart === 'label';
-  // The id reference a snippet's element gets only while the app writes none itself: the label's id
-  // on the control, and the control's id on the label, so that a native label toggles the switch.
-  const attribute = isSwitchLabel ? 'for' : 'aria-labelledby';
-  function referenceOf(params: UIFnPartProps): unknown {
-    return isSwitchLabel ? params.attributes?.for : params.aria?.labelledby;
-  }
-  function generatedReference(params: UIFnPartProps): string | null {
-    const reference = referenceOf(params);
-    if (isSwitchLabel) return reference == null ? bridge!.getPartId('control') ?? null : null;
-    return userProps.aria?.labelledby == null && typeof reference === 'string' ? reference : null;
-  }
-  // Only the control's projection carries its generated reference; the default label span shows none.
+  const referenceAttribute = isSwitchLabel ? 'for' : 'aria-labelledby';
+  const generatedReferenceSource = {};
+  onDestroy(() => bridge.releaseIdReferenceSource(generatedReferenceSource));
+  const ownReference = $derived((isSwitchLabel ? userProps.attributes?.for : userProps.aria?.labelledby) ?? null);
+  const generatedReference = $derived.by((): string | null => {
+    epoch;
+    if (!isSwitchControl && !isSwitchLabel) return null;
+    // Projected without the app's props, so it is known while an app's name hides it.
+    const control = bridge.getPartProps('control', undefined, {}, generatedReferenceSource);
+    const reference = isSwitchLabel ? control.id : control.aria?.labelledby;
+    return typeof reference === 'string' ? reference : null;
+  });
   function withoutGeneratedReference(params: UIFnPartProps): UIFnPartProps {
-    if (isSwitchLabel || generatedReference(params) === null) return params;
+    if (!isSwitchControl || ownReference !== null) return params;
     return { ...params, aria: { ...params.aria, labelledby: undefined } };
   }
-  function renderedProps(): Record<string, unknown> {
-    if (isSwitchControl) return toSvelteSpreadProps(withoutGeneratedReference(partProps));
-    const reference = isSwitchLabel ? generatedReference(partProps) : null;
-    return reference === null ? spreadProps : { ...spreadProps, for: reference };
-  }
-  function watchReferences(node: HTMLElement, onChange?: () => void): MutationObserver {
-    const observer = new MutationObserver(() => {
-      onChange?.();
-      bridge!.scheduleNameCheck(initialPart);
-    });
-    observer.observe(node, { attributes: true, attributeFilter: ['aria-label', attribute] });
-    return observer;
-  }
-  // The app can change a name attribute on the element itself, through `bind:ref`. Only the development warning needs to know.
-  const defaultAction = isSwitchControl && DEV ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
-    const inner = action(node, initial);
-    const observer = watchReferences(node);
-    return {
-      update: inner.update,
-      destroy() {
-        observer.disconnect();
-        inner.destroy();
-      },
-    };
-  } : action;
-  // The snippet owns these attributes. Apply the fallback only after its node exists.
-  const renderAction = isSwitchControl || isSwitchLabel ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
-    let fallback = untrack(() => generatedReference(initial));
-    let applied: string | null = null;
+  const referenceAction = isSwitchControl || isSwitchLabel ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
+    const readOwn = () => untrack(() => ownReference);
+    const readGenerated = () => untrack(() => generatedReference);
+    // Without a snippet or a name of the app's, only the server output can have set it already.
+    let applied = untrack(() => !render) && readOwn() === null ? node.getAttribute(referenceAttribute) : null;
     const sync = () => {
-      const current = node.getAttribute(attribute);
+      const current = node.getAttribute(referenceAttribute);
       if (current !== null && current !== applied) {
         applied = null;
         return;
       }
-      const next = isSwitchControl && node.getAttribute('aria-label')?.trim() ? null : fallback;
+      const next = isSwitchControl && node.getAttribute('aria-label')?.trim() ? null : readGenerated();
       if (next !== current) {
-        if (next === null) node.removeAttribute(attribute);
-        else node.setAttribute(attribute, next);
+        if (next === null) node.removeAttribute(referenceAttribute);
+        else node.setAttribute(referenceAttribute, next);
       }
       applied = next;
     };
     const inner = action(node, untrack(() => withoutGeneratedReference(initial)));
-    // The snippet can update its attributes without changing the part's projection.
-    const observer = watchReferences(node, sync);
+    // The app can change these attributes on the element, in its snippet or through `bind:ref`.
+    const observer = new MutationObserver(sync);
+    observer.observe(node, { attributes: true, attributeFilter: ['aria-label', referenceAttribute] });
     sync();
     return {
       update(params: UIFnPartProps = {}) {
-        fallback = untrack(() => generatedReference(params));
-        if (applied !== null && referenceOf(params) === applied && fallback === null) applied = null;
+        // From here on the attribute is the app's, also when it equals the generated one.
+        if (readOwn() !== null) applied = null;
         inner.update(untrack(() => withoutGeneratedReference(params)));
         sync();
       },
       destroy() {
         observer.disconnect();
-        fallback = null;
-        sync();
         inner.destroy();
       },
     };
   } : action;
+  // The server runs no action, so the default control's output keeps the generated reference there.
+  const defaultSpreadProps = $derived(isSwitchControl && typeof globalThis.document !== 'undefined'
+    ? toSvelteSpreadProps(withoutGeneratedReference(partProps))
+    : spreadProps);
+  function renderedProps(): Record<string, unknown> {
+    if (isSwitchControl) return toSvelteSpreadProps(withoutGeneratedReference(partProps));
+    return isSwitchLabel && ownReference === null ? { ...spreadProps, for: generatedReference } : spreadProps;
+  }
   $effect(() => {
     const nextValue = many ? value : undefined;
     const nextContainer = initialPart === 'portal' ? container : undefined;
@@ -212,7 +197,7 @@
     epoch;
     return {
       props: renderedProps(),
-      action: renderAction,
+      action: referenceAction,
       actionParams: partProps,
       state: bridge.getSnapshot().state,
       actions: bridge.getActions(),
@@ -237,7 +222,7 @@
 {#if render}
   {@render render(payload)}
 {:else}
-  <PrimitiveElement {element} {spreadProps} action={defaultAction} actionParams={partProps} bind:ref>
+  <PrimitiveElement {element} spreadProps={defaultSpreadProps} action={isSwitchControl ? referenceAction : action} actionParams={partProps} bind:ref>
     {@render children?.()}
     <!-- Svelte drops the whitespace here inside a component, and inline layout such as table columns depends on it. -->
     {' '}
