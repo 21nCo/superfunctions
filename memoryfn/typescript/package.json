@@ -46,10 +46,10 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@superfunctions/db": "0.4.4",
     "drizzle-orm": "^0.45.1",
+    "langfn": "0.3.0",
     "postgres": "^3.4.8",
     "zod": "^3.22.4",
-    "zod-to-json-schema": "^3.22.4",
-    "openai": "^4.0.0"
+    "zod-to-json-schema": "^3.22.4"
   },
   "peerDependencies": {
     "@superfunctions/auth": "0.2.1"

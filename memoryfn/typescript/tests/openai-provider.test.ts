@@ -1,20 +1,39 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const { createCompletion, createEmbedding } = vi.hoisted(() => ({
-  createCompletion: vi.fn(),
-  createEmbedding: vi.fn(),
-}));
-
-vi.mock('openai', () => ({
-  default: class {
-    chat = { completions: { create: createCompletion } };
-    embeddings = { create: createEmbedding };
-  },
-}));
-
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProviderError } from 'langfn';
 import { OpenAILLM } from '../src/providers/llm/openai';
 import { OpenAIEmbedder, OPENAI_EMBEDDING_REQUEST_TOKENS } from '../src/providers/embed/openai';
-import { MemoryFn, MemoryStorageAdapter } from '../src';
+import { memoryfn, MemoryFn, MemoryStorageAdapter } from '../src';
+
+const createCompletion = vi.fn();
+const createEmbedding = vi.fn();
+const openAIEnv = {
+  OPENAI_BASE_URL: 'https://test-openai.example/v1/',
+  OPENAI_ORG_ID: 'test-organization',
+  OPENAI_PROJECT_ID: 'test-project',
+};
+const fetchProvider = vi.fn<typeof fetch>(async (input, init) => {
+  const path = new URL(String(input)).pathname;
+  const body = JSON.parse(String(init?.body));
+  let answer: unknown;
+  switch (path) {
+    case '/v1/chat/completions': answer = await createCompletion(body); break;
+    case '/v1/embeddings': answer = await createEmbedding(body); break;
+    default: throw new ProviderError(`Unexpected OpenAI route: ${path}`);
+  }
+  return answer instanceof Response ? answer : Response.json(answer);
+});
+
+beforeEach(() => {
+  for (const name of Object.keys(openAIEnv)) vi.stubEnv(name, undefined);
+  fetchProvider.mockClear();
+  vi.stubGlobal('fetch', fetchProvider);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe('OpenAILLM structured output', () => {
   beforeEach(() => {
@@ -94,7 +113,7 @@ describe('OpenAIEmbedder request token budget', () => {
     // 400 sections of about 1,000 bytes: about 400 KB, inside the 1 MiB body cap but over one request's budget.
     const content = Array.from({ length: 400 }, (_, index) => `# Section ${index}\n\n${'w'.repeat(1_000)}`).join('\n\n');
     createEmbedding.mockReset();
-    createEmbedding.mockImplementationOnce(answer()).mockRejectedValueOnce(new Error('provider down'));
+    createEmbedding.mockImplementationOnce(answer()).mockRejectedValueOnce(new ProviderError('provider down'));
     await expect(memory.upsertDocument({ ...scope, content })).rejects.toThrow('provider down');
     expect(await storage.getSourceState(scope)).toEqual({ contentHash: first.contentHash, chunkCount: 1 });
     createEmbedding.mockReset();
@@ -105,5 +124,88 @@ describe('OpenAIEmbedder request token budget', () => {
     expect(createEmbedding.mock.calls.flatMap(([request]) => request.input)).toEqual(result.memories.map(chunk => chunk.content));
     // Each [1, n] is stored as embedded, so n is the ratio of its components.
     expect(result.memories.map(chunk => Math.round(chunk.embedding![1] / chunk.embedding![0]))).toEqual(Array.from({ length: 400 }, (_, index) => index + 1));
+  });
+});
+
+describe('memoryfn OpenAI settings', () => {
+  const scope = { tenantId: 'tenant-a', containerTags: ['docs'] };
+  const embedding = { data: [{ index: 0, embedding: [0.6, 0.8] }] };
+
+  function memoryWithOpenAI() {
+    return memoryfn({
+      storage: { kind: 'memory' },
+      embedder: { provider: 'openai', apiKey: 'test-embedding-key', model: 'text-embedding-3-large', dims: 2 },
+      llm: { provider: 'openai', apiKey: 'test-chat-key', model: 'gpt-4o', temperature: 0.25, maxTokens: 512 },
+    });
+  }
+
+  beforeEach(() => {
+    createEmbedding.mockReset().mockResolvedValue(embedding);
+    createCompletion.mockReset();
+  });
+
+  it('sends the configured models, output options and environment to the original endpoints', async () => {
+    for (const [name, value] of Object.entries(openAIEnv)) vi.stubEnv(name, value);
+    const memory = memoryWithOpenAI();
+    const fact = { content: 'A test fact.', type: 'conversational', confidence: 1, tags: [] };
+    createCompletion.mockResolvedValue({ choices: [{ message: { content: JSON.stringify({ facts: [fact] }) } }] });
+
+    expect(fetchProvider).not.toHaveBeenCalled();
+    const result = await memory.add({ ...scope, content: 'Extract a fact.' });
+    expect(result.memories).toMatchObject([{ content: fact.content, embedding: [0.6, 0.8] }]);
+    expect(createCompletion).toHaveBeenCalledWith({
+      model: 'gpt-4o',
+      messages: [
+        { role: 'system', content: 'You are a helpful assistant that outputs JSON.' },
+        { role: 'user', content: expect.stringContaining('Extract a fact.') },
+      ],
+      temperature: 0.25,
+      max_tokens: 512,
+      response_format: { type: 'json_object' },
+    });
+    expect(createEmbedding).toHaveBeenCalledWith({ model: 'text-embedding-3-large', input: [fact.content], dimensions: 2 });
+    expect(fetchProvider.mock.calls.map(([url, init]) => {
+      const headers = new Headers(init?.headers);
+      return [url, headers.get('openai-organization'), headers.get('openai-project'), headers.get('authorization')];
+    })).toEqual([
+      ['https://test-openai.example/v1/chat/completions', 'test-organization', 'test-project', 'Bearer test-chat-key'],
+      ['https://test-openai.example/v1/embeddings', 'test-organization', 'test-project', 'Bearer test-embedding-key'],
+    ]);
+  });
+
+  it.each([408, 409, 429, 500])('retries HTTP %i and uses the next successful response', async (status) => {
+    createEmbedding.mockResolvedValueOnce(Response.json({}, { status }));
+    vi.useFakeTimers();
+    const result = memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
+    const check = expect(result).resolves.toBeDefined();
+    await vi.waitFor(() => expect(createEmbedding).toHaveBeenCalledTimes(2));
+    await check;
+  });
+
+  it.each([[500, 3], [400, 1]])('preserves HTTP %i after %i attempt(s)', async (status, attempts) => {
+    createCompletion.mockImplementation(() => Response.json({}, { status }));
+    vi.useFakeTimers();
+    const result = memoryWithOpenAI().add({ ...scope, content: 'Extract a fact.' });
+    const check = expect(result).rejects.toBeInstanceOf(ProviderError);
+    const statusCheck = expect(result).rejects.toMatchObject({ status });
+    await vi.waitFor(() => expect(createCompletion).toHaveBeenCalledTimes(attempts), { timeout: 3_000 });
+    await Promise.all([check, statusCheck]);
+    expect(createCompletion).toHaveBeenCalledTimes(attempts);
+  });
+
+  it('retries a connection failure and a ten-minute timeout', async () => {
+    fetchProvider.mockRejectedValueOnce(new TypeError('fetch failed'));
+    fetchProvider.mockImplementationOnce(async (_url, init) => new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    }));
+    vi.useFakeTimers();
+    const result = memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
+    const check = expect(result).resolves.toBeDefined();
+    await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(598_000);
+    expect(fetchProvider).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await check;
+    expect(fetchProvider).toHaveBeenCalledTimes(3);
   });
 });

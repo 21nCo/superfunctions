@@ -1,44 +1,38 @@
-import OpenAI from 'openai';
-import { LLMProvider } from '../types';
+import type { Message } from 'langfn';
+import type { OpenAIConfig } from 'langfn/models';
+import { openAIRequestOptions, requestOpenAI } from '../langfn';
+import type { LLMProvider } from '../types';
 
 export class OpenAILLM implements LLMProvider {
-  private client: OpenAI;
-  private model: string;
-  private temperature: number;
-  private maxTokens?: number;
+  private readonly options: OpenAIConfig;
 
   constructor(config: { apiKey: string; model?: string; temperature?: number; maxTokens?: number }) {
-    this.client = new OpenAI({ apiKey: config.apiKey });
-    this.model = config.model || 'gpt-4o-mini';
-    this.temperature = config.temperature || 0;
-    this.maxTokens = config.maxTokens;
+    this.options = {
+      ...openAIRequestOptions(config.apiKey),
+      model: config.model || 'gpt-4o-mini',
+      temperature: config.temperature || 0,
+      maxTokens: config.maxTokens,
+    };
+  }
+
+  private async chat(messages: Message[], responseFormat?: OpenAIConfig['responseFormat']): Promise<string> {
+    const { OpenAIChatModel } = await import('langfn/models');
+    const model = new OpenAIChatModel({ ...this.options, responseFormat });
+    const response = await requestOpenAI(() => model.chat({ messages }));
+    return response.message.content;
   }
 
   async generate(prompt: string): Promise<string> {
-    const response = await this.client.chat.completions.create({
-      model: this.model,
-      messages: [{ role: 'user', content: prompt }],
-      temperature: this.temperature,
-      max_tokens: this.maxTokens,
-    });
-    return response.choices[0].message.content || '';
+    return (await this.chat([{ role: 'user', content: prompt }])) || '';
   }
 
   async generateJSON<T>(prompt: string, schema?: any): Promise<T> {
-    const response = await this.client.chat.completions.create({
-      model: this.model,
-      messages: [
-        { role: 'system', content: 'You are a helpful assistant that outputs JSON.' },
-        { role: 'user', content: prompt }
-      ],
-      temperature: this.temperature,
-      max_tokens: this.maxTokens,
-      response_format: schema
-        ? { type: 'json_schema', json_schema: { name: 'memoryfn_output', strict: true, schema } }
-        : { type: 'json_object' }
-    });
-
-    const content = response.choices[0].message.content || '{}';
-    return JSON.parse(content) as T;
+    const content = await this.chat([
+      { role: 'system', content: 'You are a helpful assistant that outputs JSON.' },
+      { role: 'user', content: prompt },
+    ], schema
+      ? { type: 'json_schema', name: 'memoryfn_output', strict: true, schema }
+      : { type: 'json_object' });
+    return JSON.parse(content || '{}') as T;
   }
 }
