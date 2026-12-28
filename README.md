@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.21n.org/superfunctions/social/v1/github/banner-dark.png">
+  <img src="https://cdn.21n.org/superfunctions/social/v1/github/banner-light.png" alt="Superfunctions: The self-hosted super stack" width="100%">
+</picture>
+
 <div align="center">
   <h1>Super functions</h1>
   <p>Self deployed super stack for building modern software.</p>
@@ -30,6 +35,9 @@
 | --- | --- | --- |
 | authFn | beta | Drop-in authentication and user management. Social logins, magic links, session handling, AI agent authentication and more.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@authfn/client) · [PyPI](https://pypi.org/project/authfn/) |
 | billFn | beta | Complete billing infrastructure. Subscriptions, one-time payments, usage-based billing, analytics, store integrations and invoicing.<br><br>**Packages:** [npm](https://www.npmjs.com/package/billfn) |
+| secFn | alpha | Store encrypted application secrets and give trusted services scoped access. |
+| langFn | alpha | Build LLM workflows in TypeScript and Python with model calls, tools, orchestration and evaluation. |
+| memoryFn | alpha | Store, retrieve, revise and forget scoped memories for agents and applications. |
 | [mcpFn](./mcpfn/README.md) | beta | Build and regression-test MCP servers with protocol contracts, OAuth/API-key testkits, Playwright auth fixtures, host profiles, official conformance, and safe DataFn exposure.<br><br>**Packages:** `@mcpfn/core` · `@mcpfn/auth` · `@mcpfn/testing` · `@mcpfn/datafn` · `@mcpfn/cli` |
 | [reviewFn](./reviewfn/README.md) | beta | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
 | plugFn | alpha | Universal API integration SDK. Connect to third-party services with a standardized interface and automatic auth handling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/plugfn) |
@@ -41,6 +49,7 @@
 
 | Function | Status | Description |
 | --- | --- | --- |
+| mdFn | alpha | Build Markdown-native editors with structured authoring state. |
 | [uiFn](./uifn) | beta | Reusable frontend component primitives, themes, framework adapters, catalogs, registry delivery, and design-system tooling.<br><br>**Packages:** `@uifn/*` |
 | [iconFn](./iconfn/README.md) | beta | Typed icon components, SVG files or a sprite, generated at build time from installed Iconify sets.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@iconfn/cli) |
 
@@ -53,6 +62,9 @@
 | [apiFn](./apifn) | beta | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
 | [devFn](./devfn/README.md) | stable | Runs each worktree's local stack on its own ports and URLs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@devfn/cli) |
 | [probeFn](./probefn/README.md) | beta | Browser evidence for coding agents and people: drive local web apps, inspect what happens at runtime, and detect visual regressions.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@probefn/cli) |
+| cliFn | alpha | Build Node.js CLIs with structured output, shell completion and update notices. |
+| catchFn | alpha | Collect console, network and error evidence in browsers and Node, with redaction. |
+| watchFn | alpha | Ingest, store and query development telemetry events. |
 | logFn | beta | Structured logs for browser and server, with redaction and sampling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@logfn/core) · [PyPI](https://pypi.org/project/logfn/) |
 
 
@@ -140,8 +152,8 @@ channels fail rather than overwriting stable installations. The workflow removes
 existing stable `latest`. For an already-published prerelease, dispatch its
 immutable release tag with `channel_only=true`: this verifies registry identity
 and reconciles tags without installing, packing or republishing the artifact.
-`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, and `@uifn/shell-svelte` use the experimental lane. Packages publish through
-npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
+`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, `@uifn/shell-svelte`, and `@uifn/design` use the experimental lane.
+Packages publish through npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
 the artifact without `id-token` permission; a separate `publish` job downloads
 that exact tarball and runs `npm publish` with npm 11.21.0 and `id-token: write`.
 Every published package has a GitHub Actions trusted publisher on npm with
@@ -318,8 +330,8 @@ change.
 
 ### Python libraries
 
-`.github/workflows/publish-python.yml` releases these 12 projects independently:
-`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `plugfn`, `searchfn`, `sendfn`,
+`.github/workflows/publish-python.yml` releases these 13 projects independently:
+`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `logfn`, `plugfn`, `searchfn`, `sendfn`,
 `superfunctions-core`, `superfunctions-fastapi`, `superfunctions-flask` and
 `superfunctions-sqlalchemy`. Tags use `python-<project>-v<exact-pyproject-version>`
 and cannot trigger npm publication. Versions must be canonical PEP 440 stable
@@ -387,7 +399,7 @@ that adapter against the core wheel. Only tests/configuration and BillFn's
 SDK sources and sibling core sources are never copied.
 
 **External prerequisite: PyPI trusted publishing must be configured, not
-assumed.** For each of the 12 project names above, add a GitHub trusted publisher
+assumed.** For each of the 13 project names above, add a GitHub trusted publisher
 (or a pending publisher for a new project) in PyPI with owner `21nCo`,
 repository `superfunctions`, workflow filename `publish-python.yml` and
 environment name `pypi`. A publisher registered before the repository was renamed

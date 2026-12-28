@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.46
+
+- Release version alignment with the touch text size of fields.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls.
+- Select, Combobox and RadioGroup keep a value that the app supplies together with new `items`, also when the old choice is no longer in the list.
+
+## 0.0.44
+
+- Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.
+
 ## 0.0.43
 
 - Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and a toast added through `actions.add` is left alone when its id was never in the list. A removed toast that was still queued is dismissed the same way, without being shown.

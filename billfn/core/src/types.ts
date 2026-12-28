@@ -69,6 +69,9 @@ export interface BillingAccountResolver {
   } | null>;
 }
 
+/** When a usage limit refills: `calendar_month` is the first of each month, 00:00 UTC. */
+export type BillFnLimitRefill = 'calendar_month';
+
 export interface BillFnPlanDefinition {
   productKey: string;
   planKey: string;
@@ -78,6 +81,8 @@ export interface BillFnPlanDefinition {
   description?: string;
   features: Record<string, boolean>;
   limits: Record<string, number>;
+  /** Limits that refill, by resource. A limit that is not listed never refills. */
+  limitRefills?: Record<string, BillFnLimitRefill>;
   metadata?: Record<string, unknown>;
   prices: BillFnPriceDefinition[];
 }
@@ -148,6 +153,19 @@ export interface BillFnSubscription {
   lifecycleEventIds?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** A server-side account subscription or purchase, without provider references or raw metadata. */
+export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
+  'id' | 'planKey' | 'priceId' | 'provider' | 'status' | 'autoRenew' |
+  'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAt' | 'canceledAt' | 'createdAt'
+> {
+  /** The sold kind, when known. Older rows may need the corresponding catalog price. */
+  priceKind?: BillingPriceKind;
+  /** The current catalog price's interval, when the price is still configured. */
+  interval?: BillingInterval;
+  /** When BillFn first stored a one-time purchase as paid, when known. A subscription has none. */
+  purchasedAt?: string;
 }
 
 export interface BillFnCheckoutSession {
@@ -244,6 +262,8 @@ export interface BillFnUsageMeter {
   resource: string;
   current: number;
   reserved?: number | null;
+  /** Start of the period `current` belongs to. Unset while the limit never refilled. */
+  periodStart?: string | null;
   updatedAt: string;
 }
 
@@ -270,7 +290,52 @@ export interface BillFnReserveUsageInput extends BillFnRecordUsageInput {
 
 export interface BillFnUsageReservationResult {
   reservationId: string;
+  /** True only while the reservation is `active`: its units are held for this idempotency key. */
   granted: boolean;
+  state: BillFnUsageReservationState;
+  /** The units reserved, or asked for when `denied`. They are held only while `active`. */
+  amount: number;
+  /** When the hold ends unless it is committed or released before. */
+  expiresAt: string;
+  /**
+   * False when this call made the reservation, true when it found it. At most one call gets false for a
+   * reservation. The call that made it can get true when the database adapter does not report whether a write applied.
+   */
+  repeated: boolean;
+}
+
+/** `released`, `expired` and `denied` ended without being counted: the same idempotency key can reserve again. */
+export type BillFnUsageReservationState = 'active' | 'committed' | 'released' | 'expired' | 'denied';
+
+/** `details.reason` of a `BILLFN_CONFLICT` from a usage call. After `concurrent_writes` the same call can be repeated. */
+export type BillFnUsageConflictReason = 'reservation_expired' | 'reservation_inactive' | 'concurrent_writes';
+
+/**
+ * Whose hold a reservation ID must be, with the subject and resource it was reserved for. The hold of another billing
+ * account or resource is answered like an unknown ID. Give both or neither.
+ */
+export type BillFnUsageReservationOwner =
+  | Pick<BillFnRecordUsageInput, 'subject' | 'resource'>
+  | { subject?: never; resource?: never };
+
+/** A reading of one usage limit, not a promise. Only `reserveUsage` admits work. */
+export interface BillFnUsageQuota {
+  billingAccountId: string;
+  /** The name the caller asked for. */
+  resource: string;
+  /** Below 0: unlimited. */
+  limit: number;
+  /** Committed or recorded in the current period, or in total when the limit never refills. */
+  used: number;
+  /** Held by open reservations. A hold that expires during the call can still be included. */
+  reserved: number;
+  refill: 'never' | BillFnLimitRefill;
+  /**
+   * The current period, from `start` up to but not including `end`, the moment the
+   * limit refills. Null when it never refills. `end` is null when BillFn does not
+   * know that moment; for `calendar_month` it is always known.
+   */
+  period: { start: string; end: string | null } | null;
 }
 
 export interface BillFnWebhookReceipt {
@@ -499,6 +564,17 @@ export interface BillFnVerifiedBillingState {
   providerSubscriptionId?: string;
   providerChargeId?: string;
   /**
+   * Set true only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
+   * proof BillFn dates a one-time purchase from (`purchasedAt`): no status counts as one, `active` included. A provider
+   * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
+   */
+  paymentConfirmed?: boolean;
+  /**
+   * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
+   * another account than the purchase's proves nothing.
+   */
+  billfnBillingAccountId?: string;
+  /**
    * The catalog price or provider product id the provider record names, set
    * by an adapter whose record carries it in a form BillFn cannot read from
    * `raw` (Apple's signed transaction). BillFn reads it before `raw`. A
@@ -693,8 +769,9 @@ export interface BillFnRefundChargeInput {
   mode: BillFnRefundMode;
   amount?: number;
   /**
-   * The currency `amount` is in and the refund is recorded in: the subscription's catalog price currency. A
-   * provider refunds a partial amount only when it is the currency the charge was paid in.
+   * The currency `amount` is in and the refund is recorded in: that of the price the charge paid, or of the
+   * subscription's present price when BillFn does not know the paid one or it has left the catalog. A provider
+   * refunds a partial amount only when it is the currency the charge was paid in.
    */
   currency?: string;
   reason?: string;
@@ -946,6 +1023,10 @@ export interface BillFnConfig {
      * to one purchase should also count the account's pending checkouts.
      */
     isPriceEligible?: (input: BillFnPriceEligibilityInput) => Promise<boolean> | boolean;
+  };
+  subscriptions?: {
+    /** Lets callers of POST <basePath>/subscriptions/change set prorationBehavior. Defaults to false. */
+    allowCustomerProration?: boolean;
   };
   /**
    * Receives BillFn's lifecycle events. With a handler, every lifecycle event
@@ -1200,7 +1281,9 @@ export interface BillFnRefundChargeRequest {
  * charge the request named, or the account's active subscription and its
  * latest charge), so an approval cannot apply to another charge.
  */
-export interface BillFnRefundAuthorizationInput {
+export interface BillFnRefundAuthorizationInput extends Partial<Pick<BillFnAccountSubscription,
+  'planKey' | 'priceId' | 'priceKind' | 'interval' | 'purchasedAt'
+>> {
   request: Request;
   /** The subject the router resolved for the request. */
   subject: BillableSubject;
@@ -1215,7 +1298,10 @@ export interface BillFnRefundAuthorizationInput {
   mode: BillFnRefundMode;
   /** For a partial refund: the amount in minor units of `currency`. */
   amount?: number;
-  /** The currency BillFn records the refund in: that of the subscription's catalog price. */
+  /**
+   * The currency BillFn records the refund in: that of the price the charge paid, or of the subscription's present
+   * price when BillFn does not know the paid one or it has left the catalog.
+   */
   currency: string;
   reason?: string;
   /**
@@ -1474,11 +1560,19 @@ export interface BillFnInstance {
   recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
+  /**
+   * Limit, use, holds and current period of one usage limit. Null when there is no
+   * quota to use: no billing account, no active entitlement, or a plan without this
+   * limit. Throws when the account, its entitlements or its usage cannot be read.
+   * Never creates an account or starts a refill, but like every meter read it completes
+   * an interrupted reservation, which can refill the meter.
+   */
+  getUsageQuota(input: Pick<BillFnRecordUsageInput, 'subject' | 'resource'>): Promise<BillFnUsageQuota | null>;
   /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
   recordUsage(input: BillFnRecordUsageInput): Promise<void>;
   reserveUsage(input: BillFnReserveUsageInput): Promise<BillFnUsageReservationResult>;
-  commitUsage(reservationId: string, input?: { amount?: number }): Promise<void>;
-  releaseUsage(reservationId: string): Promise<void>;
+  commitUsage(reservationId: string, input?: { amount?: number } & BillFnUsageReservationOwner): Promise<void>;
+  releaseUsage(reservationId: string, input?: BillFnUsageReservationOwner): Promise<void>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;
   enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
   getReconciliationJob(input: BillFnGetReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
@@ -1486,6 +1580,8 @@ export interface BillFnInstance {
   /** Operator services; none of them is exposed as a public route. */
   services: {
     subscriptions: {
+      /** Lists the subject's subscriptions and purchases in every state, most recently updated first. */
+      list(input: { subject: BillableSubject }): Promise<BillFnAccountSubscription[]>;
       /**
        * Binds an existing provider subscription to a billing account, syncs its
        * state from the provider and replays its unlinked webhook events. Idempotent

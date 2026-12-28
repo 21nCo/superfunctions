@@ -768,13 +768,13 @@ authfn never owns your database, your mail provider, or your OAuth credentials. 
 | Concern | Contract | Built-in implementations |
 | --- | --- | --- |
 | Database | `@superfunctions/db` `Adapter` | memory, Drizzle (Postgres / MySQL / SQLite), raw Postgres, raw SQLite, Cloudflare D1 |
-| Mail | `AuthFnDeliveryProvider` | none — you write a `send` function |
+| Mail | `AuthFnDeliveryProvider` | SendFn bridge, or your own `send` function |
 | OAuth providers | `OAuthProviderPolicy` | Google, Apple, GitHub |
 
 If you need something that's not bundled, the contracts are intentionally small. See:
 
 - [Database adapters](./database) — built-in adapters and how to write a custom one.
-- [Mail adapters](./mail) — drop-in implementations for Resend, Postmark, SendGrid, AWS SES, and a custom contract.
+- [Mail adapters](./mail) — [SendFn](./mail/sendfn), the recommended path, drop-in implementations for Resend, Postmark, SendGrid, AWS SES, and a custom contract.
 - [OAuth adapters](./oauth) — built-in social providers and how to add your own.
 
 ## Why adapters?
@@ -860,12 +860,14 @@ const myDelivery: AuthFnDeliveryProvider = {
 <!-- page:docs:adapters/mail/index.md path:/docs/adapters/mail -->
 # Mail adapters
 
-> authfn never bundles a mail provider. Implement the delivery contract for the provider you already use.
+> Send authfn's mail through SendFn, or implement the delivery contract for the provider you already use.
 
 
 # Mail adapters
 
-authfn doesn't ship a mail SDK. Instead, the email-OTP plugin (`authFnEmailOtpPlugin`) takes a `delivery` provider with a single `send` method:
+authfn doesn't ship a mail SDK. The recommended path is [SendFn](./sendfn): `createSendFnDeliveryProvider` gives you a ready `delivery` provider, with Cloudflare Email first and Resend as the fallback.
+
+You can also write your own. The email-OTP plugin (`authFnEmailOtpPlugin`) takes a `delivery` provider with a single `send` method:
 
 ```ts
 interface AuthFnDeliveryProvider {
@@ -873,13 +875,22 @@ interface AuthFnDeliveryProvider {
   emit?(event: AuthFnOtpChallengeLifecycleEvent): Promise<void> | void;
 }
 
-interface AuthFnDeliveryRequest {
+interface AuthFnDeliveryRequest extends EmailDeliveryRequest {
   channel: 'email';
+  kind: 'authfn.otp';
   challengeId: string;
   purpose: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password';
   email: string;
   code: string;
+
+  // Inherited from EmailDeliveryRequest
+  to: string | string[]; // the same address as `email`
+  userId?: string; // the challenge ID, not the ID of a user record
+  subject?: string; // authfn's default, or yours
+  text?: string;
+  html?: string;
   metadata?: Record<string, unknown>;
+  // Also cc, bcc, attachments and tags: set only when your message resolver returns them
 }
 
 interface AuthFnDeliveryResult {
@@ -888,10 +899,11 @@ interface AuthFnDeliveryResult {
 }
 ```
 
-Pick the provider you already use — the recipes below are 1-file integrations.
+Start with SendFn. If you'd rather call one vendor directly, the other recipes below are 1-file integrations.
 
 | Provider | Page |
 | --- | --- |
+| SendFn (recommended) | [SendFn](./sendfn) |
 | Resend | [Resend](./resend) |
 | Postmark | [Postmark](./postmark) |
 | SendGrid | [SendGrid](./sendgrid) |
@@ -900,7 +912,7 @@ Pick the provider you already use — the recipes below are 1-file integrations.
 
 ## Templating
 
-authfn passes you the OTP `code`, the `purpose`, and any `metadata` you supplied. The email body is yours to template — give different copy per `purpose`:
+authfn passes you a ready `subject`, `text` and `html` for each purpose, beside the OTP `code`, the `purpose`, and any `metadata` you supplied. Set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver) to customize the request before delivery. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does. You can also choose the copy directly in your own `send` per `purpose`:
 
 ```ts
 const subjects = {
@@ -1016,6 +1028,86 @@ function bodyFor(purpose: string, code: string) {
 ```
 
 Pass `resendDelivery` to `authFnEmailOtpPlugin({ delivery: resendDelivery })`.
+
+---
+
+<!-- page:docs:adapters/mail/sendfn.md path:/docs/adapters/mail/sendfn -->
+# SendFn
+
+> The recommended mail adapter. Send authfn codes through SendFn, with Cloudflare Email first and Resend as the fallback.
+
+
+# SendFn
+
+SendFn is the recommended way to send authfn's mail. `createSendFnDeliveryProvider` turns a SendFn email client into the `delivery` provider that authfn needs, and SendFn handles the vendors, including the fallback from one to the next.
+
+```bash
+npm install sendfn
+```
+
+## Cloudflare Email first, Resend as the fallback
+
+This setup runs in a Cloudflare Worker. `env.EMAIL` is a `send_email` binding, and `env.RESEND_API_KEY` is a secret.
+
+Verify the sender domain in `email.from` with both Cloudflare Email and Resend. SendFn uses the same sender for both providers.
+
+```ts
+import type { AuthFnDeliveryProvider } from 'authfn';
+import {
+  cloudflareEmailAdapter,
+  createSendFn,
+  createSendFnDeliveryProvider,
+  resendAdapter,
+  type CloudflareSendEmailBinding,
+} from 'sendfn/edge';
+
+interface MailEnv {
+  EMAIL: CloudflareSendEmailBinding;
+  RESEND_API_KEY: string;
+}
+
+export function createDelivery(env: MailEnv): AuthFnDeliveryProvider {
+  const client = createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { from: 'AcmeApp <auth@acme.example>' },
+  });
+  return createSendFnDeliveryProvider(client);
+}
+```
+
+Pass it to the server as runtime config. With the password plugin, set the same `delivery` in `pluginRuntime.password.otp` too:
+
+```ts
+authApp.createServer({
+  database,
+  pluginRuntime: { emailOtp: { delivery: createDelivery(env) } },
+});
+```
+
+`emailProviders` needs a `sendfn` release after 0.0.8, or a build from source. With 0.0.8, set one provider instead: `emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL })`.
+
+## When the fallback is used
+
+- SendFn tries Resend only when the Cloudflare failure shows that the message was not sent, such as a rate limit.
+- When Cloudflare may already have accepted the message, SendFn stops, so nobody gets the same code twice. `failoverOnUncertain: true` tries Resend then too, and a user can get two emails.
+- When no provider sends the message, authfn answers with `AUTHFN_DELIVERY_FAILED`.
+
+On Workers Free, Cloudflare Email sends only to verified destination addresses. Sending to other recipients requires Workers Paid. Cloudflare refuses those recipients on Workers Free with `E_RECIPIENT_PLAN_RESTRICTED`, and SendFn does not try Resend.
+
+The challenge's `deliveryMetadata` records the `provider` that sent the message, and SendFn's `transactionId`.
+
+## Store what was sent
+
+`sendfn/edge` stores nothing. To keep transactions and events in your database, install the database client's peers with `npm install sendfn @superfunctions/db@0.4.3 zod@4`. Import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn`, add `database` to the config, and use `email: { fromEmail: 'auth@acme.example', fromName: 'AcmeApp' }` as the sender config. `fromName` is optional. Keep the same provider list.
+
+Before switching to the database-backed client, use your migration tooling to apply the schema returned by `getSchema()` from `sendfn` to the configured database. See the [SendFn persistence guide](https://sendfn.com/docs/persistence-and-events#tables) for the table definitions.
+
+## Change the message
+
+authfn supplies a subject, text and HTML for each purpose, and SendFn sends them as they are. To use your own words, set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver).
 
 ---
 
@@ -2231,6 +2323,8 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_ADMIN_AMBIGUOUS_USER` | 409 | no | An admin lookup matched multiple users. |
 | `AUTHFN_ADMIN_CONFIG_INVALID` | 400 | no | Admin configuration (e.g. `authorize`) is missing or malformed. |
 | `AUTHFN_ADMIN_UNAUTHORIZED` | 401 | no | Admin authorize callback rejected the request. |
+| `AUTHFN_API_KEY_DISABLED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) is disabled, or its owner is. |
+| `AUTHFN_API_KEY_EXPIRED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) has expired. |
 | `AUTHFN_API_KEY_REVOKED` | 401 | no | The API key was revoked. |
 | `AUTHFN_CONFLICT` | 409 | no | Generic conflict (e.g. sign-up email already exists). `details` may carry `field` / `reason`. |
 | `AUTHFN_CONFIG_INVALID` | 400 | no | Server-side configuration is invalid (raised at construction). |
@@ -2254,11 +2348,13 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_PLACEMENT_CONTEXT_INVALID` | 401 | no | A signed placement-bound auth context failed signature, audience, issuer, or expiry verification. |
 | `AUTHFN_PLUGIN_ABORTED` | 500 | no | A plugin's `before*` hook threw / aborted. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | The request was rate-limited (by an external limiter or by an authfn-internal counter). |
+| `AUTHFN_USAGE_EXCEEDED` | 429 | no | The host's admission step refused the API key at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) because its allowed usage is used up. |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or OAuth `redirect_uri`) is not in `allowlistedReturnTo` / `allowlistedRedirectUris`. |
 | `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. |
 | `AUTHFN_REGION_MISMATCH` | 409 | no | This request must continue against a different region authority. The response `details.redirectTo` says where. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | The region lookup yielded no record for the given identifier. |
 | `AUTHFN_ROUTING_ASSERTION_INVALID` | 401 | no | A cell rejected a missing, expired, replayed, or request-mismatched gateway assertion. |
+| `AUTHFN_BACKEND_UNAVAILABLE` | 502 | no | The backend of a gateway [protected route](../recipes/canonical-gateway-multi-region#protected-routes) gave no usable response. It may have executed the request, so generic retries are unsafe. |
 | `AUTHFN_ROUTING_CELL_UNAVAILABLE` | 503 | no | The selected private cell target was absent or dispatch failed. A generic retry is unsafe because execution may already have started. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | 403 | no | Sensitive action needs a recent sign-in; sign in again, then retry. |
 | `AUTHFN_SESSION_EXPIRED` | 401 | no | Session past `expiresAt`. |
@@ -2298,7 +2394,7 @@ The first-party SDKs throw a typed `AuthFnError` so you can `try`/`catch` and br
 `retryable: true` is set on:
 
 - `AUTHFN_DELIVERY_FAILED` — the mail provider returned a transient error.
-- `AUTHFN_RATE_LIMITED` — wait and retry; the response should carry `details.retryAfterMs` if known.
+- `AUTHFN_RATE_LIMITED` — wait and retry; `details.resetAt` says when, if known. On the gateway's protected routes it is `Retry-After` and `details.retryAfterSeconds`.
 - `AUTHFN_INTERNAL_ERROR` — kernel-side glitch; safe to retry once with backoff.
 - `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` — retry after the canonical placement coordinator recovers.
 - `AUTHFN_REGION_LOOKUP_UNAVAILABLE` — retry the sign-up. AuthFn tries to roll back its writes, and `authfn.password.signup.rollback_failed` reports what it could not undo.
@@ -2316,7 +2412,7 @@ Everything else is `retryable: false` — retrying without changing the input wi
 - `AUTHFN_REGION_MISMATCH` → `{ identifier, regionId, authority, redirectTo }`
 - `AUTHFN_2FA_REQUIRED` → `{ challengeId, expiresAt, primaryMethod }`
 - `AUTHFN_OAUTH_*` → sanitized provider details with secrets redacted
-- `AUTHFN_RATE_LIMITED` → `{ retryAfterMs? }`
+- `AUTHFN_RATE_LIMITED` → `{ resetAt? }`; from the gateway's API key check `{ retryAfterSeconds?, rateLimit? }`
 - `AUTHFN_CONFLICT` → `{ field?, reason? }`
 - `AUTHFN_PLACEMENT_MOVING` → `{ executionStarted: false }` when a cell rejected the request before side effects.
 - `AUTHFN_ROUTING_*` → sanitized epoch, region, or rejection context; never cell targets, identity keys, assertions, or secrets.
@@ -2707,7 +2803,7 @@ interface AuthFnEvent {
 | `authfn.api_key.enabled` | An API key was enabled. |
 | `authfn.api_key.rotated` | A key was issued to replace an API key. |
 | `authfn.api_key.revoked` | An API key was revoked. |
-| `authfn.api_key.verified` | A key was checked for the holder of a root key. |
+| `authfn.api_key.verified` | A key was checked for the holder of a root key, or by a gateway protected route. |
 | `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. |
 | `authfn.api_key.last_used_failed` | The time of a key's use could not be stored. |
 | `authfn.2fa.enabled` | A user enrolled in 2FA. |
@@ -2722,6 +2818,7 @@ interface AuthFnEvent {
 | `authfn.routing.assertion_rejected` | A cell rejected a routing assertion before execution. |
 | `authfn.routing.directory_unavailable` | Placement storage failed closed. |
 | `authfn.routing.cell_unavailable` | Cell resolution or internal dispatch failed. |
+| `authfn.routing.backend_unavailable` | The backend of a protected route gave no usable response. |
 | `authfn.placement_context.issued` | Trusted consumer code derived placement-bound auth context. |
 | `authfn.placement_context.rejected` | Context derivation failed closed. |
 | `authfn.placement_context.verified` | A private-service placement assertion verified. |
@@ -3529,7 +3626,7 @@ The plugin emits:
 - `authfn.region.lookup` — every successful region lookup. Carries `identifier`, `regionId`, `authority`.
 - `authfn.region.lookup.conflict` — when a registration attempt loses a race.
 
-Gateway deployments can additionally emit `authfn.routing.placement_lookup`, `authfn.routing.placement_claimed`, `authfn.routing.forwarded`, `authfn.routing.mismatch`, `authfn.routing.retry`, `authfn.routing.assertion_rejected`, `authfn.routing.directory_unavailable`, and `authfn.routing.cell_unavailable`. Alert on directory/cell availability, mismatch-retry exhaustion, and assertion rejection rather than logging identity keys or assertion contents.
+Gateway deployments can additionally emit `authfn.routing.placement_lookup`, `authfn.routing.placement_claimed`, `authfn.routing.forwarded`, `authfn.routing.mismatch`, `authfn.routing.retry`, `authfn.routing.assertion_rejected`, `authfn.routing.directory_unavailable`, `authfn.routing.cell_unavailable`, and `authfn.routing.backend_unavailable`. Alert on directory/cell availability, mismatch-retry exhaustion, and assertion rejection rather than logging identity keys or assertion contents.
 
 Use these to track lookup latency, miss ratios, and conflict frequency.
 
@@ -5347,7 +5444,7 @@ A custom `schema` that already uses one of these column names for another field 
 
 - **How exact it is.** Every accepted check stores its time, unless a later one is already stored. With the [verification cache](#verification-cache) on, a check stores it only when the key was never used or the stored time is 60 seconds or more away from the server's clock, so it can be up to 60 seconds behind.
 - **It never moves backward** when several TypeScript servers write, also when they finish out of order or their clocks differ a little. A time that a check reads 60 seconds or more ahead of the server's clock counts as wrong and is replaced. The Python kernel stores the time of every accepted check without comparing, so on a table that both write, this holds only for the TypeScript writes.
-- **`updatedAt`** is written together with `lastUsedAt`, and also by changes of the key. Without the verification cache, a check that leaves `lastUsedAt` as it is, because a later time is stored or the key was just refused, can still write it. It can move backward between servers whose clocks differ.
+- **`updatedAt`** is written together with `lastUsedAt`, and also by changes of the key. Without the verification cache, a check that leaves `lastUsedAt` as it is, because a later time is stored, the key was just refused or its [hold](#the-reservation) has expired, can still write it. It can move backward between servers whose clocks differ.
 
 ## Authentication via API key
 
@@ -5685,6 +5782,94 @@ Both answer with `{ rateLimit: { limit, windowSeconds, remaining, resetAt } }` a
 - **It needs the step.** With `apiKeyRateLimit` but no `apiKeyAdmission` that has `readStatus`, it fails with `AUTHFN_CONFIG_INVALID`. The step that `createApiKeyRateLimitAdmission` makes has it; a step of your own that calls that one needs a copy, as shown [above](#enforcing-it).
 - **It never guesses.** When the stored limit or the count cannot be read, or that takes longer than 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`. A failing `ownerDefault` and an incomplete setting in the key's row count as not set, so the [next limit in the order](#rate-limit-per-key) applies. The time starts after AuthFn has found the key and checked who asks.
 
+## Quota from BillFn
+
+A quota is what the plan of a key's owner allows, across all of the owner's keys. [BillFn](https://github.com/21nCo/superfunctions/tree/dev/billfn) holds the plan, the limit and the usage. `createApiKeyQuotaAdmission` makes an [admission step](#admit-each-request) that reserves units of that quota for each request and refuses the request when there is no room.
+
+**Nothing is counted as used yet.** AuthFn reserves units but does not commit them, so read [what this enforces until settlement lands](#what-this-enforces-until-settlement-lands) before you rely on it.
+
+```ts
+import { createApiKeyQuotaAdmission } from 'authfn/core/api-key-quota-admission';
+
+const quota = createApiKeyQuotaAdmission({
+  billing: billfn, // what createBillFn of @billfn/core returned; it needs reserveUsage
+  resource: 'api_requests' // the name in the plan's limits
+});
+
+const auth = authApp.createServer({ database, apiKeyAdmission: quota });
+```
+
+AuthFn does not install BillFn. You pass the object, and this step calls only its `reserveUsage`. It needs a BillFn version that has this method (0.9.3 has not), with its database and ORM mappings at BillFn's schema version 10; without the method, `createApiKeyQuotaAdmission` fails with `AUTHFN_CONFIG_INVALID`.
+
+- **`resource`** is the limit that requests with a key use: a name, or a function of the key that returns one. When the function returns null, the key has no quota and BillFn is not asked.
+- **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. It returns a plain object with at least one of `actorId`, `principalId`, `tenantId` and `organizationId`, and `actorType` (`user`, `api-key` or `service`) if your BillFn account resolver uses it. Null, any other field, or a value that is blank, undefined or of another type fails the check; the owner never pays instead. Do not use `externalIdentity` as the tenant ID by itself: it is unique for its owner only, so two owners can have the same one and would share a BillFn account. Look the tenant up by both, as below.
+- **`units`** is what a request takes: a function that gets a copy of what the admission step gets, `{ key, root }`, and returns a whole number from 1 to 2,147,483,647. Anything else fails the check. Without it a request takes 1.
+- **No other option.** A name that AuthFn does not know, such as a misspelled `subjects`, is refused with `AUTHFN_CONFIG_INVALID`, also one that a class instance has or inherits; private `#` fields are fine.
+- **None of them sees the request.** Each gets its own copy of the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so nothing in a request can choose the account or the limit. A signed-in user can set the `expiresAt` of their own keys, so do not choose the payer or the limit by it. AuthFn installations that share one BillFn need a `subject` that keeps their users apart. BillFn finds the account by the ID you give. Account IDs that its database compares as equal are still different accounts, so a key whose payer has such a look-alike of an existing ID gets no reservation, and its check fails with `AUTHFN_INTERNAL_ERROR`. Depending on the collation, that can be IDs that differ only in case, accents or trailing spaces. Do not use such IDs. The user IDs that AuthFn makes are safe.
+- **Each value is read once.** AuthFn reads the options when the step is made and each answer of your functions once, so a later change of them has no effect. A function of yours that reads other values, such as variables around it, sees them as they are at each check. AuthFn uses what it read: it cannot know what an object that answers differently from one read to the next (a changing getter, a proxy) would have said later.
+
+```ts
+createApiKeyQuotaAdmission({
+  billing: billfn,
+  resource: 'api_requests',
+  subject: async ({ userId, externalIdentity }) => {
+    const tenantId = await findBillingTenant(userId, externalIdentity); // your own records
+    return tenantId ? { tenantId } : null;
+  }
+});
+```
+
+| BillFn's answer to `reserveUsage` | The step |
+| --- | --- |
+| `granted: true` | admits, with the [reservation](#the-reservation) |
+| `granted: false`: no room left, no billing account, no active entitlement, or a plan without this limit. BillFn does not say which. | refuses with `usage_exceeded` |
+| An error, a malformed answer, or none within 3 seconds | fails the check with `AUTHFN_INTERNAL_ERROR` |
+
+A key that needs a quota but has no subject fails the check too: without a `subject` function, that is a key without an owner. So does a `resource` that neither the account's entitlement nor any plan lists; an entitlement that BillFn stored can still have a limit that was removed from the plans. AuthFn does not try a failed reservation again. Without the step nothing changes and BillFn is not asked.
+
+Each check that reaches the step makes one BillFn call for a key that has a `resource` and a `subject`, with or without the [verification cache](#verification-cache). AuthFn keeps no copy of the answer, so a changed entitlement counts from the next check on. A change of the plans in your catalog reaches an entitlement that BillFn stored for a paid plan when BillFn recomputes it (`recomputeEntitlements`).
+
+To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)`. The rate limit comes first, so nothing is reserved for a request that it refuses.
+
+### The reservation
+
+For a key with a quota, an `allowed` answer of `verifyApiKey` and `POST /auth/api-keys/verify` then has a `reservation: { id, expiresAt }`; a key whose `resource` is null has none. Your server can settle it with BillFn's `commitUsage(id)` when the work succeeded, or `releaseUsage(id)` when it did not.
+
+- **`expiresAt`** is 60 seconds after AuthFn asked, as `toISOString()` writes it. It is a time of AuthFn's clock and not later than BillFn's own expiry when both use one clock. Settle before it.
+- **Only an `allowed` answer has one.** When the key expires while the step runs, or a full check finds its owner disabled after the step, the answer has no reservation, and the units stay held until the hold expires. A check from the [verification cache](#verification-cache) sees a disabled owner only on the next call. The units also stay held when the reservation is granted after the check failed for its time. When the hold has expired before the answer is ready, a check that would be `allowed` fails with `AUTHFN_INTERNAL_ERROR`; `lastUsedAt` stays as it was when the hold had expired before AuthFn started to mark the key as used. When the hold expires while a slow sink takes the `authfn.api_key.verified` event, the check fails in the same way although the event said `allowed`.
+- **Each check has its own.** Two checks never share a reservation, and the verification cache keeps none.
+- **One per check.** A step of your own that combines steps passes on what the one that reserved returned; if two of them reserve, let it throw, because AuthFn takes one reservation and fails the check for a list.
+
+### What this enforces until settlement lands
+
+AuthFn does not commit or release a reservation yet. Until it does, or your server settles each one:
+
+- **Nothing is counted as used.** Each hold ends after 60 seconds and its units are free again. A limit of 100 a month then means at most 100 units held at the same moment, each for 60 seconds, not 100 a month. A unit stays held also when the work of its request ended long before.
+- **Every check that BillFn grants or refuses adds a reservation row there**, and nothing removes these rows yet.
+- **A payer that BillFn does not know gets a billing account** with the first check, although that check is refused.
+- **Many checks at the same moment on one account can fail.** BillFn takes one account's reservations one after the other, and one reservation costs 16 to 18 database calls. A check that waits longer than 3 seconds, or loses 50 races, gets `AUTHFN_INTERNAL_ERROR`. Nothing is wrongly allowed, but a late grant holds its units until the hold expires.
+
+This is what checks started at once on one account with room for all of them gave:
+
+| Delay of each database call | 10 at once | 20 at once | 30 at once |
+| --- | --- | --- | --- |
+| 1 ms | all allowed | all allowed | all allowed, the last after 0.6 s |
+| 2 ms | all allowed | all allowed | all allowed, the last after 1.0 s |
+| 5 ms | all allowed | all allowed | all allowed, the last after 2.5 s |
+| 10 ms | all allowed, the last after 1.6 s | 18 allowed, 2 failed | 18 allowed, 12 failed |
+
+The delay was artificial, on a database in memory with one run each; no networked database was measured. Without a delay, 50 at once were all allowed, and of 60 at once 10 failed.
+
+### Reading the quota
+
+Trusted server code can read the quota of a key with `resolveApiKeyQuota({ billing, resource, subject }, key)`. It finds the payer and the limit as the step does, calls BillFn's `getUsageQuota` once, or not at all for a key whose `resource` is null, and reserves nothing. BillFn can finish an interrupted write or release expired holds while it reads. It returns one of these, and throws when the quota is unknown. It sets no time limit of its own:
+
+- `{ state: 'quota', quota }`, with `billingAccountId`, `resource`, `limit` (below 0: unlimited), `used`, `reserved`, `refill` and `period`. It is a reading, not a promise: other requests can use the room meanwhile.
+- `{ state: 'not_entitled', subject, resource }`, when BillFn answers `null`: no billing account, no active entitlement, or a plan without this limit.
+- `{ state: 'not_configured' }`, when `resource` returned null.
+
+`period` is null for a limit that never refills; `used` is then the running total, and after a plan drops its refill rule it goes on from the last count that BillFn stored. Otherwise the limit refills at `period.end`, which is null when BillFn does not know that moment. AuthFn checks the form and range of each value, not whether it is true: it does not compare a period with the calendar or the clock, for one. An object of your own in place of BillFn must return what BillFn would.
+
 ## Rotating a key
 
 Rotation has two steps, so that a client can move to the new secret without an outage:
@@ -5799,7 +5984,7 @@ if (result.code === 'allowed') {
 
 | `code` | Meaning | Also returned |
 | --- | --- | --- |
-| `allowed` | The key authenticates now. | `key`, `scopes` |
+| `allowed` | The key authenticates now. | `key`, `scopes`; also [`reservation`](#the-reservation), when your admission step reserved usage |
 | `revoked` | The key was revoked. | `key` |
 | `expired` | The key's expiry has passed. | `key` |
 | `disabled` | The key is disabled, or its owner was deleted or is disabled. | `key` |
@@ -5816,7 +6001,7 @@ Each completed call emits `authfn.api_key.verified` with the code as its `outcom
 
 #### Admit each request
 
-A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. For limits per key, use the [step that AuthFn makes](#enforcing-it). A function of your own looks like this:
+A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. For limits per key, use the [step that AuthFn makes](#enforcing-it); another one [reserves from the BillFn quota](#quota-from-billfn) of a key. A function of your own looks like this:
 
 ```ts
 const auth = authApp.createServer({
@@ -5829,11 +6014,11 @@ const auth = authApp.createServer({
 });
 ```
 
-Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), with `resetAt` as `toISOString()` writes it. A malformed one is left out, and so is a `retryAfterSeconds` longer than the window.
+Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), with `resetAt` as `toISOString()` writes it. A malformed one is left out, and so is a `retryAfterSeconds` longer than the window. With `admitted` you can also return a `reservation: { id, expiresAt }` for usage that you hold for the request, a plain object with both fields of its own and no `then`: an `id` of 1 to 256 characters that is not blank, and a time as `toISOString()` writes it. It is passed on in an `allowed` answer; a malformed or expired one fails the check.
 
 - **It runs on every allowed check, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
-- **It runs before the key is marked as used.** A refused request changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`.
-- **It fails closed.** When the step throws, returns anything else or its promise is still pending after 3 seconds, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500) with a fixed message. The step's own error text is dropped. AuthFn cannot interrupt a step that blocks the process, and does not stop one that is still running: its late answer is ignored, but what it counted stays counted.
+- **It runs before the key is marked as used.** A request that the step refuses changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`. When the step admits the request, a full check answers `invalid` when the key was given another owner meanwhile, and, when the step returned a reservation or is AuthFn's [quota step](#the-reservation), also another `externalIdentity`. `lastUsedAt` stays as it was when that change was stored before AuthFn marked the key as used and the database compares the two values as different; some collations ignore case, accents or trailing spaces.
+- **It fails closed.** When the step throws, returns anything else or its promise is still pending after 3 seconds, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500) with a fixed message. The step's own error text is dropped. AuthFn cannot interrupt a step that blocks the process, but refuses its answer after 3 seconds all the same. It does not stop one that is still running: its late answer is ignored, but what it counted stays counted.
 - **A count can be spent without an `allowed` answer**: when the key is revoked, disabled or expires while the step runs, or when marking it as used fails without the [verification cache](#verification-cache).
 - **Keep it fast.** Every check waits for it. When the step admits the request, a full check still sees a change of the key or its owner stored during that time: it reads the owner, if there is one, once more, then the key. A refused request gets the step's code, or `expired` when the key expired meanwhile. A check from the cache sees it only on the next call.
 - **It covers nothing else.** Requests that authenticate with the key itself (`authenticateApiKey`, the auth provider) and the root key's own check do not call it. When you call `verifyApiKey` with a `config` of your own, set `apiKeyAdmission` there; without it every allowed key is admitted.
@@ -5858,7 +6043,7 @@ It does two things:
 
 - **What it saves.** After a key is `allowed`, the server remembers which user owns it and when it was last marked as used. If that is less than 60 seconds from now, the next check with the same root key scope asks for the key and its owner at once and writes nothing, as long as the key may still act and its stored last use is as recent. An unowned key takes one read. Every other check is a full one: the first on each server and for each root key scope, one whose entry was dropped, and one 60 seconds or more after the time this server remembers. A full check marks an allowed key as used, or, when its stored last use is less than 60 seconds old, reads it once more instead.
 - **Changes still apply at once.** Every check reads the stored key, and its owner when the answer depends on one. A key that was disabled, revoked, expired or given other scopes before the call, or whose owner was disabled or deleted, gets its new answer on the very next call, whichever server or program stored the change. No schema change is needed.
-- **A change during the call.** A change stored while the two reads or your [admission step](#admit-each-request) run may count only from the next call on, as with any read. Without the cache, AuthFn reads the key once more when it marks it as used, so it still sees a change that lands before that.
+- **A change during the call.** A change stored while the two reads or your [admission step](#admit-each-request) run may count only from the next call on, as with any read. So when a key is moved to another owner or `externalIdentity` in that time, the answer still names the old one, and a [reservation](#the-reservation) in it is charged to that one. Without the cache, AuthFn reads the key once more when it marks it as used, so it still sees a change that lands before that.
 - **When marking a key as used fails.** With this option, the check still gives its answer, from one more read of the key. AuthFn emits `authfn.api_key.last_used_failed` with the key's ID and the error's class and code, and the next accepted check tries again. Without `observability` nothing reports the failure. Without this option, a failed write fails the check with `AUTHFN_INTERNAL_ERROR`, because that write is also the last look at a revocation.
 - **What lags.** A key is marked as used at most about once every 60 seconds. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
 - **What is kept.** At most 10,000 entries in memory for each server, the least recently used dropped first. An entry holds the owner's ID and the last-used time under a keyed hash that no other process can compute, never the secret or its stored hash. It is used only for the root key scope it was made for.
@@ -6319,6 +6504,7 @@ authApp.createServer({
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
 | `delivery` | `pluginRuntime.emailOtp` | required | The mail provider — see below. |
+| `message` | `pluginRuntime.emailOtp` | authfn's own text | Function that changes the message before delivery — see [Message resolver](#message-resolver). |
 | `codeGenerator` | `pluginRuntime.emailOtp` | 6-digit numeric | Function that returns the OTP. Override for vanity codes / longer alphabets. |
 | `now` | `pluginRuntime.emailOtp` | `() => new Date()` | Clock injection (for tests). |
 | `challengeTtlSeconds` | `pluginRuntime.emailOtp` | `600` | OTP lifetime. |
@@ -6329,19 +6515,30 @@ authApp.createServer({
 
 ### Delivery provider
 
+The recommended provider is [SendFn](../adapters/mail/sendfn). To write your own, implement this contract. The `AuthFn*` types are exported from `authfn`, and `EmailDeliveryRequest` from `@superfunctions/delivery`.
+
 ```ts
 interface AuthFnDeliveryProvider {
   send(input: AuthFnDeliveryRequest): Promise<AuthFnDeliveryResult> | AuthFnDeliveryResult;
   emit?(event: AuthFnOtpChallengeLifecycleEvent): Promise<void> | void;
 }
 
-interface AuthFnDeliveryRequest {
+interface AuthFnDeliveryRequest extends EmailDeliveryRequest {
   channel: 'email';
+  kind: 'authfn.otp';
   challengeId: string;
   purpose: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password';
   email: string;
   code: string;
+
+  // Inherited from EmailDeliveryRequest
+  to: string | string[]; // the same address as `email`
+  userId?: string; // the challenge ID, not the ID of a user record
+  subject?: string; // authfn's default, or yours
+  text?: string;
+  html?: string;
   metadata?: Record<string, unknown>;
+  // Also cc, bcc, attachments and tags: set only when your message resolver returns them
 }
 
 interface AuthFnDeliveryResult {
@@ -6353,6 +6550,32 @@ interface AuthFnDeliveryResult {
 If `send` throws, the kernel surfaces `AUTHFN_DELIVERY_FAILED` (HTTP 503, retryable).
 
 The optional `emit` is a per-provider observability hook — it fires when the kernel records `authfn.otp.sent` and `authfn.otp.verified`. Useful for vendor-specific instrumentation without adding a global observability sink.
+
+### Message resolver
+
+authfn fills in `subject`, `text` and `html` for each purpose. To change them, set `pluginRuntime.emailOtp.message`. It gets the full delivery request and runs before `delivery.send`, so each provider receives the resolved request. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does.
+
+```ts
+import type { AuthFnDeliveryMessageResolver } from 'authfn';
+
+const message: AuthFnDeliveryMessageResolver = ({ purpose, code }) => {
+  if (purpose !== 'sign-in') return undefined; // keep authfn's default
+  return {
+    subject: 'Sign in to AcmeApp',
+    text: `Your AcmeApp code is ${code}.`,
+    html: `<p>Your AcmeApp code is <strong>${code}</strong>.</p>`,
+  };
+};
+
+authApp.createServer({
+  database,
+  pluginRuntime: { emailOtp: { delivery, message } },
+});
+```
+
+It can return `subject`, `text`, `html`, `cc`, `bcc`, `attachments`, `tags` and `metadata`. Fields you leave out keep authfn's value, so replace `text` and `html` together. `metadata` is merged with the request's own.
+
+To customize password reset mail, set `pluginRuntime.password.otp.message` to a resolver that handles `reset-password`. The example only customizes `sign-in`.
 
 ## Routes
 
@@ -6471,7 +6694,7 @@ The OTP is single-use and short-lived, so this gives you the magic-link UX with 
 - [Core concepts → Account linking](../core-concepts/account-linking)
 - [Recipes → Magic link sign-in](../recipes/magic-link)
 - [Recipes → Email verification](../recipes/email-verification)
-- [Adapters → Mail](../adapters/mail) — Resend / Postmark / SendGrid / SES drop-ins.
+- [Adapters → Mail](../adapters/mail) — SendFn (recommended), and Resend / Postmark / SendGrid / SES drop-ins.
 - [Examples → otp-recovery](../examples/otp-recovery)
 
 ---
@@ -9238,6 +9461,139 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## Protected routes
+
+The gateway can also stand in front of backends of your own that have nothing to do with regions or identity placement. Declare each route and the backend that serves it:
+
+```ts
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  protectedRoutes: {
+    backends: {
+      notes: { baseUrl: 'http://notes.internal:8080' },
+      billing: { baseUrl: 'https://billing.internal' },
+    },
+    routes: [
+      { path: '/v1/notes/**', backend: 'notes' },
+      { path: '/v1/billing/*', methods: ['GET', 'POST'], backend: 'billing' },
+    ],
+    admit: async ({ request, route }) => ({ admitted: await mayUse(request, route) }),
+    maxBodyBytes: 1024 * 1024, // default 64 KiB
+  },
+});
+```
+
+**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). For `AUTHFN_RATE_LIMITED`, a whole number of seconds in `details.retryAfterSeconds` also becomes the `Retry-After` header. An answer can name request headers the backend must not get: `{ admitted: true, dropHeaders: ['authorization'] }`. To check AuthFn's API keys, use the [`admit` that AuthFn makes](#api-keys-and-rate-limits). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
+
+**Matching.**
+
+- A path segment is literal text, `*` for any one segment, or a final `**` for any number of segments, none included. The most specific path wins, whatever the order: from the left, literal text comes before `*`, which comes before `**`.
+- `methods` lists upper-case methods; leave it out for all of them. The most specific path owns the request, so a method it does not declare is refused with `AUTHFN_METHOD_NOT_ALLOWED` (405) and falls through to no other route. `HEAD` and `OPTIONS` are methods like any other.
+- Paths are compared percent-decoded, without regard to letter case, one trailing slash or `;parameters`. The backend receives the path as the request's URL has it. Dot segments are resolved before matching, as in every URL.
+- A path that can be read as a declared route in some other way is refused, as the next part says. An ID that contains an encoded slash, `?` or `#` cannot be used in a protected route.
+- AuthFn's own routes come first: everything under `basePath`, and `GET /environment`, `GET /discovery`, `GET /.well-known/*` and `POST /regions/lookup`. A declaration that names one is refused. Any path that no declaration owns is served as without this option, `resourceRoutes` included.
+
+**What the gateway guarantees.**
+
+1. A declared backend is reached only through a route declared for it, and only after `admit` has admitted the request. This holds for every request.
+2. A path is matched as a declared route, or refused with `AUTHFN_VALIDATION_ERROR` (400), if any of these readings turns it into one:
+   - percent-decoding, up to four layers;
+   - dot segments, repeated slashes and a trailing slash;
+   - path parameters after `;`;
+   - an encoded `/`, `\`, `?` or `#`;
+   - ASCII upper and lower case.
+
+**A path declared as protected must not also be served from the host's own public routes**, a cell or `resourceRoutes`: serve it only from its backend. A host that breaks this rule can answer the spellings below publicly, without `admit`.
+
+The list is closed: a server that reads paths in any other way is not covered. The gateway also folds Unicode characters, so a Kelvin sign reads as `k`, but only as extra protection, not as a guarantee. With `/v1/notes/**` declared, two spellings are known to pass as public paths:
+
+- a full-width percent sign, which folding turns into a percent escape: `/v1/%EF%BC%856eotes/1`;
+- an invisible character that Unicode's comparison folding drops, such as a soft hyphen: `/v1/not%C2%ADes/1`.
+
+AuthFn's own routes are decided first and are not covered either: `/auth/..%2Fv1/notes` goes to the cell.
+
+With `protectedRoutes` set, a path outside AuthFn's own routes is always refused if it has an encoded control character, an ASCII character under more than four layers of encoding, or percent-encoded bytes that are not valid UTF-8. The check leans towards refusing, so it can also refuse a public path: with `/catalog/*/index` declared, the public path `/catalog/summer/collection%2Findex` gets 400.
+
+**What the backend receives.** The request goes to the configured `baseUrl`, an `http` or `https` origin without a path; nothing in a request can change that. The gateway:
+
+- removes the [reserved headers](#reserved-headers), hop-by-hop headers and those named in `Connection`, `Sec-Fetch-Mode`, `X-Forwarded-Port`, `X-Forwarded-Prefix`, the headers some frameworks route by instead of the URL (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override` and its variants), and those with which an edge offers to [assemble pages](#protected-routes);
+- sets `X-Forwarded-Host` and `X-Forwarded-Proto` from `publicAuthority`, `x-request-id`, and `Accept-Encoding: identity`, plus `Cache-Control: max-age=0` on a conditional request that has no `Cache-Control`;
+- removes the headers that `admit` names in `dropHeaders`, which for [`createAuthFnGatewayKeyAdmission`](#api-keys-and-rate-limits) are the ones that can hold the API key;
+- passes every other header, other credentials and cookies included. Normalize `Forwarded` and `X-Forwarded-For` at the ingress, as described above;
+- sends no routing assertion and no `x-authfn-caller-*` header, so a backend cannot yet tell the gateway from another sender. Make it reachable only through the gateway.
+
+**Responses.** Request bodies are read in full, up to `maxBodyBytes`, before they are sent; response bodies are streamed. A backend that compresses all the same may use `gzip`, in lower case, which reaches the client uncompressed; any `Content-Encoding` other than `gzip` or `identity` is not a usable response. Redirects go to the client as they are, so a backend should build them from a relative path or the forwarded host. WebSocket upgrades are not supported.
+
+When a backend cannot be reached, closes the connection early or sends something that is not a valid response, the client gets `AUTHFN_BACKEND_UNAVAILABLE` (502) without any detail, and `onEvent` receives `authfn.routing.backend_unavailable` with the backend's ID and the runtime's error code. The backend may have executed the request, so do not repeat it blindly. If the backend breaks off after the response has started, the status is already sent: the body then fails with the same error instead of ending as if it were complete.
+
+**Caches in front of the gateway.** A shared cache, such as a CDN, that follows the HTTP caching rules ([RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html)) does not store an answer or a refusal of a protected route. Otherwise it could give them to clients that `admit` has not seen, and a backend cannot prevent that, because it is not told that the request was checked. Whatever the backend says, the gateway:
+
+- adds `private` to `Cache-Control` and takes out `public`, `s-maxage` and `proxy-revalidate`. Other directives stay, so `public, max-age=60` becomes `private, max-age=60`, which the client's own cache may still use. An answer without `Cache-Control` gets `private`, and one whose `Cache-Control` the gateway cannot read gets `private, no-store` instead;
+- removes the headers that well-known caches obey ahead of `Cache-Control`: `CDN-Cache-Control` and every other name that ends in `-Cache-Control`, `Surrogate-Control`, `Edge-Control` and `X-Accel-Expires`. `Expires` stays, because `private` comes before it;
+- sends its own refusals and errors on these routes, those of `admit` included, with `private, no-store`.
+
+The gateway cannot read a malformed `Cache-Control`, and neither one with an escaped quote, non-ASCII text, an empty list member or a wrong value for a known directive, such as `max-age=soon`. The client's own cache then does not keep the answer either.
+
+**Purge the shared cache when you declare a path as protected.** It keeps what it stored while the path was public, and gives that out without asking the gateway until the entry expires.
+
+Not covered is a cache that its operator has configured to ignore or override these headers, because no response header can prevent that. Examples are Akamai with its "Honor private" option off, a lifetime forced by a rule, and a custom header that the backend and the cache have agreed on. With such a setup, let protected paths bypass the shared cache.
+
+Two things follow for a backend of a protected route:
+
+- Edge includes (ESI or SSI) are not available. The gateway removes `Surrogate-Capability`, `X-LSCACHE` and `X-LITEMAGE` from the request, so a backend that looks for them assembles the page itself. One that writes include tags without looking must not do so here.
+- A backend that signs its responses should leave `Cache-Control` and the removed headers above out of the signature, because the gateway changes them.
+
+No setting turns this off for a route. Answers on public paths are not changed.
+
+The gateway sets no time limit of its own on a backend. Node's `fetch` gives up when no response headers arrive for 300 seconds, which counts as a failure as above; on Cloudflare Workers the platform's limits apply.
+
+### API keys and rate limits
+
+`createAuthFnGatewayKeyAdmission` makes an `admit` that lets a request through when its [API key](../plugins/api-keys) may act now. It verifies the key in the gateway's own process, against the database that holds the keys, and runs your [admission step](../plugins/api-keys#admit-each-request) as part of that verification. With the [rate limit step](../plugins/api-keys#enforcing-it):
+
+```ts
+import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
+import { createAuthFnCanonicalGateway, createAuthFnGatewayKeyAdmission } from '@authfn/multi-region';
+
+const apiKeyRateLimit = { maxLimit: 1000, minWindowSeconds: 60, default: { limit: 100, windowSeconds: 60 } };
+const keys = { database, namespace, scopes, observability, apiKeyRateLimit };
+
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  protectedRoutes: {
+    backends,
+    routes,
+    admit: createAuthFnGatewayKeyAdmission({
+      ...keys,
+      apiKeyAdmission: createApiKeyRateLimitAdmission(keys, { atomicStore }),
+    }),
+  },
+});
+```
+
+- **Use the settings of the server that issues the keys**: the same `database` and `namespace`, and the same `scopes` if you set them. Several gateways that share `atomicStore` share each key's count, also with servers that verify the key with the same step.
+- **Without `apiKeyAdmission` no limit applies**, and every key that may act is let through. A config with `apiKeyRateLimit` and no `apiKeyAdmission` is refused with `AuthFnConfigError`. The step is taken from the config once, when `admit` is created.
+- **It says which key may act, not what for.** The key's scopes are not compared with the route, so any valid key passes on every protected route.
+- **Whose keys.** By default all customer keys of the installation. `rootScope: { type: 'tenant', userId, externalIdentity }` accepts only one tenant's; the others are then unknown keys. `rootScope: undefined` is refused with `AuthFnConfigError`, so a tenant you failed to look up does not open the installation. The gateway needs no root key, and a root key that a client presents is an unknown key. One database is read, so on a multi-region deployment the keys of other regions are unknown too.
+- **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
+- **The backend does not get the key.** All the headers in `headers` are removed before the request is sent. The backend is not told who the caller is either.
+- **One evaluation per request.** Each request for a protected route is verified once, and your step is asked at most once, with or without the [verification cache](../plugins/api-keys#verification-cache). A missing or malformed key is refused without a lookup. Public paths, and requests refused for their path or method, are not evaluated. A request that is admitted and then refused for the size of its body, or fails at the backend, has still used its unit of the limit.
+- **A reservation goes no further.** With the [quota step](../plugins/api-keys#quota-from-billfn), the gateway does not pass the reservation on or settle it, so behind the gateway a hold only expires.
+
+The client gets the usual error envelope, without the ID, the owner or any other detail of a key:
+
+| The key | Answer |
+| --- | --- |
+| Missing, malformed, unknown, or outside `rootScope` | 401 `AUTHFN_UNAUTHENTICATED`, the same for all |
+| Neither revoked nor expired, but disabled, or its owner is disabled or missing | 401 `AUTHFN_API_KEY_DISABLED` |
+| Expired and not revoked | 401 `AUTHFN_API_KEY_EXPIRED` |
+| Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
+| Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
+| Refused by the [quota step](../plugins/api-keys#quota-from-billfn), or one of your own, with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
+| Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
+
+None of these requests reaches a backend, and their bodies are not read. A 500 can come after your step has counted the request, for example when the store or the event sink is slow, so a retry can use another unit of the limit. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
+
 ## Request binding
 
 The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
@@ -9294,6 +9650,7 @@ Invalidate gateway placement caches after every claim, move, tombstone, and oper
 - Placement `deleting`: return `AUTHFN_PLACEMENT_MOVING`; the durable deletion fence must be finalized or restored before identity traffic resumes.
 - Missing/tombstoned established placement: fail closed. Do not enumerate the identity through the public lookup route.
 - Cell missing or internal dispatch failure: `AUTHFN_ROUTING_CELL_UNAVAILABLE`.
+- No usable response from a [protected route](#protected-routes)'s backend: `AUTHFN_BACKEND_UNAVAILABLE`.
 - Gateway outage: restore the canonical gateway. Do not expose regional authorities as an automatic fallback because that changes issuer, callback, cookie, and topology contracts.
 - Direct mode remains a separately configured compatibility mode for existing regional clients.
 
@@ -10750,7 +11107,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 ## Unreleased
 
 - API keys can carry an owner-scoped `externalIdentity` (a customer, organization or tenant), store a public `displayPrefix` that never authenticates, and have an `enabled` flag; a key stored with `enabled: false` fails authentication. `listApiKeysForUser` and `GET /auth/api-keys` return the three fields. See [API keys](../plugins/api-keys#schema).
-- `GET /auth/api-keys` returns at most 100 keys per page, oldest first, with a `nextCursor`; before, it returned every key. An owner with more keys needs `limit` and `cursor`, which `client.listApiKeys({ limit, cursor })` also takes. The new `GET /auth/api-keys/:keyId` returns one of the caller's keys. Both return each key's `status` and never its secret or hash. Trusted server code has `listApiKeys` and `getApiKey` with an owner or operator scope. The Python kernel still returns every key and has no detail route. See [Listing and reading keys](../plugins/api-keys#listing-and-reading-keys).
+- `GET /auth/api-keys` returns at most 100 keys per page, oldest first, with a `nextCursor`; before, it returned every key. An owner with more keys needs `limit` and `cursor`, which `client.listApiKeys({ limit, cursor })` takes since `@authfn/client` 0.6.2. The new `GET /auth/api-keys/:keyId` returns one of the caller's keys. Both return each key's `status` and never its secret or hash. Trusted server code has `listApiKeys` and `getApiKey` with an owner or operator scope. The Python kernel still returns every key and has no detail route. See [Listing and reading keys](../plugins/api-keys#listing-and-reading-keys).
 - A signed-in user can change a key's name, scopes, metadata or expiry with `PATCH /auth/api-keys/:keyId`, and turn it off and on with `POST /auth/api-keys/:keyId/disable` and `/enable`. A disabled key fails its next authentication; a revoked key cannot be changed or enabled again (`AUTHFN_CONFLICT`, 409). `recentAuthenticationSeconds` also covers updating and enabling a key, and `maxExpiresInSeconds` counts from the key's creation. Trusted server code has `updateApiKey` and `setApiKeyEnabled` with an owner or operator scope. New events: `authfn.api_key.updated`, `authfn.api_key.disabled` and `authfn.api_key.enabled`. `revokeApiKeyById` with an empty `userId` is refused; before, it revoked the key whoever owned it. The Python kernel refuses a disabled key only when its database adapter returns the `enabled` column. A key that is disabled or revoked while a request is being authenticated with it gets no session or placement context for that request either, when the change is stored before AuthFn reads the key a second time. See [Changing, disabling and revoking keys](../plugins/api-keys#changing-disabling-and-revoking-keys).
 - A signed-in user can rotate a key in two steps: `POST /auth/api-keys/:keyId/rotate` issues a replacement with the same name, scopes, metadata and expiry and returns its secret once, and `DELETE /auth/api-keys/:keyId` retires the old key, which works until then. Key lists and details have two new fields, `replacesKeyId` and `replacedByKeyId`. Only an active key can be rotated, and only once. Rotation needs no schema change. Trusted server code has `rotateApiKey` with an owner or operator scope. New event: `authfn.api_key.rotated`. See [Rotating a key](../plugins/api-keys#rotating-a-key).
 - Root keys: a separate credential bound to one tenant (an owner's `externalIdentity`) or to the installation (the namespace), for a server that will verify other keys. A signed-in user issues one for their own tenants with `POST /auth/api-keys/root`; trusted server code has `issueRootApiKey`, and `authenticateRootApiKey` to authenticate one. A root key authenticates no customer request and manages nothing of a key but its rate limit, a customer key is never accepted as a root key, and rotating or updating a key changes neither its role nor its scope. Key lists and details have two new fields, `role` and `rootScope`. No schema change; upgrade every TypeScript server that shares the table before you issue one. See [Root keys](../plugins/api-keys#root-keys).
@@ -10762,6 +11119,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - An API key can have its own request limit, `{ limit, windowSeconds }`. `createServer({ apiKeyRateLimit })` sets the bounds and the defaults: a key's own setting comes before the owner's default, which comes before the host's, and the result never passes the bounds. The key's owner reads and sets it with `GET` and `PUT /auth/api-keys/:keyId/rate-limit`, and a server with a root key that covers the key with `/auth/api-keys/managed/:keyId/rate-limit`. Both change the same setting, so an owner can raise a limit that an operator lowered, up to the bounds. A setting outside the bounds is refused with `AUTHFN_VALIDATION_ERROR`. Rotating a key carries the setting over; a build from before this change that shares the table drops it when it rotates a key (no earlier release has rotation). `getEffectiveApiKeyRateLimit` gives the limit in force to trusted server code. New event: `authfn.api_key.rate_limit_updated`. The setting is stored in two new columns; see Migration. The Python kernel neither reads nor writes them. See [Rate limit per key](../plugins/api-keys#rate-limit-per-key).
 - `createApiKeyRateLimitAdmission` from `authfn/core/api-key-limit-admission` makes an `apiKeyAdmission` step that enforces the limit of each key. It counts in an atomic store that you pass and all your servers share, reads the limit for every request, so a change applies to the next one, and answers `rate_limited` above it. Each key has its own count, and a rotated key starts a new one. A `cost` function on the server can make a request count for more than 1. When the limit or the store cannot be read, the check fails with `AUTHFN_INTERNAL_ERROR` and is never allowed. AuthFn now needs `@superfunctions/middleware` 0.4.1; its own route limiter works as before. See [Enforcing it](../plugins/api-keys#enforcing-it).
 - A `rate_limited` answer of `verifyApiKey` and `POST /auth/api-keys/verify` now carries `retryAfterSeconds` and `rateLimit` (`limit`, `windowSeconds`, `remaining`, `resetAt`) when the step of `createApiKeyRateLimitAdmission` gave it; an `apiKeyAdmission` function of your own can return them too. Both are optional. The key's owner reads what is left of the limit with `GET /auth/api-keys/:keyId/rate-limit/status`, a server with a root key that covers the key with `/auth/api-keys/managed/:keyId/rate-limit/status`, and trusted server code with `getApiKeyRateLimitStatus`. It comes from the same counts and changes none. A step of your own that calls the made one needs its `readStatus` too. See [Telling the client when to retry](../plugins/api-keys#telling-the-client-when-to-retry) and [Reading what is left](../plugins/api-keys#reading-what-is-left).
+- `createApiKeyQuotaAdmission` from `authfn/core/api-key-quota-admission` makes an `apiKeyAdmission` step that reserves units of the BillFn quota of each key for a request: 1, or what a `units` function on the server says, from the key's owner or a subject that your server maps. When BillFn does not grant them, because the quota is used up or there is none to use, the answer is `usage_exceeded`; when BillFn cannot say, the check fails with `AUTHFN_INTERNAL_ERROR` and is never allowed. For a key with a quota, an `allowed` answer of `verifyApiKey` and `POST /auth/api-keys/verify` then has a `reservation: { id, expiresAt }`; an `apiKeyAdmission` function of your own can return one too, as a plain object. When the hold expires before a check starts to mark the key as used, the check is not `allowed` and `lastUsedAt` stays as it was. AuthFn does not settle it yet: a hold ends after 60 seconds and nothing is counted as used, so the step does not hold a monthly limit by itself. `resolveApiKeyQuota` reads the limit, the used and reserved units and the current period for trusted server code. You pass your BillFn object, which needs `reserveUsage` and, for the reading, `getUsageQuota`; AuthFn does not install BillFn. An option with an unknown name is refused. Without the step nothing changes. See [Quota from BillFn](../plugins/api-keys#quota-from-billfn).
 - When the database refuses to store an API key or a change of it, or fails while `authenticateApiKey` looks a key or its owner up, AuthFn no longer passes on the adapter's error text, which could put the hash of the key's secret in an `authfn.request.failed` event. `createApiKey` and the other key functions now throw `AUTHFN_INTERNAL_ERROR` with a fixed message, and the error's class and code as its `cause`, instead of the adapter's own error.
 - The password plugin adds `POST /password/change`: a signed-in user confirms the current password and stores a new one. The other sessions and unfinished two-factor sign-ins end in the same transaction; the current session stays. It needs a database adapter with transactions and answers `AUTHFN_NOT_IMPLEMENTED` (501) without them. Attempts count under the `password` rate limit, together with password sign-ins. With the Prisma adapter, a sign-in that runs beside a password change is not verified yet. See [Password change](../plugins/password#password-change).
 - `POST /sign-in/password` and `POST /2fa/challenge` wait for an open password change of the same user before they answer. Password sign-in can answer a retryable 503 when the database cannot confirm the stored password. A two-factor challenge that a password change or reset removed answers `AUTHFN_NOT_FOUND` (404).
@@ -10770,11 +11128,38 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - The TypeScript canonical gateway can pass the caller it verified to a backend. When the identity resolver returns a `verifiedCaller`, the gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, but only to the regions named in the new `callerIdentity.trustedRegionIds` option. The default is to forward nowhere: without the option, no backend receives these headers. **This changes earlier unreleased builds**, which sent them on every dispatch as soon as the resolver returned a `verifiedCaller`; name the trusted regions to keep receiving them. An invalid or unknown region is refused with `AuthFnConfigError` when the gateway is created. See [Trusted backends](../recipes/canonical-gateway-multi-region#trusted-backends).
 - A backend that can be reached without the gateway can tell the caller headers the gateway sent from forged ones. `createAuthFnVerifiedCallerReader` in `@authfn/multi-region` returns the verified caller only when the routing assertion is valid for the request and the headers are the ones the gateway signed; it refuses everything else with a typed reason and never throws for a request. The TypeScript gateway adds the field `callerSha256` to the assertion when it sends caller headers. Every earlier TypeScript and Python cell ignores the field, so deployed cells keep working. Upgrade the gateways before backends use the reader: it refuses caller headers that are not signed. See [Direct backend access](../recipes/canonical-gateway-multi-region#direct-backend-access).
 - The Python cell keeps a used routing assertion's nonce claimed until `expiresAt` plus the clock skew plus one second, as the TypeScript cell does, so cells of both languages can share a replay store without a gap at the end of the window. It also refuses an assertion whose window closed while the replay store answered.
+- The TypeScript canonical gateway can protect routes of your own backends. The new `protectedRoutes` option declares each route by path and method, the backend URL that serves it, and an `admit` function that must admit every request; a gateway with protected routes and no `admit` is refused with `AuthFnConfigError`. A backend that gives no usable response is answered with the new error code `AUTHFN_BACKEND_UNAVAILABLE` (502), with the new event `authfn.routing.backend_unavailable`. Paths that no declaration owns are served as before, except one that could be read as a declared route in more than one way, which is refused. Without the option nothing changes. See [Protected routes](../recipes/canonical-gateway-multi-region#protected-routes).
+- A shared cache, such as a CDN, that follows the HTTP caching rules does not store what the TypeScript canonical gateway answers on `protectedRoutes`. It adds `private` to the backend's `Cache-Control`, takes out `public`, `s-maxage` and `proxy-revalidate`, replaces a malformed one by `private, no-store`, and removes headers meant for shared caches, such as `CDN-Cache-Control` and `Surrogate-Control`. Its own refusals and errors there are `private, no-store`. It also removes `Surrogate-Capability` and similar request headers, so edge includes are not available on these routes. Public paths are not changed. See [Protected routes](../recipes/canonical-gateway-multi-region#protected-routes).
+- The gateway's protected routes can check API keys. `createAuthFnGatewayKeyAdmission` in `@authfn/multi-region` makes an `admit` that verifies the key of each request once, in the gateway's process, and runs your `apiKeyAdmission` step, such as the one `createApiKeyRateLimitAdmission` makes, as part of that. A refused request never reaches the backend, and the key itself is removed from an admitted one. New error codes: `AUTHFN_API_KEY_DISABLED` and `AUTHFN_API_KEY_EXPIRED` (401), and `AUTHFN_USAGE_EXCEEDED` (429). For any `admit`, `AUTHFN_RATE_LIMITED` with `details.retryAfterSeconds` now sets the `Retry-After` header, and an answer can name request headers to remove with `dropHeaders`. See [API keys and rate limits](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits).
+- `verifyApiKey` and `POST /auth/api-keys/verify` now refuse an answer of `apiKeyAdmission` that comes after 3 seconds also when the step blocked the process meanwhile. Before, such a late answer was accepted. The check fails with the retryable `AUTHFN_INTERNAL_ERROR`, as for any other late answer.
 
 ### Migration
 
 1. Every host of `@authfn/api-keys` adds five nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text), `enabled` (boolean; an integer on SQLite and D1), `rate_limit` and `rate_limit_window_seconds` (both integer), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` can leave plugin tables out and still record version 5, after which it reports the schema as up to date. Do not apply its output unless it adds the five columns; use your own migration tool instead. Existing keys need no backfill: they count as enabled and keep authenticating. A database that already ran an unreleased build with schema version 5 is reported as up to date, so add `rate_limit` and `rate_limit_window_seconds` to it with your own migration tool.
 2. A custom `schema` passed to `authFnApiKeyPlugin` gets the five columns added where it has none. Add the index to it yourself.
+
+## @authfn/oauth-provider 0.7.0
+
+- With `registration.metadataDocuments` on, the server accepts the Client ID Metadata Documents that Claude, Claude Code, VS Code and Codex publish. A document may list grants the server does not offer, such as the device code or JWT bearer grant: they are ignored, not stored, and the client cannot use them. When it lists grant types, `authorization_code` must be among them. Dynamic registration keeps its rules.
+- `registration.documentRedirectPolicy: { allowLocalhostLoopback: true }` lets metadata documents list `http://localhost` redirect URIs, which match on any port at authorization and byte for byte otherwise. It is off by default and applies to every metadata document client. Claude Code and Codex need it; Claude and VS Code do not. An authorization code stays bound to the exact redirect URI of its request, port included. Once the option is off, a stored `http://localhost` URI no longer authorizes and an unused code issued to one is not redeemed.
+- A metadata document that lists `token_endpoint_auth_methods_supported` must include `none` there.
+- A used authorization code presented for a metadata document client that does not resolve at that moment, with its exact `redirect_uri` and `code_verifier`, ends its grant. The answer is the one of the failed client authentication.
+- Redeeming an unspent device code asks for a configured client, as the device authorization endpoint does. Any other client gets `unauthorized_client`, and the code is not spent.
+
+See [Client registration](https://github.com/21nCo/superfunctions/blob/dev/authfn/oauth-provider/README.md#client-registration) in the package README.
+
+### Migration
+
+No schema change. A metadata document that lists only key-based authentication methods is refused; a client known from such a document becomes unknown when the document is next fetched.
+
+## @authfn/client 0.6.2 and @authfn/svelte 0.5.4
+
+- `createAuthFnClient({ sessionReuse: { maxAgeMs } })` lets `getSession` calls share one request and use a recent signed-in answer again. Every sign-in, sign-out or other change sent through the client drops the answer. `getSession({ fresh: true })` always sends a request, and `client.invalidateSession()` makes the next call send one. When a caller gives up on a check through its `signal`, later calls send their own request instead of waiting for that check while it is still pending. Off by default: without the option every `getSession` call sends a request, as before. A regional client takes the option in `clientOptions`. See [Reusing a recent session check](../sdk/client#reusing-a-recent-session-check).
+- `createAuthFnSessionsScreen` holds the state of a "your sessions and devices" screen: it loads the sessions, puts the current one first, and asks for confirmation before it revokes one.
+- `listApiKeys` takes an optional `limit` and `cursor`. They need a TypeScript server with an `@authfn/api-keys` newer than 0.3.4. Any other server ignores them and returns every key at once, and `nextCursor` is then absent, so a loop over pages must end when `nextCursor` is `null` or absent. See [Listing API keys](../sdk/client#listing-api-keys).
+- In an app with several regions, `prepareEmailAuth` and sign-up report that an account exists earlier, before the sign-up is sent, when another region owns the account. When the lookup was redirected to another region, the error details name the region that owns the account.
+- `@authfn/client` depends on `authfn` 0.13.1 instead of 0.11.0. This does not change how the client behaves.
+- `@authfn/svelte` 0.5.4 has the same code as 0.5.3 and needs `@authfn/client` 0.6.2. Update both together: `@authfn/svelte` 0.5.3 accepts only `@authfn/client` 0.6.1.
 
 ## authfn 0.13.1, @authfn/two-factor 0.2.3, @authfn/multi-region 0.4.1 and @authfn/password 0.3.4
 
@@ -10993,7 +11378,7 @@ rateLimit: {
 
 ### `apiKeyAdmission`
 
-Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, never a secret, and returns `{ code: 'admitted' }`, `{ code: 'rate_limited' }` or `{ code: 'usage_exceeded' }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
+Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, never a secret, and returns `{ code: 'admitted' }`, with a `reservation` if it holds usage for the request, `{ code: 'rate_limited' }` or `{ code: 'usage_exceeded' }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. AuthFn makes two such steps: `createApiKeyRateLimitAdmission` for a limit per key, and `createApiKeyQuotaAdmission({ billing, resource, subject?, units? })`, which reserves from the [BillFn quota](../plugins/api-keys#quota-from-billfn) of a key. Until a reservation is settled it [counts nothing as used](../plugins/api-keys#what-this-enforces-until-settlement-lands). See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
 
 ### `apiKeyRateLimit`
 
@@ -11161,6 +11546,8 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_OTP_INVALID` | 401 | yes | OTP code didn't match. |
 | `AUTHFN_OTP_EXPIRED` | 401 | yes | OTP has aged past TTL. |
 | `AUTHFN_OTP_REPLAYED` | 401 | no | OTP was already consumed. |
+| `AUTHFN_API_KEY_DISABLED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) is disabled, or its owner is. |
+| `AUTHFN_API_KEY_EXPIRED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) has expired. |
 | `AUTHFN_API_KEY_REVOKED` | 401 | no | API key has been revoked. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | 403 | no | A sensitive action (such as creating an API key with `recentAuthenticationSeconds` set) needs a session signed in more recently; sign in again, then retry. `details.recentAuthenticationSeconds`. |
 | `AUTHFN_SESSION_EXPIRED` | 401 | no | Session past its `expiresAt`. |
@@ -11172,12 +11559,14 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_OAUTH_PROVIDER_UNSUPPORTED` | 400 | no | The configured plugin doesn't recognize the provider id. |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or `state.returnTo`) wasn't on the allowlist. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | A limit refused the request, such as the HTTP rate limiter or the two-factor enrollment lock (`details.reason: 'enrollment-locked'`). `details.resetAt`, when present, is when to try again; some refusals (for example a compromised-password provider that is rate limiting) carry none. |
+| `AUTHFN_USAGE_EXCEEDED` | 429 | no | The host's admission step refused the API key at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) because its allowed usage is used up. |
 | `AUTHFN_REGION_MISMATCH` | 409 | yes | Request landed on the wrong region. `details.redirectTo`. |
 | `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. AuthFn tries to roll the sign-up back, and `authfn.password.signup.rollback_failed` reports what it could not undo. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | Identifier isn't registered to any region (anti-enumeration friendly: usually 200 with a fake answer is preferred — see plugin config). |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | 503 | yes | Canonical identity placement could not be read or atomically updated. Gateway mode fails closed. |
 | `AUTHFN_PLACEMENT_MOVING` | 503 | yes | The identity is fenced during a cell move. No auth side effect started. |
 | `AUTHFN_ROUTING_ASSERTION_INVALID` | 401 | no | A cell rejected a missing, expired, replayed, or request-mismatched gateway assertion. |
+| `AUTHFN_BACKEND_UNAVAILABLE` | 502 | no | The backend of a gateway [protected route](../recipes/canonical-gateway-multi-region#protected-routes) gave no usable response. It may have executed the request, so generic retries are unsafe. |
 | `AUTHFN_ROUTING_CELL_UNAVAILABLE` | 503 | no | The selected private cell target was absent or dispatch failed. Dispatch failure may occur after side effects, so generic retries are unsafe. |
 | `AUTHFN_PLACEMENT_CONTEXT_INVALID` | 401 | no | A signed placement-bound auth context failed signature, audience, issuer, or expiry verification. |
 | `AUTHFN_DELIVERY_FAILED` | 502 | yes | OTP/email delivery provider returned an error. |
@@ -11275,7 +11664,7 @@ type AuthFnEvent = {
 | `authfn.api_key.enabled` | An API key was enabled. | success | `keyId` |
 | `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes`, `role` (`root`) for a root key |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
-| `authfn.api_key.verified` | `verifyApiKey` or `POST /auth/api-keys/verify` checked a key for the holder of a root key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` with `apiKeyAdmission` | `rootKeyId`, `keyId` unless the outcome is `invalid` |
+| `authfn.api_key.verified` | `verifyApiKey`, `POST /auth/api-keys/verify` or a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) checked a key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` with `apiKeyAdmission` | `rootKeyId` (`gateway` for a protected route), `keyId` unless the outcome is `invalid` |
 | `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. | `updated` | `keyId`, `rateLimit` and `previousRateLimit` (`{ limit, windowSeconds }` or null), `rootKeyId` when a root key made the change, `operator` (`true`) when trusted server code did; for the owner, neither, and the event's own `actorId` and `userId` name them |
 | `authfn.api_key.last_used_failed` | Storing the time of a key's use failed. Only with `apiKeyVerificationCache`; without it the check fails. It is no proof that the key was accepted: the key is read once more afterwards and can still be refused. | failure | `keyId`, `errorType`, `errorCode` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |
@@ -11284,12 +11673,13 @@ type AuthFnEvent = {
 | `authfn.region.lookup.conflict` | Two regions raced to claim the same identifier. | failure | `loserRegionId` |
 | `authfn.routing.placement_lookup` | Gateway/cell placement was read or an identity-scoped request was rejected before execution. | validated / rejected | `regionId`, `epoch`, `errorType` |
 | `authfn.routing.placement_claimed` | A first-use identity placement was atomically claimed. | success | `regionId`, `epoch` |
-| `authfn.routing.forwarded` | The gateway dispatched to the selected private cell. | success | `regionId`, `epoch`, `family`, `attempt` |
+| `authfn.routing.forwarded` | The gateway dispatched to the selected private cell, or to a protected route's backend. | success | `regionId`, `epoch`, `family`, `attempt`; on a protected route only `backendId` |
 | `authfn.routing.mismatch` | A cell proved a stale region/epoch before execution. | pre-execution | `receivedRegionId`, `receivedEpoch`, `expectedRegionId`, `expectedEpoch`, `executionStarted` |
 | `authfn.routing.retry` | The gateway refreshed placement and began its one allowed retry. | started | `regionId`, `epoch`, `attempt` |
 | `authfn.routing.assertion_rejected` | A cell rejected a missing, expired, replayed, or request-mismatched assertion. | rejected | `errorType` |
 | `authfn.routing.directory_unavailable` | Placement storage failed closed. | rejected | `errorType` |
 | `authfn.routing.cell_unavailable` | Cell resolution or internal dispatch failed. | rejected / unknown | `regionId`, `epoch`, `errorType` |
+| `authfn.routing.backend_unavailable` | The backend of a protected route gave no usable response, or broke off inside it. | unknown | `backendId`, `errorType` |
 | `authfn.placement_context.issued` | Trusted consumer code derived placement-bound auth context. | success | `epoch`, `audience`, `actorType`, hashed `subjectDigest` |
 | `authfn.placement_context.rejected` | Context derivation failed closed. | rejected | `errorType` |
 | `authfn.placement_context.verified` | A private-service assertion verified. | success | `epoch`, `audience`, hashed `subjectDigest` |
@@ -11893,6 +12283,20 @@ With [`createRestorableSession`](#restorable-session), ask for a fresh check so 
 
 ```ts
 fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
+```
+
+## Listing API keys
+
+`listApiKeys()` returns the signed-in user's keys. It needs a cookie session; a bearer token gets a 401. `limit` and `cursor` need a TypeScript server with an `@authfn/api-keys` newer than 0.3.4, which returns at most 100 keys per page. Any other server ignores both and returns every key at once, and `nextCursor` is then absent. End a loop over pages when `nextCursor` is `null` or absent:
+
+```ts
+let cursor: string | undefined;
+do {
+  const page = await client.listApiKeys({ limit: 50, ...(cursor ? { cursor } : {}) });
+  if (!page.ok) break;
+  showKeys(page.data.keys);
+  cursor = page.data.nextCursor ?? undefined;
+} while (cursor);
 ```
 
 ## Browser social handoff

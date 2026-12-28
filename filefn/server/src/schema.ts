@@ -24,6 +24,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     fields: {
       fileId: { type: 'string', required: true, unique: true },
       currentVersionId: { type: 'string', required: true },
+      generationId: { type: 'string', required: false },
       originVersionId: { type: 'string', required: false },
       ownerId: { type: 'string', required: true },
       tenantId: { type: 'string', required: false },
@@ -58,6 +59,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     fields: {
       versionId: { type: 'string', required: true, unique: true },
       fileId: { type: 'string', required: true },
+      generationId: { type: 'string', required: false },
       storageKey: { type: 'string', required: true },
       mimeType: { type: 'string', required: true },
       size: { type: 'number', required: true },
@@ -106,6 +108,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       admission: { type: 'string', required: false, maxLength: 16 },
       completionVersionId: { type: 'string', required: false },
       completionClaim: { type: 'string', required: false },
+      completionStitchBuckets: { type: 'json', required: false },
       completionPublication: { type: 'json', required: false },
       uploadSessionToken: { type: 'string', required: false },
       uploadSessionTokenHash: { type: 'string', required: false },
@@ -194,6 +197,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       artifactId: { type: 'string', required: true, unique: true },
       fileId: { type: 'string', required: true },
       versionId: { type: 'string', required: true },
+      generationId: { type: 'string', required: false },
       kind: { type: 'string', required: true },
       storageKey: { type: 'string', required: true },
       mimeType: { type: 'string', required: true },
@@ -210,7 +214,9 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
   return {
     // 2: uploadSessions.admission, the bounded unique idempotencyKey (FILE-92),
     // and the files list indexes (FILE-99).
-    // 3: uploadSessions.scopedIdempotencyKey and its unique index (FILE-44).
+    // 3: uploadSessions.scopedIdempotencyKey and its unique index (FILE-44),
+    // completionStitchBuckets (FILE-173), and the nullable generationId on
+    // files, fileVersions and fileArtifacts (FILE-197).
     version: 3,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };

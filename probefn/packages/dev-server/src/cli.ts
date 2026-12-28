@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { auditDesignBundle, extractDesignTokenMap, loadCheckpointAuditBundle } from '@probefn/analyzers';
-import { BrowserRunner, captureStylesMetadata, captureLayoutMetadata, performPageAction, resolveSemanticTarget } from '@probefn/browser-runner';
+import { BrowserRunner, createPageCheckpointSource, performPageAction, resolveSemanticTarget } from '@probefn/browser-runner';
 import { loadConfig } from '@probefn/contracts/config';
 import { createSuccessEnvelope } from '@probefn/contracts/envelopes';
 import { toErrorEnvelope } from '@probefn/contracts/errors';
@@ -269,19 +269,7 @@ async function main(): Promise<void> {
           before,
           await captureEventDeltaBaseline(repoRoot, startedBrowser.sinkPaths),
         ),
-        source: {
-          url: () => startedBrowser.page.url(),
-          viewportSize: () => startedBrowser.page.viewportSize() ?? { width: 0, height: 0 },
-          screenshot: async () => startedBrowser.page.screenshot({ fullPage: true }),
-          domSnapshot: async () => ({ html: await startedBrowser.page.content() }),
-          accessibilitySnapshot: async () => ({
-            snapshot: await startedBrowser.page.locator('body').ariaSnapshot(),
-          }),
-          layoutSnapshot: async () => captureLayoutMetadata(startedBrowser.page),
-          ...(includeStyles
-            ? { stylesSnapshot: async () => captureStylesMetadata(startedBrowser.page) }
-            : {}),
-        },
+        source: createPageCheckpointSource(startedBrowser.page, { includeStyles }),
       });
     } finally {
       await browserRunner.stopSession(playbackSessionId).catch(() => undefined);

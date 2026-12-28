@@ -62,7 +62,7 @@ describe('requested checkpoint video', () => {
     const store = new ArtifactStore({ repoRoot: root });
     try {
       await expect(createCheckpoint({ repoRoot: root, artifactStore: store, sessionId: 'missing', runId: 'missing', browser: 'chromium', name: 'missing', includeVideo: true,
-        delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 }, source: { url: () => 'about:blank', viewportSize: () => ({ width: 1, height: 1 }), screenshot: async () => new Uint8Array([1]), domSnapshot: async () => ({}), accessibilitySnapshot: async () => ({}), layoutSnapshot: async () => ({}) },
+        delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 }, source: { url: () => 'about:blank', viewportSize: () => ({ width: 1, height: 1 }), screenshot: async () => new Uint8Array([1]), domSnapshot: async () => '', accessibilitySnapshot: async () => '', layoutSnapshot: async () => ({}) },
       })).rejects.toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED' });
       await expect(stat(path.join(root, store.getCheckpointPaths('missing', 'missing').manifestPath))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await rm(root, { recursive: true, force: true }); }

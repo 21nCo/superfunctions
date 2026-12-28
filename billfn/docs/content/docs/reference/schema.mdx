@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `9` with eighteen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `10` with eighteen table definitions.
 
 ## Tables
 
@@ -13,7 +13,7 @@ description: The normalized BillFn persistence model in the current TypeScript c
 | `subscriptions` | Normalized provider subscription snapshots |
 | `checkoutSessions` | Checkout lifecycle and provider reference ids |
 | `entitlementSnapshots` | Current feature and limit projection for an account |
-| `usageMeters` | Committed usage and active quota holds per billing account and resource |
+| `usageMeters` | Committed usage of the current period and active quota holds per billing account and resource |
 | `usageLedger` | Append-only usage deltas |
 | `usageReservations` | Quota holds and their terminal outcomes |
 | `webhookReceipts` | Dedupe and audit trail for provider webhook deliveries |
@@ -61,9 +61,24 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `9`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `10`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 9 to 10 (limits that refill)
+
+Add the nullable string column `periodStart` to `usageMeters` and update the ORM mappings before deploying this version, even if no limit refills. It holds the start of the period that `current` belongs to. Existing rows need no backfill. A limit that never refills keeps its total and an empty `periodStart`. Once a limit refills, a meter with an empty `periodStart` counts as zero.
+
+Upgrade in this order:
+
+1. Add the column.
+2. Upgrade every process that runs BillFn on this database, including scheduled jobs.
+3. For the resources that will refill, stop calling `quotaProvider.checkQuota` and `quotaProvider.recordUsage`. Both refuse these resources. Where the limit must hold, reserve before the work, and commit after it or release if it fails. Use `billfn.recordUsage` only where usage is counted without a check: it does not enforce the limit. A resource that FileFn charges cannot be moved yet, so do not give it a refill rule.
+4. Add `limitRefills` to the catalog.
+
+Processes that run different catalogs do not agree on when a limit refills, so usage recorded meanwhile can be dropped by the first refill. Stop usage writes for the resources that refill until every process has the new catalog, both when you add a rule and when you remove one. After the writes have stopped and before the switch, run `billfn.services.events.dispatch()` once: it completes interrupted reservations, which a reader on the old catalog could otherwise complete, and refill, in a new month.
+
+An older version ignores the period. It adds to the total of an earlier month, and it can refuse an account that has room in the new month. For the same reason, remove `limitRefills` from the catalog before rolling back. A meter then continues from its stored count.
 
 ### Schema 8 to 9 (usage reservations)
 

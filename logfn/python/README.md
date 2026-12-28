@@ -1,25 +1,33 @@
 # logfn (Python)
 
 Structured logging for Python with redaction, enrichment, sampling and bounded
-transports. Python 3.10+, no runtime dependencies.
+transports. Python 3.10+, no runtime dependencies (the optional `logfn[http]`
+extra adds the Superfunctions HTTP package, `superfunctions-core`).
 
-This is the Python half of the reusable LogFn event pipeline on `dev`, ported
-from `21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
-(`logfn/python`). It shares its redaction rules with `@logfn/core` through
+It shares its redaction rules with the JavaScript package `@logfn/core` through
 `tests/conformance/redaction-vectors.json`, a byte-identical copy of
 `logfn/typescript/conformance/redaction-vectors.json`.
 
 ## Quick start
 
+Without sinks, a logger writes to the local console.
+
+```python
+from logfn import create_logger
+
+local = create_logger("my-app")
+local.error("charge failed")
+```
+
+To send logs over HTTP, set `COLLECTOR_URL` to your collector's endpoint and
+`COLLECTOR_TOKEN` to its bearer token.
+
 ```python
 import asyncio
+import os
 from logfn import create_logger, enrich_context, redact, sample, SinkHttp
 
-# Without sinks a logger writes to the local console only.
-local = create_logger("my-app")
-
-# Remote delivery is always explicit.
-http = SinkHttp("https://collector.example.com/ingest", auth_token=token)
+http = SinkHttp(os.environ["COLLECTOR_URL"], auth_token=os.environ["COLLECTOR_TOKEN"])
 logger = create_logger(
     "my-service",
     level="info",
@@ -102,6 +110,29 @@ request_log.info("request accepted")  # requestId and userId are top-level event
   value is written as text, like a tag. `userId` and `tenantId` are not hidden
   by default: only the pipeline's and sinks' own redaction applies.
 
+### Add a sink to a running logger
+
+Available in versions after 0.1.0.
+
+```python
+events = []
+detach = logger.add_sink(events.extend)
+logger.info("import started")
+detach()
+```
+
+`add_sink(sink)` attaches the sink to the whole logger family, including
+parents, siblings, and children created later. A sink attached more than once,
+or also configured in `sinks`, receives each event once. Each call returns its
+own detach function, which can be called more than once.
+
+Flush a buffering sink before detaching it. `flush()` still waits for async
+calls that were already made. While logging continues, a flush can revisit
+attached sinks in up to 16 rounds.
+A sink call that is still running on another thread when `flush()` ends is not
+waited for; its event is written with the next flush, so stop logging, or wait
+for your own threads, before the last flush.
+
 ## Redaction
 
 `redact(patterns=None, replacement="[redacted]", keys=None, allowlist=None)`
@@ -134,10 +165,11 @@ unquoted names with spaces, escaped whitespace before the separator,
 `password=abc}TAIL`, `password=[redacted]"X"` and twice-encoded query
 strings are not redacted. Log credentials as structured context instead.
 
-Runtime differences kept from the ported packages: `create_logger(sinks=[])`
-warns where `createLogger({ sinks: [] })` throws, and `with_request_ids()`
-fills each missing id where `withRequestIds()` leaves an event that already
-has any id unchanged.
+Differences from `@logfn/core`: `create_logger(sinks=[])`
+warns where `createLogger({ sinks: [] })` throws. With default options,
+`with_request_ids()` adds a missing `requestId` and a missing `traceId`
+independently. It adds a missing `spanId` only when it generates a `traceId`.
+`withRequestIds()` leaves an event unchanged if any of these ids is nonempty.
 
 ## Sinks
 
@@ -154,18 +186,20 @@ has any id unchanged.
     size-bounded before it is queued, so the request body is exactly what was
     redacted. The queue holds at most `max_queue` events and drops the oldest
     beyond that, also when an interrupted batch is put back.
-  - Calling the sink never raises or blocks. On a running event loop a full
-    batch is sent at once and a partial one after `flush_interval_ms`;
-    without a running loop events wait for `await sink.flush()`.
+  - Calling the sink never raises or blocks. On a running event loop it sends
+    events by itself. `flush_interval_ms` is the timer that starts sending while
+    fewer events than a full batch wait. Once started, the sink sends full
+    batches and the rest directly after each other, without waiting for the
+    interval between them. Events still queued afterwards follow the same rules.
+    Without a running loop, events wait for `await sink.flush()`.
   - Network errors, timeouts, 408, 429 and 5xx are retried with exponential
     backoff; other responses and exhausted retries drop the batch. Redirects
     are never followed: a 3xx drops the batch without a retry, so the body
     and credentials cannot reach another origin.
   - `flush()` and `close()` never raise. `flush()` returns once every event
-    accepted before the call is sent or dropped, across batches and retries;
-    events logged while it waits keep their interval timer. `close()` drops
-    later events and delivers, or drops as `"closed"`, everything accepted
-    before it, also when the loop cancels its delivery or `close()` itself
+    accepted before the call is sent or dropped, across batches and retries.
+    `close()` drops later events and delivers, or drops as `"closed"`,
+    everything accepted before it, also when the loop cancels its delivery or `close()` itself
     is cancelled (then batches in flight on any loop are dropped and their
     delivery cancelled). Request bodies are
     UTF-8 JSON with non-ASCII text unescaped, as measured by the size limit.
@@ -181,7 +215,9 @@ has any id unchanged.
     event into an endless chain of requests. A batch that also holds an
     independent event is reported as usual. Events a callback hands to
     another thread or task are not recognized as its diagnostics.
-    Events the transport logs to the same sink are its diagnostics too: a queue holding only them is sent after `flush_interval_ms`, so a transport that logs adds at most one request per interval. While a batch is in flight, its transport call and the tasks that call starts do not wait in this sink's `flush()` or `close()` for that batch, which keeps its own outcome, nor for the events queued behind it, which `flush()` leaves to the drain and `close()` drops; batches other loops are sending are still waited for, and once the batch settles those tasks flush and close normally.
+    Events the transport logs to the same sink are its diagnostics too. A
+    queue holding only those events uses the interval timer to start automatic
+    delivery, even when it holds enough events for a full batch. While a batch is in flight, its transport call and the tasks that call starts do not wait in this sink's `flush()` or `close()` for that batch, which keeps its own outcome, nor for the events queued behind it, which `flush()` leaves to the drain and `close()` drops; batches other loops are sending are still waited for, and once the batch settles those tasks flush and close normally.
   - `headers` apply after `Content-Type` and before the `auth_token` header; names are case-insensitive, and each drops every earlier spelling. Header values (the `auth_token` one included) are trimmed of leading and trailing spaces, tabs, CR and LF as `fetch` does; a name that is not an HTTP token, or a value that is not a string, holds CR, LF or NUL or is not Latin-1, raises `ValueError` at construction, and no error or diagnostic carries the value.
   - A `CancelledError` raised by a custom transport (its own request was
     cancelled) is a failed attempt within the retry budget. Only cancelling
@@ -221,16 +257,71 @@ has any id unchanged.
     (linear in its size; about 1.5-2.5 s for a 10 MiB message), so keep
     very large payloads out of log calls.
 
-## Differences from the `next` package
+## Request logging on the Superfunctions HTTP layer
 
-- `httpx` and `typing-extensions` are no longer dependencies.
-- `redact()` works without arguments and always applies the credential rules;
-  `keys` now adds sensitive key names (it used to restrict which ctx keys were
-  redacted).
-- `enrich_context` lets the event's own ctx win and no longer mutates the
-  event; `with_request_ids` generates W3C-sized hex ids.
-- `SinkHttp` is bounded, retries, honours `flush_interval_ms` and redacts.
-- Python 3.10 is the minimum version.
+Install `logfn[http]` and the adapter you use (`superfunctions-fastapi` or
+`superfunctions-flask`). `import logfn` never imports this module.
+
+```python
+from logfn import server_logger
+from logfn.http import get_request_logger, request_logger
+from superfunctions.http import HttpMethod, Response, Route
+
+logger = server_logger("api")  # Redacted JSON lines, with the ids of each request.
+
+async def handler(request, context):
+    get_request_logger().info("application event")
+    return Response(body={"ok": True})
+
+routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[request_logger(logger=logger)])]
+# FastAPI: app.include_router(create_router(routes))
+# Flask: app.register_blueprint(create_blueprint(routes))
+```
+
+- `get_request_logger()` returns the current request's logger, or `None` outside
+  a request. Its events carry `traceId`, `spanId` and `requestId`. Tasks started
+  in a request inherit it.
+- A valid W3C `traceparent` (or the header named by `header`) supplies the trace
+  and span ids; otherwise they are generated. The request id is always generated.
+- Nested `request_logger` middleware of one request shares one set of ids.
+- Returned responses get `x-request-id`, `x-trace-id` and `x-span-id`, replacing
+  earlier values. Exceptions propagate unchanged, so a response the adapter makes
+  from one has no ids.
+- `Request started` and then `Request completed` or `Request failed` are logged at
+  `info`. `sample` (0 to 1) is the share of requests that get these logs; it never
+  affects the request's logger or the response ids.
+- Bodies are never read. With any logger, these header values are logged as
+  `[redacted]`: names that `redact()` treats as credentials (such as
+  `authorization`, `cookie` and `proxy-authorization`), names that end in the
+  word `key` (such as `x-api-key`, `x-upstream-key` and `idempotency-key`), names
+  that contain the word `assertion`, `auth`, `confirmation`, `csrf`, `dpop`,
+  `hmac`, `jwt`, `oidc`, `signature`, `ticket`, `token`, `verifier` or `xsrf` (such as
+  `x-jwt-assertion`, `x-datafn-route-ticket` and `x-hub-signature-256`),
+  `sec-websocket-protocol` and the names in `redact_headers`. Add your own
+  credential headers with other names there. Other headers and the path are
+  logged with only control characters except the tab escaped (a line break as
+  `<U+000A>`), after the logger's own stages, so use a logger with the `redact()`
+  stage. `SinkHttp` gets them unescaped, because it redacts by itself and sends
+  JSON. Without `logger`, redacted JSON lines go to the console.
+- Path segments that hold a route parameter value are logged as `[redacted]`, and
+  the whole path when it is not certain where a value stands. So are `referer` and
+  headers whose names end in the word `path`, `uri` or `url`, which can repeat it.
+- Log through a JSON or HTTP sink to see the ids: the pretty console format
+  prints only `ctx`, not `traceId`, `spanId` and `requestId`.
+- `capture_user(request)` may return `userId` and `tenantId`. Both are logged as
+  `[redacted]` on every event of the request's logger, unless you pass
+  `log_user_ids=True`; the logger's own stages still apply then. The headers
+  `x-authfn-caller-identity`, `x-secfn-tenant` and `x-tenant-id` are hidden and
+  shown the same way. List an id header that your application chooses itself, such
+  as `x-user-id`, in `redact_headers`. Any other id the callback returns is
+  ignored. If it raises, the request fails with that error.
+- Flushing the logger stays with your application. Flask runs each request on its
+  own event loop, so use synchronous sinks there.
+
+## Upgrading from 0.0.1
+
+The [changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/python/CHANGELOG.md)
+lists what changes in 0.1.0.
 
 ## Development
 

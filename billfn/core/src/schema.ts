@@ -110,6 +110,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       usageRevision: { type: 'string', required: false },
       pendingUsage: { type: 'json', required: false },
       pendingUsageAt: { type: 'string', required: false },
+      periodStart: { type: 'string', required: false },
       updatedAt: { type: 'string', required: true }
     },
     indexes: [
@@ -416,7 +417,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
   ];
 
   return {
-    version: 9,
+    version: 10,
     schemas
   };
 }
