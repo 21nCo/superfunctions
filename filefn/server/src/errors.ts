@@ -1,3 +1,5 @@
+import { STORAGE_TARGET_NOT_CONFIGURED } from '@superfunctions/storage';
+
 export class FileFnError extends Error {
   constructor(
     public readonly code: string,
@@ -68,6 +70,7 @@ export const ErrorCodes = {
   ARTIFACT_WRITE_CONFLICT: 'FILEFN_ARTIFACT_WRITE_CONFLICT',
   STORAGE_UPLOAD_UNSUPPORTED: 'FILEFN_STORAGE_UPLOAD_UNSUPPORTED',
   STORAGE_STAT_UNAVAILABLE: 'FILEFN_STORAGE_STAT_UNAVAILABLE',
+  STORAGE_TARGET_NOT_CONFIGURED,
   IMPORT_OBJECT_NOT_FOUND: 'FILEFN_IMPORT_OBJECT_NOT_FOUND',
   IMPORT_SIZE_MISMATCH: 'FILEFN_IMPORT_SIZE_MISMATCH',
   IMPORT_CONFLICT: 'FILEFN_IMPORT_CONFLICT',
@@ -186,6 +189,15 @@ export function storageStatUnavailable(): FileFnError {
     ErrorCodes.STORAGE_STAT_UNAVAILABLE,
     'Upload size cannot be verified',
     500,
+  );
+}
+
+export function versionStorageTargetNotConfigured(versionId: string): FileFnError {
+  return new FileFnError(
+    ErrorCodes.STORAGE_TARGET_NOT_CONFIGURED,
+    'The storage target of this file version is not configured',
+    500,
+    { versionId },
   );
 }
 

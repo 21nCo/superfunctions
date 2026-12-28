@@ -32,6 +32,10 @@ You also frequently want artifacts (thumbnails, PDF previews, OCR text) to land 
 
 Read with `resolveStorageTarget(policy)` and `resolveArtifactStorageTarget(policy)` in code.
 
+FileFn records the target of each uploaded or imported version. A replacement can use a different target while the file keeps its original policy. Downloads, processing, object reuse, and deletion use the version's recorded target.
+
+Versions stored before [schema version 3](../reference/schema#upgrade-to-schema-version-3) keep following the file policy while their target is null. Before changing a policy's target, fill in the old target for those versions wherever you know where their objects are stored. Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
+
 ## How the adapter sees it
 
 The storage adapter's `put(key, payload, { target })` and `getSignedUrl(key, { target })` both receive the resolved `target`. It's up to the adapter to map `"durable"` to a particular bucket, prefix, or storage class. Adapters that don't need targeting can ignore the field — they'll just see one bucket.
