@@ -175,6 +175,7 @@ it("validates arguments for cookie clearing and serialization", async () => {
 it.each([
   ["empty", '""'],
   ["explicitly undefined", "undefined"],
+  ["invalid", '"not an address"'],
 ])("rejects an %s cookie deletion URL and accepts scoped and unscoped deletion", async (_label, invalidUrl) => {
   const options = fixture(`
     const url = new URL(req.url);

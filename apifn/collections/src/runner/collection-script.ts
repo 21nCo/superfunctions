@@ -40,9 +40,10 @@ function validCookieArguments(method: keyof CookieJar, args: unknown[]): boolean
     case "get":
       return args.length <= 2 && typeof first === "string" && (second === undefined || isCookieUrl(second));
     case "delete":
-      // Only an omitted URL should allow deletion across domains and paths.
+      // Only an omitted URL should allow deletion across domains and paths. The jar removes
+      // expired cookies before it parses the URL, so refuse an invalid one here.
       return args.length <= 2 && typeof first === "string" &&
-        (args.length === 1 || (second !== "" && isCookieUrl(second)));
+        (args.length === 1 || (isCookieUrl(second) && URL.canParse(String(second))));
     case "set":
       return args.length <= 3 && typeof first === "string" && typeof second === "string" &&
         (third === undefined || isCookieUrl(third));
@@ -290,9 +291,10 @@ export async function executeCollectionPreRequestScript(
     const input = { code, ...encodeScriptRequest(req), env, timeoutMs, deadline };
     const result = await runScriptWorker(workerThreads, entry, input, cookies);
 
+    // Decode first, so a refused URL leaves the caller's request and environment unchanged.
+    const request = decodeScriptRequest(result);
     applyPropertyChanges(env, before.env, result.env);
     applyPropertyChanges(requestHeaders, before.requestHeaders, result.originalHeaders);
-    const request = decodeScriptRequest(result);
     if (request.headers === result.originalHeaders) request.headers = requestHeaders;
     applyPropertyChanges(req, before.req, request);
     return result.error ? { error: result.error } : {};

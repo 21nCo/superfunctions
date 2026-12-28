@@ -83,8 +83,14 @@ export function encodeScriptArgument(value: unknown): ScriptArgument {
   return value instanceof URL ? { kind: "url", href: value.href } : { kind: "value", value };
 }
 
+/** A script worker's message only declares its types, so check an address before the platform converts it. */
+function decodeScriptUrl(href: unknown): URL {
+  if (typeof href !== "string") throw new TypeError("A URL from a script must be text");
+  return new URL(href);
+}
+
 export function decodeScriptArgument(arg: ScriptArgument): unknown {
-  return arg.kind === "url" ? new URL(arg.href) : arg.value;
+  return arg.kind === "url" ? decodeScriptUrl(arg.href) : arg.value;
 }
 
 export function encodeScriptRequest(req: ScriptRequestContext): ScriptWorkerRequest {
@@ -95,7 +101,7 @@ export function encodeScriptRequest(req: ScriptRequestContext): ScriptWorkerRequ
 
 export function decodeScriptRequest({ req, urlIsObject }: ScriptWorkerRequest): ScriptRequestContext {
   // The public context declares a string, but JavaScript scripts can assign URL objects.
-  if (urlIsObject) Object.assign(req, { url: new URL(req.url) });
+  if (urlIsObject) Object.assign(req, { url: decodeScriptUrl(req.url) });
   return req;
 }
 
