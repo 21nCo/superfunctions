@@ -1,7 +1,7 @@
 import type { Adapter } from '@superfunctions/db';
 import type { MetricsEmitter } from '@superfunctions/metrics';
 import { createBillFnError } from './errors.js';
-import { resolvePlan, toIsoString } from './helpers.js';
+import { isSameAccountId, resolvePlan, toIsoString } from './helpers.js';
 import type {
   BillFnBillingEvent,
   BillFnCatalog,
@@ -501,7 +501,8 @@ async function listGrantRecords(deps: Pick<GrantDeps, 'db' | 'namespace'>, billi
     orderBy: [{ field: 'createdAt', direction: 'desc' }],
     namespace: deps.namespace
   });
-  return records.sort((left, right) => compareTimes(right.createdAt, left.createdAt) || right.id.localeCompare(left.id));
+  return records.filter((record) => isSameAccountId(billingAccountId, record.billingAccountId))
+    .sort((left, right) => compareTimes(right.createdAt, left.createdAt) || right.id.localeCompare(left.id));
 }
 
 /** A grant as its billing subject sees it: without the operator, reasons or revoking operator. */
@@ -596,7 +597,7 @@ function withStatus({ eventsPending: _pending, ...record }: GrantRecord, now: Da
 }
 
 async function findGrant(deps: GrantDeps, billingAccountId: string, grantId: string) {
-  return deps.db.findOne<GrantRecord>({
+  const grant = await deps.db.findOne<GrantRecord>({
     model: GRANTS_TABLE,
     where: [
       { field: 'id', operator: 'eq', value: grantId },
@@ -604,6 +605,7 @@ async function findGrant(deps: GrantDeps, billingAccountId: string, grantId: str
     ],
     namespace: deps.namespace
   });
+  return grant && isSameAccountId(billingAccountId, grant.billingAccountId) ? grant : null;
 }
 
 function trialGrantId(billingAccountId: string) {

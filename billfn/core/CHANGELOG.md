@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Billing account IDs are compared exactly, also when the database ignores case,
+  accents or trailing spaces. An account stored under another spelling counts as
+  not found, so its plan, usage and quota no longer reach a caller who asked for
+  a similar ID. A call that would create the missing account throws
+  `BILLFN_CONFLICT` and writes nothing. Nothing changes on a database that
+  compares text exactly, such as PostgreSQL or SQLite by default.
 - `billfn.services.subscriptions.list({ subject })` lists all purchases on a
   billing account with their price and state, and one-time purchases also with
   the time they were first stored as paid (`purchasedAt`) when known. A
