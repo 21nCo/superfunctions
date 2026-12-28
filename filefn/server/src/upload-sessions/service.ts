@@ -1825,18 +1825,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const next = await revise(target);
         if (next.applied && target.status === 'refused') {
           await deletePublicationRows(fileId, publication);
-          // The version of a replacement without a mark stays, and deleting
-          // its file refunds it. Only a completed upload is charged, so charge
-          // it here, once: this call stored the refusal.
-          if (quota && baseVersionId !== null && !baseGenerationId) {
-            const kept = await db.findOne<{ size: number }>({
-              model: 'fileVersions',
-              where: [{ field: 'fileId', operator: 'eq', value: fileId }, { field: 'versionId', operator: 'eq', value: versionId }],
-              namespace,
-            });
-            const holder = kept && await findFile();
-            if (holder) await quota.recordUsage({ ...quotaAccountOf(holder.ownerId, holder.tenantId), bytes: kept.size });
-          }
           return { kind: 'refused', session };
         }
         const current = next.applied ? await readNow() : next.current;

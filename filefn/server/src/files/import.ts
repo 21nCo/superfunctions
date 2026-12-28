@@ -420,6 +420,10 @@ export function createImportObject(deps: ImportObjectDeps) {
       }
     }
 
+    // A failed pre-write read leaves no usage to settle. A concurrent writer's
+    // version cannot be mistaken for this call's successful write.
+    const held = await findVersion(versionId);
+
     // Usage is recorded before the version insert, so the version row also
     // records that it was: a rerun after a failed or interrupted record finds no
     // version and records it, and one after the insert records nothing. A failed
@@ -450,7 +454,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     };
     let created: ImportedVersionRow;
     try {
-      created = await writeVersion({ ...version, tenantId: request.tenantId });
+      created = await writeVersion({ ...version, tenantId: request.tenantId }, held);
     } catch (err) {
       const settled = await afterFailedInsert(request, fileId, versionId, err, file, target);
       if (settled.created) await confirmClaim(request, fileId, versionId, generationId, resumeOnly, false);
@@ -464,9 +468,11 @@ export function createImportObject(deps: ImportObjectDeps) {
    * Inserts the import's version, or puts it in the place of a leftover (see
    * isLeftover) that holds its ID.
    */
-  async function writeVersion(version: ImportedVersionRow & { tenantId: string | null }): Promise<ImportedVersionRow> {
+  async function writeVersion(
+    version: ImportedVersionRow & { tenantId: string | null },
+    held: ImportedVersionRow | null,
+  ): Promise<ImportedVersionRow> {
     const { versionId } = version;
-    let held = await findVersion(versionId);
     if (!held) {
       try {
         return (await db.create<ImportedVersionRow>({ model: 'fileVersions', data: version, namespace })) ?? version;

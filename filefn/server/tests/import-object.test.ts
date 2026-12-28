@@ -746,6 +746,43 @@ describe('services.files.importObject', () => {
     expect(await rows(database, 'fileVersions')).toHaveLength(1);
   });
 
+  it('charges only the winner when the other importer cannot read before writing its version', async () => {
+    const database = createUniqueDb();
+    const { storage } = createStorage({ [baseInput.storageKey]: baseInput.size });
+    const { quota, net } = createQuota();
+    const otherProcess = await loadIsolatedCreateFileFn();
+    const beforeWrite = deferred();
+    const winnerStored = deferred();
+    const readError = new Error('test pre-write read failed');
+    let versionReads = 0;
+    const losingDatabase: Adapter = {
+      ...database,
+      async findOne(params) {
+        if (params.model === 'fileVersions' && ++versionReads === 3) {
+          beforeWrite.resolve();
+          await winnerStored.promise;
+          throw readError;
+        }
+        return database.findOne(params);
+      },
+    };
+    const winner = build({ database, storage, quota });
+    const loser = build({ database: losingDatabase, storage, quota, factory: otherProcess });
+
+    expect(net()).toBe(0);
+    const losingResult = loser.services.files.importObject(baseInput).catch((error: unknown) => error);
+    await beforeWrite.promise;
+    try {
+      await expect(winner.services.files.importObject(baseInput)).resolves.toMatchObject({ created: true });
+    } finally {
+      winnerStored.resolve();
+    }
+    const result = await losingResult;
+    expect(net()).toBe(baseInput.size);
+    expect(result).toBe(readError);
+    expect(await rows(database, 'fileVersions')).toHaveLength(1);
+  });
+
   it('reports the insert error, not the quota error, when taking back a failed insert\'s usage fails', async () => {
     let failVersionInsert = true;
     const database = createUniqueDb(memoryAdapter(), {
