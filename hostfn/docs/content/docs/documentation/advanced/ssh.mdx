@@ -59,7 +59,7 @@ HostFn does not ask about a server that is already in your own `~/.ssh/known_hos
 
 With `--ci`, with the `CI` environment variable set, or without a terminal, HostFn never asks. It takes the identity from the `HOSTFN_KNOWN_HOSTS` environment variable only. If the variable is missing or does not match the server, HostFn stops. See [Server Identity in CI/CD](/docs/documentation/deployment/ci-cd#server-identity).
 
-When `HOSTFN_KNOWN_HOSTS` is set at a terminal, HostFn uses it there too instead of the files.
+When `HOSTFN_KNOWN_HOSTS` is set at a terminal, HostFn uses it there too instead of the files. Only `hostfn server identity` looks past it at a terminal, so that you can get a new value.
 
 ### When the Identity Has Changed
 

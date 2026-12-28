@@ -11,8 +11,11 @@ import {
 
 /** The server could not be reached, or ended the connection */
 class ConnectionError extends Error {
-  constructor(reason: string) {
+  readonly unreachable: boolean;
+
+  constructor(reason: string, level?: string) {
     super(`SSH connection failed: ${reason}`);
+    this.unreachable = ['client-socket', 'client-timeout', 'closed'].includes(level ?? '');
   }
 }
 
@@ -143,11 +146,20 @@ export class SSHConnection {
           this.connected = true;
           resolve();
         })
+        // Before the sign-in
+        .on('handshake', () => {
+          try {
+            this.options.identity.proved();
+          } catch (error) {
+            this.client.destroy();
+            reject(error);
+          }
+        })
         .on('error', (err) => {
-          reject(new ConnectionError(err.message));
+          reject(new ConnectionError(err.message, err.level));
         })
         // ssh2 reports no error when the server hangs up during the handshake
-        .on('close', () => reject(new ConnectionError(CLOSED_EARLY)))
+        .on('close', () => reject(new ConnectionError(CLOSED_EARLY, 'closed')))
         .connect(this.config);
     });
   }
@@ -357,14 +369,19 @@ export async function readServerIdentity(
     client
       .on('error', error => {
         client.destroy();
-        reject(new ConnectionError(error.message));
+        reject(new ConnectionError(error.message, error.level));
       })
       // The server has now proved that it holds the key. ssh2 would sign in next.
       .on('handshake', () => {
         client.destroy();
-        resolve();
+        try {
+          identity.proved();
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
       })
-      .on('close', () => reject(new ConnectionError(CLOSED_EARLY)))
+      .on('close', () => reject(new ConnectionError(CLOSED_EARLY, 'closed')))
       .connect({
         ...address,
         algorithms: { serverHostKey: identity.algorithms as ServerHostKeyAlgorithm[] },
@@ -388,7 +405,7 @@ export async function checkServerIdentities(
     try {
       await readServerIdentity(server, options);
     } catch (error) {
-      if (!(error instanceof ConnectionError)) throw error;
+      if (!(error instanceof ConnectionError && error.unreachable)) throw error;
     }
   }
 }

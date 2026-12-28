@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, cpSync, existsSync } from 'fs';
 import { Logger } from '../utils/logger.js';
 import { ConfigLoader } from '../config/loader.js';
 import { checkServerIdentities, createSSHConnection, SSHConnection } from '../core/ssh.js';
-import { parseSSHConnection, urlHost } from '../core/server-address.js';
+import { displayHost } from '../core/server-address.js';
 import type { VerifiedServer } from '../core/server-identity.js';
 import { LocalExecutor } from '../core/local.js';
 import { FileSync } from '../core/sync.js';
@@ -106,7 +106,7 @@ export async function deployCommand(
     // Success!
     const duration = Math.round((Date.now() - startTime) / 1000);
     const serviceName = `${config.name}-${environment}`;
-    const hostname = host.includes('@') ? urlHost(parseSSHConnection(host)) : host;
+    const hostname = displayHost(host);
     const healthUrl = `http://${hostname}:${envConfig.port}${config.health?.path || '/health'}`;
     
     Logger.br();

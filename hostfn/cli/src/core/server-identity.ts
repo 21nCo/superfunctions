@@ -68,6 +68,8 @@ export class ServerIdentity {
   private readonly fromSetting: boolean;
   private known: KnownHost[];
   private rejected?: Buffer;
+  /** A new key the person said yes to; remembered once the server proves that it holds it */
+  private approved?: Buffer;
 
   constructor(
     private readonly server: Required<ServerAddress>,
@@ -107,10 +109,17 @@ export class ServerIdentity {
   accepts(key: Buffer): boolean {
     const accepted = this.hostKey
       ? this.hostKey.equals(key)
-      : !this.isRevoked(key) && this.known.some(entry => entry.key.equals(key));
+      : !this.isRevoked(key) && (this.approved?.equals(key) || this.known.some(entry => entry.key.equals(key)));
     if (accepted) this.hostKey = Buffer.from(key);
     else this.rejected = Buffer.from(key);
     return accepted;
+  }
+
+  /** The handshake is complete: the server holds the key it showed */
+  proved(): void {
+    if (!this.approved) return;
+    rememberKnownHost(this.name, this.approved);
+    this.approved = undefined;
   }
 
   /** Run a connection attempt, and once more after a yes when the server is new */
@@ -159,13 +168,19 @@ export class ServerIdentity {
     const remembered = this.known.filter(entry => !entry.revoked);
     if (remembered.length > 0) throw this.changed(key, remembered);
 
+    if (this.approved) {
+      throw new ServerIdentityError(
+        `The identity of ${this.name} has changed since you confirmed it. Nothing was sent.\n` +
+        `  Confirmed:  ${describe(this.approved)}\n  Shown now:  ${describe(key)}`
+      );
+    }
+
     const refusal = `${this.name} ${fingerprint(key)}`;
     if (refused.has(refusal) || !(await this.ask(key))) {
       refused.add(refusal);
       throw new ServerIdentityError(`The identity of ${this.name} was not accepted. Nothing was sent.`);
     }
-    rememberKnownHost(this.name, key);
-    this.known = readKnownHosts(this.name);
+    this.approved = key;
   }
 
   private async ask(key: Buffer): Promise<boolean> {
@@ -196,9 +211,9 @@ export class ServerIdentity {
         `Another server may be answering in its place. Only if you replaced the server or its keys:\n${this.howToSet()}`
       );
     }
-    // ssh-keygen -R does not remove lines whose name is a pattern
-    const steps = new Set(remembered.map(({ file, line, pattern }) => pattern
-      ? `  edit line ${line} of ${file} by hand: its pattern covers other servers too`
+    // ssh-keygen -R skips lines with a pattern, and removes a list with all its names
+    const steps = new Set(remembered.map(({ file, line, shared }) => shared
+      ? `  edit line ${line} of ${file} by hand: it can cover other servers too`
       : `  ssh-keygen -R '${this.name}' -f '${file!.replace(/'/g, "'\\''")}'`));
     return new ServerIdentityError(
       `The identity of ${this.name} has changed. Nothing was sent.\n` +

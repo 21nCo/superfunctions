@@ -83,6 +83,7 @@ describe('FileSync.sync', () => {
     expect(run.ssh).toContain('-o UserKnownHostsFile=known_hosts');
     expect(run.ssh).toContain('-o GlobalKnownHostsFile=/dev/null');
     expect(run.ssh).toContain('-o GSSAPIKeyExchange=no');
+    expect(run.ssh).toContain('-o HostKeyAlgorithms=ssh-ed25519 ');
     expect(run.ssh).not.toMatch(/StrictHostKeyChecking=no|UserKnownHostsFile=\/dev\/null/);
     expect(run.ssh.includes('-i id')).toBe(key !== '');
     const alias = run.ssh.match(/HostKeyAlias=(\S+)/)?.[1];
@@ -92,6 +93,12 @@ describe('FileSync.sync', () => {
       'test-user@host.example.test:/var/www/app',
     ]);
     expect(existsSync(run.cwd)).toBe(false);
+  });
+
+  it('does not let ssh take SHA-1 for an RSA key', async () => {
+    const rsa = Buffer.concat([Buffer.from([0, 0, 0, 7]), Buffer.from('ssh-rsa'), Buffer.from('test-server-key')]);
+    await FileSync.sync('/source', '/target', { username: 'test-user', host: 'host.example.test', port: 22, hostKey: rsa });
+    expect(run.ssh).toContain('-o HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256 ');
   });
 
   it('hands an IPv6 address to ssh, because not every rsync can read one', async () => {

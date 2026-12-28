@@ -11,8 +11,8 @@ export interface KnownHost {
   line: number;
   key: Buffer;
   revoked: boolean;
-  /** The name on the line is a pattern, such as *.example.com */
-  pattern: boolean;
+  /** The line can cover other names too: a pattern such as *.example.com, or a list */
+  shared: boolean;
 }
 
 /** HostFn's own file. The user's known_hosts is read and never written. */
@@ -88,7 +88,7 @@ export function findKnownHosts(text: string, name: string, file?: string): Known
     if (!encoded || patterns.startsWith('#') || (marker && marker !== '@revoked')) return;
     const key = Buffer.from(encoded, 'base64');
     if (keyType(key) !== type || !matchesName(patterns, name)) return;
-    found.push({ file, line: index + 1, key, revoked: marker !== undefined, pattern: /[*?]/.test(patterns) });
+    found.push({ file, line: index + 1, key, revoked: marker !== undefined, shared: /[*?,]/.test(patterns) });
   });
   return found;
 }

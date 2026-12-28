@@ -69,8 +69,9 @@ export class FileSync {
       'StrictHostKeyChecking=yes',
       'UserKnownHostsFile=known_hosts',
       'GlobalKnownHostsFile=/dev/null',
-      // A server can have several keys; ask for the one that was checked
-      `HostKeyAlgorithms=${keyAlgorithms(server.hostKey).join(',')}`,
+      // A server can have several keys; ask for the one that was checked.
+      // An RSA key also has a SHA-1 way (ssh-rsa), which ssh itself no longer takes
+      `HostKeyAlgorithms=${keyAlgorithms(server.hostKey).filter(name => name !== 'ssh-rsa').join(',')}`,
       'KnownHostsCommand=none',
       `HostKeyAlias=${hostKeyAlias}`,
       'NoHostAuthenticationForLocalhost=no',

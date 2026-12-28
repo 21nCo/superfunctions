@@ -1,3 +1,4 @@
+import { displayHost, manualTarget } from '../../core/server-address.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   validateSSHConnection,
@@ -174,5 +175,21 @@ describe('Validation Utilities', () => {
       expect(validateRemotePath('/root')).toBe(false);
       expect(validateRemotePath('/home')).toBe(false);
     });
+  });
+});
+
+describe('server addresses in messages', () => {
+  it.each([
+    ['ubuntu@host.example.test:2222', 'host.example.test'],
+    ['ubuntu@2001:db8::1', '[2001:db8::1]'],
+    ['ubuntu@<server-ip>', '<server-ip>'],
+    ['localhost', 'localhost'],
+  ])('shows %s as %s', (server, shown) => {
+    expect(displayHost(server)).toBe(shown);
+  });
+
+  it('gives ssh and scp the port and the address in the form each one reads', () => {
+    expect(manualTarget('ubuntu@[2001:db8::1]:2222')).toEqual({ scp: 'scp -P 2222', to: "'ubuntu@[2001:db8::1]'", ssh: "ssh -p 2222 'ubuntu@2001:db8::1'" });
+    expect(manualTarget('ubuntu@host.example.test')).toEqual({ scp: 'scp', to: "'ubuntu@host.example.test'", ssh: "ssh 'ubuntu@host.example.test'" });
   });
 });

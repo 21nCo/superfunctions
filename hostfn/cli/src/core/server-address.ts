@@ -57,3 +57,26 @@ export function formatSSHConnection({ username, host, port }: ServerAddress): st
   const suffix = port === undefined || port === DEFAULT_SSH_PORT ? '' : `:${port}`;
   return `${username}@${urlHost({ host })}${suffix}`;
 }
+
+/** The host of a connection string for a message; text that is not a valid one stays as it is */
+export function displayHost(connectionString: string): string {
+  try {
+    return urlHost(parseSSHConnection(connectionString));
+  } catch {
+    return connectionString.slice(connectionString.indexOf('@') + 1);
+  }
+}
+
+/** The parts of ssh and scp commands for a person to paste into a shell */
+export function manualTarget(connectionString: string): { scp: string; to: string; ssh: string } {
+  const { username, host, port } = parseSSHConnection(connectionString);
+  return {
+    scp: port === undefined ? 'scp' : `scp -P ${port}`,
+    to: shellQuote(`${username}@${urlHost({ host })}`),
+    ssh: `ssh ${port === undefined ? '' : `-p ${port} `}${shellQuote(`${username}@${host}`)}`,
+  };
+}
+
+function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, "'\\''")}'`;
+}

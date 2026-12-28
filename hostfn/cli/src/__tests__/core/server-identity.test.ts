@@ -151,8 +151,11 @@ describe('at the terminal', () => {
     }
   });
 
-  it('says that an entry with a pattern has to be edited by hand', async () => {
-    home.writeUserFile(`[127.0.0.*]:${server.port} ${second.line}\n`);
+  it.each([
+    ['a pattern', () => `[127.0.0.*]:${server.port}`],
+    ['several names', () => `${name()},other.example.test`],
+  ])('says that an entry with %s has to be edited by hand', async (_kind, names) => {
+    home.writeUserFile(`${names()} ${second.line}\n`);
     const message = await refusal();
     expect(message).toContain(`edit line 1 of ${home.userFile} by hand`);
     expect(message).not.toContain('ssh-keygen -R');
@@ -287,6 +290,11 @@ describe('hostfn server identity', () => {
     try {
       home.writeUserFile(`${name()} ${first.line}\n`);
       await expect(readServerIdentity(target())).rejects.toThrow('SSH connection failed');
+      await expect(checkServerIdentities([target(), 'test-user@127.0.0.1:1'])).rejects.toThrow('SSH connection failed');
+      home.writeUserFile('');
+      await expect(connect()).rejects.toThrow('SSH connection failed');
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(existsSync(home.hostfnFile)).toBe(false);
       expect(posing).toHaveBeenCalled();
       expect(server.signIns).toEqual([]);
     } finally {

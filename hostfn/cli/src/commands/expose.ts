@@ -1,7 +1,7 @@
 import ora from 'ora';
 import { Logger } from '../utils/logger.js';
 import { ConfigLoader } from '../config/loader.js';
-import { parseSSHConnection, urlHost } from '../core/server-address.js';
+import { displayHost } from '../core/server-address.js';
 import { createSSHConnection } from '../core/ssh.js';
 import { NginxConfigGenerator, type NginxServiceConfig } from '../core/nginx.js';
 import type { SSHConnection } from '../core/ssh.js';
@@ -278,7 +278,7 @@ EOF`);
         Logger.kv('URL', `http://${domain}`);
       }
     } else {
-      const hostname = host.includes('@') ? urlHost(parseSSHConnection(host)) : host;
+      const hostname = displayHost(host);
       Logger.kv('URL', `http://${hostname}`);
     }
 
