@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.45
+
+- Keep the UIfn front door, Core and Registry aligned for the React context menu viewport update.
+- Keep the UIfn front door, Core and Registry aligned for the composed Svelte form controls.
+
 ## 0.0.44
 
 - Keep the UIfn front door, Core and Registry aligned at 0.0.44.
