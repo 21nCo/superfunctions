@@ -31,7 +31,7 @@ export async function rollbackCommand(
   let ssh: { disconnect: () => void } | null = null;
 
   try {
-    ssh = await createSSHConnection(envConfig.server);
+    ssh = await createSSHConnection(envConfig.server, { spinner });
     spinner.succeed('Connected');
 
     Logger.br();
