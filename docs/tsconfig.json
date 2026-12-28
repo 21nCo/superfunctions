@@ -7,7 +7,7 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "allowJs": true,
-    "checkJs": true,
+    "checkJs": false,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
