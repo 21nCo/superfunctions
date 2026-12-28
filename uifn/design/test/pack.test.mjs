@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -53,4 +54,19 @@ test('an offline consumer can import the API and schema from the packed package'
   `;
   writeFileSync(join(consumer, 'check.mjs'), script);
   execFileSync(process.execPath, ['--disallow-code-generation-from-strings', 'check.mjs'], { ...options, cwd: consumer, stdio: 'inherit' });
+
+  return t.test('TypeScript node16 resolves the ESM and CJS declarations separately', () => {
+    writeFileSync(join(consumer, 'check.mts'), `import { validateDesign } from '@uifn/design';\nvoid validateDesign;\n`);
+    writeFileSync(join(consumer, 'check.cts'), `import design = require('@uifn/design');\nvoid design.validateDesign;\n`);
+    const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+    const trace = execFileSync(process.execPath, [
+      tsc, '--module', 'node16', '--noEmit', '--strict', '--traceResolution', 'check.mts', 'check.cts',
+    ], { ...options, cwd: consumer });
+    const resolved = [...trace.matchAll(/Module name '@uifn\/design' was successfully resolved to '([^']+)'/g)]
+      .map(([, file]) => file);
+    assert.deepEqual(resolved.map((file) => file.replaceAll('\\', '/').split('/node_modules/').at(-1)), [
+      '@uifn/design/dist/index.d.mts',
+      '@uifn/design/dist/index.d.ts',
+    ]);
+  });
 });
