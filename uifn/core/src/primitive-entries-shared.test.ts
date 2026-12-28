@@ -46,6 +46,11 @@ test('primitive entry builds produce identical bytes in independent output direc
     expect(errorTables).toBe(1);
     const meterGraph = esmDependencyCode(path.join(first, 'primitive-entries/meter.mjs'));
     expect(/createStepsController|createToastController/.test(meterGraph)).toBe(false);
+    const toastGraph = esmDependencyCode(path.join(first, 'primitive-entries/toast.mjs'));
+    expect(/name: "(Meter|Progress)"/.test(toastGraph)).toBe(false);
+    for (const entry of ['field', 'input']) {
+      expect(readFileSync(path.join(first, `primitive-entries/${entry}.mjs`), 'utf8')).toContain('../primitive-runtime/static-contract.mjs');
+    }
     const dialogGraph = esmDependencyCode(path.join(first, 'primitive-entries/dialog.mjs'));
     expect(dialogGraph.match(/\bfunction createRuntimeService\w*\(/g)).toHaveLength(1);
     expect(dialogGraph.includes('[REDACTED]')).toBe(false);

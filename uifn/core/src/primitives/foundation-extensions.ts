@@ -42,7 +42,7 @@ export interface BadgeState {
   readonly variant: NonNullable<BadgeProps['variant']>;
 }
 export interface BadgeContractParts { readonly root: UIFnPartProps }
-export const BadgeContract = defineUIFnStaticContract<BadgeProps, BadgeState, BadgeContractParts>({
+export const BadgeContract = /* @__PURE__ */ defineUIFnStaticContract<BadgeProps, BadgeState, BadgeContractParts>({
   kind: 'typed-static-contract',
   name: 'Badge',
   anatomy: [{ name: 'root', element: 'span', cardinality: 'one' }],
@@ -69,7 +69,7 @@ export interface BreadcrumbContractParts {
   readonly separator: (value: string | number) => UIFnPartProps;
   readonly ellipsis: UIFnPartProps;
 }
-export const BreadcrumbContract = defineUIFnStaticContract<BreadcrumbProps, BreadcrumbState, BreadcrumbContractParts>({
+export const BreadcrumbContract = /* @__PURE__ */ defineUIFnStaticContract<BreadcrumbProps, BreadcrumbState, BreadcrumbContractParts>({
   kind: 'typed-static-contract',
   name: 'Breadcrumb',
   anatomy: [
@@ -113,7 +113,7 @@ export interface CardContractParts {
   readonly content: UIFnPartProps;
   readonly footer: UIFnPartProps;
 }
-export const CardContract = defineUIFnStaticContract<CardProps, CardState, CardContractParts>({
+export const CardContract = /* @__PURE__ */ defineUIFnStaticContract<CardProps, CardState, CardContractParts>({
   kind: 'typed-static-contract',
   name: 'Card',
   anatomy: [
@@ -161,7 +161,7 @@ export interface InputGroupContractParts {
   readonly textarea: UIFnPartProps;
   readonly button: (value: string | number) => UIFnPartProps;
 }
-export const InputGroupContract = defineUIFnStaticContract<InputGroupProps, InputGroupState, InputGroupContractParts>({
+export const InputGroupContract = /* @__PURE__ */ defineUIFnStaticContract<InputGroupProps, InputGroupState, InputGroupContractParts>({
   kind: 'typed-static-contract',
   name: 'InputGroup',
   anatomy: [
@@ -213,7 +213,7 @@ export type InputGroupContract = typeof InputGroupContract;
 export interface SkeletonProps { readonly visible?: boolean }
 export interface SkeletonState { readonly status: 'loading' | 'hidden'; readonly visible: boolean }
 export interface SkeletonContractParts { readonly root: UIFnPartProps }
-export const SkeletonContract = defineUIFnStaticContract<SkeletonProps, SkeletonState, SkeletonContractParts>({
+export const SkeletonContract = /* @__PURE__ */ defineUIFnStaticContract<SkeletonProps, SkeletonState, SkeletonContractParts>({
   kind: 'typed-static-contract',
   name: 'Skeleton',
   anatomy: [{ name: 'root', element: 'div', cardinality: 'one' }],
@@ -248,7 +248,7 @@ export interface TableContractParts {
   readonly cell: (value: string | number) => UIFnPartProps;
   readonly caption: UIFnPartProps;
 }
-export const TableContract = defineUIFnStaticContract<TableProps, TableState, TableContractParts>({
+export const TableContract = /* @__PURE__ */ defineUIFnStaticContract<TableProps, TableState, TableContractParts>({
   kind: 'typed-static-contract',
   name: 'Table',
   anatomy: [
@@ -309,7 +309,7 @@ export interface TextareaState {
   readonly resize: NonNullable<TextareaProps['resize']>;
 }
 export interface TextareaContractParts { readonly root: UIFnPartProps }
-export const TextareaContract = defineUIFnStaticContract<TextareaProps, TextareaState, TextareaContractParts>({
+export const TextareaContract = /* @__PURE__ */ defineUIFnStaticContract<TextareaProps, TextareaState, TextareaContractParts>({
   kind: 'typed-static-contract',
   name: 'Textarea',
   anatomy: [{ name: 'root', element: 'textarea', cardinality: 'one' }],

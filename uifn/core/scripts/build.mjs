@@ -59,6 +59,7 @@ const sharedRuntime = {
   service: 'src/internal/runtime/service.ts',
   'state-channel': 'src/internal/runtime/state-channel.ts',
   overlay: 'src/primitives/overlay.ts',
+  'static-contract': 'src/primitives/static-contract.ts',
 };
 
 const sharedPublicEntries = {

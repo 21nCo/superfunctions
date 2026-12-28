@@ -9,6 +9,7 @@
 - `BadgeProps` accept the `warning` and `info` variants.
 - Tab enters a RadioGroup and a SegmentGroup at the checked choice also when the app set it. It used to land on the choice from before.
 - The `errors`, `controller`, `environment`, `parts` and `primitives/overlay` ES module entries share their code with the primitive entries, so an app that uses an adapter no longer bundles a second copy.
+- Primitive entries share the helper behind the static contracts and carry only their own contract. The Toast entry, for example, no longer includes Meter and Progress.
 
 ## 0.0.48
 
