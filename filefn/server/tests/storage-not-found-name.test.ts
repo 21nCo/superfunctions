@@ -64,9 +64,10 @@ function s3Error(code: string, reportedKey?: string): string {
 
 const s3Cases = [
   { label: 'the requested object is missing', status: 404, body: '<?xml version="1.0"?>\n' + s3Error('NoSuchKey', key), namedKey: key },
-  { label: 'the object-specific response omits Key', status: 404, body: s3Error('NoSuchKey'), namedKey: key },
+  { label: 'the object-specific response omits Key', status: 404, body: s3Error('NoSuchKey'), r2NamedKey: key },
   { label: 'the response names another object', status: 404, body: s3Error('NoSuchKey', 'test-other-key') },
   { label: 'the bucket is missing', status: 404, body: s3Error('NoSuchBucket') },
+  { label: 'the error document contains conflicting codes', status: 404, body: `<Error><Code>NoSuchBucket</Code>${s3Error('NoSuchKey', key)}</Error>` },
   { label: 'a bucket miss includes an object miss in a comment', status: 404, body: '<Error><!--<Code>NoSuchKey</Code>--><Code>NoSuchBucket</Code></Error>' },
   { label: 'an object miss includes a different key in a comment', status: 404, body: `<Error><Code>NoSuchKey</Code><!--<Key>test-other-key</Key>--><Key>${key}</Key></Error>`, namedKey: key },
   { label: 'a code only appears in a nested element', status: 404, body: '<Error><Details><Code>NoSuchKey</Code></Details></Error>' },
@@ -76,14 +77,15 @@ const s3Cases = [
   { label: 'the proxy returned XML outside an S3 error envelope', status: 404, body: '<Page><Code>NoSuchKey</Code></Page>' },
   { label: 'the proxy returned a success page', status: 200, body: '<html>wrong route</html>', type: 'text/html', headers: { etag: '"test-proxy-etag"' } },
   { label: 'the proxy returned the first byte of a page', status: 206, body: '<', type: 'text/html', headers: { etag: '"test-proxy-etag"', 'content-range': 'bytes 0-0/24' } },
+  { label: 'the response length disagrees with the one-byte range', status: 206, body: 'xy', headers: { 'content-range': 'bytes 0-0/12', 'x-amz-request-id': 'test-request-id' } },
   { label: 'the read redirects', status: 302, body: '', headers: { location: '/fallback' } },
   { label: 'the range is unsatisfiable', status: 416, body: s3Error('InvalidRange') },
   { label: 'a proxy claims an empty representation', status: 416, body: '', headers: { 'content-range': 'bytes */0' } },
   { label: 'the read fails', status: 503, body: s3Error('SlowDown') },
 ];
 
-describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
-  it.each(s3Cases)('interprets the second response when $label', async ({ status, body, type, namedKey, headers }) => {
+describe.each(s3Adapters)('%s stat', (name, createAdapter) => {
+  it.each(s3Cases)('interprets the second response when $label', async ({ status, body, type, namedKey, r2NamedKey, headers }) => {
     const requests: Array<[string | undefined, string | undefined]> = [];
     const endpoint = await serve((request, response) => {
       requests.push([request.method, request.headers.range]);
@@ -95,7 +97,7 @@ describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
       }).end(body);
     });
 
-    await expectMissing(createAdapter(endpoint).statObject({ key }), namedKey);
+    await expectMissing(createAdapter(endpoint).statObject({ key }), namedKey ?? (name === 'R2 S3' ? r2NamedKey : undefined));
     expect(requests).toEqual([['HEAD', undefined], ['GET', 'bytes=0-0']]);
   });
 
@@ -111,7 +113,7 @@ describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
         response.writeHead(404, { 'content-type': 'application/xml' }).end(s3Error('NoSuchKey'));
       }
     });
-    await expectMissing(createAdapter(endpoint).statObject(input), key);
+    await expectMissing(createAdapter(endpoint).statObject(input), name === 'R2 S3' ? key : undefined);
     const expectedPath = `/${bucket}/${encodeURI(key)}`;
     expect(paths).toEqual([expectedPath, expectedPath]);
   });
@@ -126,6 +128,32 @@ describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
       }).end(s3Error('InvalidRange'));
     });
     await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({ key, size: 0 });
+  });
+
+  it.skipIf(name === 'R2 S3')('recovers an empty object from the completed S3 error document', async () => {
+    const endpoint = await serve((request, response) => {
+      if (request.method === 'HEAD') response.writeHead(404).end();
+      else response.writeHead(416, {
+        'content-type': 'application/xml',
+        'x-amz-request-id': 'test-request-id',
+      }).end('<Error><Code>InvalidRange</Code><ActualObjectSize>0</ActualObjectSize></Error>');
+    });
+    await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({ key, size: 0 });
+  });
+
+  it.skipIf(name === 'R2 S3')('keeps the miss unnamed when an empty-range response body is interrupted', async () => {
+    const endpoint = await serve((request, response) => {
+      if (request.method === 'HEAD') {
+        response.writeHead(404).end();
+        return;
+      }
+      response.writeHead(416, {
+        'content-range': 'bytes */0',
+        'content-type': 'application/xml',
+        'x-amz-request-id': 'test-request-id',
+      }).write('<Error>', () => setTimeout(() => response.destroy(), 25));
+    });
+    await expectMissing(createAdapter(endpoint).statObject({ key }));
   });
 
   it.each(['HEAD', 'ranged GET', 'full S3 GET'])('returns full metadata from a %s', async (result) => {
@@ -198,6 +226,28 @@ it('keeps an R2 miss unnamed if the second request loses its connection', async 
   };
   await expectMissing(createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key }));
   expect(methods).toEqual(['HEAD', 'GET']);
+});
+
+it('finishes an oversized R2 probe while a second branch of its body is unread', async () => {
+  const [body, unread] = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(32 * 1024));
+    },
+  }).tee();
+  const fetch: R2Fetch = async (_url, init) => init.method === 'HEAD'
+    ? new Response(null, { status: 404 })
+    : new Response(body, { status: 404 });
+  const adapter = createR2StorageAdapter({ ...r2Config, fetch });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('The probe waited for the unread body branch')), 1000);
+  });
+  try {
+    await expectMissing(Promise.race([adapter.statObject({ key }), deadline]));
+  } finally {
+    clearTimeout(timer);
+    await unread.cancel();
+  }
 });
 
 it('names a missing R2 binding object and only calls head', async () => {

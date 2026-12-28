@@ -62,6 +62,7 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
       name: 'retryMiddleware', step: 'finalizeRequest', priority: 'high', override: true,
     });
     let s3ErrorDocument = false;
+    let emptySizeDocument = false;
     let hasS3RequestId = false;
     let emptyObject = false;
     // The SDK extracts the code after discarding the XML root. Bound the
@@ -74,16 +75,22 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
         body?: Parameters<typeof readS3ProbeBody>[0];
       };
       hasS3RequestId = Boolean(response.headers['x-amz-request-id']);
-      emptyObject = hasS3RequestId && response.statusCode === 416 && response.headers['content-range'] === 'bytes */0';
       if (response.statusCode >= 300 && response.body) {
         const bytes = await readS3ProbeBody(response.body);
         if (!bytes) throw createNotFoundError();
         response.body = bytes;
-        if (response.statusCode === 404) {
+        if (response.statusCode === 404 || response.statusCode === 416) {
           const xml = new TextDecoder().decode(bytes).trim();
-          s3ErrorDocument = /^(?:<\?xml\s[^?]*\?>\s*)?<([\w.-]+:|)Error(?:\s[^>]*)?>[\s\S]*<\/\1Error\s*>$/.test(xml);
+          const envelope = /^(?:<\?xml\s[^?]*\?>\s*)?<([\w.-]+:|)Error(?:\s[^>]*)?>([\s\S]*)<\/\1Error\s*>$/.exec(xml);
+          // Check the original fields before relying on the SDK's error details.
+          const tags = /<!--[\s\S]*?-->|<(?:[\w.-]+:)?(Code|Key|Error|ActualObjectSize)(?=[\s/>])/g;
+          const fields = [...(envelope?.[2] ?? '').matchAll(tags)].map((match) => match[1]);
+          const oneCode = fields.filter((field) => field === 'Code').length === 1 && !fields.includes('Error');
+          s3ErrorDocument = oneCode && fields.filter((field) => field === 'Key').length === 1;
+          emptySizeDocument = oneCode && fields.filter((field) => field === 'ActualObjectSize').length === 1;
         }
       }
+      emptyObject = hasS3RequestId && response.statusCode === 416 && response.headers['content-range'] === 'bytes */0';
       return result;
     }, { name: 'inspectObjectProbeResponse', step: 'deserialize', priority: 'low' });
     let response: GetObjectCommandOutput;
@@ -91,16 +98,18 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
       response = await client.send(command);
       await response.Body?.transformToWebStream().cancel();
     } catch (error) {
-      if (emptyObject) return { key, size: 0 };
-      const miss = error as { name?: string; Key?: unknown; $metadata?: { httpStatusCode?: number } } | null;
-      const confirmed = s3ErrorDocument && miss?.$metadata?.httpStatusCode === 404 && miss.name === 'NoSuchKey' &&
-        (miss.Key === undefined || miss.Key === key);
+      const miss = error as { name?: string; Key?: unknown; ActualObjectSize?: unknown; $metadata?: { httpStatusCode?: number } } | null;
+      const confirmedEmptySize = hasS3RequestId && emptySizeDocument && miss?.$metadata?.httpStatusCode === 416 &&
+        miss.name === 'InvalidRange' && (miss.ActualObjectSize === '0' || miss.ActualObjectSize === 0);
+      if (emptyObject || confirmedEmptySize) return { key, size: 0 };
+      const confirmed = s3ErrorDocument && miss?.$metadata?.httpStatusCode === 404 && miss.name === 'NoSuchKey' && miss.Key === key;
       throw createNotFoundError(undefined, confirmed ? key : undefined);
     }
     const contentRange = /^bytes 0-0\/([1-9]\d*)$/.exec(response.ContentRange ?? '');
     const { httpStatusCode } = response.$metadata;
     // A proxy can return its own ETag and honor Range on a fallback page.
     if (!hasS3RequestId) throw createNotFoundError();
+    if (httpStatusCode === 206 && response.ContentLength !== undefined && response.ContentLength !== 1) throw createNotFoundError();
     const size = httpStatusCode === 206
       ? Number(contentRange?.[1])
       : httpStatusCode === 200 && response.ETag ? response.ContentLength : undefined;

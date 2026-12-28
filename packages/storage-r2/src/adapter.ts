@@ -527,6 +527,7 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
         if (!directR2Response && !response.headers.get('x-amz-request-id')) throw createNotFoundError();
         const contentRange = response.headers.get('content-range');
         if (response.status === 416 && contentRange === 'bytes */0') return { key, size: 0 };
+        if (response.status === 206 && length !== null && length !== '1') throw createNotFoundError();
         const range = /^bytes 0-0\/([1-9]\d*)$/.exec(contentRange ?? '');
         const fullObject = response.status === 200 && etag && length !== null;
         size = response.status === 206 ? Number(range?.[1]) : Number(fullObject ? length : undefined);

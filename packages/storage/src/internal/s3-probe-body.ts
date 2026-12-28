@@ -13,11 +13,9 @@ async function* readWebStream(stream: ReadableStream<Uint8Array>): AsyncGenerato
       yield result.value;
     }
   } finally {
-    try {
-      await reader.cancel();
-    } finally {
-      reader.releaseLock();
-    }
+    // A tee branch can wait for its sibling to be canceled too.
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }
 
