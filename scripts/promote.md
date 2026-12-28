@@ -102,7 +102,7 @@ retry or a partial cutover leaves no duplicates on `next`.
    version holds something private, return to the commit you started from (`git switch --detach ORIG_HEAD`, which
    the script sets to it), delete the branch (`git branch -D <branch>`) and import the
    content without history instead (D9).
-3. Run `npm install` to refresh `package-lock.json`, then `node scripts/verify-owners.mjs` and
+3. Run `pnpm install` to refresh `pnpm-lock.yaml`, then `node scripts/verify-owners.mjs` and
    `node scripts/verify-public-boundary.mjs`. Commit any lockfile change.
 4. Bump the version of any package that was already published from `next` above its highest npm version (D8).
 5. Push the branch and open a PR to `dev`. **Merge it with a merge commit**: a squash or rebase merge drops the

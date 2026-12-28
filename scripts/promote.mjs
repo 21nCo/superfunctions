@@ -40,6 +40,9 @@ export const PROTECTED_PATHS = Object.freeze([
   RELEASE_FILES.next,
   PYTHON_OVERLAY,
   "package-lock.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  ".pnpmfile.cjs",
   "Package.resolved",
 ]);
 const CONDUCT_SEGMENT = /(^|\/)\.conduct(\/|$)/;
@@ -1168,7 +1171,7 @@ export function formatReport(result) {
     "  Move every open SF Next issue of the promoted code to its public team (or SFNS when none exists); closed issues stay.",
     `  SF Next issues named in the imported history: ${issues}`,
     ...result.searchTerms.map((term) => `  Search SF Next open issues for: ${term}`),
-    "Next: npm install (refresh package-lock.json), node scripts/verify-owners.mjs, node scripts/verify-public-boundary.mjs,",
+    "Next: pnpm install (refresh pnpm-lock.yaml), node scripts/verify-owners.mjs, node scripts/verify-public-boundary.mjs,",
     "      then open a PR to dev and merge it with a merge commit (squash or rebase drops the imported history).",
   );
   return out.join("\n");
