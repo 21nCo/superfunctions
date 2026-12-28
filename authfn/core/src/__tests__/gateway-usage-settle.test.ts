@@ -353,16 +353,16 @@ describe('settling that fails', () => {
     expect(commits).not.toHaveBeenCalled();
   });
 
-  /** Runs `act` until it waits for `reached`, then lets the time limit pass. */
+  /** Runs `act` until it waits for `reached`, then lets the time limit pass. The clock stays there for what comes late. */
   async function outlast<T>(act: () => Promise<T>, reached: Promise<void>): Promise<T> {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const answer = act();
     await reached;
     await vi.advanceTimersByTimeAsync(AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS);
-    const result = await answer;
-    vi.useRealTimers();
-    return result;
+    return answer;
   }
+  /** Lets everything run that waits for no timer. */
+  const settled = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
 
   it('holds the answer up for no more than the time limit', async () => {
     const { send, commits } = await start();
@@ -376,11 +376,11 @@ describe('settling that fails', () => {
     let [reach, go] = [() => {}, () => {}];
     const reached = new Promise<void>((resolve) => { reach = resolve; });
     const waiting = new Promise<void>((resolve) => { go = resolve; });
-    let ended: Promise<unknown> | undefined;
+    let ended: Promise<unknown>;
     const wrap = (step: ApiKeyAdmission) => Object.assign((check: Parameters<ApiKeyAdmission>[0]) => step(check), {
       settle: (async (...input) => { reach(); await waiting; ended = step.settle!(...input); return ended; }) as Settle
     });
-    const finish = async () => { go(); await vi.waitFor(() => expect(ended).toBeDefined()); await ended!.catch(() => undefined); };
+    const finish = async () => { go(); await settled(); await expect(ended).rejects.toThrow('The check took too long'); };
     return { reached, wrap, finish };
   }
 
@@ -423,7 +423,7 @@ describe('settling that fails', () => {
     });
     expect((await outlast(() => send(), reached)).status).toBe(200);
     go();
-    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    await settled();
     expect(commits).not.toHaveBeenCalled();
     config.database.findOne = findOne as never;
     expect(await usage()).toEqual({ used: 0, reserved: 1 });
