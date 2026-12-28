@@ -323,8 +323,8 @@ change.
 
 ### Python libraries
 
-`.github/workflows/publish-python.yml` releases these 12 projects independently:
-`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `plugfn`, `searchfn`, `sendfn`,
+`.github/workflows/publish-python.yml` releases these 13 projects independently:
+`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `logfn`, `plugfn`, `searchfn`, `sendfn`,
 `superfunctions-core`, `superfunctions-fastapi`, `superfunctions-flask` and
 `superfunctions-sqlalchemy`. Tags use `python-<project>-v<exact-pyproject-version>`
 and cannot trigger npm publication. Versions must be canonical PEP 440 stable
@@ -392,7 +392,7 @@ that adapter against the core wheel. Only tests/configuration and BillFn's
 SDK sources and sibling core sources are never copied.
 
 **External prerequisite: PyPI trusted publishing must be configured, not
-assumed.** For each of the 12 project names above, add a GitHub trusted publisher
+assumed.** For each of the 13 project names above, add a GitHub trusted publisher
 (or a pending publisher for a new project) in PyPI with owner `21nCo`,
 repository `superfunctions`, workflow filename `publish-python.yml` and
 environment name `pypi`. A publisher registered before the repository was renamed

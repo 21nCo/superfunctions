@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { verifyLiveGateReceipt } from "../../core/src/panel/gate-proof.ts";
 import { credentialForms, environmentCredential, namedCredential, plainDiagnostics } from "../../core/test/fixtures/rev101-credentials.mjs";
+import { keyBlockForms } from "../../core/test/fixtures/rev105-key-blocks.mjs";
 import { archiveDescriptor, createWarning, gateOutput, isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 
 register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
@@ -519,6 +520,28 @@ test("a test command that prints credential forms stores none of the values in e
   }, [namedCredential, environmentCredential]);
   assert.equal(receipt.exitCode, 1);
   for (const stored of [stdout, stderr]) assert.deepEqual(stored.split("\n"), expected.split("\n"));
+});
+
+test("a test command that prints private key blocks stores none of them in either stream", async () => {
+  for (const [name, input, expected] of keyBlockForms) {
+    const { stdout, stderr } = await testRun({ exitCode: 1, stdout: input, stderr: "reviewfn:archive:ready\n" + input }, [], 4_000);
+    assert.deepEqual([stdout, stderr], [expected, expected], name);
+  }
+});
+
+test("a test command that prints an address stores no password that starts with a separator", async () => {
+  for (const start of ["#", "?"]) {
+    const log = shown => `connect ${["postgresql://alice:" + shown, "db.example.test"].join("@")} failed`;
+    const { stdout } = await testRun({ exitCode: 1, stdout: log(start + "test-private"), stderr: "reviewfn:archive:ready\n" }, []);
+    assert.equal(stdout, log("[REDACTED]"));
+  }
+});
+
+test("test output with many known values is kept when a line ends with a backslash", async () => {
+  const log = shown => `${shown}\n`.repeat(65_000) + "docker run \\\n";
+  const { receipt, stdout } = await testRun({ exitCode: 1, stdout: log(namedCredential), stderr: "reviewfn:archive:ready\n" }, [namedCredential], 4_000_000);
+  assert.ok(stdout === log("[REDACTED]"), "expected only the known values to be masked");
+  assert.ok(!receipt.limitations.some(item => item.includes("places to mask")));
 });
 
 test("a one-line JSON report keeps the exit code and the times in the receipt", async () => {
