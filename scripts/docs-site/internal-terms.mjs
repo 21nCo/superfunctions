@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Fails a docs build when user-facing docs carry maintainer or internal text: release gates,
 // repository verification commands, internal product names, Linear issue keys, the private
 // next repository or the old repository name. Run it on a site's content directory:
