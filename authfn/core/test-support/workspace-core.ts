@@ -12,7 +12,11 @@ import { fileURLToPath } from 'node:url';
 type Manifest = { version: string; dependencies: Record<string, string> };
 
 const authfnRoot = new URL('../../', import.meta.url);
-const workspaceInstalled = (): boolean => existsSync(new URL('../node_modules/authfn', authfnRoot));
+export function workspaceInstalled(): boolean {
+  const workspaceModules = new URL('../node_modules/', authfnRoot);
+  return existsSync(new URL('authfn', workspaceModules)) ||
+    existsSync(new URL('.modules.yaml', workspaceModules));
+}
 
 /**
  * Vitest global setup body. The tests resolve the built workspace `authfn`,
