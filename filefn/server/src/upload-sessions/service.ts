@@ -3321,8 +3321,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const proxy = session.uploadMode === 'proxy';
         const claimed = { ...session, completionClaim: claim, completionStitchBuckets: buckets };
         const attempts = proxy ? claimStitches(claimed) : undefined;
-        const policyStorageTarget = proxy ? writeTarget : policy ? resolveStorageTarget(policy) : undefined;
-        const completionCleanup: CleanupTarget = proxy ? legacyStitchTarget(session) : { target: policyStorageTarget };
+        const currentPolicyTarget = policy ? resolveStorageTarget(policy) : undefined;
+        const policyStorageTarget = proxy ? writeTarget : currentPolicyTarget;
+        // Direct completion resolves the legacy fallback after acquiring the
+        // claim, independently of the target captured for this call's write.
+        const completionCleanup: CleanupTarget = proxy && currentPolicyTarget === undefined
+          ? legacyStitchTarget(session)
+          : { target: currentPolicyTarget };
         const attemptKey = attemptStorageKey(session, claim);
 
         const fileId = session.fileId || generateFileFnId('file');
