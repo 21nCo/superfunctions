@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.44
+
+- Let context menu content that the application composes scroll while it is taller than the viewport, keep its open flyout outside the scrolling area, and reveal the row a keyboard move highlights without scrolling the page.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.0.43
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
