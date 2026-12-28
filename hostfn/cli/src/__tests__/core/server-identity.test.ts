@@ -28,6 +28,12 @@ function terminal(present: boolean) {
 const target = (port = server.port) => `test-user@127.0.0.1:${port}`;
 const name = (port = server.port) => `[127.0.0.1]:${port}`;
 
+function hashedName(saltLength = 20): string {
+  const salt = Buffer.alloc(saltLength, 1);
+  const hash = createHmac('sha1', salt).update(name()).digest('base64');
+  return `|1|${salt.toString('base64')}|${hash}`;
+}
+
 /** Connect, then hang up. Resolves only when HostFn signed in. */
 async function connect(to = target(), options: { ci?: boolean } = {}) {
   const ssh = await createSSHConnection(to, options);
@@ -109,11 +115,22 @@ describe('at the terminal', () => {
     [20, 0],
     [19, 1],
   ])('only trusts hashed names with an OpenSSH salt (%i bytes)', async (saltLength, prompts) => {
-    const salt = Buffer.alloc(saltLength, 1);
-    const hash = createHmac('sha1', salt).update(name()).digest('base64');
-    home.writeUserFile(`|1|${salt.toString('base64')}|${hash} ${first.line}\n`);
+    home.writeUserFile(`${hashedName(saltLength)} ${first.line}\n`);
     await connect();
     expect(ask).toHaveBeenCalledTimes(prompts);
+  });
+
+  it.each([
+    ['a host list starting with the hash', (hash: string) => `${hash},${name()}`],
+    ['a host list ending with the hash', (hash: string) => `other.example.test,${hash}`],
+    ['an extra field', (hash: string) => `${hash}|extra`],
+    ['an invalid salt encoding', (hash: string) => hash.replace('|1|', '|1|$')],
+  ])('rejects a hashed host field with %s', async (_label, hostField) => {
+    home.writeUserFile(`${hostField(hashedName())} ${first.line}\n`);
+    ask.mockResolvedValue({ accept: false });
+    expect(await refusal()).toContain('not accepted');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(existsSync(home.hostfnFile)).toBe(false);
   });
 
   it.each(['user', 'hostfn'] as const)('stops when the identity in the %s file has changed', async which => {
@@ -144,6 +161,37 @@ describe('at the terminal', () => {
     const message = await refusal();
     expect(message).toContain('marked as revoked');
     expect(message).toContain(first.fingerprint);
+    expect(existsSync(home.hostfnFile)).toBe(false);
+  });
+
+  it('stops when a different key is pinned while the confirmation is open', async () => {
+    const pin = `${name()} ${second.line}\n`;
+    ask.mockImplementation(async () => {
+      mkdirSync(dirname(home.hostfnFile), { recursive: true });
+      writeFileSync(home.hostfnFile, pin);
+      return { accept: true };
+    });
+    const message = await refusal();
+    expect(message).toContain('has changed');
+    expect(message).toContain(second.fingerprint);
+    expect(readFileSync(home.hostfnFile, 'utf-8')).toBe(pin);
+    expect(existsSync(`${home.hostfnFile}.lock`)).toBe(false);
+  });
+
+  it('uses the same key pinned during confirmation without recording it twice', async () => {
+    ask.mockImplementation(async () => {
+      home.writeUserFile(`${name()} ${first.line}\n`);
+      return { accept: true };
+    });
+    await connect();
+    expect(existsSync(home.hostfnFile)).toBe(false);
+  });
+
+  it('stops before sign-in when another process is updating the pins', async () => {
+    const lock = `${home.hostfnFile}.lock`;
+    mkdirSync(lock, { recursive: true });
+    expect(await refusal()).toContain('known_hosts is locked');
+    expect(existsSync(lock)).toBe(true);
     expect(existsSync(home.hostfnFile)).toBe(false);
   });
 

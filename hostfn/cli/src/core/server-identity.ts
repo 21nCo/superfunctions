@@ -117,11 +117,16 @@ export class ServerIdentity {
 
   /** The handshake is complete: the server holds the key it showed */
   proved(): void {
-    if (!this.approved) return;
-    // A key can be revoked while the confirmation is open.
-    this.known = readKnownHosts(this.name);
-    this.checkRevocation(this.approved);
-    rememberKnownHost(this.name, this.approved);
+    const key = this.approved;
+    if (!key) return;
+    rememberKnownHost(this.name, key, known => {
+      this.known = known;
+      this.checkRevocation(key);
+      const active = known.filter(entry => !entry.revoked);
+      const conflicting = active.filter(entry => !entry.key.equals(key));
+      if (conflicting.length > 0) throw this.changed(key, conflicting);
+      return active.length === 0;
+    });
     this.approved = undefined;
   }
 
