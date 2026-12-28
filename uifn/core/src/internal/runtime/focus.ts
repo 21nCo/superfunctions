@@ -18,8 +18,11 @@ interface UIFnFocusableItem extends UIFnFocusableTarget {
 }
 
 export interface UIFnItemFocus {
-  ownsFocus(): boolean;
-  blurredToAnotherElement(event: UIFnPartEvent | undefined): boolean;
+  readonly key: string;
+  /** The item took native focus, or there is no DOM focus to read. */
+  readonly taken: boolean;
+  owned(): boolean;
+  blurred(event: UIFnPartEvent | undefined): void;
   restore(): void;
 }
 
@@ -33,78 +36,68 @@ interface UIFnFocusableCurrentTarget {
   getRootNode?: () => UIFnFocusableRoot;
 }
 
+function eventRoots(event: UIFnPartEvent | undefined) {
+  const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
+  const ownerDocument = currentTarget?.ownerDocument;
+  return { ownerDocument, root: currentTarget?.getRootNode?.() ?? ownerDocument };
+}
+
 function resolveTarget(
   event: UIFnPartEvent | undefined,
   ids: string | readonly string[],
-): UIFnFocusableTarget | null {
-  const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
-  const root = currentTarget?.getRootNode?.();
-  const ownerDocument = currentTarget?.ownerDocument;
+): UIFnFocusableTarget | undefined {
+  const { ownerDocument, root } = eventRoots(event);
   for (const id of typeof ids === 'string' ? [ids] : ids) {
     const target = root?.getElementById?.(id) ?? ownerDocument?.getElementById?.(id);
     if (target) return target;
   }
-  return null;
+  return undefined;
 }
 
-export function getUIFnNativeDisabledItems(event: UIFnPartEvent | undefined) {
-  const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
-  const ownerDocument = currentTarget?.ownerDocument;
-  const root = currentTarget?.getRootNode?.() ?? ownerDocument;
-  const byId = new Map<string | undefined, UIFnFocusableItem[]>();
-  for (const item of Array.from(root?.querySelectorAll?.('[data-value]') ?? [])) {
-    const entries = byId.get(item.id);
-    if (entries) entries.push(item);
-    else byId.set(item.id, [item]);
-  }
-  return (id: string, key: string) => resolveItem(root, ownerDocument, byId.get(id) ?? [], id, key)?.matches?.(':disabled') === true;
-}
-
-function resolveItem(root: UIFnFocusableRoot | undefined, ownerDocument: UIFnFocusableRoot | undefined, items: UIFnFocusableItem[], id: string, key: string) {
-  return items.find((item) => item.id === id && item.getAttribute?.('data-value') === key)
-    ?? root?.getElementById?.(id) ?? ownerDocument?.getElementById?.(id);
-}
-
-/**
- * Moves native focus to the item part with this id and key. Ids drop every character but Latin letters and digits, so
- * items can share one; the key each item part carries in `data-value` tells them apart. An app can replace that
- * attribute; the id alone then finds the item.
- */
-export function focusUIFnItem(
-  event: UIFnPartEvent | undefined,
-  id: string,
-  key: string,
-  afterFocus?: (focus: UIFnItemFocus | undefined) => boolean,
-): void {
-  const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
-  const ownerDocument = currentTarget?.ownerDocument;
-  const root = currentTarget?.getRootNode?.() ?? ownerDocument;
-  const findItem = () => resolveItem(root, ownerDocument, Array.from(root?.querySelectorAll?.('[data-value]') ?? []), id, key);
-  const item = findItem();
-  item?.focus?.();
-  if (!afterFocus) return;
-  // Headless bindings need no DOM focus repair. In a browser, choose only an item that actually took focus.
-  if (!root || !('activeElement' in root)) {
-    afterFocus(undefined);
-    return;
-  }
-  if (!item || item !== root.activeElement) return;
-  let focusedItem = item;
-  const replaced = () => focusedItem.isConnected === false
-    && (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body);
-  const focus = {
-    ownsFocus: () => root.activeElement === focusedItem || replaced(),
-    blurredToAnotherElement: (event: UIFnPartEvent | undefined) => event?.currentTarget === focusedItem
-      && event.relatedTarget != null && event.relatedTarget !== ownerDocument?.body,
-    restore() {
-      // Use the original root after a replacement, leaving focus alone when an app handler moved it elsewhere.
-      if (!replaced()) return;
-      const replacement = findItem();
-      replacement?.focus?.();
-      if (replacement && root.activeElement === replacement) focusedItem = replacement;
+/** The item parts around an event's own part. */
+export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
+  const { ownerDocument, root } = eventRoots(event);
+  const query = (selector: string) => Array.from(root?.querySelectorAll?.(selector) ?? []);
+  /**
+   * Ids drop every character but Latin letters and digits, so items can share one; the key each item part carries in
+   * `data-value` tells them apart. An app can replace that attribute; the id alone then finds the item.
+   */
+  const find = (id: string, key: string): UIFnFocusableTarget | undefined =>
+    query('[data-value]').find((item) => item.id === id && item.getAttribute?.('data-value') === key)
+      ?? resolveTarget(event, id);
+  return {
+    /** The ids of natively disabled controls are read once, so a list without any looks up no item. */
+    nativeDisabled(): (id: string, key: string) => boolean {
+      const disabled = query(':disabled');
+      return (id, key) => disabled.some((item) => item.id === id) && find(id, key)?.matches?.(':disabled') === true;
+    },
+    /** Moves native focus to the item part with this id and key. */
+    focus(id: string, key: string): UIFnItemFocus {
+      let item = find(id, key);
+      item?.focus?.();
+      const replaced = () => item?.isConnected === false
+        && (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body);
+      // In a browser `activeElement` is an element or null, so a missing item never equals it.
+      const owned = () => root?.activeElement === item || replaced();
+      return {
+        key,
+        taken: root?.activeElement === undefined || root.activeElement === item,
+        owned,
+        blurred(event) {
+          // Removing the item can fire blur before the node disconnects. Check after the DOM update to distinguish that
+          // from an ordinary blur that leaves the original item in the group.
+          if (event?.relatedTarget) item = undefined;
+          else queueMicrotask(() => { if (!owned()) item = undefined; });
+        },
+        restore() {
+          // Use the original root after a replacement, leaving focus alone when an app handler moved it elsewhere.
+          if (!replaced()) return;
+          item = find(id, key) ?? item;
+          item?.focus?.();
+        },
+      };
     },
   };
-  if (afterFocus(focus)) focus.restore();
 }
 
 /**

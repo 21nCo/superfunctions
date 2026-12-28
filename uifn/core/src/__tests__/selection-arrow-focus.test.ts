@@ -205,6 +205,17 @@ describe.each(['RadioGroup', 'SegmentGroup'] as const)('%s arrow keys and the ch
     controller.destroy();
   });
 
+  it('leaves nothing pending when the app answers a reset that replaced an arrow request', () => {
+    const { controller, press } = setup(name, { value: 'apple', defaultValue: 'date' });
+    press('ArrowDown');
+    controller.actions.reset();
+    expect(controller.state.requestedValue).toBe('date');
+    controller.actions.syncValue('banana');
+    expect(controller.state.value).toBe('banana');
+    expect(controller.state.requestedValue).toBeUndefined();
+    controller.destroy();
+  });
+
   it('retries a refused controlled choice after Home returns focus to the committed item', () => {
     const onValueChange = vi.fn();
     const { controller, press } = setup(name, { value: 'apple', onValueChange });
