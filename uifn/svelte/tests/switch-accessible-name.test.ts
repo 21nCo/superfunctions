@@ -3,10 +3,17 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import SwitchNameHarness from './fixtures/SwitchNameHarness.svelte';
 
+const build = vi.hoisted(() => ({ production: false }));
+vi.mock('esm-env', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('esm-env')>();
+  return { ...actual, get DEV() { return !build.production && actual.DEV; } };
+});
+
 const warn = vi.fn();
 const development = { mode: 'development', warn } as const;
 
 beforeEach(() => {
+  build.production = false;
   warn.mockClear();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
@@ -119,9 +126,20 @@ describe('Switch.Control accessible name', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it.each([undefined, 'production'] as const)('does not warn when the mode is %s', async (mode) => {
-    await renderSwitch({ environment: { mode, warn } });
+  it('warns in a development build with no environment prop', async () => {
+    await renderSwitch({ environment: undefined });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Switch.Control has no accessible name'));
+  });
+
+  it('does not warn when the mode is production', async () => {
+    await renderSwitch({ environment: { mode: 'production', warn } });
     expect(screen.getByRole('switch').hasAttribute('aria-labelledby')).toBe(false);
+    expectNoWarning();
+  });
+
+  it.each([undefined, development])('keeps production builds silent (environment: %s)', async (environment) => {
+    build.production = true;
+    await renderSwitch({ environment });
     expectNoWarning();
   });
 
@@ -144,8 +162,32 @@ describe('Switch.Control accessible name', () => {
   });
 
   it('accepts a name a custom renderer writes on the element', async () => {
-    await renderSwitch({ customRenderer: true });
-    expect(screen.getByRole('switch', { name: 'Notify me' })).toBeTruthy();
+    await renderSwitch({ customRenderer: true, ariaLabel: 'Email alerts' });
+    expect(screen.getByRole('switch', { name: 'Email alerts' })).toBeTruthy();
+    expectNoWarning();
+  });
+
+  it('uses the rendered label only while a custom renderer supplies no explicit name', async () => {
+    const view = await renderSwitch({ customRenderer: true, label: 'after', ariaLabel: 'Email alerts' });
+    const control = screen.getByRole('switch', { name: 'Email alerts' });
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+
+    await view.rerender({ ariaLabel: ' ' });
+    await settle();
+    expect(screen.getByRole('switch', { name: 'Notify me' })).toBe(control);
+    expect(control.getAttribute('aria-labelledby')).toBe(screen.getByTestId('label').id);
+
+    await view.rerender({ ariaLabel: 'Account alerts' });
+    await settle();
+    expect(screen.getByRole('switch', { name: 'Account alerts' })).toBe(control);
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+    expectNoWarning();
+  });
+
+  it('preserves the label reference a custom renderer writes on the element', async () => {
+    await renderSwitch({ customRenderer: true, label: 'after', ariaLabelledby: 'custom-heading' });
+    const control = screen.getByRole('switch');
+    expect(control.getAttribute('aria-labelledby')).toBe('custom-heading');
     expectNoWarning();
   });
 });

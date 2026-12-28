@@ -28,7 +28,7 @@
   {#if customRenderer}
     <Switch.Control>
       {#snippet render(payload)}
-        <button {...payload.props} use:payload.action={payload.actionParams} aria-label="Notify me"></button>
+        <button {...payload.props} use:payload.action={payload.actionParams} aria-label={ariaLabel} aria-labelledby={ariaLabelledby}></button>
       {/snippet}
     </Switch.Control>
   {:else}

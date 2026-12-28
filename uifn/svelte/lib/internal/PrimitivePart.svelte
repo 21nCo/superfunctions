@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext, onDestroy, untrack } from 'svelte';
-  import { resolveUIFnDefaultPartContent } from '@uifn/core/parts';
+  import { resolveUIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
   import PrimitiveElement from './PrimitiveElement.svelte';
   import {
     type AnyRecord,
@@ -114,6 +114,52 @@
     // A read-only control can still be ticked until the scripts load; that is not an edit.
     bridge.getSnapshot().state.readOnly ? undefined : earlyEditReader(node)
   )));
+  const isSwitchControl = initialDefinition.name === 'Switch' && initialPart === 'control';
+  function generatedLabelledBy(params: UIFnPartProps): string | null {
+    const reference = params.aria?.labelledby;
+    return userProps.aria?.labelledby == null && typeof reference === 'string' ? reference : null;
+  }
+  function withoutGeneratedLabelledBy(params: UIFnPartProps): UIFnPartProps {
+    return generatedLabelledBy(params) === null ? params : { ...params, aria: { ...params.aria, labelledby: undefined } };
+  }
+  // The snippet owns its name attributes. Apply the fallback only after its node exists.
+  const renderAction = isSwitchControl ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
+    const attribute = 'aria-labelledby';
+    let fallback = untrack(() => generatedLabelledBy(initial));
+    let applied: string | null = null;
+    const sync = () => {
+      const current = node.getAttribute(attribute);
+      if (current !== null && current !== applied) {
+        applied = null;
+        return;
+      }
+      const next = node.getAttribute('aria-label')?.trim() ? null : fallback;
+      if (next !== current) {
+        if (next === null) node.removeAttribute(attribute);
+        else node.setAttribute(attribute, next);
+      }
+      applied = next;
+    };
+    const inner = action(node, untrack(() => withoutGeneratedLabelledBy(initial)));
+    // The snippet can update its name without changing the part's projection.
+    const observer = new MutationObserver(sync);
+    observer.observe(node, { attributes: true, attributeFilter: ['aria-label', attribute] });
+    sync();
+    return {
+      update(params: UIFnPartProps = {}) {
+        fallback = untrack(() => generatedLabelledBy(params));
+        if (applied !== null && params.aria?.labelledby === applied && fallback === null) applied = null;
+        inner.update(untrack(() => withoutGeneratedLabelledBy(params)));
+        sync();
+      },
+      destroy() {
+        observer.disconnect();
+        fallback = null;
+        sync();
+        inner.destroy();
+      },
+    };
+  } : action;
   $effect(() => {
     const nextValue = many ? value : undefined;
     const nextContainer = initialPart === 'portal' ? container : undefined;
@@ -131,8 +177,8 @@
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {
-      props: spreadProps,
-      action,
+      props: isSwitchControl ? toSvelteSpreadProps(withoutGeneratedLabelledBy(partProps)) : spreadProps,
+      action: renderAction,
       actionParams: partProps,
       state: bridge.getSnapshot().state,
       actions: bridge.getActions(),

@@ -643,13 +643,22 @@ export function ReactPrimitivePart({
     : undefined;
   const behaviorChildren = behavior?.use({ bridge, part, props: reactProps, defaultContent });
   const defaultChildren = children ?? behaviorChildren ?? renderReactDefaultPartContent(defaultContent);
-  const rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
+  let rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
     state: bridge.getSnapshot().state,
     actions: bridge.getActions(),
     status: bridge.getStatus(),
     counters: bridge.getLifecycleCounters(),
     bridge,
   });
+  // A render callback can add a name after receiving the generated props.
+  const fallbackLabel = coreProps.aria?.labelledby;
+  if (switchPart && part === 'control' && typeof render === 'function'
+    && userProps['aria-labelledby'] == null && (userProps.aria as UIFnPartProps['aria'])?.labelledby == null
+    && typeof fallbackLabel === 'string' && React.isValidElement<AnyRecord>(rendered)
+    && rendered.props['aria-labelledby'] === fallbackLabel
+    && typeof rendered.props['aria-label'] === 'string' && rendered.props['aria-label'].trim()) {
+    rendered = React.cloneElement(rendered, { 'aria-labelledby': undefined });
+  }
   // These compounds have no Portal part. React must own their popup portal so
   // delegated events continue to reach the root after the popup opens.
   if (AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) && part === 'content' && positionerOwner === bridge && container != null) {

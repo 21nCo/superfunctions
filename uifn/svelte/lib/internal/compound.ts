@@ -12,6 +12,7 @@ import {
   type UIFnPortalHandle,
   type UIFnPortalTarget,
 } from '@uifn/dom';
+import { DEV } from 'esm-env';
 import type { Component, Snippet } from 'svelte';
 import type { SvelteHTMLElements } from 'svelte/elements';
 
@@ -561,7 +562,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    * refresh, which then takes over the check.
    */
   private scheduleNameCheck(part: string): void {
-    if (this.environment.mode !== 'development' || this.missingNameWarned || this.nameCheckQueued) return;
+    if (!DEV || (this.environment.mode ?? 'development') !== 'development'
+      || this.missingNameWarned || this.nameCheckQueued) return;
     if (typeof globalThis.document === 'undefined') return;
     this.nameCheckQueued = true;
     globalThis.queueMicrotask(() => {
@@ -582,14 +584,19 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
         'UIFN_ACCESSIBLE_NAME_MISSING',
         part,
         `${name} has no accessible name. Render ${this.definition.name}.Label, or set aria-label or aria-labelledby on ${name}.`,
+        undefined,
+        true,
       );
     });
   }
 
   /** Report through the environment's `warn`, and on the console in development mode. */
-  private warn(code: string, part: string, message: string, details?: Readonly<Record<string, unknown>>): void {
+  private warn(
+    code: string, part: string, message: string, details?: Readonly<Record<string, unknown>>,
+    logToConsole = this.environment.mode === 'development',
+  ): void {
     this.environment.warn?.({ code, component: this.definition.name, part, message, ...(details ? { details } : {}) });
-    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
+    if (logToConsole) console.warn(`[uifn] ${message}`);
   }
 
   /**
