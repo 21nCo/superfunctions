@@ -9050,6 +9050,8 @@ const adapter = new OpenSearchAdapter({
 | `retry.baseDelayMs` | `number` | `100` | Base delay between retries. |
 | `retry.maxDelayMs` | `number` | `5000` | Maximum delay between retries. |
 | `logger` | `AdapterLogger` | — | Optional adapter-level logger. |
+| `searchFields` | `Record<string, string[]>` | — | Fields to search, by resource, for a process that does not call `initialize()`. |
+| `fieldTypes` | `Record<string, Record<string, string \| object>>` | — | More declared fields, by resource, with their engine type (`"long"`) or full mapping. `initialize()` sends them to the engine. |
 
 ## Capabilities
 
@@ -9062,7 +9064,10 @@ const adapter = new OpenSearchAdapter({
 
 ## Behavior
 
+- A search with `namespaceFilter` or `regionFilter` only searches fields declared in the `searchFields` of `initialize()` or in the two options above. Any other field is refused with `DFQL_INVALID`. A pattern such as `*` stands for the declared fields it covers.
 - Single implementation handles both Elasticsearch and OpenSearch with dialect-aware query generation.
+- In an index that `initialize()` creates, a field that is not declared is stored as text with a `.keyword` subfield, whatever its first value is. An existing index keeps its old rules until it is made anew.
+- `initialize()` throws when the engine refuses the fields. That is a failed start: fix the cause and call `initialize()` again. Until it succeeds, searches keep the fields they had before, so hits in a new field are missing.
 - Index lifecycle (create, delete) is deterministic and idempotent.
 - Results are ordered by score with deterministic tie-breaking.
 - Unsupported `engine` values return `DFQL_UNSUPPORTED`.
