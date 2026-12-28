@@ -9,6 +9,8 @@ export interface LocalStorageConfig {
   rootDir: string;
 }
 
+const canonicalStorageKey = Symbol.for('@superfunctions/storage-local/canonical-key');
+
 /** Folds letter case and Unicode form to recognize ordinary spelling changes from realpath. */
 const foldName = (name: string) => name.normalize('NFC').toLowerCase().toUpperCase().normalize('NFC');
 
@@ -188,7 +190,9 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
       if (!stats?.isFile() || !exists) {
         throw Object.assign(createNotFoundError(), { key });
       }
-      return { key, size: stats.size, lastModifiedAt: stats.mtime.toISOString() };
+      const result = { key, size: stats.size, lastModifiedAt: stats.mtime.toISOString() };
+      // FileFn can distinguish a public spelling from an adapter-private key.
+      return key === input.key ? result : Object.assign(result, { [canonicalStorageKey]: key });
     },
 
     async deleteObject(input: { key: string }): Promise<void> {

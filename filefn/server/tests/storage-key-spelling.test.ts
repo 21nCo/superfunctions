@@ -112,14 +112,18 @@ describe('importObject with a key the adapter rewrites', () => {
   });
 
   it.each([
-    { outcome: 'disappears', recreate: false, error: { status: 404, details: { storageKey: 'external//a.txt' } } },
-    { outcome: 'is replaced', recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
-  ])('does not register a second spelling when the object $outcome during confirmation', async ({ recreate, error }) => {
+    { outcome: 'disappears', route: 'local', misses: 1, recreate: false, error: { status: 404, details: { storageKey: 'external//a.txt' } } },
+    { outcome: 'is replaced once', route: 'local', misses: 1, recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
+    { outcome: 'is replaced twice', route: 'local', misses: 2, recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
+    { outcome: 'is replaced twice', route: 'routed', misses: 2, recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
+  ])('does not register a second spelling on $route storage when the object $outcome during confirmation', async ({ route, misses, recreate, error }) => {
     const storage = createLocalStorageAdapter({ rootDir });
     const stat = storage.statObject.bind(storage);
     const spelling = 'external//a.txt';
-    vi.spyOn(storage, 'statObject').mockImplementationOnce(stat).mockImplementationOnce(async (input) => {
-      expect(input.key).toBe(KEY);
+    let remainingMisses = misses;
+    vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
+      if (input.key !== KEY || remainingMisses === 0) return stat(input);
+      remainingMisses -= 1;
       await rm(join(rootDir, KEY));
       try {
         return await stat(input);
@@ -127,7 +131,9 @@ describe('importObject with a key the adapter rewrites', () => {
         if (recreate) await store(KEY);
       }
     });
-    await expect(importKey(build(storage), spelling)).rejects.toMatchObject(error);
+    const app = build(route === 'routed' ? createRoutedStorageAdapter({ adapters: { durable: storage } }) : storage);
+    await expect(importKey(app, spelling)).rejects.toMatchObject(error);
+    expect(remainingMisses).toBe(0);
     expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
     expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
   });

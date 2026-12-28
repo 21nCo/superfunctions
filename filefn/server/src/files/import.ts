@@ -15,6 +15,8 @@ import type { FileRecord, FileVersionRecord } from './service.js';
 type ImportedFileRow = FileRecord & { generationId?: string | null };
 type ImportedVersionRow = FileVersionRecord & { generationId?: string | null };
 
+const canonicalStorageKey = Symbol.for('@superfunctions/storage-local/canonical-key');
+
 /** Policy recorded on an imported file when the caller names none. */
 export const DEFAULT_IMPORT_POLICY = 'default';
 
@@ -563,11 +565,15 @@ export function createImportObject(deps: ImportObjectDeps) {
       const recheckedKey = stat.key;
       respelled = await respelledKey(storage, target, request.storageKey, recheckedKey);
       if (respelled === null) {
-        // A private key can miss twice. Check that the public key still opens
-        // and that it does not report another untested spelling.
+        // A private key can miss twice, as can a public spelling if the
+        // object keeps disappearing. A fresh local stat attests to its key.
         stat = await statImported(request, target);
-        if (stat.key && stat.key !== request.storageKey && stat.key !== recheckedKey) {
-          throw errors.invalidRequest('Storage key spelling changed while checking the object. Retry the import.', { field: 'storageKey' });
+        if (stat.key && stat.key !== request.storageKey) {
+          if (canonicalStorageKey in stat && stat[canonicalStorageKey] === stat.key) {
+            respelled = stat.key;
+          } else if (stat.key !== recheckedKey) {
+            throw errors.invalidRequest('Storage key spelling changed while checking the object. Retry the import.', { field: 'storageKey' });
+          }
         }
       }
     }
