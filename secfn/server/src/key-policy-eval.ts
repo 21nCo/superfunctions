@@ -10,7 +10,7 @@ import { readId, type KeyIpPolicyScope, type KeyIpPolicyService } from "./key-ip
 export type KeyPolicyVerification =
   | { readonly code: "allowed"; readonly key: { readonly keyId: string }; readonly scopes: readonly string[] }
   | {
-      readonly code: "disabled" | "expired" | "revoked" | "rate_limited" | "usage_exceeded";
+      readonly code: "disabled" | "expired" | "revoked" | "rate_limited" | "usage_exceeded" | "operation_repeated";
       readonly key: { readonly keyId: string };
     }
   | { readonly code: "invalid" };
@@ -67,6 +67,8 @@ export const KEY_POLICY_DENIAL_STAGES = Object.freeze({
   /** AuthFn's `apiKeyAdmission` step refused the request: too many of them, or a used-up quota (`usage_exceeded`). */
   rate_limited: "request_limit",
   quota_exceeded: "quota",
+  /** An earlier request of the same client operation holds its units or was counted. */
+  operation_repeated: "quota",
   /** The verification failed or returned something else than AuthFn does. */
   verification_unavailable: "verify",
   /** The key's scopes do not cover the permission, or are not a list of scopes. */
@@ -255,6 +257,7 @@ const REFUSED = {
   rate_limited: "rate_limited",
   // LogFn's name for a used-up quota differs from AuthFn's.
   usage_exceeded: "quota_exceeded",
+  operation_repeated: "operation_repeated",
 } as const;
 
 type ReadVerification =

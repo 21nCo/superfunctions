@@ -61,6 +61,7 @@ const DENIALS: Record<KeyPolicyDenialCategory, Partial<Config>> = {
   revoked_key: refusedBy("revoked"),
   rate_limited: refusedBy("rate_limited"),
   quota_exceeded: refusedBy("usage_exceeded"),
+  operation_repeated: refusedBy("operation_repeated"),
   verification_unavailable: { verify: fail },
   permission_denied: { hasScopes: () => false },
   permission_unavailable: { hasScopes: fail },
@@ -127,7 +128,7 @@ describe("an event", () => {
     const known = Object.values(logFn.KEY_DECISION_CATEGORIES);
     // The ones only SecFn has, which the contract accepts as codes of the same form.
     expect(Object.keys(KEY_POLICY_DENIAL_STAGES).filter((category) => !known.includes(category))).toEqual([
-      "verification_unavailable", "permission_unavailable", "client_address_unknown", "policy_unavailable",
+      "operation_repeated", "verification_unavailable", "permission_unavailable", "client_address_unknown", "policy_unavailable",
     ]);
     expectTypeOf<KeyPolicyEvent["category"]>().toEqualTypeOf<KeyPolicyDenialCategory | "allowed">();
   });
