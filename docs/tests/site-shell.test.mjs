@@ -7,26 +7,31 @@ import { fileURLToPath } from "node:url";
 import { buildLlmsTxtArtifacts, buildManifest, buildSearchIndex } from "@docsfn/core";
 import { FsContentProvider } from "@docsfn/provider-fs";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
-import { loadOwners } from "../../scripts/owners.mjs";
 import docsConfig from "../docsfn.config.mjs";
 import {
-  buildFunctionIndex, publicFunctionSites, readDocsContent, readStatuses, registryRelease, renderDocsContent,
+  buildFunctionIndex, publicFunctionSites, readDocsContent, readPublicOwners, readPublicReleases, readStatuses,
+  registryRelease, renderDocsContent,
 } from "../scripts/content.mjs";
 
 const readme = await readFile(join(repoRoot, "README.md"), "utf8");
 const source = await readDocsContent(fileURLToPath(new URL("../content/docs/", import.meta.url)));
-const { publicManifest } = loadOwners();
-const sites = publicFunctionSites(docsProducts, publicManifest.paths);
-const httpManifest = JSON.parse(await readFile(join(repoRoot, "packages/http/package.json"), "utf8"));
+const owners = await readPublicOwners();
+const releases = await readPublicReleases(owners);
+const sites = publicFunctionSites(docsProducts, owners.paths);
 
-function render(statuses = readStatuses(readme), files = source) {
+// Every page of the site renders, so a new page needs no edit here. The registry is a stand-in, and each
+// package.json is ahead of it.
+function render(statuses = readStatuses(readme), files = source, lookups = []) {
   return renderDocsContent(files, {
     functions: buildFunctionIndex(statuses, sites),
-    releases: [{ name: httpManifest.name, path: "packages/http" }],
-    readManifest: () => ({ ...httpManifest, version: "99.0.0" }),
+    releases,
+    publicPython: owners.python,
+    readManifest: async (path) => ({
+      ...JSON.parse(await readFile(join(repoRoot, path, "package.json"), "utf8")), version: "99.0.0",
+    }),
     fetchRegistry: (url) => {
-      assert.equal(url, "https://registry.npmjs.org/%40superfunctions%2Fhttp/latest");
-      return Response.json({ version: "1.2.3" });
+      lookups.push(url);
+      return Response.json({ version: "1.2.3", info: { version: "1.2.3" } });
     },
   });
 }
@@ -101,7 +106,9 @@ test("a new section is found automatically and removing a function also removes 
 });
 
 test("package facts use only the registry release and the local manifest exports", async () => {
-  const page = (await render())["packages/http.md"];
+  const lookups = [];
+  const page = (await render(undefined, undefined, lookups))["packages/http.md"];
+  assert.ok(lookups.includes("https://registry.npmjs.org/%40superfunctions%2Fhttp/latest"));
   assert.match(page, /title: '@superfunctions\/http'/);
   assert.match(page, /Published version: \[1\.2\.3\]\(https:\/\/www\.npmjs\.com\/package\/@superfunctions\/http\)/);
   assert.match(page, /`@superfunctions\/http\/middleware`/);

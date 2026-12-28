@@ -17,7 +17,6 @@ function contentPlugin(): Plugin {
     resolve(repository, "README.md"),
     resolve(repository, "release-packages.json"),
     resolve(repository, "superfunctions.owners.json"),
-    resolve(repository, "packages"),
   ];
   return {
     name: "superfunctions-docs-content",
@@ -38,8 +37,7 @@ function contentPlugin(): Plugin {
       server.watcher.add(inputs);
       server.watcher.on("all", (event, path) => {
         if (!["add", "change", "unlink"].includes(event)) return;
-        if (!path.startsWith(contentDirectory + sep) && !inputs.includes(path) &&
-            !(path.startsWith(inputs[3] + sep) && path.endsWith(`${sep}package.json`))) return;
+        if (!path.startsWith(contentDirectory + sep) && !inputs.includes(path)) return;
         content = undefined;
         const module = server.moduleGraph.getModuleById(id);
         if (module) server.moduleGraph.invalidateModule(module);

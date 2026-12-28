@@ -1,10 +1,26 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import matter from "gray-matter";
-import { exportEntries, literalTargets } from "../../scripts/architecture/package-exports.mjs";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
 import { assertYamlFrontMatter } from "../../scripts/docs-site/front-matter.mjs";
-import { canonicalPythonName, loadOwners } from "../../scripts/owners.mjs";
+
+const read = (path) => readFile(join(repoRoot, path), "utf8");
+const pythonKey = (name) => name.toLowerCase().replaceAll(/[-_.]+/g, "-");
+
+/** What the public repository owns. CI validates this file, so it is only read here. */
+export async function readPublicOwners() {
+  const { paths, releases, python } = JSON.parse(await read("superfunctions.owners.json"));
+  return {
+    paths: new Set(Object.keys(paths)),
+    releases: new Set(Object.keys(releases)),
+    python: new Set(Object.keys(python).map(pythonKey)),
+  };
+}
+
+/** The release packages the public repository publishes. */
+export async function readPublicReleases(owners) {
+  return JSON.parse(await read("release-packages.json")).filter(({ slug }) => owners.releases.has(slug));
+}
 
 export async function readDocsContent(directory) {
   const files = await readdir(directory, { recursive: true, withFileTypes: true });
@@ -91,6 +107,14 @@ export async function registryRelease(registry, name, fetchRegistry = fetch) {
   return { url, version };
 }
 
+const hasTarget = (value) => typeof value === "string" ||
+  Boolean(value) && typeof value === "object" && Object.values(value).some(hasTarget);
+
+function publicEntries({ main, exports = main }) {
+  const bySubpath = exports && typeof exports === "object" && Object.keys(exports).some((key) => key.startsWith("."));
+  return Object.entries(bySubpath ? exports : { ".": exports }).filter(([, target]) => hasTarget(target)).map(([entry]) => entry);
+}
+
 function packageRenderer({ releases, publicPython, readManifest, fetchRegistry }) {
   const lookups = new Map();
   return function facts(name, registry) {
@@ -104,10 +128,8 @@ function packageRenderer({ releases, publicPython, readManifest, fetchRegistry }
         const manifest = await readManifest(release.path);
         if (manifest.name !== name) throw new Error(`Package manifest does not match ${name}`);
         title = manifest.name;
-        const entries = manifest.exports === undefined ? { ".": manifest.main } : exportEntries(manifest.exports);
-        exports = Object.entries(entries).filter(([, target]) => literalTargets(target).length > 0)
-          .map(([entry]) => entry === "." ? name : `${name}/${entry.slice(2)}`);
-      } else if (registry !== "pypi" || !publicPython.has(canonicalPythonName(name))) {
+        exports = publicEntries(manifest).map((entry) => entry === "." ? name : `${name}/${entry.slice(2)}`);
+      } else if (registry !== "pypi" || !publicPython.has(pythonKey(name))) {
         throw new Error(`Unknown package ${name} on ${registry}`);
       }
       const { url, version } = await registryRelease(registry, title, fetchRegistry);
@@ -149,15 +171,14 @@ export async function renderDocsContent(content, { functions, ...packages }) {
 }
 
 export async function buildDocsContent(directory) {
-  const read = (path) => readFile(join(repoRoot, path), "utf8");
-  const { publicManifest } = loadOwners();
-  const [readme, catalog, content] = await Promise.all([
-    read("README.md"), read("release-packages.json"), readDocsContent(directory),
+  const owners = await readPublicOwners();
+  const [readme, releases, content] = await Promise.all([
+    read("README.md"), readPublicReleases(owners), readDocsContent(directory),
   ]);
   return renderDocsContent(content, {
-    functions: buildFunctionIndex(readStatuses(readme), publicFunctionSites(docsProducts, publicManifest.paths)),
-    releases: JSON.parse(catalog).filter(({ slug }) => publicManifest.releases.has(slug)),
-    publicPython: publicManifest.python,
+    functions: buildFunctionIndex(readStatuses(readme), publicFunctionSites(docsProducts, owners.paths)),
+    releases,
+    publicPython: owners.python,
     readManifest: async (path) => JSON.parse(await read(join(path, "package.json"))),
   });
 }
