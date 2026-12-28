@@ -40,11 +40,25 @@ export interface TestWorkerResult {
   error?: ScriptExecutionError;
 }
 
+export interface TestEditFrame {
+  kind: "edits";
+  ops: TransportOp[];
+  target?: "env";
+}
+
+export interface ScriptCookieCall {
+  kind: "cookie";
+  method: keyof CookieJar;
+  args: ScriptArgument[];
+}
+
 export type ScriptWorkerMessage =
   | ScriptWorkerResult
   | TestWorkerResult
   | { kind: "assertions"; assertions: Uint8Array }
-  | { kind: "cookie"; method: keyof CookieJar; args: ScriptArgument[] }
+  | TestEditFrame
+  | ScriptCookieCall
+  | { kind: "cookie-frame"; payload: Uint8Array }
   | { kind: "error"; error: string };
 
 export type CookieReply =
@@ -56,6 +70,11 @@ export type CookieReply =
 export const LATE_COOKIE_CALL = {
   error: "The script has already finished",
   code: "ERR_APIFN_LATE_COOKIE_CALL",
+} satisfies CookieReply;
+
+export const COOKIE_REPLIES_EXHAUSTED = {
+  error: "Cookie replies exceed the script transport limit",
+  code: "ERR_APIFN_COOKIE_REPLIES_EXHAUSTED",
 } satisfies CookieReply;
 
 type ScriptArgument = { kind: "value"; value: unknown } | { kind: "url"; href: string };

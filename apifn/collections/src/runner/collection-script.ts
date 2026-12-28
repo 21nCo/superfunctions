@@ -1,7 +1,9 @@
+import { serialize } from "node:v8";
 import type { AssertionResult, CookieJar } from "../types.js";
 import { executePreRequestScript, SCRIPT_TIMEOUT_MS } from "./script-sandbox.js";
 import type { ExecutePreRequestScriptOptions, ExecuteTestScriptOptions, ScriptExecutionError } from "./script-sandbox.js";
 import {
+  COOKIE_REPLIES_EXHAUSTED,
   LATE_COOKIE_CALL,
   boundedTestError,
   decodeScriptArgument,
@@ -10,13 +12,16 @@ import {
   scriptErrorMessage,
   type CookieReply,
   type PreRequestWorkerInput,
+  type ScriptCookieCall,
   type ScriptWorkerInput,
   type ScriptWorkerMessage,
   type ScriptWorkerResult,
+  type TestEditFrame,
   type TestWorkerFeedMessage,
   type TestWorkerInput,
   type TestWorkerResult,
 } from "./script-worker-protocol.js";
+import type { TransportOp } from "./response-transport.js";
 import { getScriptWorkerUrl } from "./script-worker-url.js";
 
 /** Node fires a timer with a longer delay after 1 ms. */
@@ -44,7 +49,16 @@ type WorkerThreads = typeof import("node:worker_threads");
  * throw once the call has ended or its deadline has passed.
  */
 type ScriptFeed = (send: (message: unknown) => void, turn: () => Promise<void>) => Promise<void>;
-type ReceiveAssertions = (frame: Uint8Array) => void;
+interface TestWorkerOutput {
+  assertions(frame: Uint8Array): void;
+  edits(frame: TestEditFrame): void;
+  cookies: {
+    decode(payload: Uint8Array): ScriptCookieCall;
+    encode(reply: CookieReply): Uint8Array;
+    exhausted: Uint8Array;
+    reserveReply(): void;
+  };
+}
 
 /**
  * Runs one script worker until its result, a failure or the deadline in `input`, and always terminates it.
@@ -55,9 +69,9 @@ export function runScriptWorker(
   workerThreads: WorkerThreads,
   entry: URL,
   input: TestWorkerInput,
-  cookies: undefined,
+  cookies: CookieJar | undefined,
   feed: ScriptFeed,
-  receiveAssertions: ReceiveAssertions,
+  output: TestWorkerOutput,
 ): Promise<TestWorkerResult>;
 export function runScriptWorker(
   workerThreads: WorkerThreads,
@@ -72,7 +86,7 @@ export async function runScriptWorker(
   input: PreRequestWorkerInput | TestWorkerInput,
   cookies?: CookieJar,
   feed?: ScriptFeed,
-  receiveAssertions?: ReceiveAssertions,
+  output?: TestWorkerOutput,
 ): Promise<ScriptWorkerResult | TestWorkerResult> {
   const { deadline, timeoutMs } = input;
   const isTest = Boolean(input.tests);
@@ -88,6 +102,7 @@ export async function runScriptWorker(
     return await new Promise<ScriptWorkerResult | TestWorkerResult>((resolve, reject) => {
       let completed: ScriptWorkerResult | TestWorkerResult | undefined;
       let endedByRefusal = false;
+      let cookieRepliesClosed = false;
       const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
       // Pre-request edits can be kept while output drains. Test assertions need a clean exit
       // within the deadline so a detached failure cannot arrive after they have been accepted.
@@ -124,8 +139,11 @@ export async function runScriptWorker(
         Atomics.store(cookieSignal, 0, 1);
         Atomics.notify(cookieSignal, 0);
       };
+      const sendCookieReply = (reply: CookieReply) => {
+        worker.postMessage(output ? output.cookies.encode(reply) : reply);
+      };
       worker.on("message", (message: ScriptWorkerMessage) => {
-        if (completed && message.kind === "cookie" && signal) {
+        if (!isTest && completed && message.kind === "cookie" && signal) {
           // The script's unawaited work must not change the jar once its result is kept.
           worker.postMessage(LATE_COOKIE_CALL);
           wakeWorker(signal);
@@ -136,32 +154,59 @@ export async function runScriptWorker(
         } else if (message.kind === "result" || message.kind === "test-result") {
           if ((message.kind === "test-result") === isTest) completed = message;
           else reject(new Error("Unexpected collection script result"));
-        } else if (message.kind === "assertions" && receiveAssertions && !completed) {
+        } else if (output && !completed && (message.kind === "assertions" || message.kind === "edits")) {
           try {
-            receiveAssertions(message.assertions);
+            if (message.kind === "assertions") output.assertions(message.assertions);
+            else output.edits(message);
           } catch (error) {
             reject(error);
           }
         } else if (message.kind === "error") {
           reject(new Error(message.error));
-        } else if (message.kind === "cookie" && cookies && signal) {
+        } else if ((message.kind === "cookie" || message.kind === "cookie-frame") && cookies && signal) {
           try {
+            if (cookieRepliesClosed) return;
             try {
-              if (!COOKIE_METHODS.has(message.method)) throw new TypeError("Unsupported collection cookie method");
-              const value = Reflect.apply(cookies[message.method], cookies, message.args.map(decodeScriptArgument));
+              if (isTest && completed) {
+                sendCookieReply(LATE_COOKIE_CALL);
+                return;
+              }
+              output?.cookies.reserveReply();
+              const call = message.kind === "cookie-frame"
+                ? output?.cookies.decode(message.payload)
+                : isTest ? undefined : message;
+              if (call?.kind !== "cookie") throw new TypeError("Invalid collection cookie frame");
+              if (!COOKIE_METHODS.has(call.method)) throw new TypeError("Unsupported collection cookie method");
+              const args = call.args.map(decodeScriptArgument);
+              if (isTest && performance.now() >= deadline) {
+                reachDeadline();
+                return;
+              }
+              const value = Reflect.apply(cookies[call.method], cookies, args);
               const reply: CookieReply = value === cookies
                 ? { returnsJar: true }
-                : { value: COOKIE_MUTATORS.has(message.method) ? undefined : value };
-              worker.postMessage(reply);
+                : { value: COOKIE_MUTATORS.has(call.method) ? undefined : value };
+              sendCookieReply(reply);
             } catch (error) {
-              worker.postMessage({
-                error: scriptErrorMessage(error),
-                name: error instanceof Error ? error.name : undefined,
-                code: error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined,
-              } satisfies CookieReply);
+              const message = scriptErrorMessage(error);
+              const name = error instanceof Error ? error.name : undefined;
+              const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+              sendCookieReply(isTest ? {
+                error: boundedTestError(message),
+                name: typeof name === "string" ? boundedTestError(name) : undefined,
+                code: typeof code === "string" ? boundedTestError(code) : undefined,
+              } : { error: message, name, code });
             }
           } catch (error) {
-            reject(new Error(scriptErrorMessage(error)));
+            if (output) {
+              // This frame was charged up front, so a script can receive the refusal even at the budget.
+              cookieRepliesClosed = true;
+              try {
+                worker.postMessage(output.cookies.exhausted);
+              } catch (postError) {
+                reject(new Error(scriptErrorMessage(postError)));
+              }
+            } else reject(new Error(scriptErrorMessage(error)));
           } finally {
             wakeWorker(signal);
           }
@@ -219,17 +264,18 @@ export async function executeCollectionPreRequestScript(
   }
 }
 
-/** Runs tests with bounded input and assertions. Only the assertions and error are returned. */
+/** Runs tests with bounded input, edits, cookie calls and assertions. */
 export async function executeCollectionTestScript(
   options: ExecuteTestScriptOptions,
 ): Promise<{ error?: ScriptExecutionError }> {
   const { assertionResults } = options;
   try {
     // Read the source once, before any await, and launch that same string.
-    const { code, req, res, env, timeoutMs = SCRIPT_TIMEOUT_MS } = options;
+    const { code, req, res, env, cookies, timeoutMs = SCRIPT_TIMEOUT_MS } = options;
     if (typeof code !== "string") throw new TypeError("Test script source must be text");
     const { status, responseTime } = res;
-    const { MAX_TRANSPORT_BYTES, createMeter, encodeGraph } = await import("./response-transport.js");
+    const { MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, applyTransportOps, createMeter, encodeGraph } =
+      await import("./response-transport.js");
     const source = createMeter("Test script source");
     source.reserve(code.length);
     const wideBytes = code.length * 2;
@@ -245,26 +291,67 @@ export async function executeCollectionTestScript(
     if (timeoutMs > MAX_TIMER_DELAY_MS) throw new RangeError(`Test script timeout exceeds ${MAX_TIMER_DELAY_MS}ms`);
     const workerThreads = await import("node:worker_threads").catch(() => undefined);
     if (typeof workerThreads?.Worker !== "function") throw new Error("Collection test scripts require worker threads");
-    const { decodeAssertionFrame } = await import("./assertion-transport.js");
+    const { decodeAssertionFrame, decodeCookieFrame, encodeCookieFrame } = await import("./assertion-transport.js");
     const entry = new URL(await getScriptWorkerUrl());
     const input = { code: workerCode, tests: { status, responseTime }, timeoutMs, deadline: performance.now() + timeoutMs };
+    let live: object[] = [];
     const feed: ScriptFeed = async (send, turn) => {
-      const { roots } = await encodeGraph(
+      const graph = await encodeGraph(
         [res.headers, res.body, req, env],
         (ops) => send({ kind: "ops", ops } satisfies TestWorkerFeedMessage),
         turn,
       );
-      send({ kind: "end", roots } satisfies TestWorkerFeedMessage);
+      live = graph.live;
+      send({ kind: "end", roots: graph.roots } satisfies TestWorkerFeedMessage);
     };
     const assertionChunks: AssertionResult[][] = [];
     const assertionsBudget = createMeter("Assertion results");
-    const result = await runScriptWorker(workerThreads, entry, input, undefined, feed, (frame) => {
-      if (!(frame instanceof Uint8Array)) throw new TypeError("Invalid collection script assertion frame");
-      assertionsBudget.spend(frame.byteLength);
-      assertionChunks.push(decodeAssertionFrame(frame));
+    const editBudget = createMeter("Replay traffic");
+    const editChunks: TransportOp[][] = [];
+    const envChunks: TransportOp[][] = [];
+    const replies = createMeter("Cookie replies");
+    const exhausted = encodeCookieFrame(COOKIE_REPLIES_EXHAUSTED, replies);
+    const ack = createMeter("Cookie acknowledgement");
+    encodeCookieFrame({ returnsJar: true } satisfies CookieReply, ack);
+    const result = await runScriptWorker(workerThreads, entry, input, cookies, feed, {
+      assertions(frame) {
+        if (!(frame instanceof Uint8Array)) throw new TypeError("Invalid collection script assertion frame");
+        assertionsBudget.spend(frame.byteLength);
+        assertionChunks.push(decodeAssertionFrame(frame));
+      },
+      edits(frame) {
+        const size = serialize(frame).byteLength;
+        if (size > TRANSPORT_CHUNK_BYTES) throw new RangeError("An edit frame exceeds the script transport chunk limit");
+        editBudget.spend(size);
+        (frame.target === "env" ? envChunks : editChunks).push(frame.ops);
+      },
+      cookies: {
+        decode: decodeCookieFrame<ScriptCookieCall>,
+        encode: (reply) => encodeCookieFrame(reply, replies),
+        exhausted,
+        reserveReply: () => replies.reserve(ack.used),
+      },
     });
-    // Only publish assertions after the result and a clean worker exit within the deadline.
+    // Only apply edits and publish assertions after a clean exit within the deadline.
+    let envRefused = 0;
+    let responseRefused = 0;
+    for (const chunks of [envChunks, editChunks]) {
+      const texts: string[][] = [];
+      for (const ops of chunks) {
+        applyTransportOps(live, ops, texts, (target) => {
+          if (target === env) envRefused++;
+          else responseRefused++;
+        });
+        await new Promise<void>((next) => { setImmediate(next); });
+      }
+    }
     for (const chunk of assertionChunks) assertionResults.push(...chunk);
+    for (const [target, refused] of [["environment", envRefused], ["response", responseRefused]] as const) {
+      if (refused) assertionResults.push({
+        name: `script ${target} edits`, passed: false,
+        error: `${refused} edit(s) to the ${target} could not be applied because the target is read-only`,
+      });
+    }
     return result.error ? { error: result.error } : {};
   } catch (error) {
     const message = boundedTestError(`Test script failed: ${scriptErrorMessage(error)}`);
