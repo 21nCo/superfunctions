@@ -17,25 +17,27 @@ if the selected JSON lacks PlugFn runtime methods.
 
 To run an existing TS, JS, MJS, or CJS config, use both `--config <path>` and `--trust-config`, including
 in scripts and CI. The flag authorizes code execution from the selected file and its imports. Discovery
-stays JSON-only. The config should export the configured `plugFn(...)` runtime as `plug` or as its default
-export. The file `init` writes leaves the database and auth to fill in. Every inspection command takes
-`--json` for machine-readable output.
+stays JSON-only. The selected config should export the configured server as `plug` or as its default export.
+`init` writes a `plugfn.config.ts` that exports the declaration for schema generation and a `createPlug`
+factory. To use a runtime command, call that factory with your database and auth in a separate runtime
+config and export the result. Existing configs that use the deprecated `plugFn(...)` still work.
+Every inspection command takes `--json` for machine-readable output.
 
 ```bash
 npx @plugfn/cli init                                          # project structure, plugfn.config.ts, .env.example, example code
 npx @plugfn/cli init --directory ./my-project
 npx @plugfn/cli add-provider --name shopify --auth api-key    # provider template in ./src/providers/shopify
-npx @plugfn/cli doctor --config ./plugfn.config.ts --trust-config
-npx @plugfn/cli providers list --config ./plugfn.config.ts --trust-config
-npx @plugfn/cli providers inspect github --config ./plugfn.config.ts --trust-config
+npx @plugfn/cli doctor --config ./plugfn.runtime.ts --trust-config
+npx @plugfn/cli providers list --config ./plugfn.runtime.ts --trust-config
+npx @plugfn/cli providers inspect github --config ./plugfn.runtime.ts --trust-config
 npx @plugfn/cli connections list --user-id test-user --provider github \
-  --config ./plugfn.config.ts --trust-config
+  --config ./plugfn.runtime.ts --trust-config
 echo '{"owner":"example-owner","repo":"example-repo","issueNumber":1}' > params.json
 npx @plugfn/cli test --provider github --user-id test-user --action issues.get --params-file ./params.json \
-  --config ./plugfn.config.ts --trust-config
+  --config ./plugfn.runtime.ts --trust-config
 npx @plugfn/cli sync backfill --provider gmail --connection gmail-conn-456 --resource messages \
-  --config ./plugfn.config.ts --trust-config
-npx @plugfn/cli webhooks replay --receipt receipt-123 --config ./plugfn.config.ts --trust-config
+  --config ./plugfn.runtime.ts --trust-config
+npx @plugfn/cli webhooks replay --receipt receipt-123 --config ./plugfn.runtime.ts --trust-config
 ```
 
 | Command | What it does |

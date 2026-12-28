@@ -1,5 +1,6 @@
 // Main exports
-export { plugFn } from './core/plug-fn.js';
+export { plugfn, plugFn } from './app.js';
+export type { PlugFnApp } from './app.js';
 export type { PlugFn } from './core/plug-fn.js';
 export { getSchema, PLUGFN_SCHEMA_VERSION } from './schema.js';
 export type { PlugFnSchemaOptions } from './schema.js';

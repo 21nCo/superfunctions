@@ -108,15 +108,27 @@ Supply a durable database adapter and provision its schema before serving reques
 
 ## Application-owned setup and mounting
 
-Keep construction in a server-only module. The following factory accepts the host's durable database and verified session resolver explicitly:
+Export the declaration from a module the Superfunctions CLI can load on its own:
+
+```ts
+// plugfn-app.ts
+import { plugfn } from "plugfn";
+
+export const plugApp = plugfn();
+```
+
+List `./plugfn-app.ts` under `libraries` in your Superfunctions config and run `superfunctions generate-schema` to generate the tables. The declaration exposes `getSchema()` without a database, network, or secrets.
+
+Keep server startup in a server-only module. The following factory accepts the host's durable database and verified session resolver explicitly:
 
 ```ts
 import { createHash } from "node:crypto";
 import express from "express";
 import type { Adapter } from "@superfunctions/db";
 import { toExpress } from "@superfunctions/http-express";
-import { plugFn, createPlugFnRouter, type PlugFnPrincipal, type WebhookWorkflowAuthority } from "plugfn";
+import { createPlugFnRouter, type PlugFnPrincipal, type WebhookWorkflowAuthority } from "plugfn";
 import { githubProvider } from "@plugfn/providers";
+import { plugApp } from "./plugfn-app.js";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -129,7 +141,7 @@ export async function createIntegrationApp(
   resolveGitHubInstallation: WebhookWorkflowAuthority["resolve"],
 ) {
   const githubWebhookSecret = required("GITHUB_WEBHOOK_SECRET");
-  const plug = plugFn({
+  const plug = plugApp.createServer({
     database,
     auth: { authenticate },
     baseUrl: required("APP_URL"),
@@ -163,7 +175,9 @@ export async function createIntegrationApp(
 }
 ```
 
-Call this factory from your host bootstrap, then `app.listen(...)` or mount the returned app in your existing Express server. Provision PlugFn's `getSchema()` tables with the host migration system first. `plug.ready` rejects if persisted workflow triggers cannot be restored; do not report the service ready before it resolves.
+Provision PlugFn's tables with the host migration system before calling this factory. Then call `app.listen(...)` or mount the returned app in your existing Express server. `plug.ready` rejects if persisted workflow triggers cannot be restored.
+
+Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to `plugApp.createServer(options)`.
 
 Set `GITHUB_WEBHOOK_SECRET` to the GitHub App's configured webhook secret and point the App's webhook URL at `/api/plugfn/webhooks/github`. Enable the webhook, grant the App read access to repository contents, and subscribe to the Push event. The installation resolver reads the server-owned registry for that App. Return one active match with its `tenantId`, `connectionId`, and a registry-owned `revoked` signal, or an empty array for an unknown installation. Reuse that signal while the binding stays active and abort it when the binding changes or is revoked. Use the same registry when authorizing workflow creation.
 

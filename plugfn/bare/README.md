@@ -31,12 +31,21 @@ that Workers code can load without the rest of PlugFn), come from `@plugfn/core`
 ## Quick start
 
 ```ts
-import { createPlugFnRouter, plugFn } from 'plugfn';
+// plugfn-app.ts
+import { plugfn } from 'plugfn';
+
+export const plugApp = plugfn();
+```
+
+```ts
+// server.ts
+import { createPlugFnRouter } from 'plugfn';
 import { githubProvider, linearProvider } from '@plugfn/providers';
+import { plugApp } from './plugfn-app.js';
 // From your app: `adapter` is its @superfunctions/db adapter, `authProvider` resolves who a request acts for.
 import { adapter, authProvider } from './app';
 
-const plug = plugFn({
+const plug = plugApp.createServer({
   database: adapter,
   auth: authProvider,
   baseUrl: 'https://app.example.com',
@@ -59,8 +68,15 @@ plug.providers.register(linearProvider);
 const router = createPlugFnRouter(plug);
 ```
 
-To use this runtime with the PlugFn CLI, put the setup in `plugfn.config.ts` and export it as `export const plug`
-or as the default export. Select the config with `--config ./plugfn.config.ts --trust-config` when you trust its code.
+List `./plugfn-app.ts` under `libraries` in the Superfunctions config for `superfunctions generate-schema`.
+The CLI can load `plugApp.getSchema()` without a database, network, or encryption key. At runtime, await
+`plug.ready` before serving requests so persisted workflow triggers are restored.
+
+For PlugFn CLI runtime commands, export the configured server as `plug` or as the default export from a
+separate runtime config. Select it with `--config <path> --trust-config` when you trust its code.
+
+The one-step `plugFn(options)` API still works and is deprecated. To migrate, pass its options to
+`plugApp.createServer(options)`.
 
 ## Mounting routes
 
@@ -113,25 +129,27 @@ if the selected JSON lacks PlugFn runtime methods.
 
 To run an existing TS, JS, MJS, or CJS config, use both `--config <path>` and `--trust-config`, including
 in scripts and CI. The flag authorizes code execution from the selected file and its imports. Discovery
-stays JSON-only. The config should export the configured `plugFn(...)` runtime as `plug` or as its default
-export. The file `init` writes leaves the database and auth to fill in. Every inspection command takes
-`--json` for machine-readable output.
+stays JSON-only. The selected config should export the configured server as `plug` or as its default export.
+`init` writes a `plugfn.config.ts` that exports the declaration for schema generation and a `createPlug`
+factory. To use a runtime command, call that factory with your database and auth in a separate runtime
+config and export the result. Existing configs that use the deprecated `plugFn(...)` still work.
+Every inspection command takes `--json` for machine-readable output.
 
 ```bash
 npx plugfn init                                          # project structure, plugfn.config.ts, .env.example, example code
 npx plugfn init --directory ./my-project
 npx plugfn add-provider --name shopify --auth api-key    # provider template in ./src/providers/shopify
-npx plugfn doctor --config ./plugfn.config.ts --trust-config
-npx plugfn providers list --config ./plugfn.config.ts --trust-config
-npx plugfn providers inspect github --config ./plugfn.config.ts --trust-config
+npx plugfn doctor --config ./plugfn.runtime.ts --trust-config
+npx plugfn providers list --config ./plugfn.runtime.ts --trust-config
+npx plugfn providers inspect github --config ./plugfn.runtime.ts --trust-config
 npx plugfn connections list --user-id test-user --provider github \
-  --config ./plugfn.config.ts --trust-config
+  --config ./plugfn.runtime.ts --trust-config
 echo '{"owner":"example-owner","repo":"example-repo","issueNumber":1}' > params.json
 npx plugfn test --provider github --user-id test-user --action issues.get --params-file ./params.json \
-  --config ./plugfn.config.ts --trust-config
+  --config ./plugfn.runtime.ts --trust-config
 npx plugfn sync backfill --provider gmail --connection gmail-conn-456 --resource messages \
-  --config ./plugfn.config.ts --trust-config
-npx plugfn webhooks replay --receipt receipt-123 --config ./plugfn.config.ts --trust-config
+  --config ./plugfn.runtime.ts --trust-config
+npx plugfn webhooks replay --receipt receipt-123 --config ./plugfn.runtime.ts --trust-config
 ```
 
 | Command | What it does |

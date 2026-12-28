@@ -17,10 +17,18 @@ npm install -D @plugfn/cli
 ## Core setup
 
 ```ts
-import { plugFn } from 'plugfn';
-import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+// plugfn-app.ts
+import { plugfn } from 'plugfn';
 
-const plug = plugFn({
+export const plugApp = plugfn();
+```
+
+```ts
+// server.ts
+import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+import { plugApp } from './plugfn-app.js';
+
+const plug = plugApp.createServer({
   database: adapter,
   auth: {
     async authenticate(request) {
@@ -57,6 +65,13 @@ plug.providers.register(githubProvider);
 plug.providers.register(linearProvider);
 plug.providers.register(notionProvider);
 ```
+
+Add `./plugfn-app.ts` to `libraries` in your Superfunctions config and run `superfunctions generate-schema`
+to generate the tables. The declaration loads without a database, network, or secrets. Start the server only
+after provisioning its tables and await `plug.ready` before serving requests.
+
+Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to
+`plugApp.createServer(options)`.
 
 ## Shared persistence and HTTP adapters
 

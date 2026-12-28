@@ -30,10 +30,19 @@ pip install plugfn
 ## TypeScript quick start
 
 ```ts
-import { createPlugFnRouter, plugFn } from 'plugfn';
-import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+// plugfn-app.ts
+import { plugfn } from 'plugfn';
 
-const plug = plugFn({
+export const plugApp = plugfn();
+```
+
+```ts
+// server.ts
+import { createPlugFnRouter } from 'plugfn';
+import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+import { plugApp } from './plugfn-app.js';
+
+const plug = plugApp.createServer({
   database: adapter,
   auth: authProvider,
   baseUrl: 'https://app.example.com',
@@ -60,6 +69,8 @@ plug.providers.register(notionProvider);
 
 const router = createPlugFnRouter(plug);
 ```
+
+Point `superfunctions generate-schema` at the module that exports `plugApp`. The declaration exposes the table schema without a database or credentials. The one-step `plugFn(options)` API still works and is deprecated. Pass the same options to `plugApp.createServer(options)` to migrate.
 
 Python examples exist, but the Python runtime is still experimental and does not yet match the TypeScript provider surface. Use the matrix below before treating any Python provider as adoption-ready.
 

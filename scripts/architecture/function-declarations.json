@@ -73,8 +73,7 @@
       "exception": { "issue": "SFNS-557", "missing": "no declaration, loads a database driver on import" }
     },
     "plugfn": {
-      "declaration": { "module": "@plugfn/core", "export": "plugfn" },
-      "exception": { "issue": "PLUG-20", "missing": "no declaration" }
+      "declaration": { "module": "@plugfn/core", "export": "plugfn" }
     },
     "probefn": { "outside": "No product server; the CLI keeps only private local files." },
     "reviewfn": { "outside": "No server and no tables: a CLI." },
