@@ -2,7 +2,7 @@
 // declares; the caller kills it at a deadline. It is JavaScript so that Node can start it from src and dist.
 import { once } from 'node:events';
 import { constants } from 'node:fs';
-import { open, readdir, realpath } from 'node:fs/promises';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { Glob, hasMagic } from 'glob';
@@ -31,9 +31,20 @@ function entries(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value) : [];
 }
 
-/** @param {unknown} value @returns {Record<string, string>} */
-function catalog(value) {
-  return Object.fromEntries(entries(value).flatMap(([name, spec]) => typeof spec === 'string' ? [[name, spec]] : []));
+/** @param {string} spec */
+function expandYarnCatalogSpec(spec) {
+  // Use fallbacks written in the project. Catalog lookups must not expose the host environment.
+  const expanded = spec.replace(/\\?\$\{\w+:?-([^}]*)\}/g, (expression, fallback) =>
+    expression.startsWith('\\') ? expression : fallback);
+  return expanded.includes('${') ? undefined : expanded;
+}
+
+/** @param {unknown} value @param {boolean} [yarn] @returns {Record<string, string>} */
+function catalog(value, yarn = false) {
+  return Object.fromEntries(entries(value).flatMap(([name, spec]) => {
+    const resolved = typeof spec !== 'string' ? undefined : yarn ? expandYarnCatalogSpec(spec) : spec;
+    return resolved === undefined ? [] : [[name, resolved]];
+  }));
 }
 
 /** @param {DirectoryBoundary} [insideBoundary] */
@@ -150,6 +161,7 @@ async function workspaceDirectories(root, patterns, manager, insideBoundary) {
     cwd: root,
     absolute: true,
     nodir: true,
+    nocase: yarn ? false : undefined,
     follow: !npm,
     fs: traversal?.fs,
     ignore: yarn
@@ -213,14 +225,15 @@ function parseYarnrc(source) {
 /** @param {{ catalog?: unknown, catalogs?: unknown } | null | undefined} manifest @param {boolean} [yarn] */
 function readCatalogs(manifest, yarn = false) {
   /** @type {WorkspaceScanResult['catalogs']} */
-  const catalogs = Object.fromEntries(entries(manifest?.catalogs).map(([name, value]) => [name, catalog(value)]));
+  const catalogs = Object.fromEntries(entries(manifest?.catalogs).map(([name, value]) => [name, catalog(value, yarn)]));
   if (!yarn && manifest?.catalog != null) catalogs.default = catalog(manifest.catalog);
   return catalogs;
 }
 
-/** @param {string} source */
-function parsePackageJson(source) {
-  const manifest = JSON.parse(source.replace(/^\uFEFF/, ''));
+/** @param {string} source @param {boolean} [allowEmpty] */
+function parsePackageJson(source, allowEmpty = false) {
+  const text = source.replace(/^\uFEFF/, '');
+  const manifest = JSON.parse(allowEmpty && text === '' ? '{}' : text);
   const declared = manifest?.workspaces;
   return {
     packageManager: manifest?.packageManager,
@@ -250,15 +263,27 @@ async function hasModernYarnLockfile(root) {
   }
 }
 
+/** @param {string} root */
+async function hasNpmLockfile(root) {
+  for (const file of ['package-lock.json', 'npm-shrinkwrap.json']) {
+    const info = await lstat(join(root, file)).catch(() => undefined);
+    if (info?.isFile()) return true;
+  }
+  return false;
+}
+
 /** Yarn 1 reads neither catalogs nor the workspaces of a member, but hands over to a release in `.yarnrc.yml`.
  * @param {string} root @param {unknown} packageManager @param {ScanInput['yarnrc']} read */
 async function readModernYarn(root, packageManager, read = {}) {
   const named = typeof packageManager === 'string';
   if (named && !packageManager.startsWith('yarn@')) return undefined;
+  const npmLockfile = !named && await hasNpmLockfile(root);
+  // A leftover .yarnrc.yml is weaker evidence than the project's sole lockfile.
+  if (npmLockfile && !await hasModernYarnLockfile(root)) return undefined;
   if ('error' in read) throw read.error;
   const yarnrc = read.source;
   const modern = yarnrc !== undefined
-    || (named ? !/^yarn@[01]\./.test(packageManager) : await hasModernYarnLockfile(root));
+    || (named ? !/^yarn@[01]\./.test(packageManager) : npmLockfile || await hasModernYarnLockfile(root));
   return modern ? { yarnrc } : undefined;
 }
 
@@ -267,7 +292,7 @@ async function memberPatterns(directory) {
   const file = join(directory, 'package.json');
   const source = await readFromCaller(file);
   try {
-    return parsePackageJson(source).patterns;
+    return parsePackageJson(source, true).patterns;
   } catch {
     // The path can be a link to a private file, and the parser's message quotes the source.
     throw new Error(`Cannot parse ${file}`);
@@ -322,7 +347,7 @@ async function readDeclaration({ root, yaml, json, yarnrc }) {
     patterns,
     directories: await yarnWorkspaceDirectories(root, patterns),
     catalogs: readCatalogs(manifest, true),
-    unnamedYarnCatalog: catalog(manifest?.catalog),
+    unnamedYarnCatalog: catalog(manifest?.catalog, true),
   };
 }
 

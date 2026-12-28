@@ -44,6 +44,8 @@ describe('Yarn catalogs', () => {
     ['both catalogs', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^2.0.0'],
     ['the named default alone', 'catalogs: { default: { is-odd: ^2.0.0 } }\n', undefined, '^2.0.0'],
     ['a repeated key', 'catalog: { is-odd: ^3.0.0 }\ncatalog: { is-odd: ^2.0.0 }\n', '^2.0.0', undefined],
+    ['inline fallbacks', 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_VERSION-^2.0.0}" } }\n', '^3.0.0', '^2.0.0'],
+    ['unresolved environment references', 'catalog: { is-odd: "${PATH}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_VERSION}" } }\n', undefined, undefined],
     ['an empty field', 'catalog:\n', undefined, undefined],
     ['an empty file', '# nothing set\n', undefined, undefined],
     ['both pnpm spellings', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^3.0.0', 'pnpm-workspace.yaml'],
@@ -59,8 +61,12 @@ describe('Yarn catalogs', () => {
   });
 
   it.each(['npm@10.9.9', 'pnpm@10.0.0'])('ignores .yarnrc.yml in a project of %s', async (packageManager) => {
-    await project({ 'package.json': { packageManager }, '.yarnrc.yml': 'catalog: { is-odd: ^3.0.0 }\n' });
-    expect((await readWorkspaces(cwd)).catalogs).toEqual({});
+    const manifest = { packageManager, dependencies: { 'is-odd': 'catalog:' } };
+    await project({ 'package.json': manifest, '.yarnrc.yml': 'catalog: { is-odd: ^3.0.0 }\n' });
+    const { catalogs } = await readWorkspaces(cwd);
+    expect(readDependencies(manifest, catalogs).map(({ source }) => source)).toEqual([
+      { kind: 'catalog', spec: 'catalog:', catalog: 'default', resolvedSpec: undefined },
+    ]);
     await truncate(join(cwd, '.yarnrc.yml'), 5 * 1024 * 1024 + 1);
     expect((await readWorkspaces(cwd)).catalogs).toEqual({});
   });
@@ -103,6 +109,12 @@ describe('workspaces of a Yarn member', () => {
     ['npm with a Yarn lockfile', {
       'package.json': { packageManager: 'npm@10.9.9', workspaces: ['packages/*'] }, 'yarn.lock': '',
     }, ['packages/app']],
+    ['an npm lockfile and a leftover .yarnrc.yml', {
+      'package.json': { workspaces: ['packages/*'] }, 'package-lock.json': {}, '.yarnrc.yml': '',
+    }, ['packages/app']],
+    ['both npm and modern Yarn lockfiles', {
+      'package.json': { workspaces: ['packages/*'] }, 'package-lock.json': {}, 'yarn.lock': '',
+    }, nestedMembers],
     ['Yarn 1', { 'package.json': { packageManager: 'yarn@1.22.22', workspaces: ['packages/*'] } }, ['packages/app']],
     ['npm', { 'package.json': { workspaces: ['packages/*'] } }, ['packages/app']],
     ['pnpm', { 'package.json': yarn, 'pnpm-workspace.yaml': "packages: ['packages/*']" }, ['packages/app']],
@@ -156,6 +168,21 @@ describe('workspaces of a Yarn member', () => {
     await expect(readWorkspaces(cwd)).resolves.toEqual({
       patterns: ['packages/a'], directories: members('packages/a', 'packages/b'), catalogs: {},
     });
+  });
+
+  it('includes the globstar base and empty manifests, with case-sensitive wildcard matching', async () => {
+    await project({
+      'package.json': { ...yarn, workspaces: ['app'] },
+      'app/package.json': { workspaces: ['plugins/**', 'ui-*'] },
+      'app/plugins/package.json': {},
+      'app/plugins/empty/package.json': '',
+      'app/plugins/bom/package.json': '\uFEFF',
+      'app/ui-good/package.json': {},
+      'app/UI-other/package.json': {},
+    });
+    expect((await readWorkspaces(cwd)).directories).toEqual(members(
+      'app', 'app/plugins', 'app/plugins/bom', 'app/plugins/empty', 'app/ui-good',
+    ));
   });
 
   it('ends at a symlink back to the member, but follows two links to one folder', async () => {
