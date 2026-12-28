@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.47
+## 0.0.48
 
 - Refresh the catalog for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.47
+
+- Refresh the catalog for the Switch accessible name fix.
 
 ## 0.0.46
 

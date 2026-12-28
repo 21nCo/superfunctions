@@ -40,11 +40,25 @@ export interface TestWorkerResult {
   error?: ScriptExecutionError;
 }
 
+export interface TestEditFrame {
+  kind: "edits";
+  ops: TransportOp[];
+  target?: "env";
+}
+
+export interface ScriptCookieCall {
+  kind: "cookie";
+  method: keyof CookieJar;
+  args: ScriptArgument[];
+}
+
 export type ScriptWorkerMessage =
   | ScriptWorkerResult
   | TestWorkerResult
   | { kind: "assertions"; assertions: Uint8Array }
-  | { kind: "cookie"; method: keyof CookieJar; args: ScriptArgument[] }
+  | TestEditFrame
+  | ScriptCookieCall
+  | { kind: "cookie-frame"; payload: Uint8Array }
   | { kind: "error"; error: string };
 
 export type CookieReply =
@@ -58,14 +72,25 @@ export const LATE_COOKIE_CALL = {
   code: "ERR_APIFN_LATE_COOKIE_CALL",
 } satisfies CookieReply;
 
+export const COOKIE_REPLIES_EXHAUSTED = {
+  error: "Cookie replies exceed the script transport limit",
+  code: "ERR_APIFN_COOKIE_REPLIES_EXHAUSTED",
+} satisfies CookieReply;
+
 type ScriptArgument = { kind: "value"; value: unknown } | { kind: "url"; href: string };
 
 export function encodeScriptArgument(value: unknown): ScriptArgument {
   return value instanceof URL ? { kind: "url", href: value.href } : { kind: "value", value };
 }
 
+/** A script worker's message only declares its types, so check an address before the platform converts it. */
+function decodeScriptUrl(href: unknown): URL {
+  if (typeof href !== "string") throw new TypeError("A URL from a script must be text");
+  return new URL(href);
+}
+
 export function decodeScriptArgument(arg: ScriptArgument): unknown {
-  return arg.kind === "url" ? new URL(arg.href) : arg.value;
+  return arg.kind === "url" ? decodeScriptUrl(arg.href) : arg.value;
 }
 
 export function encodeScriptRequest(req: ScriptRequestContext): ScriptWorkerRequest {
@@ -76,7 +101,7 @@ export function encodeScriptRequest(req: ScriptRequestContext): ScriptWorkerRequ
 
 export function decodeScriptRequest({ req, urlIsObject }: ScriptWorkerRequest): ScriptRequestContext {
   // The public context declares a string, but JavaScript scripts can assign URL objects.
-  if (urlIsObject) Object.assign(req, { url: new URL(req.url) });
+  if (urlIsObject) Object.assign(req, { url: decodeScriptUrl(req.url) });
   return req;
 }
 
