@@ -107,10 +107,12 @@ function setup(providerName: 'dodo' | 'apple' = 'dodo') {
   }
   /** Delivers an event about the subscription: a proven payment, unless the state names another status. */
   async function event(
-    subscription: BillFnSubscription, id: string, occurredAt: string, state: Partial<BillFnVerifiedBillingState>, priceId?: string
+    subscription: BillFnSubscription, id: string, occurredAt: string, state: Partial<BillFnVerifiedBillingState>, priceId?: string,
+    checkoutReferenceId?: string
   ) {
     webhookEvents = [{
       providerEventId: id, type: 'subscription.updated', occurredAt, signatureVerified: true, priceId,
+      ...(checkoutReferenceId ? { checkoutReferenceId, checkoutReferenceSource: 'provider' } : {}),
       billingState: {
         subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true,
         providerSubscriptionId: subscription.providerSubscriptionId, providerChargeId: subscription.providerChargeId,
@@ -127,12 +129,15 @@ function setup(providerName: 'dodo' | 'apple' = 'dodo') {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
     }));
   }
+  function sell(planKey: string) {
+    catalog.plans.push({
+      ...catalog.plans[0], planKey, prices: [{ ...month, priceId: `price-${planKey}`, providerProductId: `product-${planKey}` }]
+    });
+  }
   /** Adds a second plan and returns a call that moves the subscription to it while the provider keeps its charge. */
   function sellPlus() {
-    catalog.plans.push({
-      ...catalog.plans[0], planKey: 'plus', prices: [{ ...month, priceId: 'price-plus', providerProductId: 'product-plus' }]
-    });
-    return async (subscription: BillFnSubscription, duringCall?: () => Promise<void>) => {
+    sell('plus');
+    return async (subscription: BillFnSubscription, duringCall?: () => Promise<void>, targetPriceId = 'price-plus') => {
       changePlan.mockImplementationOnce(async ({ providerSubscriptionId }) => {
         await duringCall?.();
         return {
@@ -140,13 +145,13 @@ function setup(providerName: 'dodo' | 'apple' = 'dodo') {
           billingState: { subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true, providerSubscriptionId }
         };
       });
-      const response = await billfn.changeSubscription({ subject, subscriptionId: subscription.id, targetPriceId: 'price-plus' });
+      const response = await billfn.changeSubscription({ subject, subscriptionId: subscription.id, targetPriceId });
       expect(response.ok).toBe(true);
     };
   }
   const list = (owner = subject) => billfn.services.subscriptions.list({ subject: owner });
   const setTime = (at: string) => { time = at; };
-  return { db, config, billfn, month, year, checkout, verify, event, refund, list, setTime, changeStatus, changePlan, sellPlus, authorize, refundCharge };
+  return { db, config, billfn, month, year, checkout, verify, event, refund, list, setTime, changeStatus, changePlan, sell, sellPlus, authorize, refundCharge };
 }
 
 /** Holds the first write that stores a subscription in this status while the test lets another one win. */
@@ -307,11 +312,17 @@ describe('account subscriptions', () => {
     ['another customer, reported by its refund', { billfnBillingAccountId: 'another-account', subscriptionStatus: 'canceled', paymentConfirmed: true }]
   ] as const)('gives a purchase no time from the payment of %s', async (_name, state) => {
     const { checkout, verify, event, list, changeStatus } = setup();
-    changeStatus.mockResolvedValueOnce({ subscriptionStatus: 'pending', checkoutStatus: 'pending', providerChargeId: 'charge-waiting' });
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'pending', checkoutStatus: 'pending', providerSubscriptionId: 'sub-waiting', providerChargeId: 'charge-waiting'
+    });
     const waiting = await verify(await checkout('year'));
-    await event(waiting, 'event-older', '2026-10-01T00:00:00.000Z', state);
-    await event(waiting, 'event-newer', second, state);
-    expect(await list()).toMatchObject([{ id: waiting.id }]);
+    // Its checkout finds the purchase also when the charge is not the one it waits for.
+    const deliver = (id: string, occurredAt: string) =>
+      event(waiting, id, occurredAt, { ...state, providerSubscriptionId: undefined }, undefined, waiting.providerCheckoutId);
+    await deliver('event-older', '2026-10-01T00:00:00.000Z');
+    expect(await list()).toMatchObject([{ id: waiting.id, status: 'pending' }]);
+    await deliver('event-newer', second);
+    expect(await list()).toMatchObject([{ id: waiting.id, status: 'subscriptionStatus' in state ? state.subscriptionStatus : 'active' }]);
     expect((await list())[0]).not.toHaveProperty('purchasedAt');
   });
 
@@ -703,6 +714,79 @@ describe('account subscriptions', () => {
     await event(purchase, 'event-active', third, {}, 'price-plus');
     expect(await list()).toMatchObject([{ status: 'active', priceId: 'price-plus' }]);
     expect(await billfn.getEntitlements(subject)).toMatchObject({ data: { entitlements: { status: 'active' } } });
+    expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
+    expectNoPrice(authorize.mock.lastCall?.[0], purchase);
+  });
+
+  it('gives access back at once when the price of a charge is unknown and billing events cannot be read', async () => {
+    const { db, billfn, checkout, verify, event, list, setTime, sellPlus } = setup();
+    const purchase = await verify(await checkout());
+    sellPlus();
+    setTime(second);
+    await event(purchase, 'event-expired', second, { subscriptionStatus: 'expired' }, 'price-plus');
+    const repair = breakBillingEvents(db, 'read', new Error('billing events cannot be read'));
+    setTime(third);
+    await event(purchase, 'event-active', third, {}, 'price-plus');
+    repair();
+    expect(await list()).toMatchObject([{ status: 'active', priceId: 'price-plus' }]);
+    expect(await billfn.getEntitlements(subject)).toMatchObject({ data: { entitlements: { status: 'active' } } });
+  });
+
+  it('stores a plan change the provider made when the price of its charge cannot be recorded, and names none for a refund', async () => {
+    const { db, checkout, verify, refund, list, setTime, authorize, changePlan, sellPlus, refundCharge } = setup();
+    const purchase = await verify(await checkout());
+    const changeToPlus = sellPlus();
+    const repair = breakBillingEvents(db, 'written', new Error('billing events cannot be written'));
+    setTime(second);
+    await changeToPlus(purchase);
+    repair();
+    expect(changePlan).toHaveBeenCalledTimes(1);
+    expect(await list()).toMatchObject([{ status: 'active', planKey: 'plus', priceId: 'price-plus' }]);
+    // The host is asked without a price and can refuse; nothing is then sent to the provider.
+    authorize.mockReturnValueOnce(false);
+    expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).ok).toBe(false);
+    expectNoPrice(authorize.mock.lastCall?.[0], purchase);
+    expect(refundCharge).not.toHaveBeenCalled();
+  });
+
+  it('stores a plan change the provider made when the recorded price of its charge cannot be read, and keeps that price', async () => {
+    const { db, checkout, verify, refund, list, setTime, authorize, sell, sellPlus } = setup();
+    const purchase = await verify(await checkout());
+    const change = sellPlus();
+    sell('max');
+    await change(purchase);
+    const repair = breakBillingEvents(db, 'read', new Error('billing events cannot be read'));
+    setTime(second);
+    await change(purchase, undefined, 'price-max');
+    repair();
+    expect(await list()).toMatchObject([{ status: 'active', planKey: 'max', priceId: 'price-max' }]);
+    expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
+    expect(authorize.mock.lastCall?.[0]).toMatchObject({ planKey: 'pro', priceId: 'price-monthly' });
+  });
+
+  it('names no price for a charge when the provider reports a third plan while BillFn changes to another', async () => {
+    const { checkout, verify, event, refund, list, setTime, authorize, sell, sellPlus } = setup();
+    const purchase = await verify(await checkout());
+    const changeToPlus = sellPlus();
+    sell('max');
+    setTime(second);
+    await changeToPlus(purchase, () => event(purchase, 'event-other-plan', second, {}, 'price-max'));
+    expect(await list()).toMatchObject([{ planKey: 'plus', priceId: 'price-plus' }]);
+    expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
+    expectNoPrice(authorize.mock.lastCall?.[0], purchase);
+  });
+
+  it('names no price for a charge when the provider reports a third plan and then the one BillFn changes to', async () => {
+    const { checkout, verify, event, refund, list, setTime, authorize, sell, sellPlus } = setup();
+    const purchase = await verify(await checkout());
+    const changeToPlus = sellPlus();
+    sell('max');
+    setTime(third);
+    await changeToPlus(purchase, async () => {
+      await event(purchase, 'event-other-plan', second, {}, 'price-max');
+      await event(purchase, 'event-asked-plan', third, {}, 'price-plus');
+    });
+    expect(await list()).toMatchObject([{ planKey: 'plus', priceId: 'price-plus' }]);
     expect((await refund({ providerChargeId: purchase.providerChargeId, mode: 'custom', amount: 100 })).status).toBe(200);
     expectNoPrice(authorize.mock.lastCall?.[0], purchase);
   });

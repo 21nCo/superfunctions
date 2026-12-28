@@ -4708,7 +4708,7 @@ async function applyVerificationState(
       [PURCHASED_AT_METADATA_KEY]: baseSubscription?.metadata?.[PURCHASED_AT_METADATA_KEY],
       [CHARGE_PRICE_METADATA_KEY]: losesChargePrice ? { providerChargeId } : storedChargePrice
     };
-    const facts = await unlessAccessEnds(input.state, async () => {
+    const facts = await unlessStateMustLand(input, async () => {
       const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
       const previousPurchaseTime = await readPurchaseTime(deps, baseSubscription);
       const purchasedAt = purchaseTimeForWrite(deps, input, priceKind, status, baseSubscription, previousPurchaseTime, writeTime);
@@ -4883,14 +4883,15 @@ async function applyVerificationState(
 type SubscriptionIdentity = Pick<BillFnSubscription, 'id' | 'billingAccountId' | 'createdAt'>;
 
 /**
- * Runs `work` on the billing events. A state that takes access away does not wait for events that cannot be read or
- * written: the result is then undefined and the caller keeps the facts already stored.
+ * Runs `work` on the billing events. A state that takes access away, or that a change the provider already made
+ * returned, does not wait for events that cannot be read or written: the result is then undefined and the caller
+ * keeps the facts already stored.
  */
-async function unlessAccessEnds<T>(state: VerifiedBillingState, work: () => Promise<T>): Promise<T | undefined> {
+async function unlessStateMustLand<T>({ state, committedAt }: ApplyVerificationStateInput | RetiredPriceStateInput, work: () => Promise<T>): Promise<T | undefined> {
   try {
     return await work();
   } catch (error) {
-    if (!reducesAccess(state)) throw error;
+    if (!committedAt && !reducesAccess(state)) throw error;
     return undefined;
   }
 }
@@ -4939,8 +4940,8 @@ function knownPriceKind(deps: ServiceDeps, subscription: BillFnSubscription) {
   return storedPriceKind(subscription) ?? findSubscriptionPrice(deps.catalog, subscription)?.kind;
 }
 
-/** The price a charge paid. Without `priceId` BillFn does not know it. */
-type ChargePrice = { providerChargeId: string; planKey?: string; priceId?: string; priceKind?: BillingPriceKind };
+/** The price a charge paid. Without `priceId` BillFn does not know it; `reported` is then the first price the provider named for it. */
+type ChargePrice = { providerChargeId: string; planKey?: string; priceId?: string; priceKind?: BillingPriceKind; reported?: { planKey: string; priceId: string } };
 
 function chargePriceFacts({ providerChargeId, planKey, priceId, priceKind }: ChargePrice) {
   return [providerChargeId, planKey, priceId, priceKind];
@@ -4950,15 +4951,16 @@ function chargePriceFacts({ providerChargeId, planKey, priceId, priceKind }: Cha
 async function readChargePrice(deps: ServiceDeps, subscription: BillFnSubscription) {
   const stored = asRecord(subscription.metadata?.[CHARGE_PRICE_METADATA_KEY]) as ChargePrice | null;
   if (!stored || !subscription.providerChargeId || stored.providerChargeId !== subscription.providerChargeId) return undefined;
-  return await isSubscriptionFactAttested(deps, subscription, CHARGE_PRICE_ATTESTATION, chargePriceFacts(stored))
+  return stored.priceId && await isSubscriptionFactAttested(deps, subscription, CHARGE_PRICE_ATTESTATION, chargePriceFacts(stored))
     ? stored
-    : { providerChargeId: stored.providerChargeId };
+    : { providerChargeId: stored.providerChargeId, reported: stored.reported };
 }
 
 /**
  * The charge price a write keeps when it changes the subscription's price but not its charge. A plan change BillFn
  * made knows it from the subscription as it was before the provider was asked. A price the provider reports by
  * itself does not say whether the charge paid the earlier price or this one, so the charge's price is then unknown.
+ * It stays unknown when the first such report, made while BillFn's own change was under way, named another price.
  */
 async function chargePriceForWrite(
   deps: ServiceDeps,
@@ -4969,6 +4971,11 @@ async function chargePriceForWrite(
   const { providerChargeId } = next;
   if (!current || !providerChargeId || current.providerChargeId !== providerChargeId) return undefined;
   const asked = input.committedAt && input.subscription?.providerChargeId === providerChargeId ? input.subscription : undefined;
+  if (asked) {
+    const latest = await readChargePrice(deps, current);
+    const reported = latest?.reported;
+    if (latest && !latest.priceId && (reported?.planKey !== next.planKey || reported.priceId !== next.priceId)) return latest;
+  }
   const before = asked ?? current;
   const stored = await readChargePrice(deps, before);
   const { planKey, priceId } = stored ?? before;
@@ -4976,7 +4983,7 @@ async function chargePriceForWrite(
   if (stored) return stored;
   return asked
     ? { providerChargeId, planKey, priceId, priceKind: knownPriceKind(deps, asked) }
-    : { providerChargeId };
+    : { providerChargeId, reported: { planKey: next.planKey, priceId: next.priceId } };
 }
 
 /** Only the adapter's proof counts as a payment, no status does. One that names another billing account proves nothing. */
