@@ -278,6 +278,7 @@ export interface DownloadMountFiles<Ctx> {
   getFile(fileId: string, ctx: Ctx): Promise<DownloadMountFileRecord>;
   /** Looks up the requested version (the current one by default) and rejects if it is missing. */
   getVersion(fileId: string, versionId: string | undefined, ctx: Ctx): Promise<DownloadMountVersionRecord>;
+  /** A custom mount source can use the disposition hint. FileFn's storage signer only sets the response content type. */
   getDownloadUrl(
     fileId: string,
     versionId: string | undefined,
