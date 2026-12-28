@@ -24,7 +24,7 @@
 <script lang="ts">
   import { Badge } from '@uifn/components-svelte/badge';
   import { styledDefaults } from './styled-defaults.js';
-  import { getShellContext } from './context.js';
+  import { getOptionalShellContext } from './context.js';
 
   let {
     label,
@@ -42,8 +42,8 @@
     ...rest
   }: SidebarItemProps = $props();
 
-  const shell = getShellContext();
-  const collapsed = $derived(shell.collapsed);
+  const shell = getOptionalShellContext();
+  const collapsed = $derived(shell?.collapsed ?? false);
   const hasBadge = $derived(badge !== undefined && badge !== '');
   const initial = $derived(Array.from(label.trim())[0]?.toLocaleUpperCase() ?? '');
   const accessibleName = $derived(hasBadge ? `${label}, ${badgeLabel ?? badge}` : label);
@@ -54,7 +54,7 @@
       return;
     }
     onclick?.(event);
-    if (!event.defaultPrevented) shell.navigated();
+    if (!event.defaultPrevented) shell?.navigated();
   }
 </script>
 

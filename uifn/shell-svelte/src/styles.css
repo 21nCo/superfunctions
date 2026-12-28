@@ -174,7 +174,7 @@
 
   :where([data-uifn-shell-part="sidebar-section-label"]) {
     padding-inline: var(--uifn-space-2, .5rem);
-    color: var(--uifn-shell-fg-muted);
+    color: var(--uifn-shell-fg-muted, var(--uifn-color-text-secondary, color-mix(in srgb, CanvasText 72%, Canvas)));
     font-size: var(--uifn-typography-size-xs, .75rem);
     font-weight: var(--uifn-typography-weight-medium, 500);
   }
@@ -192,14 +192,15 @@
     display: flex;
     align-items: center;
     gap: var(--uifn-space-2, .5rem);
+    box-sizing: border-box;
     inline-size: 100%;
     min-block-size: 2rem;
     margin: 0;
     padding-inline: var(--uifn-space-2, .5rem);
     border: 0;
-    border-radius: var(--uifn-shell-item-radius);
+    border-radius: var(--uifn-shell-item-radius, var(--uifn-shape-control-radius, var(--uifn-radius-md, .375rem)));
     background: transparent;
-    color: var(--uifn-shell-fg);
+    color: var(--uifn-shell-fg, var(--uifn-color-text-primary, CanvasText));
     font: inherit;
     font-size: var(--uifn-typography-size-sm, .8125rem);
     text-align: start;
@@ -208,12 +209,12 @@
   }
 
   :where([data-uifn-shell-part="sidebar-item"]:hover:not(:disabled)) {
-    background: var(--uifn-shell-item-hover);
+    background: var(--uifn-shell-item-hover, color-mix(in srgb, var(--uifn-shell-fg, var(--uifn-color-text-primary, CanvasText)) 7%, transparent));
   }
 
   :where([data-uifn-shell-part="sidebar-item"][data-current]) {
-    background: var(--uifn-shell-item-current-bg);
-    color: var(--uifn-shell-item-current-fg);
+    background: var(--uifn-shell-item-current-bg, var(--uifn-color-accent-subtle, color-mix(in srgb, Highlight 16%, Canvas)));
+    color: var(--uifn-shell-item-current-fg, var(--uifn-color-accent-text, var(--uifn-shell-fg, var(--uifn-color-text-primary, CanvasText))));
     font-weight: var(--uifn-typography-weight-medium, 500);
   }
 
@@ -223,7 +224,7 @@
   }
 
   :where([data-uifn-shell-part="sidebar-item"]):focus-visible {
-    outline: 2px solid var(--uifn-shell-focus-ring);
+    outline: 2px solid var(--uifn-shell-focus-ring, var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, Highlight)));
     outline-offset: -2px;
   }
 
