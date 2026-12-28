@@ -121,23 +121,24 @@ export function updatesSearchIndex(mutation: DFQLMutation): boolean {
   return mutation.operation === "delete" || SEARCH_UPSERT_OPS.has(mutation.operation);
 }
 
-/** Whether index updates of `resource` carry revisions, and whether the app has a `revision` field of its own there. */
 export function searchRevisionPolicy(
   schema: DatafnSchema,
   resource: string,
-): { versioned: boolean; hasRevisionField: boolean } {
-  const versioned = revisionsEnabled(schema) && tracksRevisions(resource, schema);
+  { useInternalRevisions = false } = {},
+): { versioned: boolean; includeRevisionField: boolean } {
+  const exposeRevisions = revisionsEnabled(schema);
+  const versioned = (exposeRevisions || useInternalRevisions) && tracksRevisions(resource, schema);
   return {
     versioned,
-    hasRevisionField: versioned && Boolean(schema.resources
-      .find(({ name }) => name === resource)?.fields?.some((field) => field.name === "revision")),
+    includeRevisionField: versioned && exposeRevisions && !schema.resources
+      .find(({ name }) => name === resource)?.fields?.some((field) => field.name === "revision"),
   };
 }
 
 /**
  * Send one record's stored state to the search provider. A failure is logged,
- * never thrown. `removeMissing` turns an unversioned upsert of a row that is
- * gone into a delete, for callers whose later writes may have removed it.
+ * never thrown. With `readSettledState`, the stored state decides whether to
+ * upsert or delete, and versioned updates require a stored revision.
  */
 export async function tryUpdateSearchIndex(
   searchProvider: SearchProvider,
@@ -145,10 +146,10 @@ export async function tryUpdateSearchIndex(
   db: Adapter,
   namespace: string,
   snapshot?: ReturnType<typeof captureRevisionSnapshot>,
-  hasRevisionField = false,
+  includeRevisionField = true,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
-  removeMissing = false,
+  readSettledState = false,
 ): Promise<void> {
   let op: "delete" | "upsert" = mutation.operation === "delete" ? "delete" : "upsert";
   if (!updatesSearchIndex(mutation)) return;
@@ -164,8 +165,8 @@ export async function tryUpdateSearchIndex(
     let stored = snapshot?.record;
     let revision = snapshot?.revision;
     if (!snapshot) {
-      if (op === "upsert") stored = await readRecord();
-      if (removeMissing && !stored) op = "delete";
+      if (op === "upsert" || readSettledState) stored = await readRecord();
+      if (readSettledState) op = stored ? "upsert" : "delete";
     } else {
       const readRevision = async () => (await readRevisions(db, namespace, resource, [id])).get(id);
       let before = await readRevision();
@@ -178,7 +179,10 @@ export async function tryUpdateSearchIndex(
           stored = await readRecord();
           const after = await readRevision();
           const deleted = before?.deleted ?? (op === "delete");
-          if (before?.rev === after?.rev && before?.deleted === after?.deleted && deleted !== Boolean(stored)) {
+          if (
+            (before || !readSettledState) &&
+            before?.rev === after?.rev && before?.deleted === after?.deleted && deleted !== Boolean(stored)
+          ) {
             revision = before?.rev ?? 0;
             op = deleted ? "delete" : "upsert";
             break;
@@ -191,7 +195,7 @@ export async function tryUpdateSearchIndex(
         }
       }
     }
-    const record = stored ?? (snapshot || removeMissing ? { id } : { id, ...mutation.record });
+    const record = stored ?? (snapshot || readSettledState ? { id } : { id, ...mutation.record });
     const regionId = multiRegionRuntime?.regionId;
     await searchProvider.updateIndices({
       resource,
@@ -199,7 +203,7 @@ export async function tryUpdateSearchIndex(
         ...record,
         __ns: namespace,
         ...(regionId ? { __region: regionId } : {}),
-        ...(op === "upsert" && revision !== undefined && !hasRevisionField &&
+        ...(op === "upsert" && revision !== undefined && includeRevisionField &&
           !Object.prototype.hasOwnProperty.call(record, "revision")
           ? { revision }
           : {}),
@@ -327,6 +331,7 @@ async function executeMutationCore(
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
   inTransaction = false,
+  captureSearchWrite?: () => void,
 ): Promise<MutationResult> {
   const resolvedCapabilities = resolveCapabilitiesForResource(schema, mutation.resource);
   let opResult:
@@ -1107,6 +1112,9 @@ async function executeMutationCore(
     opResult = { ok: false, code: "INTERNAL", message: "Internal error", path: "$" };
   }
 
+  // Change tracking consumes the write evidence and can throw after a row
+  // has been stored. Capture the target before either can happen.
+  captureSearchWrite?.();
   const result: MutationResult = opResult.ok
     ? { ok: true, mutationId: effectiveMutationId, affectedIds: [mutation.id], errors: [], deduped: false }
     : {
@@ -1282,6 +1290,7 @@ export async function executeMutation(
   ) => void,
   prequeuedPermissionDirectoryTaskId?: string,
   scopedKv = false,
+  deferSearchUpdate?: () => void,
 ): Promise<MutationResult> {
   // DFN-01: idempotency records belong to the request's namespace and actor.
   idempotencyStore = scopeIdempotencyStore(idempotencyStore, { namespace, actorId });
@@ -1295,17 +1304,24 @@ export async function executeMutation(
     ? searchRevisionPolicy(schema, mutation.resource)
     : undefined;
   let searchSnapshot: ReturnType<typeof captureRevisionSnapshot> | undefined;
+  let wroteSearchTarget = false;
   const trackWrite = (adapter: Adapter, inTransaction: boolean) => {
-    const writeDb = withWriteEvidence(adapter, inTransaction);
+    const evidence: NonNullable<Parameters<typeof withWriteEvidence>[2]> = [];
+    const writeDb = withWriteEvidence(adapter, inTransaction, evidence);
+    wroteSearchTarget = false;
+    const captureSearchWrite = deferSearchUpdate && (() => {
+      const target = JSON.stringify([mutation.resource, mutation.id]);
+      wroteSearchTarget = evidence.some(({ key, state }) => key === target && state !== "missed");
+    });
     if (searchRevisions?.versioned) {
       searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id);
     }
-    return writeDb;
+    return { writeDb, captureSearchWrite };
   };
   const updateSearchAfterCommit = async () => {
     if (searchProvider && !insideTransaction) {
       await tryUpdateSearchIndex(
-        searchProvider, mutation, db, namespace, searchSnapshot, searchRevisions?.hasRevisionField, logger, multiRegionRuntime,
+        searchProvider, mutation, db, namespace, searchSnapshot, searchRevisions?.includeRevisionField, logger, multiRegionRuntime,
       );
     }
   };
@@ -1457,6 +1473,10 @@ export async function executeMutation(
   // resource issue revisions, and only to a retry of the record the stored
   // revision belongs to.
   const dedupedReplay = (cached: MutationResult): MutationResult => {
+    if (deferSearchUpdate && cached.ok && receiptMatchesTarget(cached, mutation) &&
+        tracksRevisions(mutation.resource, schema)) {
+      deferSearchUpdate();
+    }
     const { rev: _stored, revTarget: _target, ...replayed } = cached;
     const rev = replayedRevision(cached, mutation);
     return {
@@ -1707,7 +1727,9 @@ export async function executeMutation(
         const txStore = txIdempotencyStore?.withDb!(txAdapter);
         if (await replayInsideTransaction(txStore)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
-        const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
+        const { writeDb: txDb, captureSearchWrite } = trackWrite(
+          withCommitEvents(txAdapter, commitEvents, namespace, true), true,
+        );
         if (mutation.if) {
           // DI-002: Evaluate the guard under the transaction that applies it.
           const guard = await evaluateGuard(txDb, mutation.resource, mutation.id, mutation.if, schema, namespace);
@@ -1729,6 +1751,7 @@ export async function executeMutation(
           logger,
           multiRegionRuntime,
           true,
+          captureSearchWrite,
         );
         if (txMutationResult.ok && shouldQueuePermissionDirectorySync) {
           await queuePermissionDirectorySync(txDb);
@@ -1781,6 +1804,7 @@ export async function executeMutation(
     if (txMutationResult) {
       await releasePermissionDirectoryTask();
       if ((txMutationResult as MutationResult).ok) {
+        if (wroteSearchTarget) deferSearchUpdate?.();
         await reconcilePermissionDirectoryAfterCommit();
       } else if (mutation.operation === "unshare") {
         // Fail-closed unshare invalidates the directory before the database
@@ -1856,7 +1880,9 @@ export async function executeMutation(
       await changeTracking.ensureRevisionsReady();
     }
     // DATA-54: inside /transact the route took the commit-event fence.
-    const writeDb = trackWrite(withCommitEvents(db, commitEvents, namespace, insideTransaction), insideTransaction);
+    const { writeDb, captureSearchWrite } = trackWrite(
+      withCommitEvents(db, commitEvents, namespace, insideTransaction), insideTransaction,
+    );
     result = await executeMutationCore(
       mutation,
       writeDb,
@@ -1868,10 +1894,13 @@ export async function executeMutation(
       logger,
       multiRegionRuntime,
       insideTransaction,
+      captureSearchWrite,
     );
   } catch (error) {
     await releasePermissionDirectoryTask();
     throw error;
+  } finally {
+    if (wroteSearchTarget) deferSearchUpdate?.();
   }
 
   const failedShareCompensation = (result as InternalMutationResult)[

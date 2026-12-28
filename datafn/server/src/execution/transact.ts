@@ -235,25 +235,19 @@ export async function executeTransaction(
     }
   };
 
-  // Once the steps' writes have settled, send the search provider the state
-  // of each record a successful step wrote, once per record.
+  const searchTargets = new Map<string, DFQLMutation>();
+  // A failed step may already have stored a write on a nontransactional
+  // adapter. Use the targets reported by execution, even for those failures.
   const updateSearchAfterSettlement = async () => {
     if (!searchProvider) return;
-    const written = new Map<string, { mutation: DFQLMutation; versioned: boolean; hasRevisionField: boolean }>();
-    steps.forEach(({ mutation }, index) => {
-      const result = results[index];
-      if (!mutation || !result?.ok || !updatesSearchIndex(mutation)) return;
-      const policy = searchRevisionPolicy(schema, mutation.resource);
-      // A replayed step wrote nothing now. With revisions its update repairs
-      // an index the first attempt did not reach; without them it could only
-      // overwrite a newer update.
-      if (result.deduped && !policy.versioned) return;
-      written.set(JSON.stringify([mutation.resource, mutation.id]), { mutation, ...policy });
-    });
-    for (const { mutation, versioned, hasRevisionField } of written.values()) {
+    for (const mutation of searchTargets.values()) {
+      // Revisions order deliveries even when the API does not issue them.
+      const { versioned, includeRevisionField } = searchRevisionPolicy(
+        schema, mutation.resource, { useInternalRevisions: true },
+      );
       // An empty snapshot makes the update read the committed row and revision.
       await tryUpdateSearchIndex(
-        searchProvider, mutation, db, namespace, versioned ? {} : undefined, hasRevisionField, logger, multiRegionRuntime, true,
+        searchProvider, mutation, db, namespace, versioned ? {} : undefined, includeRevisionField, logger, multiRegionRuntime, true,
       );
     }
   };
@@ -291,14 +285,15 @@ export async function executeTransaction(
         throw error;
       }
     } else if (step.mutation) {
+      const mutation = step.mutation;
       const stepIdempotencyStore =
         idempotencyStore.withDb?.(stepDb) ?? idempotencyStore;
-      if (eraseFence && insideDatabaseTransaction && step.mutation.clientId && step.mutation.mutationId) {
+      if (eraseFence && insideDatabaseTransaction && mutation.clientId && mutation.mutationId) {
         await stepIdempotencyStore.verifyWriteTransaction?.();
       }
       // Execute mutation
       const mutationResult = await executeMutation(
-        step.mutation,
+        mutation,
         schema,
         stepDb,
         stepIdempotencyStore,
@@ -312,8 +307,11 @@ export async function executeTransaction(
         insideDatabaseTransaction && deferredPermissionDirectorySyncs
           ? (sync) => deferredPermissionDirectorySyncs.push(sync)
           : undefined,
-        prequeuedUnshareTasks.get(step.mutation),
+        prequeuedUnshareTasks.get(mutation),
         kvReadIds !== undefined,
+        searchProvider && updatesSearchIndex(mutation)
+          ? () => { searchTargets.set(JSON.stringify([mutation.resource, mutation.id]), mutation); }
+          : undefined,
       );
       // Expose the first error as a top-level `.error` property so that
       // transact callers can access result.results[i].error.code directly
@@ -455,6 +453,7 @@ export async function executeTransaction(
       const msg = error?.message || "";
       if (!eraseFence && !captureDeletes && (msg.includes("not supported") || msg.includes("not implemented"))) {
         results.length = 0; // Clear any partial results
+        searchTargets.clear();
         // Fall through to sequential execution below
       } else {
         await reconcilePermissionDirectoryAfterSettlement();
