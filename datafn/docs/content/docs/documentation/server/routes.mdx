@@ -299,6 +299,8 @@ Execute multiple query and mutation steps atomically. On an adapter without tran
 
 The number of steps is bounded by `limits.maxTransactSteps` (default: 100).
 
+When the server has a `searchProvider`, it updates the search index after the request commits: once for each record the steps inserted, changed or deleted, with the stored row and, when revisions are enabled, its committed revision. An atomic request that rolls back updates nothing. With `atomic: false`, every step that was stored is updated. A provider failure is logged and does not change the response.
+
 ---
 
 ## POST /datafn/seed

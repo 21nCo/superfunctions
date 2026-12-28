@@ -1,0 +1,235 @@
+/**
+ * DATA-250: a transact request updates the search index after it commits.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { memoryAdapter } from "@superfunctions/db/adapters";
+import { createDatafnServer } from "../../server.js";
+import type { DatafnSchema } from "../../core-types.js";
+import type { SearchProvider } from "../../search-provider.js";
+import { createMemorySearchProvider } from "../../testing.js";
+
+const resource = "tasks";
+const schema: DatafnSchema = {
+  version: 1,
+  resources: [{
+    name: resource,
+    version: 1,
+    capabilities: ["trash"],
+    fields: [{ name: "title", type: "string", required: true }],
+  }],
+  relations: [],
+};
+
+type Step = { id: string; operation: string; title?: string; mutationId?: string };
+type Server = Awaited<ReturnType<typeof createDatafnServer>>;
+
+let server: Server | undefined;
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+});
+
+async function open({ revisions = true, search = true }: { revisions?: boolean; search?: boolean } = {}) {
+  const db = memoryAdapter();
+  await db.initialize();
+  const events: string[] = [];
+  const transaction = db.transaction.bind(db);
+  vi.spyOn(db, "transaction").mockImplementation(async (work, options) => {
+    const result = await transaction(work, options);
+    events.push("commit");
+    return result;
+  });
+  const memory = createMemorySearchProvider();
+  const updateIndices = vi.fn<SearchProvider["updateIndices"]>(async (params) => {
+    events.push("index");
+    await memory.updateIndices(params);
+  });
+  const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  server = await createDatafnServer({
+    allowUnknownResources: true,
+    schema,
+    database: db,
+    observability: { logger },
+    revisions: { enabled: revisions },
+    ...(search ? { searchProvider: { ...memory, updateIndices } } : {}),
+  });
+  const { router } = server;
+
+  const post = async (endpoint: string, body: object) => {
+    const response = await router.handle(new Request(`http://localhost/datafn/${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+    return { status: response.status, body: await response.json() as any };
+  };
+  const mutation = ({ id, operation, title, mutationId }: Step) => ({
+    resource, id, operation, version: 1,
+    ...(mutationId ? { clientId: "search-client", mutationId } : {}),
+    ...(title === undefined ? {} : { record: { title } }),
+  });
+  const transact = (steps: Step[], atomic = true) => post("transact", { atomic, steps: steps.map(mutation) });
+  const mutate = async (step: Step) => {
+    const { body } = await post("mutation", mutation(step));
+    expect(body.result.ok).toBe(true);
+    return body.result.rev as number;
+  };
+  const seed = async (...ids: string[]) => {
+    for (const id of ids) await mutate({ id, operation: "insert", title: `Seed ${id}` });
+    updateIndices.mockClear();
+    events.length = 0;
+  };
+  const updates = () => updateIndices.mock.calls.map(([params]) => params);
+  const find = (query: string) => memory.search({ resource, query });
+  return { db, events, find, logger, mutate, seed, transact, updateIndices, updates };
+}
+
+describe("transact search index updates", () => {
+  it("sends each written record once, with its stored row and revision, after the commit", async () => {
+    const { events, seed, transact, updates } = await open();
+    await seed("merged", "trashed", "deleted");
+
+    const { body } = await transact([
+      { id: "inserted", operation: "insert", title: "New" },
+      { id: "merged", operation: "merge", title: "Changed" },
+      { id: "trashed", operation: "trash" },
+      { id: "deleted", operation: "delete" },
+    ]);
+
+    expect(body.result.ok).toBe(true);
+    expect(body.result.results.map(({ rev }: { rev: number }) => rev)).toEqual([1, 2, 2, 2]);
+    expect(events).toEqual(["commit", "index", "index", "index", "index"]);
+    expect(updates()).toMatchObject([
+      { resource, operation: "upsert", records: [{ id: "inserted", title: "New", revision: 1 }], revisions: { inserted: 1 } },
+      { resource, operation: "upsert", records: [{ id: "merged", title: "Changed", revision: 2 }], revisions: { merged: 2 } },
+      { resource, operation: "upsert", records: [{ id: "trashed", title: "Seed trashed", revision: 2 }], revisions: { trashed: 2 } },
+      { resource, operation: "delete", records: [{ id: "deleted" }], revisions: { deleted: 2 } },
+    ]);
+    expect(updates()[2]!.records[0]!.trashedAt).toBeTruthy();
+  });
+
+  it.each([true, false])("sends only the final state of a record several steps wrote (atomic: %s)", async (atomic) => {
+    const { transact, updates } = await open();
+    const { body } = await transact([
+      { id: "kept", operation: "insert", title: "First" },
+      { id: "gone", operation: "insert", title: "Short-lived" },
+      { id: "kept", operation: "merge", title: "Second" },
+      { id: "gone", operation: "delete" },
+    ], atomic);
+
+    expect(body.result.ok).toBe(true);
+    expect(updates()).toHaveLength(2);
+    expect(updates()).toMatchObject([
+      { operation: "upsert", records: [{ id: "kept", title: "Second" }], revisions: { kept: 2 } },
+      { operation: "delete", records: [{ id: "gone" }], revisions: { gone: 2 } },
+    ]);
+  });
+
+  it("sends nothing when the transaction rolls back", async () => {
+    const { find, seed, transact, updateIndices } = await open();
+    await seed("existing");
+    const { body } = await transact([
+      { id: "existing", operation: "merge", title: "Rolled back" },
+      { id: "existing", operation: "insert", title: "Duplicate" },
+    ]);
+
+    expect(body.result).toMatchObject({ ok: false, error: { code: "TRANSACTION_ROLLED_BACK" } });
+    expect(updateIndices).not.toHaveBeenCalled();
+    await expect(find("Seed existing")).resolves.toEqual(["existing"]);
+  });
+
+  it("updates every stored step of a non-atomic request with a failed step", async () => {
+    const { seed, transact, updates } = await open();
+    await seed("existing");
+    const { body } = await transact([
+      { id: "before", operation: "insert", title: "Before" },
+      { id: "existing", operation: "insert", title: "Duplicate" },
+      { id: "after", operation: "insert", title: "After" },
+    ], false);
+
+    expect(body.result.ok).toBe(false);
+    expect(updates().map(({ records }) => records[0]!.id)).toEqual(["before", "after"]);
+  });
+
+  it.each([true, false])("keeps the newest revision on a replay after a later edit (atomic: %s)", async (atomic) => {
+    const { find, mutate, transact, updates } = await open();
+    const steps = [{ id: "task", operation: "insert", title: "Original", mutationId: "insert-task" }];
+    expect((await transact(steps, atomic)).body.result.ok).toBe(true);
+    expect(await mutate({ id: "task", operation: "merge", title: "Edited" })).toBe(2);
+
+    expect((await transact(steps, atomic)).body.result.results[0]).toMatchObject({ ok: true, deduped: true });
+
+    expect(updates()[updates().length - 1]).toMatchObject({ records: [{ id: "task", title: "Edited" }], revisions: { task: 2 } });
+    await expect(find("Original")).resolves.toEqual([]);
+    await expect(find("Edited")).resolves.toEqual(["task"]);
+  });
+
+  it("repairs an update the provider missed when the request is replayed", async () => {
+    const { find, transact, updateIndices } = await open();
+    const steps = [{ id: "task", operation: "insert", title: "Missed", mutationId: "insert-task" }];
+    updateIndices.mockRejectedValueOnce(new Error("Search provider down"));
+    await transact(steps);
+    await expect(find("Missed")).resolves.toEqual([]);
+    await transact(steps);
+    await expect(find("Missed")).resolves.toEqual(["task"]);
+  });
+
+  it("logs a provider failure and leaves the response unchanged", async () => {
+    const steps = [
+      { id: "one", operation: "insert", title: "One", mutationId: "insert-one" },
+      { id: "two", operation: "insert", title: "Two", mutationId: "insert-two" },
+    ];
+    const healthy = await open();
+    const expected = await healthy.transact(steps);
+    await server!.close();
+
+    const failing = await open();
+    failing.updateIndices.mockRejectedValue(new Error("Search provider down"));
+    expect(await failing.transact(steps)).toEqual(expected);
+    expect(expected.body.result.ok).toBe(true);
+    expect(failing.updateIndices).toHaveBeenCalledTimes(2);
+    const failures = failing.logger.error.mock.calls.filter(([message]) => message === "Search index update failed (non-fatal)");
+    expect(failures).toHaveLength(2);
+  });
+
+  it("answers the same without a search provider", async () => {
+    const steps = [{ id: "task", operation: "insert", title: "Task", mutationId: "insert-task" }];
+    const expected = await (await open()).transact(steps);
+    await server!.close();
+
+    const { events, transact } = await open({ search: false });
+    expect(await transact(steps)).toEqual(expected);
+    expect(events).toEqual(["commit"]);
+  });
+
+  describe("without revisions", () => {
+    it("sends the final stored rows unversioned and skips replayed steps", async () => {
+      const { mutate, transact, updateIndices, updates } = await open({ revisions: false });
+      const steps = [
+        { id: "kept", operation: "insert", title: "First", mutationId: "insert-kept" },
+        { id: "kept", operation: "merge", title: "Second", mutationId: "merge-kept" },
+      ];
+      expect((await transact(steps)).body.result.ok).toBe(true);
+      expect(updates()).toHaveLength(1);
+      expect(updates()[0]).toMatchObject({ operation: "upsert", records: [{ id: "kept", title: "Second" }] });
+      expect(updates()[0]).not.toHaveProperty("revisions");
+
+      await mutate({ id: "kept", operation: "delete" });
+      updateIndices.mockClear();
+      expect((await transact(steps)).body.result.ok).toBe(true);
+      expect(updateIndices).not.toHaveBeenCalled();
+    });
+
+    it("sends a delete when the row is gone before the update reads it", async () => {
+      const { db, transact, updates } = await open({ revisions: false });
+      const transaction = db.transaction.bind(db);
+      vi.spyOn(db, "transaction").mockImplementationOnce(async (work, options) => {
+        const result = await transaction(work, options);
+        await db.delete({ model: resource, where: [{ field: "id", operator: "eq", value: "task" }], namespace: "datafn" });
+        return result;
+      });
+      expect((await transact([{ id: "task", operation: "insert", title: "Gone" }])).body.result.ok).toBe(true);
+      expect(updates()).toEqual([{ resource, operation: "delete", records: [{ id: "task", __ns: "datafn" }] }]);
+    });
+  });
+});

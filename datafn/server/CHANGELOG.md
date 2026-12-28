@@ -1,9 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 ### Changed
 
+- After a `POST /datafn/transact` request commits, the server updates the search
+  index of a configured `searchProvider` once for each record its steps inserted,
+  changed or deleted, with the stored row and, when revisions are enabled, its
+  committed revision. A request that rolls back updates nothing, and a provider
+  failure is logged without changing the response. An app that indexed these
+  records itself can stop doing so (DATA-250).
 - Server rules run for each read of a combined request. Every successful query
   response includes `rulesPerRead: true`, for single and combined requests.
 - A combined request may hold at most `limits.maxBatchSize` reads (default 500). Larger requests return `LIMIT_EXCEEDED`.

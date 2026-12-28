@@ -8,13 +8,19 @@ import { scopeKvReads } from "../kv-key-access.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { DFQLMutation } from "./mutation/dfql.js";
 import type { SequenceStore } from "./sync/sequence-store.js";
-import { executeMutation } from "./mutation/execute.js";
+import {
+  executeMutation,
+  searchRevisionPolicy,
+  tryUpdateSearchIndex,
+  updatesSearchIndex,
+} from "./mutation/execute.js";
 import { commitEventsWriteMayDelete } from "./mutation/relations.js";
 import { executeQuery } from "./query/execute.js";
 import { DatafnExecutionError } from "./errors.js";
 import { DbDataStore } from "./db-store.js";
 import { ChangeTrackingService } from "./sync/change-tracking.js";
 import type { DatafnLogger } from "../logger.js";
+import type { SearchProvider } from "../search-provider.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
@@ -86,6 +92,7 @@ export async function executeTransaction(
   logger?: DatafnLogger,
   allowUnknownResources = true,
   kvReadIds?: ReadonlySet<string>,
+  searchProvider?: SearchProvider,
 ): Promise<TransactResult> {
   const steps = request.steps;
   const isAtomic = request.atomic !== false; // Default true
@@ -228,6 +235,29 @@ export async function executeTransaction(
     }
   };
 
+  // Once the steps' writes have settled, send the search provider the state
+  // of each record a successful step wrote, once per record.
+  const updateSearchAfterSettlement = async () => {
+    if (!searchProvider) return;
+    const written = new Map<string, { mutation: DFQLMutation; versioned: boolean; hasRevisionField: boolean }>();
+    steps.forEach(({ mutation }, index) => {
+      const result = results[index];
+      if (!mutation || !result?.ok || !updatesSearchIndex(mutation)) return;
+      const policy = searchRevisionPolicy(schema, mutation.resource);
+      // A replayed step wrote nothing now. With revisions its update repairs
+      // an index the first attempt did not reach; without them it could only
+      // overwrite a newer update.
+      if (result.deduped && !policy.versioned) return;
+      written.set(JSON.stringify([mutation.resource, mutation.id]), { mutation, ...policy });
+    });
+    for (const { mutation, versioned, hasRevisionField } of written.values()) {
+      // An empty snapshot makes the update read the committed row and revision.
+      await tryUpdateSearchIndex(
+        searchProvider, mutation, db, namespace, versioned ? {} : undefined, hasRevisionField, logger, multiRegionRuntime, true,
+      );
+    }
+  };
+
   // Helper to execute a single step
   const executeStep = async (
     step: TransactStep,
@@ -362,6 +392,7 @@ export async function executeTransaction(
         }
       });
       await reconcilePermissionDirectoryAfterSettlement();
+      await updateSearchAfterSettlement();
       // If we got here, commit happened — TV-REL-006: no rolledBack field
       return { ok: true, result: { ok: true, results } };
     } catch (error: any) {
@@ -474,6 +505,7 @@ export async function executeTransaction(
 
       if (isAtomic && result?.ok === false) {
         await drainPrequeuedUnshareTasks();
+        await updateSearchAfterSettlement();
         return { ok: true, result: { ok: false, results } };
       }
     } catch (e: any) {
@@ -494,6 +526,7 @@ export async function executeTransaction(
       });
       if (isAtomic) {
         await drainPrequeuedUnshareTasks();
+        await updateSearchAfterSettlement();
         return { ok: true, result: { ok: false, results } };
       }
     }
@@ -507,5 +540,6 @@ export async function executeTransaction(
   });
 
   await drainPrequeuedUnshareTasks();
+  await updateSearchAfterSettlement();
   return { ok: true, result: { ok: !anyFailed, results } };
 }

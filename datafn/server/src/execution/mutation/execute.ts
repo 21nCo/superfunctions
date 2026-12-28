@@ -117,11 +117,29 @@ type InternalMutationResult = MutationResult & {
 const SEARCH_UPSERT_OPS = new Set(["insert", "merge", "replace", "trash", "restore", "archive", "unarchive"]);
 const SEARCH_READ_ATTEMPTS = 3;
 
-function updatesSearchIndex(mutation: DFQLMutation): boolean {
+export function updatesSearchIndex(mutation: DFQLMutation): boolean {
   return mutation.operation === "delete" || SEARCH_UPSERT_OPS.has(mutation.operation);
 }
 
-async function tryUpdateSearchIndex(
+/** Whether index updates of `resource` carry revisions, and whether the app has a `revision` field of its own there. */
+export function searchRevisionPolicy(
+  schema: DatafnSchema,
+  resource: string,
+): { versioned: boolean; hasRevisionField: boolean } {
+  const versioned = revisionsEnabled(schema) && tracksRevisions(resource, schema);
+  return {
+    versioned,
+    hasRevisionField: versioned && Boolean(schema.resources
+      .find(({ name }) => name === resource)?.fields?.some((field) => field.name === "revision")),
+  };
+}
+
+/**
+ * Send one record's stored state to the search provider. A failure is logged,
+ * never thrown. `removeMissing` turns an unversioned upsert of a row that is
+ * gone into a delete, for callers whose later writes may have removed it.
+ */
+export async function tryUpdateSearchIndex(
   searchProvider: SearchProvider,
   mutation: DFQLMutation,
   db: Adapter,
@@ -130,6 +148,7 @@ async function tryUpdateSearchIndex(
   hasRevisionField = false,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+  removeMissing = false,
 ): Promise<void> {
   let op: "delete" | "upsert" = mutation.operation === "delete" ? "delete" : "upsert";
   if (!updatesSearchIndex(mutation)) return;
@@ -146,6 +165,7 @@ async function tryUpdateSearchIndex(
     let revision = snapshot?.revision;
     if (!snapshot) {
       if (op === "upsert") stored = await readRecord();
+      if (removeMissing && !stored) op = "delete";
     } else {
       const readRevision = async () => (await readRevisions(db, namespace, resource, [id])).get(id);
       let before = await readRevision();
@@ -171,7 +191,7 @@ async function tryUpdateSearchIndex(
         }
       }
     }
-    const record = stored ?? (snapshot ? { id } : { id, ...mutation.record });
+    const record = stored ?? (snapshot || removeMissing ? { id } : { id, ...mutation.record });
     const regionId = multiRegionRuntime?.regionId;
     await searchProvider.updateIndices({
       resource,
@@ -1271,14 +1291,13 @@ export async function executeMutation(
   const captureDeletes = !!commitEvents && commitEventsWriteMayDelete(schema, commitEvents, mutation);
   const useCommitEventFence = !!commitEvents && canProtectCommitEventDeletes(db) &&
     (mutation.operation !== "unrelate" || captureDeletes);
-  const versionSearchWrites = searchProvider && !insideTransaction && updatesSearchIndex(mutation) &&
-    revisionsEnabled(schema) && tracksRevisions(mutation.resource, schema);
-  const hasSearchRevisionField = Boolean(versionSearchWrites && schema.resources
-    .find((resource) => resource.name === mutation.resource)?.fields?.some((field) => field.name === "revision"));
+  const searchRevisions = searchProvider && !insideTransaction && updatesSearchIndex(mutation)
+    ? searchRevisionPolicy(schema, mutation.resource)
+    : undefined;
   let searchSnapshot: ReturnType<typeof captureRevisionSnapshot> | undefined;
   const trackWrite = (adapter: Adapter, inTransaction: boolean) => {
     const writeDb = withWriteEvidence(adapter, inTransaction);
-    if (versionSearchWrites) {
+    if (searchRevisions?.versioned) {
       searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id);
     }
     return writeDb;
@@ -1286,7 +1305,7 @@ export async function executeMutation(
   const updateSearchAfterCommit = async () => {
     if (searchProvider && !insideTransaction) {
       await tryUpdateSearchIndex(
-        searchProvider, mutation, db, namespace, searchSnapshot, hasSearchRevisionField, logger, multiRegionRuntime,
+        searchProvider, mutation, db, namespace, searchSnapshot, searchRevisions?.hasRevisionField, logger, multiRegionRuntime,
       );
     }
   };
