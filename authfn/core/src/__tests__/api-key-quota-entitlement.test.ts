@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { looseStore } from '../../../../billfn/core/src/__tests__/loose-store.js';
+import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { createApiKeyRateLimitAdmission } from '../core/api-key-limit-admission.js';
 import {
   createApiKeyQuotaAdmission,
@@ -85,6 +87,16 @@ describe('resolving a quota from BillFn', () => {
     expect(await quotaOf(byTenant, keyOf('test-one', 'test-one'))).toMatchObject({ billingAccountId: 'ba_organization_test-one', used: 0 });
     expect(await resolveApiKeyQuota(byTenant, keyOf('test-one', 'org_none')))
       .toEqual({ state: 'not_entitled', subject: { tenantId: 'org_none' }, resource });
+  });
+
+  it('does not admit a tenant on the quota of another whose ID the database of BillFn treats as equal', async () => {
+    const env = billing(undefined, { db: looseStore(memoryAdapter({ debug: false }) as never) });
+    await env.entitle('monthly', 'test-cafe', 'organization');
+    const step = createApiKeyQuotaAdmission({ billing: env.billfn, resource, subject: ({ externalIdentity }) => ({ tenantId: externalIdentity! }) });
+    const admit = (tenant: string) => step({ key: keyOf('test-owner', tenant), root: {} as never });
+    expect(await admit('test-cafe')).toMatchObject({ code: 'admitted' });
+    for (const tenant of ['Test-Cafe', 'test-café', 'test-cafe ']) await expect(admit(tenant)).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(await env.holds()).toEqual(['active']);
   });
 
   it('chooses the meter by the key, and does not ask BillFn for a key without one', async () => {
