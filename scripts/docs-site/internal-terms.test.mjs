@@ -108,3 +108,12 @@ test("cleaned docs sites carry no internal text", async () => {
     assert.deepEqual(lines, [], `${site} docs carry internal text`);
   }
 });
+
+test("only the Superfunctions site can refer to Super Console", () => {
+  const text = "Open Super Console. See SFNS-1.";
+  assert.deepEqual(findInternalTerms(text, { site: "superfunctions" }).map(({ id }) => id), ["issue-key"]);
+  assert.deepEqual(findInternalTerms(text, { site: "iconfn" }).map(({ id }) => id), ["super-console", "issue-key"]);
+  assert.deepEqual(findInternalTerms("Open SuperConsole.", { site: "superfunctions" }).map(({ id }) => id), ["super-console"]);
+  const site = spawnSync(process.execPath, [fileURLToPath(new URL("./internal-terms.mjs", import.meta.url)), "--site", "superfunctions"], { encoding: "utf8" });
+  assert.equal(site.status, 0, site.stderr);
+});
