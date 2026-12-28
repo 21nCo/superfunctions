@@ -16,7 +16,8 @@ from authfn import (
     authfn_two_factor_plugin,
     create_authfn,
 )
-from authfn.plugins.email_otp import EmailOtpPluginConfig
+from authfn.errors import ConfigError
+from authfn.plugins.email_otp import EmailOtpPluginConfig, EmailOtpService
 from authfn.plugins.two_factor import TwoFactorPluginConfig, TwoFactorService
 
 EMAIL = "disabled-user@example.com"
@@ -56,6 +57,15 @@ def otp_auth(database, otp_clock):
         )
     )
     return auth, delivery
+
+
+@pytest.mark.parametrize("start", [create_authfn, EmailOtpService], ids=["server", "service"])
+def test_email_otp_rejects_adapter_without_conditional_writes(database, monkeypatch, start):
+    monkeypatch.setattr(database, "update_many", None)
+    config = AuthFnConfig(database=database, namespace="authfn", plugins=[authfn_email_otp_plugin()])
+
+    with pytest.raises(ConfigError, match="Email OTP.*update_many"):
+        start(config)
 
 
 async def _post(auth, path, **body):

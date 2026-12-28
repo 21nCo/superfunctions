@@ -17,6 +17,7 @@ from ..types import (
     AuthFnError,
     AuthFnHookContext,
     AuthFnPlugin,
+    ConfigError,
     DeliveryFailedError,
     OtpExpiredError,
     OtpInvalidError,
@@ -113,6 +114,7 @@ class EmailOtpService:
     """Lifecycle manager for email OTP challenges."""
 
     def __init__(self, config: AuthFnConfig, plugin_config: Optional[EmailOtpPluginConfig] = None):
+        _require_conditional_writes(config)
         self.config = config
         self.plugin_config = plugin_config or EmailOtpPluginConfig()
 
@@ -517,6 +519,11 @@ def _as_utc(value: Any) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _require_conditional_writes(config: AuthFnConfig) -> None:
+    if not callable(getattr(config.database, "update_many", None)):
+        raise ConfigError("Email OTP needs a database adapter with update_many for conditional writes")
+
+
 def authfn_email_otp_plugin(config: Optional[EmailOtpPluginConfig] = None) -> AuthFnPlugin:
     resolved = config or EmailOtpPluginConfig()
     plugin = AuthFnPlugin(
@@ -588,7 +595,7 @@ def authfn_email_otp_plugin(config: Optional[EmailOtpPluginConfig] = None) -> Au
             {"method": "POST", "path": "/password/reset/complete"},
         ],
         hooks=None,
-        validate_config=None,
+        validate_config=_require_conditional_writes,
     )
     plugin._authfn_config = resolved
     return plugin
