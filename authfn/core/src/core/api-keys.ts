@@ -322,8 +322,8 @@ export async function createApiKey(
 
 /**
  * Issues a root key bound to one tenant or to the installation. It can verify
- * customer keys there and set their rate limits, and nothing else: it
- * authenticates no customer request. An owner can issue one for their own tenants, an operator
+ * customer keys there, settle the usage that was reserved for them and set
+ * their rate limits, and nothing else: it authenticates no customer request. An owner can issue one for their own tenants, an operator
  * for the owners in `issuer`, and only an operator of the whole namespace for
  * the installation; any other scope fails like a missing key. The binding
  * never changes, and `rotateApiKey` carries it over.

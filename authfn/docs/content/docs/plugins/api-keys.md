@@ -604,7 +604,7 @@ A root key is a separate credential for a server that checks other people's keys
 | `{ type: 'tenant', userId, externalIdentity }` | One tenant: the keys that one owner issued for one `externalIdentity` (`userId: null` for unowned service keys) | That owner, or an operator |
 | `{ type: 'installation' }` | The whole installation: every key of the AuthFn `namespace` | An operator of the whole namespace |
 
-A root key can do two things with the keys it covers: a server [verifies them](#verify-a-key-from-your-server) with it over HTTP, and reads and sets their [rate limit](#rate-limit-per-key), within the host's bounds. Trusted server code can [call the functions](#verifying-a-key-with-a-root-key) instead.
+A root key can do three things with the keys it covers: a server [verifies them](#verify-a-key-from-your-server) with it over HTTP, [counts or gives back](#counting-the-usage) the usage that a verification reserved, and reads and sets their [rate limit](#rate-limit-per-key), within the host's bounds. Trusted server code can [call the functions](#verifying-a-key-with-a-root-key) instead.
 
 ```ts
 import { authenticateRootApiKey, issueRootApiKey } from 'authfn/core/api-keys';
