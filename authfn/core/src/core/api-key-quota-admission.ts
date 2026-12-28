@@ -1,7 +1,11 @@
 import type { ApiKeyAdmission, VerifiedApiKey } from './api-keys.js';
+import { isIsoTime } from './api-key-rate-limits.js';
 import { AuthFnConfigError } from './errors.js';
 
-/** Whose BillFn account a quota is read from. A tenant or organization comes before a user in BillFn's own mapping. */
+/**
+ * Whose BillFn account a quota is read from: at least one field, and none blank.
+ * A tenant or organization comes before a user in BillFn's own mapping.
+ */
 export interface ApiKeyQuotaSubject {
   actorId?: string;
   principalId?: string;
@@ -45,7 +49,8 @@ export interface ApiKeyQuotaOptions {
   resource: string | ((key: VerifiedApiKey) => string | null | Promise<string | null>);
   /**
    * Who pays for a key. By default its owner, as `{ principalId: key.userId }`.
-   * A key without an owner, and null from this function, fail the check.
+   * Null, and by default a key without an owner, fail the check. An
+   * `externalIdentity` is unique for its owner only, so it is no tenant ID by itself.
    */
   subject?: (key: VerifiedApiKey) => ApiKeyQuotaSubject | null | Promise<ApiKeyQuotaSubject | null>;
 }
@@ -60,7 +65,8 @@ export type ApiKeyQuotaResolution =
 /**
  * Reads the quota that applies to a key, with one call to BillFn. Throws when it
  * cannot be read or is malformed: that is never the same as having no quota.
- * It changes no usage and reserves nothing.
+ * It counts and reserves nothing for the key. BillFn can finish earlier writes
+ * and release expired holds while it reads.
  */
 export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: VerifiedApiKey): Promise<ApiKeyQuotaResolution> {
   assertValidQuotaOptions(options);
@@ -70,7 +76,7 @@ export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: Verif
   const subject = options.subject
     ? await options.subject(key)
     : key.userId === null ? null : { principalId: key.userId };
-  if (!subject) throw new TypeError('The API key has a quota but no subject to read it for');
+  if (!isSubject(subject)) throw new TypeError('The API key has a quota but no subject to read it for');
 
   const quota: unknown = await options.billing.getUsageQuota({ subject, resource });
   if (quota === null) return { state: 'not_entitled', subject, resource };
@@ -109,12 +115,19 @@ function isName(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
 
+function isSubject(value: ApiKeyQuotaSubject | null): value is ApiKeyQuotaSubject {
+  const { actorId, principalId, tenantId, organizationId } = value ?? {};
+  // A blank tenant next to a user would silently charge the user.
+  const given = [actorId, principalId, tenantId, organizationId].filter((id) => id !== undefined);
+  return given.length > 0 && given.every(isName);
+}
+
 /** The known fields of a BillFn answer. One for another meter, or that does not add up, decides nothing. */
 function readQuota(value: unknown, asked: string): ApiKeyQuota {
   const { billingAccountId, resource, limit, used, reserved, refill, period } = (value ?? {}) as Record<keyof ApiKeyQuota, unknown>;
   if (
     !isName(billingAccountId) || resource !== asked || !isName(refill)
-    || !Number.isFinite(limit) || !Number.isFinite(used) || !Number.isFinite(reserved)
+    || !Number.isFinite(limit) || !Number.isFinite(used) || !Number.isFinite(reserved) || (reserved as number) < 0
     || (refill === 'never') !== (period === null)
   ) {
     throw new TypeError('Unknown quota');
@@ -132,12 +145,8 @@ function readQuota(value: unknown, asked: string): ApiKeyQuota {
 
 function readPeriod(value: unknown): NonNullable<ApiKeyQuota['period']> {
   const { start, end } = (value ?? {}) as Record<'start' | 'end', unknown>;
-  if (!isTime(start) || (end !== null && !(isTime(end) && Date.parse(end) > Date.parse(start)))) {
+  if (!isIsoTime(start) || (end !== null && !(isIsoTime(end) && Date.parse(end) > Date.parse(start)))) {
     throw new TypeError('Unknown quota period');
   }
   return { start, end };
-}
-
-function isTime(value: unknown): value is string {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }

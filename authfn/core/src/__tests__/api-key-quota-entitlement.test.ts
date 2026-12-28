@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createBillFn, type BillFnPlanDefinition } from '@billfn/core';
+import { createBillFn, type BillFnPlanDefinition } from '../../../../billfn/core/src/index.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { createApiKeyRateLimitAdmission } from '../core/api-key-limit-admission.js';
 import {
@@ -269,6 +269,8 @@ describe('a quota decision that is missing', () => {
     ['a period left out', { ...answer, period: undefined }], ['a period without a rule', { ...answer, refill: 'never' }],
     ['a period without a start', { ...answer, period: { end: DECEMBER } }], ['a period without an end', { ...answer, period: { start: NOVEMBER } }],
     ['a period that ends at its start', { ...answer, period: { start: NOVEMBER, end: NOVEMBER } }],
+    ['holds below zero', { ...answer, reserved: -1 }],
+    ['a day that does not exist', { ...answer, period: { start: '2026-11-31T00:00:00.000Z', end: JANUARY } }],
     ['a period of no time', { ...answer, period: { start: 'soon', end: null } }]
   ])('fails for a malformed answer: %s', async (_name, value) => {
     await expect(resolveApiKeyQuota(answering(value), keyOf('test-owner'))).rejects.toThrow(/Unknown quota/);
@@ -280,6 +282,9 @@ describe('a quota decision that is missing', () => {
     ['a meter function that returns a blank name', { resource: () => ' ' }],
     ['a meter function that throws', { resource: () => { throw new Error('test failure'); } }],
     ['a subject function that returns nothing', { subject: (() => undefined) as never }],
+    ['a subject that names nobody', { subject: () => ({}) }],
+    ['a blank tenant beside a user', { subject: () => ({ tenantId: ' ', principalId: 'test-owner' }) }],
+    ['a tenant that is null', { subject: () => ({ tenantId: null as never, principalId: 'test-owner' }) }],
     ['a subject function that returns null', { subject: () => null }],
     ['a subject function that throws', { subject: async () => { throw new Error('test failure'); } }]
   ])('fails for %s, without asking BillFn', async (_name, change) => {
@@ -289,11 +294,12 @@ describe('a quota decision that is missing', () => {
     expect(calls).not.toHaveBeenCalled();
   });
 
-  it('fails for a key without an owner, and for a subject that names nobody', async () => {
+  it('fails for a key without an owner, unless the host says who pays', async () => {
     const env = billing();
     await expectServiceError({ billing: env.billfn, resource }, null);
     expect(env.calls).not.toHaveBeenCalled();
-    await expectServiceError({ billing: env.billfn, resource, subject: () => ({}) });
+    await env.entitle('monthly', 'org_service', 'organization');
+    expect(await quotaOf({ billing: env.billfn, resource, subject: () => ({ tenantId: 'org_service' }) }, keyOf(null))).toMatchObject({ limit: 10 });
   });
 
   it('fails when BillFn does not answer in time', async () => {
@@ -329,7 +335,7 @@ it('takes the real BillFn object as its source', { timeout: 30_000 }, () => {
   const probe = url('./__quota_source.ts');
   const compile = (body: string) => {
     const source = `
-      import type { BillFnInstance, BillFnUsageQuota } from '@billfn/core';
+      import type { BillFnInstance, BillFnUsageQuota } from '../../../../billfn/core/src/index.js';
       import type { ApiKeyQuota, ApiKeyQuotaSource } from '../core/api-key-quota-admission.js';
       declare const billfn: BillFnInstance;
       ${body}`;

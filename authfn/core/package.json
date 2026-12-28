@@ -81,7 +81,6 @@
     "@superfunctions/observability": "0.0.4"
   },
   "devDependencies": {
-    "@billfn/core": "0.10.2",
     "@cloudflare/vitest-pool-workers": "^0.10.4",
     "@superfunctions/http-express": "0.2.1",
     "@superfunctions/oauth-core": "0.1.1",

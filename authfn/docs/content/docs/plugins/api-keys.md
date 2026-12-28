@@ -432,8 +432,19 @@ const auth = authApp.createServer({ database, apiKeyAdmission: quota });
 AuthFn does not install BillFn. You pass the object, and only its `getUsageQuota` is called.
 
 - **`resource`** is the limit that requests with a key use: a name, or a function of the key that returns one. When the function returns null, the key has no quota and BillFn is not asked.
-- **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. When your customers are tenants, map them: `subject: ({ externalIdentity }) => (externalIdentity ? { tenantId: externalIdentity } : null)`. A key for which it returns null fails the check.
+- **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. A key for which it returns null fails the check. Do not use `externalIdentity` as the tenant ID by itself: it is unique for its owner only, so two owners can have the same one and would share a BillFn account. Look the tenant up by both, as below.
 - **Neither sees the request.** Both get the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so a client cannot choose the account or the limit. AuthFn installations that share one BillFn need a `subject` that keeps their users apart.
+
+```ts
+createApiKeyQuotaAdmission({
+  billing: billfn,
+  resource: 'api_requests',
+  subject: async ({ userId, externalIdentity }) => {
+    const tenantId = await findBillingTenant(userId, externalIdentity); // your own records
+    return tenantId ? { tenantId } : null;
+  }
+});
+```
 
 | BillFn's answer | Meaning | The step, for now |
 | --- | --- | --- |
@@ -443,9 +454,9 @@ AuthFn does not install BillFn. You pass the object, and only its `getUsageQuota
 | `null` | No billing account, no active entitlement, or a plan without this limit. | refuses with `usage_exceeded` |
 | An error, a malformed answer, or none within 3 seconds | Unknown. | fails the check with `AUTHFN_INTERNAL_ERROR` |
 
-A key that needs a quota but has no owner or subject fails the check too, and so does a `resource` that no plan has. BillFn's `BILLFN_CONFLICT`, for a plan that kept changing during the call, is such an error: AuthFn does not ask again, so retry the check. Without the step nothing changes and BillFn is not asked.
+A key that needs a quota but has no subject fails the check too: without a `subject` function, that is a key without an owner. So does a `resource` that no plan has. BillFn's `BILLFN_CONFLICT`, for a plan that kept changing during the call, is such an error: AuthFn does not ask again, so retry the check. Without the step nothing changes and BillFn is not asked.
 
-Each check that reaches the step makes one BillFn call, which reads BillFn's database several times. AuthFn keeps no copy of the answer, so a changed plan counts from the next check on. The [verification cache](#verification-cache) does not change that.
+Each check that reaches the step makes one BillFn call, which reads BillFn's database several times. It adds nothing to the usage, but BillFn can finish an interrupted write or release expired holds while it reads. AuthFn keeps no copy of the answer, so a changed plan counts from the next check on. The [verification cache](#verification-cache) does not change that.
 
 To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)`. The rate limit comes first, so BillFn is not asked about a request that it refuses.
 
