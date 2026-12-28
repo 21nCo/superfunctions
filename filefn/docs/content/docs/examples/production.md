@@ -27,6 +27,7 @@ filefn/examples/production/
     ├── package.json
     ├── tsconfig.json
     └── src/
+        ├── filefn-app.ts          # Shared filefn() declaration
         ├── db.ts                  # Drizzle + Postgres
         ├── schema.ts              # Drizzle schema declarations
         └── index.ts               # Hono + filefn + S3 + processing
@@ -47,8 +48,49 @@ PORT=3001
 
 ## Server entry
 
+`src/filefn-app.ts` declares FileFn without runtime dependencies so `src/db.ts` and `src/index.ts` share the same schema and namespace:
+
 ```ts
-const fileFn = createFileFn({
+// src/filefn-app.ts
+import { filefn } from "@filefn/server";
+
+export const fileApp = filefn();
+```
+
+`src/db.ts` passes `fileApp.getSchema()` to `drizzleAdapter` alongside the host-owned Drizzle schema and `uploadParts` upsert key:
+
+```ts
+// src/db.ts
+import pg from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { schema, __superfunctions_schema_versions } from "./schema.js";
+import { fileApp } from "./filefn-app.js";
+
+const { Pool } = pg;
+
+export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+export const db = drizzle(pool, { schema });
+
+export const adapter = drizzleAdapter({
+  db,
+  dialect: "postgres",
+  adapterSchema: fileApp.getSchema(),
+  schemaVersionsTable: __superfunctions_schema_versions,
+  upsertKeys: {
+    uploadParts: ["uploadSessionId", "partNumber"],
+  },
+});
+```
+
+`src/index.ts` starts the FileFn server from the same `fileApp` declaration:
+
+```ts
+// src/index.ts
+import { adapter } from "./db.js";
+import { fileApp } from "./filefn-app.js";
+
+const fileFn = fileApp.createServer({
   database: adapter,
   storage,
   policies: [
@@ -92,7 +134,7 @@ app.all("/filefn/*", async (c) => {
 
 `bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every filefn table plus indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). Idempotent — safe to run on every boot.
 
-For real production, prefer your migration tool (Drizzle Kit, Atlas, custom). Use `getSchema()` and the bundled SQL generators rather than maintaining the SQL by hand.
+For real production, prefer your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations) over `bootstrap()`. If you generate PostgreSQL Drizzle table definitions from the `fileApp` declaration with the Superfunctions CLI instead of keeping `src/schema.ts` as-is, retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (which `src/schema.ts` defines as `filefn_parts_unique`) before generating migrations so overlapping part completions cannot write duplicate rows. Follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations).
 
 ## Auth
 
