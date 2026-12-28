@@ -444,6 +444,28 @@ describe('account subscriptions', () => {
     expect((await list())[0]).not.toHaveProperty('purchasedAt');
   });
 
+  it('gives a purchase no time from the payment event of another provider that names the same references', async () => {
+    const { config, checkout, verify, event, list, setTime, changeStatus } = setup();
+    const binding = { providerSubscriptionId: 'sub-shared', providerChargeId: 'charge-shared' };
+    changeStatus.mockResolvedValueOnce({ ...binding, subscriptionStatus: 'active', checkoutStatus: 'succeeded' });
+    const waiting = await verify(await checkout());
+    const other: BillFnProviderAdapter = {
+      ...config.providers.dodo,
+      provider: 'stripe',
+      parseWebhook: async () => [{
+        providerEventId: 'event-of-other-provider', type: 'payment.succeeded', occurredAt: second, signatureVerified: true,
+        billingState: { ...binding, subscriptionStatus: 'active', checkoutStatus: 'succeeded', paymentConfirmed: true }, raw: {}
+      }]
+    };
+    const billfn = createBillFn({ ...config, providers: { ...config.providers, stripe: other }, now: () => new Date(second) });
+    expect(await billfn.handleWebhook({ provider: 'stripe', rawBody: '{}', headers: new Headers() })).toMatchObject({ ok: true });
+    expect(await list()).toMatchObject([{ id: waiting.id, status: 'active' }]);
+    expect((await list())[0]).not.toHaveProperty('purchasedAt');
+    setTime(third);
+    await event(waiting, 'event-paid', third, {});
+    expect(await list()).toMatchObject([{ id: waiting.id, purchasedAt: third }]);
+  });
+
   it.each(['canceled', 'expired'] as const)('ends the access with the first %s event while billing events cannot be read', async (status) => {
     const { db, billfn, checkout, verify, event, list, setTime } = setup();
     const purchase = await verify(await checkout());

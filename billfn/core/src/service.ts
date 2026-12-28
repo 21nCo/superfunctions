@@ -4896,12 +4896,15 @@ type PaymentState = Pick<VerifiedBillingState, 'providerSubscriptionId' | 'provi
 
 /**
  * Only the adapter's proof counts as a payment. `active` does not: a provider can report it once the customer
- * authorized later charges, before the first one succeeds. A record that names another billing account proves nothing.
+ * authorized later charges, before the first one succeeds. A record that names another billing account proves nothing,
+ * nor does a payment for a subscription price that names no subscription.
  */
-function provesPayment(billingAccountId: string, { subscriptionStatus, paymentConfirmed, raw }: PaymentState) {
+function provesPayment(billingAccountId: string, kind: BillingPriceKind | undefined, state: PaymentState) {
+  const { subscriptionStatus, paymentConfirmed, providerSubscriptionId, raw } = state;
   if (subscriptionStatus === 'pending' || subscriptionStatus === 'failed' || subscriptionStatus === 'trialing') return false;
   const named = readString(asRecord(asRecord(raw)?.metadata) ?? {}, BILLING_ACCOUNT_METADATA_KEY);
-  return paymentConfirmed === true && (!named || named === billingAccountId);
+  return paymentConfirmed === true && (kind !== 'subscription' || Boolean(providerSubscriptionId)) &&
+    (!named || named === billingAccountId);
 }
 
 function purchaseTimeForWrite(
@@ -4914,7 +4917,8 @@ function purchaseTimeForWrite(
   if (typeof purchasedAt === 'string') return purchasedAt;
   // Null tracks a row this version stored as not yet paid. A missing key is legacy or imported history.
   if (input.importReference || (subscription && purchasedAt === undefined)) return undefined;
-  const paid = !observing && provesPayment(input.billingAccount.id, input.state) &&
+  const kind = input.price?.kind ?? (subscription ? storedPriceKind(subscription) : undefined);
+  const paid = !observing && provesPayment(input.billingAccount.id, kind, input.state) &&
     (!subscription || describesPurchase(subscription, input.state));
   return paid ? toIsoString(now) : null;
 }
@@ -4930,7 +4934,7 @@ function describesPurchase(subscription: BillFnSubscription, state: PaymentState
  * `subscription` is the row as the caller writes it, with any reference that write adds.
  */
 async function metadataWithLatePurchaseTime(deps: ServiceDeps, subscription: BillFnSubscription, state: PaymentState, now: Date) {
-  if (!describesPurchase(subscription, state) || !provesPayment(subscription.billingAccountId, state) ||
+  if (!describesPurchase(subscription, state) || !provesPayment(subscription.billingAccountId, storedPriceKind(subscription), state) ||
     await readPurchaseTime(deps, subscription) !== null) return undefined;
   const purchasedAt = toIsoString(now);
   await attestPurchaseTime(deps, subscription, purchasedAt, now);

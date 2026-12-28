@@ -11,7 +11,6 @@
   package's proof of a payment (`paymentConfirmed: true`); an active state alone
   sets none. Upgrade `@billfn/provider-dodo` together with this version, because
   times can be missing with an older one.
-  change is described with the new price.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
