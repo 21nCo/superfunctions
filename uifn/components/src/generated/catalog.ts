@@ -7428,10 +7428,6 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-color-field-size",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-text-disabled",
         "scope": "shared"
       },
@@ -8348,6 +8344,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-danger-emphasis",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-surface-overlay",
         "scope": "shared"
       },
@@ -8357,6 +8357,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-danger-contrast",
         "scope": "shared"
       },
       {
@@ -13203,10 +13207,6 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-motion-easing-standard",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-native-select-arrow-side",
         "scope": "shared"
       },
       {

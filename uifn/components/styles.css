@@ -683,6 +683,20 @@
     color: var(--uifn-color-accent-text, var(--uifn-component-fg));
   }
 
+  /* A dangerous item keeps its colour at rest and fills with it when it is about to be chosen. */
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
+    color: var(--uifn-color-danger-emphasis, color-mix(in srgb, var(--uifn-component-danger) 55%, var(--uifn-component-fg)));
+  }
+
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]:is(:hover, :active, [data-highlighted]:not([data-highlighted="false"])):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+    background: var(--uifn-component-danger);
+    color: var(--uifn-component-danger-contrast);
+  }
+
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"] kbd) {
+    color: inherit;
+  }
+
   :where(
     :is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]):is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))
   ) {
@@ -3278,10 +3292,9 @@
 
   :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"])) {
     /* A text field can grow beyond the control token when its line and padding need more room. */
-    --uifn-color-field-size: max(var(--uifn-control-block-size), calc(1lh + 2 * (var(--uifn-control-padding-block) + var(--uifn-component-border-width))));
     appearance: none;
-    inline-size: var(--uifn-color-field-size);
-    block-size: var(--uifn-color-field-size);
+    inline-size: max(var(--uifn-control-block-size), calc(1lh + 2 * (var(--uifn-control-padding-block) + var(--uifn-component-border-width))));
+    block-size: max(var(--uifn-control-block-size), calc(1lh + 2 * (var(--uifn-control-padding-block) + var(--uifn-component-border-width))));
     padding: var(--uifn-space-1, .25rem);
   }
 
@@ -3481,14 +3494,15 @@
     appearance: none;
     block-size: max(var(--uifn-selection-size), calc(1lh + 2 * (var(--uifn-selection-padding-block) + var(--uifn-component-border-width))));
     padding-inline-end: calc(2 * var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size));
-    background-image: conic-gradient(from -45deg at 50% 100%, currentColor 90deg, transparent 0);
-    background-size: var(--uifn-component-icon-size) calc(var(--uifn-component-icon-size) / 2);
-    background-position: var(--uifn-native-select-arrow-side, right) var(--uifn-selection-padding-inline) center;
+    /* The arrow is a triangle drawn from its left and right halves. */
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%);
+    background-size: calc(var(--uifn-component-icon-size) / 2) calc(var(--uifn-component-icon-size) / 2);
+    background-position: right calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center, right var(--uifn-selection-padding-inline) center;
     background-repeat: no-repeat;
   }
 
   :where(select[data-uifn-component="select"][data-uifn-part="native"]:dir(rtl)) {
-    --uifn-native-select-arrow-side: left;
+    background-position: left var(--uifn-selection-padding-inline) center, left calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center;
   }
 
   /* Select and combobox fields: one bordered control holding the trigger or input and its buttons. */
@@ -4594,6 +4608,16 @@
     :where([data-uifn-component][aria-disabled="true"], [data-uifn-component]:disabled) {
       color: GrayText;
       opacity: 1;
+    }
+
+    :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
+      border-inline-start: var(--uifn-border-width-strong, var(--uifn-component-border-width)) dashed currentColor;
+    }
+
+    :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]:is(:hover, :active, [data-highlighted]:not([data-highlighted="false"])):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
     }
 
     /* Forced colors suppress the gradient. The browser's arrow uses the system palette. */
