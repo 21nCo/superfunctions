@@ -35,7 +35,7 @@ import {
 } from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
-import { withoutFileGeneration } from '../ids.js';
+import { matchesFileGeneration, withoutFileGeneration } from '../ids.js';
 import { fileVersionGeneration, findFileVersion, hasSameGeneration, isVersionOfFile } from '../files/versions.js';
 
 export interface Processor {
@@ -121,7 +121,10 @@ export type ProcessingJobOutcome =
    * the delivery is not the last; the queue should redeliver.
    */
   | { status: 'retry'; errors: string[] }
-  /** A processor failed on the last delivery; `processing.failed` was emitted. */
+  /**
+   * A processor failed on the last delivery, or a job an earlier server queued
+   * without marks names a marked version; `processing.failed` was emitted.
+   */
   | { status: 'failed'; errors: string[] };
 
 /**
@@ -365,14 +368,24 @@ interface FileVersionRecord {
 }
 
 type VersionGeneration = ReturnType<typeof fileVersionGeneration>;
+/**
+ * What a triggered run may publish for: the version stored when it was
+ * triggered, 'unstored' when the host had none, or null when it is gone.
+ */
+type RunBinding = VersionGeneration | 'unstored' | null;
 
 /** Internal entry point for uploads, which already have the authorized version's marks. */
 export const triggerStoredProcessing = Symbol('filefn.triggerStoredProcessing');
 
+/**
+ * Whether the stored rows are still the ones `expected` was read from. A file
+ * from before marks gets a legacy mark when a replacement upload opens, and
+ * stays the same file; a version's mark never changes.
+ */
 function sameGeneration(found: { file: FileRecord; version: FileVersionRecord } | null, expected: VersionGeneration): boolean {
   if (!found || !isVersionOfFile(found.file, found.version)) return false;
   const actual = fileVersionGeneration(found.file, found.version);
-  return actual.file === expected.file && actual.version === expected.version;
+  return matchesFileGeneration(expected.file, actual.file) && actual.version === expected.version;
 }
 
 function derivedId(prefix: string, parts: (string | number)[]): string {
@@ -556,6 +569,8 @@ function resolveArtifactOwner(
 
 const MAX_JOB_FIELD_LENGTH = 512;
 
+const UNMARKED_JOB_ERROR = 'the job was queued by an earlier FileFn server and does not say which stored file it is for; process the version again';
+
 /**
  * Times one artifact write re-reads its row after another writer changed it
  * first. Each retry follows a write that landed, so a writer only runs out
@@ -658,10 +673,12 @@ function processorEntriesFor(processors: Processor[]): ProcessorEntry[] {
 interface ProcessingWrites {
   artifactsRecorded: number;
   uploadedKeys: Set<string>;
+  /** Records of objects a row names now, to be removed by `retireSettledRecords`. */
+  settledRecords: Set<string>;
 }
 
 function emptyWrites(): ProcessingWrites {
-  return { artifactsRecorded: 0, uploadedKeys: new Set<string>() };
+  return { artifactsRecorded: 0, uploadedKeys: new Set<string>(), settledRecords: new Set<string>() };
 }
 
 /** The version a run without a queue was started for is gone, or its IDs name another one now. */
@@ -1514,7 +1531,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * `discardDisplacedObject`).
    *
    * The row and its key belong to the captured generation. A delete that
-   * races with the insert cannot make the row readable for a later import.
+   * races with the insert cannot make the row readable for a later import. It
+   * can miss the row in its artifact list and still remove it, so the object's
+   * own record stays until the run has seen its version again after the write
+   * (see `retireSettledRecords`).
    */
   async function recordArtifact(
     input: ArtifactKeyScope,
@@ -1539,12 +1559,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       fileId: input.fileId, versionId: input.versionId, generationId, storageKey, metadata: fields.metadata,
     };
     let uploaded = false;
-    // Also clears the record of an earlier attempt whose row write landed but was reported as failed.
-    const retirePublication = async () => {
-      await removeDisplacedRecord(displacedRecordId(ownObject, target, 'publication')).catch((error: unknown) => {
-        logger?.warn('artifact publication record not removed', { fileId: input.fileId, versionId: input.versionId, error: errorMessage(error) });
-      });
-    };
+    // Also covers the record of an earlier attempt whose row write landed but was reported as failed.
+    const retirePublication = () => writes.settledRecords.add(displacedRecordId(ownObject, target, 'publication'));
     const assertCurrent = async () => {
       if (!isCurrent || await isCurrent()) return;
       if (uploaded) await journalDisplaced(ownObject, target, 'publication');
@@ -1557,7 +1573,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         // it, but an object it already stored stays findable by cleanup.
         if (uploaded) {
           await journalDisplaced(ownObject, target);
-          await retirePublication();
+          retirePublication();
         }
         return;
       }
@@ -1594,7 +1610,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           continue;
         }
         writes.artifactsRecorded += 1;
-        await retirePublication();
+        retirePublication();
         return;
       }
       const displaces = current.storageKey !== storageKey;
@@ -1603,7 +1619,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       if (await replaceIfUnchanged(current, fields)) {
         writes.artifactsRecorded += 1;
-        await retirePublication();
+        retirePublication();
         if (displaces) {
           await discardDisplacedObject(current, target);
         }
@@ -1656,6 +1672,19 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     };
     for (const artifact of artifacts) {
       await recordArtifact(scope, artifact, target, processing, writes, force, isCurrent);
+    }
+  }
+
+  /**
+   * Removes the records of the objects this run's rows name. Called only once
+   * the version was still stored after those writes: a delete removes the
+   * version before it lists the artifacts, so a later one lists these rows.
+   */
+  async function retireSettledRecords(input: Pick<ProcessorInput, 'fileId' | 'versionId'>, writes: ProcessingWrites): Promise<void> {
+    for (const recordId of writes.settledRecords) {
+      await removeDisplacedRecord(recordId).catch((error: unknown) => {
+        logger?.warn('artifact publication record not removed', { fileId: input.fileId, versionId: input.versionId, error: errorMessage(error) });
+      });
     }
   }
 
@@ -1767,8 +1796,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     // here (see `discardDisplacedObject`): a processor of any file may publish
     // its key again between the reference scan below and a delete.
     const displacedServer = (row: FileArtifactRecord) => row.kind === DISPLACED_OBJECT_KIND && artifactSourceOf(row) !== 'client';
-    // Except for this run's own uploads: their publication records do not keep
-    // the objects, and go once the delete is confirmed.
+    // Except for this run's own uploads and objects an artifact row still names:
+    // their publication records do not keep the objects, and go once the delete
+    // is confirmed.
     const ownPublications = new Map<string, string>();
     const retireOwnPublication = async (ref: string) => {
       const recordId = ownPublications.get(ref);
@@ -1776,11 +1806,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     };
     const journaled = new Set<string>();
     const keptRefs = new Set<string>();
+    const named = new Set(rows.filter((row) => !isInternalKind(row.kind)).map((row) => row.storageKey));
     for (const row of rows) {
       if (row.kind === PROCESSING_RUN_KIND) continue;
       const target = recordedStorageTarget(row) ?? fallbackTarget;
       const ref = storageRef(target, row.storageKey);
-      if (writes.uploadedKeys.has(row.storageKey) && row.artifactId === displacedRecordId(row, target, 'publication')) {
+      if ((writes.uploadedKeys.has(row.storageKey) || named.has(row.storageKey)) && row.artifactId === displacedRecordId(row, target, 'publication')) {
         ownPublications.set(ref, row.artifactId);
       } else {
         (displacedServer(row) ? keptRefs : journaled).add(ref);
@@ -1892,6 +1923,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (!sameGeneration(stored, generation) || !stored) {
       // A mismatched but stored version belongs to no cleanup by this job.
       if (!stored) await discardDeletedVersionOutput({ ...job, generationId }, emptyWrites());
+      // An earlier server queued the job without marks, so nothing tells whether
+      // it was for this file or for a deleted one with the same IDs.
+      else if (!job.generation) return { status: 'failed', errors: [UNMARKED_JOB_ERROR] };
       return { status: 'dropped', reason: 'version-deleted' };
     }
     const { file, version } = stored;
@@ -1975,6 +2009,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (!(await findCurrent())) {
       return dropDeletedVersion();
     }
+    await retireSettledRecords(input, writes);
 
     if (processingErrors.length > 0) {
       return { status: 'retry', errors: processingErrors };
@@ -2034,7 +2069,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     input: ProcessorInput,
     ctx: FileProviderContext,
     options: { force?: boolean; owner?: ArtifactOwner },
-    managed?: VersionGeneration | null,
+    managed?: RunBinding,
   ): Promise<{ artifactsCreated: number; errors: string[]; dropped: boolean }> {
     const force = options.force === true;
     const supportedProcessors = processorEntriesFor(processors).filter((entry) =>
@@ -2052,9 +2087,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     };
     if (managed === null) return dropped();
     const found = await findVersion(input.fileId, input.versionId);
-    if (managed && !sameGeneration(found, managed)) return dropped();
+    const bound = managed === 'unstored' ? undefined : managed;
+    if (bound && !sameGeneration(found, bound)) return dropped();
     if (found && !isVersionOfFile(found.file, found.version)) return dropped();
-    const generation = managed ?? (found && fileVersionGeneration(found.file, found.version));
+    const generation = bound ?? (found && fileVersionGeneration(found.file, found.version));
+    // Stored only after the trigger, so the trigger was not for it.
+    if (managed === 'unstored' && (generation?.file || generation?.version)) return dropped();
     const file = found?.file ?? (await db.findOne<FileRecord>({
       model: 'files',
       where: [{ field: 'fileId', operator: 'eq', value: input.fileId }],
@@ -2095,6 +2133,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     }
     // The checks inside a failed write may not have run.
     if (isCurrent && !(await isCurrent())) return dropped();
+    await retireSettledRecords(input, writes);
     // Artifacts written before a failed write still count.
     const artifactsCreated = writes.artifactsRecorded;
 
@@ -2112,7 +2151,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   async function scheduleProcessing(
     input: ProcessingTriggerInput,
     ctx: FileProviderContext,
-    managed?: VersionGeneration | null,
+    managed: RunBinding,
   ): Promise<{ enqueued: boolean; jobId?: string }> {
     if (!enabled || processors.length === 0 || managed === null) {
       return { enqueued: false };
@@ -2127,8 +2166,6 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (flowFn) {
       const queue = flowFn.getQueue(QUEUE_NAME);
       if (queue) {
-        const found = managed === undefined ? await findVersion(input.fileId, input.versionId) : null;
-        const generation = managed ?? (found && fileVersionGeneration(found.file, found.version));
         try {
           const result = await queue.add({
             fileId: input.fileId,
@@ -2140,7 +2177,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
             tenantId: input.tenantId,
             idempotencyKey: buildProcessingIdempotencyKey(input.fileId, input.versionId, processors, input.force === true),
             requestId: optionalJobField(ctx.requestId),
-            ...(generation && (generation.file !== null || generation.version !== null) ? { generation } : {}),
+            ...(managed !== 'unstored' ? { generation: managed } : {}),
             ...(input.force === true ? { force: true } : {}),
           } satisfies ProcessingJob);
           return { enqueued: true, jobId: result.jobId };
@@ -2203,8 +2240,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return background.drain(options);
     },
 
-    triggerProcessing(input: ProcessingTriggerInput, ctx: FileProviderContext) {
-      return scheduleProcessing(input, ctx);
+    async triggerProcessing(input: ProcessingTriggerInput, ctx: FileProviderContext) {
+      if (!enabled || processors.length === 0) return { enqueued: false };
+      // Read before anything is deferred, so the run never binds to a file imported meanwhile.
+      const found = await findVersion(input.fileId, input.versionId);
+      return scheduleProcessing(input, ctx, found ? fileVersionGeneration(found.file, found.version) : 'unstored');
     },
 
     [triggerStoredProcessing]: scheduleProcessing,
@@ -2220,7 +2260,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       const file = force
         ? await requireWritableFile(fileId, routeContext ?? ctx)
         : await requireReadableFile(fileId, ctx, routeContext === undefined);
-      const version = await getVersionChecked(file, versionId ?? file.currentVersionId);
+      const version = await getVersionChecked(file, versionId || file.currentVersionId);
       return scheduleProcessing({
         fileId,
         versionId: version.versionId,
@@ -2297,15 +2337,15 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         logger?.info('processing job dropped: file version deleted', logContext);
         return outcome;
       }
-      if (outcome.status !== 'retry') {
+      if (outcome.status !== 'retry' && outcome.status !== 'failed') {
         return outcome;
       }
-      if (!delivery.finalAttempt) {
+      if (outcome.status === 'retry' && !delivery.finalAttempt) {
         logger?.warn('processing job will be retried', { ...logContext, errors: outcome.errors });
         return outcome;
       }
 
-      logger?.error('processing job failed after its last attempt', { ...logContext, errors: outcome.errors });
+      logger?.error(outcome.status === 'failed' ? 'processing job failed' : 'processing job failed after its last attempt', { ...logContext, errors: outcome.errors });
       emitIsolated(events, logger, 'processing.failed', {
         requestId: job.requestId,
         fileId: job.fileId,

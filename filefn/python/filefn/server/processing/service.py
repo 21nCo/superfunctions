@@ -162,6 +162,15 @@ def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) 
     return created is not None and parent_created is not None and created >= parent_created
 
 
+def _has_foreign_mark(artifact: Dict[str, Any], version: Dict[str, Any]) -> bool:
+    # The TypeScript server marks each artifact row with its version's mark. A
+    # row left by a run for a deleted file keeps the old mark, even when the
+    # file was imported again under the same ids. This server's own writer sets
+    # no mark, so a row without one binds by its version id alone.
+    stamp = artifact.get("generationId")
+    return stamp is not None and stamp != version.get("generationId")
+
+
 # How long a refused download may take to close. The refusal is raised once
 # the close finishes or this deadline passes, whichever is first; a close still
 # running then is cancelled and left to finish on its own.
@@ -1062,7 +1071,7 @@ class ProcessingService:
             where=[{"field": "versionId", "operator": "eq", "value": artifact.versionId}],
             namespace=self.namespace,
         )
-        if not _is_generation_version(version, file):
+        if not version or not _is_generation_version(version, file) or _has_foreign_mark(artifact_data, version):
             raise errors.not_found("Artifact")
         return artifact
 
@@ -1079,12 +1088,14 @@ class ProcessingService:
             where=[{"field": "fileId", "operator": "eq", "value": file.fileId}],
             namespace=self.namespace,
         )
-        generation = {version.get("versionId") for version in versions if _is_generation_version(version, file)}
+        generation = {version.get("versionId"): version for version in versions if _is_generation_version(version, file)}
         await self._ensure_parent_unchanged(file)
         return [
             artifact
             for artifact in cast(List[Dict[str, Any]], artifacts)
-            if artifact.get("fileId") == file.fileId and artifact.get("versionId") in generation
+            if artifact.get("fileId") == file.fileId
+            and artifact.get("versionId") in generation
+            and not _has_foreign_mark(artifact, generation[artifact.get("versionId")])
         ]
 
     async def get_artifact_download_url(

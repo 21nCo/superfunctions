@@ -1145,6 +1145,36 @@ async def test_artifacts_of_an_earlier_parent_generation_are_never_listed_or_sig
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version_mark", ["gen_example_new", None])
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_an_artifact_marked_for_another_generation_is_never_listed_or_signed(standalone: bool, version_mark: Optional[str]) -> None:
+    # The TypeScript server marks its artifact rows. One left by a run for a
+    # deleted file keeps the old mark when the same ids are imported again.
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    if version_mark is not None:
+        db.tables["files"] = [{**db.tables["files"][0], "generationId": version_mark}]
+        db.tables["fileVersions"] = [{**db.tables["fileVersions"][0], "generationId": version_mark}]
+    unmarked = db.tables["fileArtifacts"][0]
+    stale = {**unmarked, "artifactId": "art_stale", "generationId": "gen_example_old", "storageKey": "org_123/user_123/file_001/stale.png"}
+    marked = {**unmarked, "artifactId": "art_marked", "generationId": version_mark, "storageKey": "org_123/user_123/file_001/marked.png"}
+    db.tables["fileArtifacts"] = [unmarked, stale, marked]
+    storage = RecordingSigningStorage()
+    service = _artifact_read_service(db, storage, standalone)
+    owner = _ctx("user_123")
+
+    # A row without a mark is this server's own output and stays readable.
+    assert {row["artifactId"] for row in await service.list_artifacts("file_001", owner)} == {"art_001", "art_marked"}
+    for file_id in ("file_001", None):
+        with pytest.raises(Exception) as refused:
+            await service.get_artifact_download_url("art_stale", owner, file_id=file_id)
+        assert getattr(refused.value, "code", "") == "FILEFN_NOT_FOUND"
+    assert storage.sign_calls == []
+    await service.get_artifact_download_url("art_marked", owner)
+    assert storage.sign_calls == ["org_123/user_123/file_001/marked.png"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("standalone", [False, True])
 async def test_an_artifact_naming_a_version_of_another_file_is_never_listed_or_signed(standalone: bool) -> None:
     db = FakeDB()

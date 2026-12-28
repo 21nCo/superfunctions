@@ -690,7 +690,7 @@ describe('runs without a queue of files FileFn stores', () => {
     expect(shared.attempts).toEqual(attempts);
     // An object already uploaded is kept, with its record; its row is not.
     expect(shared.stored()).toHaveLength(attempts.includes('upload') ? 1 : 0);
-    expect(await shared.records()).toEqual(shared.stored());
+    expect([...new Set(await shared.records())]).toEqual(shared.stored());
     // An insert already in flight can land, retaining the old mark and object locator.
     expect(await shared.rows()).toHaveLength(moment === 'before the row is inserted' ? 1 : 0);
     expect(shared.deletes).toEqual([]);
@@ -821,6 +821,132 @@ describe('runs without a queue of files FileFn stores', () => {
     const { files: [file] } = await shared.app.listFiles({}, alice);
     expect(await shared.app.services.processing.listArtifactsForFile(file.fileId, alice)).toEqual([]);
     expect(shared.stored()).toEqual([]);
+  });
+});
+
+describe('runs that a delete, an import or an upgrade overtakes', () => {
+  /** An app with one processor, a queue-less host on the same data whose runs wait in `scheduled`, and its events. */
+  function overtaken() {
+    const app = setup(proposing('stamp', () => ['out/a.txt'], () => 'ocr-text'));
+    const events = createEventEmitter();
+    const seen: string[] = [];
+    for (const event of ['processing.completed', 'processing.failed'] as const) events.on(event, () => { seen.push(event); });
+    const scheduled: (() => Promise<unknown>)[] = [];
+    const host = createProcessingService({
+      db: app.database, storage: app.storage, events, namespace: NAMESPACE,
+      processors: [proposing('stamp', () => ['out/a.txt'], () => 'ocr-text')],
+      background: { schedule: (task) => { scheduled.push(task); }, track: () => {} },
+    });
+    const trigger = (ids: { fileId: string; versionId: string }) => host.triggerProcessing({
+      ...ids, storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin', force: true,
+    }, alice);
+    const rows = (kind: string) => app.database.findMany<FileArtifactRecord>({
+      model: 'fileArtifacts', where: [{ field: 'kind', operator: 'eq', value: kind }], namespace: NAMESPACE,
+    });
+    /** Gives the unmarked file the mark it gets when a replacement upload is opened. */
+    const openReplacement = ({ fileId }: { fileId: string }) => app.database.updateMany({
+      model: 'files', where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+      data: { generationId: 'gen_legacy_example' }, namespace: NAMESPACE,
+    });
+    return { app, host, seen, scheduled, trigger, rows, openReplacement };
+  }
+
+  it.each(['deleted and imported again', 'imported only'])('a deferred standalone run stores nothing for a file %s after its trigger', async (change) => {
+    const { app, seen, scheduled, trigger, rows } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    if (change === 'imported only') await app.deleteFile(alice, source);
+    await trigger(source);
+    if (change !== 'imported only') await app.deleteFile(alice, source);
+    expect(await app.source(bob, 'src/one.txt')).toEqual(source);
+    await scheduled[0]();
+
+    expect(await rows('ocr-text')).toEqual([]);
+    expect(app.generated()).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
+  it('finishes runs and client artifacts of an unmarked version when its file gets a legacy mark meanwhile', async () => {
+    const { app, host, seen, scheduled, trigger, rows, openReplacement } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    await legacySource(app.database, source.fileId);
+    const job = await app.enqueue(alice, source);
+    await trigger(source);
+    const first = await host.attachClientArtifact(
+      { ...source, kind: 'thumbnail-small', mimeType: 'image/png', body: new Uint8Array([1]) }, alice);
+
+    let sent = false;
+    const second = await host.attachClientArtifact({
+      ...source, kind: 'thumbnail-small', mimeType: 'image/png',
+      body: new ReadableStream({
+        async pull(controller) {
+          if (sent) return controller.close();
+          sent = true;
+          await openReplacement(source);
+          controller.enqueue(new Uint8Array([2]));
+        },
+      }),
+    }, alice);
+    expect(app.objects.get(second.storageKey)).toEqual(new Uint8Array([2]));
+    expect(app.objects.get(first.storageKey)).toBeUndefined();
+    expect((await rows('thumbnail-small')).map((row) => row.storageKey)).toEqual([second.storageKey]);
+
+    await scheduled[0]();
+    expect(seen).toEqual(['processing.completed']);
+    expect(await app.jobHandler.handle(job, delivery(1))).toMatchObject({ status: 'completed', artifactsCreated: 1 });
+  });
+
+  it.each(['without a queue', 'from a queue'])('keeps a record of an object whose row lands %s between the artifact list and the delete', async (mode) => {
+    const { app, scheduled, trigger, rows } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    const job = mode === 'from a queue' ? await app.enqueue(alice, source) : await trigger(source);
+    const { database } = app;
+    const create = database.create.bind(database);
+    const deleteMany = database.deleteMany.bind(database);
+    let landed = false;
+    database.create = (async (params: Parameters<typeof create>[0]) => {
+      if (landed || params.data.kind !== 'ocr-text') return create(params);
+      let row: unknown;
+      database.deleteMany = (async (removed: Parameters<typeof deleteMany>[0]) => {
+        if (removed.model === 'fileArtifacts' && !landed) {
+          landed = true;
+          row = await create(params);
+        }
+        return deleteMany(removed);
+      }) as typeof database.deleteMany;
+      await app.deleteFile(alice, source);
+      // The same IDs are stored again, so no cleanup by the old run applies.
+      await app.source(bob, 'src/one.txt');
+      return row;
+    }) as typeof database.create;
+    await (mode === 'from a queue' ? app.jobHandler.handle(job, delivery(1)) : scheduled[0]());
+
+    expect(landed).toBe(true);
+    expect(await rows('ocr-text')).toEqual([]);
+    expect(app.generated()).toHaveLength(1);
+    expect((await rows('filefn.displaced-object')).map((row) => row.storageKey)).toEqual(expect.arrayContaining(app.generated()));
+  });
+
+  it('reports a job queued without marks for a marked version as failed, and still runs one for an unmarked version', async () => {
+    const { app, host, seen, rows } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    const { generation, ...earlier } = await app.enqueue(alice, source) as Record<string, unknown>;
+    expect(generation).toEqual({ file: await markOf(app.database, source.versionId), version: await markOf(app.database, source.versionId) });
+
+    expect(await host.processJob(earlier, { attempts: 1, finalAttempt: false })).toEqual({
+      status: 'failed', errors: [expect.stringContaining('queued by an earlier FileFn server')],
+    });
+    expect(seen).toEqual(['processing.failed']);
+    expect(await rows('ocr-text')).toEqual([]);
+
+    await legacySource(app.database, source.fileId);
+    expect(await host.processJob(earlier, { attempts: 1, finalAttempt: false })).toMatchObject({ status: 'completed', artifactsCreated: 1 });
+  });
+
+  it('processes the current version when the version ID is empty', async () => {
+    const { app } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    await app.processing.triggerProcessingForFile(source.fileId, alice, '');
+    expect(app.jobs).toEqual([expect.objectContaining(source)]);
   });
 });
 

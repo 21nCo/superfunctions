@@ -55,7 +55,9 @@ Runs one job. Send `Content-Type: application/json` and
 { "job": { "fileId": "…", "versionId": "…", "idempotencyKey": "…" }, "attempts": 1 }
 ```
 
-- `job` is the queued message body exactly as FileFn enqueued it.
+- `job` is the queued message body exactly as FileFn enqueued it, including its
+  `generation` marks. A job for a marked version that lacks them ends as
+  `failed`.
 - `attempts` is the 1-based delivery attempt (a Cloudflare message's
   `attempts`); it defaults to 1. The delivery whose `attempts` exceeds
   `FILEFN_PROCESSING_MAX_RETRIES` records `processing.failed` instead of asking
