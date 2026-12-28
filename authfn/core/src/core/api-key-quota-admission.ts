@@ -122,12 +122,19 @@ function isSubject(value: ApiKeyQuotaSubject | null): value is ApiKeyQuotaSubjec
   return given.length > 0 && given.every(isName);
 }
 
-/** The known fields of a BillFn answer. One for another meter, or that does not add up, decides nothing. */
+/**
+ * The known fields of a BillFn answer, each in the range that BillFn can give.
+ * An answer for another meter, or outside a range, decides nothing.
+ * - `limit`: any finite number, as BillFn takes the one in the plan unchecked. Below 0 is unlimited.
+ * - `used`: 0 to 2^53 - 1. Usage from BillFn's older calls can have a fraction.
+ * - `reserved`: whole units in the same range.
+ * - `period`: exactly for a limit that refills, with times as `toISOString` writes them and an end after the start.
+ */
 function readQuota(value: unknown, asked: string): ApiKeyQuota {
   const { billingAccountId, resource, limit, used, reserved, refill, period } = (value ?? {}) as Record<keyof ApiKeyQuota, unknown>;
   if (
     !isName(billingAccountId) || resource !== asked || !isName(refill)
-    || !Number.isFinite(limit) || !isUse(used) || !isUse(reserved) || !Number.isSafeInteger(reserved)
+    || !Number.isFinite(limit) || !isUse(used) || !isUse(reserved) || !Number.isInteger(reserved)
     || (refill === 'never') !== (period === null)
   ) {
     throw new TypeError('Unknown quota');
@@ -144,7 +151,7 @@ function readQuota(value: unknown, asked: string): ApiKeyQuota {
 }
 
 function isUse(value: unknown): value is number {
-  return Number.isFinite(value) && (value as number) >= 0;
+  return typeof value === 'number' && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 }
 
 function readPeriod(value: unknown): NonNullable<ApiKeyQuota['period']> {

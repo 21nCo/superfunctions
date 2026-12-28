@@ -232,6 +232,13 @@ describe('a quota decision that is missing', () => {
     expect(await post(secret)).toEqual({ status: 500, code: 'AUTHFN_INTERNAL_ERROR' });
   }
 
+  it.each<Partial<ApiKeyQuota>>([
+    { limit: -1 }, { limit: 0 }, { limit: 0.5 }, { limit: 2 ** 53 }, { used: 0.5 }, { used: Number.MAX_SAFE_INTEGER },
+    { reserved: Number.MAX_SAFE_INTEGER }, { refill: 'never', period: null }, { period: { start: NOVEMBER, end: null } }
+  ])('takes an answer at the edge of what BillFn can give: %j', async (change) => {
+    expect(await quotaOf(answering({ ...answer, ...change }), keyOf('test-owner'))).toEqual({ ...answer, ...change });
+  });
+
   it('fails when the store of BillFn fails', async () => {
     const env = billing();
     const { ada, issue, config, root } = await serve(createApiKeyQuotaAdmission({ billing: env.billfn, resource }));
@@ -269,6 +276,8 @@ describe('a quota decision that is missing', () => {
     ['a period left out', { ...answer, period: undefined }], ['a period without a rule', { ...answer, refill: 'never' }],
     ['a period without a start', { ...answer, period: { end: DECEMBER } }], ['a period without an end', { ...answer, period: { start: NOVEMBER } }],
     ['a period that ends at its start', { ...answer, period: { start: NOVEMBER, end: NOVEMBER } }],
+    ['an endless limit', { ...answer, limit: Infinity }], ['more use than can be counted', { ...answer, used: 2 ** 53 }],
+    ['use that is no number', { ...answer, used: Number.NaN }], ['endless holds', { ...answer, reserved: Infinity }],
     ['use below zero', { ...answer, used: -1 }], ['holds below zero', { ...answer, reserved: -1 }],
     ['more holds than can be counted', { ...answer, reserved: 2 ** 53 }],
     ['half a hold', { ...answer, reserved: 0.5 }],
