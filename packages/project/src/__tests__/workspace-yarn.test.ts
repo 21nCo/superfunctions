@@ -60,6 +60,21 @@ describe('Yarn metadata containment', () => {
     expect(read).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it('skips confined reads where the opened path cannot be verified', async () => {
+    await project({ 'package.json': '{}' });
+    const file = join(cwd, 'package.json');
+    const platform = process.platform;
+    vi.mocked(open).mockClear();
+    Object.defineProperty(process, 'platform', { value: 'freebsd' });
+    try {
+      await expect(readMetadataFile(file, { root: cwd })).resolves.toBeUndefined();
+      expect(open).not.toHaveBeenCalled();
+      await expect(readMetadataFile(file)).resolves.toBe('{}');
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+  });
 });
 
 // The expected results in this file are those of Yarn 4.12.0 and npm 10.9.9.
@@ -78,17 +93,18 @@ describe('Yarn catalogs', () => {
     ]);
   });
 
-  it.each<[string, string, string | undefined, string | undefined, string?]>([
+  it.each<[string, string, string | undefined, string | undefined, string?, string?]>([
     ['both catalogs', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^2.0.0'],
     ['the named default alone', 'catalogs: { default: { is-odd: ^2.0.0 } }\n', undefined, '^2.0.0'],
     ['a repeated key', 'catalog: { is-odd: ^3.0.0 }\ncatalog: { is-odd: ^2.0.0 }\n', '^2.0.0', undefined],
-    ['inline fallbacks', 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_VERSION-^2.0.0}" } }\n', '^3.0.0', '^2.0.0'],
+    ['conditional fallbacks', 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_VERSION-^2.0.0}" } }\n', undefined, undefined],
+    ['a Yarn environment file', 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\n', undefined, undefined, '.yarnrc.yml', 'PROJECT_TEST_VERSION=^4.0.0\n'],
     ['unresolved environment references', 'catalog: { is-odd: "${PATH}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_VERSION}" } }\n', undefined, undefined],
     ['an empty field', 'catalog:\n', undefined, undefined],
     ['an empty file', '# nothing set\n', undefined, undefined],
     ['both pnpm spellings', 'catalog: { is-odd: ^3.0.0 }\ncatalogs: { default: { is-odd: ^2.0.0 } }\n', '^3.0.0', '^3.0.0', 'pnpm-workspace.yaml'],
-  ])('resolves catalog: and catalog:default with %s', async (_case, yaml, unnamed, named, file = '.yarnrc.yml') => {
-    await project({ 'package.json': yarn, [file]: yaml });
+  ])('resolves catalog: and catalog:default with %s', async (_case, yaml, unnamed, named, file = '.yarnrc.yml', environment) => {
+    await project({ 'package.json': yarn, [file]: yaml, ...(environment ? { '.env.yarn': environment } : {}) });
     const { catalogs } = await readWorkspaces(cwd);
     expect(readDependencies({
       dependencies: { 'is-odd': 'catalog:' }, devDependencies: { 'is-odd': 'catalog:default' },
@@ -177,8 +193,12 @@ describe('workspaces of a Yarn member', () => {
     // An exclusion with a plain name also covers what is below, unless a pattern starts there.
     [['p/**', '!p/a'], ['p/fixtures', 'p/link', 'p/link/two', 'p/ui']],
     [['p/**', '!p/a*'], ['p/a/deep', 'p/fixtures', 'p/link', 'p/link/two', 'p/ui']],
+    [['p/**', '!p/{a,f*}'], ['p/link', 'p/link/two', 'p/ui']],
     [['*/a/*', '!p/a'], []],
     [['p/a/*', '!p/a'], ['p/a/deep']],
+    [['p/a/*', 'u*', '!p/a'], ['ui']],
+    [['p/a/*', 'ui', '!p/a'], ['p/a/deep', 'ui']],
+    [['p/**', 'p/a/*', '!p/a'], ['p/a/deep', 'p/fixtures', 'p/link', 'p/link/two', 'p/ui']],
     [['**/deep', '!p/a/'], ['p/a/deep']],
     [['bower_components/*', '**/x'], ['bower_components/x']],
   ])('matches %j in a member like Yarn', async (workspaces, expected) => {
@@ -208,19 +228,21 @@ describe('workspaces of a Yarn member', () => {
     });
   });
 
-  it('includes the globstar base and empty manifests, with case-sensitive wildcard matching', async () => {
+  it.each<[string[], string[]]>([
+    [['plugins/**'], ['plugins/bom', 'plugins/empty']],
+    [['plugins/**', 'plugins'], ['plugins', 'plugins/bom', 'plugins/empty']],
+    [['plugins/**', 'ui-*'], ['plugins', 'plugins/bom', 'plugins/empty', 'ui-good']],
+  ])('matches %j with empty manifests and case-sensitive wildcard matching', async (workspaces, expected) => {
     await project({
       'package.json': { ...yarn, workspaces: ['app'] },
-      'app/package.json': { workspaces: ['plugins/**', 'ui-*'] },
+      'app/package.json': { workspaces },
       'app/plugins/package.json': {},
       'app/plugins/empty/package.json': '',
       'app/plugins/bom/package.json': '\uFEFF',
       'app/ui-good/package.json': {},
       'app/UI-other/package.json': {},
     });
-    expect((await readWorkspaces(cwd)).directories).toEqual(members(
-      'app', 'app/plugins', 'app/plugins/bom', 'app/plugins/empty', 'app/ui-good',
-    ));
+    expect((await readWorkspaces(cwd)).directories).toEqual(members('app', ...expected.map((folder) => `app/${folder}`)));
   });
 
   it('ends at a symlink back to the member, but follows two links to one folder', async () => {

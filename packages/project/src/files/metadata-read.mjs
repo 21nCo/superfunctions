@@ -45,6 +45,8 @@ async function openedInsideRoot(handle, opened, root, file) {
  * @returns {Promise<string | undefined>}
  */
 export async function readMetadataFile(file, { root, prefixBytes } = {}) {
+  // Without descriptor-path validation or a symlink-safe open, skip confined reads.
+  if (root !== undefined && process.platform !== 'linux' && process.platform !== 'darwin') return undefined;
   const flags = constants.O_RDONLY | constants.O_NONBLOCK;
   let path;
   let handle;

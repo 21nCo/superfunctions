@@ -5,7 +5,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { Glob, hasMagic } from 'glob';
-import { Minimatch } from 'minimatch';
+import { braceExpand, Minimatch } from 'minimatch';
 import { parseDocument, YAMLParseError } from 'yaml';
 import { insideRoot, readMetadataFile } from './files/metadata-read.mjs';
 import { MAX_RESULT_CHARACTERS, SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
@@ -31,19 +31,13 @@ function entries(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value) : [];
 }
 
-/** @param {string} spec */
-function expandYarnCatalogSpec(spec) {
-  // Use fallbacks written in the project. Catalog lookups must not expose the host environment.
-  const expanded = spec.replace(/\\?\$\{\w+:?-([^}]*)\}/g, (expression, fallback) =>
-    expression.startsWith('\\') ? expression : fallback);
-  return expanded.includes('${') ? undefined : expanded;
-}
-
 /** @param {unknown} value @param {boolean} [yarn] @returns {Record<string, string>} */
 function catalog(value, yarn = false) {
   return Object.fromEntries(entries(value).flatMap(([name, spec]) => {
-    const resolved = typeof spec !== 'string' ? undefined : yarn ? expandYarnCatalogSpec(spec) : spec;
-    return resolved === undefined ? [] : [[name, resolved]];
+    // Yarn can supply values from its environment files or the invoking environment.
+    // This reader has no Yarn environment, so even a written fallback is conditional.
+    if (typeof spec !== 'string' || (yarn && spec.includes('${'))) return [];
+    return [[name, spec]];
   }));
 }
 
@@ -88,19 +82,61 @@ function followedDirectoryTraversal(insideBoundary) {
   return { fs, realDirectory };
 }
 
-/** The directory that the leading names of a pattern lead to.
+/** The starting directory for a dynamic pattern, or undefined for a literal lookup.
  * @param {string} root @param {import('glob').Glob<{}>['patterns'][number]} pattern */
-function startDirectory(root, pattern) {
+function yarnWalkStart(root, pattern) {
   let directory = root;
   /** @type {typeof pattern | null} */
   let current = pattern;
   for (let rest = current.rest(); rest; rest = current.rest()) {
     const name = current.pattern();
-    if (typeof name !== 'string') break;
+    if (typeof name !== 'string') return directory;
     directory = resolve(directory, name);
     current = rest;
   }
-  return directory;
+  return undefined;
+}
+
+/** @param {Glob<{}>} glob @param {string} root @param {(directory: string) => boolean} pruned */
+async function* yarnManifestPaths(glob, root, pruned) {
+  const patterns = glob.patterns.map((pattern) => ({
+    source: pattern.globString(),
+    start: yarnWalkStart(root, pattern),
+  }));
+  const mergedWalk = patterns.some(({ start }) => start === root);
+  /** @type {Map<string | undefined, string[]>} */
+  const groups = new Map();
+  for (const { source, start } of patterns) {
+    // A dynamic walk from the declaring directory absorbs the other local
+    // dynamic patterns. Literal lookups and walks in parent paths are separate.
+    const base = mergedWalk && start !== undefined && !source.startsWith('..') && insideRoot(root, start)
+      ? root : start;
+    const group = groups.get(base);
+    if (group) group.push(source);
+    else groups.set(base, [source]);
+  }
+  for (const [base, group] of groups) {
+    const walk = new Glob(group, {
+      ...glob.opts,
+      scurry: glob.scurry,
+      nobrace: true,
+      ignore: base === undefined ? undefined : {
+        childrenIgnored: (path) => path.fullpath() !== base && pruned(path.fullpath()),
+      },
+    });
+    for await (const file of walk) {
+      if (base !== undefined) {
+        const member = dirname(file);
+        // An isolated dynamic walk emits entries below its base. Glob may also
+        // reach a directory by name without consulting childrenIgnored.
+        if (member === base) continue;
+        let parent = member;
+        while (parent !== base && !pruned(parent) && parent !== dirname(parent)) parent = dirname(parent);
+        if (parent !== base) continue;
+      }
+      yield file;
+    }
+  }
 }
 
 /** @param {string} root @param {string[]} patterns @param {Manager} manager @param {DirectoryBoundary} [insideBoundary] */
@@ -139,10 +175,11 @@ async function workspaceDirectories(root, patterns, manager, insideBoundary) {
     .flatMap(({ normalized }) => normalized ? manifestPatterns(normalized) : []);
   // Compile manifest exclusions once. Glob's string ignores recompile expanded
   // patterns, which can reinterpret an escaped brace as an active brace.
-  const negative = excludes.flatMap(({ directory }) =>
-    manifestPatterns(directory).map((pattern) => ({
+  const negative = excludes.flatMap(({ directory }) => yarn ? braceExpand(directory) : [directory])
+    .flatMap((directory) => manifestPatterns(directory).map((pattern) => ({
       matcher: new Minimatch(pattern, {
         dot: true, nonegate: true, nocomment: true, optimizationLevel: 2, nocase: npm && npmIgnoresCase,
+        nobrace: yarn,
       }),
       // Yarn does not search below a directory that such an exclusion matches.
       prunes: yarn && !directory.endsWith('/')
@@ -164,28 +201,14 @@ async function workspaceDirectories(root, patterns, manager, insideBoundary) {
     nocase: yarn ? false : undefined,
     follow: !npm,
     fs: traversal?.fs,
-    ignore: yarn
-      ? { childrenIgnored: (path) => pruned(path.fullpath()) }
-      : ['**/node_modules/**', '**/bower_components/**'],
+    ignore: yarn ? undefined : ['**/node_modules/**', '**/bower_components/**'],
   });
-  // Yarn starts at the directory that the leading names of a pattern lead to, also inside an excluded one.
-  const starts = new Set(yarn ? glob.patterns.map((pattern) => startDirectory(root, pattern)) : []);
-  /** Glob does not ask about a directory that it reaches by name.
-   * @param {string} member */
-  const belowPruned = (member) => {
-    for (let directory = member; !starts.has(directory); directory = dirname(directory)) {
-      if (pruned(directory)) return true;
-      if (directory === dirname(directory)) break;
-    }
-    return false;
-  };
-  const files = await glob.walk();
+  const files = yarn ? yarnManifestPaths(glob, root, pruned) : await glob.walk();
   /** @type {Set<string>} */
   const members = new Set();
-  for (const file of files) {
+  for await (const file of files) {
     if (excluded(file)) continue;
     const member = resolve(dirname(file));
-    if (yarn && belowPruned(member)) continue;
     if (member !== root && (!traversal || await traversal.realDirectory(member))) members.add(member);
   }
   return [...members].sort();
