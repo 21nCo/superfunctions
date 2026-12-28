@@ -192,17 +192,15 @@ describe.each(SPELLINGS)('a database that finds an account by %s', (_name, lookA
     expect(env.asked).toHaveBeenCalledTimes(1);
   });
 
-  it('lists the events of an account behind newer ones of the look-alike', async () => {
+  it('lists no events for the look-alike with one read, however many the other account has', async () => {
     const env = await setup();
-    const list = (limit?: number, billfn = env.billfn) => billfn.services.events.list({ billingAccountId: idOf(OWNER), limit });
-    const own = await list(undefined, env.exact);
-    for (const id of ['event-one', 'event-two', 'event-three']) {
-      await env.database.create({
-        model: 'lifecycleEvents', data: { ...own[0], id, billingAccountId: idOf(lookAlike), createdAt: '2026-11-16T00:00:00.000Z' }, namespace
-      });
-    }
-    expect(own.length).toBeGreaterThan(2);
-    for (const limit of [1, 2, undefined]) expect(await list(limit)).toEqual(own.slice(0, limit));
+    expect((await env.rows()).lifecycleEvents.length).toBeGreaterThan(1);
+    const read = vi.spyOn(env.database, 'findMany');
+    const loose = env.server({ ...looseStore(env.database), findMany: (params: Parameters<Adapter['findMany']>[0]) => env.database.findMany({
+      ...params, where: [{ field: 'billingAccountId', operator: 'in', value: [idOf(OWNER), idOf(lookAlike)] }]
+    }) } as Adapter);
+    await expect(loose.services.events.list({ billingAccountId: idOf(lookAlike), limit: 1 })).resolves.toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('stores a provider event that names the look-alike account as unlinked', async () => {

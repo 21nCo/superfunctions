@@ -927,23 +927,14 @@ export function createLifecycleEvents(deps: LifecycleDeps) {
     if (billingAccountId) {
       where.push({ field: 'billingAccountId', operator: 'eq', value: billingAccountId });
     }
-    const limit = readLimit(input.limit);
-    const events: BillFnLifecycleEventRecord[] = [];
-    // Reads on only while rows of another spelling took places of this account's events.
-    for (let offset = 0; ; offset += limit) {
-      const rows = await deps.db.findMany<BillFnLifecycleEventRecord>({
-        model: EVENTS_TABLE,
-        where,
-        orderBy: [{ field: 'createdAt', direction: 'desc' }],
-        limit,
-        ...(offset ? { offset } : {}),
-        namespace: deps.namespace
-      });
-      events.push(...rows.filter((event) => !billingAccountId || isSameAccountId(billingAccountId, event.billingAccountId)));
-      if (rows.length < limit || events.length >= limit) {
-        return events.slice(0, limit);
-      }
-    }
+    const events = await deps.db.findMany<BillFnLifecycleEventRecord>({
+      model: EVENTS_TABLE,
+      where,
+      orderBy: [{ field: 'createdAt', direction: 'desc' }],
+      limit: readLimit(input.limit),
+      namespace: deps.namespace
+    });
+    return billingAccountId ? events.filter((event) => isSameAccountId(billingAccountId, event.billingAccountId)) : events;
   }
 
   function findEvent(id: string, db: Adapter = deps.db) {
