@@ -35,6 +35,7 @@ export function createMemoryStorage(options: MemoryStorageOptions = {}): MemoryS
   return {
     kind: "memory",
     durable: false,
+    rejectsDuplicateIds: true,
     async write(events) {
       // A larger batch would evict part of itself, so its receipt would claim events that are gone.
       if (events.length > maxEvents) {

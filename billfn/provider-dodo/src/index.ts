@@ -115,7 +115,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
   const prepareRefundBody = async (input: BillFnRefundChargeInput, paymentId: string): Promise<Record<string, unknown>> => {
     if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
       assertDodoRefundAmount(input.amount);
-      // BillFn records the amount in the currency of the subscription's current catalog price; Dodo refunds it in
+      // BillFn records the amount in the currency of the charge's catalog price; Dodo refunds it in
       // the currency the customer paid, so the two must be shown to be the same before any money moves.
       const payment = await getPayment(paymentId);
       const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
@@ -204,6 +204,13 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         subscriptionStatus: 'canceled',
         checkoutStatus: 'succeeded',
         providerChargeId: paymentId,
+        ...(isDodoPaymentPaid(payment)
+          ? {
+              paymentConfirmed: true,
+              // The refund or dispute need not carry the payment's metadata, so the account the payment names goes along.
+              billfnBillingAccountId: readMetadataString(payment, DODO_BILLING_ACCOUNT_METADATA_KEY)
+            }
+          : {}),
         autoRenew: false,
         raw: data
       },
@@ -500,7 +507,10 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
           assertDodoPaymentSession(sessionCheckoutId, response);
         }
         // Ownership matched the payment to the checkout's one-time price, so it is a one-time purchase.
-        return mapDodoPaymentState(response, 'one_time');
+        const state = mapDodoPaymentState(response, 'one_time');
+        // A payment the client named can belong to another checkout session; it then proves no payment of this one.
+        const ofThisCheckout = !providerCheckoutId || readString(response, ['checkout_session_id']) === providerCheckoutId;
+        return ofThisCheckout ? state : { ...state, paymentConfirmed: undefined };
       }
       // A Dodo subscription does not name its payment; the payment that started it is BillFn's refundable charge.
       const state = mapDodoSubscriptionState(response);
@@ -1297,6 +1307,11 @@ function readDodoChargeAmount(payment: Record<string, unknown>): number | undefi
   return readDodoPositiveAmount(payment.total_amount);
 }
 
+/** Whether Dodo names the payment succeeded with an amount above zero; a free payment proves no purchase. */
+function isDodoPaymentPaid(payment: Record<string, unknown>): boolean {
+  return readString(payment, ['status']) === 'succeeded' && readDodoChargeAmount(payment) !== undefined;
+}
+
 function readDodoPositiveAmount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
@@ -1489,6 +1504,7 @@ function mapDodoPaymentState(
     checkoutStatus: paid === 'active' ? 'succeeded' : paid,
     providerSubscriptionId: readDodoPaymentSubscriptionId(payload),
     providerChargeId: readString(payload, ['payment_id']),
+    ...(kind === 'one_time' && isDodoPaymentPaid(payload) ? { paymentConfirmed: true } : {}),
     autoRenew: false,
     raw: payload
   };

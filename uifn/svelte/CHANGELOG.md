@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.0.45
+## 0.0.47
 
 - Update dependency pins for the arrow-key focus and item id fixes in @uifn/core.
+
+## 0.0.46
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
+## 0.0.45
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
 
 ## 0.0.44
 

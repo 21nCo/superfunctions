@@ -47,6 +47,9 @@ export interface UIFnSelectionItem<TValue = unknown> {
   readonly group?: string;
 }
 
+/** What an update can carry beside new items that decides whether its value stands. */
+type SuppliedSelection = Pick<UIFnSelectionInputs, 'value' | 'syncSequence' | 'nullable'>;
+
 export type UIFnSelectionItemInput = string | number | UIFnSelectionItem;
 
 export interface UIFnSelectionItemAdapter<TItem> {
@@ -635,6 +638,65 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     }
   };
 
+  // The state for a value supplied in the same update as new items, when it stands as it is: not older than the last
+  // request, and either empty where that is allowed or naming an item of the list.
+  const suppliedSelection = (supplied: SuppliedSelection | undefined): Partial<UIFnSelectionState> | null => {
+    // Read after the app's filter and adapter ran for the new items, since they can make a request of their own.
+    const state = store.getQueuedState();
+    const sequence = supplied?.syncSequence ?? state.pendingSequence;
+    if (!controlled || supplied?.value === undefined || sequence < state.pendingSequence) return null;
+    const keys = normalizeSelectionValue(supplied.value, mode);
+    const nullable = supplied.nullable ?? state.nullable;
+    const stands = keys.length === 0
+      ? nullable
+      : keys.some((key) => items.some((item) => item.id === key));
+    return stands
+      ? { selectedKeys: keys, nullable, requestedValue: undefined, settledSequence: sequence, lastErrorCode: null, lastError: null }
+      : null;
+  };
+
+  // A supplied value that stands goes out together with the items, and the app is asked for no repair. Returns whether
+  // it did, so that update() does not sync it a second time.
+  const replaceItems = (nextItems: readonly TItem[], supplied?: SuppliedSelection): boolean => {
+    const state = store.getQueuedState();
+    // An editable combobox keeps its focus among the options its query shows, measured by its place in the list shown
+    // before, so removing the focused option moves focus to the next shown one.
+    const filtered = Boolean(config.editable && config.inputRole === 'combobox' && state.inputValue);
+    const previousOrder = filtered ? state.visibleItems : items.map((item) => item.id);
+    const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previousOrder.indexOf(state.focusedItem));
+    items = normalizeUIFnSelectionItems(nextItems, adapter);
+    const shown = filtered ? new Set(visibleKeys(items, state.inputValue, currentFilter(), state.locale)) : null;
+    const repairedFocus = reconcileCollectionKey(createListCollection({ items: shown ? items.filter((item) => shown.has(item.id)) : items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
+      previousKey: state.focusedItem,
+      previousIndex,
+    });
+    let repaired = validKeys(state.selectedKeys);
+    if (!state.nullable && repaired.length === 0 && enabledKeys().length > 0) repaired = Object.freeze([enabledKeys()[0]!]);
+    const selection = suppliedSelection(supplied);
+    if (selection) {
+      const queued = store.getQueuedState();
+      const focus = { focusedItem: repairedFocus, highlightedItem: repairedFocus };
+      const accepted = materialize({ ...queued, ...selection, ...focus });
+      if (torndown) return false;
+      // The app's filter ran once more for that state. A request it made is newer: it stays, and update() then syncs the
+      // value against it.
+      if (store.getQueuedState().pendingSequence !== queued.pendingSequence) {
+        patch(focus);
+        return false;
+      }
+      store.setState(accepted);
+      return true;
+    }
+    if (controlled && !equalKeys(repaired, state.selectedKeys)) {
+      const requested = selectionValue(repaired, mode);
+      patch({ focusedItem: repairedFocus, highlightedItem: repairedFocus, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
+      if (!torndown) inputs.onValueChange?.(requested);
+    } else {
+      patch({ selectedKeys: repaired, focusedItem: repairedFocus, highlightedItem: repairedFocus });
+    }
+    return false;
+  };
+
   // A controlled input shows what was typed until its owner answers, so the caret stays put. An owner that keeps its
   // value (rejecting the edit) never syncs, because adapters pass on changed inputs only: once the task ends without a
   // sync, the field goes back to the owner's value.
@@ -881,27 +943,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return moveHighlight(key, currentKey ?? null);
     },
     setItems(nextItems) {
-      const state = store.getQueuedState();
-      // An editable combobox keeps its focus among the options its query shows, measured by its place in the list shown
-      // before, so removing the focused option moves focus to the next shown one.
-      const filtered = Boolean(config.editable && config.inputRole === 'combobox' && state.inputValue);
-      const previousOrder = filtered ? state.visibleItems : items.map((item) => item.id);
-      const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previousOrder.indexOf(state.focusedItem));
-      items = normalizeUIFnSelectionItems(nextItems, adapter);
-      const shown = filtered ? new Set(visibleKeys(items, state.inputValue, currentFilter(), state.locale)) : null;
-      const repairedFocus = reconcileCollectionKey(createListCollection({ items: shown ? items.filter((item) => shown.has(item.id)) : items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
-        previousKey: state.focusedItem,
-        previousIndex,
-      });
-      let repaired = validKeys(state.selectedKeys);
-      if (!state.nullable && repaired.length === 0 && enabledKeys().length > 0) repaired = Object.freeze([enabledKeys()[0]!]);
-      if (controlled && !equalKeys(repaired, state.selectedKeys)) {
-        const requested = selectionValue(repaired, mode);
-        patch({ focusedItem: repairedFocus, highlightedItem: repairedFocus, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
-        if (!torndown) inputs.onValueChange?.(requested);
-      } else {
-        patch({ selectedKeys: repaired, focusedItem: repairedFocus, highlightedItem: repairedFocus });
-      }
+      replaceItems(nextItems);
     },
     setOptions(nextItems) {
       this.setItems(nextItems);
@@ -1485,8 +1527,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       // Each step publishes, and a subscriber can destroy the controller on any of them; the rest of the update then
       // stops, so no later step writes to or reports from a destroyed controller.
       const steps: (() => void)[] = [];
-      if (next.items !== undefined) steps.push(() => actions.setItems(next.items!));
-      if (next.value !== undefined) steps.push(() => actions.syncValue(next.value!, next.syncSequence));
+      let valueSettled = false;
+      if (next.items !== undefined) steps.push(() => { valueSettled = replaceItems(next.items!, next); });
+      if (next.value !== undefined) steps.push(() => { if (!valueSettled) actions.syncValue(next.value!, next.syncSequence); });
       if (next.checked !== undefined) steps.push(() => actions.syncChecked(next.checked!));
       if (next.pressed !== undefined) steps.push(() => actions.syncPressed(next.pressed!));
       if (next.open !== undefined) steps.push(() => actions.syncOpen(next.open!));
@@ -1500,7 +1543,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.disabled !== undefined ? { disabled: intrinsicDisabled || fieldsetDisabled } : {}),
         ...(next.readOnly !== undefined ? { readOnly: next.readOnly } : {}),
         ...(next.required !== undefined ? { required: next.required } : {}),
-        ...(next.nullable !== undefined ? { nullable: next.nullable } : {}),
+        // A settled value went out with its `nullable`; a second write would undo what a subscriber set in answer.
+        ...(next.nullable !== undefined && !valueSettled ? { nullable: next.nullable } : {}),
         ...(next.orientation !== undefined ? { orientation: next.orientation } : {}),
         ...(next.direction !== undefined ? { direction: next.direction } : {}),
         ...(next.locale !== undefined ? { locale: next.locale } : {}),

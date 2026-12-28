@@ -1,8 +1,18 @@
 # Changelog
 
-## 0.0.44
+## 0.0.46
 
 - Align the front door with the arrow-key focus and item id fixes in @uifn/core.
+
+## 0.0.45
+
+- Keep the UIfn front door, Core and Registry aligned for the React context menu viewport update.
+- Keep the UIfn front door, Core and Registry aligned for the composed Svelte form controls.
+
+## 0.0.44
+
+- Keep the UIfn front door, Core and Registry aligned at 0.0.44.
+- Run `@uifn/registry` 0.0.44, which keeps rollback of a failed project write inside the project and reports the paths it could not restore.
 
 ## 0.0.43
 
