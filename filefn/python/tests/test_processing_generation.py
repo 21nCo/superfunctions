@@ -1,15 +1,109 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 import pytest
-from test_processing import (
-    FakeDB,
-    RecordingSigningStorage,
-    _artifact_read_service,
-    _ctx,
-    _seed_file_and_artifact,
-)
+
+from filefn.server import FileFnConfig, create_event_emitter, create_file_fn
+from filefn.server.processing.service import ProcessingServiceConfig, create_processing_service
+
+SOURCE_OBJECT = "org_123/user_123/file_001/ver_001-a.png"
+CREATED_AT = "2026-01-01T00:00:00+00:00"
+
+
+# Doubles kept local (not imported from test_processing) so the copied tests
+# also run under the release verify's `pytest --import-mode=importlib -o pythonpath=`.
+class FakeDB:
+    """A read-only store of one private file of user_123, its version and one unmarked artifact row."""
+
+    def __init__(self) -> None:
+        stored = {"mimeType": "image/png", "size": 3, "createdAt": CREATED_AT}
+        file = {"fileId": "file_001", "currentVersionId": "ver_001", "ownerId": "user_123", "tenantId": "org_123"}
+        ids = {"fileId": "file_001", "versionId": "ver_001"}
+        self.tables: Dict[str, List[Dict[str, Any]]] = {
+            "files": [
+                {
+                    **stored,
+                    **file,
+                    "visibility": "private",
+                    "policy": "user-avatar",
+                    "name": "a.png",
+                    "metadata": {},
+                    "updatedAt": CREATED_AT,
+                }
+            ],
+            "fileVersions": [{**stored, **ids, "storageKey": SOURCE_OBJECT}],
+            "fileArtifacts": [
+                {
+                    **stored,
+                    **ids,
+                    "artifactId": "art_001",
+                    "kind": "thumbnail-small",
+                    "storageKey": f"{SOURCE_OBJECT}.thumb.png",
+                    "metadata": {},
+                }
+            ],
+        }
+
+    async def find_many(
+        self,
+        model: str,
+        where: Optional[List[Dict[str, Any]]] = None,
+        order_by: Optional[List[Dict[str, Any]]] = None,
+        limit: Optional[int] = None,
+        namespace: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        def matches(row: Dict[str, Any], clause: Dict[str, Any]) -> bool:
+            stored = row.get(clause["field"])
+            if clause["operator"] == "is_null":
+                return stored is None
+            assert clause["operator"] == "eq", "FakeDB supports only eq and is_null operators"
+            # As in SQL, eq never matches null.
+            return stored is not None and stored == clause["value"]
+
+        rows = [dict(row) for row in self.tables.get(model, []) if all(matches(row, clause) for clause in where or [])]
+        for order in reversed(order_by or []):
+            rows.sort(key=lambda row: str(row.get(order["field"])), reverse=order.get("direction") == "desc")
+        return rows[:limit]
+
+    async def find_one(
+        self, model: str, where: Optional[List[Dict[str, Any]]] = None, namespace: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        rows = await self.find_many(model, where, limit=1)
+        return rows[0] if rows else None
+
+
+class RecordingSigningStorage:
+    name = "fake"
+    capabilities = {"signedDownloadUrls": True}
+
+    def __init__(self) -> None:
+        self.sign_calls: List[str] = []
+
+    async def sign_download_url(self, key: str, expires_in_seconds: int, target: Optional[str] = None) -> Dict[str, Any]:
+        self.sign_calls.append(key)
+        return {"url": f"https://download.local/{key}", "headers": {}}
+
+
+def _artifact_read_service(db: FakeDB, storage: RecordingSigningStorage, standalone: bool) -> Any:
+    if not standalone:
+        return create_file_fn(FileFnConfig(db=db, storage=storage)).processing_service
+
+    async def owner_only(file: Any, ctx: Any) -> bool:
+        return file.ownerId == ctx.principalId
+
+    return create_processing_service(
+        ProcessingServiceConfig(
+            db=db,
+            storage=storage,
+            events=create_event_emitter(),
+            processors=[],
+            namespace="filefn",
+            enabled=True,
+            can_read_file=owner_only,
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -19,7 +113,6 @@ async def test_an_artifact_marked_for_another_generation_is_never_listed_or_sign
     # The TypeScript server marks its artifact rows. One left by a run for a
     # deleted file keeps the old mark when the same ids are imported again.
     db = FakeDB()
-    await _seed_file_and_artifact(db)
     if version_mark is not None:
         db.tables["files"] = [{**db.tables["files"][0], "generationId": version_mark}]
         db.tables["fileVersions"] = [{**db.tables["fileVersions"][0], "generationId": version_mark}]
@@ -40,7 +133,7 @@ async def test_an_artifact_marked_for_another_generation_is_never_listed_or_sign
     db.tables["fileArtifacts"] = [own, marked, *earlier, stale, *internal]
     storage = RecordingSigningStorage()
     service = _artifact_read_service(db, storage, standalone)
-    owner = _ctx("user_123")
+    owner = SimpleNamespace(principalId="user_123", tenantId="org_123", requestId="req_001")
 
     # This server's own rows have no mark and stay readable. A row of the
     # TypeScript server needs the mark of its version, or none when that has none.

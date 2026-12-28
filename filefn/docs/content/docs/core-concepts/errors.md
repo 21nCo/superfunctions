@@ -55,6 +55,7 @@ Every error response from filefn follows the same envelope:
 | `FILEFN_SHARE_NOT_FOUND` | 404 | The share token doesn't match any row. |
 | `FILEFN_PERMISSION_NOT_FOUND` | 404 | Permission grant id doesn't exist. |
 | `FILEFN_PROCESSING_ENQUEUE_FAILED` | 503 | The processing queue / inline runner refused. |
+| `FILEFN_PROCESSING_NOT_AUTHORIZED` | 409 | A host's processing service triggered a file FileFn did not authorize in that request. |
 | `FILEFN_INVALID_RENDER_INTENT` | 400 | `intent` query param isn't `thumbnail` / `preview` / `full` / `download`. |
 | `FILEFN_SESSION_TOKEN_REQUIRED` | 401 | A protected upload route was called without `x-upload-session-token`. |
 | `FILEFN_SESSION_TOKEN_INVALID` | 403 | The provided session token doesn't match the session's stored hash. |
