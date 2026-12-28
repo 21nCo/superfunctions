@@ -354,7 +354,7 @@ So a backend says with its status whether a request counts: one that finds out h
 | The last request with this API key and operation key | This request |
 | --- | --- |
 | None, or its usage was given back or its hold expired | is a new attempt |
-| Is still being worked on, or its client left and the hold has not expired | 409 `AUTHFN_CONFLICT`, `details.state` is `active` |
+| Still holds its units, because it is being worked on, its client left or settling failed | 409 `AUTHFN_CONFLICT`, `details.state` is `active` |
 | Was counted | 409 `AUTHFN_CONFLICT`, `details.state` is `committed` |
 
 - **A repeat does not get the first answer again.** The gateway stores no answers, and the backend does not get the request.
