@@ -10,9 +10,9 @@ import type { DFQLMutation } from "./mutation/dfql.js";
 import type { SequenceStore } from "./sync/sequence-store.js";
 import {
   executeMutation,
-  searchRevisionPolicy,
-  tryUpdateSearchIndex,
+  settleSearchIndex,
   updatesSearchIndex,
+  type SearchTarget,
 } from "./mutation/execute.js";
 import { commitEventsWriteMayDelete } from "./mutation/relations.js";
 import { executeQuery } from "./query/execute.js";
@@ -235,20 +235,18 @@ export async function executeTransaction(
     }
   };
 
-  const searchTargets = new Map<string, DFQLMutation>();
+  const searchTargets = new Map<string, SearchTarget>();
+  const addSearchTarget = (target: SearchTarget) => {
+    const key = JSON.stringify([target.resource, target.id]);
+    const raised = target.raised && searchTargets.get(key)?.raised !== false;
+    searchTargets.set(key, { ...target, raised });
+  };
   // A failed step may already have stored a write on a nontransactional
-  // adapter. Use the targets reported by execution, even for those failures.
+  // adapter. Use the records reported by execution, even for those failures.
   const updateSearchAfterSettlement = async () => {
     if (!searchProvider) return;
-    for (const mutation of searchTargets.values()) {
-      // Revisions order deliveries even when the API does not issue them.
-      const { versioned, includeRevisionField } = searchRevisionPolicy(
-        schema, mutation.resource, { useInternalRevisions: true },
-      );
-      // An empty snapshot makes the update read the committed row and revision.
-      await tryUpdateSearchIndex(
-        searchProvider, mutation, db, namespace, versioned ? {} : undefined, includeRevisionField, logger, multiRegionRuntime, true,
-      );
+    for (const target of searchTargets.values()) {
+      await settleSearchIndex(searchProvider, target, schema, db, namespace, logger, multiRegionRuntime);
     }
   };
 
@@ -309,9 +307,7 @@ export async function executeTransaction(
           : undefined,
         prequeuedUnshareTasks.get(mutation),
         kvReadIds !== undefined,
-        searchProvider && updatesSearchIndex(mutation)
-          ? () => { searchTargets.set(JSON.stringify([mutation.resource, mutation.id]), mutation); }
-          : undefined,
+        searchProvider && updatesSearchIndex(mutation) ? addSearchTarget : undefined,
       );
       // Expose the first error as a top-level `.error` property so that
       // transact callers can access result.results[i].error.code directly

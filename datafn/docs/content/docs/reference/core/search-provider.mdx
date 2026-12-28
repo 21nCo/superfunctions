@@ -91,7 +91,11 @@ With server revisions enabled, use the revision in `revisions[id]` to order writ
 
 Search refreshes for legacy records with no stored revision use revision `0`.
 
-With server revisions disabled, DataFn omits the `revisions` map and adds no server `revision` field to records. An application field named `revision` still carries its stored value.
+With server revisions disabled, updates after a single mutation omit the `revisions` map. Updates after a `transact` request still carry the stored revision in `revisions[id]`. DataFn adds no server `revision` field to records in either case. An application field named `revision` still carries its stored value.
+
+An update without a revision applies in arrival order and keeps the latest revision you have stored. With or without server revisions, DataFn also omits the revision after a `transact` step that stored a record but could not raise its revision.
+
+After each `transact` update, DataFn reads the record's stored state again. If a newer state was committed meanwhile, it sends that state, up to three more times. If the record is still changing then, DataFn logs a warning that names it, and search can stay behind until the next edit of that record.
 
 Use `createMemorySearchProvider()` from `@datafn/server/testing` to exercise revision ordering in tests. It uses `revisions[id]` to reject older or duplicate writes and retains delete revisions for the life of the provider instance.
 
