@@ -1,18 +1,22 @@
 // The child process behind readWorkspaces. It parses, compiles and walks what an untrusted project
 // declares; the caller kills it at a deadline. It is JavaScript so that Node can start it from src and dist.
+import { once } from 'node:events';
 import { readdir, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { Glob } from 'glob';
 import { Minimatch } from 'minimatch';
-import { parseDocument } from 'yaml';
+import { parseDocument, YAMLParseError } from 'yaml';
 import { MAX_RESULT_CHARACTERS, SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
 /** @typedef {import('./workspaces.js').Workspaces} Workspaces */
-/** @typedef {{ root: string, yaml?: string, json?: string, deadlineMs: number }} ScanInput */
+/** @typedef {{ root: string, yaml?: string, json?: string, yarnrc?: string, deadlineMs: number }} ScanInput */
+/** @typedef {'npm' | 'pnpm' | 'yarn'} Manager */
 
 const npmManifests = ['package.json'];
 const pnpmManifests = ['package.json', 'package.json5', 'package.yaml'];
+// On these platforms npm's glob ignores case, also in exclusions. Yarn and pnpm match case everywhere.
+const npmIgnoresCase = process.platform === 'darwin' || process.platform === 'win32';
 
 /** @param {unknown} value @returns {string[]} */
 function strings(value) {
@@ -68,8 +72,9 @@ function pnpmDirectoryTraversal() {
   return { fs, realDirectory };
 }
 
-/** @param {string} root @param {string[]} patterns @param {boolean} pnpm */
-async function workspaceDirectories(root, patterns, pnpm) {
+/** @param {string} root @param {string[]} patterns @param {Manager} manager */
+async function workspaceDirectories(root, patterns, manager) {
+  const pnpm = manager === 'pnpm';
   /** @type {{ directory: string, normalized: string }[]} */
   const includes = [];
   /** @type {{ directory: string, declaration?: Minimatch }[]} */
@@ -103,7 +108,9 @@ async function workspaceDirectories(root, patterns, pnpm) {
   // patterns, which can reinterpret an escaped brace as an active brace.
   const negative = excludes.flatMap(({ directory }) =>
     manifestPatterns(directory).map((pattern) =>
-      new Minimatch(pattern, { dot: true, nonegate: true, nocomment: true, optimizationLevel: 2 })));
+      new Minimatch(pattern, {
+        dot: true, nonegate: true, nocomment: true, optimizationLevel: 2, nocase: manager === 'npm' && npmIgnoresCase,
+      })));
   const traversal = pnpm ? pnpmDirectoryTraversal() : undefined;
   const files = await new Glob(positive, {
     cwd: root,
@@ -124,34 +131,119 @@ async function workspaceDirectories(root, patterns, pnpm) {
   return [...members].sort();
 }
 
+/** @param {string} source @param {import('yaml').ParseOptions & import('yaml').DocumentOptions} [options] */
+function parseYaml(source, options) {
+  // Keep plain YAML scalars like 1.0 intact when they are used as dependency specs, but read null as null.
+  const document = parseDocument(source, {
+    schema: 'failsafe', customTags: ['null'], merge: true, logLevel: 'error', ...options,
+  });
+  if (document.errors.length) throw document.errors[0];
+  return document.toJS({ maxAliasCount: -1 });
+}
+
 /** @param {string} source */
 function parsePnpmManifest(source) {
   try {
-    // Keep plain YAML scalars like 1.0 intact when they are used as dependency specs, but read null as null.
-    const document = parseDocument(source, { schema: 'failsafe', customTags: ['null'], merge: true, logLevel: 'error' });
-    if (document.errors.length) throw document.errors[0];
-    return document.toJS({ maxAliasCount: -1 });
+    return parseYaml(source);
   } catch (cause) {
     throw new Error('Cannot parse pnpm-workspace.yaml', { cause });
   }
 }
 
-/** @param {ScanInput} input @returns {Promise<Workspaces>} */
-async function scan({ root, yaml, json }) {
-  let patterns;
+/** @param {string} source */
+function parseYarnrc(source) {
+  try {
+    // Yarn lets a repeated key replace the earlier one.
+    return parseYaml(source, { uniqueKeys: false });
+  } catch (error) {
+    // The file can hold registry tokens, and the parser's message quotes the source.
+    const line = error instanceof YAMLParseError ? error.linePos?.[0].line : undefined;
+    throw new Error(`Cannot parse .yarnrc.yml${line ? ` at line ${line}` : ''}`);
+  }
+}
+
+/** @param {{ catalog?: unknown, catalogs?: unknown } | null | undefined} manifest */
+function readCatalogs(manifest) {
   /** @type {Workspaces['catalogs']} */
-  let catalogs = {};
+  const catalogs = Object.fromEntries(entries(manifest?.catalogs).map(([name, value]) => [name, catalog(value)]));
+  if (manifest?.catalog != null) catalogs.default = catalog(manifest.catalog);
+  return catalogs;
+}
+
+/** @param {string} source */
+function parsePackageJson(source) {
+  const manifest = JSON.parse(source.replace(/^\uFEFF/, ''));
+  const declared = manifest?.workspaces;
+  return {
+    packageManager: manifest?.packageManager,
+    patterns: strings(Array.isArray(declared) ? declared : declared?.packages),
+  };
+}
+
+/** Yarn 1 reads neither catalogs nor the workspaces of a member, but hands over to a release in `.yarnrc.yml`.
+ * @param {unknown} packageManager @param {string | undefined} yarnrc */
+function usesModernYarn(packageManager, yarnrc) {
+  if (typeof packageManager !== 'string') return yarnrc !== undefined;
+  return packageManager.startsWith('yarn@') && (yarnrc !== undefined || !/^yarn@[01]\./.test(packageManager));
+}
+
+/** The caller owns the one reader with limits on file type and size.
+ * @param {string} file @returns {Promise<string>} */
+async function readFromCaller(file) {
+  process.send?.({ read: file });
+  const [{ source }] = await once(process, 'message');
+  return source ?? '{}';
+}
+
+/** @param {string} directory */
+async function memberPatterns(directory) {
+  const file = join(directory, 'package.json');
+  const source = await readFromCaller(file);
+  try {
+    return parsePackageJson(source).patterns;
+  } catch (cause) {
+    throw new Error(`Cannot parse ${file}`, { cause });
+  }
+}
+
+/** Yarn also reads the workspaces that each member declares, relative to that member.
+ * @param {string} root @param {string[]} rootPatterns */
+async function yarnWorkspaceDirectories(root, rootPatterns) {
+  // Each directory maps to its real path and those of the members that led to it, so that a symlink cycle ends.
+  const found = new Map([[root, [await realpath(root)]]]);
+  // The loop also visits the members that it adds.
+  for (const [directory, ancestors] of found) {
+    const patterns = directory === root ? rootPatterns : await memberPatterns(directory);
+    if (!patterns.length) continue;
+    for (const member of await workspaceDirectories(directory, patterns, 'yarn')) {
+      if (found.has(member)) continue;
+      const physical = await realpath(member);
+      if (!ancestors.includes(physical)) found.set(member, [...ancestors, physical]);
+    }
+  }
+  found.delete(root);
+  return [...found.keys()].sort();
+}
+
+/** @param {ScanInput} input @returns {Promise<Workspaces>} */
+async function readDeclaration({ root, yaml, json, yarnrc }) {
   if (yaml !== undefined) {
     // Like pnpm, treat a null field as absent, and absent packages as the root alone.
     const manifest = parsePnpmManifest(yaml);
-    patterns = manifest?.packages == null ? ['.'] : strings(manifest.packages);
-    catalogs = Object.fromEntries(entries(manifest?.catalogs).map(([name, value]) => [name, catalog(value)]));
-    if (manifest?.catalog != null) catalogs.default = catalog(manifest.catalog);
-  } else {
-    const declared = json === undefined ? undefined : JSON.parse(json)?.workspaces;
-    patterns = strings(Array.isArray(declared) ? declared : declared?.packages);
+    const patterns = manifest?.packages == null ? ['.'] : strings(manifest.packages);
+    return { patterns, directories: await workspaceDirectories(root, patterns, 'pnpm'), catalogs: readCatalogs(manifest) };
   }
-  const workspaces = { patterns, directories: await workspaceDirectories(root, patterns, yaml !== undefined), catalogs };
+  const { packageManager, patterns } = parsePackageJson(json ?? '{}');
+  if (!usesModernYarn(packageManager, yarnrc)) {
+    return { patterns, directories: await workspaceDirectories(root, patterns, 'npm'), catalogs: {} };
+  }
+  const catalogs = yarnrc === undefined ? {} : readCatalogs(parseYarnrc(yarnrc));
+  return { patterns, directories: await yarnWorkspaceDirectories(root, patterns), catalogs };
+}
+
+/** @param {ScanInput} input @returns {Promise<Workspaces>} */
+async function scan(input) {
+  const workspaces = await readDeclaration(input);
   let size = 0;
   // Stop at the limit: the whole text can be longer than the longest string.
   JSON.stringify(workspaces, (key, value) => {
@@ -163,7 +255,8 @@ async function scan({ root, yaml, json }) {
 }
 
 // The listener also keeps this process alive until the caller has the result and kills it.
-process.on('message', async (/** @type {ScanInput} */ input) => {
+process.on('message', async (/** @type {ScanInput | { source?: string }} */ input) => {
+  if (!('root' in input)) return; // An answer to readFromCaller.
   // Without its parent nobody kills this process, and this thread can be too busy to notice.
   new Worker("setTimeout(() => process.kill(process.pid, 'SIGKILL'), require('node:worker_threads').workerData)",
     { eval: true, workerData: input.deadlineMs }).unref();

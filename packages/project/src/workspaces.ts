@@ -27,6 +27,7 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
   const root = resolve(cwd);
   const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'));
   const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json')) : undefined;
+  const yarnrc = json === undefined ? undefined : await readMetadataFile(join(root, '.yarnrc.yml'));
 
   // The declaration comes from the project, and glob, minimatch and yaml can run for ever on a hostile one.
   // Killing a process covers every such input. A worker thread does not: at its memory limit, V8 can abort
@@ -42,11 +43,14 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
       const exceeded = () => reject(new Error(SCAN_LIMIT_MESSAGE));
       timer = setTimeout(exceeded, deadlineMs);
       child.on('error', reject);
-      child.once('message', (result: { workspaces: Workspaces } | { error: Error }) =>
-        'error' in result ? reject(result.error) : resolveScan(result.workspaces));
+      child.on('message', (message: { workspaces: Workspaces } | { error: Error } | { read: string }) => {
+        if ('error' in message) reject(message.error);
+        else if ('workspaces' in message) resolveScan(message.workspaces);
+        else readMetadataFile(message.read).then((source) => child.send({ source })).catch(reject);
+      });
       // Node exits with 1 when the script cannot load. V8 aborts at the memory limit.
       child.once('exit', (code) => code === 1 ? reject(new Error('Workspace discovery could not start')) : exceeded());
-      if (child.pid !== undefined) child.send({ root, yaml, json, deadlineMs });
+      if (child.pid !== undefined) child.send({ root, yaml, json, yarnrc, deadlineMs });
     });
   } finally {
     clearTimeout(timer);
