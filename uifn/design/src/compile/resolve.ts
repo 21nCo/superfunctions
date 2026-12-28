@@ -13,6 +13,10 @@ export interface ResolvedPart {
   exportName: string;
   props: [name: string, value: DesignProp][];
   children: ResolvedNode[];
+  /** The part moves out of the component around it when it mounts. */
+  leaves?: boolean;
+  /** What a select draws from its props. */
+  labels?: SelectLabels;
 }
 
 export interface ResolvedAlternatives {
@@ -46,11 +50,20 @@ const POPUP_PARTS = new Set([
   'MenuPositioner', 'PopoverPositioner', 'SelectPositioner', 'TooltipPositioner', 'TourPortal', 'TourPositioner',
 ]);
 
+/** The slot that opens a picker's popup. The popup leaves the picker only when this slot is rendered with the content. */
+const PICKER_OPENERS: Record<string, string> = {
+  autocomplete: 'input', 'color-picker': 'trigger', combobox: 'trigger', 'date-picker': 'trigger',
+};
+
+interface SelectLabels {
+  valueText: string;
+  native: unknown[];
+}
+
 const notBlank = (value: unknown) => typeof value === 'string' && value.trim() !== '';
 
 /** The item labels a select draws in its value text and native parts when they have no nodes. */
-function selectLabels(props: ResolvedPart['props']): { selected: unknown[]; all: unknown[] } {
-  const { items, value, defaultValue } = Object.fromEntries(props) as Record<string, unknown>;
+function selectLabels({ items, value, defaultValue, multiple }: Record<string, unknown>): SelectLabels {
   const options = (Array.isArray(items) ? items : []).map((item) => {
     const { id, value: own, label, textValue, disabled } = typeof item === 'object' && item !== null ? item : { value: item } as Record<string, unknown>;
     const key = id ?? own;
@@ -58,24 +71,25 @@ function selectLabels(props: ResolvedPart['props']): { selected: unknown[]; all:
   });
   const enabled = options.filter(({ disabled }) => !disabled);
   // Only a controlled select keeps a value that no enabled item has. Without a selection it starts on the first enabled item.
-  let selected = [(value === undefined ? defaultValue : value) ?? []].flat();
+  let selected = [...new Set([(value === undefined ? defaultValue : value) ?? []].flat())];
+  if (multiple !== true) selected = selected.slice(0, 1);
   if (value === undefined) selected = selected.filter((key) => enabled.some((option) => option.key === key));
   if (selected.length === 0) selected = enabled.slice(0, 1).map(({ key }) => key);
   return {
-    selected: selected.map((key) => options.find((option) => option.key === key)?.text ?? key),
-    all: options.map(({ label }) => label),
+    valueText: selected.map((key) => options.find((option) => option.key === key)?.text ?? key).join(', '),
+    native: options.map(({ label }) => label),
   };
 }
 
 /** Whether nodes show text whichever alternatives are selected. */
-function hasText(nodes: readonly ResolvedNode[], labels?: ReturnType<typeof selectLabels>): boolean {
+function hasText(nodes: readonly ResolvedNode[], labels?: SelectLabels): boolean {
   return nodes.some((node) => {
     if (node.kind === 'text') return notBlank(node.text);
     if (node.kind === 'alternatives') return node.alternatives.every((alternative) => hasText(alternative.nodes));
-    if (POPUP_PARTS.has(node.exportName)) return false;
-    if (node.children.length === 0 && node.exportName === 'SelectValueText') return labels?.selected.some(notBlank) ?? false;
-    if (node.children.length === 0 && node.exportName === 'SelectNative') return labels?.all.some(notBlank) ?? false;
-    return hasText(node.children, node.exportName === 'SelectRoot' ? selectLabels(node.props) : labels);
+    if (node.leaves || POPUP_PARTS.has(node.exportName)) return false;
+    if (node.children.length === 0 && node.exportName === 'SelectValueText') return notBlank(labels?.valueText);
+    if (node.children.length === 0 && node.exportName === 'SelectNative') return labels?.native.some(notBlank) ?? false;
+    return hasText(node.children, node.labels ?? labels);
   });
 }
 
@@ -177,6 +191,9 @@ export function resolveDesign(
     if (TITLED_OVERLAYS.has(primitive.id) && rendersContent && !hasText(contents.get('title') ?? [])) {
       report(`${path}/slots/title`, 'An overlay with content needs a title that is not blank, because it takes its accessible name from the title.');
     }
+    const opener = PICKER_OPENERS[primitive.id];
+    const popup = parts.get('positioner');
+    if (popup && parents.has(opener) && parents.has('content')) popup.leaves = true;
     // A slot map has no order of its own, so nested parts follow the catalog's anatomy.
     for (const { name } of primitive.slots) {
       const parent = parents.get(name);
@@ -184,6 +201,10 @@ export function resolveDesign(
     }
     const part = parts.get(root.name)!;
     part.props = resolveProps(node, primitive, `${path}/props`);
+    if (primitive.id === 'select') {
+      part.labels = selectLabels(Object.fromEntries(part.props
+        .map(([name, value]) => [name, isTokenReference(value) ? themeTokens.get(value.$token) : value])));
+    }
     return [part];
   }
 
