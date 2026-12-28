@@ -48,7 +48,6 @@
   const fallback = $derived(nullable ? null : enabled[0] ?? null);
   const initial = $derived(defaultValue != null && enabled.includes(defaultValue) ? defaultValue : fallback);
   const selected = $derived(value === null && nullable ? null : value ?? initial);
-  const tabStop = $derived(selected !== null && enabled.includes(selected) ? selected : enabled[0]);
   let field = $state<HTMLElement | SVGElement | null>();
 
   $effect.pre(() => {
@@ -74,21 +73,6 @@
     owner.addEventListener('reset', reset);
     return () => owner.removeEventListener('reset', reset);
   });
-
-  function navigate(event: KeyboardEvent, current: string, { actions, bridge }: Payload): void {
-    if (event.defaultPrevented || disabled || event.altKey || event.ctrlKey || event.metaKey) return;
-    let key = event.key;
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key)) return;
-    event.preventDefault();
-    // The controller skips disabled choices and wraps. A radio group selects as focus moves.
-    if (key === 'ArrowUp') key = 'ArrowLeft';
-    if (key === 'ArrowDown') key = 'ArrowRight';
-    if (typeof actions.handleKeyDown !== 'function' || typeof actions.select !== 'function') return;
-    const next = actions.handleKeyDown(key, current);
-    if (next == null) return;
-    bridge.getElement('item', next)?.focus();
-    actions.select(next, 'keyboard');
-  }
 </script>
 
 <SegmentGroup.Root
@@ -105,8 +89,6 @@
         <SegmentGroup.Item
           {...recipe} value={entry.value}
           aria-label={iconOnly ? entry.label : undefined}
-          tabindex={!disabled && entry.value === tabStop ? 0 : -1}
-          onkeydown={(event: KeyboardEvent) => navigate(event, entry.value, payload)}
         >
           {#if item}
             {@render item(entry)}
