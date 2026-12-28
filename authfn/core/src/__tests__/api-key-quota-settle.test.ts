@@ -181,13 +181,14 @@ describe('settling', () => {
       name: 'test-tenant-root', rootScope: { type: 'tenant', userId: ada.id, externalIdentity: 'ORG_ONE' }
     });
     const outside = (await authenticateRootApiKey(config, secret, { now }))!;
-    // A database that compares without case, and an adapter that fails for a stored date it cannot read when it decodes the row.
+    // A database that compares without case, and a row that cannot be decoded in any column but the three that decide the scope.
+    const readable = ['id', 'userId', 'externalIdentity'];
     const database = new Proxy(config.database, {
       get: (target, property) => property !== 'findOne' ? Reflect.get(target, property)
         : async (params: { select?: string[]; where: { field: string }[] }) => {
           const where = params.where.filter(({ field }) => field !== 'externalIdentity');
           const row = await target.findOne<{ id: string }>({ ...params, where } as never);
-          if (row?.id === held.keyId && params.select?.includes('expiresAt')) throw new TypeError('Invalid date');
+          if (row?.id === held.keyId && !params.select?.every((field) => readable.includes(field))) throw new TypeError('Invalid value');
           return row;
         }
     });

@@ -736,13 +736,24 @@ function readRateLimitRow(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
   /** For the read after a write, which is of a covered key. */
-  more = ['revokedAt'],
+  more = ['revokedAt']
+): Promise<AuthFnApiKeyRecord | null> {
+  return readApiKeyColumns(config, keyId, [...SCOPE_COLUMNS, 'secretHash', 'rateLimit', 'rateLimitWindowSeconds', ...more]);
+}
+
+/** All that decides whether a tenant's root key reaches a key. */
+const SCOPE_COLUMNS = ['id', 'userId', 'externalIdentity'];
+
+function readApiKeyColumns(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  keyId: string,
+  select: string[],
   within: ReturnType<typeof filterOfRootScope> = []
 ): Promise<AuthFnApiKeyRecord | null> {
   return keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [{ field: 'id', operator: 'eq', value: keyId }, ...within],
-    select: ['id', 'userId', 'externalIdentity', 'secretHash', 'rateLimit', 'rateLimitWindowSeconds', ...more],
+    select,
     namespace: namespace(config)
   }), 'The API key could not be read');
 }
@@ -1106,11 +1117,11 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
 ): Promise<Code | 'not_found'> {
   if (!isStorableText(keyId)) return 'not_found';
   const isCovered = (key: AuthFnApiKeyRecord | null): key is AuthFnApiKeyRecord =>
-    key !== null && key.id === keyId && readApiKeyRole(key) !== 'root' && coversApiKey(rootScope, key);
-  // Only what decides the scope: decoding the expiry of a foreign row could fail, and show that it exists.
-  if (!isCovered(await readRateLimitRow(config, keyId, []))) return 'not_found';
-  const record = await readRateLimitRow(config, keyId, ['expiresAt'], filterOfRootScope(rootScope));
-  if (!isCovered(record)) return 'not_found';
+    key !== null && key.id === keyId && coversApiKey(rootScope, key);
+  // Only what decides the scope: decoding the rest of a foreign row could fail, and show that it exists.
+  if (!isCovered(await readApiKeyColumns(config, keyId, SCOPE_COLUMNS))) return 'not_found';
+  const record = await readApiKeyColumns(config, keyId, [...SCOPE_COLUMNS, 'secretHash', 'expiresAt'], filterOfRootScope(rootScope));
+  if (!isCovered(record) || readApiKeyRole(record) === 'root') return 'not_found';
   const failed = 'The API key usage could not be settled';
   const held = await askInTime(() => openUsageHandle(record, reservationId), failed);
   if (held === null) return 'not_found';
