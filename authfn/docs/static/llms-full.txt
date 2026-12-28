@@ -5900,7 +5900,7 @@ Over HTTP it is the field `operationKey` next to `secret`. It has 1 to 256 visib
 | Still holds its units | is refused: `operation_repeated` with `state: 'active'` |
 | Was committed | is refused: `operation_repeated` with `state: 'committed'` |
 
-- **A repeat is never `allowed`**, because the same operation key would then give a client any number of requests for one charge. It gets no reservation, so it cannot end that of the first request. To give the client its result again, store the result yourself under the operation key.
+- **A repeat is never `allowed`**, because the same operation key would then give a client any number of requests for one charge. It gets no reservation, so it cannot end that of the first request. To give the client its result again, store the result yourself under the ID of the key together with the operation key: clients with different keys can choose the same operation key.
 - **The state is about the units, not the work.** `active` can also mean that the first request failed after its units were held; the operation can be tried again when the hold has expired. An attempt after an expired hold can follow work that was done but not committed.
 - **It names an operation of one key.** Another key, also the one that [replaces it](#rotating-a-key), owner, `externalIdentity`, payer or resource makes it another operation.
 - **It chooses nothing else.** Your `resource`, `subject` and `units` functions do not get it, and an admission step gets only a hash of it. When `units` returns another number for a repeat of an operation that is held or counted, the check fails with `AUTHFN_INTERNAL_ERROR`.

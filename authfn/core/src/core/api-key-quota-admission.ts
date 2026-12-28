@@ -145,8 +145,7 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     if (!Number.isInteger(amount) || (amount as number) < 1 || (amount as number) > MAX_UNITS) {
       throw new TypeError('The units of an API key request must be a whole number from 1 to 2^31 - 1');
     }
-    // The check has failed by now, so it must not hold units.
-    if (performance.now() - start >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('The check took too long');
+    assertInTime(start);
     // Taken before the call, so that BillFn's own expiry is not earlier on the same clock.
     const expiresAt = new Date(Date.now() + holdSeconds * 1_000).toISOString();
     const { keyId, userId, externalIdentity } = check.key;
@@ -167,8 +166,10 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     throw new Error('The reservation ended during the check');
   };
   const settle: ApiKeyAdmission['settle'] = async (action, key, reservationId) => {
+    const start = performance.now();
     const payer = await findPayer(rules, copyKey(key));
     if (!payer) return 'not_found';
+    assertInTime(start);
     try {
       const answer: unknown = await ask[action === 'commit' ? 'commitUsage' : 'releaseUsage'](reservationId, payer);
       if (answer !== undefined) throw new TypeError('Unknown settlement');
@@ -183,6 +184,11 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     }
   };
   return Object.assign(admit, { settle });
+}
+
+/** Before BillFn is asked: a check or settlement that has failed for its time by now must not hold, count or free units. */
+function assertInTime(start: number): void {
+  if (performance.now() - start >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('The check took too long');
 }
 
 const STATES = ['active', 'committed', 'released', 'expired', 'denied'] as const;

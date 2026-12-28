@@ -287,6 +287,31 @@ describe('settling', () => {
     await failed;
   });
 
+  it.each(['commit', 'cancel'] as const)('does not ask BillFn for a %s that failed while the payer was looked up', async (action) => {
+    let slow = false;
+    let found = () => {};
+    let asked = () => {};
+    const waiting = new Promise<void>((resolve) => { asked = resolve; });
+    const context = await quotaServer({
+      resource: async () => {
+        if (slow) { asked(); await new Promise<void>((resolve) => { found = resolve; }); }
+        return resource;
+      }
+    });
+    const { ask, env, usage } = context;
+    const held = heldOf(await ask());
+    slow = true;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const failed = expect(context[action](held)).rejects.toMatchObject(SETTLE_ERROR);
+    await waiting;
+    await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
+    await failed;
+    found();
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(await usage()).toEqual({ used: 0, reserved: 1 });
+    expect(await env.holds()).toEqual(['active']);
+  });
+
   it.each([['no step', undefined], ['a step without settle', async () => ({ code: 'admitted' as const })]])(
     'is a configuration error with %s', async (_name, apiKeyAdmission) => {
       const { ask, config, root } = await quotaServer();
