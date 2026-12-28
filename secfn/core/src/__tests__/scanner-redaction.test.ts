@@ -199,6 +199,22 @@ it("keeps masking private-key armor with a long label", () => {
   expect(redactPrivateKeyBlocks(input)).toBe("[redacted]\n[redacted]\n[redacted]\nsafe-after-key");
 });
 
+it.each([
+  { nestedLabel: `${"EXAMPLE ".repeat(9)}PRIVATE KEY`, nestedFooter: true },
+  { nestedLabel: "RSA PRIVATE KEY", nestedFooter: false },
+])("pairs a long-label block around a nested $nestedLabel header", ({ nestedLabel, nestedFooter }) => {
+  const label = `${"EXAMPLE ".repeat(9)}PRIVATE KEY`;
+  const block = [`-----BEGIN ${label}-----`, `-----BEGIN ${nestedLabel}-----`, "test-inner-key-body"];
+  if (nestedFooter) block.push(`-----END ${nestedLabel}-----`);
+  block.push("test-outer-key-body", `-----END ${label}-----`);
+  const nextLabel = "EC PRIVATE KEY";
+  const input = [...block, "safe-between-keys", `-----BEGIN ${nextLabel}-----`, "test-next-key-body",
+    `-----END ${nextLabel}-----`, "safe-after-keys"].join("\n");
+  expect(redactPrivateKeyBlocks(input)).toBe([
+    ...block.map(() => "[redacted]"), "safe-between-keys", "[redacted]", "[redacted]", "[redacted]", "safe-after-keys",
+  ].join("\n"));
+});
+
 describe("directory scanning", () => {
   it("includes dotfiles and dot folders but keeps default exclusions", async () => {
     const root = await mkdtemp(join(tmpdir(), "secfn-scanner-redaction-"));

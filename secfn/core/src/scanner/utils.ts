@@ -56,15 +56,38 @@ export function contextForLine(content: string, line: number, span = 2): string 
 
 const REDACTED = "[redacted]";
 export const MIN_CAPTURE_LENGTH = 8;
-// The scanner also masked labels longer than the shared rule's 64-character prefix limit.
-const LONG_PRIVATE_KEY_BLOCK =
-  /-----BEGIN ([A-Z0-9 ]{65,}PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
+const LONG_PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]{65,}PRIVATE KEY(?: BLOCK)?-----/;
 
 function privateKeySpans(content: string): Span[] {
-  const spans = privateKeyFindings(content, new Work(Infinity)).map(({ span }) => span);
-  for (const block of content.matchAll(LONG_PRIVATE_KEY_BLOCK)) {
-    if (block.index !== undefined) spans.push([block.index, block.index + block[0].length]);
+  if (!LONG_PRIVATE_KEY_HEADER.test(content)) {
+    return privateKeyFindings(content, new Work(Infinity)).map(({ span }) => span);
   }
+
+  // The shared rule caps label prefixes at 64 characters. When a longer label
+  // occurs, read both lengths in order so an open block owns its entire body.
+  const armor = /-----(BEGIN|END) ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----/g;
+  const spans: Span[] = [];
+  let start = 0;
+  let label: string | undefined;
+  let depth = 0;
+  for (let marker = armor.exec(content); marker !== null; marker = armor.exec(content)) {
+    const [, kind, markerLabel] = marker;
+    if (label === undefined && kind === "BEGIN") {
+      start = marker.index;
+      label = markerLabel;
+      depth = 1;
+    } else if (markerLabel === label) {
+      depth += kind === "BEGIN" ? 1 : -1;
+      if (depth === 0) {
+        spans.push([start, armor.lastIndex]);
+        label = undefined;
+      }
+    } else {
+      // An ignored marker's trailing dashes may begin the next marker.
+      armor.lastIndex -= 5;
+    }
+  }
+  if (label !== undefined) spans.push([start, content.length]);
   return spans;
 }
 
