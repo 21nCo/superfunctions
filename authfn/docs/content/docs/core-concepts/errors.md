@@ -26,11 +26,14 @@ interface AuthFnErrorEnvelope {
 
 | Code | HTTP | Retryable | Meaning |
 | --- | --- | --- | --- |
+| `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` | 403 | no | The app's `authorizeEnrollment` callback did not allow this user to enroll an authenticator. |
 | `AUTHFN_2FA_INVALID_CODE` | 400 | no | TOTP code or recovery code is wrong. |
 | `AUTHFN_2FA_REQUIRED` | 401 | no | Sign-in succeeded for the primary method, but 2FA must complete before a session is issued. The response carries a challenge id for the follow-up call. |
 | `AUTHFN_ADMIN_AMBIGUOUS_USER` | 409 | no | An admin lookup matched multiple users. |
 | `AUTHFN_ADMIN_CONFIG_INVALID` | 400 | no | Admin configuration (e.g. `authorize`) is missing or malformed. |
 | `AUTHFN_ADMIN_UNAUTHORIZED` | 401 | no | Admin authorize callback rejected the request. |
+| `AUTHFN_API_KEY_DISABLED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) is disabled, or its owner is. |
+| `AUTHFN_API_KEY_EXPIRED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) has expired. |
 | `AUTHFN_API_KEY_REVOKED` | 401 | no | The API key was revoked. |
 | `AUTHFN_CONFLICT` | 409 | no | Generic conflict (e.g. sign-up email already exists). `details` may carry `field` / `reason`. |
 | `AUTHFN_CONFIG_INVALID` | 400 | no | Server-side configuration is invalid (raised at construction). |
@@ -54,10 +57,13 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_PLACEMENT_CONTEXT_INVALID` | 401 | no | A signed placement-bound auth context failed signature, audience, issuer, or expiry verification. |
 | `AUTHFN_PLUGIN_ABORTED` | 500 | no | A plugin's `before*` hook threw / aborted. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | The request was rate-limited (by an external limiter or by an authfn-internal counter). |
+| `AUTHFN_USAGE_EXCEEDED` | 429 | no | The host's admission step refused the API key at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) because its allowed usage is used up. |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or OAuth `redirect_uri`) is not in `allowlistedReturnTo` / `allowlistedRedirectUris`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. |
 | `AUTHFN_REGION_MISMATCH` | 409 | no | This request must continue against a different region authority. The response `details.redirectTo` says where. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | The region lookup yielded no record for the given identifier. |
 | `AUTHFN_ROUTING_ASSERTION_INVALID` | 401 | no | A cell rejected a missing, expired, replayed, or request-mismatched gateway assertion. |
+| `AUTHFN_BACKEND_UNAVAILABLE` | 502 | no | The backend of a gateway [protected route](../recipes/canonical-gateway-multi-region#protected-routes) gave no usable response. It may have executed the request, so generic retries are unsafe. |
 | `AUTHFN_ROUTING_CELL_UNAVAILABLE` | 503 | no | The selected private cell target was absent or dispatch failed. A generic retry is unsafe because execution may already have started. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | 403 | no | Sensitive action needs a recent sign-in; sign in again, then retry. |
 | `AUTHFN_SESSION_EXPIRED` | 401 | no | Session past `expiresAt`. |
@@ -97,9 +103,10 @@ The first-party SDKs throw a typed `AuthFnError` so you can `try`/`catch` and br
 `retryable: true` is set on:
 
 - `AUTHFN_DELIVERY_FAILED` — the mail provider returned a transient error.
-- `AUTHFN_RATE_LIMITED` — wait and retry; the response should carry `details.retryAfterMs` if known.
+- `AUTHFN_RATE_LIMITED` — wait and retry; `details.resetAt` says when, if known. On the gateway's protected routes it is `Retry-After` and `details.retryAfterSeconds`.
 - `AUTHFN_INTERNAL_ERROR` — kernel-side glitch; safe to retry once with backoff.
 - `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` — retry after the canonical placement coordinator recovers.
+- `AUTHFN_REGION_LOOKUP_UNAVAILABLE` — retry the sign-up. AuthFn tries to roll back its writes, and `authfn.password.signup.rollback_failed` reports what it could not undo.
 - `AUTHFN_PLACEMENT_MOVING` — retry after the fenced identity move completes or rolls back.
 
 `AUTHFN_ROUTING_CELL_UNAVAILABLE` is deliberately not retryable: an internal transport failure can happen after the cell starts executing. Retry only when a signed mismatch proves `executionStarted: false`, or when the operation has its own idempotency guarantee.
@@ -114,7 +121,7 @@ Everything else is `retryable: false` — retrying without changing the input wi
 - `AUTHFN_REGION_MISMATCH` → `{ identifier, regionId, authority, redirectTo }`
 - `AUTHFN_2FA_REQUIRED` → `{ challengeId, expiresAt, primaryMethod }`
 - `AUTHFN_OAUTH_*` → sanitized provider details with secrets redacted
-- `AUTHFN_RATE_LIMITED` → `{ retryAfterMs? }`
+- `AUTHFN_RATE_LIMITED` → `{ resetAt? }`; from the gateway's API key check `{ retryAfterSeconds?, rateLimit? }`
 - `AUTHFN_CONFLICT` → `{ field?, reason? }`
 - `AUTHFN_PLACEMENT_MOVING` → `{ executionStarted: false }` when a cell rejected the request before side effects.
 - `AUTHFN_ROUTING_*` → sanitized epoch, region, or rejection context; never cell targets, identity keys, assertions, or secrets.

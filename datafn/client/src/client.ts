@@ -26,10 +26,10 @@ import type { EventFilter } from "./events/filter.js";
 import { createClientError } from "./errors.js";
 import { TableRegistry } from "./tables/registry.js";
 import type { DatafnTable, DatafnTableQueryFragment } from "./tables/table.js";
-import { executeQuery } from "./query.js";
+import { canQueryRunLocally, executeQuery } from "./query.js";
 import { executeMutation, type MutationPushScheduler } from "./mutate.js";
 import { executeTransact } from "./transact.js";
-import { SignalRegistry } from "./signals/querySignal.js";
+import { SignalRegistry, TIMEZONE_CHANGED } from "./signals/querySignal.js";
 import { LiveSignalRegistry } from "./signals/liveSignal.js";
 import type { DatafnSignalOptions } from "./signals/options.js";
 import {
@@ -74,11 +74,21 @@ import {
 import { CrossTabRelay } from "./crossTab.js";
 import { combineSignals, emptySignal, mapSignal } from "./signals/derived.js";
 import { createTemporalApi, type DatafnTemporalApi } from "./temporal.js";
-import { createClientTemporalConfig } from "./temporalConfig.js";
+import {
+  createClientTemporalConfig,
+  queryTimezoneKey,
+  readsUserTimezone,
+  waitsForTimezoneChanges,
+} from "./temporalConfig.js";
 import {
   createDatafnPublicLinksApi,
   type DatafnPublicLinksApi,
 } from "./public-links.js";
+import {
+  createReadRetry,
+  snapshotReadPayload,
+  type DatafnRateLimitRetryConfig,
+} from "./remote/rate-limit-retry.js";
 import {
   assertRemoteSearchAllowedForE2ee,
   prepareTransactPayloadForE2ee,
@@ -301,13 +311,17 @@ export interface DatafnSyncConfig {
    * and gives up after `maxRetries` retries.
    * Default: maxRetries=6, baseDelayMs=1000, multiplier=2, maxDelayMs=60000, jitterMs=500.
    */
-  cloneRateLimitRetry?: {
-    maxRetries?: number;
-    baseDelayMs?: number;
-    maxDelayMs?: number;
-    multiplier?: number;
-    jitterMs?: number;
-  };
+  cloneRateLimitRetry?: DatafnRateLimitRetryConfig;
+
+  /**
+   * Retry policy for remote queries and searches the server rejects as rate
+   * limited. Works like `cloneRateLimitRetry`, except that one read waits at
+   * most 65 seconds in total: a refusal that asks for more is reported. Jitter
+   * is added to the server's Retry-After too, so waiting reads do not all
+   * return at once. Set `maxRetries: 0` to turn it off.
+   * Default: maxRetries=3, baseDelayMs=1000, multiplier=2, maxDelayMs=60000, jitterMs=500.
+   */
+  readRateLimitRetry?: DatafnRateLimitRetryConfig;
 
   /**
    * Push interval exponential backoff configuration when push keeps failing.
@@ -583,6 +597,10 @@ type ClientLifecycle = {
   remote?: DatafnRemoteAdapter;
   suspendOutbox?: () => () => void;
   retainedBy?: ClientLifecycle;
+  /** Drops the values of query signals whose dates now count in another timezone. */
+  followTimezones?: () => void;
+  /** Called when there were any, or a signal now knows its timezones, for the live signals to follow. */
+  onTimezonesChanged?: () => void;
 };
 
 /** Builds a one-shot client used by the context-switching facade. */
@@ -1463,6 +1481,10 @@ function _buildRawClient<S extends DatafnSchema>(
   // Client lifecycle state (CLN-001)
   let destroyed = false;
   let destroying = false;
+  // Aborted by destroy(), so reads waiting out a rate limit are not sent again.
+  const lifetime = new AbortController();
+  const retryQuery = createReadRetry(config.sync?.readRateLimitRetry);
+  const retrySearch = createReadRetry(config.sync?.readRateLimitRetry);
 
   /**
    * Guard method to ensure client is not destroyed
@@ -1521,6 +1543,7 @@ function _buildRawClient<S extends DatafnSchema>(
 
   const normalizeSearchTemporalParams = async (
     raw: Record<string, unknown>,
+    isLocal: boolean,
   ): Promise<Record<string, unknown>> => {
     const temporalByResource = isRecordObject(raw.temporalByResource)
       ? (raw.temporalByResource as Record<
@@ -1545,11 +1568,15 @@ function _buildRawClient<S extends DatafnSchema>(
     const normalizedFilters: Record<string, Record<string, unknown>> = {
       ...baseFilters,
     };
-    const timezoneChanges = resolvedStorage
-      ? await resolvedStorage
-          .listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)
-          .catch(() => [])
-      : [];
+    const needsChanges =
+      config.temporal !== undefined &&
+      readsUserTimezone(
+        [temporal, ...Object.values(temporalByResource ?? {})].map((clause) => ({ temporal: clause })),
+        config.temporal,
+      );
+    const timezoneChanges = !isLocal && needsChanges
+      ? await timezoneChangesForRemoteRead()
+      : await temporalApi.timezoneChangesForLocalRead().catch(() => []);
     const temporalConfig = createClientTemporalConfig(
       config.temporal,
       timezoneChanges,
@@ -1633,16 +1660,36 @@ function _buildRawClient<S extends DatafnSchema>(
     });
   }
 
+  const timezoneChangesForRemoteRead = async (signal?: AbortSignal) => {
+    const changes = await temporalApi.timezoneChangesForQuery();
+    // The client may have been destroyed or have changed its account or timezone meanwhile.
+    if (lifetime.signal.aborted || signal?.reason === TIMEZONE_CHANGED) {
+      throw createClientError("DFQL_ABORTED", "Read aborted", { path: "signal" });
+    }
+    return changes;
+  };
+
   /**
    * Runs a query; `observeQuery` receives the query after the client's
-   * plugins transformed it.
+   * plugins transformed it. An abort of `signal` cancels a rate-limit wait;
+   * `onWait` is called when one starts. `preparedQuery` is the query an earlier
+   * try of this read observed; it runs without the plugins' hooks.
+   * `onDatesRead` tells before dates are read whether storage alone gives them.
    */
-  const runQuery = async (q: unknown | unknown[], observeQuery?: (query: unknown) => void) => {
+  const runQuery = async (
+    q: unknown | unknown[],
+    observeQuery?: (query: unknown) => void,
+    signal?: AbortSignal,
+    onWait?: () => void,
+    preparedQuery?: unknown,
+    onDatesRead?: (fromStorage: boolean) => void,
+  ) => {
     guardDestroyed();
     await awaitNativeBridgeReady();
     await searchProviderInitPromise;
     await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
     await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
+    let isSent = false;
     return executeQuery(
       remote,
       q,
@@ -1654,6 +1701,15 @@ function _buildRawClient<S extends DatafnSchema>(
       config.temporal,
       config.e2ee,
       observeQuery,
+      (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal], onWait),
+      preparedQuery,
+      (forRemote) => {
+        // Stored rows may be added to an answer of the server.
+        isSent ||= forRemote;
+        onDatesRead?.(!isSent);
+        if (forRemote) return timezoneChangesForRemoteRead(signal);
+        return temporalApi.timezoneChangesForLocalRead();
+      },
     );
   };
 
@@ -1773,6 +1829,7 @@ function _buildRawClient<S extends DatafnSchema>(
     async destroy() {
       if (destroyed || destroying) return;
       destroying = true;
+      lifetime.abort();
       // Prevent new sends while pending debounced writes are flushed to storage.
       syncEngine?.stop();
 
@@ -2138,25 +2195,26 @@ function _buildRawClient<S extends DatafnSchema>(
       const fieldBoosts = raw.fieldBoosts as Record<string, number> | undefined;
       const source = (raw.source ?? "auto") as "auto" | "local" | "remote";
       const signal = raw.signal as AbortSignal | undefined;
-      const normalizedRaw = await normalizeSearchTemporalParams(raw);
+      const hasLocalSearch =
+        typeof config.searchProvider?.searchAll === "function";
+      const isLocal = source === "local" || (source === "auto" && hasLocalSearch);
+      const normalizedRaw = await normalizeSearchTemporalParams(raw, isLocal);
       assertSearchNotAborted(signal);
 
       const hasRemote = !!(config.sync?.remote || config.sync?.remoteAdapter || config.sync?.routeProvider);
       const isOffline =
         typeof navigator !== "undefined" && navigator.onLine === false;
-      const hasLocalSearch =
-        typeof config.searchProvider?.searchAll === "function";
 
       const runRemoteSearch = async (): Promise<DatafnSearchResult> => {
         assertRemoteSearchAllowedForE2ee(config.e2ee);
         if (typeof (remote as any).search === "function") {
-          return (await (remote as any).search({
-            ...normalizedRaw,
-            query,
-            limit,
-            limitPerResource,
-            signal,
-          })) as DatafnSearchResult;
+          const request = snapshotReadPayload({
+            ...normalizedRaw, query, limit, limitPerResource, signal,
+          });
+          return (await retrySearch(
+            () => (remote as any).search(request),
+            [signal, lifetime.signal],
+          )) as DatafnSearchResult;
         }
         throw createClientError(
           "DFQL_UNSUPPORTED",
@@ -2467,6 +2525,11 @@ function _buildRawClient<S extends DatafnSchema>(
     },
   };
 
+  const followTimezones = () => {
+    if (signalRegistry.followTimezones()) lifecycle.onTimezonesChanged?.();
+  };
+  lifecycle.followTimezones = followTimezones;
+
   // Create signal registry (CLIENT-SIGNAL-001, SIG-002)
   const signalRegistry = new SignalRegistry(
     client,
@@ -2474,6 +2537,14 @@ function _buildRawClient<S extends DatafnSchema>(
     schema,
     config.plugins || [],
     runQuery,
+    lifetime.signal,
+    (query) => canQueryRunLocally(query, schema, resolvedStorage, nativeSyncConfig?.remoteMode),
+    {
+      keyOf: (queries, fromStorage, alsoUnfinished) =>
+        queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges(fromStorage, alsoUnfinished)),
+      waitsForChanges: (query) => waitsForTimezoneChanges(query, config.temporal),
+      follow: followTimezones,
+    },
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)
@@ -2506,7 +2577,9 @@ function _buildRawClient<S extends DatafnSchema>(
     getTimestamp,
     defaultTimezone: config.temporal?.timezone,
     detectTimezone: config.temporal?.detectTimezone,
+    onChangesRead: followTimezones,
   });
+  eventBus.subscribe(temporalApi.handleEvent);
   (client as any).temporal = temporalApi;
 
   // Wrap client in Proxy for table property access (CLIENT-REG-001, CLIENT-REG-002)
@@ -2543,7 +2616,9 @@ function _buildRawClient<S extends DatafnSchema>(
 export function createDatafnClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
 ): DatafnClient<S> {
-  let lifecycle: ClientLifecycle = {};
+  const liveRegistry = new LiveSignalRegistry();
+  const onTimezonesChanged = () => liveRegistry.followTimezones();
+  let lifecycle: ClientLifecycle = { onTimezonesChanged };
   let realClient = _buildRawClient(config, lifecycle);
   let currentConfig = config;
   let isDestroyed = false;
@@ -2554,8 +2629,6 @@ export function createDatafnClient<S extends DatafnSchema>(
     reject: (error: unknown) => void;
   }> = [];
   const subscribers = new Set<(c: DatafnClient<S>) => void>();
-
-  const liveRegistry = new LiveSignalRegistry();
 
   // Cache of wrapped table handles, keyed by table name.
   // Ensures `client.table("task") === client.task` (identity preserved across calls).
@@ -2587,15 +2660,39 @@ export function createDatafnClient<S extends DatafnSchema>(
           return (query: unknown, options?: DatafnSignalOptions) => {
             const currentRawTable = realClient.table(typedTableName);
             const version = (currentRawTable as any).version as number;
+            // The factory runs again after a context switch, by when the
+            // caller may have changed the query this signal is cached under.
+            const ownQuery = snapshotReadPayload(query);
+            // The device may be in another timezone than at the last read.
+            lifecycle.followTimezones?.();
             const factory = () =>
-              realClient.table(typedTableName).signal(query as any, options);
+              realClient.table(typedTableName).signal(ownQuery as any, options);
             return liveRegistry.getOrCreateTableSignal(
               tableName,
               version,
-              query,
+              ownQuery,
               options,
               factory,
             );
+          };
+        }
+        if (prop === "relation") {
+          return (relationName: string) => {
+            const relation = () => realClient.table(typedTableName).relation(relationName);
+            return {
+              query: (id: string, q?: any) => relation().query(id, q),
+              signal: (id: string, q?: any, options?: DatafnSignalOptions) => {
+                const { version } = realClient.table(typedTableName) as any;
+                const ownQuery = snapshotReadPayload(q);
+                return liveRegistry.getOrCreateTableSignal(
+                  tableName,
+                  version,
+                  { ...ownQuery, resource: tableName, version, relation: relationName, id },
+                  options,
+                  () => relation().signal(id, ownQuery, options),
+                );
+              },
+            };
           };
         }
         // Delegate all other property accesses to the current realClient's raw table.
@@ -2670,7 +2767,7 @@ export function createDatafnClient<S extends DatafnSchema>(
   ): Promise<void> {
     const previousClient = realClient;
     const resumePreviousOutbox = lifecycle.suspendOutbox?.();
-    const nextLifecycle: typeof lifecycle = {};
+    const nextLifecycle: typeof lifecycle = { onTimezonesChanged };
     const storageOverride =
       overrides.storage === null
         ? { storage: undefined }
@@ -2698,9 +2795,10 @@ export function createDatafnClient<S extends DatafnSchema>(
       ...storageOverride,
     };
     let nextClient: DatafnClient<S> | undefined;
+    const namespaceChanged = newConfig.namespace !== currentConfig.namespace;
 
     try {
-      const previousScope = newConfig.namespace === currentConfig.namespace ? undefined : lifecycle;
+      const previousScope = namespaceChanged ? lifecycle : undefined;
       nextClient = _buildRawClient(newConfig, nextLifecycle, previousScope);
       if (newConfig.sync?.mode === "sync") {
         await nextClient.sync.start();
@@ -2721,7 +2819,7 @@ export function createDatafnClient<S extends DatafnSchema>(
 
     // Rebind all LiveSignals to the new realClient BEFORE notifying subscribers (PROXY-006).
     // Ordering is critical: factories use the updated realClient, and subscribers see rebound signals.
-    liveRegistry.rebindAll();
+    liveRegistry.rebindAll(namespaceChanged);
 
     // Notify subscribers with the stable outer proxy
     for (const fn of subscribers) {
@@ -2831,12 +2929,16 @@ export function createDatafnClient<S extends DatafnSchema>(
         prop === "relationCountsSignal" ||
         prop === "recordsByIdsSignal"
       ) {
-        return (input: unknown, options?: DatafnSignalOptions) =>
-          liveRegistry.getOrCreateSignal(
-            `${String(prop)}:${JSON.stringify(input)}`,
+        return (input: unknown, options?: DatafnSignalOptions) => {
+          // As for table signals: the factory runs again after a context switch.
+          const ownInput = snapshotReadPayload(input);
+          lifecycle.followTimezones?.();
+          return liveRegistry.getOrCreateSignal(
+            `${String(prop)}:${JSON.stringify(ownInput)}`,
             options,
-            () => (realClient as any)[prop](input, options),
+            () => (realClient as any)[prop](ownInput, options),
           );
+        };
       }
 
       const val = (realClient as any)[prop];

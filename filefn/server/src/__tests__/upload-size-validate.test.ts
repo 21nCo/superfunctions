@@ -44,7 +44,7 @@ describe('Completion Size Validation', () => {
       totalParts: 1,
       size: 100, // Expected
       expiresAt: new Date(Date.now() + 10000).toISOString(),
-      storageKey: 'key',
+      storageKey: 'ver_00000000000000000001/key',
       storageUploadId: 'uid',
       ownerId: 'user_1',
       tenantId: null,
@@ -64,9 +64,9 @@ describe('Completion Size Validation', () => {
     expect(body.error.code).toBe('FILEFN_UPLOAD_SIZE_MISMATCH');
     expect(body.error.details).toEqual({ expected: 100, actual: 99 });
     expect(mockStorage.completeMultipartUpload).toHaveBeenCalled();
-    expect(mockStorage.statObject).toHaveBeenCalledWith({ key: 'key', target: 'durable' });
+    expect(mockStorage.statObject).toHaveBeenCalledWith({ key: 'ver_00000000000000000001/key', target: 'durable' });
     // FILE-30 F-05: the session is refused and the oversized object deleted.
     expect(row.status).toBe('refused');
-    expect(mockStorage.deleteObject).toHaveBeenCalledWith({ key: 'key', target: 'durable' });
+    expect(mockStorage.deleteObject).toHaveBeenCalledWith({ key: 'ver_00000000000000000001/key', target: 'durable' });
   });
 });

@@ -9,11 +9,15 @@
 
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 import { dfqlKey } from "@datafn/core";
+import { cancelIdleWait, isValueDropped, timezoneKeyOf } from "./derived.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./options.js";
 
 type SignalFactory<T> = () => DatafnSignal<T>;
 type UnsubscribeFn = () => void;
 type LiveSignalChangeHandler<T> = (signal: LiveSignal<T>) => void;
+
+/** Stands for the timezones of a value that were never known: no key equals it. */
+const UNKNOWN_TIMEZONES = "unknown";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_IDLE_SIGNALS = 200;
@@ -28,6 +32,21 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   private lastAccessedAt = Date.now();
   // Set when the last reader unsubscribes; cleared when one subscribes.
   private readersLeft = false;
+  // Set by a rebind until the new raw signal settles. What that signal gives
+  // before then (a default, a count of zero) is not a result yet.
+  private settling = false;
+  // Set by dropValue() until rebind() has told the readers.
+  private tellReaders = false;
+  private dropped = false;
+  private disposedAt = 0;
+  private drops = 0;
+  // The timezones of the last value, while it is one of an earlier raw signal.
+  private carriedTimezones: string | undefined;
+  // Whether the readers were told that the last value is not available for now.
+  private withheld = false;
+
+  /** Counts the namespace changes; set by the registry. */
+  scope = { changes: 0 };
 
   /**
    * Set by the Proxy layer (Phase 2) to unsubscribe from the client lifecycle.
@@ -74,13 +93,17 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     let attaching = true;
     let detachOnceAttached = false;
     const unsub = this.raw.subscribe((value) => {
+      if (this.isSettling()) return;
+      this.carriedTimezones = undefined;
+      this.withheld = false;
+      if (value !== undefined || !(this.raw?.loading || this.raw?.error)) this.dropped = false;
       if (attaching && absorbReplay) {
         this.lastValue = value;
       } else if (!(attaching && value === this.lastValue)) {
         // The raw signal delivers its cached value on subscribe; subscribers
         // already have it when it is the value they last saw.
         this.lastValue = value;
-        this.subscribers.forEach((fn) => fn(value));
+        this.deliver(value);
       }
       if (this.canDetachIdle()) {
         if (attaching) detachOnceAttached = true;
@@ -113,6 +136,33 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     );
   }
 
+  /** Stops when a reader changes the namespace or the timezone, as the value is an old one then. */
+  private deliver(value: T): void {
+    const changes = this.namespaceChanges;
+    this.subscribers.forEach((fn) => {
+      if (changes === this.namespaceChanges) fn(value);
+    });
+  }
+
+  private current(): T | undefined {
+    return this.isSettling() ? this.keptValue() : this.raw?.get() ?? this.keptValue();
+  }
+
+  /** The last value, unless its dates may be of another timezone than the one that counts now. */
+  private keptValue(): T | undefined {
+    return this.isOfOtherTimezone() ? undefined : this.lastValue;
+  }
+
+  /** Whether the new raw signal reads the dates of the last value in another timezone, or cannot tell yet. */
+  private isOfOtherTimezone(): boolean {
+    return !!this.carriedTimezones && timezoneKeyOf(this.raw) !== this.carriedTimezones;
+  }
+
+  private isSettling(): boolean {
+    this.settling &&= this.raw?.loading === true;
+    return this.settling;
+  }
+
   private unbindRaw(): void {
     this.rawUnsub?.();
     this.rawUnsub = null;
@@ -124,31 +174,94 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     this.raw = null;
   }
 
+  /** Whether what was read is of a timezone that no longer counts; see SignalRegistry. */
+  get isOutdated(): boolean {
+    return isValueDropped(this.raw);
+  }
+
+  /**
+   * Lets go of what was read in the namespace or timezone the client leaves. rebind()
+   * tells the readers, once the read of the new namespace has started.
+   */
+  dropValue(): void {
+    if (this.disposed) return;
+    this.drops++;
+    this.tellReaders = this.dropped = true;
+    this.withheld = false;
+    this.unbindRaw();
+    this.lastValue = undefined;
+  }
+
   /**
    * Rebind to a new raw signal from the factory.
    * Called by LiveSignalRegistry.rebindAll() after a context switch.
    */
   rebind(): void {
     if (this.disposed) return;
+    // Already set while the last value is one of an earlier raw signal.
+    if (this.raw && !this.isSettling() && this.carriedTimezones === undefined) {
+      // A server may group by timezones this client never read.
+      this.carriedTimezones = timezoneKeyOf(this.raw) ?? (this.lastValue === undefined ? undefined : UNKNOWN_TIMEZONES);
+    }
     this.unbindRaw();
     this.currentError = null;
+    this.settling = this.dropped || this.lastValue !== undefined;
     // The new raw signal loads now, even while idle, so get() moves to the
     // new context; an idle signal stops following it once it settles.
     this.bindRaw();
+    this.followCarriedValue();
     // If the new raw signal already has a value (e.g. cached), emit to subscribers.
     // Note: bindRaw's internal handler also emits when raw.subscribe() delivers synchronously.
-    if (this.raw !== null) {
-      const current = this.raw.get();
-      if (current !== undefined) {
-        this.lastValue = current;
-        this.subscribers.forEach((fn) => fn(current));
-      }
+    const current = this.isSettling() ? undefined : this.raw?.get();
+    const { tellReaders } = this;
+    this.tellReaders = false;
+    if (current !== undefined) {
+      this.lastValue = current;
+      this.deliver(current);
+    } else if (tellReaders) {
+      this.tell(undefined);
     }
+  }
+
+  /**
+   * Follows the timezones of a value kept through a context switch. The
+   * readers lose it while the new raw signal does not know its timezones, get
+   * it back when they are the same, and it is let go of when they are not.
+   */
+  followCarriedValue(): void {
+    if (this.lastValue === undefined || this.carriedTimezones === undefined) return;
+    const next = timezoneKeyOf(this.raw);
+    const wasWithheld = this.withheld;
+    this.withheld = next === undefined;
+    if (next === this.carriedTimezones) {
+      if (wasWithheld) this.tell(this.lastValue);
+      return;
+    }
+    if (next !== undefined) {
+      this.dropped = true;
+      this.lastValue = undefined;
+    } else if (wasWithheld) return;
+    this.drops++;
+    if (!wasWithheld) this.tell(undefined);
+  }
+
+  /** Like deliver(), for a value that no read has just brought. */
+  private tell(value: T | undefined): void {
+    const changes = this.namespaceChanges;
+    this.subscribers.forEach((fn) => {
+      if (value !== undefined && changes !== this.namespaceChanges) return;
+      try {
+        fn(value as T);
+      } catch {
+        // The other readers must hear of it too
+      }
+    });
   }
 
   get(): T {
     this.touch();
-    return (this.raw?.get() ?? this.lastValue) as T;
+    if (this.disposed && this.valueDropped) this.lastValue = undefined;
+    return this.current() as T;
   }
 
   subscribe(handler: (value: T) => void): () => void {
@@ -162,15 +275,15 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     // Follow the raw signal again before delivering, so its replay on
     // subscribe and the cached value reach this reader once.
     if (wasIdle) this.attachRaw(true);
-    if (this.lastValue !== undefined) {
-      handler(this.lastValue);
-    }
+    const value = this.keptValue();
+    if (value !== undefined) handler(value);
     if (wasIdle && hadValue) {
       queueMicrotask(() => {
         // Skip when returning already started a re-read (a write arrived
-        // while idle).
+        // while idle). A re-read of changed records only is not enough.
         const raw = this.raw as any;
-        if (!this.disposed && this.subscribers.size > 0 && !raw?.refreshing && !raw?.loading) {
+        const reading = raw?.fullReadRunning ?? (raw?.refreshing || raw?.loading);
+        if (!this.disposed && this.subscribers.size > 0 && !reading) {
           void raw?.refresh?.();
         }
       });
@@ -222,7 +335,17 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 
   get loading(): boolean {
-    return this.raw?.loading ?? false;
+    return this.raw?.loading ?? this.tellReaders;
+  }
+
+  /** See isValueDropped() in derived.ts. */
+  get valueDropped(): boolean {
+    return ((this.dropped || this.isOfOtherTimezone()) && this.current() === undefined) || (this.disposed && this.disposedAt !== this.scope.changes);
+  }
+
+  /** See namespaceChanges() in derived.ts. */
+  get namespaceChanges(): number {
+    return this.scope.changes + this.drops;
   }
 
   get error(): DatafnError | null {
@@ -237,9 +360,17 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     return (this.raw as any)?.nextCursor ?? null;
   }
 
+  /** See cancelIdleWait() in derived.ts. */
+  cancelIdleWait(): void {
+    if (!this.readersLeft || this.subscribers.size > 0) return;
+    this.detachRaw();
+    cancelIdleWait(this.raw);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.disposedAt = this.scope.changes;
     this.unbindRaw();
     this.lifecycleUnsub?.();
     this.lifecycleUnsub = null;
@@ -251,6 +382,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 export class LiveSignalRegistry {
   private signals = new Map<string, LiveSignal<any>>();
   private idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private scope = { changes: 0 };
 
   constructor(
     private options: {
@@ -328,6 +460,7 @@ export class LiveSignalRegistry {
   }
 
   private trackSignal(key: string, signal: LiveSignal<any>): void {
+    signal.scope = this.scope;
     this.signals.set(key, signal);
     this.scheduleIdleEviction(key, signal);
     this.evictOverflowIdleSignals();
@@ -401,8 +534,24 @@ export class LiveSignalRegistry {
     this.signals.delete(key);
   }
 
-  rebindAll(): void {
+  /**
+   * Binds every signal to the current client. With `namespaceChanged`, all of
+   * them let go of their values before the first one reads again.
+   */
+  rebindAll(namespaceChanged = false): void {
+    if (namespaceChanged) this.scope.changes++;
+    this.rebind(Array.from(this.signals.values()), namespaceChanged);
+  }
+
+  /** Lets go of the values of dates that are now read in another timezone, and reads them again. */
+  followTimezones(): void {
     const signals = Array.from(this.signals.values());
+    this.rebind(signals.filter((signal) => signal.isOutdated), true);
+    signals.forEach((signal) => signal.followCarriedValue());
+  }
+
+  private rebind(signals: LiveSignal<any>[], dropValues: boolean): void {
+    if (dropValues) signals.forEach((signal) => signal.dropValue());
     for (const signal of signals) {
       try {
         signal.rebind();

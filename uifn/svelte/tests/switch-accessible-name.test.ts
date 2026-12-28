@@ -68,6 +68,25 @@ describe('Switch.Control accessible name', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts text from the wrapping label when it labels the switch control', async () => {
+    await renderSwitch({ nativeLabelText: 'Notify me', withHiddenInput: false });
+    const control = screen.getByRole('switch', { name: 'Notify me' });
+    expect(control.hasAttribute('aria-labelledby')).toBe(false);
+    expectNoWarning();
+  });
+
+  it('accepts text from a native label explicitly associated with the switch', async () => {
+    await renderSwitch({ externalLabelText: 'Notify me' });
+    expect(screen.getByRole('switch', { name: 'Notify me' })).toBeTruthy();
+    expectNoWarning();
+  });
+
+  it('warns when the wrapping label names the hidden input before the switch control', async () => {
+    await renderSwitch({ nativeLabelText: 'Notify me' });
+    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'UIFN_ACCESSIBLE_NAME_MISSING' }));
+  });
+
   it('follows a label that mounts later and warns when it unmounts', async () => {
     const view = await renderSwitch({ label: 'after' });
     expectNoWarning();

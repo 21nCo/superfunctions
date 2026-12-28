@@ -144,8 +144,12 @@ function authFnV1UnboundedMySqlColumnLengths(namespace: string): ReadonlyMap<str
   ));
 }
 
+function isAuthFn(library: LibrarySchema): boolean {
+  return (library.libraryName ?? library.namespace) === 'authfn';
+}
+
 function needsAuthFnMarker(library: LibrarySchema, currentVersion: number): boolean {
-  return (library.libraryName ?? library.namespace) === 'authfn' && currentVersion < 4 && library.version >= 4;
+  return isAuthFn(library) && currentVersion < 4 && library.version >= 4;
 }
 
 function needsPostgresAuthFnMarker(dialect: string, library: LibrarySchema, currentVersion: number): boolean {
@@ -545,17 +549,23 @@ export async function generateMigrations(
             'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
         }
       }
-      if (connection.dialect === 'sqlite' && needsAuthFnMarker(lib, 0)) {
+      if (connection.dialect === 'sqlite' && isAuthFn(lib)) {
         // Read the version from the tracker the adapter uses, and refuse before any planning or output.
         const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
-        const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, lib, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
-        preflightVersions.set(lib, target.version);
-        if (target.version > 0 && needsAuthFnMarker(lib, target.version)) {
-          if (lib.unresolvedPlugins?.length) {
-            throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
-              'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
+        // A target below v4 needs only the fresh-install checks; its upgrades plan as before, from this version.
+        preflightVersions.set(lib, Number(adapterVersion));
+        if (needsAuthFnMarker(lib, 0) || Number(adapterVersion) === 0) {
+          // A fallback schema is never planned, so its tables must not stop the other libraries; its tracker is still checked.
+          const library = lib.pluginDiscoveryError === undefined ? lib : { ...lib, tables: [] };
+          const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, library, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
+          preflightVersions.set(lib, target.version);
+          if (target.version > 0 && needsAuthFnMarker(lib, target.version)) {
+            if (lib.unresolvedPlugins?.length) {
+              throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
+                'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
+            }
+            sqliteTargets.set(lib, target);
           }
-          sqliteTargets.set(lib, target);
         }
       }
       if (lib.pluginDiscoveryError !== undefined) {
@@ -660,8 +670,17 @@ export async function generateMigrations(
       // A fresh install read before introspection must still have no tracker row: one committed in
       // between is visible to this second read, so the planner never mixes version 0 with newer tables.
       for (const lib of plannableLibraries) {
-        if (preflightVersions.get(lib) !== 0 || !needsAuthFnMarker(lib, 0)) continue;
-        await resolveSQLiteAuthFnTarget(db, config.adapter, lib, 0); // NOSONAR S9382: Re-read catalogs on the shared connection in order.
+        if (!isAuthFn(lib)) continue;
+        const version = preflightVersions.get(lib);
+        if (version === 0) {
+          await resolveSQLiteAuthFnTarget(db, config.adapter, lib, 0); // NOSONAR S9382: Re-read catalogs on the shared connection in order.
+        } else if (!needsAuthFnMarker(lib, 0)) {
+          // An upgrade below v4 records its version unconditionally, so it must not start from a stale one.
+          const current = Number(await connection.adapter.getSchemaVersion(lib.namespace)); // NOSONAR S9382: Read versions on the shared connection in order.
+          if (current !== version) {
+            throw new Error(`The schema version of ${lib.namespace} changed from v${version} to v${current} while planning. Run generate-migration again.`);
+          }
+        }
       }
     }
 

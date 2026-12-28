@@ -10,6 +10,21 @@ export const svelteMenubarCommitFocus: SvelteCommitFocus = (bridge, controller) 
   let wasOpen = Boolean(controller.getState().value);
   let cancelPending: (() => void) | null = null;
   let destroyed = false;
+  // The highlighted item that has already received focus. A commit can land without a change of the highlight.
+  let focusedItem: string | null = null;
+
+  /**
+   * Leaves focus on another control inside the open menu while the highlight stays the same. A disabled item that a
+   * click has focused is not such a control.
+   */
+  const focusActiveItem = (activeItem: string, target: HTMLElement) => {
+    const active = target.ownerDocument.activeElement;
+    const content = bridge.getElement('content', controller.getState().value);
+    const onControl = Boolean(content && content !== active && content.contains(active))
+      && !active?.getAttribute('role')?.startsWith('menuitem');
+    if (focusedItem === activeItem && onControl) return;
+    if (active === target || focusUIFnElement(target)) focusedItem = activeItem;
+  };
 
   const focusAfterCommit = (root: HTMLElement) => {
     cancelPending = null;
@@ -23,7 +38,9 @@ export const svelteMenubarCommitFocus: SvelteCommitFocus = (bridge, controller) 
       .map((part) => bridge.getElement(part, activeKey))
       .find((element): element is HTMLElement => Boolean(element))
       ?? (open ? bridge.getElementEntries('item').find(({ element }) => element.tabIndex === 0)?.element : null);
-    if (target?.isConnected && root.ownerDocument.activeElement !== target) target.focus({ preventScroll: true });
+    if (!target?.isConnected) return;
+    if (open) focusActiveItem(activeKey, target);
+    else if (root.ownerDocument.activeElement !== target) target.focus({ preventScroll: true });
   };
 
   return {
@@ -34,6 +51,7 @@ export const svelteMenubarCommitFocus: SvelteCommitFocus = (bridge, controller) 
       const open = Boolean(controller.getState().value);
       const shouldRestore = wasOpen && !open;
       wasOpen = open;
+      if (!open || !controller.getState().activeItem) focusedItem = null;
       if (!open && !shouldRestore) return;
       cancelPending?.();
       const ownerWindow = root.ownerDocument.defaultView;
@@ -54,7 +72,7 @@ export const svelteMenubarCommitFocus: SvelteCommitFocus = (bridge, controller) 
       const target = activeItem
         ? bridge.getElement('item', activeItem) ?? bridge.getElement('submenuTrigger', activeItem)
         : null;
-      if (target?.isConnected) focusUIFnElement(target);
+      if (target?.isConnected) focusActiveItem(activeItem, target);
     },
     destroy() {
       destroyed = true;

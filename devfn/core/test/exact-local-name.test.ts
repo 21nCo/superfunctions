@@ -77,10 +77,10 @@ it("serves an exact name for one start, refuses it to another checkout naming th
   // A stopped lifecycle holds no name.
   expect(await orchestrator.status({ config: base, root, probeRoutes: false })).not.toHaveProperty("names");
   // Once the holder stopped, the name can be taken; the start replaces the unnamed lifecycle.
-  const second = await orchestrator.up({ config: base, root: other, stateDir, localNames: { "": "rhombus" } });
+  const second = await orchestrator.up({ config: base, root: other, stateDir, localNames: { "": "rhombus" }, replace: true });
   expect(second.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: await realpath(other) }]);
   // A start without the name returns the route to the worktree name and gives up its claim.
-  const back = await orchestrator.up({ config: base, root: other, stateDir });
+  const back = await orchestrator.up({ config: base, root: other, stateDir, replace: true });
   expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
   expect(back.routes[0]!.hostname).toBe(unnamed.routes[0]!.hostname);
   expect(back.invocationId).not.toBe(second.invocationId);
@@ -150,7 +150,7 @@ it("starts without exact names even when the claims file is unreadable", async (
   closers.push(async () => { await orchestrator.down({ config: base, root, stateDir }).catch(() => undefined); });
   await writeFile(path.join(stateDir, "local-names.json"), "not json");
   expect((await orchestrator.up({ config: base, root, stateDir })).state).toBe("ready");
-  await expect(orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" } })).rejects.toThrow(/Local name claims .* are unreadable/);
+  await expect(orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" }, replace: true })).rejects.toThrow(/Local name claims .* are unreadable/);
 }, 60_000);
 
 it("refuses --name on a profile without the proxy", async () => {

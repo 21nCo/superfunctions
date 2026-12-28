@@ -207,7 +207,7 @@ For a complete runnable example, see the [calculator server](https://github.com/
 
 McpFn provides a validated Model Context Protocol server runtime, a production client, OAuth integration, contract testing, inspection, and a command-line workflow. It delegates the wire protocol and transports to the official MCP SDK. You can adopt its testing and client packages against an existing MCP server without migrating that server to McpFn.
 
-**Status:** pre-1.0. All seven packages are on npm: `@mcpfn/core` 0.3.1, `@mcpfn/auth` 0.2.0, `@mcpfn/datafn` 0.2.0, `@mcpfn/client` 0.1.4, `@mcpfn/testing` 0.1.0, `@mcpfn/cli` 0.0.13 and `@mcpfn/inspector` 0.0.11. APIs can change between minor versions; [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) lists breaking changes. Written in TypeScript; every package ships ESM and CommonJS builds with type declarations. Use the scoped names: the unscoped `mcpfn` isn't published.
+**Status:** beta, pre-1.0. All seven packages are on npm: `@mcpfn/core` 0.4.1, `@mcpfn/auth` 0.2.0, `@mcpfn/datafn` 0.3.1, `@mcpfn/client` 0.1.4, `@mcpfn/testing` 0.1.0, `@mcpfn/cli` 0.0.13 and `@mcpfn/inspector` 0.0.11. APIs can change between minor versions; [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) lists breaking changes. Written in TypeScript; every package ships ESM and CommonJS builds with type declarations. Use the scoped names: the unscoped `mcpfn` isn't published.
 
 ## Choose a path
 
@@ -848,6 +848,18 @@ absolute `https://` URL without credentials, or the client is refused with
 `invalid_client_metadata`. The `allow` policy sees only the URL: reject
 private, loopback and link-local hosts there.
 
+When a request fails with anything other than `McpFnHostedAuthorizationError`
+(a host callback that throws, or a network failure while fetching a Client ID
+Metadata Document), the client gets HTTP 500 with a generic `server_error` and
+an opaque `mcpfn_error_id`. The `diagnostics` event for that failure carries the
+same value as `details.errorId`, and `details.cause` with the error's class
+(`name`) and, for known runtime failures such as `ECONNREFUSED`, an `errorCode`.
+The original message and stack are never included. To log them, catch and
+rethrow in the callback, or in the `clientMetadataDocuments.fetch` you pass.
+`mcpfn_error_id` is optional: it extends the standard OAuth error fields,
+appears only on these responses, and clients must not depend on it. A
+`diagnostics` callback that throws does not change the response.
+
 The AuthFn adapter uses a structural provider contract. `@superfunctions/auth`
 is an optional peer: installing or importing AuthFn is not required for other
 client, resource-server, or hosted authorization features.
@@ -1382,10 +1394,10 @@ Lifecycle evidence retains only recognized framework error codes; application-de
 - principal and namespace context comes from the server, never tool arguments;
 - all calls execute through `DatafnExecutor`, preserving DataFn validation, permissions, hooks, authorization, namespace isolation, rate limits, and idempotency.
 
-`@mcpfn/datafn` 0.2.0 depends on exactly `@mcpfn/core` 0.3.0. Install that core version with it so the adapter and your server share one `McpFnRegistry` type; with core 0.3.1 next to it, passing `adapter.registry` to `createMcpFnServer` fails to typecheck:
+`@mcpfn/datafn` 0.3.1 depends on exactly `@mcpfn/core` 0.4.0. Install that core version with it so the adapter and your server share one `McpFnRegistry` type; with another core version next to it, such as 0.4.1, passing `adapter.registry` to `createMcpFnServer` fails to typecheck. `@datafn/server` is a peer dependency: install a version in `>=0.7.0 <0.8.0`.
 
 ```sh
-npm install @mcpfn/datafn@0.2.0 @mcpfn/core@0.3.0
+npm install --save-exact @mcpfn/datafn@0.3.1 @mcpfn/core@0.4.0 @datafn/server@0.7.0
 ```
 
 ```ts

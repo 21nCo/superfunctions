@@ -1,8 +1,52 @@
 # Changelog
 
-## 0.0.36
+## 0.0.46
 
 - Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Add composed `Checkbox`, `RadioGroup` and `FileUpload`: one tag each, with bindable `checked`, `value` and `files`, and an accessible name from their text.
+- The composed `Tooltip` takes a `trigger` snippet, so that it sits around the app's own link or button without making a second button. Its `aria-describedby` keeps the control's own help text beside the tooltip.
+
+## 0.0.44
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
+
+## 0.0.43
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
+## 0.0.42
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
+## 0.0.41
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.40
+
+- Every styled part passes the bindings of its headless part through: `bind:value`, `bind:checked`, `bind:files`, `bind:open`, `bind:ref` and the others now reach the app, and their types are the headless part's. As before, a Textarea does not report typed text through `bind:value`; use `value` with `oninput`.
+- Button: `href` renders a link with the button look.
+- Through `@uifn/svelte`: typing in an Input keeps the caret, early edits stay, label clicks change Checkbox and RadioGroup, and the FileUpload trigger opens the file picker.
+- The composed Menu calls `onSelect` once per selection, including when an item holds the app's own control.
+- Update the exact UIfn pins.
+
+## 0.0.38
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.37
+
+- Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+
+## 0.0.36
+
+- Update exact UIfn pins for the Svelte popup style fix.
 
 ## 0.0.35
 

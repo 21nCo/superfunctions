@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Switch } from '../index';
 
 afterEach(() => cleanup());
@@ -20,6 +20,25 @@ describe('React Switch.Control accessible name', () => {
   it('is the text of the rendered Switch.Label', () => {
     const control = renderSwitch({});
     expect(control.getAttribute('aria-labelledby')).toBe(screen.getByText('Notify me').id);
+  });
+
+  it.each(['asChild', 'render'] as const)('toggles once from a native label composed through %s', (composition) => {
+    const onCheckedChange = vi.fn();
+    render(
+      <Switch.Root render={<div />} onCheckedChange={onCheckedChange}>
+        <Switch.HiddenInput />
+        <Switch.Control />
+        {composition === 'asChild'
+          ? <Switch.Label asChild><label>Notify me</label></Switch.Label>
+          : <Switch.Label render={<label />}>Notify me</Switch.Label>}
+      </Switch.Root>,
+    );
+    const label = screen.getByText<HTMLLabelElement>('Notify me');
+    const control = screen.getByRole('switch', { name: 'Notify me' });
+    fireEvent.click(label);
+    expect(label.control).toBe(control);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    expect(onCheckedChange).toHaveBeenCalledTimes(1);
   });
 
   it.each([true, false])('keeps an explicit aria-labelledby (Switch.Label: %s)', (withLabel) => {

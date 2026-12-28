@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-experimental.22
+
+- Update the exact `@uifn/components` dependency to 0.0.31.
+
+## 0.2.0-experimental.21
+
+- Update the exact UIfn pins.
+
 ## 0.2.0-experimental.19
 
 - Align exact UIfn dependencies with the popup fixes.

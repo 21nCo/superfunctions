@@ -130,6 +130,25 @@ try {
   run(process.execPath, [
     require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--module", "node16", "consumer.mts", "consumer.cts",
   ], temp);
+  for (const [mode, source] of [
+    ["module", 'import { defineIconTarget } from "@iconfn/core";'],
+    ["commonjs", 'const { defineIconTarget } = require("@iconfn/core");'],
+  ]) {
+    run(process.execPath, [
+      `--input-type=${mode}`,
+      "-e",
+      `${source} const target = { framework: "react", outDir: "icons", extensionlessImports: true }; if (defineIconTarget(target) !== target) process.exit(1);`,
+    ], temp);
+  }
+  const strictTargets = readFileSync(new URL("../test/fixtures/strict-target-consumer.mts", import.meta.url), "utf8");
+  writeFileSync(join(temp, "strict-targets.mts"), strictTargets);
+  writeFileSync(join(temp, "strict-targets.cts"), strictTargets);
+  run(process.execPath, [
+    require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--module", "node16", "strict-targets.mts", "strict-targets.cts",
+  ], temp);
+  run(process.execPath, [
+    require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--exactOptionalPropertyTypes", "--module", "node16", "strict-targets.mts", "strict-targets.cts",
+  ], temp);
   console.log(`Checked ${core.archive.filename}: ESM, CommonJS, declarations and schema`);
   if (!sdkOnly) {
     const cli = pack("iconfn/cli", ["README.md"]);

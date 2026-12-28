@@ -157,11 +157,34 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
+A password sign-up completes its claim when it inserts the entry, confirms the
+entry already names its user, or claims an eligible entry through
+`compareAndSet`. If the store omits the holder or the write fails, AuthFn
+reads the entry again. An unresolved claim returns the retryable
+`AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503) and rolls back local writes.
+
+A failed claim also fails the sign-up when your own server-wide
+`afterUserCreate` hook made it with `registerUserRegion`. Other errors from
+that hook are still only observed.
+
+If password sign-up fails later, AuthFn uses `compareAndSet` to expire its
+exact claim in place, or restore the previous value when it replaced a legacy
+entry without a user ID. The claim ID makes the write identifiable. A store
+that ignores TTL keeps the named claim. A retry can take it over when the
+namespace, region and authority match and its user is gone. Other regions
+return `AUTHFN_REGION_MISMATCH`.
+
+Both bundled stores support `compareAndSet`. With a custom store that omits
+it, password sign-up cannot safely undo an insert or claim an entry without
+a user ID. A same-region retry can return 503 until an operator verifies
+and clears the abandoned or ownerless entry.
+
 ## Errors
 
 | Code | When |
 | --- | --- |
 | `AUTHFN_REGION_MISMATCH` | This authority is not the right one for this user. `details.redirectTo` says where. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | AuthFn could not confirm the identifier's claim during password sign-up. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | The identifier has no region pinning yet. Typically not user-visible — the kernel uses the current region. |
 | `AUTHFN_VALIDATION_ERROR` | `lookupRegion` called with a bad identifier. |
 
@@ -169,6 +192,8 @@ flows.
 
 - `authfn.region.lookup` — successful lookup (every privileged route).
 - `authfn.region.lookup.conflict` — registration race lost.
+- `authfn.region.lookup` with outcome `release-failed` — writing the region profile failed during a password sign-up and its claim could not be undone then.
+- `authfn.password.signup.rollback_failed` — a failed password sign-up could not undo its claim or remove its local rows. `failures` names what is left.
 
 ## Client integration
 

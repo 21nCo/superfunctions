@@ -61,8 +61,21 @@ The interactive [API reference](../api) renders the same data with request / res
 
 | Method | Path | Operation | Notes |
 | --- | --- | --- | --- |
-| `GET` | `/auth/api-keys` | `listApiKeys` | List the current user's API keys. |
+| `GET` | `/auth/api-keys` | `listApiKeys` | List the current user's API keys, at most 100 per page. Query: `limit`, `cursor`. |
 | `POST` | `/auth/api-keys` | `createApiKey` | Create a new API key — secret returned once. |
+| `POST` | `/auth/api-keys/root` | `issueRootApiKey` | Issue a root key for one of the current user's tenants — secret returned once. |
+| `POST` | `/auth/api-keys/verify` | `verifyApiKey` | Verify a key with a root key, from a server. No session. |
+| `GET` | `/auth/api-keys/{keyId}` | `getApiKey` | Read one of the current user's API keys. |
+| `PATCH` | `/auth/api-keys/{keyId}` | `updateApiKey` | Change a key's name, scopes, metadata or expiry. |
+| `POST` | `/auth/api-keys/{keyId}/disable` | `disableApiKey` | Stop a key from authenticating until it is enabled. |
+| `POST` | `/auth/api-keys/{keyId}/enable` | `enableApiKey` | Enable a disabled key. |
+| `GET` | `/auth/api-keys/{keyId}/rate-limit` | `getApiKeyRateLimit` | Read a key's own rate limit and the one in force. |
+| `PUT` | `/auth/api-keys/{keyId}/rate-limit` | `setApiKeyRateLimit` | Set a key's own rate limit, or remove it with `null`. |
+| `GET` | `/auth/api-keys/managed/{keyId}/rate-limit` | `getManagedApiKeyRateLimit` | The same read with a root key, from a server. No session. |
+| `PUT` | `/auth/api-keys/managed/{keyId}/rate-limit` | `setManagedApiKeyRateLimit` | The same change with a root key, from a server. No session. |
+| `GET` | `/auth/api-keys/{keyId}/rate-limit/status` | `getApiKeyRateLimitStatus` | Read what is left of a key's rate limit. |
+| `GET` | `/auth/api-keys/managed/{keyId}/rate-limit/status` | `getManagedApiKeyRateLimitStatus` | The same read with a root key, from a server. No session. |
+| `POST` | `/auth/api-keys/{keyId}/rotate` | `rotateApiKey` | Issue a key that replaces this one — secret returned once. |
 | `DELETE` | `/auth/api-keys/{keyId}` | `revokeApiKey` | Revoke an API key. |
 
 ## Multi-region plugin

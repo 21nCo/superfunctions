@@ -1,10 +1,14 @@
 # uifn
 
 <!-- region:intro -->
-`uifn` is the clean-room UI primitive and component system for Superfunctions. Its stable architecture is one private behavior runtime, one public controller contract, one owned DOM layer, thin framework-native adapters, framework-isolated styled packages, and a deterministic package/source delivery pipeline.
+`uifn` is the clean-room UI primitive and component system for Superfunctions. Its architecture is one private behavior runtime, one public controller contract, one owned DOM layer, thin framework-native adapters, framework-isolated styled packages, and a deterministic package/source delivery pipeline.
+
+**Status:** beta. The packages are 0.0.x, so any release before 1.0 can change the API.
 <!-- endregion:intro -->
 
 ## Stable package graph
+
+"Stable" here and below names the release lane that publishes to the `latest` dist-tag. The status of UIfn is beta.
 
 | Package | Layer | Current role |
 | --- | --- | --- |
@@ -31,7 +35,7 @@ The private `@uifn/create` editor is a client of the same preset contract. Run `
 
 ## Experimental products
 
-`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, and `@uifn/shell-svelte` are independently versioned experimental products. They publish under the `experimental` dist-tag, have separate gates and changelogs, and cannot block, enter, or be bundled into the stable release lane.
+`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, `@uifn/shell-svelte`, and `@uifn/design` are independently versioned experimental products. They publish under the `experimental` dist-tag, have separate gates and changelogs, and cannot block, enter, or be bundled into the stable release lane.
 
 ## Verification
 

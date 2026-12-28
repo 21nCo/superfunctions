@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Skeleton",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"skeleton","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"2be9a831aafbdf20b53cac7eecb4a1d3e5c298a379e0d81a9182cb19c9519b28","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"skeleton","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"1992cbb17d51a96bc938a31b8a486d05f0c4ddb56947c6c3d3efd6653284ba06","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

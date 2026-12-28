@@ -38,6 +38,7 @@ export type {
   DatafnPluginRoutePlacement,
   DatafnPluginRoutePlacementResult,
   DatafnAuthorizationResult,
+  DatafnServerComposablePlugin,
   DatafnServerConfig,
   DatafnServer,
 } from "./server.js";
@@ -250,6 +251,7 @@ export {
   ADD_GRANT_INCARNATION_SQL,
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
+  readStoredLegacyGrantClassification,
 } from "./execution/migration/grant-identity.js";
 export type {
   ClassifyLegacyGrantIdentitiesOptions,
@@ -257,5 +259,6 @@ export type {
   LegacyGrantClassificationResult,
   QualifiedRecordGrantIdentity,
   ReadLegacyGrantClassificationOptions,
+  ReadStoredLegacyGrantClassificationOptions,
 } from "./execution/migration/grant-identity.js";
 export * from "./regional-tickets.js";

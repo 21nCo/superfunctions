@@ -1,5 +1,5 @@
 import { createVerify } from 'node:crypto';
-import { SendfnError } from '../errors';
+import { SendfnError } from 'sendfn/errors';
 
 export interface SnsMessage {
   Type?: string;

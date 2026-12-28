@@ -68,7 +68,14 @@ interface AuthFnEvent {
 | `authfn.oauth.completed` | OAuth callback succeeded; identity resolved. |
 | `authfn.oauth.failed` | OAuth callback failed (provider error, callback mismatch, state replay). |
 | `authfn.api_key.created` | An API key was issued. |
+| `authfn.api_key.updated` | An API key's name, scopes, metadata or expiry changed. |
+| `authfn.api_key.disabled` | An API key was disabled. |
+| `authfn.api_key.enabled` | An API key was enabled. |
+| `authfn.api_key.rotated` | A key was issued to replace an API key. |
 | `authfn.api_key.revoked` | An API key was revoked. |
+| `authfn.api_key.verified` | A key was checked for the holder of a root key, or by a gateway protected route. |
+| `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. |
+| `authfn.api_key.last_used_failed` | The time of a key's use could not be stored. |
 | `authfn.2fa.enabled` | A user enrolled in 2FA. |
 | `authfn.2fa.challenged` | A 2FA challenge was issued (`primaryMethod` carried). |
 | `authfn.region.lookup` | Multi-region lookup succeeded. |
@@ -81,6 +88,7 @@ interface AuthFnEvent {
 | `authfn.routing.assertion_rejected` | A cell rejected a routing assertion before execution. |
 | `authfn.routing.directory_unavailable` | Placement storage failed closed. |
 | `authfn.routing.cell_unavailable` | Cell resolution or internal dispatch failed. |
+| `authfn.routing.backend_unavailable` | The backend of a protected route gave no usable response. |
 | `authfn.placement_context.issued` | Trusted consumer code derived placement-bound auth context. |
 | `authfn.placement_context.rejected` | Context derivation failed closed. |
 | `authfn.placement_context.verified` | A private-service placement assertion verified. |
@@ -94,7 +102,7 @@ interface AuthFnEvent {
 
 ## Redaction
 
-The kernel redacts before emitting. Anything keyed `token`, `secret`, `authorization`, `bearer`, `password`, or `key` (case-insensitive) in the metadata is replaced with `[REDACTED]`. Nested objects are walked recursively. This matches the redaction applied to OAuth error details when they bubble out as `AuthFn*Error`.
+The kernel redacts before emitting. Any value whose key contains `password`, `secret`, `token`, `code`, `hash`, `access` or `refresh` (case-insensitive) is replaced with `[redacted]`, except `errorCode`. A key named `key` is not redacted: on `authfn.rate_limited` it holds a [hash](./rate-limiting#observability). Nested objects are walked recursively.
 
 If you add to `metadata` from a hook, follow the same rule: never include secrets. The kernel won't redact secrets you pass under unrecognized keys.
 

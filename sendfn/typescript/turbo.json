@@ -1,0 +1,30 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/authfn-otp-delivery.md",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/meta.json"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/authfn-otp-delivery.md",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/meta.json"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/authfn-otp-delivery.md",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/channels.md",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/meta.json",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/providers.md",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/reference/typescript.md"
+      ]
+    }
+  }
+}

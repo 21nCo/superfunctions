@@ -4,7 +4,7 @@ from billfn import get_schema
 def test_schema_exposes_expected_version_and_tables() -> None:
     schema = get_schema()
 
-    assert schema["version"] == 8
+    assert schema["version"] == 10
     model_names = [table["modelName"] for table in schema["schemas"]]
     assert model_names == [
         "billingAccounts",
@@ -13,6 +13,7 @@ def test_schema_exposes_expected_version_and_tables() -> None:
         "entitlementSnapshots",
         "usageMeters",
         "usageLedger",
+        "usageReservations",
         "webhookReceipts",
         "billingEvents",
         "refunds",
@@ -33,6 +34,7 @@ def test_schema_includes_webhook_and_usage_uniqueness_indexes() -> None:
 
     usage_indexes = tables["usageMeters"]["indexes"]
     webhook_indexes = tables["webhookReceipts"]["indexes"]
+    assert tables["usageMeters"]["fields"]["periodStart"] == {"type": "string", "required": False}
     subscription_indexes = tables["subscriptions"]["indexes"]
     assert tables["webhookReceipts"]["fields"]["processingClaimedAt"] == {
         "type": "string",

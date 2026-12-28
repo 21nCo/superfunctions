@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.22
+
+- Add `themeToTailwind4Css` to expose UIfn tokens as Tailwind v4 utilities backed by runtime CSS variables.
+
+## 0.0.21
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
+## 0.0.20
+
+- Export `createUtilityManifest()` for lint tools that need token-backed utility names, resolved values, color role permissions, and recipe classes.
+- Add the button recipe's `uifn-button--outline` class to the preset, with a transparent surface and a strong border.
+
+## 0.0.19
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.18
 
 - Align the exact dependency on @uifn/recipes.

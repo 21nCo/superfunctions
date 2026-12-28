@@ -20,9 +20,11 @@ import {
   type MutationResult,
 } from "./idempotency.js";
 import { toEpochMs } from "@datafn/core";
+import { isConflictError } from "./conflict-error.js";
 import { ensureInternalTable } from "./internal-tables.js";
 import { isKvValueMerge, mergeKvValue } from "./mutation/kv-merge.js";
 import type { DatafnLogger } from "../logger.js";
+import { verifyNamespaceReceiptTransaction } from "../namespace-erase-state.js";
 
 /** The idempotency rows of an unfinished namespace erase (see namespace-erase.ts): its plan and its tombstone cursors. */
 export const NAMESPACE_ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
@@ -109,7 +111,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
    * Shared by every scoped view of the same adapter, so the table is ensured
    * once per server rather than once per request-scoped view.
    */
-  private readiness: { ensured: boolean };
+  private readiness: { ensured: boolean; verifiedTransaction?: boolean };
   private logger?: DatafnLogger;
 
   constructor(
@@ -155,6 +157,11 @@ export class DbIdempotencyStore implements IdempotencyStore {
       await ensureInternalTable(this.db, "__datafn_idempotency");
       this.readiness.ensured = true;
     }
+  }
+
+  async verifyWriteTransaction(): Promise<void> {
+    await verifyNamespaceReceiptTransaction(this.db);
+    this.readiness.verifiedTransaction = true;
   }
 
   async get(
@@ -405,14 +412,12 @@ export class DbIdempotencyStore implements IdempotencyStore {
         created_at: new Date().toISOString(),
       });
     } catch (error: any) {
+      // A successful write must not commit without its receipt. A failed one
+      // rolls back and keeps its own error: PostgreSQL refuses this write too
+      // once the failed statement has aborted the transaction.
+      if (this.readiness.verifiedTransaction && result.ok) throw error;
       // Duplicate key errors are expected on replay — stay silent
-      const code = error?.code;
-      const msg = (error?.message || "").toLowerCase();
-      const isDuplicate =
-        code === "23505" || code === "UNIQUE_VIOLATION" || code === "ER_DUP_ENTRY" ||
-        code === "SQLITE_CONSTRAINT_UNIQUE" ||
-        msg.includes("unique") || msg.includes("duplicate") || msg.includes("conflict");
-      if (!isDuplicate) {
+      if (!isConflictError(error)) {
         this.logger?.warn("Idempotency store set failed (non-duplicate)", {
           error: String(error),
           operation: "idempotency-set",

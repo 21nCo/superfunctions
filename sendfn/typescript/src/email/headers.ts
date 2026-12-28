@@ -1,4 +1,4 @@
-import { ValidationError } from '../errors';
+import { ValidationError } from 'sendfn/errors';
 
 const RESERVED_CUSTOM_HEADERS = new Set([
   'bcc', 'cc', 'content-disposition', 'content-transfer-encoding', 'content-type', 'date',

@@ -5,8 +5,39 @@
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
+- Breaking. The database schema is now version 10. Before deploying, add the
+  `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
+  their indexes, and update your ORM mappings, even if you use only the legacy
+  quota provider. Existing rows need no backfill.
+- A plan limit can refill on the first of each calendar month (UTC): list it in
+  the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
+  Other limits keep their running total. Upgrade every process that runs
+  BillFn on the database, including scheduled jobs, before a catalog uses
+  `limitRefills`: an older version keeps using the total of an earlier month.
+  `quotaProvider.checkQuota()` and `quotaProvider.recordUsage()` refuse a
+  resource that any plan refills, because the signed adjustments belong to no
+  month. Reserve and commit where the limit must
+  hold; `billfn.recordUsage()` only counts. Do not give a refill
+  rule to a resource that FileFn charges: FileFn uses both calls.
+- `billfn.getUsageQuota({ subject, resource })` answers limit, use, holds, refill
+  rule and current period of one usage limit in one server call, or `null` when
+  the subject has no quota to use. It is a reading: only `reserveUsage()` admits
+  work.
+- `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
+  an action runs, so concurrent callers cannot both take the last room. A hold
+  expires after 15 minutes unless you set `ttlSeconds`.
+- `billfn.recordUsage()` counts repeated calls with the same `idempotencyKey`
+  once. Pass a key if you retry after an error: without one, a retry can count
+  twice. When BillFn cannot tell whether a write without a key arrived, it throws
+  `BILLFN_USAGE_RESULT_UNKNOWN` with a key to retry with. It rejects negative,
+  fractional and non-finite amounts, and amounts above 2,147,483,647. `quotaProvider.recordUsage()` still accepts signed adjustments.
 - Breaking. The HTTP checkout route ignores the body's `customer` object,
   including any billing address. Use `auth.resolveCustomer` to supply the
   customer's email and name. A trusted server can pass a billing address to
   `billfn.createCheckout()` directly. Deployments with trusted HTTP callers can
   accept their `customer` object by setting `checkout.allowClientCustomer`.
+- An Apple refund of an older charge no longer undoes access restored while
+  StoreKit was being read.
+- A request whose path has broken percent-encoding, such as
+  `/webhooks/%E0%A4%A`, gets a 400 with code `BILLFN_VALIDATION_ERROR` instead of
+  a 500.

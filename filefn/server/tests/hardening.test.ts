@@ -33,6 +33,7 @@ describe('FILE-30 low-severity hardening (F-13, F-14, F-16, F-18, F-24)', () => 
           return { principalId: user, tenantId: request.headers.get('x-test-tenant') ?? 't1', roles: roles ? roles.split(',') : undefined };
         },
       },
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       ...extra,
     });
     return { fileFn, database };
@@ -265,6 +266,7 @@ describe('FILE-30 low-severity hardening (F-13, F-14, F-16, F-18, F-24)', () => 
       storage: createLocalStorageAdapter({ rootDir }),
       namespace: 'filefn',
       policies: [{ name: 'docs', contentTypes: ['text/plain'], visibility: 'private' }],
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: createDefaultAuthorizer({ db: database, namespace: 'filefn' }),
       quota,
     });
@@ -297,6 +299,7 @@ describe('FILE-30 low-severity hardening (F-13, F-14, F-16, F-18, F-24)', () => 
       storage: createLocalStorageAdapter({ rootDir }),
       namespace: 'filefn',
       policies: [{ name: 'docs', contentTypes: ['text/plain'], visibility: 'private' }],
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: createDefaultAuthorizer({ db: database, namespace: 'filefn' }),
       quota,
     });

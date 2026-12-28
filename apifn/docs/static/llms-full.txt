@@ -28,6 +28,19 @@ Keep environment-specific base URLs and credentials out of reusable request defi
 
 Pre-request and test scripts do not run by default: the runner rejects selected requests that contain scripts before it sends any request. Pass `--allow-scripts` (or `allowScripts: true` in code) only for a collection you trust as fully as local code. Scripts run in a Node `vm` context, which exposes host objects and is not an isolation boundary.
 
+### Pre-request worker compatibility
+
+On Node, ApiFn runs each trusted pre-request script in a fresh worker. The worker ships inside the runner so bundling the runner does not require copying a separate entry file. The runner starts the 10-second deadline before launch and terminates a worker that reaches it, including during code that runs after an `await`. A timeout or worker heap-limit failure is reported as a pre-request script error. The failed request is skipped and the collection continues unless `bail` is enabled. Runtimes without worker threads use the existing VM timers.
+
+ApiFn configures a 128 MiB V8 old-generation heap limit for each worker. A process-wide `--max-old-space-size` set on Node's command line or through `NODE_OPTIONS` takes precedence. Custom cookie methods run synchronously on the host. If a method blocks the host event loop, the runner can enforce the deadline and continue only after the method returns. A result the host receives before the deadline is kept even when the worker is still delivering console output: the runner applies it at the deadline and terminates the worker, which can cut off output not yet delivered. A result still queued when the host handles an expired deadline is discarded. [Node.js worker resource limits](https://nodejs.org/api/worker_threads.html#new-workerfilename-options)
+
+| Script behavior | How ApiFn carries it across the worker boundary |
+| --- | --- |
+| Edit the method, URL, headers, body, or environment variables. Assign a `URL` object to `req.url` and keep using its properties in later scripts. | The runner sends request and environment data to the worker and applies edits when the worker returns, including after a script throws normally. URL objects in `req.url` travel as their `href` with a separate type marker and are reconstructed on receipt. Sequential requests share environment changes. Parallel requests keep their own environment. If the worker terminates before returning, the runner has no request or environment edits to apply. |
+| Use the default cookie jar or a caller-supplied `CookieJar`. Read writes immediately and share the same jar with parallel requests, the HTTP client created by the runner, and response scripts. | The worker forwards each synchronous cookie call to the runner and waits for its result. The runner invokes the method on the original jar with its receiver intact and reconstructs `URL` arguments for custom jars. When a method returns the original jar, the worker returns its local proxy so scripts can chain jar calls. Cookie writes take effect when the call runs and remain visible if the script later fails. |
+| Write to `console.debug`, `error`, `info`, `log`, and `warn`. | The VM uses Node’s console methods. Node forwards the worker’s standard output and standard error to the host process. Capture those streams to collect pre-request script output. |
+| Read responses in `tests` and `post-response` scripts, use `res.json()`, and report assertions. | These scripts run on the host VM with the existing response values and assertion handling. HTTP responses stay on the host. The standalone script helpers also use the host VM. |
+
 Read the [collections reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md) for the request model and runner options, and the [CLI reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) for `test` and `import` flags.
 
 ---
@@ -129,7 +142,7 @@ Commit the spec, then gate changes to it with [`apifn check`](https://github.com
 
 ApiFn is a code-first API toolkit. Generate OpenAPI 3.1 from a `@superfunctions/http` router, then use the spec to gate changes in CI, run portable request collections, mock responses, generate snippets and SDKs, and render an interactive reference.
 
-**Status:** pre-1.0. The packages are on npm (`@apifn/cli` 0.1.4, `@apifn/core` 0.3.0, the others 0.0.x to 0.1.x) and can change between minor releases. Use the scoped names: the unscoped `apifn` package on npm belongs to someone else. The Python package is not published yet.
+**Status:** beta, pre-1.0. The packages are on npm (`@apifn/cli` 0.1.4, `@apifn/core` 0.3.0, the others 0.0.x to 0.1.x) and can change between minor releases. Use the scoped names: the unscoped `apifn` package on npm belongs to someone else. The Python package is not published yet.
 
 ## Install
 
@@ -194,7 +207,11 @@ const doc = fromRouter(router, {
 });
 ```
 
-Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. `exclude` applies to every path that passes the optional `include` filter, so an exclusion broader than an include can remove paths that include selected. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+Routes are published by default. Mark admin and other internal routes with `meta: { internal: true }` to omit them and their route-only schemas from the generated document. If the route already has metadata, add `internal: true` alongside its existing fields. `hidden: true` is an alias. `fromRouter`, `apifn generate` and `apifn check` fail if a published route has a `$ref` into an internal route, so define shared schemas on a published route. These flags only affect documentation. Protect the route with your usual authorization checks.
+
+Use `introspectRouter` when you need route descriptions before generation. `generateOpenAPI` accepts those descriptions. `introspectRouter` leaves internal routes out, so generating from its output cannot report a `$ref` into one. Use `fromRouter` for that check. `include` and `exclude` use raw prefix matching on the final path, including `basePath`. A prefix of `/v1` also matches `/v10`. A prefix of `/v1/internal/` matches descendants and leaves the parent path eligible. A route is omitted if its metadata marks it internal or its path matches `exclude`, even when it matches `include`.
+
+When compared against a base contract, `apifn check` reports a previously published route marked internal as a breaking removal. Deleting a route that was already internal leaves the published contract unchanged. See the [core reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
 
 ---
 
@@ -204,14 +221,16 @@ Use `introspectRouter` when you need route descriptions before generation; `gene
 > The Python helpers for OpenAPI generation, diffing, collections, FastAPI and Flask. Not published yet.
 
 
-**Not published yet.** There is no `apifn` package on PyPI from this project, so `pip install apifn` won't find it. The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python), at version 0.0.1. To try it, install it from a checkout:
+**Not published yet.** The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python). To try it, install it from a checkout:
 
 ```sh
 git clone https://github.com/21nCo/superfunctions.git
 pip install ./superfunctions/apifn/python
 ```
 
-It needs Python 3.10 or newer. Its modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
+The base package and Flask extra need Python 3.10 or newer. The FastAPI extra needs Python 3.11 or newer. See the [package README](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/README.md) for extra installation commands.
+
+The modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
 
 The Python package has its own versions, separate from the npm packages. Both read the same OpenAPI contract, but don't assume their release numbers match.
 
@@ -239,7 +258,7 @@ npx @apifn/cli --help
 |---------|-------------|
 | `init [dir]` | Scaffold a new OpenCollection directory |
 | `generate [router]` | Generate an OpenAPI document from a router |
-| `check [router]` | Regenerate the spec, fail on drift, validate it and block unversioned breaking changes |
+| `check [router]` | Regenerate the spec, fail on drift, validate it and block unversioned breaking changes. Available since CLI 0.1.0. |
 | `export [format] [output]` | Export a generated spec as YAML or JSON |
 | `import <kind> <source>` | Import an OpenAPI document as an OpenCollection |
 | `test [collectionDir]` | Run a collection's tests |
@@ -869,7 +888,7 @@ if (!catalog) throw new Error(diagnostics.map((d) => `${d.code} ${d.pointer}: ${
 writeFileSync("catalog.json", canonicalJson(catalog));
 ```
 
-The spec may be a JSON/YAML string or an object, OpenAPI 3.0 or 3.1.0; text is read as `@apifn/core`'s `parseOpenAPI` reads it (JSON, else YAML), and the document goes through `parseOpenAPI`. OpenAPI 3.0 is upconverted to 3.1.0 here first, at Schema Object positions only (component, parameter, header and media-type schemas and their subschemas): every boolean `nullable` is consumed there, as OpenAPI 3.0.3 reads it: `true` adds `"null"` to a string or array `type`, and `false`, or either without a `type`, has no effect and is dropped, so no `nullable` from a 3.0 source reaches the 2020-12 output. Positions are found by OpenAPI object context as the catalog resolves it, so an object reached through a Reference Object (a parameter behind `#/x-param`, a response behind another operation's member, a chain of up to 32 objects) is converted with the type of the referencing position, and the fields beside a Path Item `$ref` are read as Path Item fields. In OpenAPI 3.1 a Reference Object's own `description` overrides its target's for parameters, responses and security schemes, the first one along a reference chain winning; OpenAPI 3.0 ignores fields beside `$ref`, so a 3.0 document keeps the target's description. Literals (`default`, `const`, `enum`, `example`, `x-*` values, including unreferenced `x-*` members of the Paths, Responses and Callback maps) and map keys (`properties`, `patternProperties`, `$defs`, component names), including own `__proto__` keys, pass through byte for byte, so a 3.0 document gives the same catalog as its 3.1 form with any installed `@apifn/core` (whose own upconvert rewrites `nullable` everywhere, and in the published 0.0.3 loses `__proto__` keys). Catalog schemas are JSON Schema 2020-12, and exclusive bounds are read in the source document's dialect (taken from its `openapi` field before upconversion). In OpenAPI 3.0 they are booleans and are converted: `minimum: 0, exclusiveMinimum: true` becomes `exclusiveMinimum: 0` (the same for `maximum`), `exclusiveMinimum: false` keeps the inclusive bound and is otherwise dropped, and `true` without its bound is `INVALID_SPEC`. In OpenAPI 3.1 they are numbers and are copied verbatim. A numeric bound in a 3.0 document or a boolean one in a 3.1 document is `INVALID_SPEC` at the keyword, never reinterpreted. Identical inputs produce byte-identical `canonicalJson(catalog)` and the same `digest` (`sha256:<hex>` over those bytes). Canonical JSON sorts every object key, including integer-like keys, by UTF-16 code unit and has no whitespace (RFC 8785 ordering), so non-JavaScript consumers can reproduce digests. It rejects (throws on, and the builder reports as invalid input) data with no single JSON form: non-finite numbers, sparse array holes and lone surrogates in strings or member names. Reordering object keys in the spec or manifest changes nothing: a component schema reached from a credential field is emitted without literals, and that taint is settled over the whole reference graph before any component is emitted. Any error diagnostic returns a `null` catalog. An object several operations share (a component parameter, header, response or request body, or a path item's parameter) is checked once per build, so build work stays linear in the input, and a problem in it is reported once at its pointer, naming the first operation (in path and method order) that reaches it.
+The spec may be a JSON/YAML string or an object, OpenAPI 3.0 or 3.1; text is read as `@apifn/core`'s `parseOpenAPI` reads it (JSON, else YAML), and the document goes through `parseOpenAPI`. OpenAPI 3.0 is upconverted to 3.1.0 here first, at Schema Object positions only (component, parameter, header and media-type schemas and their subschemas): every boolean `nullable` is consumed there, as OpenAPI 3.0.3 reads it: `true` adds `"null"` to a string or array `type`, and `false`, or either without a `type`, has no effect and is dropped, so no `nullable` from a 3.0 source reaches the 2020-12 output. Positions are found by OpenAPI object context as the catalog resolves it, so an object reached through a Reference Object (a parameter behind `#/x-param`, a response behind another operation's member, a chain of up to 32 objects) is converted with the type of the referencing position, and the fields beside a Path Item `$ref` are read as Path Item fields. In OpenAPI 3.1 a Reference Object's own `description` overrides its target's for parameters, responses and security schemes, the first one along a reference chain winning; OpenAPI 3.0 ignores fields beside `$ref`, so a 3.0 document keeps the target's description. Literals (`default`, `const`, `enum`, `example`, `x-*` values, including unreferenced `x-*` members of the Paths, Responses and Callback maps) and map keys (`properties`, `patternProperties`, `$defs`, component names), including own `__proto__` keys, pass through byte for byte, so a 3.0 document gives the same catalog as its 3.1 form with any installed `@apifn/core` (whose own upconvert rewrites `nullable` everywhere, and in the published 0.0.3 loses `__proto__` keys). Catalog schemas are JSON Schema 2020-12, and exclusive bounds are read in the source document's dialect (taken from its `openapi` field before upconversion). In OpenAPI 3.0 they are booleans and are converted: `minimum: 0, exclusiveMinimum: true` becomes `exclusiveMinimum: 0` (the same for `maximum`), `exclusiveMinimum: false` keeps the inclusive bound and is otherwise dropped, and `true` without its bound is `INVALID_SPEC`. In OpenAPI 3.1 they are numbers and are copied verbatim. A numeric bound in a 3.0 document or a boolean one in a 3.1 document is `INVALID_SPEC` at the keyword, never reinterpreted. Identical inputs produce byte-identical `canonicalJson(catalog)` and the same `digest` (`sha256:<hex>` over those bytes). Canonical JSON sorts every object key, including integer-like keys, by UTF-16 code unit and has no whitespace (RFC 8785 ordering), so non-JavaScript consumers can reproduce digests. It rejects (throws on, and the builder reports as invalid input) data with no single JSON form: non-finite numbers, sparse array holes and lone surrogates in strings or member names. Reordering object keys in the spec or manifest changes nothing: a component schema reached from a credential field is emitted without literals, and that taint is settled over the whole reference graph before any component is emitted. Any error diagnostic returns a `null` catalog. An object several operations share (a component parameter, header, response or request body, or a path item's parameter) is checked once per build, so build work stays linear in the input, and a problem in it is reported once at its pointer, naming the first operation (in path and method order) that reaches it.
 
 ### Companion manifest
 
@@ -1047,7 +1066,7 @@ const routes = introspectRouter(router, { include: ["/v1"] });
 
 ### generateOpenAPI
 
-Build the document from already-introspected routes. `fromRouter` is `introspectRouter` + `generateOpenAPI`.
+Build the document from already-introspected routes. `fromRouter` does both steps and also fails if a published route has a `$ref` into an internal route.
 
 ```typescript
 import { introspectRouter, generateOpenAPI } from "@apifn/core";
@@ -1637,7 +1656,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | Package | Description |
 |---------|-------------|
 | [`@apifn/core`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) | Route introspection, schema conversion (Zod/TypeBox → JSON Schema), OpenAPI 3.1 generation, diff, and ecosystem integrations. The other ApiFn npm packages build on it. |
-| [`@apifn/cli`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) | The `apifn` command — generate, export, import, validate, diff, test, mock, serve, snippet, sdk. |
+| [`@apifn/cli`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) | The `apifn` command — generate, check, export, import, validate, diff, test, mock, serve, snippet, sdk. The prepared 0.2.0 workspace release adds `mcp`. |
 | [`@apifn/collections`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md) | OpenCollection YAML read/write/run: portable request collections with assertions, scripting, and reporters. |
 | [`@apifn/mock`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/mock.md) | Framework-free mock server from any OpenAPI spec, with schema/example/random responses and request validation. |
 | [`@apifn/snippets`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/snippets.md) | Generate request code snippets for 11 languages/clients (curl, fetch, axios, Python, Go, Java, …). |
@@ -1650,7 +1669,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 
 ## Python SDK
 
-[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages. It is not on PyPI yet; see [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) to install it from source.
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) (**0.1.0**, prepared in source in [`apifn/python/pyproject.toml`](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/pyproject.toml); not yet published to PyPI) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. See [`apifn/python/CHANGELOG.md`](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/CHANGELOG.md) for the prepared changes. The Python package is versioned separately from the npm packages. See [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) to install it from source.
 
 ## Quick Start
 
@@ -1733,7 +1752,7 @@ permissions:
   pull-requests: write
 jobs:
   api-check:
-    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf
     with:
       router_path: src/router.ts
       spec_path: .apifn/openapi.yml
@@ -1749,7 +1768,7 @@ permissions:
   pull-requests: write
 jobs:
   api-check:
-    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf
     with:
       spec_path: openapi.yml
       collection_dir: .apifn/collection
@@ -1757,11 +1776,11 @@ jobs:
 
 The workflow doesn't start your API, and a job that calls it can't add steps of its own. `collection_dir` runs the collection against the URLs its environment holds, so point that environment at an API the workflow's runner can reach, such as a deployed preview. To test against the spec instead, set `start_mock_server: true` and import the collection with `--base-url http://localhost:<mock_port>`. Leave `collection_dir` out and the tests are reported as not run.
 
-Pin a commit or release tag instead of `@dev` when the caller requires an
-immutable workflow. Omit `cli_version` to use the workflow's static default
+The examples pin a full commit SHA for an immutable workflow revision.
+Omit `cli_version` to use that revision's static default
 (`0.1.2`), which must stay equal to that revision's lockfile pin. If you set it
 explicitly, read the version from the same ref in the
-[workflow's CLI lockfile](https://github.com/21nCo/superfunctions/blob/dev/.github/apifn-cli-install/package-lock.json); the
+[workflow's CLI lockfile](https://github.com/21nCo/superfunctions/blob/6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf/.github/apifn-cli-install/package-lock.json); the
 input is an assertion, not a package selector. For GitLab/Jenkins/Buildkite,
 run the CLI commands in [Non-GitHub CI](#non-github-ci).
 
@@ -1826,7 +1845,7 @@ with the [direct CLI commands](#non-github-ci). Pass `--allow-scripts` or repeat
 - `collection_dir` (optional): Repo-relative OpenCollection directory (e.g. `.apifn/collection`); empty skips the collection tests
 - `start_mock_server` (optional, default `false`): Serve `spec_path` with `apifn mock` on `mock_port` while the collection runs, for workflow self-tests; needs `spec_path` (relative to `working_directory` with `router_path`). A mock that does not start fails the tests
 - `environment` (optional, default `development`): Collection environment
-- `cli_version` (optional, default `0.1.2`): Assertion against the `@apifn/cli` version pinned by the selected workflow revision (`cli_source: npm`). The default in the workflow file must match that revision's [CLI lockfile](https://github.com/21nCo/superfunctions/blob/dev/.github/apifn-cli-install/package-lock.json). The workflow uses the local lockfile when the caller checkout matches the workflow repository and commit. For other callers it fetches the lockfile from the workflow revision.
+- `cli_version` (optional, default `0.1.2`): Assertion against the `@apifn/cli` version pinned by the selected workflow revision (`cli_source: npm`). The default in the workflow file must match that revision's [CLI lockfile](https://github.com/21nCo/superfunctions/blob/6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf/.github/apifn-cli-install/package-lock.json). The workflow uses the local lockfile when the caller checkout matches the workflow repository and commit. For other callers it fetches the lockfile from the workflow revision.
 - `base_branch` (optional, default `main`): Branch whose committed spec is the base; a branch name (`git check-ref-format --branch`), not a revision such as `dev~1`
 - `fail_on_breaking` (optional, default `true`, without `router_path`): Whether a breaking diff exits non-zero
 - `post_pr_comment` (optional, default `true`): Whether to post/update PR summary comment

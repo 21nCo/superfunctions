@@ -21,8 +21,9 @@ import {
 } from './types';
 import { SendfnDb, FindEventParams } from './database/sendfn-db';
 import { EmailService } from './email/service';
-import { AwsSesAdapter } from './email/aws-ses-adapter'; // Just for type or default? No, strictly DI now?
+import { AwsSesAdapter } from 'sendfn/adapters/aws-ses'; // Just for type or default? No, strictly DI now?
 import type { EmailProvider } from './email/provider';
+import { resolveEmailProviderList } from './email/failover';
 import { TemplateEngine, TemplateRegistry } from './templates/engine';
 import { PushService } from './push/service';
 import { FcmProvider } from './push/fcm';
@@ -38,13 +39,20 @@ import { SuppressionManager } from './suppression/manager';
 import { AwsSesWebhookHandler } from './events/webhook-handler';
 import type { SnsMessage } from './events/aws-sns-verifier';
 import { welcomeEmailTemplate, passwordResetTemplate, notificationTemplate } from './templates/defaults';
-import { createRouter } from '@superfunctions/http';
+import {
+  createRouter,
+  BadRequestError as RouterBadRequestError,
+  PayloadTooLargeError as RouterPayloadTooLargeError,
+  type Middleware,
+  type RouteContext,
+} from '@superfunctions/http';
 import { wrapWithSchema, type Adapter } from '@superfunctions/db';
 import { randomUUID } from 'node:crypto';
 import { getSchema } from './schema';
 import {
   DatabaseError,
   EmailProviderError,
+  PayloadTooLargeError,
   PushProviderError,
   SendfnError,
   SmsProviderError,
@@ -52,7 +60,7 @@ import {
   TemplateError,
   ValidationError,
   WhatsAppProviderError,
-} from './errors';
+} from 'sendfn/errors';
 
 type SendfnErrorConstructor = new (message: string, options?: { cause?: unknown }) => SendfnError;
 
@@ -61,16 +69,109 @@ interface CanonicalMeta {
   version: 'v0';
 }
 
+// Fits the 10 MiB of attachments that SES takes (about 13.4 MiB as base64) with the message text.
+const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+const BODY_VALIDATION_MESSAGE = 'Request body failed validation';
+
 const SUPPORTED_PUSH_PLATFORMS = ['ios', 'android', 'web'] as const;
 
-async function parseJsonBody<T = unknown>(ctx: { json(): Promise<unknown> }): Promise<T> {
+async function parseJsonBody<T = unknown>(ctx: Pick<RouteContext, 'json'>): Promise<T> {
   try {
-    return await ctx.json() as T;
+    return await ctx.json<T>();
   } catch (error) {
+    throwIfTooLarge(error);
     throw new ValidationError('Request body must be valid JSON', {
       code: 'SENDFN_VALIDATION_ERROR', retryable: false, cause: error,
     });
   }
+}
+
+/** Reported as a body failure, also on a route whose other validation errors are about the query. */
+class UnreadableBodyError extends ValidationError {
+  constructor(options: { cause?: unknown } = {}) {
+    const reason = 'Request body could not be read';
+    super(reason, { details: { reason }, ...options });
+  }
+}
+
+/** Applies the size limit on a route that takes no body. A body of unknown size is refused. */
+async function enforceBodyLimit(ctx: Pick<RouteContext, 'text'>): Promise<void> {
+  try {
+    await ctx.text();
+  } catch (error) {
+    throwIfTooLarge(error);
+    throw new UnreadableBodyError({ cause: error });
+  }
+}
+
+/** The router's own 413 error, answered in the SendFn envelope when middleware lets it through to the router. */
+class EnvelopedPayloadTooLargeError extends RouterPayloadTooLargeError {
+  constructor(error: RouterPayloadTooLargeError, private readonly requestId: string) {
+    super(error.message, error.code);
+  }
+
+  override toResponse(): Response {
+    const { code, message, retryable } = new PayloadTooLargeError(this.message);
+    return buildErrorResponse({ code, message, retryable }, this.requestId, this.statusCode);
+  }
+}
+
+/** A body that cannot be read any more, answered in the SendFn envelope when middleware lets it through to the router. */
+class EnvelopedUnreadableBodyError extends RouterBadRequestError {
+  constructor(private readonly requestId: string) {
+    super('Request body could not be read', 'SENDFN_VALIDATION_ERROR');
+  }
+
+  override toResponse(): Response {
+    const { code, details, retryable } = new UnreadableBodyError();
+    return buildErrorResponse({ code, message: BODY_VALIDATION_MESSAGE, retryable, details }, this.requestId, this.statusCode);
+  }
+}
+
+/**
+ * Refuses a body that was read from outside the route context: it is incomplete, even when the rest parses.
+ * A body read through the context is cached there, so middleware and the handler can share it.
+ * A body over the limit, or one whose stream fails, gets the SendFn envelope, also when middleware is the first to read it.
+ */
+const guardBodyReads: Middleware = (req, ctx, next) => {
+  let readByContext = false;
+  const readText = ctx.text;
+  const guard = <T>(read: () => Promise<T>) => async (): Promise<T> => {
+    if (!readByContext && (req.bodyUsed || req.body?.locked)) {
+      throw new EnvelopedUnreadableBodyError(createRequestId(req));
+    }
+    readByContext = true;
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof RouterPayloadTooLargeError) {
+        throw new EnvelopedPayloadTooLargeError(error, createRequestId(req));
+      }
+      // All readers share one buffered body, so its text fails only when the stream did, not when parsing did.
+      await readText().catch(() => {
+        throw new EnvelopedUnreadableBodyError(createRequestId(req));
+      });
+      throw error;
+    }
+  };
+  ctx.json = guard(ctx.json) as RouteContext['json'];
+  ctx.text = guard(ctx.text);
+  ctx.formData = guard(ctx.formData);
+  return next();
+};
+
+function throwIfTooLarge(error: unknown): void {
+  if (error instanceof RouterPayloadTooLargeError) {
+    throw new PayloadTooLargeError(error.message, { cause: error });
+  }
+}
+
+function resolveMaxBodyBytes(value: number = DEFAULT_MAX_BODY_BYTES): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ValidationError('`apiConfig.maxBodyBytes` must be a positive whole number of bytes');
+  }
+  return value;
 }
 
 function isPlatform(value: string): value is Platform {
@@ -167,10 +268,12 @@ export class Sendfn implements SendfnClient {
   private whatsappInitialization: Promise<void> = Promise.resolve();
   private pushInitialization: Promise<void> = Promise.resolve();
   private closed = false;
+  private readonly maxBodyBytes: number;
 
   public router: any;
 
   constructor(private config: SendfnConfig) {
+    this.maxBodyBytes = resolveMaxBodyBytes(config.apiConfig?.maxBodyBytes);
     const configuredPushProviders = config.pushProviders ?? {};
     const unsupportedPushPlatforms = Object.keys(configuredPushProviders).filter(
       (platform) => !isPlatform(platform)
@@ -203,7 +306,19 @@ export class Sendfn implements SendfnClient {
     this.deviceManager = new DeviceTokenManager(this.db);
 
     // Initialize Email Service if Provider is provided
-    if (config.emailProvider) {
+    const emailProviders = resolveEmailProviderList(config);
+    if (emailProviders) {
+        // Each provider is initialized when a message first reaches it, so a failure moves on to the next one.
+        this.emailService = new EmailService(
+            emailProviders[0]!,
+            this.db,
+            templateEngine,
+            this.templateRegistry,
+            config.email || { fromEmail: 'noreply@example.com' },
+            config.options || {},
+            { providers: emailProviders, failoverOnUncertain: config.failoverOnUncertain === true }
+        );
+    } else if (config.emailProvider) {
         this.emailProvider = config.emailProvider;
         this.emailInitialization = trackInitialization(config.emailProvider.initialize());
 
@@ -264,8 +379,13 @@ export class Sendfn implements SendfnClient {
         }
     }
 
+    // Create FCM after the other providers: it registers a global Firebase app, which the catch below deletes if a later step fails.
+    let fcmProvider: FcmProvider | undefined;
+    if (!pushProvidersToInitialize.has('ios') && config.push?.providers.apns) {
+        pushProvidersToInitialize.set('ios', new ApnsProvider(config.push.providers.apns));
+    }
     if (config.push?.providers.fcm && (!pushProvidersToInitialize.has('android') || !pushProvidersToInitialize.has('web'))) {
-        const fcmProvider = new FcmProvider(config.push.providers.fcm);
+        fcmProvider = new FcmProvider(config.push.providers.fcm);
         if (!pushProvidersToInitialize.has('android')) {
           pushProvidersToInitialize.set('android', fcmProvider);
         }
@@ -273,40 +393,45 @@ export class Sendfn implements SendfnClient {
           pushProvidersToInitialize.set('web', fcmProvider);
         }
     }
-    if (!pushProvidersToInitialize.has('ios') && config.push?.providers.apns) {
-        pushProvidersToInitialize.set('ios', new ApnsProvider(config.push.providers.apns));
-    }
 
-    for (const [platform, provider] of pushProvidersToInitialize) {
-        this.pushProviders.set(platform, provider);
-    }
-    this.pushInitialization = trackInitialization(Promise.all(
-      [...new Set(pushProvidersToInitialize.values())].map((provider) => provider.initialize())
-    ).then(() => undefined));
+    try {
+      for (const [platform, provider] of pushProvidersToInitialize) {
+          this.pushProviders.set(platform, provider);
+      }
+      this.pushInitialization = trackInitialization(Promise.all(
+        [...new Set(pushProvidersToInitialize.values())].map((provider) => provider.initialize())
+      ).then(() => undefined));
 
-    this.pushService = new PushService(
-        this.pushProviders,
-        this.db,
-        this.deviceManager,
-        config.options || {}
-    );
+      this.pushService = new PushService(
+          this.pushProviders,
+          this.db,
+          this.deviceManager,
+          config.options || {}
+      );
 
-    this.awsSesWebhookHandler = new AwsSesWebhookHandler(
-        this.db,
-        this.suppressionManager,
-        {
-          logger: this.config.options?.logger,
-          verifier: this.config.awsSns
-            ? AwsSesWebhookHandler.createVerifier({
-                topicArns: this.config.awsSns.topicArns,
-                maxAgeMs: this.config.awsSns.maxAgeMs,
-              })
-            : undefined,
-        }
-    );
+      this.awsSesWebhookHandler = new AwsSesWebhookHandler(
+          this.db,
+          this.suppressionManager,
+          {
+            logger: this.config.options?.logger,
+            verifier: this.config.awsSns
+              ? AwsSesWebhookHandler.createVerifier({
+                  topicArns: this.config.awsSns.topicArns,
+                  maxAgeMs: this.config.awsSns.maxAgeMs,
+                })
+              : undefined,
+          }
+      );
 
-    if (config.enableApi) {
-        this.initializeRouter();
+      if (config.enableApi) {
+          this.initializeRouter();
+      }
+    } catch (error) {
+      const provider = fcmProvider;
+      if (provider) {
+        void provider.close().catch(() => provider.close()).catch(() => undefined);
+      }
+      throw error;
     }
   }
 
@@ -347,7 +472,9 @@ export class Sendfn implements SendfnClient {
             return buildErrorResponse(
               {
                 code: error.code,
-                message: options.validationMessage ?? 'Request body failed validation',
+                message: error instanceof UnreadableBodyError
+                  ? BODY_VALIDATION_MESSAGE
+                  : options.validationMessage ?? BODY_VALIDATION_MESSAGE,
                 retryable: error.retryable,
                 details: error.details,
               },
@@ -364,7 +491,9 @@ export class Sendfn implements SendfnClient {
                   ? 400
                   : error.code === 'SENDFN_VALIDATION_ERROR'
                     ? 400
-                    : 500;
+                    : error instanceof PayloadTooLargeError
+                      ? 413
+                      : 500;
 
             return buildErrorResponse(
               {
@@ -395,6 +524,9 @@ export class Sendfn implements SendfnClient {
       const adminRouteMiddleware = [adminAuthMiddleware];
 
       this.router = createRouter({
+          maxBodyBytes: this.maxBodyBytes,
+          // First, so that it also covers middleware that the host adds with router.use().
+          middleware: [guardBodyReads],
           routes: [
               // POST /email
               {
@@ -463,6 +595,7 @@ export class Sendfn implements SendfnClient {
                   middleware: adminRouteMiddleware,
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(req, async () => {
+                      await enforceBodyLimit(ctx);
                       const userId = ctx.query.get('userId');
                       const platform = ctx.query.get('platform');
 
@@ -512,6 +645,7 @@ export class Sendfn implements SendfnClient {
                   middleware: adminRouteMiddleware,
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(req, async () => {
+                      await enforceBodyLimit(ctx);
                       const token = ctx.query.get('token');
 
                       if (!token) {
@@ -529,6 +663,7 @@ export class Sendfn implements SendfnClient {
                   middleware: adminRouteMiddleware,
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(req, async () => {
+                      await enforceBodyLimit(ctx);
                       const params = {
                           referenceId: ctx.query.get('referenceId') || undefined,
                           referenceType: ctx.query.get('referenceType') as any || undefined,
@@ -587,7 +722,8 @@ export class Sendfn implements SendfnClient {
         throw new EmailProviderError("Email provider not configured");
     }
     return this.withTypedError(async () => {
-      await this.emailInitialization;
+      // A list has none: its service has to know of the send before a close() that follows.
+      if (this.emailProvider) await this.emailInitialization;
       return this.emailService!.sendEmail(params);
     }, EmailProviderError);
   }
@@ -597,7 +733,7 @@ export class Sendfn implements SendfnClient {
         throw new EmailProviderError("Email provider not configured");
     }
     return this.withTypedError(async () => {
-      await this.emailInitialization;
+      if (this.emailProvider) await this.emailInitialization;
       return this.emailService!.sendBulkEmail(recipients);
     }, EmailProviderError);
   }
@@ -775,6 +911,9 @@ export class Sendfn implements SendfnClient {
 
     if (this.emailProvider) {
       resources.add(this.emailProvider);
+    } else if (this.emailService) {
+      // With a list, the service finishes its running sends and closes every provider.
+      resources.add(this.emailService);
     }
     if (this.smsProvider) {
       resources.add(this.smsProvider);

@@ -59,6 +59,10 @@ export const macosFlowSchema = z.strictObject({
   target: macosAppTargetSchema,
   steps: z.array(macosFlowStepSchema).min(1),
 }).superRefine((flow, context) => {
+  // An attached application is already running, so arguments could never reach it. They may be secrets: name the field only.
+  if (flow.target.attach && flow.target.arguments?.length) {
+    context.addIssue({ code: 'custom', message: 'arguments cannot be combined with attach: true', path: ['target', 'arguments'] });
+  }
   // Artifacts are named by step name; a repeat would overwrite earlier evidence (and collide on case-insensitive volumes).
   const seen = new Set<string>();
   flow.steps.forEach((step, index) => {

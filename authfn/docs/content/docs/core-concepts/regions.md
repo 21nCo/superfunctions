@@ -135,7 +135,9 @@ When a user signs up in direct mode, authfn writes a `region_profiles` row with 
 
 ## Conflicts and races
 
-If two regions both attempt to register the same email at the same time, the lookup store's `putIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+If two regions both attempt to register the same email at the same time, the lookup store's `setIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+
+A password sign-up that fails undoes only its own claim, so the winner's entry stays. When the store does not show who holds the entry after a claim, the sign-up fails with the retryable `AUTHFN_REGION_LOOKUP_UNAVAILABLE`. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
 
 ## Caching
 
@@ -157,7 +159,7 @@ The plugin emits:
 - `authfn.region.lookup` — every successful region lookup. Carries `identifier`, `regionId`, `authority`.
 - `authfn.region.lookup.conflict` — when a registration attempt loses a race.
 
-Gateway deployments can additionally emit `authfn.routing.placement_lookup`, `authfn.routing.placement_claimed`, `authfn.routing.forwarded`, `authfn.routing.mismatch`, `authfn.routing.retry`, `authfn.routing.assertion_rejected`, `authfn.routing.directory_unavailable`, and `authfn.routing.cell_unavailable`. Alert on directory/cell availability, mismatch-retry exhaustion, and assertion rejection rather than logging identity keys or assertion contents.
+Gateway deployments can additionally emit `authfn.routing.placement_lookup`, `authfn.routing.placement_claimed`, `authfn.routing.forwarded`, `authfn.routing.mismatch`, `authfn.routing.retry`, `authfn.routing.assertion_rejected`, `authfn.routing.directory_unavailable`, `authfn.routing.cell_unavailable`, and `authfn.routing.backend_unavailable`. Alert on directory/cell availability, mismatch-retry exhaustion, and assertion rejection rather than logging identity keys or assertion contents.
 
 Use these to track lookup latency, miss ratios, and conflict frequency.
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from importlib import import_module
 from typing import Any
 
 from .config import ApifnConfig
@@ -31,6 +32,13 @@ def _flask_path_to_openapi(path: str) -> tuple[str, list[dict[str, Any]]]:
 
 def introspect_flask(app: Any, config: ApifnConfig) -> dict[str, Any]:
     """Build a minimal OpenAPI spec from Flask URL rules, then augment."""
+    try:
+        import_module("flask")
+    except ModuleNotFoundError as error:
+        if error.name != "flask":
+            raise
+        raise ImportError('Flask integration requires "apifn[flask]".') from error
+
     paths: dict[str, Any] = {}
 
     for rule in app.url_map.iter_rules():

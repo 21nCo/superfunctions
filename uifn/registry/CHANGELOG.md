@@ -1,8 +1,54 @@
 # Changelog
 
-## 0.0.36
+## 0.0.46
 
 - Refresh the catalog for the Switch accessible name fix.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Refresh the preset and catalog pins for the composed Svelte form controls.
+
+## 0.0.44
+
+- When a project write fails part-way, rollback now touches only paths it can still verify inside the project. It skips a target, or a parent directory, that has become a symlink, and restores files by renaming the original back into place instead of writing through the target.
+- The result reports `rolledBack: false` and lists the paths in `notRestored` when any path could not be restored. The other paths are still restored, and rollback tries to remove the staging directory. When it cannot verify that the project directory is still the original one, or the removal fails, the staging directory stays, is listed in `notRestored` and the result is `rolledBack: false`. Before, the result always claimed a full rollback.
+- The original of an updated or deleted file that rollback cannot put back is kept. It moves into a new `.uifn-kept-*` folder in the project, under its own relative path, and the error message names the folder. When it cannot be moved there, the staging directory stays and is listed in `notRestored`.
+- The original file is secured before it is replaced or deleted, so rollback needs no new disk space and keeps the file's owner and permissions. An updated file stays in place until its replacement succeeds. A file on another filesystem than the project root, or one whose original cannot be secured, is refused before it is changed.
+- A write that succeeded is final: when only the staging directory cannot be removed afterwards, the result stays `ok: true` and names that directory in `stagingLeft`.
+- Rollback keeps directories that were already there, even when they are empty.
+- Refresh the catalog pins for `@uifn/core` 0.0.44.
+
+## 0.0.43
+
+- Refresh the catalog for the controlled Toast list in @uifn/core.
+- Refresh the catalog for the scroll-area thumb fix in @uifn/core.
+- Refresh the catalog pins for the styled card state fixes.
+
+## 0.0.42
+
+- Update theme, component and recipe pins in the preset and source-install catalog for the switched-off elevation shadow fix.
+
+## 0.0.41
+
+- Refresh the catalog pins for the styled table accessibility fixes.
+
+## 0.0.40
+
+- Refresh the preset pins and the delivery catalog for the form control, menu selection, overlay offset, forced-colors and selector changes.
+- The catalog takes its framework peer ranges from the UIfn framework packages: React and React DOM `>=18.3.0 <20`, Svelte `>=5.20.0 <6` and Solid `>=1.9.0 <2`. A project whose `package.json` allows a version below these is now refused with `UIFN_REGISTRY_DEPENDENCY_CONFLICT` when the install is planned, before any file is written, and no longer finds out after the install. The version is read from the section npm installs from, so a framework in `devDependencies` or `optionalDependencies` is checked too, and a supported one there is kept without a second entry in `dependencies`.
+
+## 0.0.38
+
+- Update theme, component and recipe pins in the preset and source-install catalog for theme stylesheet validation.
+
+## 0.0.37
+
+- Refresh preset pins and the delivery catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.
+
+## 0.0.36
+
+- Refresh preset pins and the delivery catalog for the Svelte popup style fix.
 
 ## 0.0.35
 

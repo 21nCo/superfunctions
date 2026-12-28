@@ -4,7 +4,8 @@ import type { FileProvider, FileProviderContext } from '@superfunctions/files';
 import { type RateLimiter, createRateLimiter } from '@superfunctions/middleware';
 import { applyObservationHeaders } from '@superfunctions/http';
 import type { ObservabilityInput, ObservationLogger } from '@superfunctions/observability';
-import { getSchema } from './schema.js';
+import type { getSchema } from './schema.js';
+import { declareFileFn, type FileFnApp, type FileFnAppConfig, type FileFnServerConfig } from './app.js';
 import { createPolicyRegistry, type Policy, type PolicyRegistryWithDefine } from './policies.js';
 import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEvent } from './events.js';
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
@@ -74,19 +75,24 @@ export interface FileFnConfig {
     clientKey?: RateLimitClientKey;
   };
   observability?: ObservabilityInput<FileFnObservationEvent>;
+  /** Host read, write and delete rules. Requires `listCursorKey`. */
   authorizer?: Authorizer;
   /**
-   * Rejected-row budget for a built-in list request (`GET /`, default 500).
-   * Counts rows the database matched that FileFn rejects, including files
-   * whose grants were revoked. A page can end early at this limit.
+   * Row budget for one list request (`GET /`, default 500). With an
+   * `authorizer`, the most files FileFn asks it about, including the file a
+   * cursor from an earlier version names. With the built-in rules, the rows
+   * the database matched that FileFn rejects, including files whose grants
+   * were revoked. A page can end early, or be empty, at this limit.
    */
   listScanLimit?: number;
   /**
-   * Optional secret of at least 32 bytes (UTF-8 for strings). Built-in list
-   * pages can resume after a rejected row using an AES-256-GCM cursor bound
-   * to the caller's principal and tenant. Without a key, such a page can
-   * resume only from its last listed file. Rotating the key invalidates
-   * outstanding sealed cursors.
+   * Secret of at least 32 bytes (UTF-8 for strings) that seals list cursors
+   * with AES-256-GCM, bound to the caller's principal and tenant. Required
+   * with an `authorizer`: server setup throws without it, and every list
+   * cursor is sealed. Optional with the built-in rules, where it lets a page
+   * resume after a rejected row; without it, such a page can resume only from
+   * its last listed file. Rotating the key makes outstanding sealed cursors
+   * list from the start.
    */
   listCursorKey?: ListCursorKey;
   /**
@@ -196,9 +202,30 @@ function hasConfiguredRouteRateLimits(limits?: FileFnRouteRateLimits): boolean {
   );
 }
 
+/** Declares FileFn's schema for code generation and server setup. */
+export function filefn(options: FileFnAppConfig = {}): FileFnApp {
+  return declareFileFn(options, (server, declaration) => startFileFn(server, server.database, declaration));
+}
+
+/** @deprecated Use `filefn({ namespace }).createServer({ database, storage, ... })`. */
 export function createFileFn(config: FileFnConfig): FileFn {
+  const { database, db, namespace } = config;
+  if (database != null && db != null && database !== db) {
+    throw new Error('FILEFN_DATABASE_CONFLICT: database and db must reference the same adapter when both are provided');
+  }
+  return startFileFn(config, database ?? db, filefn({ namespace }));
+}
+
+function startFileFn(
+  config: Omit<FileFnServerConfig, 'database'>,
+  inputDatabase: Adapter | undefined,
+  declaration: Pick<FileFnApp, 'config' | 'getSchema'>,
+): FileFn {
+  if (!inputDatabase) {
+    throw new Error('FILEFN_DATABASE_REQUIRED: database is required');
+  }
+  const { config: { namespace = 'filefn' }, getSchema } = declaration;
   const {
-    database,
     storage,
     stores,
     policies: initialPolicies = [],
@@ -210,7 +237,6 @@ export function createFileFn(config: FileFnConfig): FileFn {
     authorizer,
     listScanLimit,
     listCursorKey,
-    namespace = 'filefn',
     basePath,
     runtime,
     defaultChunkSizeBytes,
@@ -224,17 +250,13 @@ export function createFileFn(config: FileFnConfig): FileFn {
   // provider's unset principal, as anonymous uploads have always been checked
   // and charged, so existing anonymous usage keeps counting.
   const quota = hostQuota && anonymousAsUnsetPrincipal(hostQuota);
-  const inputDatabase = database ?? config.db;
-  if (!inputDatabase) {
-    throw new Error('FILEFN_DATABASE_REQUIRED: database is required');
-  }
   const { scope: observabilityScope, domainMetrics } = createFileFnObservability(
     observability,
     (work) => background.track(work),
   );
   const logger = fileFnLoggerFromObservability(observabilityScope?.logger);
   const background = createBackgroundScheduler(runtime, logger);
-  const db = wrapWithSchema(inputDatabase, getSchema({ namespace }));
+  const db = wrapWithSchema(inputDatabase, getSchema());
   const observedDb = instrumentAdapter(db, {
     observability: observabilityScope?.child({ component: 'filefn.db' }),
     kind: 'db',
@@ -550,9 +572,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
       policyRegistry.define(name, policy);
     },
 
-    getSchema() {
-      return getSchema({ namespace });
-    },
+    getSchema,
 
     cleanupExpiredSessions() {
       return uploadService.cleanupExpiredSessions();
@@ -610,6 +630,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
 
 // Re-exports
 export { getSchema, getSchemaMap } from './schema.js';
+export type { FileFnApp, FileFnAppConfig, FileFnServerConfig } from './app.js';
 export {
   DEFAULT_STORAGE_TARGET,
   NUCLEUS_ALLOWED_CONTENT_TYPES,
@@ -653,7 +674,7 @@ export { DEFAULT_IMPORT_POLICY } from './files/import.js';
 export type { ImportObjectInput, ImportObjectResult } from './files/import.js';
 export * from './errors.js';
 export type { FileFnRouter } from './router.js';
-export type { FileFnRuntime } from './runtime.js';
+export type { DeferredDrainOptions, DeferredDrainResult, FileFnRuntime } from './runtime.js';
 
 // Authorization exports
 export { composeAuthorizers, createDefaultAuthorizer } from './authz/authorizer.js';
@@ -706,8 +727,9 @@ export type {
   ClientArtifactProcessingMetadata,
   ClientArtifactRule,
 } from './processing/client-artifacts.js';
-export { createProcessingJobHandler } from './processing/job-handler.js';
+export { createProcessingJobHandler, drainDeferredWork } from './processing/job-handler.js';
 export type {
+  DrainableProcessingJobHandler,
   ProcessingJobDeliveryInfo,
   ProcessingJobHandler,
   ProcessingJobHandlerOptions,

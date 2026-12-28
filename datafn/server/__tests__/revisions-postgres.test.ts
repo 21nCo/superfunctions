@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
-import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities } from "../src/execution/migration/grant-identity.js";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities, readStoredLegacyGrantClassification } from "../src/execution/migration/grant-identity.js";
 import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
 import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
 import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
@@ -320,3 +320,57 @@ describe("DATA-41 revisions: direct executeTransaction on PostgreSQL (round 12)"
     PG_TIMEOUT_MS,
   );
 });
+
+it("DATA-157: resolves a stored grant by its partition and id on PostgreSQL", async () => {
+  await pg.exec(`
+    CREATE TABLE "${GLOBAL_PERMISSIONS_TABLE}" (
+      "id" text NOT NULL, "__ns" text, "resource_type" text NOT NULL, "resource_ns" text NOT NULL,
+      "resource_id" text, "principal_id" text NOT NULL, "level" text NOT NULL, "grant_kind" text NOT NULL,
+      "source_ref" text, "granted_by" text NOT NULL, "granted_at" bigint NOT NULL, "revoked_at" bigint
+    );
+    ${ADD_GRANT_IDENTITY_SQL};
+    ${ADD_GRANT_INCARNATION_SQL};
+    CREATE UNIQUE INDEX "grant_id_idx" ON "${GLOBAL_PERMISSIONS_TABLE}" ("id", "__ns");
+    INSERT INTO "${GLOBAL_PERMISSIONS_TABLE}" VALUES
+      ('shared', '${grantNamespace}', 'notes', '${grantNamespace}', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
+      ('shared', NULL, 'notes', '${grantNamespace}', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
+      ('other', 'org:other', 'notes', 'org:other', 'note-2', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL);
+  `);
+  const policy = { namespace: grantNamespace, regionField: false } as const;
+  await classifyLegacyGrantIdentities(adapter, { ...policy, verifyRecipients: proveGrantRecipient() });
+
+  expect(await readStoredLegacyGrantClassification(adapter, "shared", policy))
+    .toMatchObject({ status: "qualified", identity: { scope: { resourceNs: grantNamespace, resourceId: "note-1" } } });
+  expect(await readStoredLegacyGrantClassification(adapter, "other", policy)).toEqual({ status: "unclassified" });
+  // PostgreSQL cannot store U+0000, so no grant has this id.
+  expect(await readStoredLegacyGrantClassification(adapter, "shared\0", policy)).toEqual({ status: "unclassified" });
+
+  // A single-grant read is an index lookup.
+  const raw = adapter.rawSql!;
+  const reads: Array<Parameters<typeof raw.query>> = [];
+  const capturing = Object.assign(Object.create(adapter), {
+    rawSql: {
+      dialect: raw.dialect,
+      execute: raw.execute.bind(raw),
+      query: (...args: Parameters<typeof raw.query>) => {
+        reads.push(args);
+        return raw.query(...args);
+      },
+    },
+  }) as Adapter;
+  expect(await readStoredLegacyGrantClassification(capturing, "shared", policy)).toMatchObject({ status: "qualified" });
+  expect(reads).toHaveLength(1);
+  const [[statement, params]] = reads;
+  await pg.exec("SET enable_seqscan = off");
+  try {
+    const plan = JSON.stringify(await raw.query(`EXPLAIN (FORMAT JSON) ${statement}`, params));
+    expect(plan).toContain("grant_id_idx");
+    expect(plan).toContain("Index Cond");
+    expect(plan).not.toContain("Seq Scan");
+  } finally {
+    await pg.exec("RESET enable_seqscan");
+  }
+
+  await pg.exec(`DELETE FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "__ns" IS NOT NULL`);
+  expect(await readStoredLegacyGrantClassification(adapter, "shared", policy)).toEqual({ status: "quarantined" });
+}, PG_TIMEOUT_MS);

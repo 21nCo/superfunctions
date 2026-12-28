@@ -7,15 +7,24 @@
     ariaLabel?: string;
     ariaLabelledby?: string;
     customRenderer?: boolean;
+    nativeLabelText?: string;
+    externalLabelText?: string;
+    withHiddenInput?: boolean;
     environment?: UIFnEnvironment;
   }
 
-  let { label, ariaLabel, ariaLabelledby, customRenderer = false, environment }: Props = $props();
+  let {
+    label, ariaLabel, ariaLabelledby, customRenderer = false, nativeLabelText, externalLabelText,
+    withHiddenInput = true, environment,
+  }: Props = $props();
+  let control = $state<HTMLElement | SVGElement | null>(null);
 </script>
 
+{#if externalLabelText}<label for={control?.id}>{externalLabelText}</label>{/if}
 <Switch.Root {environment}>
+  {nativeLabelText}
   {#if label === 'before'}<Switch.Label data-testid="label">Notify me</Switch.Label>{/if}
-  <Switch.HiddenInput />
+  {#if withHiddenInput}<Switch.HiddenInput />{/if}
   {#if customRenderer}
     <Switch.Control>
       {#snippet render(payload)}
@@ -23,7 +32,7 @@
       {/snippet}
     </Switch.Control>
   {:else}
-    <Switch.Control aria-label={ariaLabel} aria-labelledby={ariaLabelledby}><Switch.Thumb /></Switch.Control>
+    <Switch.Control bind:ref={control} aria-label={ariaLabel} aria-labelledby={ariaLabelledby}><Switch.Thumb /></Switch.Control>
   {/if}
   {#if label === 'after'}<Switch.Label data-testid="label">Notify me</Switch.Label>{/if}
 </Switch.Root>

@@ -69,14 +69,14 @@ describe('PHASE_07 overlay policies and controllers', () => {
   it('keeps controlled open requests separate from committed updates for every family', () => {
     const callbacks = Array.from({ length: 8 }, () => vi.fn());
     const controllers = [
-      createAlertDialogController({ open: false, onOpenChange: callbacks[0] }),
-      createDialogController({ open: false, onOpenChange: callbacks[1] }),
-      createDrawerController({ open: false, onOpenChange: callbacks[2] }),
-      createFloatingPanelController({ open: false, onOpenChange: callbacks[3] }),
-      createHoverCardController({ open: false, onOpenChange: callbacks[4], openDelay: 0 }),
-      createPopoverController({ open: false, onOpenChange: callbacks[5] }),
-      createTooltipController({ open: false, onOpenChange: callbacks[6], delayDuration: 0 }),
-      createTourController({ open: false, onOpenChange: callbacks[7], steps: [{ id: 'one', title: 'One', target: '#one' }] }),
+      createAlertDialogController({ open: false, onOpenChange: callbacks[0] }, { scopeId: 'test-alert-dialog' }),
+      createDialogController({ open: false, onOpenChange: callbacks[1] }, { scopeId: 'test-dialog' }),
+      createDrawerController({ open: false, onOpenChange: callbacks[2] }, { scopeId: 'test-drawer' }),
+      createFloatingPanelController({ open: false, onOpenChange: callbacks[3] }, { scopeId: 'test-floating-panel' }),
+      createHoverCardController({ open: false, onOpenChange: callbacks[4], openDelay: 0 }, { scopeId: 'test-hover-card' }),
+      createPopoverController({ open: false, onOpenChange: callbacks[5] }, { scopeId: 'test-popover' }),
+      createTooltipController({ open: false, onOpenChange: callbacks[6], delayDuration: 0 }, { scopeId: 'test-tooltip' }),
+      createTourController({ open: false, onOpenChange: callbacks[7], steps: [{ id: 'one', title: 'One', target: '#one' }] }, { scopeId: 'test-tour' }),
     ];
     controllers.forEach((controller, index) => {
       controller.actions.setOpen(true);
@@ -90,13 +90,13 @@ describe('PHASE_07 overlay policies and controllers', () => {
   });
 
   it('implements drawer drag, floating panel move/resize, and tour lifecycle', () => {
-    const drawer = createDrawerController({ defaultOpen: true, dismissThreshold: 0.5 });
+    const drawer = createDrawerController({ defaultOpen: true, dismissThreshold: 0.5 }, { scopeId: 'test-drawer' });
     drawer.actions.dragStart();
     drawer.actions.dragMove(0.6);
     expect(drawer.actions.dragEnd()).toBe(true);
     expect(drawer.state.open).toBe(false);
 
-    const panel = createFloatingPanelController({ defaultOpen: true, defaultSize: { width: 300, height: 200 } });
+    const panel = createFloatingPanelController({ defaultOpen: true, defaultSize: { width: 300, height: 200 } }, { scopeId: 'test-floating-panel' });
     panel.actions.dragStart();
     panel.actions.dragMove({ x: 10, y: 15 });
     panel.actions.dragEnd();
@@ -122,7 +122,7 @@ describe('PHASE_07 overlay policies and controllers', () => {
         { id: 'one', title: 'One', target: '#one' },
         { id: 'two', title: 'Two', target: '#two' },
       ],
-    });
+    }, { scopeId: 'test-tour' });
     tour.actions.next();
     expect(tour.state.step).toBe(1);
     tour.actions.next();
@@ -150,9 +150,9 @@ describe('PHASE_07 overlay policies and controllers', () => {
   });
 
   it('rejects AlertDialog outside-dismiss configuration at construction', () => {
-    expect(() => createAlertDialogController({ closeOnInteractOutside: true } as never)).toThrowError(UIFnError);
+    expect(() => createAlertDialogController({ closeOnInteractOutside: true } as never, { scopeId: 'test-alert-dialog' })).toThrowError(UIFnError);
     try {
-      createAlertDialogController({ closeOnInteractOutside: true } as never);
+      createAlertDialogController({ closeOnInteractOutside: true } as never, { scopeId: 'test-alert-dialog' });
     } catch (error) {
       expect((error as UIFnError).code).toBe('UIFN_ALERT_DIALOG_DISMISSAL');
     }

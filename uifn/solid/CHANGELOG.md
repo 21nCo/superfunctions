@@ -1,9 +1,53 @@
 # Changelog
 
-## 0.0.35
+## 0.0.45
 
 - `Switch.Control` references `Switch.Label` for its name; an explicit `aria-label` or `aria-labelledby` on the control wins.
 - Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.44
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
+## 0.0.43
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
+
+## 0.0.42
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
+## 0.0.41
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
+## 0.0.40
+
+- Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header.
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.39
+
+- Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.40.
+- Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+- Update the exact UIfn pins.
+
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.36
+
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.
+- A container selector that matches nothing falls back to the document body instead of failing the mount.
+- Toolbar: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
 
 ## 0.0.34
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.0-experimental.8
+
+- Update exact UIfn dependency pins for the ContextMenu viewport release.
+- Update the @uifn/components-svelte pin for the composed Checkbox, RadioGroup and FileUpload.
+
+## 0.1.0-experimental.7
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
+
+## 0.1.0-experimental.6
+
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
+## 0.1.0-experimental.5
+
+- Update the exact UIfn pins.
+
+## 0.1.0-experimental.3
+
+- Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+
 ## 0.1.0-experimental.2
 
 - Fix the Svelte shell build against the published `@uifn/components-svelte` types while preserving component recipe defaults.

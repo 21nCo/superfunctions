@@ -4,49 +4,56 @@
 </div>
 <div align="center">
   
-[![Status: Alpha](https://img.shields.io/badge/status-alpha-orange.svg)]()
+[![Status: see each function](https://img.shields.io/badge/status-see_each_function-blue.svg)](#functions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](/LICENSE)
 [![Discord](https://img.shields.io/discord/831815510563749889?logo=discord&logoColor=white)](https://discord.com/invite/9HJqKYTZKg)
  
 </div>
 
-> [!WARNING]
-> **Alpha software**.
-> Super functions is currently in alpha and is not yet fully ready for production use. APIs and behavior may change without notice, and some features may be incomplete or unstable. Evaluate it carefully and use it at your own risk.
+> [!NOTE]
+> **Some superfunctions are in early releases.**
+> The tables below show the status of each function they list: stable, beta or alpha. All npm packages are still 0.x, so a minor release, or any release of a 0.0.x package, can change their API. Pin versions and read the release notes before you upgrade. A function's Python package can be at an earlier stage than the function.
 
 # Functions
 
 ## Data and storage
 
-| Function | Description |
-| --- | --- |
-| dataFn | Full stack data management framework with offline-first sync, reactive signals, sharing capability, and auto REST API.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@datafn/client) · [PyPI](https://pypi.org/project/datafn/) |
-| fileFn | Complete file management with resumability, multi-part uploads, security, processing, versioning, storage quota and analytics.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@filefn/client) · [PyPI](https://pypi.org/project/filefn/) |
-| searchFn | Adapter-first full-text search for browser, native mobile apps and server with offline IndexedDB and DataFn integration.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@searchfn/client) |
+| Function | Status | Description |
+| --- | --- | --- |
+| dataFn | stable | Full stack data management framework with offline-first sync, reactive signals, sharing capability, and auto REST API.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@datafn/client) · [PyPI](https://pypi.org/project/datafn/) |
+| fileFn | beta | Complete file management with resumability, multi-part uploads, security, processing, versioning, storage quota and analytics.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@filefn/client) · [PyPI](https://pypi.org/project/filefn/) |
+| searchFn | beta | Adapter-first full-text search for browser, native mobile apps and server with offline IndexedDB and DataFn integration.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@searchfn/client) |
 
 ## Application core
 
-| Function | Description |
-| --- | --- |
-| authFn | Drop-in authentication and user management. Social logins, magic links, session handling, AI agent authentication and more.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@authfn/client) · [PyPI](https://pypi.org/project/authfn/) |
-| billFn | Complete billing infrastructure. Subscriptions, one-time payments, usage-based billing, analytics, store integrations and invoicing.<br><br>**Packages:** [npm](https://www.npmjs.com/package/billfn) |
-| [mcpFn](./mcpfn/README.md) | Build and regression-test MCP servers with protocol contracts, OAuth/API-key testkits, Playwright auth fixtures, host profiles, official conformance, and safe DataFn exposure.<br><br>**Packages:** `@mcpfn/core` · `@mcpfn/auth` · `@mcpfn/testing` · `@mcpfn/datafn` · `@mcpfn/cli` |
-| [reviewFn](./reviewfn/README.md) | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
-| plugFn | Universal API integration SDK. Connect to third-party services with a standardized interface and automatic auth handling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/plugfn) |
+| Function | Status | Description |
+| --- | --- | --- |
+| authFn | beta | Drop-in authentication and user management. Social logins, magic links, session handling, AI agent authentication and more.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@authfn/client) · [PyPI](https://pypi.org/project/authfn/) |
+| billFn | beta | Complete billing infrastructure. Subscriptions, one-time payments, usage-based billing, analytics, store integrations and invoicing.<br><br>**Packages:** [npm](https://www.npmjs.com/package/billfn) |
+| [mcpFn](./mcpfn/README.md) | beta | Build and regression-test MCP servers with protocol contracts, OAuth/API-key testkits, Playwright auth fixtures, host profiles, official conformance, and safe DataFn exposure.<br><br>**Packages:** `@mcpfn/core` · `@mcpfn/auth` · `@mcpfn/testing` · `@mcpfn/datafn` · `@mcpfn/cli` |
+| [reviewFn](./reviewfn/README.md) | beta | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
+| plugFn | alpha | Universal API integration SDK. Connect to third-party services with a standardized interface and automatic auth handling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/plugfn) |
+| sendFn | stable | Email, WhatsApp and push messages from your own backend through the providers you choose, with delivery events and a suppression list.<br><br>**Packages:** [npm](https://www.npmjs.com/package/sendfn) · [PyPI](https://pypi.org/project/sendfn/) |
+| [mailFn](./mailfn/README.md) | beta | Programmable inboxes for apps, agents and tests: receive real email, keep the original message, and read codes and links from it.<br><br>**Packages:** [npm](https://www.npmjs.com/package/mailfn) |
+| [botFn](./botfn/README.md) | alpha | Discord and Slack bots that run on Cloudflare Workers.<br><br>**Packages:** npm: [Discord core](https://www.npmjs.com/package/@superfunctions/botfn-discord-core) · [Slack core](https://www.npmjs.com/package/@superfunctions/botfn-slack-core) |
 
 ## User Interface
 
-| Function | Description |
-| --- | --- |
-| [uiFn](./uifn) | Reusable frontend component primitives, themes, framework adapters, catalogs, registry delivery, and design-system tooling.<br><br>**Packages:** `@uifn/*` |
+| Function | Status | Description |
+| --- | --- | --- |
+| [uiFn](./uifn) | beta | Reusable frontend component primitives, themes, framework adapters, catalogs, registry delivery, and design-system tooling.<br><br>**Packages:** `@uifn/*` |
+| [iconFn](./iconfn/README.md) | beta | Typed icon components, SVG files or a sprite, generated at build time from installed Iconify sets.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@iconfn/cli) |
 
 ## Infrastructure and meta
 
-| Function | Description |
-| --- | --- |
-| hostFn | Handy CLI and dashboard for all hosting needs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/hostfn) |
-| extFn | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
-| [apiFn](./apifn) | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
+| Function | Status | Description |
+| --- | --- | --- |
+| hostFn | alpha | Handy CLI and dashboard for all hosting needs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/hostfn) |
+| extFn | alpha | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
+| [apiFn](./apifn) | beta | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
+| [devFn](./devfn/README.md) | stable | Runs each worktree's local stack on its own ports and URLs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@devfn/cli) |
+| [probeFn](./probefn/README.md) | beta | Browser evidence for coding agents and people: drive local web apps, inspect what happens at runtime, and detect visual regressions.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@probefn/cli) |
+| logFn | beta | Structured logs for browser and server, with redaction and sampling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@logfn/core) · [PyPI](https://pypi.org/project/logfn/) |
 
 
 ## Releases
@@ -67,7 +74,12 @@ has no completed, successful CI run on that exact SHA
 (`scripts/assert-release-ci.mjs`). On `21nCo/superfunctions` that is a `push` run
 of `.github/workflows/ci.yml`, and every such run on the commit must have
 succeeded (`pull_request` and `workflow_dispatch` runs do not count: one tests a
-merge commit, the other may plan no package jobs); `"ci": {"workflow": "<file>"}`
+merge commit, the other may plan no package jobs). A `push` run that skipped the
+package jobs because a pull request had already tested the same files
+(`scripts/dev-ci-scope.mjs`) does not count either; a commit that changes a
+package version or a `pyproject.toml` never skips them, and re-running all jobs
+of a run runs them.
+`"ci": {"workflow": "<file>"}`
 in `superfunctions.owners.json` names another workflow file; GitHub may report its
 path with an `@<ref>` suffix, which is ignored. On `next`, CI runs on Depot, and
 no GitHub API field shows that a Depot check run came from a full push run of the
@@ -325,11 +337,11 @@ Use a fresh Python 3.12 virtual environment **per package**:
 python3.12 -m venv /tmp/superfunctions-python-release
 /tmp/superfunctions-python-release/bin/python -m pip install build twine packaging
 /tmp/superfunctions-python-release/bin/python -m unittest discover -s scripts -p test_python_release.py
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py resolve python-apifn-v0.0.1
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py resolve python-apifn-v0.1.0
 # Read-only network gate; fails if this version is occupied or regressive:
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py check-registry python-apifn-v0.0.1
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py check-registry python-apifn-v0.1.0
 # Build/test current sources without uploading, even for occupied versions:
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py build python-apifn-v0.0.1 --out-dir /tmp/apifn-release-artifacts
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py build python-apifn-v0.1.0 --out-dir /tmp/apifn-release-artifacts
 ```
 
 The build command requires a nonexistent output directory, builds an sdist and

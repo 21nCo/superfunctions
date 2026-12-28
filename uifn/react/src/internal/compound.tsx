@@ -457,7 +457,10 @@ function useDomOwnership<TInputs extends object>(bridge: ReactPrimitiveBridge<TI
     }
     const portalManagedExternally = bridge.getElement('portal') !== null || AUTOMATIC_PORTAL_PRIMITIVES.has(bridge.definition.name);
     for (const install of bridge.definition.domBindings ?? []) {
-      install({ bridge, controller, platform: lease.platform, root, portalManagedExternally, add: (binding) => bindings.push(binding) });
+      install({
+        bridge, controller, platform: lease.platform, root, portalManagedExternally,
+        contextMenuViewport: true, add: (binding) => bindings.push(binding),
+      });
     }
     bridge.recordDomBindingAcquire();
     return () => {
@@ -492,10 +495,7 @@ function renderComposed(
  * `asChild` child or the `render` element), where the part's own props leave
  * it out. Core needs it to leave its generated `aria-labelledby` out.
  */
-function targetNameProps(userProps: AnyRecord, { asChild, render, children }: ReactPrimitiveCompositionProps): AnyRecord {
-  const target = React.isValidElement(render) ? render : asChild && typeof render !== 'function' ? children : null;
-  if (!React.isValidElement(target)) return {};
-  const targetProps = target.props as AnyRecord;
+function targetNameProps(userProps: AnyRecord, targetProps: AnyRecord): AnyRecord {
   return Object.fromEntries(['aria-label', 'aria-labelledby']
     .filter((name) => userProps[name] === undefined && targetProps[name] !== undefined)
     .map((name) => [name, targetProps[name]]));
@@ -610,10 +610,14 @@ export function ReactPrimitivePart({
   if (many && value === undefined) {
     throw new TypeError(`${definition.name}.${part} requires a value prop.`);
   }
-  const coreProps = bridge.getPartProps(part, many ? value : undefined, {
-    ...userProps,
-    ...targetNameProps(userProps, { asChild, render, children }),
-  });
+  const composed = React.isValidElement<AnyRecord>(render)
+    ? render
+    : asChild && render == null && React.isValidElement<AnyRecord>(children) ? children : null;
+  const switchPart = definition.name === 'Switch';
+  const projectedProps = switchPart && part === 'control' && composed
+    ? { ...userProps, ...targetNameProps(userProps, composed.props) }
+    : userProps;
+  const coreProps = bridge.getPartProps(part, many ? value : undefined, projectedProps);
   if (forceMount) delete coreProps.hidden;
   const coreRef = coreProps.ref;
   delete coreProps.ref;
@@ -626,6 +630,11 @@ export function ReactPrimitivePart({
     bridge.registerElement(part, many ? value : undefined, node);
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
+  // Only native labels need the browser's click association. Keep any target the app supplied.
+  if (switchPart && part === 'label' && composed?.type === 'label'
+    && reactProps.htmlFor === undefined && composed.props.htmlFor === undefined) {
+    reactProps.htmlFor = bridge.getPartProps('control', undefined, {}).id;
+  }
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
   const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
     (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));

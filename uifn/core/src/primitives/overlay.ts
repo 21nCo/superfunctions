@@ -3,6 +3,7 @@ import { createUIFnError, type UIFnError } from '../errors';
 import {
   createUIFnEnvironment,
   createUIFnIdAllocator,
+  normalizeUIFnIdToken,
   type UIFnEnvironment,
 } from '../environment';
 import { createControlledValue } from '../internal/runtime/controlled';
@@ -303,7 +304,10 @@ function createOverlayIds(
   idBase: string | undefined,
   env: UIFnEnvironment,
 ): UIFnOverlayIds {
-  const resolved = createUIFnEnvironment(env);
+  // An explicit idBase is the ID source of an overlay created without another one.
+  const resolved = createUIFnEnvironment(
+    idBase === undefined || normalizeUIFnIdToken(env.scopeId ?? '') ? env : { ...env, scopeId: idBase },
+  );
   const allocator = createUIFnIdAllocator(resolved, primitive);
   const scope = primitive.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
   const token = idBase ?? resolved.generateId(scope);

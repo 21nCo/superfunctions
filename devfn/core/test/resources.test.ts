@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -601,6 +602,68 @@ describe("resource selection independence and redaction", () => {
   });
 });
 
+describe("planned resource ownership", () => {
+  it.each(["default", "split-backends", "remote-backend", "remote-database"])("keeps the legacy %s plan fingerprint", (profile) => {
+    const original = plan(config(), profile);
+    const explicit = plan(config((v) => { v.resources.db.targets.local.scope = "runtime"; }), profile);
+    expect(explicit).toEqual(original);
+    const resources = Object.entries(original.resources).map(([name, { scope, ...resource }]) => {
+      expect(scope).toBe(resource.target?.location === "remote" ? "external" : resource.target ? "runtime" : undefined);
+      const secrets = resource.secrets.map(({ present: _present, ...reference }) => reference);
+      return [name, { ...resource, secrets }];
+    });
+    const legacy = createHash("sha256").update(JSON.stringify({ ...original, resources })).digest("hex");
+    expect(resourcePlanFingerprint(original)).toBe(legacy);
+  });
+
+  it("reports project, machine and external ownership in the redacted plan", () => {
+    const shared = (scope: "project" | "machine") => config((v) => {
+      v.resources.db.targets.local.scope = scope;
+      v.resources.db.targets.local.retention = "keep";
+    });
+    const environment = { DB_PASSWORD: "test-database-password" };
+    const project = plan(shared("project"), undefined, { environment });
+    const machine = plan(shared("machine"), undefined, { environment });
+    const external = plan(shared("machine"), "remote-database", { environment });
+    expect(project.resources.db).toMatchObject({ scope: "project", retention: "keep", namespace: { sharing: "isolated" } });
+    expect(machine.resources.db).toMatchObject({ scope: "machine", retention: "keep" });
+    expect(external.resources.db).toMatchObject({ scope: "external", remote: { url: "postgres://db.example.test:5432/app" } });
+    expect(external.resources.db).not.toHaveProperty("retention");
+    expect(external.resources.db.secrets).toEqual([expect.objectContaining({ env: "DB_PASSWORD", present: true })]);
+    expect(JSON.stringify({ project, machine, external })).not.toContain(environment.DB_PASSWORD);
+    expect(new Set([plan(config()), project, machine].map(resourcePlanFingerprint)).size).toBe(3);
+  });
+
+  it("defaults shared local targets to keep retention", () => {
+    const value = config((v) => { v.resources.db.targets.local.scope = "project"; });
+    expect(plan(value).resources.db).toMatchObject({ scope: "project", retention: "keep" });
+  });
+
+  it.each(["project", "machine"])("explains the lifecycle of a declared %s target without changing its fingerprint", (scope) => {
+    const value = config((v) => { v.resources.db.targets.local.scope = scope; });
+    const shared = plan(value);
+    const { ownershipNotice, ...withoutNotice } = shared;
+    expect(ownershipNotice).toContain("Local providers still start and stop with their runtime.");
+    expect(resourcePlanFingerprint(shared)).toBe(resourcePlanFingerprint(withoutNotice));
+    expect(plan(value, "remote-database")).not.toHaveProperty("ownershipNotice");
+  });
+
+  it("rejects conflicting ownership before creating state or starting a provider", async () => {
+    const raw = topology();
+    const manifest = raw as unknown as DevFnConfig;
+    Object.assign(manifest.resources!["admin-api"].targets!.primary, { scope: "project" });
+    const root = await mkdtemp(path.join(os.tmpdir(), "devfn-ownership-"));
+    const stateDir = path.join(root, "state");
+    try {
+      await expect(new DevFnOrchestrator().up({ config: manifest, root, stateDir })).rejects.toMatchObject({
+        code: "DEVFN_CONFIG_INVALID", path: "resources.admin-api.targets.primary.scope",
+      });
+      await expect(access(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(access(path.join(root, ".devfn"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
 describe("resource namespaces", () => {
   it("isolates broker topics and consumer groups together per runtime owner", () => {
     const first = plan(config());
@@ -980,8 +1043,8 @@ createServer((request, response) => { response.writeHead(200); response.end("ok"
     try {
       await orchestrator.up({ config: manifest("https://one.example.test"), root, stateDir });
       expect(await readFile(observed, "utf8")).toBe("https://one.example.test");
-      await expect(orchestrator.up({ config: manifest("https://one.example.test"), root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
-      const replaced = await orchestrator.up({ config: manifest("https://two.example.test"), root, stateDir });
+      await expect(orchestrator.up({ config: manifest("https://one.example.test"), root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
+      const replaced = await orchestrator.up({ config: manifest("https://two.example.test"), root, stateDir, replace: true });
       expect(await readFile(observed, "utf8")).toBe("https://two.example.test");
       expect(replaced.resources?.resources.auth.remote).toEqual({ url: "https://two.example.test" });
     } finally {
@@ -1018,14 +1081,14 @@ createServer((request, response) => { response.writeHead(200); response.end("ok"
       const first = await orchestrator.up({ config: manifest(false), root, stateDir });
       expect(await readFile(observed, "utf8")).toBe("none");
       await asLegacy(first);
-      await expect(orchestrator.up({ config: manifest(false), root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
-      const replaced = await orchestrator.up({ config: manifest(true), root, stateDir });
+      await expect(orchestrator.up({ config: manifest(false), root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
+      const replaced = await orchestrator.up({ config: manifest(true), root, stateDir, replace: true });
       expect(replaced.invocationId).not.toBe(first.invocationId);
       expect(await readFile(observed, "utf8")).toBe("https://auth.example.test");
       expect(replaced.resources?.resources.auth.remote).toEqual({ url: "https://auth.example.test" });
       // A legacy receipt that records the same plan is still reused.
       await asLegacy(replaced);
-      await expect(orchestrator.up({ config: manifest(true), root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config: manifest(true), root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     } finally {
       await orchestrator.down({ config: manifest(true), root, stateDir }).catch(() => undefined);
       await rm(root, { recursive: true, force: true });

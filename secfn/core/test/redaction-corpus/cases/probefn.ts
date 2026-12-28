@@ -84,7 +84,7 @@ export const probefnCases: RedactionCase[] = [
     },
   }, ["synthetic-cycle-value"], [], { error: "E_REDACTION_FAILURE", retryable: false }),
 
-  // The dev checkpoint writer persists snapshots as captured (core/test/checkpoints.test.ts).
+  // The dev checkpoint writer keeps public snapshot text as captured (core/test/checkpoints.test.ts).
   checkpoint("healthy", "probefn:core/checkpoints.test.ts", page("<main>hello</main>", '- main "Healthy Fixture"', [{ elementId: "el_save_button", role: "button" }]),
     [], [{ path: "dom.html" }, { path: "accessibility.snapshot" }, { path: "layout.elements.0.elementId" }],
     { status: "shipped", file: "probefn/packages/core/test/checkpoints.test.ts", test: "captures all required checkpoint artifacts and commits the manifest last" }),
@@ -250,5 +250,8 @@ export const probefnCases: RedactionCase[] = [
   compare("family/finding-id-collision", family("visual-baseline-normalized-finding-id-collision"), {
     baseline: [layoutElement("el_1", "button", "Save draft", { hints: { testId: "save-draft" } }), layoutElement("el_2", "button", "Save draft!", { hints: { testId: "save_draft" } })],
     current: [],
-  }, [], ["el_1", "el_2"], { expect: { findingCount: 2, distinctFindingIds: true } }),
+  }, [], ["el_1", "el_2"], {
+    // Each finding cites its own baseline element; the combined output alone would accept both IDs from one finding.
+    expect: { findingCount: 2, distinctFindingIds: true, evidence: ["el_1", "el_2"].map((id) => ({ category: "missing-element", evidenceReferences: ["diff.png", `baseline/layout.json:${id}`] })) },
+  }),
 ];

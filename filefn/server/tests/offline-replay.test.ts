@@ -29,6 +29,7 @@ async function createApp(options: { writeOnly?: boolean; authOptional?: boolean 
   const fileFn = createFileFn({
     database,
     storage: createLocalStorageAdapter({ rootDir: root }),
+    listCursorKey: 'test-list-cursor-key-not-a-real-secret',
     authorizer: (() => {
       const base = createDefaultAuthorizer({ db: database });
       // A write-only uploader (an inbox or quarantine policy): never reads a file back.

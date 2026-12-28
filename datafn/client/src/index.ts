@@ -28,6 +28,14 @@ export type {
   DatafnTemporalChangeSource,
 } from "./temporal.js";
 
+export {
+  createManagedDatafnClient,
+  type ManagedDatafnClient,
+  type ManagedDatafnClientAdapter,
+  type ManagedDatafnClientGeneration,
+  type ManagedDatafnClientOptions,
+} from "./managedClient.js";
+
 export { EventBus, type EventHandler } from "./events/bus.js";
 export { matchesFilter, type EventFilter } from "./events/filter.js";
 export {
@@ -37,6 +45,7 @@ export {
   createClientError,
 } from "./errors.js";
 export { unwrapRemoteSuccess } from "./remote/unwrap.js";
+export type { DatafnRateLimitRetryConfig } from "./remote/rate-limit-retry.js";
 export { type DatafnTable } from "./tables/table.js";
 export { type PermissionEntry } from "./query.js";
 export { type SyncControlMethods } from "./sync.js";
@@ -116,7 +125,10 @@ export {
 
 // Storage Adapters
 export { MemoryStorageAdapter } from "./adapters/memoryStorage.js";
-export { IndexedDbStorageAdapter } from "./adapters/indexedDbStorage.js";
+export {
+  IndexedDbStorageAdapter,
+  type DatafnStoragePresence,
+} from "./adapters/indexedDbStorage.js";
 
 // KV API
 export type { DatafnKvApi } from "./kv.js";

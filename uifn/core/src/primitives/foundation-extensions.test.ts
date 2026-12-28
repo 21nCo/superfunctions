@@ -63,7 +63,7 @@ describe('extended component foundations', () => {
         { value: 'search', label: 'Search workspace' },
       ],
       onValueChange,
-    });
+    }, { scopeId: 'test-command' });
 
     expect(command.state.open).toBe(true);
     expect(command.parts.input.getProps().attributes?.placeholder).toBe('Type a command or search…');

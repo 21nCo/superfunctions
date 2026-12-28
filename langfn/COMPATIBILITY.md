@@ -1,6 +1,6 @@
 # LangFn Provider Compatibility
 
-The TypeScript package (`langfn` 0.2.4 on npm) has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
+The TypeScript package (`langfn` 0.2.4 on npm) has the following adapter capabilities. For Python, only the core types, utilities, prompts and structured output are in this repository so far, in [`langfn/python`](./python/). The provider adapters remain in the separately maintained next snapshot; its Google adapter has not received these changes.
 
 | Provider | completion | chat | streaming | tools | embeddings | evaluation | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |

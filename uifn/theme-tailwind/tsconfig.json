@@ -17,5 +17,5 @@
       "@uifn/tokens/*": ["../tokens/src/*"]
     }
   },
-  "include": ["src"]
+  "include": ["src", "../theme/src/css-tree.d.ts"]
 }

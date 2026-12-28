@@ -10,13 +10,10 @@ import { evaluate, flatten, resolveCase } from "../../../test/redaction-corpus/e
 import { readFloor } from "../../../test/redaction-corpus/floor-suite.js";
 import { buildInput, fake, PRODUCTS, type RedactionCase } from "../../../test/redaction-corpus/schema.js";
 import { createRedactionContext, DEFAULT_MARKER, redactText, type RedactionContext } from "../index.js";
-import { privateKeyFindings } from "../rules/private-keys.js";
 import { Work, WorkLimitError } from "../work.js";
+import { BEGIN_KEY, END_KEY } from "./pem-fixtures.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-/** PEM armor lines, assembled at runtime so no committed line reads as a key header. */
-const BEGIN_KEY = ["-----BEGIN", "PRIVATE KEY-----"].join(" ");
-const END_KEY = ["-----END", "PRIVATE KEY-----"].join(" ");
 
 /**
  * Corpus cases outside this engine's rule families (key names, escapes, provider tokens, private keys), by the issue
@@ -33,6 +30,9 @@ const DEFERRED: Record<string, readonly string[]> = {
     ...["007", "029", "051", "052", "053", "059", "061", "080", "081", "082", "094", "095", "096"].map((n) => `apifn/vectors/shape-${n}`),
     ...["001", "002", "003", "007", "010", "031", "032", "033", "034", "035"].map((n) => `apifn/vectors/structured-${n}`),
     "apifn/capture/url-011/no-base",
+    "apifn/families/0919-matrix-parameter-kept", "apifn/families/1026-nested-host-port",
+    "apifn/families/1093-matrix-among-many", "apifn/families/1339-component-union-work",
+    "apifn/families/1656-key-word-value", "apifn/families/1698-token-no-element",
   ],
   // HTTP: header lines that fail closed to the line end, multipart form fields, decoded Basic pairs.
   "SEC-14": ["nos/base64-credentials", ...["036", "055", "099", "100", "106"].map((n) => `apifn/vectors/shape-${n}`)],
@@ -42,9 +42,14 @@ const DEFERRED: Record<string, readonly string[]> = {
       "085", "086", "087", "088", "089", "090", "091", "093", "103", "104", "105", "108"].map((n) => `apifn/vectors/shape-${n}`),
     "apifn/vectors/configured-4",
     ...["022", "024", "025", "029"].map((n) => `apifn/vectors/structured-${n}`),
+    "apifn/families/0741-start-tag-past-element-window", "apifn/families/1246-element-over-url-token",
+    "apifn/families/1410-url-attribute-kept",
   ],
   // Identity: LogFn's email pattern after adversarial runs.
-  "SEC-7": ["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
+  "SEC-7": [
+    ...["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
+    "apifn/families/0860-tab-pair",
+  ],
 };
 const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
 
@@ -412,336 +417,6 @@ describe("redaction context", () => {
       expect(() => createRedactionContext({ marker })).toThrow(TypeError);
     }
     expect(redactText("token=test-value-1", { marker: "***" })).toBe("token=***");
-  });
-});
-
-describe("each secret is hidden whole, in place and when echoed later in the same context", () => {
-  /** Cleans `first`, then `echo`, through one context; both results are compared exactly, so no character can show. */
-  function inPlaceAndEcho(first: string, hiddenFirst: string, echo: string, hiddenEcho: string, options = {}) {
-    const context = createRedactionContext(options);
-    expect(context.clean(first), first).toBe(hiddenFirst);
-    expect(context.clean(echo), `${first} then ${echo}`).toBe(hiddenEcho);
-  }
-
-  it("folds an escaped look-alike letter in a key name (U+017F, U+212A) like a written one", () => {
-    for (const key of ["pa\\u017Fsword", "pa\\u017fsword", "to\\u212Aen", "api\\u212Aey", "pa\\\\u017Fsword"]) {
-      inPlaceAndEcho(`${key}=test-value-9`, `${key}=${DEFAULT_MARKER}`, "echo test-value-9", `echo ${DEFAULT_MARKER}`);
-    }
-    // A folded letter that does not spell a credential name changes nothing.
-    expect(redactText("x\\u017F=plain-value")).toBe("x\\u017F=plain-value");
-  });
-
-  it("records a known secret's HTML-safe spellings at every JSON layer, and its ASCII-only and escaped-slash ones", () => {
-    const value = fake("test<", "b>&'+\"é/\u2028value");
-    const context = createRedactionContext({ knownSecrets: [value] });
-    const hex = (char: string, upper: boolean) => {
-      const code = char.charCodeAt(0).toString(16).padStart(4, "0");
-      return `\\u${upper ? code.toUpperCase() : code}`;
-    };
-    const json = (text: string) => JSON.stringify(text).slice(1, -1);
-    const htmlSafe = (text: string, upper: boolean) => json(text).replace(/\\"|[<>&'+]/g, (match) => hex(match === '\\"' ? '"' : match, upper));
-    // [encoder, layers recorded]: Go's `encoding/json` (`<`, `>`, `&`, U+2028 and U+2029 only, lowercase hex, per its
-    // documentation) and .NET's default encoder go three layers deep.
-    const encoders: [(text: string) => string, number][] = [
-      [(text) => json(text).replace(/[<>&\u2028\u2029]/g, (char) => hex(char, false)), 3],
-      [(text) => htmlSafe(text, false), 1],
-      [(text) => htmlSafe(text, true).replace(/[\u0080-\uffff]/g, (char) => hex(char, true)), 3],
-      [(text) => htmlSafe(text, true), 1],
-      [(text) => json(text).replace(/[\u0080-\uffff]/g, (char) => hex(char, false)), 1],
-      [(text) => json(text).replace(/\//g, "\\/"), 1],
-    ];
-    for (const [encode, layers] of encoders) {
-      for (let layer = 1, spelling = encode(value); layer <= layers; layer += 1, spelling = encode(spelling)) {
-        expect(context.clean(`a ${spelling} b`), `${layer}: ${spelling}`).toBe(`a ${DEFAULT_MARKER} b`);
-        // Inside a message serialized once more by the same encoder, while that stays within the three layers recorded.
-        if (layer < layers) expect(context.clean(`{"msg":"${encode(`x ${spelling} y`)}"}`), `${layer} nested`).toBe(`{"msg":"x ${DEFAULT_MARKER} y"}`);
-      }
-    }
-  });
-
-  it("hides a known secret in Go's encoding/json output serialized twice", () => {
-    // Written out by hand from Go's documented escaping (`<`, `>`, `&` as lowercase \u escapes; `+` kept), twice.
-    const context = createRedactionContext({ knownSecrets: ["test<sample+value>"] });
-    expect(context.clean(String.raw`{"log":"{\"v\":\"test\\u003csample+value\\u003e\"}"}`)).toBe(String.raw`{"log":"{\"v\":\"${DEFAULT_MARKER}\"}"}`);
-  });
-
-  it("still holds a known secret at the length limit made only of escaped characters", () => {
-    const context = createRedactionContext({ knownSecrets: ["<".repeat(65_536)] });
-    expect(context.clean("ordinary line")).toBe("ordinary line");
-  });
-
-  it("runs a private-key block holding a second header with its label to the matching footer", () => {
-    const begin = BEGIN_KEY.replace("BEGIN ", "BEGIN RSA ");
-    const end = END_KEY.replace("END ", "END RSA ");
-    const nested = [begin, "test-body-one", begin, "test-body-two", end, "test-tail-hidden", end, "after"].join("\n");
-    expect(redactText(nested)).toBe([...Array(7).fill(DEFAULT_MARKER), "after"].join("\n"));
-    // On one line with escaped line breaks, and with a footer of another label inside.
-    const escaped = [begin, "test-body", begin, END_KEY.replace("END ", "END EC "), end, "test-tail-hidden", end].join("\\n");
-    expect(redactText(`key="${escaped}" next`)).toBe(`key="${DEFAULT_MARKER}" next`);
-    // Unbalanced: a second header with no second footer runs to the end of the text.
-    expect(redactText([begin, "test-body", begin, "test-body", end, "test-tail-hidden"].join("\n"))).not.toContain("test-tail-hidden");
-    // Two blocks one after the other stay two blocks.
-    expect(redactText([begin, "b", end, "between", begin, "b", end].join("\n")).split("\n")[3]).toBe("between");
-  });
-
-  it("remembers a strong credential's bracketed value, and the credentials in it", () => {
-    const object = '{"k":"test-bracket-value"}';
-    inPlaceAndEcho(`password=${object}`, `password=${DEFAULT_MARKER}`, `echo ${object} done`, `echo ${DEFAULT_MARKER} done`);
-    // A part is remembered on its own when it looks generated, sits under a credential key, or is an element of the
-    // outermost array.
-    inPlaceAndEcho('password={"k":"test-bracket-value-1"}', `password=${DEFAULT_MARKER}`, "echo test-bracket-value-1 done", `echo ${DEFAULT_MARKER} done`);
-    inPlaceAndEcho('--token ["test-first-value","test-second-value"] next', `--token ${DEFAULT_MARKER} next`, "echo test-second-value", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho('{"secret":{"password":"test-nested-value"}}', `{"secret":${DEFAULT_MARKER}}`, "echo test-nested-value", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho('{"credentials":{"apiKeys":["test-listed-value"]}}', `{"credentials":${DEFAULT_MARKER}}`, "echo test-listed-value", `echo ${DEFAULT_MARKER}`);
-    // Text glued after the bracket is hidden with it, and the bracket alone is remembered too.
-    inPlaceAndEcho(`password=${object}tail-text`, `password=${DEFAULT_MARKER}`, `echo ${object}`, `echo ${DEFAULT_MARKER}`);
-    // Escaped JSON, pretty-printed too: the escaped and unescaped spellings are both remembered.
-    inPlaceAndEcho('"{\\"password\\":{\\"k\\":\\"test-escaped-value-1\\"}}"', `"{\\"password\\":${DEFAULT_MARKER}}"`, "echo test-escaped-value-1", `echo ${DEFAULT_MARKER}`);
-    const pretty = createRedactionContext();
-    pretty.clean(JSON.stringify(JSON.stringify({ password: { otp: 12345678 } }, null, 2)));
-    expect(pretty.clean("echo 12345678 otp")).toBe(`echo ${DEFAULT_MARKER} otp`);
-    // Unquoted scalars are values too; object keys and the literals `true`, `false` and `null` are not remembered.
-    inPlaceAndEcho("password={otp: 12345678, id: test9Kq2Lm7x, on: true}", `password=${DEFAULT_MARKER}`, "otp 12345678 test9Kq2Lm7x true", `otp ${DEFAULT_MARKER} ${DEFAULT_MARKER} true`);
-    // A quoted literal is a string: in the outermost array it is the credential.
-    inPlaceAndEcho('password=["false"]', `password=${DEFAULT_MARKER}`, "echo false", `echo ${DEFAULT_MARKER}`);
-    const keys = createRedactionContext();
-    keys.clean('password={"username":"test-bracket-value","enabled":false}');
-    expect(keys.clean("username=alice enabled false null")).toBe("username=alice enabled false null");
-    // Plain configuration words under a credential-named object stay readable in later texts.
-    const config = createRedactionContext();
-    config.clean('config {"sessionCookie": {"sameSite": "strict", "domain": "example.com", "maxAge": 86400000}, "passwordPolicy": {"hash": "bcrypt", "minLength": 12}}');
-    expect(config.clean("GET https://api.example.com/v1 mode=strict ttl=86400000 using bcrypt")).toBe("GET https://api.example.com/v1 mode=strict ttl=86400000 using bcrypt");
-    // A large bracketed value is remembered by its parts only, so its spellings do not fill the context and later
-    // cleans stay readable.
-    const large = createRedactionContext();
-    const fields = Array.from({ length: 2_000 }, (_, i) => `"field${i}":"test-large-value-${i}","q${i}":"\\"quoted\\""`).join(",");
-    expect(large.clean(`secret={${fields}} next`)).toBe(`secret=${DEFAULT_MARKER} next`);
-    expect(large.clean("echo test-large-value-1999 status=ready")).toBe(`echo ${DEFAULT_MARKER} status=ready`);
-    const rich = createRedactionContext();
-    const members = Array.from({ length: 500 }, (_, i) => JSON.stringify(`test-${i}-https://example.test/\u2713?a=<example>&b="+"/${"sample".repeat(4)}`)).join(",");
-    expect(rich.clean(`status=ready password=[${members}]`)).toBe(`status=ready password=${DEFAULT_MARKER}`);
-    expect(rich.clean("status=ready")).toBe("status=ready");
-  });
-
-  it("remembers a cookie's value when it is a credential, and the authorization credential on a header line", () => {
-    inPlaceAndEcho("Cookie: session=test-cookie-value-1", `Cookie: ${DEFAULT_MARKER}`, "echo test-cookie-value-1 done", `echo ${DEFAULT_MARKER} done`);
-    inPlaceAndEcho("Cookie: theme=dark; session=test-cookie-value-2; lang=en", `Cookie: ${DEFAULT_MARKER}`, "echo test-cookie-value-2", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho('Cookie: session="test-quoted-cookie-3"', `Cookie: ${DEFAULT_MARKER}`, "echo test-quoted-cookie-3", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho("Set-Cookie: sid=test-cookie-value-3; Path=/; HttpOnly", `Set-Cookie: ${DEFAULT_MARKER}`, "echo test-cookie-value-3", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho('{"cookie":"session=test-cookie-value-4; theme=dark"}', `{"cookie":"${DEFAULT_MARKER}"}`, "echo test-cookie-value-4", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho('{"cookie":"sid=\\"test-cookie-value-6\\"; theme=dark"}', `{"cookie":"${DEFAULT_MARKER}"}`, "echo test-cookie-value-6", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho("Cookie: session_token=plainword", `Cookie: ${DEFAULT_MARKER}`, "echo plainword", `echo ${DEFAULT_MARKER}`);
-    // Cookies that are not credentials, and a Set-Cookie line's attributes, stay readable in later texts.
-    const plain = createRedactionContext();
-    expect(plain.clean("Cookie: cookie_consent=true; theme=dark; lang=en-US; consent=accepted")).toBe(`Cookie: ${DEFAULT_MARKER}`);
-    plain.clean("Set-Cookie: dest=/docs?tab=1; Path=/docs; HttpOnly; SameSite=Strict");
-    expect(plain.clean('prefers dark, consent accepted, en-US {"enabled": true} open /docs first HttpOnly Strict'))
-      .toBe('prefers dark, consent accepted, en-US {"enabled": true} open /docs first HttpOnly Strict');
-    const pass = btoa("test:test-pass");
-    inPlaceAndEcho(`Authorization: Basic ${pass}`, `Authorization: Basic ${DEFAULT_MARKER}`, `echo ${pass} done`, `echo ${DEFAULT_MARKER} done`);
-    inPlaceAndEcho("Proxy-Authorization: test-proxy-credential  ", `Proxy-Authorization: ${DEFAULT_MARKER}`, "echo test-proxy-credential", `echo ${DEFAULT_MARKER}`);
-    // A scheme the renderer does not know is the first of several words: the token after it is the credential.
-    inPlaceAndEcho("Authorization: Bot test-bot-credential.abc", `Authorization: ${DEFAULT_MARKER}`, "echo test-bot-credential.abc", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho("Proxy-Authorization: DPoP test-proof-value", `Proxy-Authorization: ${DEFAULT_MARKER}`, "echo test-proof-value DPoP", `echo ${DEFAULT_MARKER} DPoP`);
-    inPlaceAndEcho("Authorization: token test-token-value", `Authorization: ${DEFAULT_MARKER}`, "the token was invalid", "the token was invalid");
-    // The rest of the line is hidden but not remembered, and a parameter list is not one credential.
-    const other = btoa("test:other");
-    inPlaceAndEcho(`Authorization: Basic ${other} trailing words`, `Authorization: Basic ${DEFAULT_MARKER}`, `echo ${other} trailing words`, `echo ${DEFAULT_MARKER} trailing words`);
-    inPlaceAndEcho('Authorization: Digest username="test-user", realm="test-realm"', `Authorization: Digest ${DEFAULT_MARKER}`, "username=alice realm", "username=alice realm");
-    inPlaceAndEcho('Authorization: Digest username = "test-user", realm="test-realm"', `Authorization: Digest ${DEFAULT_MARKER}`, "username=alice realm", "username=alice realm");
-    // A scheme name alone is not a credential.
-    const schemes = createRedactionContext();
-    schemes.clean("Authorization: Bearer");
-    schemes.clean("Proxy-Authorization: Basic");
-    expect(schemes.clean("Basic is off")).toBe("Basic is off");
-    // After a scheme, a word that happens to be a scheme name is the credential.
-    inPlaceAndEcho("Authorization: ApiKey negotiate", `Authorization: ${DEFAULT_MARKER}`, "echo negotiate", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho("Authorization: Bearer negotiate", `Authorization: Bearer ${DEFAULT_MARKER}`, "echo negotiate", `echo ${DEFAULT_MARKER}`);
-    // A header inside escaped JSON: the rest of the line is hidden in place, and the credential learned ends at its
-    // escaped line break.
-    inPlaceAndEcho(JSON.stringify("Cookie: sid=test123abc\nstatus=ready"), `"Cookie: ${DEFAULT_MARKER}`, "echo test123abc", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho(JSON.stringify("Authorization: DPoP test-proof-value\nnext"), `"Authorization: ${DEFAULT_MARKER}`, "echo test-proof-value", `echo ${DEFAULT_MARKER}`);
-    // A single-word credential followed by more of a JSON string, or by the string's end, is still the credential;
-    // nothing on the next escaped line is learned.
-    inPlaceAndEcho('{"msg":"Authorization: test-single-cred\\nHost: api"}', `{"msg":"Authorization: ${DEFAULT_MARKER}`, "echo test-single-cred Host", `echo ${DEFAULT_MARKER} Host`);
-    inPlaceAndEcho('{"raw": "Authorization: test-single-cred", "status": 401}', `{"raw": "Authorization: ${DEFAULT_MARKER}`, "echo test-single-cred status", `echo ${DEFAULT_MARKER} status`);
-    // A Python repr: a single quote opens the header, so the part up to the next single quote is remembered too.
-    inPlaceAndEcho("{'raw': 'Authorization: test-single-cred', 'status': 401}", `{'raw': 'Authorization: ${DEFAULT_MARKER}`, "echo test-single-cred done", `echo ${DEFAULT_MARKER} done`);
-    inPlaceAndEcho("{'raw': 'Authorization: Bearer test-single-cred', 'status': 401}", `{'raw': 'Authorization: Bearer ${DEFAULT_MARKER}`, "echo test-single-cred done", `echo ${DEFAULT_MARKER} done`);
-    // An apostrophe can be part of the credential, which is remembered whole whatever is before the header.
-    for (const first of [`{"raw":"Authorization: test-key'part","status":401}`, `{"raw":"debug 'Authorization: test-key'part","status":401}`, "Authorization: Bearer test-key'part", "saw 'Authorization: Bearer test-key'part"]) {
-      const context = createRedactionContext();
-      expect(context.clean(first), first).not.toContain("test-key");
-      expect(context.clean("echo test-key'part done"), first).toBe(`echo ${DEFAULT_MARKER} done`);
-    }
-    inPlaceAndEcho(JSON.stringify("Authorization: DPoP\nrequest complete"), `"Authorization: ${DEFAULT_MARKER}`, "request complete", "request complete");
-    inPlaceAndEcho(JSON.stringify("Cookie: sid=test123abc;\nrequest_id=trace1234567"), `"Cookie: ${DEFAULT_MARKER}`, "trace1234567 test123abc", `trace1234567 ${DEFAULT_MARKER}`);
-    // An escaped tab still separates a scheme the renderer does not know from its credential.
-    inPlaceAndEcho(JSON.stringify("Authorization: Bot\ttest-bot-tabbed"), `"Authorization: ${DEFAULT_MARKER}`, "echo test-bot-tabbed", `echo ${DEFAULT_MARKER}`);
-    // A session cookie is a credential whatever its value looks like.
-    inPlaceAndEcho("Set-Cookie: sid=testingword; Path=/", `Set-Cookie: ${DEFAULT_MARKER}`, "echo testingword", `echo ${DEFAULT_MARKER}`);
-    inPlaceAndEcho("Cookie: PHPSESSID=plainsession", `Cookie: ${DEFAULT_MARKER}`, "echo plainsession", `echo ${DEFAULT_MARKER}`);
-  });
-
-  it("hides a header folded onto the lines after it, and remembers the credential there", () => {
-    const M = DEFAULT_MARKER;
-    inPlaceAndEcho("authorization: Bearer\n test-folded-cred", `authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("Authorization: Bearer\r\n\ttest-folded-cred\r\nHost: api", `Authorization: ${M}\r\n${M}\r\nHost: api`, "echo test-folded-cred", `echo ${M}`);
-    // Blank lines are skipped; the first line starting in column 0 ends the header and stays readable.
-    inPlaceAndEcho("Authorization: Bearer\n\n   test-folded-cred\nnext line ok", `Authorization: ${M}\n\n${M}\nnext line ok`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("Authorization: Bearer test-first-cred\n  test-folded-more\nok", `Authorization: Bearer ${M}\n${M}\nok`, "echo test-first-cred", `echo ${M}`);
-    inPlaceAndEcho("Proxy-Authorization:\tBasic\n\ttest-folded-basic", `Proxy-Authorization:\t${M}\n${M}`, "echo test-folded-basic", `echo ${M}`);
-    inPlaceAndEcho("Cookie: theme=dark;\n session=test-folded-cookie", `Cookie: ${M}\n${M}`, "echo test-folded-cookie", `echo ${M}`);
-    // A key on a folded line is still read, so its value is remembered too.
-    inPlaceAndEcho("Authorization: Bearer test-first-cred\n  password=test-folded-pass\nok", `Authorization: Bearer ${M}\n${M}\nok`, "echo test-folded-pass", `echo ${M}`);
-    // In a JSON string the fold is an escaped line break followed by a blank.
-    inPlaceAndEcho(JSON.stringify({ msg: "authorization: Bearer\n test-folded-cred", n: 1 }), `{"msg":"authorization: ${M}`, "echo test-folded-cred", `echo ${M}`);
-    // A scheme word alone at the end of a credential's line labels the credential folded onto the next one.
-    inPlaceAndEcho("api_key=bearer\n test-folded-cred\nok", `api_key=${M}\n${M}\nok`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("token: Basic  \n\ttest-folded-basic", `token: ${M}\n${M}`, "echo test-folded-basic", `echo ${M}`);
-    // A blank after the scheme, a written or escaped CRLF, and escaped blank lines still fold.
-    inPlaceAndEcho("Authorization: Bearer \n test-folded-cred", `Authorization: Bearer \n${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("Authorization: Basic\t\r\n\ttest-folded-cred\r\nHost: x", `Authorization: Basic\t\r\n${M}\r\nHost: x`, "echo test-folded-cred", `echo ${M}`);
-    for (const msg of ["Authorization: Bearer\r\n test-folded-cred", "Authorization: Bearer\n\n test-folded-cred", "Authorization: Bearer \n\ttest-folded-cred"]) {
-      inPlaceAndEcho(JSON.stringify({ msg }), `{"msg":"Authorization: ${msg.includes("Bearer ") ? "Bearer " : ""}${M}`, "echo test-folded-cred", `echo ${M}`);
-    }
-    inPlaceAndEcho(JSON.stringify({ m: "api_key=bearer\n test-esc-cred" }), `{"m":"api_key=${M}`, "echo test-esc-cred", `echo ${M}`);
-    // A quote inside the folded credential cannot cut what is remembered.
-    inPlaceAndEcho('Authorization: Bearer\n test-prefix"test-suffix', `Authorization: ${M}\n${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
-    inPlaceAndEcho('api_key=basic\n test-prefix"test-suffix', `api_key=${M}\n${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
-    // A one-word credential on the header's own line is remembered whatever the indented line after it holds, and a
-    // header name there is not taken for a credential.
-    inPlaceAndEcho("headers:\n  Authorization: test-yaml-cred\n  Content-Type: application/json", `headers:\n  Authorization: ${M}\n${M}`,
-      "echo test-yaml-cred Content-Type: x", `echo ${M} Content-Type: x`);
-    inPlaceAndEcho("Proxy-Authorization: test-proxy-cred\n\tat handler (x.js:1)", `Proxy-Authorization: ${M}\n${M}`, "echo test-proxy-cred at", `echo ${M} at`);
-    inPlaceAndEcho('{"m":"Authorization: test-json-cred\\n  Host: y"}', `{"m":"Authorization: ${M}`, "echo test-json-cred Host:", `echo ${M} Host:`);
-    inPlaceAndEcho(" auth: basic\n username: alice\n realm: x", ` auth: ${M}\n${M}\n${M}`, "echo username: alice", "echo username: alice");
-    // Cookies: a value that starts on the folded line, a first-line cookie kept apart from the next line's, and a
-    // cookie header on a folded line of another header.
-    inPlaceAndEcho("Cookie: PHPSESSID=\r\n test-folded-cred", `Cookie: ${M}\r\n${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("Cookie: testCookieValue123\n  theme=dark", `Cookie: ${M}\n${M}`, "echo testCookieValue123 dark", `echo ${M} dark`);
-    inPlaceAndEcho("Authorization: Bearer test-outer-value\n Cookie: theme=light;\n  foo=bar;\n  PHPSESSID=test-folded-cred", `Authorization: Bearer ${M}\n${M}\n${M}\n${M}`,
-      "echo test-folded-cred test-outer-value", `echo ${M} ${M}`);
-    // Set-Cookie reads its one cookie; a cookie header on its folded line still learns its own; cookies folded in a
-    // JSON string; a cookie value starting on a Set-Cookie line's folded line.
-    inPlaceAndEcho("  Set-Cookie: theme=dark; Path=/\n  Cookie: session_token=test-sess-val", `  Set-Cookie: ${M}\n${M}`, "echo test-sess-val", `echo ${M}`);
-    inPlaceAndEcho("  Set-Cookie: theme=dark; Path=/\n  Set-Cookie: sid=test-sid-val; Path=/", `  Set-Cookie: ${M}\n${M}`, "echo test-sid-val", `echo ${M}`);
-    inPlaceAndEcho("Set-Cookie: sid=test-first-cred; Path=/\n Cookie: PHPSESSID=test-folded-cred", `Set-Cookie: ${M}\n${M}`,
-      "echo test-folded-cred test-first-cred", `echo ${M} ${M}`);
-    for (const m of ["Cookie: theme=dark;\n PHPSESSID=test-folded-cred", "Cookie: PHPSESSID=\n test-folded-cred"]) {
-      inPlaceAndEcho(JSON.stringify({ m }), `{"m":"Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
-    }
-    inPlaceAndEcho("Set-Cookie: sid=\n test-sc-cred; Path=/", `Set-Cookie: ${M}\n${M}`, "echo test-sc-cred", `echo ${M}`);
-    // An escaped tab is a blank, not a line break; an escaped cookie quote does not end the JSON string; a nested
-    // cookie header's value may start on its folded line; a cookie name folded before its `=` keeps its value.
-    inPlaceAndEcho(JSON.stringify({ m: "Set-Cookie: PHPSESSID\t=test-folded-cred" }), `{"m":"Set-Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho(JSON.stringify({ m: 'Cookie: theme=dark;\n PHPSESSID="test-folded-cred"' }), `{"m":"Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("Cookie: theme=\n Cookie: PHPSESSID=\n  test-folded-cred", `Cookie: ${M}\n${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("Cookie: PHPSESSID\r\n =test-folded-cred", `Cookie: ${M}\r\n${M}`, "echo test-folded-cred", `echo ${M}`);
-    // A cookie written without a name stays remembered when the folded line after it starts with `=`.
-    inPlaceAndEcho("Cookie: testCookieValue123\n =next", `Cookie: ${M}\n${M}`, "echo testCookieValue123", `echo ${M}`);
-    // A quoted folded credential, a JSON string's closing quote kept out of what is remembered, a scheme the engine
-    // does not know, and a whole token after a credential's own name.
-    inPlaceAndEcho('api_key=bearer\n "test-folded-cred"', `api_key=${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-folded-cred"' }), `{"m":"api_key=${M}`, "echo test-folded-cred", `echo ${M}`);
-    // A quoted folded credential is one value up to its closing quote, written or escaped, whatever it holds.
-    inPlaceAndEcho('api_key=bearer\n "test-first-part test-second-part"', `api_key=${M}\n${M}`, "echo test-first-part test-second-part", `echo ${M}`);
-    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-first-part test-second-part"' }), `{"m":"api_key=${M}""}`,
-      "echo test-first-part test-second-part", `echo ${M}`);
-    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-cred:"' }), `{"m":"api_key=${M}""}`, "echo test-cred:", `echo ${M}`);
-    // A quoted folded credential holding its own quote mark is hidden and remembered whole, and so is text glued after
-    // a closing quote.
-    inPlaceAndEcho(`{"m":"api_key=bearer\\n 'test-ab'cd-cred'"}`, `{"m":"api_key=${M}`, "echo test-ab'cd-cred", `echo ${M}`);
-    inPlaceAndEcho("Authorization: Bearer\n 'test-ab'cd-cred'", `Authorization: ${M}\n${M}`, "echo test-ab'cd-cred", `echo ${M}`);
-    inPlaceAndEcho('Authorization: Bearer\n "test-ab"cd-cred"', `Authorization: ${M}\n${M}`, 'echo test-ab"cd-cred', `echo ${M}`);
-    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-prefix"test-suffix' }), `{"m":"api_key=${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
-    // A backslash ending the credential before the JSON string's closing quote is part of it.
-    inPlaceAndEcho(JSON.stringify({ m: "api_key=bearer\n test-folded-cred\\" }), `{"m":"api_key=${M}`, "echo test-folded-cred\\", `echo ${M}`);
-    inPlaceAndEcho(JSON.stringify({ m: 'Authorization: Bearer\n test-prefix"test-suffix' }), `{"m":"Authorization: ${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
-    inPlaceAndEcho("Authorization: Custom\n test-folded-cred", `Authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho("api_key=basic\n test-prefix=test-tail", `api_key=${M}\n${M}`, "echo test-prefix=test-tail", `echo ${M}`);
-    // Without a fold, the next line is not part of the header.
-    inPlaceAndEcho("Authorization: Bearer\nnext line ok", `Authorization: ${M}\nnext line ok`, "echo next line ok", "echo next line ok");
-    inPlaceAndEcho("api_key=bearer\nstatus ok", `api_key=${M}\nstatus ok`, "echo status ok", "echo status ok");
-  });
-
-  it("reads folded header lines in linear work", () => {
-    for (const unit of ["Authorization: Bearer\n ", "Authorization: x\n authorization: y\n", "token=bearer\n token=bearer \n", "Cookie: a=b;\n\n\t",
-      "Authorization: x\n Cookie: a=\n ", "Cookie: a=\n\n", "Authorization: Bearer\\n\\n\\t", "token=bearer\\n\\n ", "token=bearer\\n x\\n",
-      "  Set-Cookie: a=\n", " Cookie: a=b;\n Cookie: c=\n", "Cookie: a=b;\\n c=d\\n ", "token=bearer\n \\\"x\\\" ",
-      "token=bearer\n \"x ", " Cookie: a\n =\n", " Cookie: a=\n Cookie: b=\n", "token=bearer\n 'a'a'a ", "Cookie: a\n =b;"]) {
-      const text = unit.repeat(Math.ceil(500_000 / unit.length));
-      const context = createRedactionContext();
-      context.clean(text);
-      expect(context.lastWork, unit).toBeLessThanOrEqual(48 * text.length);
-    }
-  }, 30_000);
-
-  it("reads a credential name followed by bracketed segments as that credential", () => {
-    const M = DEFAULT_MARKER;
-    for (const name of ["token[a]", "token[a][b][c][d]", "token[a][b][c][d][e][f]", "token%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D", "user[token][0][x]", "client_secret[key][0]", "id_token[]", "user%5B%61%5D%5Btoken%5D%5B0%5D", "user[%78password][password][0]"]) {
-      inPlaceAndEcho(`https://search.test/?${name}=test-bracket-value`, `https://search.test/?${name}=${M}`, "echo test-bracket-value", `echo ${M}`);
-    }
-    inPlaceAndEcho("https://search.test/?token[a][b][c][d]=test-bracket-i&q=1", `https://search.test/?token[a][b][c][d]=${M}`, "echo test-bracket-i", `echo ${M}`);
-    // Names that only hold a credential word inside a segment's name stay readable, as do plain bracketed keys.
-    const plain = createRedactionContext();
-    expect(plain.clean("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2")).toBe("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2");
-    // A name with many segments is classified in linear work, escaped segments too.
-    const text = `token${"[a]".repeat(200_000)}=test-deep-value`;
-    const context = createRedactionContext();
-    expect(context.clean(text)).toBe(`token${"[a]".repeat(200_000)}=${M}`);
-    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
-    const escaped = `user${"[%78token]".repeat(64_000)}=x`;
-    const started = performance.now();
-    context.clean(escaped);
-    expect(context.lastWork).toBeLessThanOrEqual(48 * escaped.length);
-    expect(performance.now() - started).toBeLessThan(10_000);
-  }, 30_000);
-
-  it("classifies a key once for every element of the array under it", () => {
-    const name = "k".repeat(20_000);
-    const text = `password={"${name}":[${Array(20_000).fill('"word"').join(",")}]}`;
-    const context = createRedactionContext();
-    const started = performance.now();
-    context.clean(text);
-    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
-    // Classifying the key per element was uncharged quadratic work (about 45 s here), which no work count shows: a
-    // generous guard a loaded runner still passes (the linear read takes milliseconds).
-    expect(performance.now() - started).toBeLessThan(10_000);
-  }, 30_000);
-
-  it("charges sorting the spans and the private-key header search to the work count", () => {
-    // Same length, same rules: one text has 50,000 spans to sort, the other none.
-    const context = createRedactionContext({ knownSecrets: ["q"] });
-    context.clean("q ".repeat(50_000));
-    const withSpans = context.lastWork;
-    context.clean("r ".repeat(50_000));
-    expect(withSpans - context.lastWork).toBeGreaterThanOrEqual(50_000 * Math.ceil(Math.log2(50_000)));
-    // A text with no header is searched whole, and a text with blocks is charged for its gaps too.
-    const none = new Work(Number.MAX_SAFE_INTEGER);
-    privateKeyFindings("z".repeat(10_000), none);
-    expect(none.count).toBeGreaterThanOrEqual(10_000);
-    const gaps = new Work(Number.MAX_SAFE_INTEGER);
-    privateKeyFindings(`${"z".repeat(10_000)}${BEGIN_KEY}\nb\n${END_KEY}${"z".repeat(10_000)}`, gaps);
-    expect(gaps.count).toBeGreaterThanOrEqual(20_000);
-  });
-
-  it("registers a value both key scans find once", () => {
-    // Both key scans read the quoted value (2 per character), its text is read once to find duplicates (1) and the
-    // registry matches it (1): each registration adds 1 more, so one keeps the difference near 5 per character, where
-    // two would make it 6.
-    const value = fake("test-", "v".repeat(20_000));
-    const work = (text: string) => {
-      const context = createRedactionContext();
-      context.clean(text);
-      return context.lastWork;
-    };
-    expect(work(`password="${value}"`) - work(`nothing="${value}"`)).toBeLessThan(5.5 * value.length);
-    // A context whose work limit fits one clean exactly keeps its later cleans readable.
-    const limit = work('user=alice password="test-value"');
-    const small = createRedactionContext({ maxWork: limit });
-    expect(small.clean('user=alice password="test-value"')).toBe(`user=alice password="${DEFAULT_MARKER}"`);
-    expect(small.clean("status=ready")).toBe("status=ready");
   });
 });
 

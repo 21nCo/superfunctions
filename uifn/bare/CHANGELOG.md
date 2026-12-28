@@ -1,8 +1,48 @@
 # Changelog
 
-## 0.0.36
+## 0.0.46
 
 - Keep the UIfn front door, Core and Registry aligned for the Switch accessible name fix.
+
+## 0.0.45
+
+- Keep the UIfn front door, Core and Registry aligned for the React context menu viewport update.
+- Keep the UIfn front door, Core and Registry aligned for the composed Svelte form controls.
+
+## 0.0.44
+
+- Keep the UIfn front door, Core and Registry aligned at 0.0.44.
+- Run `@uifn/registry` 0.0.44, which keeps rollback of a failed project write inside the project and reports the paths it could not restore.
+
+## 0.0.43
+
+- Align the front door with the controlled Toast list in @uifn/core.
+- Align the front door with the scroll-area thumb fix in @uifn/core.
+- Keep the UIfn front door, Core and Registry aligned for the styled card state fixes.
+
+## 0.0.42
+
+- Keep the UIfn front door, Core and Registry aligned for the switched-off elevation shadow fix.
+
+## 0.0.41
+
+- Keep the UIfn front door, Core and Registry aligned for the styled table accessibility fixes.
+
+## 0.0.40
+
+- Release with `@uifn/core` and `@uifn/registry` at the same version.
+
+## 0.0.38
+
+- Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
+
+## 0.0.37
+
+- Keep the UIfn front door, Core and Registry aligned. **Breaking** for direct `@uifn/core` controllers: pass `scopeId`, `hydrationSeed` or `generateId`.
+
+## 0.0.36
+
+- Keep the UIfn front door, Core and Registry aligned for the Svelte popup style fix.
 
 ## 0.0.35
 

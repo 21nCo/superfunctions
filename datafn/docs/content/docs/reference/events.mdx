@@ -30,8 +30,8 @@ export const auditPlugin: DatafnPlugin = {
 
 | Callback | Arguments after `ctx` | Purpose |
 | --- | --- | --- |
-| `beforeQuery` | query | Inspect or replace the query. |
-| `afterQuery` | query, result | Inspect the result; only server-side `afterQuery` can replace the result returned to the caller. |
+| `beforeQuery` | query | Inspect or replace the query. The server calls this once per read in a combined request. |
+| `afterQuery` | query, result | The server passes one read and its result, which the hook can replace. On the client, a combined query passes the full query and result lists. |
 | `beforeSearch` | search | Server only: inspect or replace the search request. Client search does not invoke this hook. |
 | `beforeMutation` | mutation or mutation array | Inspect or replace the mutation payload. |
 | `afterMutation` | mutation or mutation array, result | Observe the completed operation; return values do not replace the caller’s result. |
@@ -42,9 +42,9 @@ Sync phases are `seed`, `clone`, `pull`, `push`, `cloneUp`, and `reconcile`. `se
 
 ## Ordering, return values, and failures
 
-Hooks execute in registration order for plugins whose `runsOn` includes the current environment. For before-hooks, an undefined return keeps the current payload and a defined return supplies the next hook’s input. Only server-side `afterQuery` propagates its final replacement result to the operation caller. Client `afterQuery`, `afterMutation`, and `afterSync` return the original operation result; server `afterMutation` and `afterSync` also discard the hook runner’s final value. A replacement may reach subsequent hooks but does not replace these callers’ results. Preserve the shape expected by the operation. Returning `{ abort: ... }` is not an abort protocol: it would replace the payload.
+Hooks execute in registration order for plugins whose `runsOn` includes the current environment. For before-hooks, an undefined return keeps the current payload and a defined return supplies the next hook’s input. Server-side `afterQuery` and `afterQueryList` propagate their final replacement results to the operation caller. The server-only `afterQueryList(ctx, reads, results)` hook receives the transformed reads and the whole result list after all per-read hooks of a nonempty combined request. To annotate a plugin that implements this hook, import `DatafnServerComposablePlugin` from `@datafn/server`. Client `afterQuery`, `afterMutation`, and `afterSync` return the original operation result; server `afterMutation` and `afterSync` also discard the hook runner’s final value. A replacement may reach subsequent hooks but does not replace these callers’ results. Preserve the shape expected by the operation. Returning `{ abort: ... }` is not an abort protocol: it would replace the payload.
 
-Before-hooks fail closed: throwing stops the chain and fails the operation. After-hooks fail open: failures do not stop subsequent hooks. The shared runner logs after-hook failures with `console.error`; server `afterQuery` logs only when its caller supplies a logger, which the current query route does not. After-hooks cannot roll back an operation that has already executed. Keep authorization in the server's authorization policy; a client plugin is not a security boundary.
+Before-hooks fail closed: throwing stops the chain and fails the operation. On a combined query, a `beforeQuery` error prevents every read from executing and returns 403 for `FORBIDDEN` or 400 otherwise. After-hooks fail open: the next hook receives the current result if one throws. The shared runner logs after-hook failures with `console.error`. For `POST /datafn/query` and `executor.query`, server `afterQuery` logs failures through the route's logger when one is available, for single and combined requests. Server `afterQueryList` uses the same logger. Failures in REST GET result hooks go unlogged. After-hooks cannot roll back an operation that has already executed. Keep authorization in the server's authorization policy; a client plugin is not a security boundary.
 
 ## Restricting a hook to a resource
 

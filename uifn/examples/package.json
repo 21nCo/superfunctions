@@ -7,7 +7,7 @@
     "dev:react": "npm run dev --workspace @uifn/example-react-workbench",
     "dev:svelte": "npm run dev --workspace @uifn/example-svelte-workbench",
     "dev:solid": "npm run dev --workspace @uifn/example-solid-workbench",
-    "build": "turbo run build --filter=@uifn/examples^...",
+    "build": "node ../../scripts/build-outside-turbo.mjs --filter=@uifn/examples^...",
     "verify": "node ../../scripts/verify-uifn-examples.mjs"
   },
   "dependencies": {

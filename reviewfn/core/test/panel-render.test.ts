@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isPanelReport, PANEL_CANCELED_REASON, panelReportCanceled, panelStructureIssues, renderPanelMarkdownReport, type PanelFinding, type PanelReport, type PanelSlot, type SlotRun } from "../src/index.js";
+import { measurePanelReport } from "../src/panel/size.js";
 
 const head = "b".repeat(40);
 const base = "a".repeat(40);
@@ -44,6 +45,18 @@ function fixture(): PanelReport {
     verdict: "needs_verification",
   };
 }
+
+describe("measurePanelReport", () => {
+  it("matches the bytes of both written copies, with and without findings", () => {
+    for (const report of [fixture(), { ...fixture(), findings: [], evidence: [] }]) {
+      const json = Buffer.byteLength(`${JSON.stringify(report, null, 2)}\n`);
+      const markdown = Buffer.byteLength(renderPanelMarkdownReport(report));
+      expect(measurePanelReport(report)).toMatchObject({ json: { bytes: json, fits: true }, markdown: { bytes: markdown, fits: true }, fits: true });
+      expect(measurePanelReport(report, Math.max(json, markdown)).fits).toBe(true);
+      expect(measurePanelReport(report, Math.max(json, markdown) - 1).fits).toBe(false);
+    }
+  });
+});
 
 describe("renderPanelMarkdownReport", () => {
   it("renders a structurally valid panel report fixture", async () => {
@@ -136,6 +149,15 @@ describe("renderPanelMarkdownReport", () => {
     expect(markdown).not.toMatch(/(^|[^\\])\]\(/);
     expect(markdown).not.toMatch(/(^|[^\\])\| `tick/);
     expect(markdown.split("\n").some(line => line.startsWith("next"))).toBe(false);
+  });
+
+  it("writes a blank line for a hole in the coverage reasons or in an evidence list", () => {
+    const report = fixture();
+    report.coverageReasons = Object.assign(new Array<string>(3), { 0: "first", 2: "last" });
+    report.findings[1].evidenceIds = Object.assign(new Array<string>(3), { 0: "E1", 2: "E9" });
+    const markdown = renderPanelMarkdownReport(report);
+    expect(markdown).toContain("## Coverage limits\n\n- first\n\n- last\n\n## Slots");
+    expect(markdown).toContain(`  - Evidence: E1, , E9; inferred\n    - E1 (code): value; \`src/b.ts:3\` at \`${head}\`\n\n    - E9: not in this report's evidence`);
   });
 
   it("identifies panel reports and canceled panel runs", () => {

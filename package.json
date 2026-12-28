@@ -80,7 +80,7 @@
     "test:filefn-swift-bridge-host": "swift test --package-path filefn/swift --filter FileFnWebViewBridgeHostTests",
     "test:filefn-swift-bridge": "npm --workspace filefn/swift-bridge test",
     "test:filefn-swift-integration": "FILEFN_BASE_URL=${FILEFN_BASE_URL:-http://127.0.0.1:3001/filefn} swift test --package-path filefn/swift --filter FileFnIntegrationTests",
-    "verify:uifn-governance": "node scripts/verify-uifn-governance.mjs",
+    "verify:uifn-governance": "npm run build --workspace=@superfunctions/evidence && node scripts/verify-uifn-governance.mjs",
     "verify:uifn-package-graph": "node scripts/verify-uifn-package-graph.mjs",
     "verify:uifn-clean": "node scripts/verify-uifn-clean.mjs",
     "verify:uifn-consumers": "node scripts/verify-uifn-consumers.mjs",
@@ -111,14 +111,14 @@
     "generate:uifn-phase-18": "node scripts/generate-uifn-phase-18.mjs --write",
     "verify:uifn-phase-18": "node scripts/verify-uifn-phase-18.mjs",
     "generate:uifn-phase-19": "node scripts/generate-uifn-phase-19.mjs --write",
-    "verify:uifn-phase-19": "node scripts/verify-uifn-phase-19.mjs",
+    "verify:uifn-phase-19": "npm run build --workspace=@superfunctions/evidence && node scripts/verify-uifn-phase-19.mjs",
     "sign:uifn-phase-19": "node scripts/sign-uifn-phase-19-evidence.mjs",
     "verify:uifn-release": "node scripts/verify-uifn-release.mjs",
     "verify:uifn-adapter": "node scripts/verify-uifn-adapter.mjs",
     "verify:uifn-catalog": "node scripts/verify-uifn-catalog.mjs",
     "generate:uifn-catalog": "node scripts/generate-uifn-catalog.mjs --write",
     "verify:uifn-stories": "node scripts/verify-uifn-phase-17-storybook.mjs",
-    "verify:uifn-a11y": "node scripts/verify-uifn-phase-18.mjs",
+    "verify:uifn-a11y": "npm run build --workspace=@superfunctions/evidence && node scripts/verify-uifn-phase-18.mjs",
     "verify:uifn-visual": "node scripts/verify-uifn-visual.mjs",
     "verify:uifn-styled-comparability": "node scripts/verify-uifn-styled-comparability.mjs",
     "capture:uifn-styled-pilots": "node scripts/capture-uifn-styled-pilots.mjs",
@@ -127,6 +127,7 @@
     "verify:uifn-sf": "node scripts/verify-uifn-sf.mjs",
     "verify:uifn-shell": "turbo run typecheck test --filter=@uifn/shell --concurrency=1",
     "verify:uifn-shell-svelte": "turbo run typecheck test --filter=@uifn/shell-svelte --concurrency=1",
+    "verify:uifn-design": "turbo run typecheck test --filter=@uifn/design --concurrency=1",
     "verify:uifn-docs": "node scripts/verify-uifn-phase-17-docs.mjs",
     "verify:uifn-provenance": "node scripts/verify-uifn-provenance.mjs",
     "verify:uifn-secrets": "node scripts/verify-uifn-secrets.mjs",
@@ -161,9 +162,10 @@
     "gate:langfn-release": "node scripts/gate-langfn-release.mjs"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.25.2",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "fast-glob": "^3.3.3",
     "@cloudflare/vitest-pool-workers": "^0.10.4",
+    "@superfunctions/evidence": "*",
     "@types/node": "^20.0.0",
     "@vitest/expect": "3.2.4",
     "@vitest/spy": "3.2.4",
@@ -178,7 +180,7 @@
     "msw": "^2.11.6",
     "parse5": "8.0.0",
     "prettier": "^3.0.0",
-    "svelte": "5.46.4",
+    "svelte": "5.59.2",
     "turbo": "^2.0.0",
     "typescript": "^5.3.0",
     "vitest": "^3.2.4",
@@ -189,7 +191,15 @@
     "nanoid": "3.3.18",
     "vinxi": {
       "h3": "1.15.11"
-    }
+    },
+    "lodash-es": "4.18.1",
+    "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
+    "undici@7.14.0": "7.30.5",
+    "ws@8": "8.23.4",
+    "seroval": "1.9.9",
+    "seroval-plugins": "1.9.1",
+    "undici@6.21.3": "6.29.2",
+    "ioredis": "6.0.0"
   },
   "engines": {
     "node": ">=18.17.0"

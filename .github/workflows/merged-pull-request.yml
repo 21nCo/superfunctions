@@ -1,0 +1,44 @@
+name: Merged pull request
+
+# When a pull request is merged, its runs that still wait or run are useless, but they hold their place in the queue.
+# Each job here takes over the concurrency group of one workflow's runs for that pull request, which makes GitHub
+# cancel them. It calls a workflow whose only job is skipped, so it needs no runner and no permission.
+# A pull request closed without a merge keeps its runs: it can be reopened at once, and a stop that comes late would
+# then cancel the checks of an open pull request.
+# Not listed: workflows that publish, release, deploy or sign.
+# scripts/workflow-pins.test.mjs checks this file.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  stop:
+    name: Stop ${{ matrix.group }}
+    if: github.repository == '21nCo/superfunctions' && (github.event.pull_request.merged)
+    strategy:
+      matrix:
+        group:
+          - apifn-api-check-smoke
+          - ci-CI
+          - clifn-openapi
+          - codeql
+          - datafn-postgres
+          - db-postgres
+          - devfn-readiness-repeat
+          - filefn-processing-container
+          - iconfn-node20
+          - mailfn-release
+          - probefn-macos-helper
+          - queue-postgres
+          - reviewfn-release
+          - searchfn-client-tests
+          - searchfn-postgres
+          - storage-r2-minio
+          - swift
+          - uifn-browser
+    concurrency:
+      group: ${{ matrix.group }}-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/no-op.yml

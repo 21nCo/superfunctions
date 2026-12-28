@@ -31,6 +31,10 @@ from ..types import (
 ASSERTION_HEADER = "x-authfn-routing-assertion"
 MISMATCH_HEADER = "x-authfn-routing-mismatch"
 INTERNAL_HEADER_PREFIX = "x-authfn-routing-"
+# Reserved for the caller identity, key ID and scopes a gateway derives from a verified request, for
+# example `x-authfn-caller-key-id`. A client can never supply these fields.
+CALLER_HEADER_PREFIX = "x-authfn-caller-"
+GATEWAY_OWNED_REQUEST_HEADER_PREFIXES = (INTERNAL_HEADER_PREFIX, CALLER_HEADER_PREFIX)
 # Domain label of the keyed request binding. It derives the binding key from a routing key and
 # prefixes every binding message, so a binding can never be read as a signed payload.
 KEYED_REQUEST_BINDING_LABEL = b"authfn-routing-request-binding-v2"
@@ -451,10 +455,15 @@ def create_cell_routing_middleware(
                 signing_key,
                 accept_legacy=routing.accept_legacy_request_binding,
             )
-            if not await replay_store.claim(
-                payload["nonce"], payload["expiresAt"] + routing.clock_skew_seconds
-            ):
+            # As in the TypeScript cell: keep the claim one second past the last second this cell
+            # accepts the assertion, so a store that drops a claim at its deadline still fences
+            # every accepted redelivery. Cells sharing the store must use the same clock skew.
+            last_accepted = payload["expiresAt"] + routing.clock_skew_seconds
+            if not await replay_store.claim(payload["nonce"], last_accepted + 1):
                 raise RoutingAssertionInvalidError("Gateway routing assertion was replayed")
+            # A claim made after the window closed cannot prove there was no earlier one.
+            if last_accepted < int(time.time()):
+                raise RoutingAssertionInvalidError("Gateway routing assertion is expired")
             try:
                 placement = await directory.get(payload["identityKey"])
             except Exception as error:  # noqa: BLE001
@@ -731,10 +740,12 @@ def _decode_raw_query(value: Any) -> Optional[str]:
 
 
 def _strip_routing_headers(request: _BufferedRequest) -> _BufferedRequest:
+    """Removes every header only a gateway may set: its routing fields and the caller identity."""
     headers = {
         key: value
         for key, value in request.headers.items()
-        if not key.lower().startswith(INTERNAL_HEADER_PREFIX)
+        # CGI and WSGI backends read `_` and `-` in a header name as the same character.
+        if not key.lower().replace("_", "-").startswith(GATEWAY_OWNED_REQUEST_HEADER_PREFIXES)
     }
     return _BufferedRequest(request.method, request.url, headers, request._body)
 

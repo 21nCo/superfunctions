@@ -15,41 +15,43 @@
     definePolicy,
     parseAppearance,
     resolveAppearance,
-    type AppearanceProfileRegistry,
+    type ResolvedAppearance,
     type SavedAppearance,
   } from "@uifn/theme";
-  import { catalogThemeStyle } from "@uifn/examples-shared";
+  import {
+    WORKBENCH_APPEARANCE_REGISTRY,
+    catalogThemeName,
+    catalogThemeStyle,
+    createWorkbenchAppearanceStore,
+    schemeOnlyPolicy,
+    seedAppearance,
+    syncRootTheme,
+  } from "@uifn/examples-shared";
 
   // `scheme` shows a policy where only the colour scheme is editable; otherwise every axis is.
   let { theme, shape, policyName }: { theme: string; shape?: string; policyName: "all" | "scheme" } = $props();
 
-  const registry: AppearanceProfileRegistry = {
-    typefaces: [
-      { id: "system", label: "System", family: "system-ui, sans-serif" },
-      { id: "serif", label: "Serif", family: "ui-serif, Georgia, serif" },
-      { id: "mono", label: "Monospace", family: "ui-monospace, monospace" },
-    ],
-    defaults: { typeface: "system" },
-  };
-  const policy = $derived(policyName === "scheme"
-    ? definePolicy({
-        shape: { mode: "fixed", value: shape ?? "soft" },
-        typeface: { mode: "fixed", value: "system" },
-        size: { mode: "fixed", value: 1 },
-        density: { mode: "fixed", value: "comfortable" },
-      }, registry)
-    : definePolicy({}, registry));
+  const registry = WORKBENCH_APPEARANCE_REGISTRY;
   const defaults = parseAppearance("{}", registry).appearance;
-
-  // Starts from the page's theme and shape, then follows every choice live.
-  const highContrast = theme.startsWith("high-contrast");
-  let appearance = $state<SavedAppearance>({
-    scheme: {
-      mode: theme.endsWith("dark") ? "dark" : "light",
-      ...(highContrast ? { light: "uifn-high-contrast-light", dark: "uifn-high-contrast-dark" } : {}),
+  const workbenchStore = createWorkbenchAppearanceStore(
+    undefined,
+    { theme, shape },
+    policyName === "scheme" ? schemeOnlyPolicy(undefined, { shape }) : undefined,
+  );
+  let saved = $state.raw<SavedAppearance | undefined>(workbenchStore.load());
+  const appearanceStore = {
+    save(next: SavedAppearance) {
+      const stored = workbenchStore.save(next);
+      // From the first save on, the query no longer sets the scheme-only page's shape, as after a reload.
+      if (stored) saved = next;
+      return stored;
     },
-    ...(shape ? { shape } : {}),
-  });
+  };
+  const policy = $derived(policyName === "scheme" ? schemeOnlyPolicy(saved, { shape }) : definePolicy({}, registry));
+
+  // Saved choices win over the page's query; the query seeds the page only while nothing has been saved.
+  let appearance = $state<SavedAppearance>(seedAppearance(saved, { theme, shape }));
+  let persistError = $state(false);
   const effective = $derived(resolveAppearance(policy, appearance, defaults).value);
 
   let preview: HTMLElement | undefined = $state();
@@ -57,11 +59,15 @@
     const target = preview;
     if (!target) return;
     const controller = createAppearance({ ...registry, ...effective, environment: window });
-    let restore = applyAppearance(target, controller.getSnapshot());
+    const apply = (snapshot: ResolvedAppearance) => {
+      syncRootTheme(catalogThemeName(snapshot.theme.name));
+      return applyAppearance(target, snapshot);
+    };
+    let restore = apply(controller.getSnapshot());
     // The system mode follows the device's light or dark preference.
     const stop = controller.subscribe((snapshot) => {
       restore();
-      restore = applyAppearance(target, snapshot);
+      restore = apply(snapshot);
     });
     return () => {
       stop();
@@ -106,7 +112,14 @@
 {/snippet}
 
 {#snippet appearanceSection()}
-  <AppearanceSettings bind:appearance {policy} {registry} />
+  <AppearanceSettings
+    bind:appearance
+    {policy}
+    {registry}
+    store={appearanceStore}
+    onchange={() => { persistError = false; }}
+    onerror={() => { persistError = true; }}
+  />
 {/snippet}
 
 {#snippet notifications()}
@@ -122,6 +135,7 @@
     data-uifn-workbench="svelte"
     data-uifn-loaded="true"
     data-uifn-settings-demo={policyName}
+    data-uifn-appearance-persist-error={persistError ? "true" : undefined}
   >
   <AppShell {layout} {sidebar} {topbar} mainLabel="Settings">
     <SettingsLayout

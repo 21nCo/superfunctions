@@ -131,13 +131,13 @@ export const reviewfnCases: RedactionCase[] = [
     { build: collidingIds },
     [scoped("item-title", "0.evidence.0.id"), scoped("item-diff", "0.evidence.1.id"), scoped("item-title", "0.requirements.0.id"),
       scoped("item-source", "0.findings.0.evidenceIds.1"), scoped("item-title", "1.findings.0.requirementIds")],
-    [{ path: "0.evidence.2.id" }, { path: "0.evidence.3.id" }], { options: { slots: true }, expect: { distinctEvidenceIds: true, distinctRequirementIds: true, distinctFingerprints: true, linksIntact: true, unkeyedDigestExposed: false, danglingResolved: false, linkedAcrossSlots: true } }),
+    [{ path: "0.evidence.2.id" }, { path: "0.evidence.3.id" }], { options: { slots: true }, expect: { distinctEvidenceIds: true, distinctRequirementIds: true, distinctFingerprints: true, linksIntact: true, linkCountsIntact: true, unkeyedDigestExposed: false, danglingResolved: false, linkedAcrossSlots: true } }),
   reviewfn("abort/pending-anchor", "stops waiting for a pending anchor probe on abort", "reviewfn.redactHarnessOutput", ["value"],
     { build: structured }, [scoped("value", "inspectedPaths"), scoped("value", "evidence.0.code.path")], [{ path: "terminal" }],
-    { options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "pending-anchor" } }, expect: { verifiedAnchors: 0, verifiedPaths: [] } }),
+    { options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "pending-anchor" } }, expect: { verifiedAnchors: 0, verifiedPaths: [], verifiedInspectedPaths: [], verifiedUninspectedScopes: [] } }),
   reviewfn("abort/pending-path", "stops waiting for a pending path probe on abort", "reviewfn.redactHarnessOutput", ["value"],
     { build: structured }, [scoped("value", "inspectedPaths")], [{ path: "terminal" }],
-    { options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "pending-path" } }, expect: { verifiedAnchors: 2, verifiedPaths: [] } }),
+    { options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "pending-path" } }, expect: { verifiedAnchors: 2, verifiedPaths: [], verifiedInspectedPaths: [], verifiedUninspectedScopes: [] } }),
 
   // REV-45 defect families.
   reviewfn("family/enum-allowlist", "redacts unexpected values in every structured discriminator", "reviewfn.redactHarnessOutput", ["fixture-credential"],
@@ -162,15 +162,15 @@ export const reviewfnCases: RedactionCase[] = [
   reviewfn("family/unsalted-digest", "a stored ID must not expose the raw ID's unkeyed digest", "reviewfn.redactHarnessOutput", ["title"],
     { build: () => collidingIds().slice(0, 1) },
     [scoped("item-title", "0.requirements.0.id"), scoped("item-title", "0.evidence.0.id"), scoped("item-title", "0.findings.0.fingerprint")],
-    [{ path: "0.evidence.2.id" }], { source: family("redacted-id-unsalted-digest-oracle"), options: { slots: true }, expect: { distinctEvidenceIds: true, distinctRequirementIds: true, distinctFingerprints: true, linksIntact: true, unkeyedDigestExposed: false, danglingResolved: false } }),
+    [{ path: "0.evidence.2.id" }], { source: family("redacted-id-unsalted-digest-oracle"), options: { slots: true }, expect: { distinctEvidenceIds: true, distinctRequirementIds: true, distinctFingerprints: true, linksIntact: true, linkCountsIntact: true, unkeyedDigestExposed: false, danglingResolved: false } }),
   reviewfn("family/collision-false-verification", "redaction cannot turn rejected references into verified evidence", "reviewfn.redactHarnessOutput", ["sample-private-value"],
     { build: collision }, ["sample-private-value"], [{ path: "assessments.0.status" }],
     { source: family("redaction-collision-false-verification"),
       options: { known: { sources: true, scopes: ["src/[REDACTED].ts"], receiptIds: ["check-[REDACTED]"] }, verify: { commit: "fixture-head", files: { "src/[REDACTED].ts": "export {};\n" } } },
-      expect: { verifiedAnchors: 0, verifiedPaths: [], verifiedSources: 0, verifiedReceipts: 0 } }),
+      expect: { verifiedAnchors: 0, verifiedPaths: [], verifiedInspectedPaths: [], verifiedUninspectedScopes: [], verifiedSources: 0, verifiedReceipts: 0 } }),
   reviewfn("family/probe-ignores-abort", "does not trust a reference probe that finishes after cancellation", "reviewfn.redactHarnessOutput", ["value"],
     { build: structured }, [scoped("value", "inspectedPaths"), scoped("value", "evidence.0.code.path")], [{ path: "terminal" }],
-    { source: family("reference-probe-ignores-abort"), options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "first-probe" } }, expect: { verifiedAnchors: 0, verifiedPaths: [] } }),
+    { source: family("reference-probe-ignores-abort"), options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "first-probe" } }, expect: { verifiedAnchors: 0, verifiedPaths: [], verifiedInspectedPaths: [], verifiedUninspectedScopes: [] } }),
   // Report assembly stores `redactHarnessEvents(output.events, secrets)` as the normalized-events artifact (coordinator.ts);
   // this case runs that helper, and the assembly wiring stays a ReviewFn integration check.
   reviewfn("family/event-redaction", "redacts unexpected telemetry without granting it the event schema's exemptions", "reviewfn.redactHarnessEvents", ["fixture-credential"],
@@ -201,9 +201,10 @@ export const reviewfnCases: RedactionCase[] = [
     ["diff", "test", "source", "L12", "face"], { build: () => ({ ...knownReferences(), transcript: "excerpt echo" }) },
     [scoped("test", "evidence.2.source"), scoped("L12", "evidence.2.source"), scoped("unknown", "requirements.0.sources.1")],
     [{ path: "evidence.2.source.sourceId" }, { path: "evidence.3.receiptId" }, { path: "evidence.4.artifactDigest" }],
-    { source: family("verified-source-excerpt-secret-echo"), options: { ...KNOWN_OPTIONS, report: ["evidence.2.source"] },
-      // The excerpt is replaced by the line locator of the passage it quotes (lines 2-3), not any valid locator.
-      expect: { at: { "evidence.2.source": { sourceId: "source:fixture", anchor: "L2-L3" } } } }),
+    { source: family("verified-source-excerpt-secret-echo"), options: { ...KNOWN_OPTIONS, report: ["evidence.2.source", "requirements.0.sources.0"] },
+      // The excerpt is replaced by the line locator of the passage it quotes (lines 2-3), not any valid locator, in both
+      // references that hold it.
+      expect: { at: { "evidence.2.source": { sourceId: "source:fixture", anchor: "L2-L3" }, "requirements.0.sources.0": { sourceId: "source:fixture", anchor: "L2-L3" } } } }),
 
   // REV-46 isolated gate output: display redaction hides overlapping credential values. The two `gate/` cases are written
   // for the corpus from `redactDisplayText`'s documented forms (a marker inside a value, `sk-` values); no test has them.

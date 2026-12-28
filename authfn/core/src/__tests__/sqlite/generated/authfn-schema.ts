@@ -67,11 +67,16 @@ export const api_keys = sqliteTable(
   'authfn_api_keys',
   {
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  displayPrefix: text('display_prefix'),
+  enabled: integer('enabled', { mode: 'boolean' }),
   expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+  externalIdentity: text('external_identity'),
   id: text('id').primaryKey().notNull(),
   lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
   metadata: text('metadata', { mode: 'json' }),
   name: text('name'),
+  rateLimit: integer('rate_limit'),
+  rateLimitWindowSeconds: integer('rate_limit_window_seconds'),
   revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
   scopes: text('scopes', { mode: 'json' }),
   secretHash: text('secret_hash').notNull(),
@@ -79,6 +84,7 @@ export const api_keys = sqliteTable(
   userId: text('user_id'),
   },
   (table) => ({
+    idx_authfn_api_keys_external_identity_created_at: index('idx_authfn_api_keys_external_identity_created_at').on(table.externalIdentity, table.createdAt),
     idx_authfn_api_keys_secret_hash: uniqueIndex('idx_authfn_api_keys_secret_hash').on(table.secretHash),
     idx_authfn_api_keys_user_id_created_at: index('idx_authfn_api_keys_user_id_created_at').on(table.userId, table.createdAt)
   })

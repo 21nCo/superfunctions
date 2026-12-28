@@ -60,9 +60,9 @@ export function validateEnvironmentName(name: string): boolean {
 /**
  * Validate port number
  */
-export function validatePort(port: number): boolean {
-  if (port < 1 || port > 65535) {
-    Logger.error(`Invalid port number: ${port}`);
+export function validatePort(port: number, typed = String(port)): boolean {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    Logger.error(`Invalid port number: ${typed}`);
     Logger.info('Port must be between 1 and 65535');
     return false;
   }
@@ -72,6 +72,14 @@ export function validatePort(port: number): boolean {
   }
 
   return true;
+}
+
+/**
+ * Read a port typed as text: decimal digits only
+ */
+export function parsePort(value: string): number | undefined {
+  const port = /^\d+$/.test(value) ? Number(value) : NaN;
+  return validatePort(port, value) ? port : undefined;
 }
 
 /**

@@ -29,25 +29,22 @@ export function compareCodeUnits(a: string, b: string): number {
 
 /** Every file of the template, sorted by path, with stored names such as `_gitignore` renamed. */
 export async function readTemplate(templateDir: string = DEFAULT_TEMPLATE_DIR): Promise<TemplateFile[]> {
+  const files: TemplateFile[] = [];
   // A plain walk: `readdir`'s `recursive` option and `Dirent.parentPath` are missing from early Node 20 releases.
-  const walk = async (segments: string[]): Promise<TemplateFile[]> => {
+  // One entry at a time, so a large template cannot run out of file handles.
+  const walk = async (segments: string[]): Promise<void> => {
     const entries = await readdir(path.join(templateDir, ...segments), { withFileTypes: true });
-    const nested = await Promise.all(
-      entries.map(async (entry): Promise<TemplateFile[]> => {
-        if (entry.isDirectory()) {
-          return walk([...segments, entry.name]);
-        }
-        if (!entry.isFile()) {
-          return [];
-        }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        await walk([...segments, entry.name]);
+      } else if (entry.isFile()) {
         const content = await readFile(path.join(templateDir, ...segments, entry.name), "utf8");
         const name = Object.hasOwn(RENAMED_FILES, entry.name) ? RENAMED_FILES[entry.name] : entry.name;
-        return [{ path: [...segments, name].join("/"), content }];
-      }),
-    );
-    return nested.flat();
+        files.push({ path: [...segments, name].join("/"), content });
+      }
+    }
   };
-  const files = await walk([]);
+  await walk([]);
   return files.sort((a, b) => compareCodeUnits(a.path, b.path));
 }
 

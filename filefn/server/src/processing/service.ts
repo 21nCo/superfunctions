@@ -8,7 +8,12 @@ import type { Logger } from '../observability/logger.js';
 import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
 import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
-import { createBackgroundScheduler, type BackgroundScheduler } from '../runtime.js';
+import {
+  createBackgroundScheduler,
+  type BackgroundScheduler,
+  type DeferredDrainOptions,
+  type DeferredDrainResult,
+} from '../runtime.js';
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
 import {
   CLIENT_ARTIFACT_KINDS,
@@ -27,6 +32,8 @@ import {
 } from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
+import { withoutFileGeneration } from '../ids.js';
+import { findFileVersion } from '../files/versions.js';
 
 export interface Processor {
   name: string;
@@ -753,7 +760,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         namespace,
       });
 
-    return artifacts;
+    return artifacts.map(withoutFileGeneration);
   }
 
   async function requireReadableFile(fileId: string, ctx: FileProviderContext): Promise<FileRecord> {
@@ -796,21 +803,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     throw errors.forbidden();
   }
 
-  async function getVersionChecked(fileId: string, versionId: string): Promise<FileVersionRecord> {
-    const version = await db.findOne<FileVersionRecord>({
-      model: 'fileVersions',
-      where: [{ field: 'versionId', operator: 'eq', value: versionId }],
-      namespace,
-    });
-
+  async function getVersionChecked(file: FileRecord, versionId: string): Promise<FileVersionRecord> {
+    const version = await findFileVersion<FileVersionRecord>(db, namespace, file, versionId);
     if (!version) {
       throw errors.notFound('Version');
     }
-
-    if (version.fileId !== fileId) {
-      throw errors.notFound('Version');
-    }
-
     return version;
   }
 
@@ -844,8 +841,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     versionId?: string,
   ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
     const file = await requireReadableFile(fileId, ctx);
-    const version = await getVersionChecked(fileId, versionId || file.currentVersionId);
-    return { file, version };
+    const version = await getVersionChecked(file, versionId || file.currentVersionId);
+    return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
   }
 
   function getFileStorageTarget(file: Pick<FileRecord, 'policy'>): string {
@@ -1638,6 +1635,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       where: [{ field: 'fileId', operator: 'eq', value: fileId }],
       namespace,
     });
+    // Not compared by mark: callers delete the version's artifacts when it is gone.
     return file ? { file, version } : null;
   }
 
@@ -1784,6 +1782,20 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   return {
     isEnabled(): boolean {
       return enabled && processors.length > 0;
+    },
+
+    /**
+     * Waits for the work this service's scheduler deferred (queue-less
+     * processing and the events and metrics it defers), and only that work;
+     * see {@link BackgroundScheduler.drain}. Rejects with
+     * `FILEFN_DEFERRED_DRAIN_UNSUPPORTED` when the configured `background`
+     * scheduler cannot drain.
+     */
+    async drainDeferred(options?: DeferredDrainOptions): Promise<DeferredDrainResult> {
+      if (typeof background.drain !== 'function') {
+        throw new TypeError('FILEFN_DEFERRED_DRAIN_UNSUPPORTED: the background scheduler cannot drain deferred work');
+      }
+      return background.drain(options);
     },
 
     async triggerProcessing(
@@ -1992,7 +2004,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
      */
     async attachClientArtifact(upload: ClientArtifactUpload, ctx: FileProviderContext): Promise<FileArtifactRecord> {
       const file = await requireWritableFile(upload.fileId, ctx);
-      const version = await getVersionChecked(upload.fileId, upload.versionId);
+      const version = await getVersionChecked(file, upload.versionId);
       const rule = clientArtifactRule(upload.kind, policies?.get(file.policy), maxFileBytes);
       if (!rule) {
         throw errors.artifactKindNotAllowed(upload.kind, [...CLIENT_ARTIFACT_KINDS]);
@@ -2143,7 +2155,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         kind: upload.kind,
         size,
       });
-      return recorded;
+      return withoutFileGeneration(recorded);
     },
 
     /**
@@ -2220,8 +2232,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       versionId?: string,
     ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
       const file = await requireWritableFile(fileId, ctx);
-      const version = await getVersionChecked(fileId, versionId || file.currentVersionId);
-      return { file, version };
+      const version = await getVersionChecked(file, versionId || file.currentVersionId);
+      return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
     },
 
     async listArtifacts(
@@ -2404,14 +2416,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           let version: FileVersionRecord | null = null;
           try {
             version = file.currentVersionId
-              ? await db.findOne<FileVersionRecord>({
-                model: 'fileVersions',
-                where: [
-                  { field: 'fileId', operator: 'eq', value: file.fileId },
-                  { field: 'versionId', operator: 'eq', value: file.currentVersionId },
-                ],
-                namespace,
-              })
+              ? await findFileVersion<FileVersionRecord>(db, namespace, file, file.currentVersionId)
               : null;
           } catch (error) {
             // Its type is unknown: counted as failed so the call keeps its counts and cursor.
@@ -2514,4 +2519,11 @@ function isRenderableRaster(mimeType: string): boolean {
   return contentTypeEssence(mimeType).startsWith('image/') && isInlineSafeContentType(mimeType);
 }
 
-export type ProcessingService = ReturnType<typeof createProcessingService>;
+/** The service `createProcessingService` returns, which can also drain its deferred work. */
+export type DrainableProcessingService = ReturnType<typeof createProcessingService>;
+
+/**
+ * The processing service FileFn's public factories accept. It leaves out
+ * `drainDeferred`, so a host's own implementation need not provide it.
+ */
+export type ProcessingService = Omit<DrainableProcessingService, 'drainDeferred'>;

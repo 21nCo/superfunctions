@@ -8,6 +8,8 @@ export function createTestServer(config: AuthFnRuntimeConfig): AuthFnServer {
   const {
     database,
     stores,
+    apiKeyAdmission,
+    apiKeyRateLimit,
     environment,
     hooks,
     observability,
@@ -21,6 +23,8 @@ export function createTestServer(config: AuthFnRuntimeConfig): AuthFnServer {
   }).createServer({
     database,
     stores,
+    apiKeyAdmission,
+    apiKeyRateLimit,
     environment,
     hooks,
     observability,

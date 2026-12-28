@@ -44,6 +44,8 @@ export type {
   UpsertParams,
   CountParams,
   WhereClause,
+  WhereGroup,
+  WhereNode,
   OrderBy,
   JoinConfig,
   TableSchema,
@@ -73,6 +75,10 @@ export type {
   IndexedDirectoryQueryResult,
   IndexedDirectoryStoreAdapter,
   IndexedDirectoryStoreAdapterFactory,
+  IndexedDirectoryWriteStamp,
+  FencedIndexedDirectoryMutation,
+  FencedIndexedDirectoryResult,
+  FencedIndexedDirectoryStoreAdapter,
   StoreProvisioningProvider,
   StoreProvisioningResource,
   StoreProvisioningPlan,
@@ -110,6 +116,7 @@ export {
   SchemaValidationError,
   OperationNotSupportedError,
 } from './adapter/errors.js';
+export { assertNoWhereGroups, isWhereGroup, WhereGroupLimitError } from './adapter/where-groups.js';
 export type { AdapterErrorOptions } from './adapter/errors.js';
 
 // Utils

@@ -74,7 +74,7 @@ it("checks readiness with the same DEVFN_STATE_DIR it launched with, so status s
       expect(started.state).toBe("ready");
       await expect(orchestrator.status({ config, root })).resolves.toMatchObject({ ok: true, state: "ready" });
       // A ready lifecycle is kept, not replaced.
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       await expect(orchestrator.status({ config, root })).resolves.toMatchObject({ state: "ready", processes: [{ pid: started.processes[0].pid, state: "running" }] });
     } finally {
       await orchestrator.down({ config, root, stateDir });

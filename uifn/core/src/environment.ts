@@ -39,7 +39,12 @@ export type UIFnActiveElement = object;
 
 export interface UIFnEnvironment {
   readonly mode?: UIFnEnvironmentMode;
+  /**
+   * ID source. An environment needs `scopeId`, `hydrationSeed` or `generateId`;
+   * resolving one without any of them throws `UIFN_CORE_ENVIRONMENT_INVALID`.
+   */
   readonly scopeId?: string;
+  /** ID source; generated IDs start with it. Defaults to `scopeId`. */
   readonly hydrationSeed?: string;
   readonly root?: UIFnRootNode | (() => UIFnRootNode | null | undefined) | null;
   readonly ownerDocument?:
@@ -59,6 +64,7 @@ export interface UIFnEnvironment {
   readonly timeZone?: string | (() => string);
   readonly reducedMotion?: boolean | (() => boolean);
   readonly forcedColors?: boolean | (() => boolean);
+  /** ID source that replaces the built-in counter of this environment. */
   readonly generateId?: (scope: string) => string;
   readonly issuedIds?: Iterable<string>;
   readonly now?: () => number;
@@ -75,6 +81,8 @@ export interface UIFnResolvedEnvironment {
   readonly mode: UIFnEnvironmentMode;
   readonly scopeId: string;
   readonly hydrationSeed: string;
+  /** The configured direction; absent when none was given and `getDirection()` returns the default. */
+  readonly direction?: UIFnDirection | (() => UIFnDirection);
   readonly generateId: (scope: string) => string;
   readonly issuedIds: readonly string[];
   readonly now: () => number;
@@ -180,23 +188,26 @@ function isResolvedEnvironment(env: UIFnEnvironment): env is UIFnResolvedEnviron
     && typeof candidate.child === 'function';
 }
 
-let implicitEnvironmentSequence = 0;
+const DEFAULT_SCOPE_ID = 'uifn-root';
 
-function createImplicitEnvironmentIdentity(): string {
-  implicitEnvironmentSequence += 1;
-  return `uifn-root-${implicitEnvironmentSequence}`;
+function createMissingIdSourceError(): UIFnError {
+  return createUIFnError({
+    code: 'UIFN_CORE_ENVIRONMENT_INVALID',
+    package: '@uifn/core',
+    component: 'Environment',
+    message:
+      'The environment has no ID source. Pass scopeId or hydrationSeed (with at least one a-z or 0-9 character), or generateId.',
+    details: { options: ['scopeId', 'hydrationSeed', 'generateId'] },
+  });
 }
 
 export function createUIFnEnvironment(env: UIFnEnvironment = {}): UIFnResolvedEnvironment {
   if (isResolvedEnvironment(env)) return env;
-  const implicitIdentity =
-    env.scopeId === undefined
-    && env.hydrationSeed === undefined
-    && env.generateId === undefined
-      ? createImplicitEnvironmentIdentity()
-      : 'uifn-root';
-  const scopeId = normalizeUIFnIdToken(env.scopeId ?? implicitIdentity) || implicitIdentity;
-  const hydrationSeed = normalizeUIFnIdToken(env.hydrationSeed ?? scopeId) || scopeId;
+  const ownScopeId = normalizeUIFnIdToken(env.scopeId ?? '');
+  const ownHydrationSeed = normalizeUIFnIdToken(env.hydrationSeed ?? '');
+  const scopeId = ownScopeId || DEFAULT_SCOPE_ID;
+  const hydrationSeed = ownHydrationSeed || scopeId;
+  if (!ownScopeId && !ownHydrationSeed && !env.generateId) throw createMissingIdSourceError();
   const now = env.now ?? env.scheduler?.now.bind(env.scheduler) ?? (() => Date.now());
   const scheduler = env.scheduler ?? createDefaultScheduler(now);
   const capabilities = Object.freeze({ ...(env.capabilities ?? {}) });
@@ -232,6 +243,7 @@ export function createUIFnEnvironment(env: UIFnEnvironment = {}): UIFnResolvedEn
     mode: env.mode ?? 'production',
     scopeId,
     hydrationSeed,
+    ...(env.direction === undefined ? {} : { direction: env.direction }),
     generateId(token) {
       const generated = generateId(token);
       if (typeof generated !== 'string' || normalizeUIFnIdToken(generated).length === 0) {

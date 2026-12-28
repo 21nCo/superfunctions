@@ -1,5 +1,29 @@
 import type { DownloadDescriptor, DownloadDescriptorOptions } from './types.js';
 export type { DownloadDescriptor, DownloadDescriptorOptions } from './types.js';
+export {
+  createDownloadDescriptorCache,
+  DownloadDescriptorCacheError,
+  DEFAULT_DOWNLOAD_DESCRIPTOR_CACHE_MAX_ENTRIES,
+  DEFAULT_DOWNLOAD_DESCRIPTOR_CACHE_EXPIRY_SKEW_MS,
+} from './downloads/descriptor-cache.js';
+export type {
+  DownloadDescriptorIntent,
+  DownloadDescriptorSessionGeneration,
+  DownloadDescriptorCacheErrorCode,
+  DownloadDescriptorCacheScope,
+  PolledDownloadDescriptorCacheScope,
+  NormalizedDownloadDescriptorCacheScope,
+  DownloadDescriptorCacheKey,
+  DownloadDescriptorCacheRequest,
+  DownloadDescriptorResolveContext,
+  ResolvedDownloadDescriptor,
+  DownloadDescriptorResolver,
+  DownloadDescriptorAuthHeadersProvider,
+  DownloadDescriptorBindingVerifier,
+  DownloadDescriptorCacheInvalidateFilter,
+  DownloadDescriptorCacheOptions,
+  DownloadDescriptorCache,
+} from './downloads/descriptor-cache.js';
 import { createHttpClient, createReplayHttpClientFactory, FileFnHttpError } from './client.js';
 import {
   UploadManager,

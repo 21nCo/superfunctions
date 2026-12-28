@@ -1,6 +1,6 @@
 {
   "name": "@apifn/admin",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Function-owned Super Console administration capability for ApiFn",
   "type": "module",
   "main": "./dist/index.js",
@@ -29,6 +29,9 @@
   ],
   "author": "21n",
   "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/21nCo/superfunctions.git",
@@ -38,13 +41,13 @@
     "access": "public"
   },
   "dependencies": {
-    "@apifn/core": "0.4.0"
+    "@apifn/core": "0.4.1"
   },
   "peerDependencies": {
     "@superfunctions/admin": "^0.1.4"
   },
   "devDependencies": {
-    "@apifn/collections": "0.0.8",
+    "@apifn/collections": "0.0.9",
     "@superfunctions/admin": "^0.1.4",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"

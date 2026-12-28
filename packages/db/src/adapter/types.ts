@@ -124,7 +124,7 @@ export interface CreateParams {
 
 export interface FindOneParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   select?: string[];
   join?: JoinConfig;
   namespace?: string;
@@ -138,7 +138,7 @@ export interface FindManyParams extends FindOneParams {
 
 export interface UpdateParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   data: Record<string, any>;
   select?: string[];
   namespace?: string;
@@ -146,7 +146,7 @@ export interface UpdateParams {
 
 export interface DeleteParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   namespace?: string;
 }
 
@@ -159,20 +159,20 @@ export interface CreateManyParams {
 
 export interface UpdateManyParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   data: Record<string, any>;
   namespace?: string;
 }
 
 export interface DeleteManyParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   namespace?: string;
 }
 
 export interface UpsertParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   create: Record<string, any>;
   update: Record<string, any>;
   select?: string[];
@@ -183,7 +183,7 @@ export interface UpsertParams {
 
 export interface CountParams {
   model: string;
-  where?: WhereClause[];
+  where?: WhereNode[];
   namespace?: string;
 }
 
@@ -208,14 +208,44 @@ export interface WhereClause {
     | 'starts_with'
     | 'ends_with'
     /**
+     * Case-insensitive substring match on text fields; `value` is a string. Parity
+     * between databases covers ASCII letters. Subject to the adapter's
+     * caseInsensitiveContains capability.
+     */
+    | 'icontains'
+    /**
      * Matches when the field holds a JSON array with at least one string element
      * equal to one of `value` (a `string[]`). Exact and case-sensitive. Subject to
      * the adapter's jsonArrayMembership capability.
      */
     | 'json_array_contains_any';
   value: any;
+  /** Joins this clause to everything before it in the top-level list. Ignored inside a group. */
   connector?: 'AND' | 'OR';
 }
+
+/**
+ * A nested boolean group, subject to the adapter's whereGroups capability.
+ *
+ * - `and` matches when every member matches; an empty `and` matches every row.
+ * - `or` matches when any member matches; an empty `or` matches no row.
+ * - `not` negates the AND of its members, so an empty `not` matches no row.
+ *
+ * In the top-level where list a group is joined to everything before it with AND.
+ * Groups nest at most 8 levels deep, and a statement that uses them holds at most
+ * 256 clauses.
+ */
+export interface WhereGroup {
+  group: 'and' | 'or' | 'not';
+  clauses: WhereNode[];
+  // Never set. Code that reads clause fields from a where list still compiles.
+  field?: never;
+  operator?: never;
+  value?: never;
+  connector?: never;
+}
+
+export type WhereNode = WhereClause | WhereGroup;
 
 export interface OrderBy {
   field: string;
@@ -589,6 +619,19 @@ export interface ConditionalKVStoreAdapterFactory<TConfig = unknown> {
 /** Atomic KV store with conditional writes and counters. */
 export interface AtomicKVStoreAdapter extends ConditionalKVStoreAdapter {
   incr(input: { key: string; by?: number; ttlSeconds?: number }): Promise<{ value: number }>;
+  /**
+   * Adds `by` in one atomic step only when the new total is at most `max`.
+   * Otherwise changes nothing, expiry included. `value` is the total afterwards,
+   * 0 for an absent counter. `by` is a positive safe integer; `max` and the
+   * stored count are non-negative ones. A store that cannot do this in one step
+   * must leave the method out, so callers can tell.
+   */
+  incrIfAtMost?(input: {
+    key: string;
+    by: number;
+    max: number;
+    ttlSeconds?: number;
+  }): Promise<{ applied: boolean; value: number }>;
   isHealthy?(): Promise<boolean>;
   close?(): Promise<void>;
 }
@@ -627,6 +670,41 @@ export interface IndexedDirectoryStoreAdapter {
   update(record: IndexedDirectoryRecord): Promise<IndexedDirectoryRecord>;
   delete(key: string): Promise<void>;
   query(input: IndexedDirectoryQuery): Promise<IndexedDirectoryQueryResult>;
+}
+
+export interface IndexedDirectoryWriteStamp {
+  /** Non-negative safe integer. Generation takes precedence over order. */
+  generation: number;
+  /** Non-negative safe integer, increasing within a generation. */
+  order: number;
+}
+
+export interface FencedIndexedDirectoryMutation {
+  /** Exact key used by get and the secondary indexes. */
+  key: string;
+  /** Stable owner of this storage key, including across generations. */
+  scope: string;
+  stamp: IndexedDirectoryWriteStamp;
+  /**
+   * Set only when no writer, fenced or not, used this key before this operation,
+   * such as a freshly generated key. It spares the key a search for index entries
+   * from before the fence. Ignored when the key already has a record or a fence.
+   */
+  newKey?: boolean;
+  /** Upsert this record, or delete when null. A record must use the exact key above. */
+  record: IndexedDirectoryRecord | null;
+}
+
+export type FencedIndexedDirectoryResult = 'applied' | 'replayed' | 'stale';
+
+/** Opt-in to fenced writes after coordinating all writers of the affected keys. */
+export interface FencedIndexedDirectoryStoreAdapter extends IndexedDirectoryStoreAdapter {
+  /**
+   * Bind the key to its scope on first use, then atomically apply newer stamps.
+   * The current stamp replays without effects. An older stamp or different scope
+   * is stale. A stamp identifies one immutable operation within a key and scope.
+   */
+  mutateFenced(input: FencedIndexedDirectoryMutation): Promise<FencedIndexedDirectoryResult>;
 }
 
 export interface IndexedDirectoryStoreAdapterFactory<TConfig = unknown> {

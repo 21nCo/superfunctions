@@ -33,7 +33,11 @@ describe('MemoryQueueAdapter', () => {
     expect(leased?.id).toBe(first.id);
     await queue.fail(first.id, { retryAt: new Date(0) });
     await expect(queue.enqueue('q', 'c')).rejects.toThrow('FLOWFN_QUEUE_FULL');
-    expect(await queue.enqueue('q', 'a', { dedupeKey: 'a' })).toEqual({ id: first.id, deduplicated: true });
+    expect(await queue.enqueue('q', 'a', { dedupeKey: 'a' })).toEqual({
+      id: first.id,
+      deliveryId: first.deliveryId,
+      deduplicated: true,
+    });
 
     // Dead-lettering frees both; the other queue's job with the same key is untouched.
     await queue.claim('q', { leaseMs: 1_000 });
@@ -69,6 +73,13 @@ describe('MemoryQueueAdapter', () => {
     expect(await queue.size('backlog')).toBe(20_000);
     expect(await queue.size('other')).toBe(10_000);
   }, 60_000);
+
+  it('never repeats a deliveryId in another instance, though ids restart', async () => {
+    const first = await new MemoryQueueAdapter<string>().enqueue('q', 'a');
+    const second = await new MemoryQueueAdapter<string>().enqueue('q', 'a');
+    expect([first.id, second.id]).toEqual(['1', '1']);
+    expect(second.deliveryId).not.toBe(first.deliveryId);
+  });
 
   it('rejects an invalid maxSize', () => {
     expect(() => new MemoryQueueAdapter<string>({ maxSize: 0 })).toThrow('FLOWFN_QUEUE_MAX_SIZE_INVALID');

@@ -25,6 +25,11 @@ export type {
   QueueSqlDialect,
   QueueSqlValue,
 } from './sql-client.js';
-export { DEFAULT_QUEUE_JOBS_TABLE, queueJobsMigrationSql, queueJobsMigrationStatements } from './migrations.js';
+export {
+  DEFAULT_QUEUE_JOBS_TABLE,
+  queueDeliveryIdMigrationSql,
+  queueJobsMigrationSql,
+  queueJobsMigrationStatements,
+} from './migrations.js';
 export { FlowFnQueueAdapter } from './flowfn.js';
 export type { FlowFnQueueAdapterConfig } from './flowfn.js';

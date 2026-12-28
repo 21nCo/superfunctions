@@ -23,7 +23,7 @@ function split(input: unknown): { input: Record<string, unknown>; layers: Redact
 /** Both runtimes see the redacted event as its JSON text, as a sink writes it. */
 function run(json: string): DriverRun {
   const value: unknown = JSON.parse(json);
-  return { output: flatten(value), value };
+  return { output: flatten(value), value, serialized: json };
 }
 
 /**
@@ -42,12 +42,30 @@ function withSubclasses(value: unknown, seen = new WeakSet<object>()): unknown {
   return value;
 }
 
-/** The event as JSON text, redacted by the dev TypeScript redactor or, for `redact: false`, as built. */
-function typescriptEvent(testCase: RedactionCase, input: unknown, redact: boolean): string {
+/** Builds the TypeScript event for `testCase`, with `$subclass` wrappers attached. */
+function buildTypescriptEvent(testCase: RedactionCase, input: unknown) {
   const { input: vectorInput, layers } = split(input);
   const vector = { id: testCase.id, description: "", input: vectorInput, ...(layers ? { layers } : {}), expected: {} } as unknown as RedactionVector;
   const event = vectorEvent(vector);
   if (event.ctx) event.ctx = withSubclasses(event.ctx) as Record<string, unknown>;
+  return event;
+}
+
+/** Collects iterated elements of every Array subclass in `value`, bypassing `toJSON`. */
+function collectIteratedSubclasses(value: unknown, seen = new WeakSet<object>(), found: unknown[][] = []): unknown[][] {
+  if (!value || typeof value !== "object" || seen.has(value)) return found;
+  seen.add(value);
+  if (Array.isArray(value) && Object.getPrototypeOf(value) !== Array.prototype) {
+    found.push([...value]);
+    return found;
+  }
+  for (const item of Object.values(value)) collectIteratedSubclasses(item, seen, found);
+  return found;
+}
+
+/** The event as JSON text, redacted by the dev TypeScript redactor or, for `redact: false`, as built. */
+function typescriptEvent(testCase: RedactionCase, input: unknown, redact: boolean): string {
+  const event = buildTypescriptEvent(testCase, input);
   return JSON.stringify(redact ? redactEvent(event, optionsOf(testCase).redaction as RedactionOptions | undefined) : event);
 }
 
@@ -113,7 +131,24 @@ function python(): Worker {
   return worker;
 }
 
-async function ask(request: unknown): Promise<string> {
+export interface PythonHooks {
+  str: string;
+  reduce: string;
+  iterated: string;
+}
+
+export interface TypescriptHooks {
+  toJSON: string;
+  iterated: string;
+}
+
+interface PythonReply {
+  output?: string;
+  hooks?: PythonHooks;
+  error?: string;
+}
+
+async function ask(request: unknown): Promise<PythonReply> {
   const { process: child, replies, failed } = python();
   child.stdin.write(`${JSON.stringify(request)}\n`);
   let timer: NodeJS.Timeout | undefined;
@@ -121,9 +156,9 @@ async function ask(request: unknown): Promise<string> {
   try {
     const reply = await Promise.race([replies.next(), failed, timeout]);
     if (reply.done) throw new Error("logfn Python driver closed its output");
-    const parsed = JSON.parse(reply.value) as { output?: string; error?: string };
+    const parsed = JSON.parse(reply.value) as PythonReply;
     if (parsed.error !== undefined) throw new Error(`logfn Python driver: ${parsed.error}`);
-    return parsed.output!;
+    return parsed;
   } catch (error) {
     // After a failed or late reply the stream is out of step: stop this worker, the next request starts a new one.
     if (worker?.process === child) { worker = undefined; retiring.add(retire(child)); }
@@ -133,17 +168,52 @@ async function ask(request: unknown): Promise<string> {
   }
 }
 
-function pythonEvent(testCase: RedactionCase, input: unknown, redact: boolean): Promise<string> {
+/** The JSON request object sent to `drivers/logfn_python.py` for one case. */
+export function pythonRequest(testCase: RedactionCase, input: unknown): { input: Record<string, unknown>; options: Record<string, unknown>; layers: RedactionVector["layers"] | null } {
   const { input: vectorInput, layers } = split(input);
+  return { input: vectorInput, options: optionsOf(testCase).redaction ?? {}, layers };
+}
+
+function pythonReply(testCase: RedactionCase, input: unknown, redact: boolean): Promise<PythonReply> {
+  const request = { ...pythonRequest(testCase, input), raw: !redact };
   // Requests are answered in order, so each waits for the one before it.
-  const reply = queue.then(() => ask({ input: vectorInput, options: optionsOf(testCase).redaction ?? {}, layers, raw: !redact }));
+  const reply = queue.then(() => ask(request));
   queue = reply.catch(() => undefined);
   return reply;
+}
+
+function pythonEvent(testCase: RedactionCase, input: unknown, redact: boolean): Promise<string> {
+  return pythonReply(testCase, input, redact).then((reply) => reply.output!);
 }
 
 /** The event a case builds, as each runtime's sink would write it without redaction: shows a fixture's hooks reach the output. */
 export const unredacted = (runtime: "typescript" | "python", testCase: RedactionCase): Promise<string> =>
   runtime === "typescript" ? Promise.resolve(typescriptEvent(testCase, buildInput(testCase), false)) : pythonEvent(testCase, buildInput(testCase), false);
+
+/** Per-hook unredacted payloads for a subclass fixture (`toJSON` + iteration in TypeScript; `str`, `__reduce__` + iteration in Python). */
+export async function unredactedHooks(runtime: "typescript", testCase: RedactionCase): Promise<TypescriptHooks>;
+export async function unredactedHooks(runtime: "python", testCase: RedactionCase): Promise<PythonHooks>;
+export async function unredactedHooks(runtime: "typescript" | "python", testCase: RedactionCase): Promise<TypescriptHooks | PythonHooks> {
+  const input = buildInput(testCase);
+  if (runtime === "typescript") {
+    const event = buildTypescriptEvent(testCase, input);
+    return {
+      toJSON: JSON.stringify(event),
+      iterated: JSON.stringify(collectIteratedSubclasses(event.ctx)),
+    };
+  }
+  const reply = await pythonReply(testCase, input, false);
+  return reply.hooks!;
+}
+
+/** Probes whether `command` is Python 3.10+, escalating straight to SIGKILL on timeout so a SIGTERM-ignoring process cannot stall collection. */
+export function probePython(command = PYTHON, timeoutMs = 15_000): boolean {
+  return spawnSync(command, ["-I", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"], {
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
+    stdio: "ignore",
+  }).status === 0;
+}
 
 /** The dev Python redactor (`logfn.redact_event`), run with the same cases; needs Python 3.10 or later. */
 export const logfnPythonDriver: Driver = {
@@ -152,7 +222,7 @@ export const logfnPythonDriver: Driver = {
   mode: "redact",
   entries: ["logfn.redactEvent"],
   implementation: "logfn (Python) dev redactor (logfn/python/src/logfn/redact.py redact_event; unreleased, PyPI 0.0.1 predates it)",
-  available: async () => spawnSync(PYTHON, ["-I", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"], { timeout: 15_000 }).status === 0,
+  available: async () => probePython(),
   run: async (testCase, input) => run(await pythonEvent(testCase, input, true)),
   close: async () => {
     const current = worker;

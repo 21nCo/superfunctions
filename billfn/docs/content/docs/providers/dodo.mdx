@@ -8,8 +8,18 @@ description: Dodo adapter setup and operational behavior.
 ## Install
 
 ```bash
-npm install @billfn/provider-dodo
+npm install @billfn/core @billfn/provider-dodo
 ```
+
+Install `@billfn/core` 0.10.2 or later in the 0.10.x line yourself: it is a peer dependency of this provider, so npm warns or fails when an app pins an older core.
+
+If your app imports from `billfn` instead, install or upgrade both packages together:
+
+```bash
+npm install billfn@latest @billfn/provider-dodo@latest
+```
+
+`billfn` pins its own exact `@billfn/core`, so it must be 0.10.2 or later in the 0.10.x line too. With an older `billfn`, npm can install a second core, and `createBillFn` keeps running the older one. Run `npm ls @billfn/core` to check that the app has one version.
 
 ## Create the Adapter
 

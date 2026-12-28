@@ -6,7 +6,7 @@ import {
   type OAuthCredentials, type OAuthTokens,
 } from "./oauth.js";
 import { joinNativeValue, nativeKey, nativeShardKey, nativeShardKeys, splitNativeValue } from "./native-value.js";
-import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
+import { hasCode, rejectLinkedCredentialDirectory, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
 
 const profileName = "clifn-oauth";
 const fileBackend = "clifn-oauth-file-base64-v1";
@@ -511,7 +511,11 @@ export function createSessionStore(
           await retryKeychainCleanup(reportCleanup);
         }
       }),
-    checkProfile() { readState(); },
+    /** Throws when a login could not be stored: a linked credential directory first, then an unusable profile. */
+    checkProfile() {
+      rejectLinkedCredentialDirectory(credentials.path);
+      readState();
+    },
     async load() {
       const { active: profile } = readState();
       if (!profile) return;

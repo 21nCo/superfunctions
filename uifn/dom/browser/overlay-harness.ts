@@ -231,8 +231,8 @@ async function exerciseHoverAndTooltip(
     const traces: string[] = [];
     const platform = createUIFnDomPlatform({ root: document, environment: { trace: (entry) => traces.push(entry.kind) } });
     const controller = (name === 'HoverCard'
-      ? createHoverCardController({ openDelay: 12, closeDelay: 12 })
-      : createTooltipController({ openDelay: 12, closeDelay: 0 })) as unknown as AnyOverlayController;
+      ? createHoverCardController({ openDelay: 12, closeDelay: 12 }, { scopeId: 'browser-hover-card' })
+      : createTooltipController({ openDelay: 12, closeDelay: 0 }, { scopeId: 'browser-tooltip' })) as unknown as AnyOverlayController;
     const fixture = createFixture(name, controller);
     const binding = bind(platform, controller, fixture);
     fixture.trigger.dispatchEvent(pointer('pointerenter', 'touch'));
@@ -277,14 +277,14 @@ async function exerciseNestedStack(traceKinds: Set<string>, resourceTotals: numb
   const fallback = document.createElement('button');
   fallback.textContent = 'fallback';
   document.body.appendChild(fallback);
-  const dialog = createDialogController({ defaultOpen: true }) as unknown as AnyOverlayController;
+  const dialog = createDialogController({ defaultOpen: true }, { scopeId: 'browser-dialog' }) as unknown as AnyOverlayController;
   const dialogFixture = createFixture('NestedDialog', dialog);
   dialogFixture.trigger.focus();
   const dialogBinding = bind(platform, dialog, dialogFixture);
   const shadowHost = document.createElement('div');
   document.body.appendChild(shadowHost);
   const shadow = shadowHost.attachShadow({ mode: 'open' });
-  const popover = createPopoverController({ defaultOpen: true }) as unknown as AnyOverlayController;
+  const popover = createPopoverController({ defaultOpen: true }, { scopeId: 'browser-popover' }) as unknown as AnyOverlayController;
   const popoverFixture = createFixture('NestedPopover', popover, dialogFixture.content);
   popoverFixture.trigger.focus();
   const popoverBinding = bind(platform, popover, popoverFixture, { parent: dialogBinding, portalTarget: shadow });
@@ -338,9 +338,9 @@ async function exerciseNestedStack(traceKinds: Set<string>, resourceTotals: numb
 }
 
 async function negativeVectors(resourceTotals: number[]): Promise<string[]> {
-  const alertCode = codeOf(() => createAlertDialogController({ closeOnInteractOutside: true } as never));
+  const alertCode = codeOf(() => createAlertDialogController({ closeOnInteractOutside: true } as never, { scopeId: 'browser-alert-dialog' }));
   const platform = createUIFnDomPlatform({ root: document });
-  const controller = createAlertDialogController({ defaultOpen: true }) as unknown as AnyOverlayController;
+  const controller = createAlertDialogController({ defaultOpen: true }, { scopeId: 'browser-alert-dialog-2' }) as unknown as AnyOverlayController;
   const fixture = createFixture('MissingTitleAlertDialog', controller, document.body, false);
   fixture.parts.title.remove();
   const nameCode = codeOf(() => bind(platform, controller, fixture));
@@ -359,12 +359,12 @@ export async function runOverlayVectors(): Promise<OverlayBrowserResult> {
   const traceKinds = new Set<string>();
   const resourceTotals: number[] = [];
   const openControllers: Array<[string, AnyOverlayController]> = [
-    ['AlertDialog', createAlertDialogController({ defaultOpen: true }) as unknown as AnyOverlayController],
-    ['Dialog', createDialogController({ defaultOpen: true }) as unknown as AnyOverlayController],
-    ['Drawer', createDrawerController({ defaultOpen: true }) as unknown as AnyOverlayController],
-    ['FloatingPanel', createFloatingPanelController({ defaultOpen: true }) as unknown as AnyOverlayController],
-    ['Popover', createPopoverController({ defaultOpen: true }) as unknown as AnyOverlayController],
-    ['Tour', createTourController({ defaultOpen: true, steps: [{ id: 'one', title: 'One', target: '#target' }] }) as unknown as AnyOverlayController],
+    ['AlertDialog', createAlertDialogController({ defaultOpen: true }, { scopeId: 'browser-alert-dialog-3' }) as unknown as AnyOverlayController],
+    ['Dialog', createDialogController({ defaultOpen: true }, { scopeId: 'browser-dialog-2' }) as unknown as AnyOverlayController],
+    ['Drawer', createDrawerController({ defaultOpen: true }, { scopeId: 'browser-drawer' }) as unknown as AnyOverlayController],
+    ['FloatingPanel', createFloatingPanelController({ defaultOpen: true }, { scopeId: 'browser-floating-panel' }) as unknown as AnyOverlayController],
+    ['Popover', createPopoverController({ defaultOpen: true }, { scopeId: 'browser-popover-2' }) as unknown as AnyOverlayController],
+    ['Tour', createTourController({ defaultOpen: true, steps: [{ id: 'one', title: 'One', target: '#target' }] }, { scopeId: 'browser-tour' }) as unknown as AnyOverlayController],
   ];
   for (const [name, controller] of openControllers) {
     await exerciseOpenPrimitive(name, controller, focus, geometry, traceKinds, resourceTotals);

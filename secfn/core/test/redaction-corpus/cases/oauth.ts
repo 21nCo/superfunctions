@@ -45,7 +45,10 @@ const unitCases: RedactionCase[] = [
     { path: "nested.x-api-key" }, CODE, "test-url-state", "test-url-api-key"], ["visible", "view=ok"]),
   oauth("caller-marker", unit("supports a caller-owned marker without rewriting literal redaction text"), "shipped", {
     accessToken: ACCESS, literal: "the application returned [REDACTED]", detail: "Authorization: Bearer test-bearer-token",
-  }, [{ path: "accessToken" }, "test-bearer-token"], ["the application returned [REDACTED]"], { context: { options: { redactionMarker: "${MCPFN_SECRET}" } } }),
+  }, [{ path: "accessToken" }, "test-bearer-token"], ["the application returned [REDACTED]"], {
+    context: { options: { redactionMarker: "${MCPFN_SECRET}" } },
+    expect: { marked: { accessToken: "${MCPFN_SECRET}", detail: "Authorization: ${MCPFN_SECRET}" } },
+  }),
   oauth("bounded-collections", unit("bounds diagnostic collections and strings"), "shipped",
     { values: [1, 2, 3], text: "abcdef" }, [{ path: "text", text: "def" }], ["abc"], { context: { options: { maxArrayEntries: 2, maxStringLength: 3 } } }),
   oauth("object-entry-cap-getter", unit("bounds plain-object entries before reading values beyond the cap"), "shipped", {

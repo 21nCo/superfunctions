@@ -138,7 +138,7 @@ interface SvelteDomBinding {
   destroy(): void;
 }
 
-const ROOT_DOM_PROP = /^(?:aria-|data-)|^(?:id|class|className|style|title|role|tabindex|tabIndex|hidden|dir|lang|slot|inert|draggable|spellcheck|spellCheck|translate|name|type|value|checked|required|readonly|readOnly|multiple|placeholder|autocomplete|autofocus|min|max|step|accept|rows|cols|for|href|target|rel|src|alt|width|height|viewBox|action|method|enctype|encType)$/;
+const ROOT_DOM_PROP = /^(?:aria-|data-)|^(?:id|class|className|style|title|role|tabindex|tabIndex|hidden|dir|lang|slot|inert|draggable|spellcheck|spellCheck|translate|name|type|value|checked|required|readonly|readOnly|multiple|placeholder|autocomplete|autofocus|min|max|step|accept|rows|cols|for|href|hreflang|target|rel|src|alt|width|height|viewBox|action|method|enctype|encType)$/;
 const ROOT_EVENT_PROP = /^on(?::)?[a-z]/;
 /** Generated ARIA attributes whose value is a list of ids of other parts. */
 const GENERATED_ID_REFERENCES = ['labelledby', 'describedby', 'errormessage', 'controls'] as const;
@@ -211,6 +211,9 @@ export function splitSvelteRootProps(props: AnyRecord, inputNames: readonly stri
   const declaredInputs = new Set(inputNames);
   for (const [key, value] of Object.entries(props)) {
     if (key === 'environment') environment = value as UIFnEnvironment | undefined;
+    // Apps change a `$state` toast list in place. A copy reads every entry, so the root follows those changes, and it
+    // differs from the copy passed before, which the same array would not. A spread skips an inherited `duration`.
+    else if (key === 'toasts' && declaredInputs.has(key) && Array.isArray(value)) inputs[key] = value.map((toast) => ({ ...toast, duration: toast.duration }));
     else if (declaredInputs.has(key) || /^on[A-Z]/.test(key)) inputs[key] = value;
     else if (ROOT_DOM_PROP.test(key) || ROOT_EVENT_PROP.test(key)) dom[key] = value;
     else inputs[key] = value;
@@ -487,6 +490,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     });
   }
   getController(): AnyController | null { return this.current; }
+  getInputs(): Readonly<TInputs> { return this.latestInputs.current; }
   getDomResources(): Readonly<UIFnDomResourceSnapshot> { return this.lastDomResources; }
   getActions(): AnyRecord { return this.current?.actions ?? {}; }
   getStatus(): string { return this.current?.status ?? this.staticProjection?.snapshot.status ?? 'idle'; }
@@ -500,7 +504,11 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     const changedKeys = [...keys]
       .filter((key) => inputChanged(key, previous[key], next[key]))
       .filter((key) => !(
-        Object.prototype.hasOwnProperty.call(currentState, key)
+        // A Toolbar's items state also marks what the DOM hides or disables, so equal state does not mean equal input.
+        !(this.definition.name === 'Toolbar' && key === 'items')
+        // A ScrollArea without dir reports the default direction, but only an explicit one reaches the DOM.
+        && !(this.definition.name === 'ScrollArea' && key === 'dir')
+        && Object.prototype.hasOwnProperty.call(currentState, key)
         && equalInput(currentState[key], next[key])
       ));
     this.latestInputs.current = inputs;
@@ -565,6 +573,9 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       const element = this.destroyed ? null : this.getElement(part);
       if (!element?.isConnected) return;
       if (hasAccessibleName(element.getAttribute('aria-label'), element.getAttribute('aria-labelledby'))) return;
+      // The browser associates a wrapping label with its first labelable descendant,
+      // which can be the switch's hidden checkbox. Check the control's own labels.
+      if (Array.from((element as HTMLButtonElement).labels ?? []).some((label) => label.textContent?.trim())) return;
       this.missingNameWarned = true;
       const name = `${this.definition.name}.${part[0]!.toUpperCase()}${part.slice(1)}`;
       this.warn(
@@ -903,7 +914,9 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     const controller = this.current;
     try {
       const reset = controller?.actions.reset;
-      if (typeof reset === 'function') {
+      // A file input can belong to another form than the one around the root; its own binding follows that form.
+      const fileInput = this.definition.name === 'FileUpload' && this.getElement('input');
+      if (typeof reset === 'function' && !fileInput) {
         bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, root, () => reset()));
       }
       for (const [key, record] of this.elements) {

@@ -2,6 +2,7 @@
   import { getContext, onDestroy, setContext, untrack } from 'svelte';
   import { getFieldControlBinding, type FieldControlBinding } from '@uifn/core/primitives/field';
   import type { UIFnEnvironment } from '@uifn/core/environment';
+  import PrimitiveElement from './PrimitiveElement.svelte';
   import {
     SVELTE_FIELD_CONTEXT,
     SveltePrimitiveBridge,
@@ -13,9 +14,12 @@
   } from './compound.js';
   import {
     createSveltePartAction,
+    isTicked,
+    toSvelteElementProps,
     toSvelteSpreadProps,
     toSvelteUserPartProps,
   } from './props.js';
+  import type { SvelteEarlyEditReader } from './early-edits.js';
 
   interface Props {
     definition: SveltePrimitiveDefinition<any>;
@@ -24,6 +28,7 @@
     children?: import('svelte').Snippet;
     render?: import('svelte').Snippet<[SveltePrimitiveRenderPayload]>;
     ref?: HTMLElement | SVGElement | null;
+    readEarlyEdit?: SvelteEarlyEditReader;
   }
 
   let {
@@ -33,6 +38,7 @@
     children,
     render,
     ref = $bindable(null),
+    readEarlyEdit,
   }: Props = $props();
 
   const instanceId = $props.id();
@@ -87,14 +93,43 @@
     epoch;
     return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
   });
-  const spreadProps = $derived(toSvelteSpreadProps(partProps));
-  // Textareas carry their value through the native value property. Rendering
-  // child snippet markers inside them produces escaped SSR text and a
-  // guaranteed hydration mismatch.
-  const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
+  // Input and Textarea: only the action writes the live value, so typing is never written back.
+  // An Input's default is the value the app gives, or else its defaultValue. Once it had a defaultValue the prop stays:
+  // the renderer turns a defaultValue that goes away into the text "null".
+  let hasDefault = false;
+  const spreadProps = $derived.by(() => {
+    if (initialDefinition.fieldRole !== 'control') return toSvelteSpreadProps(partProps);
+    const props = toSvelteElementProps(partProps);
+    if (element === 'input' && (hasDefault ||= 'defaultValue' in props)) props.defaultValue = props.value ?? props.defaultValue ?? '';
+    return props;
+  });
+  let rootNode: Element | null = null;
   const action = createSveltePartAction((node) => {
+    rootNode = node;
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
-  }, () => bridge.notifyDomCommit());
+  }, () => bridge.notifyDomCommit(), untrack(() => readEarlyEdit));
+  // A checkbox or radio without a value sends `on`: not the empty default that stays, and not the text somebody typed
+  // before the type changed, which the browser moves to the value attribute. An effect runs after the renderer.
+  if (untrack(() => element) === 'input' && initialDefinition.fieldRole === 'control') {
+    let typed: string | undefined;
+    $effect(() => {
+      const input = rootNode as HTMLInputElement | null;
+      const keepTyped = () => { typed = isTicked(input?.type) ? undefined : input?.value; };
+      input?.addEventListener('input', keepTyped, true);
+      return () => input?.removeEventListener('input', keepTyped, true);
+    });
+    $effect(() => {
+      const { type, value, defaultValue } = partProps.attributes ?? {};
+      if (!isTicked(type) && (rootNode as HTMLInputElement | null)?.value !== typed) typed = undefined;
+      if (!isTicked(type) || value != null) return;
+      const sent = rootNode?.getAttribute('value');
+      const isDefault = sent === String(defaultValue ?? '');
+      // The default was for the text field: with typed text in it, the box sends neither.
+      const isLeftover = typed === undefined ? sent === '' && isDefault && defaultValue == null : sent === typed || isDefault;
+      if (isLeftover) rootNode?.removeAttribute('value');
+      typed = undefined;
+    });
+  }
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {
@@ -114,9 +149,16 @@
     });
   }));
 
-  $effect(() => {
-    bridge.update(split.inputs);
-  });
+  if (initialDefinition.fieldRole === 'control') {
+    // Before the DOM is updated: a render with the inputs of the previous one would write the old text over an edit.
+    $effect.pre(() => {
+      bridge.update(split.inputs);
+    });
+  } else {
+    $effect(() => {
+      bridge.update(split.inputs);
+    });
+  }
 
   // The field re-projects when its state or rendered description and error change.
   $effect(() => (field
@@ -152,11 +194,5 @@
 {#if render}
   {@render render(payload)}
 {:else}
-  {#if childlessElement}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref} />
-  {:else}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref}>
-      {@render children?.()}
-    </svelte:element>
-  {/if}
+  <PrimitiveElement {element} {spreadProps} {action} actionParams={partProps} {children} bind:ref />
 {/if}

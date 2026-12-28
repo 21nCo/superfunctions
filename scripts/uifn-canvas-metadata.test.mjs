@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,7 +15,7 @@ import {
   verifyRegistrySignatureEnvelope,
 } from '../uifn/registry/src/trust-verify-core.mjs';
 import { verifyRegistryCanvasMetadata } from '../uifn/registry/trust/canvas-metadata.mjs';
-import { createCanvasMetadata, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
+import { createCanvasMetadata, createStyledDelivery, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const catalogPath = 'uifn/registry/generated/catalog.json';
@@ -122,7 +122,8 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   const first = createCanvasMetadata(primitives, catalog);
   assert.equal(catalog.canvasMetadataSha256, sha256(first));
   writeFileSync(materializedCatalog, '{');
-  generate('--write', '--canvas-metadata');
+  // An unreadable catalog no longer tells the generator that it uses the packages' peer ranges, so say it here.
+  generate('--write', '--canvas-metadata', '--package-peer-ranges');
   assert.deepEqual(readFileSync(materializedCatalog), bytes);
 
   // Simulate preserving this exact payload while landing a generator revision ahead of the next signing run.
@@ -158,6 +159,255 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   assert.equal(verify(otherMetadata).reason, 'metadata-digest-mismatch');
 });
 
+function registryCheckout(t) {
+  const directory = temporaryDirectory(t);
+  const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
+  const copy = (relative) => cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', ...manifests]) copy(relative);
+  const file = path.join(directory, catalogPath);
+  const manifestPath = (name) => path.join(directory, `uifn/${name}/package.json`);
+  const manifest = (name) => JSON.parse(readFileSync(manifestPath(name), 'utf8'));
+  return {
+    file,
+    copy,
+    written: (relative) => readFileSync(path.join(directory, relative)),
+    setVersion: (name, version) => writeFileSync(manifestPath(name), JSON.stringify({ ...manifest(name), version })),
+    generate: (...args) => run(directory, registryGenerator, ...args),
+    packagePeers: () => Object.fromEntries(['react', 'svelte', 'solid'].map((framework) => [framework, manifest(framework).peerDependencies])),
+    setPackagePeers: (framework, peerDependencies) => writeFileSync(manifestPath(framework), JSON.stringify({ ...manifest(framework), peerDependencies })),
+    assertPeers(expected) {
+      const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
+      assert.ok(artifacts.length > 0);
+      for (const { slug, frameworks } of artifacts) {
+        const peers = Object.fromEntries(Object.entries(frameworks).map(([framework, { dependencies }]) => [
+          framework,
+          Object.fromEntries(dependencies.filter(({ relationship }) => relationship === 'peer').map(({ name, version }) => [name, version])),
+        ]));
+        assert.deepEqual(peers, expected, slug);
+      }
+    },
+  };
+}
+
+const signedPeers = {
+  react: { react: '>=18.2.0 <20', 'react-dom': '>=18.2.0 <20' },
+  svelte: { svelte: '>=5.0.0 <6' },
+  solid: { 'solid-js': '>=1.8.0 <2' },
+};
+
+test('a plain registry write keeps the signed framework peer ranges', (t) => {
+  const { file, generate, packagePeers, assertPeers } = registryCheckout(t);
+  assert.notDeepEqual(packagePeers(), signedPeers);
+
+  // Without a catalog, then with one that has the signed ranges.
+  generate('--write');
+  assertPeers(signedPeers);
+  const bytes = readFileSync(file);
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+  generate('--check');
+
+  // Unreadable or malformed catalogs carry no opt-in and are rebuilt.
+  const withDependencies = (dependencies) => ({ artifacts: [null, { frameworks: { react: { dependencies } } }] });
+  const malformed = [
+    null,
+    { artifacts: {} },
+    withDependencies({}),
+    withDependencies([null, { name: 'react', version: 1, relationship: 'peer' }]),
+  ].map((catalog) => JSON.stringify(catalog));
+  for (const contents of ['{', ...malformed]) {
+    writeFileSync(file, contents);
+    generate('--write');
+    assert.deepEqual(readFileSync(file), bytes);
+  }
+});
+
+test('one opt-in registry write moves every framework to its package peer ranges', (t) => {
+  const { file, generate, packagePeers, setPackagePeers, assertPeers } = registryCheckout(t);
+  generate('--write');
+  generate('--write', '--package-peer-ranges');
+  assertPeers(packagePeers());
+  const bytes = readFileSync(file);
+
+  generate('--check');
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+
+  // A later manifest change is drift, and a plain write follows it.
+  setPackagePeers('solid', { 'solid-js': '>=1.9.0 <2' });
+  generate('--write');
+  assertPeers(packagePeers());
+  setPackagePeers('solid', { 'solid-js': '>=1.9.5 <2' });
+  assert.throws(() => generate('--check'), /UIFN_GENERATED_SOURCE_DRIFT/);
+  generate('--write');
+  assertPeers(packagePeers());
+
+  setPackagePeers('solid', {});
+  assert.throws(() => generate('--write'), /Expected peer dependency ranges in uifn\/solid\/package\.json/);
+});
+
+test('package peer ranges accept only SemVer ranges for the known framework peers', (t) => {
+  const { file, generate, setPackagePeers } = registryCheckout(t);
+  generate('--write');
+  const bytes = readFileSync(file);
+  for (const peers of [
+    { 'solid-js': '>=1.9.0 <2', 'example-extra-peer': '>=1.0.0' },
+    { 'example-extra-peer': '>=1.0.0' },
+    ...[
+      'npm:example-package@1.0.0',
+      'git+https://example.invalid/solid.git',
+      'https://example.invalid/solid.tgz',
+      'example-owner/example-repo',
+      'file:../solid',
+      'workspace:*',
+      'latest',
+      '*',
+      '',
+      '>=1.9.0 <2 || npm:example-package@1.0.0',
+      '>=1.9.0\n<2',
+      'x',
+      '1.9.0 -',
+      '1.9.0 - latest',
+      '1.9.0 - 1.9.x - 2',
+      '1.x || file:../solid',
+      '1.9.x/example-repo',
+      '1.9.x ||',
+      '>=99999999999999999999.0.0',
+      '>=0.0.0',
+      '> 1.9.0',
+      '>=1.x',
+      '>=1.9.0 >1.9.5',
+      '>=1.9.0 <2 || >=3.0.0',
+      1,
+    ].map((range) => ({ 'solid-js': range })),
+  ]) {
+    setPackagePeers('solid', peers);
+    assert.throws(() => generate('--write', '--package-peer-ranges'), /Expected peer dependency ranges in uifn\/solid\/package\.json/, JSON.stringify(peers));
+    assert.deepEqual(readFileSync(file), bytes);
+  }
+
+  // Every bounded form npm accepts is copied verbatim.
+  for (const range of [
+    '^1.9.0 || >=2.0.0-beta.1 <3',
+    '1.9.0 - 1.9.13',
+    '1.9.x',
+    '1.x || 2.0.*',
+    '1.9 - 2.x||~3.1',
+    '>= 1.9.0  < 2',
+    '<2',
+    '>=1.9.0 ^1.9.5',
+    '~>1.9.0',
+  ]) {
+    setPackagePeers('solid', { 'solid-js': range });
+    generate('--write', '--package-peer-ranges');
+    const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(artifacts[0].frameworks.solid.dependencies.filter(({ relationship }) => relationship === 'peer'), [
+      { name: 'solid-js', version: range, relationship: 'peer' },
+    ]);
+  }
+});
+
+const ownNames = ['components', 'recipes', 'react', 'svelte', 'solid'];
+const ownVersionsPath = 'uifn/registry/generated/own-versions.json';
+const catalogModulePath = 'uifn/registry/src/generated/catalog.ts';
+const deliveryManifestPath = 'uifn/registry/generated/delivery-manifest.json';
+
+function signedCheckout(t) {
+  const checkout = registryCheckout(t);
+  // The signed catalog also depends on the bindings that the styled Svelte package asks for.
+  for (const relative of [catalogPath, 'uifn/components-svelte/package.json', 'uifn/svelte/lib/generated']) checkout.copy(relative);
+  return checkout;
+}
+
+test('a plain registry write reproduces the signed catalog byte for byte', (t) => {
+  const { generate, written } = signedCheckout(t);
+  generate('--write');
+  for (const relative of [catalogPath, catalogModulePath, deliveryManifestPath]) {
+    assert.ok(written(relative).equals(read(relative)), relative);
+  }
+  assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
+  const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
+  const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
+  assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), signature, trustRoot).ok, true);
+});
+
+test('one opt-in registry write takes only our own versions and the fingerprint out of the catalog', (t) => {
+  const { file, generate, written, setVersion } = signedCheckout(t);
+  const versions = Object.fromEntries(ownNames.map((name) => [`@uifn/${name}`, JSON.parse(read(`uifn/${name}/package.json`)).version]));
+  const expected = JSON.parse(read(catalogPath));
+  delete expected.generatorSha256;
+  for (const artifact of expected.artifacts) {
+    delete artifact.generatorSha256;
+    delete artifact.provenance.generatorSha256;
+    for (const { dependencies } of Object.values(artifact.frameworks)) {
+      for (const dependency of dependencies) if (Object.hasOwn(versions, dependency.name)) delete dependency.version;
+    }
+  }
+  delete expected.catalogSha256;
+  expected.catalogSha256 = sha256(`${JSON.stringify(expected, null, 2)}\n`);
+
+  generate('--write', '--unsigned-own-versions');
+  const bytes = written(catalogPath);
+  assert.ok(bytes.equals(Buffer.from(`${JSON.stringify(expected, null, 2)}\n`)), 'only the named fields leave the catalog');
+  assert.ok(written(catalogModulePath).toString('utf8').endsWith(`
+export const REGISTRY_CATALOG_PAYLOAD: RegistryCatalogPayload = ${JSON.stringify(expected, null, 2)};
+export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toString('utf8'))};
+`), 'the module exports the same catalog');
+  assert.deepEqual(JSON.parse(written(ownVersionsPath)), versions);
+  const generatorSources = ['uifn-delivery-generator.mjs', 'generate-uifn-phase-16.mjs'].map((name) => read(`scripts/${name}`)).join('\n');
+  assert.equal(JSON.parse(written(deliveryManifestPath)).generatorSha256, sha256(generatorSources));
+  generate('--check');
+
+  // The form carries forward, so a version bump reaches only the unsigned file.
+  const unchanged = [catalogPath, catalogModulePath, deliveryManifestPath].map((relative) => [relative, written(relative)]);
+  for (const [index, name] of ownNames.entries()) {
+    setVersion(name, `99.0.${index}`);
+    versions[`@uifn/${name}`] = `99.0.${index}`;
+    assert.throws(() => generate('--check'), /own-versions\.json/);
+    generate('--write');
+    assert.deepEqual(JSON.parse(written(ownVersionsPath)), versions);
+    for (const [relative, before] of unchanged) assert.ok(written(relative).equals(before), `${relative} after a bump of ${name}`);
+    generate('--check');
+  }
+  setVersion('solid', '^99.0.0');
+  assert.throws(() => generate('--write'), /Expected @uifn\/solid and an exact SemVer version/);
+
+  // A missing, unreadable or mixed catalog carries no opt-in.
+  setVersion('solid', '99.0.4');
+  const damage = (change) => () => {
+    const catalog = JSON.parse(bytes);
+    change(catalog);
+    writeFileSync(file, JSON.stringify(catalog));
+  };
+  for (const discard of [
+    () => rmSync(file),
+    () => writeFileSync(file, '{'),
+    damage((catalog) => { catalog.generatorSha256 = 'test-fingerprint'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).provenance.generatorSha256 = 'test-fingerprint'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies[0].version = '99.0.0'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies.shift(); }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies[0].relationship = 'peer'; }),
+  ]) {
+    generate('--write', '--unsigned-own-versions');
+    const leftover = written(ownVersionsPath);
+    discard();
+    generate('--write');
+    assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
+    generate('--check');
+    writeFileSync(path.join(path.dirname(file), 'own-versions.json'), leftover);
+    assert.throws(() => generate('--check'), /own-versions\.json/);
+    const catalog = JSON.parse(written(catalogPath));
+    for (const { generatorSha256, provenance, frameworks } of catalog.artifacts) {
+      assert.equal(generatorSha256, catalog.generatorSha256);
+      assert.equal(provenance.generatorSha256, catalog.generatorSha256);
+      for (const { dependencies } of Object.values(frameworks)) {
+        for (const { name, version } of dependencies) if (Object.hasOwn(versions, name)) assert.equal(version, versions[name]);
+      }
+    }
+    assert.match(catalog.generatorSha256, /^[0-9a-f]{64}$/);
+  }
+});
+
 test('the existing KMS-signed catalog remains valid without a canvas digest', () => {
   const catalog = read(catalogPath);
   const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
@@ -166,4 +416,24 @@ test('the existing KMS-signed catalog remains valid without a canvas digest', ()
   if (!Object.hasOwn(JSON.parse(catalog), 'canvasMetadataSha256')) {
     assert.equal(verifyRegistryCanvasMetadata('{}', catalog, signature, trustRoot).reason, 'metadata-not-listed');
   }
+});
+
+test('styled Svelte parts pass bindings through once their package asks for them', (t) => {
+  const directory = temporaryDirectory(t);
+  const manifestPath = 'uifn/components-svelte/package.json';
+  const partPath = 'uifn/components-svelte/src/generated/checkbox/CheckboxRoot.svelte';
+  for (const relative of ['uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/svelte/lib/generated', manifestPath]) {
+    cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  }
+  const manifest = JSON.parse(read(manifestPath));
+  const part = (bindings) => {
+    writeFileSync(path.join(directory, manifestPath), JSON.stringify({ ...manifest, uifn: { ...manifest.uifn, bindings } }));
+    return createStyledDelivery(directory).outputs[partPath];
+  };
+  assert.equal(part(manifest.uifn.bindings), read(partPath).toString('utf8'));
+  assert.doesNotMatch(part(undefined), /\$bindable|bind:/);
+  const bound = part(true);
+  assert.match(bound, /    checked = \$bindable\(\),\n    ref = \$bindable\(\),\n    class: className/);
+  assert.match(bound, /Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'checked' \| 'ref'> & \{/);
+  assert.match(bound, / bind:checked bind:ref=\{\(\) => ref \?\? null, \(next\) => \{ ref = next; \}\} class=/);
 });

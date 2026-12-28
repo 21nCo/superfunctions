@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -494,12 +494,15 @@ test('the signing preflight requires catalog pins generated from the target bran
     'uifn/catalog/generated/anatomy-types.json',
     'uifn/catalog/generated/catalog.json',
     'uifn/components/src/styles.css',
+    'uifn/components-svelte/package.json',
     ...manifests,
   ]) {
     const destination = path.join(root, relative);
     mkdirSync(path.dirname(destination), { recursive: true });
     copyFileSync(path.join(repositoryRoot, relative), destination);
   }
+  // The generator reads these when the styled Svelte package asks for bindings.
+  cpSync(path.join(repositoryRoot, 'uifn/svelte/lib/generated'), path.join(root, 'uifn/svelte/lib/generated'), { recursive: true });
   const generate = (mode) => spawnSync(process.execPath, ['scripts/generate-uifn-registry.mjs', mode], {
     cwd: root, encoding: 'utf8', timeout: 10_000,
   });

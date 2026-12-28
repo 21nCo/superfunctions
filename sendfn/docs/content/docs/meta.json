@@ -5,6 +5,7 @@
     "getting-started",
     "channels",
     "providers",
+    "authfn-otp-delivery",
     "persistence-and-events",
     "webhooks",
     "idempotency",

@@ -1,12 +1,14 @@
-import { chromium } from "playwright";
+import { chromium, firefox } from "playwright";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { parseFilters, routeMatches } from "./filters.mjs";
-import { ensureWorkbenchServer } from "./server.mjs";
+import { ensureWorkbenchServer, requestedServerMode, servedMode } from "./server.mjs";
 import { assertA11y } from "./assertions/a11y.mjs";
 import { assertNoMajorClipping, visibleBox } from "./assertions/geometry.mjs";
 import { exerciseInteractions } from "./assertions/interaction.mjs";
+import { assertNoFlash } from "./assertions/no-flash.mjs";
 import { assertVisual, readChromeMask } from "./assertions/visual.mjs";
 
 const viewports = {
@@ -1431,7 +1433,141 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     allowBaselineUpdate: surface ? geometry.ok && a11y.ok && surfaceA11y?.ok !== false : undefined,
     requireBaseline: true,
   });
-  return { geometry, a11y, surfaceA11y, visual };
+  // Runs after the capture, because it caps and scrolls the table.
+  const headerFocus = route.slug === "table" && captureSelector ? await assertTableHeaderFocus(page) : undefined;
+  if (headerFocus) {
+    headerFocus.firefox = await assertFirefoxTableHeaderFocus({ url, framework, selector, viewport: viewports[viewportId] });
+    headerFocus.ok &&= headerFocus.firefox.ok;
+  }
+  return { geometry, a11y, surfaceA11y, visual, headerFocus };
+}
+
+/** The example's own header first, then one that a regular button makes taller than a row. */
+async function assertTableHeaderFocus(page) {
+  const nominal = await assertFocusClearsTableHeader(page);
+  const growth = await page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first().evaluate(async (node) => {
+    const head = node.querySelector("thead th:last-child");
+    const before = head.offsetHeight;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Sort";
+    button.dataset.uifnComponent = "button";
+    button.dataset.uifnPart = "root";
+    head.append(button);
+    // The rendered height is published by a resize observer, which runs before the next frame ends.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return head.offsetHeight - before;
+  });
+  const tall = { growth, ...await assertFocusClearsTableHeader(page) };
+  return { ok: nominal.ok && growth > 0 && tall.ok, nominal, tall };
+}
+
+/** Caps the table's height, then tabs backward from its last body control: each focused control must stop clear of the sticky header. */
+async function assertFocusClearsTableHeader(page) {
+  const root = page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first();
+  const controlCount = await root.evaluate((node) => {
+    node.style.setProperty("--uifn-table-max-block-size", "12rem");
+    const controls = node.querySelectorAll("tbody :is(a[href], button, input):not(:disabled)");
+    node.scrollTop = node.scrollHeight;
+    controls[controls.length - 1]?.focus();
+    return controls.length;
+  });
+  const measure = () => root.evaluate((node) => {
+    const focused = node.querySelector("tbody :focus");
+    if (!focused) return null;
+    const box = focused.getBoundingClientRect();
+    const view = node.getBoundingClientRect();
+    const headerBottom = node.querySelector("thead th").getBoundingClientRect().bottom;
+    return {
+      control: focused.getAttribute("aria-label") ?? focused.textContent.trim(),
+      scrollTop: node.scrollTop,
+      headerClearance: box.top - headerBottom,
+      ok: box.top >= headerBottom && box.bottom <= view.top + node.clientTop + node.clientHeight
+        && box.left >= view.left && box.right <= view.right,
+    };
+  });
+  const stops = [await measure()];
+  while (stops.length < controlCount) {
+    await page.keyboard.press("Shift+Tab");
+    stops.push(await measure());
+  }
+  // Without a backward scroll the header never had a chance to cover the focused control.
+  const scrolled = stops.length > 1 && stops.every(Boolean) && stops.at(-1).scrollTop < stops[0].scrollTop;
+  return { ok: scrolled && stops.slice(1).every((stop) => stop.ok), scrolled, stops };
+}
+
+/**
+ * Firefox leaves a focused control where it is when any of it is in view, so it runs its own pass: 40px styled row
+ * buttons under a header row that its contents grow to 76px. Each button and its focus outline must stop clear.
+ */
+async function assertFirefoxTableHeaderFocus({ url, framework, selector, viewport }) {
+  // Firefox refuses to start as root when HOME belongs to another user, as it does in a GitHub container job.
+  const browser = await firefox.launch({ headless: true, env: { ...process.env, HOME: userInfo().homedir } });
+  try {
+    const page = await browser.newPage({ viewport, reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
+    await navigateToWorkbenchRoute(page, { url, framework, selector });
+    const root = page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first();
+    const buttonCount = await root.evaluate(async (node) => {
+      const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // Enough rows that some stops meet a button already partly in view under the header.
+      const body = node.querySelector("tbody");
+      const exampleRows = [...body.rows];
+      while (body.rows.length < 12) body.append(exampleRows[body.rows.length % exampleRows.length].cloneNode(true));
+      const rows = [...body.rows];
+      // Only the styled buttons take part, so every stop is one row further back.
+      node.querySelectorAll("tbody :is(a[href], button, input)").forEach((control) => { control.tabIndex = -1; });
+      const buttons = rows.map((row, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `Open ${index + 1}`;
+        button.dataset.uifnComponent = "button";
+        button.dataset.uifnPart = "root";
+        row.lastElementChild.append(button);
+        return button;
+      });
+      const head = node.querySelector("thead th:last-child");
+      const filler = document.createElement("div");
+      head.append(filler);
+      filler.style.blockSize = "76px";
+      filler.style.blockSize = `${76 - (head.offsetHeight - 76)}px`;
+      node.style.setProperty("--uifn-table-max-block-size", "12rem");
+      await frames();
+      node.scrollTop = node.scrollHeight;
+      buttons.at(-1).focus();
+      await frames();
+      return buttons.length;
+    });
+    const measure = () => root.evaluate(async (node) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const focused = node.querySelector("tbody :focus");
+      if (!focused) return null;
+      const box = focused.getBoundingClientRect();
+      const style = getComputedStyle(focused);
+      const outline = style.outlineStyle === "none" ? 0 : parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const headerClearance = box.top - outline - node.querySelector("thead th").getBoundingClientRect().bottom;
+      const view = node.getBoundingClientRect();
+      return {
+        control: focused.textContent.trim(),
+        scrollTop: node.scrollTop,
+        height: box.height,
+        outline,
+        headerClearance,
+        // Firefox rounds scroll positions to device pixels.
+        ok: outline > 0 && headerClearance > -0.5 && box.bottom <= view.top + node.clientTop + node.clientHeight + 0.5,
+      };
+    });
+    const headerHeight = await root.evaluate((node) => node.querySelector("thead th").offsetHeight);
+    const stops = [await measure()];
+    while (stops.length < buttonCount) {
+      await page.keyboard.press("Shift+Tab");
+      stops.push(await measure());
+    }
+    const scrolled = stops.length > 1 && stops.every(Boolean) && stops.at(-1).scrollTop < stops[0].scrollTop;
+    const sized = headerHeight === 76 && stops.every((stop) => stop?.height === 40);
+    return { ok: scrolled && sized && stops.slice(1).every((stop) => stop.ok), version: browser.version(), headerHeight, scrolled, sized, stops };
+  } finally {
+    await browser.close();
+  }
 }
 
 async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay, popupSlugs }, entries) {
@@ -1474,6 +1610,8 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
             ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
             ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
             ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
+            ...(evidence.headerFocus ? { headerFocusOk: evidence.headerFocus.ok } : {}),
+            ...(evidence.headerFocus?.ok === false ? { headerFocusDetails: evidence.headerFocus } : {}),
           });
         }
       }
@@ -1499,6 +1637,85 @@ async function newFrameworkBrowserPage(options) {
   throw lastError;
 }
 
+/** Reloads the catalog home page and the app shell pages with a dark appearance saved; see assertNoFlash. */
+async function runNoFlash({ command, filters }) {
+  if (filters.framework && filters.framework !== "svelte") throw new Error("--no-flash-only requires --framework svelte");
+  if (filters.shardIndex !== undefined || filters.shardCount !== undefined || filters.listShards) {
+    throw new Error("--no-flash-only does not support shard flags");
+  }
+  const pages = [{ path: "/", family: "component", slug: "home", title: "Component gallery" }, ...shellRoutes];
+  const routes = pages.filter((route) => !filters.route || route.path === filters.route);
+  if (!routes.length) throw new Error(`--no-flash-only requires --route ${pages.map((route) => route.path).join(", ")}`);
+  buildShared();
+  const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
+  // The workbench store writes the value, so the check reads the form the pages save.
+  let stored;
+  shared.createWorkbenchAppearanceStore({
+    get: () => null,
+    set: (key, value) => { stored = [key, value]; },
+    remove: () => undefined,
+  }).save({ scheme: { mode: "dark" } });
+  const canvasColor = shared.catalogThemeStyle("dark")["--uifn-color-surface-canvas"];
+
+  const serverMode = requestedServerMode();
+  const failures = [];
+  async function checkRoute(browser, baseUrl, route, preference = "profile") {
+    progress({ phase: "route:start", framework: "svelte", route: route.path });
+    let evidence;
+    try {
+      const page = await browser.newPage({ viewport: viewports.desktop, colorScheme: "light", reducedMotion: "reduce" });
+      const entry = preference === "legacy" ? ["uifn-catalog-theme", "dark"] : stored;
+      evidence = await assertNoFlash(page, `${baseUrl}${route.path}`, {
+        name: `${serverMode}-${route.slug}${preference === "legacy" ? "-legacy" : ""}`, stored: entry, canvasColor,
+      });
+    } catch (error) {
+      evidence = { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    if (!evidence.ok) fail(failures, "UIFN_BROWSER_THEME_FLASH", "A reload with a saved dark appearance did not stay dark.", route, "svelte", evidence, "visual");
+    const status = evidence.ok ? "passed" : "failed";
+    progress({ phase: "route:end", framework: "svelte", route: route.path, status });
+    return { id: `svelte:${route.path}${preference === "legacy" ? ":legacy" : ""}`, family: route.family, slug: route.slug, framework: "svelte", route: route.path, status, evidence: sanitizeEvidence({ ...evidence, preference }) };
+  }
+
+  let checks;
+  const server = await ensureWorkbenchServer("svelte");
+  try {
+    // An existing preview may serve an older build even if its entry URL has the expected form.
+    if (serverMode === "preview" && server.reused) {
+      throw new Error(`--no-flash-only requires a fresh preview build. Stop the server at ${server.baseUrl} and run again.`);
+    }
+    const served = await servedMode(server.baseUrl);
+    if (served !== serverMode) throw new Error(`--no-flash-only asked for the ${serverMode} server, but ${server.baseUrl} is a ${served} server. Stop it and run again.`);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      // Each page has its own context, storage and throttled connection, so they can load side by side.
+      const runs = routes.map((route) => checkRoute(browser, server.baseUrl, route));
+      if (routes.includes(pages[0])) runs.push(checkRoute(browser, server.baseUrl, pages[0], "legacy"));
+      checks = await Promise.all(runs);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await server.stop();
+  }
+  return finalizeBrowserResult(shared, {
+    ok: failures.length === 0,
+    command,
+    schemaVersion: 1,
+    mode: "no-flash",
+    serverMode,
+    frameworkCount: 1,
+    componentCount: shared.workbenchComponents.length,
+    patternCount: shared.workbenchPatterns.length,
+    sfPanelCount: shared.workbenchSfPanels.length,
+    routeCount: routes.length,
+    checks,
+    failures,
+    artifacts: [],
+    summary: summarizeChecks(checks, failures),
+  });
+}
+
 export async function runBrowserQa({ command, argv }) {
   const filters = parseFilters(argv);
   const matrixFlags = [
@@ -1508,8 +1725,10 @@ export async function runBrowserQa({ command, argv }) {
     filters.selectionOnly && "--selection-only",
     filters.dataDisplayOnly && "--data-display-only",
     filters.shellOnly && "--shell-only",
+    filters.noFlashOnly && "--no-flash-only",
   ].filter(Boolean);
   if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
+  if (filters.noFlashOnly) return await runNoFlash({ command, filters });
   if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly) {
     const flag = matrixFlags[0];
     for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
@@ -1671,9 +1890,9 @@ export async function runBrowserQa({ command, argv }) {
             if (evidence.a11y?.ok === false) {
               fail(failures, "UIFN_BROWSER_A11Y", "Axe reported accessibility violations.", route, framework, evidence.a11y, "a11y");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
-            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false)) {
+            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false)) {
               fail(failures, "UIFN_VISUAL_MATRIX_FAILED", "Visual matrix has blank, clipped, or inaccessible entries.", route, framework, {
-                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false),
+                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false),
               }, "visual");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
             } else if (filters.scope === "visual") {

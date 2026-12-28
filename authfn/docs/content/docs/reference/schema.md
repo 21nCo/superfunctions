@@ -166,7 +166,12 @@ Tracking tables for consent records and (rare) provider revocation failures. Use
 | `id` | text PK |  |
 | `userId` | text FK |  |
 | `name` | text |  |
+| `externalIdentity` | text | Nullable. The customer, organization or tenant the key is for, scoped to `userId`. |
 | `secretHash` | text | SHA-256 of the key. |
+| `displayPrefix` | text | Nullable. Leading characters of the key, for display only. |
+| `enabled` | boolean | Nullable; no value means enabled. |
+| `rateLimit` | integer | Nullable. The key's own request limit; counts only together with the next column. |
+| `rateLimitWindowSeconds` | integer | Nullable. The window of that limit. |
 | `scopes` | json |  |
 | `expiresAt` | timestamp |  |
 | `revokedAt` | timestamp |  |

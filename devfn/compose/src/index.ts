@@ -10,6 +10,10 @@ import { runGatedCommand, stopGatedLauncher, waitForReadiness, type GatedCommand
 import { createScopedPathInterpolator, readComposeEnvDefinitions, selectedInterpolationReferences, simpleInterpolation } from "./path-interpolation.js";
 import { assertComposeSourceGraphBounded, composeInterpolationEnvFiles, normalizeComposeRawService, pathInterpolationNames, reconcileComposeUniqueResources, type ComposeSourceInventory } from "./source-files.js";
 
+export { ContainerInspector, InspectionError, type ContainerBinding, type ContainerInspection, type ContainerInspectionAdapter, type ContainerInspectionHandle, type ContainerInspectionTarget,
+  type ContainerState, type ContainerStatistics, type InspectionErrorCode, type LocalEngineSelection, type PublishedPort, type ResolvedEngine,
+  type UnverifiedContainer, type VerifiedContainer } from "./inspect.js";
+
 const execFileAsync = promisify(execFile);
 const MINIMUM_COMPOSE_VERSION = [2, 24, 4] as const;
 const COMPOSE_SOURCE_BUDGET_MS = 20_000;

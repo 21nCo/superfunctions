@@ -2,8 +2,9 @@
  * Svelte store adapter tests - Phase 03
  */
 
-import { describe, it, expect, vi } from "vitest";
-import { toSvelteStore } from "../src/toSvelteStore.js";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { get } from "svelte/store";
+import { toSvelteDataStore, toSvelteStore } from "../src/toSvelteStore.js";
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 
 /** Helper: create a mock DatafnSignal<T> */
@@ -356,5 +357,139 @@ describe("@datafn/svelte toSvelteStore — deferred signal factory", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a store opened again after its signal let go of its value", () => {
+  type Signal = DatafnSignal<string[] | undefined>;
+  const clientRef = {
+    subscribe(fn: (client: object) => void) {
+      fn({});
+      return () => {};
+    },
+  };
+  const factoryOptions = { defer: 10 };
+  const forms: [string, (signal: Signal) => { subscribe(fn: (value: any) => void): () => void }][] = [
+    ["toSvelteStore(signal)", (signal) => toSvelteStore(signal)],
+    ["toSvelteStore(factory)", (signal) => toSvelteStore(() => signal)],
+    ["toSvelteStore(factory, defer)", (signal) => toSvelteStore(() => signal, factoryOptions)],
+    ["toSvelteStore(clientRef, factory)", (signal) => toSvelteStore(clientRef, () => signal)],
+    ["toSvelteDataStore(signal)", (signal) => toSvelteDataStore(signal)],
+    ["toSvelteDataStore(factory)", (signal) => toSvelteDataStore(() => signal)],
+    ["toSvelteDataStore(factory, defer)", (signal) => toSvelteDataStore(() => signal, factoryOptions)],
+    ["toSvelteDataStore(clientRef, factory)", (signal) => toSvelteDataStore(clientRef, () => signal)],
+  ];
+  /** The data of either kind of store. */
+  const dataOf = (value: any) => (value && !Array.isArray(value) ? value.data : value);
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A store that has shown `["old"]` and was closed before the signal dropped it. */
+  function reopen(create: (typeof forms)[number][1]) {
+    const { signal, controls } = createMockSignal<string[] | undefined>(["old"]);
+    const store = create(signal);
+    const close = store.subscribe(() => {});
+    vi.advanceTimersByTime(10);
+    controls.emit(["old"]);
+    expect(dataOf(get(store))).toEqual(["old"]);
+    close();
+
+    controls.setLoading(true);
+    controls.emit(undefined);
+    const values: any[] = [];
+    store.subscribe((value) => values.push(value));
+    return { controls, values };
+  }
+
+  it.each(forms)("%s starts with no data and then shows the next value", (_name, create) => {
+    const { controls, values } = reopen(create);
+    vi.advanceTimersByTime(10);
+    expect(values.map(dataOf)).toEqual(values.map(() => undefined));
+    controls.setLoading(false);
+    controls.emit(["new"]);
+    expect(dataOf(values.at(-1))).toEqual(["new"]);
+    expect(values.map(dataOf)).not.toContainEqual(["old"]);
+  });
+
+  it.each(forms)("%s shows no data when the next read fails", (_name, create) => {
+    const { controls, values } = reopen(create);
+    vi.advanceTimersByTime(10);
+    const error = { code: "INTERNAL" as const, message: "Test read failed" };
+    controls.setLoading(false);
+    controls.setError(error);
+    controls.emit(undefined);
+    expect(values.map(dataOf)).toEqual(values.map(() => undefined));
+    if (values.at(-1)) expect(values.at(-1)).toMatchObject({ loading: false, error });
+  });
+
+  it.each(forms)("%s passes undefined on to an open view", (_name, create) => {
+    const { signal, controls } = createMockSignal<string[] | undefined>(["old"]);
+    const values: any[] = [];
+    create(signal).subscribe((value) => values.push(value));
+    vi.advanceTimersByTime(10);
+    controls.emit(undefined);
+    expect(dataOf(values.at(-1))).toBeUndefined();
+  });
+
+  const sameLength = { equals: (a?: string[], b?: string[]) => a?.length === b?.length };
+  it.each([
+    ["toSvelteStore", (signal: Signal) => toSvelteStore(signal, sameLength)],
+    ["toSvelteStore(factory)", (signal: Signal) => toSvelteStore(() => signal, sameLength)],
+    ["toSvelteDataStore", (signal: Signal) => toSvelteDataStore(signal, sameLength)],
+    ["toSvelteDataStore(clientRef)", (signal: Signal) => toSvelteDataStore(clientRef, () => signal, sameLength)],
+  ])("%s shows the next value even when an equality hook calls it equal", (_name, create) => {
+    const { signal, controls } = createMockSignal<string[] | undefined>(["old"]);
+    const store = create(signal) as any;
+    store.subscribe(() => {})();
+    controls.emit(["new"]);
+    expect(dataOf(get(store))).toEqual(["new"]);
+  });
+
+  it.each([
+    ["toSvelteStore(signal)", (signal: Signal, options: any) => toSvelteStore(signal, options)],
+    ["toSvelteDataStore(signal)", (signal: Signal, options: any) => toSvelteDataStore(signal, options)],
+    ["toSvelteDataStore(factory)", (signal: Signal, options: any) => toSvelteDataStore(() => signal, options)],
+    ["toSvelteDataStore(clientRef, factory)", (signal: Signal, options: any) => toSvelteDataStore(clientRef, () => signal, options)],
+  ])("%s shows initialData and the next value even when an equality hook calls them equal", (_name, create) => {
+    const { signal, controls } = createMockSignal<string[] | undefined>(["old"]);
+    const values: any[] = [];
+    create(signal, { ...sameLength, initialData: ["placeholder"] }).subscribe((value: any) => values.push(value));
+    controls.emit(undefined);
+    expect(dataOf(values.at(-1))).toEqual(["placeholder"]);
+    controls.emit(["new"]);
+    expect(dataOf(values.at(-1))).toEqual(["new"]);
+  });
+
+  it.each([{ notes: "none" }, null, 0, ""])("shows the initialData %j even when an equality hook calls it equal", (initialData) => {
+    const { signal, controls } = createMockSignal<any>({ notes: "old" });
+    const store = toSvelteDataStore(signal, { initialData, equals: () => true });
+    const values: unknown[] = [];
+    store.subscribe((value) => values.push(value));
+    controls.emit(undefined);
+    controls.emit({ notes: "new" });
+    expect(values).toEqual([{ notes: "old" }, initialData, { notes: "new" }]);
+  });
+
+  it("follows its own signal when a row is the initialData of another store", () => {
+    const row = { notes: "old" };
+    const { signal, controls } = createMockSignal<any>(row);
+    toSvelteDataStore(() => signal, { initialData: row });
+    const values: unknown[] = [];
+    toSvelteDataStore(signal, { equals: () => true }).subscribe((value) => values.push(value));
+    controls.emit(undefined);
+    controls.emit({ notes: "new" });
+    expect(values).toEqual([row, undefined, { notes: "new" }]);
+  });
+
+  it.each([
+    ["toSvelteStore", (signal: Signal) => toSvelteStore(signal)],
+    ["toSvelteDataStore", (signal: Signal) => toSvelteDataStore(signal)],
+  ])("%s opens with no data when reading the signal throws", (_name, create) => {
+    const { signal } = createMockSignal<string[] | undefined>(["old"]);
+    const store = create(signal) as any;
+    store.subscribe(() => {})();
+    signal.get = () => { throw new Error("Test mapping failed"); };
+    expect(dataOf(get(store))).toBeUndefined();
   });
 });
