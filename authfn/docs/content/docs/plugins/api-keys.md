@@ -416,7 +416,7 @@ Both answer with `{ rateLimit: { limit, windowSeconds, remaining, resetAt } }` a
 
 A quota is what the plan of a key's owner allows, across all of the owner's keys. [BillFn](https://github.com/21nCo/superfunctions/tree/dev/billfn) holds the plan, the limit and the usage. `createApiKeyQuotaAdmission` makes an [admission step](#admit-each-request) that finds the quota of a key for each request.
 
-**The step does not enforce a quota yet.** It reserves and counts no usage, and it admits a key whose quota is used up. It refuses only a key whose owner has no quota to use, and it fails the check when BillFn cannot say. Until AuthFn reserves usage, call BillFn's `reserveUsage` yourself where a limit must hold.
+**The step does not enforce a quota yet.** It reserves and counts no usage, and it admits a key whose quota is used up. It refuses only a key whose owner, or the payer your `subject` function names, has no quota to use, and it fails the check when BillFn cannot say. Until AuthFn reserves usage, call BillFn's `reserveUsage` yourself where a limit must hold.
 
 ```ts
 import { createApiKeyQuotaAdmission } from 'authfn/core/api-key-quota-admission';
@@ -433,7 +433,7 @@ AuthFn does not install BillFn. You pass the object, and only its `getUsageQuota
 
 - **`resource`** is the limit that requests with a key use: a name, or a function of the key that returns one. When the function returns null, the key has no quota and BillFn is not asked.
 - **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. A key for which it returns null fails the check. Do not use `externalIdentity` as the tenant ID by itself: it is unique for its owner only, so two owners can have the same one and would share a BillFn account. Look the tenant up by both, as below.
-- **Neither sees the request.** Both get the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so a client cannot choose the account or the limit. AuthFn installations that share one BillFn need a `subject` that keeps their users apart. BillFn finds the account by the ID you give. If its database ignores upper and lower case, IDs that differ only in that name one account, so do not use such IDs; the user IDs that AuthFn makes are safe.
+- **Neither sees the request.** Both get the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so a client cannot choose the account or the limit. AuthFn installations that share one BillFn need a `subject` that keeps their users apart. BillFn finds the account by the ID you give. Account IDs that its database compares as equal name one account: depending on the collation, that can be IDs that differ only in case, accents or trailing spaces. Do not use such IDs. The user IDs that AuthFn makes are safe.
 
 ```ts
 createApiKeyQuotaAdmission({

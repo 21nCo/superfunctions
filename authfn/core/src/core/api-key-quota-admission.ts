@@ -127,7 +127,7 @@ function readQuota(value: unknown, asked: string): ApiKeyQuota {
   const { billingAccountId, resource, limit, used, reserved, refill, period } = (value ?? {}) as Record<keyof ApiKeyQuota, unknown>;
   if (
     !isName(billingAccountId) || resource !== asked || !isName(refill)
-    || !Number.isFinite(limit) || !isUse(used) || !isUse(reserved) || !Number.isInteger(reserved)
+    || !Number.isFinite(limit) || !isUse(used) || !isUse(reserved) || !Number.isSafeInteger(reserved)
     || (refill === 'never') !== (period === null)
   ) {
     throw new TypeError('Unknown quota');
