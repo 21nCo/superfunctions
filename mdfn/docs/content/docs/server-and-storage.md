@@ -18,11 +18,12 @@ npm install --save-dev tsx
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-import { createMdfnServer, MdfnServerError } from "@mdfn/server";
+import { mdfn, MdfnServerError } from "@mdfn/server";
 
+const documents = mdfn();
 const token = process.env.MDFN_DEMO_TOKEN;
 if (!token) throw new Error("Set MDFN_DEMO_TOKEN before starting");
-const { router } = createMdfnServer({
+const { router } = documents.createServer({
   database: memoryAdapter(),
   durability: "ephemeral",
   resolvePrincipal(request) {
@@ -91,6 +92,27 @@ Use the last **server** version for `expectedVersion`, not the controller's loca
 
 ## Durable deployment
 
-Durable mode is the default and requires transactions plus relational constraints. Supply a durable `@superfunctions/db` adapter, provision the descriptors from `getSchema()` with your migration system, and keep browser/server Markdown extensions aligned. The returned `schema` describes required storage; construction does not replace the host's migration process. Ephemeral mode is only for local/testing hosts and loses data on restart.
+Durable mode is the default and requires transactions plus relational constraints. Supply a durable `@superfunctions/db` adapter and keep browser/server Markdown extensions aligned. The declaration's `getSchema()` and the running server's `schema` describe the required storage. Apply migrations through your migration system. Ephemeral mode is only for local/testing hosts and loses data on restart.
+
+To generate a Drizzle schema, put the declaration in its own module. Your server can import it when it supplies the database and authorization callbacks.
+
+```ts
+// mdfn-app.ts
+import { mdfn } from "@mdfn/server";
+
+export const documents = mdfn();
+```
+
+List the file under `libraries` in the CLI config, for example in `superfunctions.config.mjs`:
+
+```js
+export default { libraries: ["./mdfn-app.ts"] };
+```
+
+```sh
+npx superfunctions generate-schema --config superfunctions.config.mjs --library mdfn --dialect postgres
+```
+
+The command writes `superfunctions/mdfn-schema.ts` with the four MdFn table definitions. Use it in your host's migration setup.
 
 Persist Markdown and the complete sidecar together. Writes validate them atomically. `listVersions` returns summaries and a continuation cursor; `getVersion` fetches full historical content, and `restoreVersion` requires the current expected version. Collaboration update storage is a separate protocol covered in [collaboration](/docs/collaboration).

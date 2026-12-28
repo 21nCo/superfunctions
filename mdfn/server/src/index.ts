@@ -19,6 +19,8 @@ import { createMarkdownProjector, parseMarkdown, type MarkdownOptions } from "@m
 import { wrapWithSchema, type Adapter, type TableSchema } from "@superfunctions/db";
 import { createRouter, RouterError, type Router } from "@superfunctions/http";
 
+export { mdfn, type MdfnConfig, type MdfnServerOptions } from "./app.js";
+
 const DOCUMENTS = "mdfnDocuments";
 const VERSIONS = "mdfnVersions";
 const RECEIPTS = "mdfnReceipts";
@@ -810,6 +812,7 @@ export function createMdfnRouter(config: MdfnServerConfig, service = createMdfnS
   });
 }
 
+/** @deprecated Use `mdfn({ extensions, markdown }).createServer({ database, authorize, ... })`. */
 export function createMdfnServer(config: MdfnServerConfig): { readonly service: MdfnService; readonly router: Router<{ principal: MdfnPrincipal }>; readonly schema: ReturnType<typeof getSchema> } {
   const service = createMdfnService(config);
   return { service, router: createMdfnRouter(config, service), schema: getSchema() };

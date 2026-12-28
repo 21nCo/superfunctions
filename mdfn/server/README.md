@@ -5,6 +5,34 @@ immutable revisions, editorial workflows, persisted collaboration updates,
 authorization hooks, and a Web Standard router. The incoming
 `@superfunctions/db` adapter is always wrapped internally with the MDFN schema.
 
+## Set up a server
+
+```ts
+// mdfn-app.ts
+import { mdfn } from "@mdfn/server";
+
+export const documents = mdfn({ markdown: { dialect: "gfm" } });
+```
+
+```ts
+// server.ts
+import { documents } from "./mdfn-app.js";
+
+const { service, router, getSchema } = documents.createServer({
+  database,
+  authorize,
+  resolvePrincipal,
+});
+```
+
+Keep the declaration in its own module so the Superfunctions CLI can load it
+without a database, network access, or runtime secrets. See
+[Server and storage](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md)
+for schema generation and a complete authenticated HTTP example.
+
+The one-step `createMdfnServer({ database, authorize, ... })` API is deprecated
+and still works. `createMdfnService()` remains available for service-only usage.
+
 Durable mode is the default and rejects database adapters without transaction
 and relational-constraint support. Create/update/restore/editorial writes
 validate both Markdown and the complete sidecar and run atomically. Update,

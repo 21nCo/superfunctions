@@ -65,8 +65,7 @@
       }
     },
     "mdfn": {
-      "declaration": { "module": "@mdfn/server", "export": "mdfn" },
-      "exception": { "issue": "SFNS-556", "missing": "no declaration, no superfunctions field in package.json" }
+      "declaration": { "module": "@mdfn/server", "export": "mdfn" }
     },
     "memoryfn": {
       "declaration": { "module": "@memoryfn/core", "export": "memoryfn" },

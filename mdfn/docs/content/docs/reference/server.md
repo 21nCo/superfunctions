@@ -8,6 +8,11 @@ immutable revisions, editorial workflows, persisted collaboration updates,
 authorization hooks, and a Web Standard router. The incoming
 `@superfunctions/db` adapter is always wrapped internally with the MdFn schema.
 
+- `mdfn({ extensions, markdown })` declares how to read documents. Both options are optional. The declaration exposes `getSchema()` for the Superfunctions CLI and other schema consumers.
+- `app.createServer({ database, authorize, resolvePrincipal, ... })` starts the server synchronously. It returns `service`, `router`, `schema`, and `getSchema()`.
+- `createMdfnServer({ database, authorize, ... })` is the deprecated one-step setup. Existing calls still return `service`, `router`, and `schema`.
+- `createMdfnService()` remains available for service-only usage.
+
 Durable mode is the default and rejects database adapters without transaction
 and relational-constraint support. Create/update/restore/editorial writes
 validate both Markdown and the complete sidecar and run atomically. Update,
