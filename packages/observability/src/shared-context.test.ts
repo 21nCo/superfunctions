@@ -133,7 +133,8 @@ describe.each(copies)("shared request context of %s", (_file, load) => {
     expect(constructed).toBe(1);
   });
 
-  it("leaves no storage objects in memory after 1,000 more instances", async () => {
+  // Node 18 has no v8.queryObjects; the constructor count above runs there too.
+  it.skipIf(typeof v8.queryObjects !== "function")("leaves no storage objects in memory after 1,000 more instances", async () => {
     const { AsyncLocalStorage } = await vi.importActual<typeof import("node:async_hooks")>("node:async_hooks");
     // Collects garbage first, so it counts only the objects something still holds.
     const inMemory = () => v8.queryObjects(AsyncLocalStorage, { format: "count" }) as unknown as number;
