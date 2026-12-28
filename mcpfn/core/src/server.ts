@@ -1519,10 +1519,18 @@ export class McpFnServer<TContext = undefined> {
         admitted.delete(session);
         if (claimedId !== undefined) claimedIds.delete(claimedId);
       };
+      let closingTransport: Transport | undefined;
       const closeBoundTransport = () => {
         const bound = requestServer.protocol.transport;
-        if (bound === transport) void transport.close().catch(() => undefined);
-        if (!bound || bound === transport) requestServer.connected = false;
+        requestServer.connected = false;
+        if (!bound || bound === closingTransport) return;
+        // The SDK can be bound to a transport supplied by the host's connect wrapper.
+        closingTransport = bound;
+        try {
+          void bound.close().catch(() => undefined);
+        } catch {
+          // A synchronous transport failure must not interrupt session cleanup.
+        }
       };
       const close = () => {
         if (closing) return closing;
