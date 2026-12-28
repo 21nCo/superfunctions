@@ -9,7 +9,7 @@ MemoryFn's TypeScript package, `@memoryfn/core`, stores tenant-scoped memories, 
 npm install @memoryfn/core
 ```
 
-**Status:** `@memoryfn/core` 0.0.8 on npm (the unscoped `memoryfn` 0.0.8 re-exports it). It is early: the API can change between releases, and only OpenAI is supported for embeddings and extraction. These pages cover the TypeScript package only. Python has an early `memoryfn` 0.0.1 on PyPI that these pages don't cover.
+**Status:** early. These pages describe `@memoryfn/core` 0.0.9 (the unscoped `memoryfn` 0.0.9 re-exports it). The API can change between releases, and only OpenAI is supported for embeddings and extraction. They cover the TypeScript package only. Python has an early `memoryfn` 0.0.1 on PyPI that these pages don't cover.
 
 ## Choose a path
 

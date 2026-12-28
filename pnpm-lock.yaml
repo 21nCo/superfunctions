@@ -213,7 +213,7 @@ importers:
         version: 0.0.7(@searchfn/client@searchfn+client)(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))
       '@docsfn/sveltekit':
         specifier: 0.0.6
-        version: 0.0.6(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))
+        version: 0.0.6(@searchfn/client@searchfn+client)(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))
       '@mcpfn/auth':
         specifier: 0.2.0
         version: link:mcpfn/auth
@@ -245,7 +245,7 @@ importers:
         specifier: 0.1.3
         version: link:mdfn/svelte
       '@memoryfn/core':
-        specifier: 0.0.8
+        specifier: 0.0.9
         version: link:memoryfn/typescript
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
@@ -281,16 +281,16 @@ importers:
         specifier: ^20.0.0
         version: 20.19.43
       '@uifn/components-svelte':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:uifn/components-svelte
       '@uifn/react':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:uifn/react
       '@uifn/solid':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:uifn/solid
       '@uifn/svelte':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:uifn/svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -407,7 +407,7 @@ importers:
   apifn/admin:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
     devDependencies:
       '@apifn/collections':
@@ -429,19 +429,19 @@ importers:
         specifier: 0.0.9
         version: link:../collections
       '@apifn/contracts':
-        specifier: 0.1.5
+        specifier: 0.1.6
         version: link:../contracts
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
       '@apifn/mock':
-        specifier: 0.0.9
+        specifier: 0.0.10
         version: link:../mock
       '@apifn/sdk':
-        specifier: 0.1.5
+        specifier: 0.1.6
         version: link:../sdk
       '@apifn/snippets':
-        specifier: 0.0.10
+        specifier: 0.0.11
         version: link:../snippets
       '@mcpfn/core':
         specifier: 0.4.1
@@ -481,7 +481,7 @@ importers:
   apifn/collections:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
       dotenv:
         specifier: ^16.6.1
@@ -518,7 +518,7 @@ importers:
   apifn/contracts:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
       yaml:
         specifier: ^2.8.1
@@ -650,7 +650,7 @@ importers:
   apifn/docsfn:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
       '@apifn/react':
         specifier: 0.0.7
@@ -678,7 +678,7 @@ importers:
   apifn/mock:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
     devDependencies:
       '@types/node':
@@ -697,7 +697,7 @@ importers:
   apifn/react:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
     devDependencies:
       '@testing-library/dom':
@@ -734,7 +734,7 @@ importers:
   apifn/sdk:
     dependencies:
       '@apifn/contracts':
-        specifier: 0.1.5
+        specifier: 0.1.6
         version: link:../contracts
       ajv:
         specifier: 8.20.0
@@ -756,7 +756,7 @@ importers:
   apifn/snippets:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
     devDependencies:
       '@types/node':
@@ -775,7 +775,7 @@ importers:
   apifn/svelte:
     dependencies:
       '@apifn/core':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../core
     devDependencies:
       '@sveltejs/vite-plugin-svelte':
@@ -4986,7 +4986,7 @@ importers:
         specifier: 0.1.3
         version: link:../react
       '@uifn/components-react':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../../uifn/components-react
     devDependencies:
       '@mdfn/markdown':
@@ -5029,7 +5029,7 @@ importers:
         specifier: 0.1.3
         version: link:../solid
       '@uifn/components-solid':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../../uifn/components-solid
     devDependencies:
       '@mdfn/markdown':
@@ -5066,7 +5066,7 @@ importers:
         specifier: 0.1.3
         version: link:../svelte
       '@uifn/components-svelte':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../../uifn/components-svelte
     devDependencies:
       '@mdfn/markdown':
@@ -5262,7 +5262,7 @@ importers:
         specifier: 0.1.3
         version: link:../../facade
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../../../uifn/components
       react:
         specifier: 18.3.1
@@ -5299,7 +5299,7 @@ importers:
         specifier: 0.1.3
         version: link:../../facade
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../../../uifn/components
       solid-js:
         specifier: ^1.9.13
@@ -5330,7 +5330,7 @@ importers:
         specifier: 0.1.3
         version: link:../../svelte
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../../../uifn/components
       svelte:
         specifier: ^5.46.4
@@ -5740,7 +5740,7 @@ importers:
   memoryfn/admin:
     dependencies:
       '@memoryfn/core':
-        specifier: 0.0.8
+        specifier: 0.0.9
         version: link:../typescript
       '@superfunctions/admin':
         specifier: 0.1.9
@@ -5756,7 +5756,7 @@ importers:
   memoryfn/bare:
     dependencies:
       '@memoryfn/core':
-        specifier: 0.0.8
+        specifier: 0.0.9
         version: link:../typescript
 
   memoryfn/docs:
@@ -5837,9 +5837,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.1
         version: 0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.14)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)
-      openai:
-        specifier: ^4.0.0
-        version: 4.104.0(ws@8.23.4)(zod@3.25.76)
+      langfn:
+        specifier: 0.3.0
+        version: link:../../langfn/typescript
       postgres:
         specifier: ^3.4.8
         version: 3.4.9
@@ -8361,10 +8361,10 @@ importers:
         specifier: 2.70.4
         version: 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../uifn/components
       '@uifn/components-svelte':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../uifn/components-svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -8458,7 +8458,7 @@ importers:
   uifn/adapter-kit:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
     devDependencies:
       '@types/node':
@@ -8477,11 +8477,11 @@ importers:
   uifn/bare:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
     devDependencies:
       '@uifn/registry':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../registry
 
   uifn/catalog: {}
@@ -8640,10 +8640,10 @@ importers:
   uifn/components-react:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../components
       '@uifn/react':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:../react
       '@uifn/recipes':
         specifier: 0.0.18
@@ -8674,13 +8674,13 @@ importers:
   uifn/components-solid:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../components
       '@uifn/recipes':
         specifier: 0.0.18
         version: link:../recipes
       '@uifn/solid':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../solid
     devDependencies:
       '@types/node':
@@ -8708,13 +8708,13 @@ importers:
   uifn/components-svelte:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../components
       '@uifn/recipes':
         specifier: 0.0.18
         version: link:../recipes
       '@uifn/svelte':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:../svelte
     devDependencies:
       '@sveltejs/package':
@@ -8767,16 +8767,16 @@ importers:
   uifn/create:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../components-react
       '@uifn/react':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:../react
       '@uifn/registry':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../registry
       react:
         specifier: ^19.0.0
@@ -8817,7 +8817,7 @@ importers:
         specifier: ^18.2.0
         version: 18.3.31
       '@uifn/components-react':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../components-react
       '@uifn/components-svelte':
         specifier: 0.0.33
@@ -8917,7 +8917,7 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
       tabbable:
         specifier: ^6.5.0
@@ -8973,16 +8973,16 @@ importers:
         version: link:shared
     devDependencies:
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
       '@uifn/react':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:../react
       '@uifn/solid':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../solid
       '@uifn/svelte':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:../svelte
       axe-core:
         specifier: 4.13.0
@@ -9210,7 +9210,7 @@ importers:
   uifn/patterns:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../components
     devDependencies:
       '@types/node':
@@ -9229,13 +9229,13 @@ importers:
   uifn/react:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../dom
     devDependencies:
       '@testing-library/dom':
@@ -9353,7 +9353,7 @@ importers:
   uifn/shell:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
       '@uifn/theme':
         specifier: 0.0.16
@@ -9375,16 +9375,16 @@ importers:
   uifn/shell-svelte:
     dependencies:
       '@uifn/components-svelte':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../components-svelte
       '@uifn/dom':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../dom
       '@uifn/shell':
         specifier: 0.1.0-experimental.14
         version: link:../shell
       '@uifn/svelte':
-        specifier: 0.0.46
+        specifier: 0.0.47
         version: link:../svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -9418,13 +9418,13 @@ importers:
   uifn/solid:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../dom
     devDependencies:
       '@testing-library/jest-dom':
@@ -9458,7 +9458,7 @@ importers:
   uifn/storybook:
     dependencies:
       '@uifn/registry':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../registry
       '@uifn/theme':
         specifier: 0.0.16
@@ -9486,16 +9486,16 @@ importers:
         specifier: 18.3.28
         version: 18.3.28
       '@uifn/components':
-        specifier: 0.0.31
+        specifier: 0.0.32
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../components-react
       '@uifn/components-solid':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../components-solid
       '@uifn/components-svelte':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../components-svelte
       react:
         specifier: 18.3.1
@@ -9534,13 +9534,13 @@ importers:
   uifn/svelte:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.45
+        specifier: 0.0.46
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.44
+        specifier: 0.0.45
         version: link:../dom
     devDependencies:
       '@sveltejs/package':
@@ -15566,9 +15566,6 @@ packages:
   '@types/ms@2.1.0':
     resolution: {integrity: sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==}
 
-  '@types/node-fetch@2.6.13':
-    resolution: {integrity: sha512-QGpRVpzSaUs30JBSGPjOg4Uveu384erbHBoT1zeONvyCfwQxIkUshLAOqN/k9EjGviPRmWTTe6aH2qySWKTVSw==}
-
   '@types/node@18.19.130':
     resolution: {integrity: sha512-GRaXQx6jGfL8sKfaIDD6OupbIHBr9jv7Jnaml9tB7l4v068PAOXqfcujMMo5PhbIs6ggR1XODELqahT2R8v0fg==}
 
@@ -16203,10 +16200,6 @@ packages:
   agent-base@7.1.4:
     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
     engines: {node: '>= 14'}
-
-  agentkeepalive@4.6.0:
-    resolution: {integrity: sha512-kja8j7PjmncONqaTsB8fQ+wE2mSU2DJ9D4XKoJ5PFWIdRMa6SLSN1ff4mOr4jCbfRSsxR4keIiySJU0N9T5hIQ==}
-    engines: {node: '>= 8.0.0'}
 
   ajv-draft-04@1.0.0:
     resolution: {integrity: sha512-mv00Te6nmYbRp5DCwclxtt7yV/joXJPGS7nM+97GdxvuttCOfgI3K4U25zboyeX0O+myI8ERluxQe5wljMmVIw==}
@@ -18171,9 +18164,6 @@ packages:
     resolution: {integrity: sha512-gIXjKqtFuWEgzFRJA9WCQeSJLZDjgJUOMCMzxtvFq/37KojM1BFGufqsCy0r4qSQmYLsZYMeyRqzIWOMup03sw==}
     engines: {node: '>=14'}
 
-  form-data-encoder@1.7.2:
-    resolution: {integrity: sha512-qfqtYan3rxrnCk1VYaA4H+Ms9xdpPqvLZa6xmMgFvhO32x7/3J/ExcTd6qpxM0vH2GdMI+poehyBZvqfMTto8A==}
-
   form-data@2.5.7:
     resolution: {integrity: sha512-UkGKfw81gQ8eixxw0+GtiWTEqJ3ZTHCxq/RrmzJP4YdYw40snDfFzP5jGd1SC9gjT3e2YuNBl2gUNZ0rma4fmw==}
     engines: {node: '>= 0.12'}
@@ -18181,10 +18171,6 @@ packages:
   form-data@4.0.7:
     resolution: {integrity: sha512-ih1mhUKO67ZUiadFzRnVmvt++G5h/Cvz2+NBUrxB9ll8z89J3sTnvxRWFXPNttCUE0+XYUnWm8zrBx2xJ89J5g==}
     engines: {node: '>= 6'}
-
-  formdata-node@4.4.1:
-    resolution: {integrity: sha512-0iirZp3uVDjVGt9p49aTaqjk84TrglENEDuqfdlZQ1roC9CWlPk6Avf8EEnZNcAqPonwkG35x4n3ww/1THYAeQ==}
-    engines: {node: '>= 12.20'}
 
   formdata-polyfill@4.0.10:
     resolution: {integrity: sha512-buewHzMvYL29jdeQTVILecSaZKnt/RJWjoZCF5OW60Z67/GmSLBkOFM7qh1PI3zFNtJbaZL5eQu1vLfazOwj4g==}
@@ -18568,9 +18554,6 @@ packages:
     resolution: {integrity: sha512-AXcZb6vzzrFAUE61HnN4mpLqd/cSIwNQjtNWR0euPm6y0iqx3G4gOXaIDdtdDwZmhwe82LA6+zinmW4UBWVePQ==}
     engines: {node: '>=16.17.0'}
 
-  humanize-ms@1.2.1:
-    resolution: {integrity: sha512-Fl70vYtsAFb/C06PTS9dZBo7ihau+Tu/DNCk/OyHhea07S+aeMWpFFkUaXRa8fI+ScZbEI8dfSxwY7gxZ9SAVQ==}
-
   iconv-lite@0.4.24:
     resolution: {integrity: sha512-v3MXnZAcvnywkTUEZomIActle7RXXeedOR31wwl7VlyoXO4Qi9arvSenNQWne1TcRwhCL1HwLI21bEqdpj8/rA==}
     engines: {node: '>=0.10.0'}
@@ -18889,8 +18872,8 @@ packages:
     resolution: {integrity: sha512-6EuL879VkRA+1Cz578mKMiKvjPNEuk6+r1JaFzoSWejZmtf7xWbIyw1e3KkxlkzTIt9Taw6JBhEppG7utc1P+w==}
     hasBin: true
 
-  js-yaml@4.1.1:
-    resolution: {integrity: sha512-qQKT4zQxXl8lLwBtHMWwaTcGfFOZviOJet3Oy/xmGk2gZH677CJM9EvtfdSkgWcATZhj/55JZ0rmy3myCT5lsA==}
+  js-yaml@4.3.2:
+    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
     hasBin: true
 
   jsdom@24.1.3:
@@ -19995,18 +19978,6 @@ packages:
   open@11.0.1:
     resolution: {integrity: sha512-NzwMUB6C1D0+Kd+9iMS/H4k+Ck3cTX6Ckyfr/gAGlmvSE1LUQZnEZvWBi4PYmMwH/S5SMeTXnE+9uAz8uF+pWw==}
     engines: {node: '>=20'}
-
-  openai@4.104.0:
-    resolution: {integrity: sha512-p99EFNsA/yX6UhVO93f5kJsDRLAg+CTA2RBqdHK4RtK8u5IJw32Hyb2dTGKbnnFmnuoBv5r7Z2CURI9sGZpSuA==}
-    hasBin: true
-    peerDependencies:
-      ws: 8.23.4
-      zod: ^3.23.8
-    peerDependenciesMeta:
-      ws:
-        optional: true
-      zod:
-        optional: true
 
   openapi-types@12.1.3:
     resolution: {integrity: sha512-N4YtSYJqghVu4iek2ZUvcN/0aqH1kRDuNqzcycDxhOUpg7GdvLa2F3DgS6yBNhInhv2r/6I0Flkn7CqL8+nIcw==}
@@ -22571,10 +22542,6 @@ packages:
     resolution: {integrity: sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==}
     engines: {node: '>= 8'}
 
-  web-streams-polyfill@4.0.0-beta.3:
-    resolution: {integrity: sha512-QW95TCTaHmsYfHDybGMwO5IJIM93I/6vTRk+daHTWFPhwh+C8Cg7j7XyKrwrj8Ib6vYXe0ocYNrmzY4xAAN6ug==}
-    engines: {node: '>= 14'}
-
   webidl-conversions@3.0.1:
     resolution: {integrity: sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ==}
 
@@ -22874,7 +22841,7 @@ snapshots:
   '@apidevtools/json-schema-ref-parser@14.0.1':
     dependencies:
       '@types/json-schema': 7.0.15
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
 
   '@apidevtools/openapi-schemas@2.1.0': {}
 
@@ -24105,6 +24072,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@docsfn/sveltekit@0.0.6(@searchfn/client@searchfn+client)(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))':
+    dependencies:
+      '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
+      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))
+      svelte: 5.59.2(@typescript-eslint/types@8.47.0)
+    transitivePeerDependencies:
+      - '@searchfn/client'
+      - supports-color
+
   '@docsfn/sveltekit@0.0.6(@searchfn/client@searchfn+client)(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@5.1.1(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))':
     dependencies:
       '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
@@ -24119,15 +24095,6 @@ snapshots:
       '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
       '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@5.1.1(supports-color@10.2.2)(svelte@5.60.2(@typescript-eslint/types@8.47.0))(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)))(svelte@5.60.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3))
       svelte: 5.60.2(@typescript-eslint/types@8.47.0)
-    transitivePeerDependencies:
-      - '@searchfn/client'
-      - supports-color
-
-  '@docsfn/sveltekit@0.0.6(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))':
-    dependencies:
-      '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
-      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))
-      svelte: 5.59.2(@typescript-eslint/types@8.47.0)
     transitivePeerDependencies:
       - '@searchfn/client'
       - supports-color
@@ -24923,7 +24890,7 @@ snapshots:
       globals: 13.24.0
       ignore: 5.3.2
       import-fresh: 3.3.1
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
       minimatch: 3.1.5
       strip-json-comments: 3.1.1
     transitivePeerDependencies:
@@ -24937,7 +24904,7 @@ snapshots:
       globals: 14.0.0
       ignore: 5.3.2
       import-fresh: 3.3.1
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
       minimatch: 3.1.5
       strip-json-comments: 3.1.1
     transitivePeerDependencies:
@@ -29236,11 +29203,6 @@ snapshots:
 
   '@types/ms@2.1.0': {}
 
-  '@types/node-fetch@2.6.13':
-    dependencies:
-      '@types/node': 20.19.43
-      form-data: 4.0.7
-
   '@types/node@18.19.130':
     dependencies:
       undici-types: 5.26.5
@@ -29899,10 +29861,10 @@ snapshots:
       istanbul-lib-coverage: 3.2.2
       istanbul-lib-report: 3.0.1
       istanbul-reports: 3.2.0
-      magicast: 0.5.5
+      magicast: 0.5.4
       obug: 2.1.4
-      std-env: 4.3.0
-      tinyrainbow: 3.2.0
+      std-env: 4.2.0
+      tinyrainbow: 3.1.1
       vitest: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@20.19.43)(@vitest/coverage-v8@4.1.11)(@vitest/ui@4.1.11)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)
     optional: true
 
@@ -30149,7 +30111,7 @@ snapshots:
       pathe: 2.0.3
       sirv: 3.0.2
       tinyglobby: 0.2.17
-      tinyrainbow: 3.2.0
+      tinyrainbow: 3.1.1
       vitest: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@20.19.43)(@vitest/coverage-v8@4.1.11)(@vitest/ui@4.1.11)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)
     optional: true
 
@@ -30270,10 +30232,6 @@ snapshots:
       - supports-color
 
   agent-base@7.1.4: {}
-
-  agentkeepalive@4.6.0:
-    dependencies:
-      humanize-ms: 1.2.1
 
   ajv-draft-04@1.0.0(ajv@8.20.0):
     optionalDependencies:
@@ -32129,7 +32087,7 @@ snapshots:
       imurmurhash: 0.1.4
       is-glob: 4.0.3
       is-path-inside: 3.0.3
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
       json-stable-stringify-without-jsonify: 1.0.1
       levn: 0.4.1
       lodash.merge: 4.6.2
@@ -32587,8 +32545,6 @@ snapshots:
       cross-spawn: 7.1.2
       signal-exit: 4.1.0
 
-  form-data-encoder@1.7.2: {}
-
   form-data@2.5.7:
     dependencies:
       asynckit: 0.4.0
@@ -32605,11 +32561,6 @@ snapshots:
       es-set-tostringtag: 2.1.0
       hasown: 2.0.4
       mime-types: 2.1.35
-
-  formdata-node@4.4.1:
-    dependencies:
-      node-domexception: 1.0.0
-      web-streams-polyfill: 4.0.0-beta.3
 
   formdata-polyfill@4.0.10:
     dependencies:
@@ -32762,7 +32713,7 @@ snapshots:
       esbuild: 0.25.12
       estree-util-value-to-estree: 3.5.0
       fumadocs-core: 15.8.5(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.15)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
       lru-cache: 11.3.5
       picocolors: 1.1.1
       remark-mdx: 3.1.1(supports-color@10.2.2)
@@ -32787,7 +32738,7 @@ snapshots:
       esbuild: 0.25.12
       estree-util-value-to-estree: 3.5.0
       fumadocs-core: 15.8.5(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.17)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
       lru-cache: 11.3.5
       picocolors: 1.1.1
       remark-mdx: 3.1.1(supports-color@10.2.2)
@@ -32812,7 +32763,7 @@ snapshots:
       esbuild: 0.25.12
       estree-util-value-to-estree: 3.5.0
       fumadocs-core: 15.8.5(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.20.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)
-      js-yaml: 4.1.1
+      js-yaml: 4.3.2
       lru-cache: 11.3.5
       picocolors: 1.1.1
       remark-mdx: 3.1.1(supports-color@10.2.2)
@@ -33371,10 +33322,6 @@ snapshots:
 
   human-signals@5.0.0: {}
 
-  humanize-ms@1.2.1:
-    dependencies:
-      ms: 2.1.3
-
   iconv-lite@0.4.24:
     dependencies:
       safer-buffer: 2.1.2
@@ -33637,7 +33584,7 @@ snapshots:
       argparse: 1.0.10
       esprima: 4.0.1
 
-  js-yaml@4.1.1:
+  js-yaml@4.3.2:
     dependencies:
       argparse: 2.0.1
 
@@ -35352,21 +35299,6 @@ snapshots:
       is-inside-container: 1.0.0
       powershell-utils: 0.2.1
       wsl-utils: 1.0.1
-
-  openai@4.104.0(ws@8.23.4)(zod@3.25.76):
-    dependencies:
-      '@types/node': 18.19.130
-      '@types/node-fetch': 2.6.13
-      abort-controller: 3.0.0
-      agentkeepalive: 4.6.0
-      form-data-encoder: 1.7.2
-      formdata-node: 4.4.1
-      node-fetch: 2.7.0
-    optionalDependencies:
-      ws: 8.23.4
-      zod: 3.25.76
-    transitivePeerDependencies:
-      - encoding
 
   openapi-types@12.1.3: {}
 
@@ -39807,8 +39739,6 @@ snapshots:
       defaults: 1.0.4
 
   web-streams-polyfill@3.3.3: {}
-
-  web-streams-polyfill@4.0.0-beta.3: {}
 
   webidl-conversions@3.0.1: {}
 

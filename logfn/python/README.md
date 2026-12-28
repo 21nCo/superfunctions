@@ -112,6 +112,8 @@ request_log.info("request accepted")  # requestId and userId are top-level event
 
 ### Add a sink to a running logger
 
+Available in versions after 0.1.0.
+
 ```python
 events = []
 detach = logger.add_sink(events.extend)
@@ -185,9 +187,11 @@ independently. It adds a missing `spanId` only when it generates a `traceId`.
     redacted. The queue holds at most `max_queue` events and drops the oldest
     beyond that, also when an interrupted batch is put back.
   - Calling the sink never raises or blocks. On a running event loop it sends
-    events by itself. `flush_interval_ms` is how long it waits before it starts
-    to send fewer events than a full batch. Without a running loop, events
-    wait for `await sink.flush()`.
+    events by itself. `flush_interval_ms` is the timer that starts sending while
+    fewer events than a full batch wait. Once started, the sink sends full
+    batches and the rest directly after each other, without waiting for the
+    interval between them. Events still queued afterwards follow the same rules.
+    Without a running loop, events wait for `await sink.flush()`.
   - Network errors, timeouts, 408, 429 and 5xx are retried with exponential
     backoff; other responses and exhausted retries drop the batch. Redirects
     are never followed: a 3xx drops the batch without a retry, so the body

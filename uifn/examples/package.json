@@ -17,10 +17,10 @@
     "@uifn/example-solid-workbench": "*"
   },
   "devDependencies": {
-    "@uifn/core": "0.0.45",
-    "@uifn/react": "0.0.46",
-    "@uifn/solid": "0.0.44",
-    "@uifn/svelte": "0.0.46",
+    "@uifn/core": "0.0.46",
+    "@uifn/react": "0.0.47",
+    "@uifn/solid": "0.0.45",
+    "@uifn/svelte": "0.0.47",
     "axe-core": "4.13.0",
     "playwright": "1.59.1",
     "pngjs": "7.0.0",

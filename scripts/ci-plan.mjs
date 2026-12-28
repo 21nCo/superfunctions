@@ -632,7 +632,7 @@ function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
 
   const matches = (pattern, dir, excluded) => {
     try {
-      const exclusions = ["**/*.md", LOCKFILE, ...excluded].map((glob) => `:(exclude,glob)${glob}`);
+      const exclusions = ["**/*.md", NPM_LOCKFILE, PNPM_LOCKFILE, ...excluded].map((glob) => `:(exclude,glob)${glob}`);
       // Personal git settings could add line numbers or colours to the output, and attributes could hide a file as binary.
       return git(["grep", "-haoP", "--no-line-number", "--no-column", "--no-color", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
     } catch (error) {
