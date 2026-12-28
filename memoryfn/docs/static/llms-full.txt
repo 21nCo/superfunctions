@@ -122,7 +122,7 @@ Multi-fact extraction is **not an atomic batch**. A failure may occur after some
 npm install @memoryfn/core
 ```
 
-These pages describe `@memoryfn/core` 0.0.8.
+These pages describe `@memoryfn/core` 0.0.9.
 
 ## Use an explicit ephemeral store
 
@@ -197,7 +197,7 @@ MemoryFn's TypeScript package, `@memoryfn/core`, stores tenant-scoped memories, 
 npm install @memoryfn/core
 ```
 
-**Status:** `@memoryfn/core` 0.0.8 on npm (the unscoped `memoryfn` 0.0.8 re-exports it). It is early: the API can change between releases, and only OpenAI is supported for embeddings and extraction. These pages cover the TypeScript package only. Python has an early `memoryfn` 0.0.1 on PyPI that these pages don't cover.
+**Status:** early. These pages describe `@memoryfn/core` 0.0.9 (the unscoped `memoryfn` 0.0.9 re-exports it). The API can change between releases, and only OpenAI is supported for embeddings and extraction. They cover the TypeScript package only. Python has an early `memoryfn` 0.0.1 on PyPI that these pages don't cover.
 
 ## Choose a path
 
@@ -362,7 +362,7 @@ Semantic search requires a configured embedder and fails with `MEMORY_EMBEDDER_R
 > The detailed storage, migration, scope and lifecycle contract of @memoryfn/core.
 
 
-This is the full contract for storage, migrations, scope and the memory lifecycle in `@memoryfn/core` 0.0.8.
+This is the full contract for storage, migrations, scope and the memory lifecycle in `@memoryfn/core` 0.0.9.
 
 ## PostgreSQL and ownership
 

@@ -1,6 +1,6 @@
 {
   "name": "@memoryfn/core",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Self-hostable AI memory system for agents and applications",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -31,7 +31,8 @@
   "files": [
     "dist",
     "migrations",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsup",
