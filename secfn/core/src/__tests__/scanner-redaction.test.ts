@@ -1,0 +1,163 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { describe, expect, it } from "vitest";
+import { formatFindingsJson, formatFindingsSarif, formatFindingsTable } from "../scanner/reporters.js";
+import { PatternSecurityRule } from "../scanner/rules.js";
+import { createSecurityScanner } from "../scanner/scanner.js";
+import { fingerprintFinding, redactPrivateKeyBlocks } from "../scanner/utils.js";
+import type { SecurityFinding, SecurityRule } from "../types.js";
+
+const target = { path: "example.txt" };
+const rejected = "a".repeat(24);
+const accepted = "test-abcdefghijklmnopqrstuvwxyz";
+
+function patternRule(pattern: RegExp, entropy = 3.5) {
+  return new PatternSecurityRule({
+    id: "test.pattern",
+    name: "Example pattern",
+    description: "Example pattern matched",
+    severity: "high",
+    pattern,
+    entropy,
+  });
+}
+
+function scannerFor(...rules: SecurityRule[]) {
+  return createSecurityScanner({ rulePacks: [{ id: "test", name: "Example rules", rules }] });
+}
+
+describe("scanner context redaction", () => {
+  it("masks rejected matches and their echoes in every context without changing the findings", () => {
+    const content = [
+      `safe-before ${rejected}`,
+      `token=${rejected} safe-neighbor`,
+      `token=${accepted}`,
+      `token=${accepted.toUpperCase()}`,
+      `safe-after ${rejected}`,
+    ].join("\n");
+    const findings = createSecurityScanner().scanContent(content, target);
+    expect(findings.map(({ ruleId, line, column, match, fingerprint }) => ({ ruleId, line, column, match, fingerprint })))
+      .toEqual([accepted, accepted.toUpperCase()].map((value, index) => ({
+        ruleId: "secret.generic_api_key", line: index + 3, column: 1, match: value,
+        fingerprint: fingerprintFinding({ ruleId: "secret.generic_api_key", file: target.path, line: index + 3, column: 1, value }),
+      })));
+    for (const finding of findings) {
+      expect(finding.context).not.toContain(rejected);
+      expect(finding.context).not.toContain("token=");
+      expect(finding.context).toContain("safe-neighbor");
+      expect(finding.context).toContain("safe-after [redacted]");
+    }
+    for (const format of [formatFindingsTable, formatFindingsJson, formatFindingsSarif]) {
+      expect(format(findings)).not.toContain(rejected);
+    }
+  });
+
+  it.each(["test123", "test1234"])("redacts the whole match and respects the echo length for %s", (value) => {
+    const scanner = scannerFor(patternRule(/check=([a-z0-9-]+)/g));
+    const findings = scanner.scanContent(`check=${value}\ncheck=${accepted}\necho(${value})`, target);
+    expect(findings).toHaveLength(1);
+    expect(findings[0].context).toBe(`[redacted]\n[redacted]\necho(${value.length < 8 ? value : "[redacted]"})`);
+  });
+
+  it("leaves an unrelated echo of a short captured value that passed the entropy filter", () => {
+    const scanner = scannerFor(patternRule(/check=([a-z]+)/g, 1));
+    const findings = scanner.scanContent("check=test\necho(test)", target);
+    expect(findings).toHaveLength(1);
+    expect(findings[0].context).toBe("[redacted]\necho(test)");
+  });
+
+  it("redacts overlapping echoes even when the source matches are outside the window", () => {
+    const first = "test-abcd";
+    const second = "abcd-test";
+    const scanner = scannerFor(patternRule(/check=([a-z-]+)/g));
+    const content = [`check=${first} check=${second}`, "", "", `check=${accepted}`, "test-abcd-test"].join("\n");
+    const findings = scanner.scanContent(content, target);
+    expect(findings).toHaveLength(1);
+    expect(findings[0].context).toBe("\n\n[redacted]\n[redacted]");
+  });
+
+  it("preserves evaluate-only rules and masks their reported matches", () => {
+    const value = "test-legacy-value";
+    const rule: SecurityRule = {
+      id: "legacy", name: "Legacy", description: "Legacy rule matched", severity: "high",
+      evaluate: () => [{
+        id: "test-finding", ruleId: "legacy", ruleName: "Legacy", severity: "high", message: "Legacy rule matched",
+        file: target.path, line: 1, column: 1, match: value, context: value, fingerprint: "test-fingerprint",
+      }],
+    };
+    const scanner = scannerFor(rule);
+    expect(scanner.scanContent(`${value}\necho ${value}`, target)[0]).toMatchObject({
+      match: value, fingerprint: "test-fingerprint", context: "[redacted]\necho [redacted]",
+    });
+  });
+
+  it("masks a 1 MiB input with many distinct entropy rejections and one finding", () => {
+    const entries = Array.from({ length: 20_000 }, (_, index) => `token=${rejected}${index.toString(36)}\n`).join("");
+    const tail = `${entries}token=${rejected}\ntoken=${accepted}\necho ${rejected}`;
+    const content = " ".repeat(1024 * 1024 - tail.length - 1) + "\n" + tail;
+    expect(Buffer.byteLength(content)).toBe(1024 * 1024);
+    const findings = createSecurityScanner().scanContent(content, target);
+    expect(findings).toHaveLength(1);
+    expect(findings[0].context).not.toContain(rejected);
+    expect(findings[0].context).toContain("\n[redacted]\n[redacted]\necho [redacted]");
+  });
+});
+
+const lineBreaks = [{ format: "literal", separator: "\n" }, { format: "escaped", separator: "\\n" }];
+
+describe.each(["RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])(
+  "%s masking",
+  (label) => {
+    it.each(lineBreaks.flatMap((lineBreak) =>
+      ["matching", "different", "missing"].map((footer) => ({ ...lineBreak, footer })),
+    ))("handles a $footer footer with $format line breaks", ({ separator, footer }) => {
+      const wrongLabel = label === "RSA PRIVATE KEY" ? "EC PRIVATE KEY" : "RSA PRIVATE KEY";
+      const block = [`-----BEGIN ${label}-----`, "test-key-body-first"];
+      if (footer !== "missing") block.push(`-----END ${wrongLabel}-----`, "test-key-body-after-wrong-footer");
+      if (footer === "matching") block.push(`-----END ${label}-----`);
+      const input = `${block.join(separator)}${separator}safe-after-key`;
+      const redacted = redactPrivateKeyBlocks(input);
+      const marker = "[redacted]";
+      const markerCount = separator === "\n" ? block.length + Number(footer !== "matching") : 1;
+      const expectedTail = footer === "matching" ? separator + "safe-after-key" : "";
+      expect(redacted).toBe(Array<string>(markerCount).fill(marker).join("\n") + expectedTail);
+
+      const findings = createSecurityScanner().scanContent(`token=${accepted}\n${input}\ntoken=${accepted}`, target);
+      expect(findings.filter((finding) => finding.ruleId === "secret.generic_api_key")).toHaveLength(2);
+      for (const { context } of findings) {
+        expect(context).not.toContain("test-key-body");
+        if (footer !== "matching") expect(context).not.toContain("safe-after-key");
+      }
+    });
+  },
+);
+
+it("keeps masking private-key armor with a long label", () => {
+  const label = `${"EXAMPLE ".repeat(9)}PRIVATE KEY`;
+  const input = `-----BEGIN ${label}-----\ntest-key-body\n-----END ${label}-----\nsafe-after-key`;
+  expect(redactPrivateKeyBlocks(input)).toBe("[redacted]\n[redacted]\n[redacted]\nsafe-after-key");
+});
+
+describe("directory scanning", () => {
+  it("includes dotfiles and dot folders but keeps default exclusions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "secfn-scanner-redaction-"));
+    try {
+      const included = [".env", ".env.local", join(".config", "example.txt")];
+      const defaults = ["node_modules", "dist", "build", ".next", "coverage"].map((dir) => join(dir, "example.txt"));
+      const gitFiles = [join(".git", "example.txt"), join("nested", ".git", "example.txt")];
+      for (const path of [...included, ...defaults, ...gitFiles]) {
+        const file = join(root, path);
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, `token=${accepted}`);
+      }
+      const scanned = (findings: SecurityFinding[]) =>
+        findings.map((finding) => relative(root, finding.file)).sort();
+      expect(scanned(await createSecurityScanner().scanDirectory(root))).toEqual(included.sort());
+      expect(scanned(await createSecurityScanner({ excludePaths: [] }).scanDirectory(root)))
+        .toEqual([...included, ...defaults].sort());
+    } finally {
+      await rm(root, { recursive: true });
+    }
+  });
+});

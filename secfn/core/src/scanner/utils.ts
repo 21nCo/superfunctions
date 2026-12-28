@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import { buildAutomaton, occurrencesOf, spansOf } from "../redaction/matcher.js";
+import { mergeSpans, type Span } from "../redaction/render.js";
+import { privateKeyFindings } from "../redaction/rules/private-keys.js";
+import { Work } from "../redaction/work.js";
+import type { SecurityRuleMatch } from "../types.js";
 
 export function calculateEntropy(value: string): number {
   if (!value) return 0;
@@ -48,44 +53,18 @@ export function contextForLine(content: string, line: number, span = 2): string 
   return lines.slice(start, end).join("\n");
 }
 
-// A PEM or PGP-armored private-key block from its BEGIN header through its
-// END footer (PGP armor adds a " BLOCK" suffix). A block with no footer runs
-// to the end of the content, so a truncated key still never leaks.
-// `\n`-escaped single-line keys match the same way.
-const PRIVATE_KEY_BLOCK =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
-
 const REDACTED = "[redacted]";
-
-type Span = [start: number, end: number];
+const MIN_CAPTURE_LENGTH = 8;
+// The scanner also masked labels longer than the shared rule's 64-character prefix limit.
+const LONG_PRIVATE_KEY_BLOCK =
+  /-----BEGIN ([A-Z0-9 ]{65,}PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
 function privateKeySpans(content: string): Span[] {
-  const spans: Span[] = [];
-  for (const block of content.matchAll(PRIVATE_KEY_BLOCK)) {
-    if (block.index !== undefined && block[0]) spans.push([block.index, block.index + block[0].length]);
+  const spans = privateKeyFindings(content, new Work(Infinity)).map(({ span }) => span);
+  for (const block of content.matchAll(LONG_PRIVATE_KEY_BLOCK)) {
+    if (block.index !== undefined) spans.push([block.index, block.index + block[0].length]);
   }
   return spans;
-}
-
-function occurrenceSpans(content: string, value: string): Span[] {
-  const spans: Span[] = [];
-  for (let index = content.indexOf(value); index !== -1; index = content.indexOf(value, index + 1)) {
-    spans.push([index, index + value.length]);
-  }
-  return spans;
-}
-
-// Merge overlapping or touching spans so a redaction never leaves a fragment
-// of either value between or around them.
-function mergeSpans(spans: Span[]): Span[] {
-  const sorted = [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: Span[] = [];
-  for (const span of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
-    else merged.push([span[0], span[1]]);
-  }
-  return merged;
 }
 
 // Replace each span with a redaction that keeps its line count, so line
@@ -107,22 +86,32 @@ export function redactPrivateKeyBlocks(content: string): string {
 }
 
 /**
- * Redact every private-key block and every occurrence of every given secret
- * value out of `content`. All spans are located in the original content and
- * merged before anything is replaced, so overlapping or adjacent matches are
- * redacted whole, whatever their lengths or order.
+ * Redact private-key blocks, whole rule matches, and echoes of captured values
+ * at least eight characters long. Explicit secret values are always masked.
+ * Locate all spans in the original content so overlapping matches are hidden whole.
  */
 export function redactSecrets(
   content: string,
   secrets: Iterable<{ match?: string }>,
+  rawMatches: Iterable<SecurityRuleMatch> = [],
 ): string {
   const spans = privateKeySpans(content);
-  const values = new Set<string>();
+  const values = new Map<string, boolean>();
   for (const { match } of secrets) {
-    if (match) values.add(match);
+    if (match) values.set(match, false);
   }
-  for (const value of values) {
-    for (const span of occurrenceSpans(content, value)) spans.push(span);
+  for (const { span, values: captures } of rawMatches) {
+    spans.push(span);
+    for (const value of captures) {
+      if (value.length >= MIN_CAPTURE_LENGTH) values.set(value, false);
+    }
+  }
+  const work = new Work(Infinity);
+  if (values.size === 1) {
+    for (const span of occurrencesOf(content, values.keys().next().value!, work)) spans.push(span);
+  } else if (values.size > 1) {
+    // Search for all captured values together, including overlapping echoes.
+    for (const span of spansOf(content, buildAutomaton(values), work)) spans.push(span);
   }
   return redactSpans(content, spans);
 }

@@ -31,7 +31,6 @@ export class SecurityScanner {
       "node_modules/**",
       "dist/**",
       "build/**",
-      ".git/**",
       ".next/**",
       "coverage/**",
     ];
@@ -42,16 +41,17 @@ export class SecurityScanner {
   }
 
   scanContent(content: string, target: ScanTarget): SecurityFinding[] {
-    const findings = this.rulePacks.flatMap((pack) =>
-      pack.rules.flatMap((rule) => rule.evaluate({ content, target })),
-    );
-    // A context snippet spans neighboring lines, so it can hold other
-    // findings' secrets or a private key's body. Rebuild every snippet from
-    // content with all of this run's matches and PEM blocks redacted, before
-    // any caller filters findings (baselines, severity), so no output format
-    // can disclose a credential through context.
+    const evaluated = this.rulePacks.flatMap((pack) => pack.rules.map((rule) => ({
+      rule, findings: rule.evaluate({ content, target }),
+    })));
+    const findings = evaluated.flatMap((result) => result.findings);
     if (!findings.some((finding) => finding.context !== undefined)) return findings;
-    const redacted = redactSecrets(content, findings);
+
+    // A snippet can show a neighboring match even when entropy rejected it.
+    // Evaluate-only rules still contribute their reported match values.
+    const legacyFindings = evaluated.flatMap(({ rule, findings }) => rule.redactionMatches ? [] : findings);
+    const rawMatches = evaluated.flatMap(({ rule }) => [...(rule.redactionMatches?.({ content, target }) ?? [])]);
+    const redacted = redactSecrets(content, legacyFindings, rawMatches);
     return findings.map((finding) =>
       finding.context === undefined ? finding : { ...finding, context: contextForLine(redacted, finding.line) },
     );
@@ -88,8 +88,9 @@ export class SecurityScanner {
       cwd: dir,
       absolute: true,
       onlyFiles: true,
+      dot: true,
       followSymbolicLinks: false,
-      ignore: this.excludePaths,
+      ignore: [...this.excludePaths, "**/.git/**"],
     });
     const findings: SecurityFinding[] = [];
     for (const file of files) {
