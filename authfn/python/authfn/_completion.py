@@ -1,6 +1,6 @@
 """Database coordination for challenge completion."""
 
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
 
 from .types import AuthFnConfig, ConfigError, SessionRevokedError
 
@@ -33,4 +33,4 @@ async def lock_completion_user(
     user = await database.find_one(model="users", where=where, namespace=namespace)
     if user is None:
         raise SessionRevokedError("User is disabled")
-    return user
+    return cast(dict[str, Any], user)

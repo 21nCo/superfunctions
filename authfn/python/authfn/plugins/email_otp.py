@@ -288,7 +288,7 @@ class EmailOtpService:
             return current_user, claim, completed
 
         user, claim, completed = await self.config.database.transaction(complete)
-        challenge = {**challenge, **claim}
+        completed_challenge = {**challenge, **claim}
 
         await self._emit(
             {
@@ -315,7 +315,7 @@ class EmailOtpService:
             },
         )
 
-        return {"verified": True, "challenge": challenge, "user": user}, completed
+        return {"verified": True, "challenge": completed_challenge, "user": user}, completed
 
     async def complete_reset_password(
         self,

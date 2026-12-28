@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -12,6 +13,7 @@ from .test_two_factor import TEST_2FA_KEY, _generate_totp
 # Test support makes the workspace Python packages importable from the repo root.
 from authfn import (
     AuthFnConfig,
+    AuthFnHooks,
     ConfigError,
     EmailOtpPluginConfig,
     EmailOtpService,
@@ -97,6 +99,26 @@ def test_only_completion_plugins_require_transactions(database, monkeypatch, sta
     config.plugins = [plugin()]
     with pytest.raises(ConfigError, match=f"{method}.*transaction"):
         start(config)
+
+
+@pytest.mark.asyncio
+async def test_completion_refuses_transaction_without_conditional_writes(
+    database, otp_auth, monkeypatch
+):
+    auth, delivery = otp_auth
+    await _post(auth, "/auth/otp/send", email=EMAIL, purpose="verify-email")
+
+    async def transaction_without_conditional_writes(callback):
+        return await callback(SimpleNamespace())
+
+    monkeypatch.setattr(database, "transaction", transaction_without_conditional_writes)
+    refused = await _post(
+        auth, "/auth/otp/verify", email=EMAIL, purpose="verify-email",
+        code=delivery.codes[f"verify-email:{EMAIL}"],
+    )
+    assert refused.body["error"]["code"] == "AUTHFN_CONFIG_INVALID"
+    assert database.storage["otp_challenges"][0]["consumedAt"] is None
+    assert database.storage["users"][0]["emailVerifiedAt"] is None
 
 
 def _before_transaction(database, monkeypatch, change_user):
@@ -207,6 +229,38 @@ async def test_email_code_preserves_failed_attempt_when_completion_rolls_back(
     assert challenge["attemptCount"] == 1
     assert database.storage.get("sessions", []) == []
     assert (await _post(auth, path, email=EMAIL, purpose=purpose, code=code)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_email_sign_in_hooks_surround_the_database_transaction(database, otp_auth, monkeypatch):
+    auth, delivery = otp_auth
+    await _post(auth, "/auth/otp/send", email=EMAIL, purpose="sign-in")
+    events = []
+    transaction = database.transaction
+
+    async def before(_context, payload):
+        events.append("before")
+        assert database.storage.get("sessions", []) == []
+        return payload
+
+    async def after(_context, _session):
+        events.append("after")
+        assert len(database.storage["sessions"]) == 1
+
+    async def track_transaction(callback):
+        events.append("begin")
+        result = await transaction(callback)
+        events.append("commit")
+        return result
+
+    auth.config.hooks = AuthFnHooks(before_session_issue=before, after_session_issue=after)
+    monkeypatch.setattr(database, "transaction", track_transaction)
+    result = await _post(
+        auth, "/auth/otp/verify", email=EMAIL, purpose="sign-in",
+        code=delivery.codes[f"sign-in:{EMAIL}"],
+    )
+    assert result.status == 200, result.body
+    assert events == ["before", "begin", "commit", "after"]
 
 
 @pytest.mark.asyncio
