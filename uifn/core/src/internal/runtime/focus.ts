@@ -77,8 +77,8 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
       item?.focus?.();
       const replaced = () => item?.isConnected === false
         && (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body);
-      // In a browser `activeElement` is an element or null, so a missing item never equals it.
-      const owned = () => root?.activeElement === item || replaced();
+      // With no DOM focus to read, the headless request still owns its logical focus.
+      const owned = () => root?.activeElement === undefined || root.activeElement === item || replaced();
       return {
         key,
         taken: root?.activeElement === undefined || root.activeElement === item,
