@@ -6,8 +6,9 @@ import {
   COOKIE_REPLIES_EXHAUSTED,
   LATE_COOKIE_CALL,
   boundedTestError,
+  checkCookieArguments,
   decodeScriptArgument,
-  decodeScriptRequest,
+  decodeScriptResult,
   encodeScriptRequest,
   scriptErrorMessage,
   type CookieReply,
@@ -34,21 +35,27 @@ function isCookieUrl(value: unknown): boolean {
   return typeof value === "string" || value instanceof URL;
 }
 
+// The jar removes expired cookies before it parses the URL, so refuse an invalid one here.
+function isValidCookieUrl(value: unknown): boolean {
+  return isCookieUrl(value) && URL.canParse(String(value));
+}
+
 function validCookieArguments(method: keyof CookieJar, args: unknown[]): boolean {
   const [first, second, third] = args;
   switch (method) {
     case "get":
-      return args.length <= 2 && typeof first === "string" && (second === undefined || isCookieUrl(second));
-    case "delete":
-      // Only an omitted URL should allow deletion across domains and paths. The jar removes
-      // expired cookies before it parses the URL, so refuse an invalid one here.
       return args.length <= 2 && typeof first === "string" &&
-        (args.length === 1 || (isCookieUrl(second) && URL.canParse(String(second))));
+        // The jar treats empty text as an omitted URL.
+        (second === undefined || second === "" || isValidCookieUrl(second));
+    case "delete":
+      // Only an omitted URL should allow deletion across domains and paths.
+      return args.length <= 2 && typeof first === "string" &&
+        (args.length === 1 || isValidCookieUrl(second));
     case "set":
       return args.length <= 3 && typeof first === "string" && typeof second === "string" &&
         (third === undefined || isCookieUrl(third));
     case "getCookieHeader":
-      return args.length === 1 && isCookieUrl(first);
+      return args.length === 1 && isValidCookieUrl(first);
     case "storeFromResponse":
       if (args.length !== 2 || !isCookieUrl(first) || !Array.isArray(second)) return false;
       // The jar stores each header as it parses it, so validate the whole list first.
@@ -212,7 +219,8 @@ export async function runScriptWorker(
               if (call?.kind !== "cookie") throw new TypeError("Invalid collection cookie frame");
               if (!COOKIE_METHODS.has(call.method)) throw new TypeError("Unsupported collection cookie method");
               const args = call.args.map(decodeScriptArgument);
-              if (isTest && !validCookieArguments(call.method, args)) {
+              if (!isTest) checkCookieArguments(call.method, args);
+              else if (!validCookieArguments(call.method, args)) {
                 throw new TypeError(`Invalid arguments for collection cookie method ${call.method}`);
               }
               if (isTest && performance.now() >= deadline) {
@@ -291,8 +299,8 @@ export async function executeCollectionPreRequestScript(
     const input = { code, ...encodeScriptRequest(req), env, timeoutMs, deadline };
     const result = await runScriptWorker(workerThreads, entry, input, cookies);
 
-    // Decode first, so a refused URL leaves the caller's request and environment unchanged.
-    const request = decodeScriptRequest(result);
+    // Decode first, so a refused field leaves the caller's request and environment unchanged.
+    const request = decodeScriptResult(result);
     applyPropertyChanges(env, before.env, result.env);
     applyPropertyChanges(requestHeaders, before.requestHeaders, result.originalHeaders);
     if (request.headers === result.originalHeaders) request.headers = requestHeaders;
