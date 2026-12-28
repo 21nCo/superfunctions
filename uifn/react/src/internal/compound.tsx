@@ -375,7 +375,18 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
     }
     const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
     if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
-    return value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
+    const projected = value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
+    return this.definition.name === 'Switch' ? this.withoutSwitchNaming(part, projected, userProps) : projected;
+  }
+
+  /** UIF-300: until this adapter names the Switch control by its label, the label points at the control instead. */
+  private withoutSwitchNaming(part: string, projected: UIFnPartProps, userProps: AnyRecord): UIFnPartProps {
+    if (part === 'label') {
+      const control = this.getPartProps('control', undefined, {}).id;
+      return { ...projected, attributes: { for: control, ...projected.attributes } };
+    }
+    if (part !== 'control' || (userProps.aria as UIFnPartProps['aria'])?.labelledby != null) return projected;
+    return { ...projected, aria: { ...projected.aria, labelledby: undefined } };
   }
 
   registerElement(part: string, value: unknown, element: HTMLElement | null): void {
@@ -490,36 +501,6 @@ function renderComposed(
   return React.createElement(element, props, children);
 }
 
-/**
- * The accessible name written on the element a part is composed onto (the
- * `asChild` child or the `render` element), where the part's own props leave
- * it out. Core needs it to leave its generated `aria-labelledby` out.
- */
-function targetNameProps(userProps: AnyRecord, targetProps: AnyRecord): AnyRecord {
-  return Object.fromEntries(['aria-label', 'aria-labelledby']
-    .filter((name) => userProps[name] === undefined && targetProps[name] !== undefined)
-    .map((name) => [name, targetProps[name]]));
-}
-
-function preferRenderedSwitchName(node: React.ReactElement, fallback: string): React.ReactElement;
-function preferRenderedSwitchName(node: React.ReactNode, fallback: string): React.ReactNode;
-function preferRenderedSwitchName(node: React.ReactNode, fallback: string): React.ReactNode {
-  if (Array.isArray(node)) {
-    const children = node.map((child: React.ReactNode) => preferRenderedSwitchName(child, fallback));
-    return children.some((child, index) => child !== node[index]) ? children : node;
-  }
-  if (!React.isValidElement<AnyRecord>(node)) return node;
-  const props = node.props;
-  if (props['aria-labelledby'] === fallback
-    && typeof props['aria-label'] === 'string' && props['aria-label'].trim()) {
-    return React.cloneElement(node, { 'aria-labelledby': undefined });
-  }
-
-  const children = props.children as React.ReactNode;
-  const resolved = preferRenderedSwitchName(children, fallback);
-  return resolved === children ? node : React.cloneElement(node, undefined, resolved);
-}
-
 function renderReactDefaultPartContent(content: UIFnDefaultPartContent | undefined): React.ReactNode {
   if (content && typeof content === 'object' && content.kind === 'svg-path') {
     return <path d={content.d} fill="currentColor" />;
@@ -629,14 +610,7 @@ export function ReactPrimitivePart({
   if (many && value === undefined) {
     throw new TypeError(`${definition.name}.${part} requires a value prop.`);
   }
-  const composed = React.isValidElement<AnyRecord>(render)
-    ? render
-    : asChild && render == null && React.isValidElement<AnyRecord>(children) ? children : null;
-  const switchPart = definition.name === 'Switch';
-  const projectedProps = switchPart && part === 'control' && composed
-    ? { ...userProps, ...targetNameProps(userProps, composed.props) }
-    : userProps;
-  const coreProps = bridge.getPartProps(part, many ? value : undefined, projectedProps);
+  const coreProps = bridge.getPartProps(part, many ? value : undefined, userProps);
   if (forceMount) delete coreProps.hidden;
   const coreRef = coreProps.ref;
   delete coreProps.ref;
@@ -649,11 +623,6 @@ export function ReactPrimitivePart({
     bridge.registerElement(part, many ? value : undefined, node);
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
-  // Only native labels need the browser's click association. Keep any target the app supplied.
-  if (switchPart && part === 'label' && composed?.type === 'label'
-    && reactProps.htmlFor === undefined && composed.props.htmlFor === undefined) {
-    reactProps.htmlFor = bridge.getPartProps('control', undefined, {}).id;
-  }
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
   const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
     (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
@@ -662,20 +631,13 @@ export function ReactPrimitivePart({
     : undefined;
   const behaviorChildren = behavior?.use({ bridge, part, props: reactProps, defaultContent });
   const defaultChildren = children ?? behaviorChildren ?? renderReactDefaultPartContent(defaultContent);
-  let rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
+  const rendered = renderComposed(element, reactProps, { asChild, render, children: defaultChildren }, {
     state: bridge.getSnapshot().state,
     actions: bridge.getActions(),
     status: bridge.getStatus(),
     counters: bridge.getLifecycleCounters(),
     bridge,
   });
-  // A render callback can add a name after receiving the generated props.
-  const fallbackLabel = coreProps.aria?.labelledby;
-  if (switchPart && part === 'control' && typeof render === 'function'
-    && userProps['aria-labelledby'] == null && (userProps.aria as UIFnPartProps['aria'])?.labelledby == null
-    && typeof fallbackLabel === 'string' && React.isValidElement(rendered)) {
-    rendered = preferRenderedSwitchName(rendered, fallbackLabel);
-  }
   // These compounds have no Portal part. React must own their popup portal so
   // delegated events continue to reach the root after the popup opens.
   if (AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) && part === 'content' && positionerOwner === bridge && container != null) {

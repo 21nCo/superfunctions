@@ -334,7 +334,6 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private fieldControlId: string | null = null;
   private idReferenceChangePending = false;
   private nameCheckQueued = false;
-  private nameCheckAwaitsRefresh = false;
   private missingNameWarned = false;
 
   constructor(
@@ -568,10 +567,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.nameCheckQueued = true;
     globalThis.queueMicrotask(() => {
       this.nameCheckQueued = false;
-      if (this.idReferenceRefreshQueued) {
-        this.nameCheckAwaitsRefresh = true;
-        return;
-      }
+      if (this.idReferenceRefreshQueued) return;
       const element = this.destroyed ? null : this.getElement(part);
       if (!element?.isConnected) return;
       if (hasAccessibleName(element.getAttribute('aria-label'), element.getAttribute('aria-labelledby'))) return;
@@ -812,8 +808,6 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.idReferenceRefreshQueued = true;
     globalThis.queueMicrotask(() => {
       this.idReferenceRefreshQueued = false;
-      const nameCheckDue = this.nameCheckAwaitsRefresh;
-      this.nameCheckAwaitsRefresh = false;
       // Portal moves land in the ownership refresh queued before this one.
       this.idReferenceRoots = undefined;
       if (this.destroyed) return;
@@ -837,9 +831,10 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           }
         }
       }
-      // A re-projected part that is still unnamed schedules its own check.
+      // A re-projected part that is still unnamed schedules its own check. Without
+      // one, a part that mounted can still have taken the native label.
       if (changed) this.emit();
-      else if (nameCheckDue && this.definition.namedPart) this.scheduleNameCheck(this.definition.namedPart);
+      else if (this.definition.namedPart) this.scheduleNameCheck(this.definition.namedPart);
     });
   }
 

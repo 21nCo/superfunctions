@@ -2,8 +2,6 @@
 
 ## 0.0.47
 
-- `Switch.Control` references `Switch.Label` for its name; an explicit `aria-label` or `aria-labelledby` on the control, or on the element it is composed onto (`asChild` or a `render` element), wins.
-- A `Switch.Label` composed onto a native label activates the switch when clicked.
 - Update exact UIfn pins for the Switch accessible name fix.
 
 ## 0.0.46

@@ -94,6 +94,15 @@ describe('Switch.Control accessible name', () => {
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'UIFN_ACCESSIBLE_NAME_MISSING' }));
   });
 
+  it('warns when the hidden input mounts later and takes the wrapping label', async () => {
+    const view = await renderSwitch({ nativeLabelText: 'Notify me', withHiddenInput: false });
+    expectNoWarning();
+    await view.rerender({ withHiddenInput: true });
+    await settle();
+    expect(screen.getByRole('switch', { name: '' })).toBeTruthy();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('follows a label that mounts later and warns when it unmounts', async () => {
     const view = await renderSwitch({ label: 'after' });
     expectNoWarning();

@@ -1,6 +1,6 @@
-import { createSignal } from 'solid-js';
+import type { JSX } from 'solid-js';
 import { render } from 'solid-js/web';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Switch } from '../index.js';
 
 const disposers: Array<() => void> = [];
@@ -10,60 +10,50 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function renderSwitch(controlProps: Parameters<typeof Switch.Control>[0], withLabel = true) {
+function mount(tree: () => JSX.Element) {
   const host = document.createElement('div');
   document.body.append(host);
-  disposers.push(render(() => (
-    <Switch.Root>
-      <Switch.HiddenInput />
-      <Switch.Control {...controlProps} />
-      {withLabel ? <Switch.Label data-testid="label">Notify me</Switch.Label> : null}
-    </Switch.Root>
-  ), host));
+  disposers.push(render(tree, host));
   return {
     control: host.querySelector('[role="switch"]')!,
-    label: host.querySelector('[data-testid="label"]'),
+    label: host.querySelector<HTMLElement>('[data-testid="label"]')!,
   };
 }
 
-describe('Solid Switch.Control accessible name', () => {
-  it('is the text of the rendered Switch.Label', () => {
-    const { control, label } = renderSwitch({});
-    expect(label?.textContent).toBe('Notify me');
-    expect(control.getAttribute('aria-labelledby')).toBe(label?.id);
+// UIF-300 names the control by its label here; until then the generated reference stays out.
+describe('Solid Switch beside a rendered Switch.Label', () => {
+  it.each<[Parameters<typeof Switch.Control>[0], string | null, string | null]>([
+    [{}, null, null],
+    [{ 'aria-label': 'Email alerts' }, 'Email alerts', null],
+    [{ 'aria-labelledby': 'app-heading' }, null, 'app-heading'],
+  ])('gives the control only the name attributes the app writes (%j)', (controlProps, name, labelledby) => {
+    const { control, label } = mount(() => (
+      <Switch.Root>
+        <Switch.HiddenInput />
+        <Switch.Control {...controlProps} />
+        <Switch.Label data-testid="label">Notify me</Switch.Label>
+      </Switch.Root>
+    ));
+    expect(control.getAttribute('aria-label')).toBe(name);
+    expect(control.getAttribute('aria-labelledby')).toBe(labelledby);
+    expect(label.getAttribute('for')).toBe(control.id);
   });
 
-  it.each([true, false])('keeps an explicit aria-labelledby (Switch.Label: %s)', (withLabel) => {
-    const { control } = renderSwitch({ 'aria-labelledby': 'app-heading' }, withLabel);
-    expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
-  });
-
-  it.each([true, false])('is an explicit aria-label (Switch.Label: %s)', (withLabel) => {
-    const { control } = renderSwitch({ 'aria-label': 'Email alerts' }, withLabel);
-    expect(control.getAttribute('aria-label')).toBe('Email alerts');
-    expect(control.hasAttribute('aria-labelledby')).toBe(false);
-  });
-
-  it('uses the label only while a render callback supplies no explicit name', async () => {
-    const [name, setName] = createSignal<string | undefined>('Email alerts');
-    const [reference, setReference] = createSignal<string | undefined>();
-    const { control, label } = renderSwitch({
-      render: (api) => <span><button {...api.props()} aria-label={name()} aria-labelledby={reference()} /></span>,
-    });
+  it.each([
+    ['as', () => <Switch.Label as="label" data-testid="label">Notify me</Switch.Label>],
+    ['a render callback', () => <Switch.Label render={(api) => <label {...api.props()} data-testid="label">Notify me</label>} />],
+  ])('toggles once from a native label composed through %s', async (_composition, nativeLabel) => {
+    const onCheckedChange = vi.fn();
+    const { control, label } = mount(() => (
+      <Switch.Root as="div" onCheckedChange={onCheckedChange}>
+        <Switch.HiddenInput />
+        <Switch.Control />
+        {nativeLabel()}
+      </Switch.Root>
+    ));
+    label.click();
     await Promise.resolve();
-    expect(control.getAttribute('aria-label')).toBe('Email alerts');
-    expect(control.hasAttribute('aria-labelledby')).toBe(false);
-
-    setName(undefined);
-    await Promise.resolve();
-    expect(control.getAttribute('aria-labelledby')).toBe(label?.id);
-
-    setReference('app-heading');
-    await Promise.resolve();
-    expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
-
-    setReference(undefined);
-    await Promise.resolve();
-    expect(control.getAttribute('aria-labelledby')).toBe(label?.id);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    expect(onCheckedChange).toHaveBeenCalledTimes(1);
   });
 });
