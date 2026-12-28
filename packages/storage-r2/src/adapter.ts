@@ -265,7 +265,7 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
     async statObject({ key }) {
       assertValidKey(key);
       const object = await binding.head(key);
-      if (!object) throw createNotFoundError();
+      if (!object) throw createNotFoundError(undefined, key);
       return {
         key,
         size: object.size,
@@ -343,6 +343,8 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     readBody?: boolean;
     /** Also retry a 200 whose body is an S3 error document with a retryable code. Implies `readBody`. */
     inspectOkBody?: boolean;
+    /** One probe of the original object URL, without retries or redirects. */
+    singleAttempt?: boolean;
   }
 
   interface SendResult {
@@ -384,13 +386,13 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     const inspectOkBody = options.inspectOkBody ?? false;
     const readOkBody = inspectOkBody || (options.readBody ?? false);
     for (let attempt = 1; ; attempt += 1) {
-      const lastAttempt = attempt >= retry.maxAttempts;
+      const lastAttempt = options.singleAttempt || attempt >= retry.maxAttempts;
       // Sign each attempt so a retry after a long backoff carries a fresh date.
       const headers = await signRequest(credentials, scope, { method, url, headers: options.headers, payloadHash });
       let response: Response;
       let text: string | undefined;
       try {
-        response = await doFetch(url, { method, headers, body: options.body });
+        response = await doFetch(url, { method, headers, body: options.body, ...(options.singleAttempt && { redirect: 'error' }) });
         // Error documents and the results the adapter parses are small.
         if (readOkBody || !response.ok) text = await response.text();
       } catch (error) {
@@ -430,25 +432,50 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     return headers;
   }
 
+  async function probeMissingObject(url: string, key: string): Promise<Response> {
+    let result;
+    try {
+      result = await send('GET', url, { headers: { range: 'bytes=0-0' }, singleAttempt: true });
+      if (result.response.ok) await result.response.body?.cancel();
+    } catch {
+      throw createNotFoundError();
+    }
+    const { response, text = '' } = result;
+    if (response.ok) return response;
+    const reportedKey = xmlElement(text, 'Key');
+    const confirmed = response.status === 404 && xmlRootName(text) === 'Error' && xmlElement(text, 'Error') !== undefined &&
+      xmlElement(text, 'Code') === 'NoSuchKey' &&
+      (reportedKey === undefined || reportedKey === key);
+    throw createNotFoundError(undefined, confirmed ? key : undefined);
+  }
+
   return {
     name: 'r2',
     capabilities: { ...CAPABILITIES },
 
     async statObject(input: { key: string }): Promise<StorageObjectStat> {
-      const { response, text } = await send('HEAD', objectUrl(input.key));
-      if (response.status === 404) {
-        throw createNotFoundError();
-      }
+      const url = objectUrl(input.key);
+      const head = await send('HEAD', url);
+      const probed = head.response.status === 404;
+      const response = probed ? await probeMissingObject(url, input.key) : head.response;
       if (!response.ok) {
-        throw toError('HeadObject', response, text ?? '');
+        throw toError('HeadObject', response, head.text ?? '');
+      }
+      const length = response.headers.get('content-length');
+      const etag = response.headers.get('etag') ?? undefined;
+      let size = Number(length ?? 0);
+      if (probed) {
+        const range = /^bytes 0-0\/([1-9]\d*)$/.exec(response.headers.get('content-range') ?? '');
+        size = response.status === 206 ? Number(range?.[1]) : Number(etag && length !== null ? length : undefined);
+        if (!Number.isFinite(size)) throw createNotFoundError();
       }
       const lastModified = response.headers.get('last-modified');
       const lastModifiedDate = lastModified ? new Date(lastModified) : undefined;
       return {
         key: input.key,
-        size: Number(response.headers.get('content-length') ?? 0),
+        size,
         contentType: response.headers.get('content-type') ?? undefined,
-        etag: response.headers.get('etag') ?? undefined,
+        etag,
         lastModifiedAt:
           lastModifiedDate && !Number.isNaN(lastModifiedDate.getTime()) ? lastModifiedDate.toISOString() : undefined,
       };

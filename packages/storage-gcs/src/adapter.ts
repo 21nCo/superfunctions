@@ -49,7 +49,12 @@ export function createGCSStorageAdapter(config: GCSStorageConfig): StorageAdapte
         };
       } catch (err: unknown) {
         if (isNotFoundError(err, { numericCodes: [404] })) {
-          throw createNotFoundError();
+          // The JSON API uses reason `notFound` for both buckets and objects.
+          // Its structured object error identifies the resource in the message.
+          const { errors } = err as { errors?: Array<{ reason?: string; message?: string }> };
+          const confirmed = Array.isArray(errors) && errors.length === 1 && errors[0]?.reason === 'notFound' &&
+            errors[0].message === `No such object: ${bucketName}/${input.key}`;
+          throw createNotFoundError(undefined, confirmed ? input.key : undefined);
         }
         throw err;
       }

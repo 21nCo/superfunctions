@@ -4,8 +4,18 @@ export function createStorageError(message: string, code: string): Error & { cod
   return error;
 }
 
-export function createNotFoundError(message = 'Object not found'): Error & { code: string } {
-  return createStorageError(message, 'STORAGE_NOT_FOUND');
+export function createNotFoundError(message = 'Object not found', key?: string): Error & { code: string; Key?: string } {
+  const error = createStorageError(message, 'STORAGE_NOT_FOUND');
+  return key === undefined ? error : Object.assign(error, { Key: key });
+}
+
+/** Translate a confirmed storage miss from a delegated key to the caller's key. */
+export function remapNotFoundKey(error: unknown, delegatedKey: string, callerKey: string): unknown {
+  if (error instanceof Error && 'code' in error && error.code === 'STORAGE_NOT_FOUND' &&
+      'Key' in error && error.Key === delegatedKey) {
+    return createNotFoundError(error.message, callerKey);
+  }
+  return error;
 }
 
 export function createMultipartInvalidError(message = 'No parts provided'): Error & { code: string } {

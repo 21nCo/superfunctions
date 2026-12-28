@@ -111,7 +111,7 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
         const stats = await stat(filePath);
 
         if (!stats.isFile()) {
-          throw createNotFoundError();
+          throw createNotFoundError(undefined, input.key);
         }
 
         return {
@@ -121,7 +121,8 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
         };
       } catch (err: unknown) {
         if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
-          throw createNotFoundError();
+          const root = await stat(normalizedRoot).catch(() => undefined);
+          throw createNotFoundError(undefined, root?.isDirectory() ? input.key : undefined);
         }
         throw err;
       }

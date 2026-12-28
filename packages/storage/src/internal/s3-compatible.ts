@@ -7,6 +7,7 @@ import {
   HeadObjectCommand,
   PutObjectCommand,
   UploadPartCommand,
+  type GetObjectCommandOutput,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type {
@@ -53,6 +54,38 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     downloadNotFoundErrorNames = ['NoSuchKey'],
   } = config;
 
+  async function probeMissingObject(key: string): Promise<StorageObjectStat> {
+    const command = new GetObjectCommand({ Bucket: bucket, Key: key, Range: 'bytes=0-0' });
+    // This probe is a single read, even when the SDK would normally retry a failure.
+    command.middlewareStack.add((next) => next, {
+      name: 'retryMiddleware', step: 'finalizeRequest', priority: 'high', override: true,
+    });
+    let response: GetObjectCommandOutput;
+    try {
+      response = await client.send(command);
+      await response.Body?.transformToWebStream().cancel();
+    } catch (error) {
+      const miss = error as { name?: string; Key?: unknown; $metadata?: { httpStatusCode?: number } } | null;
+      const confirmed = miss?.$metadata?.httpStatusCode === 404 && miss.name === 'NoSuchKey' &&
+        (miss.Key === undefined || miss.Key === key);
+      throw createNotFoundError(undefined, confirmed ? key : undefined);
+    }
+    const contentRange = /^bytes 0-0\/([1-9]\d*)$/.exec(response.ContentRange ?? '');
+    // An endpoint may ignore Range and return the full object. Require its ETag
+    // in that case so a generic success page is not mistaken for the object.
+    const size = response.$metadata.httpStatusCode === 206
+      ? Number(contentRange?.[1])
+      : response.ETag ? response.ContentLength : undefined;
+    if (size === undefined || !Number.isFinite(size)) throw createNotFoundError();
+    return {
+      key,
+      size,
+      contentType: response.ContentType,
+      etag: response.ETag,
+      lastModifiedAt: response.LastModified?.toISOString(),
+    };
+  }
+
   return {
     name,
     capabilities,
@@ -74,7 +107,10 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
           lastModifiedAt: response.LastModified?.toISOString(),
         };
       } catch (err: unknown) {
-        if (isNotFoundError(err, { names: statNotFoundErrorNames, statusCode: 404 })) {
+        if (isNotFoundError(err, { statusCode: 404 })) {
+          return probeMissingObject(input.key);
+        }
+        if (isNotFoundError(err, { names: statNotFoundErrorNames })) {
           throw createNotFoundError();
         }
         throw err;

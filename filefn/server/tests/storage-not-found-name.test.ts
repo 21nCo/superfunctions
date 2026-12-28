@@ -1,0 +1,219 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRoutedStorageAdapter, runConformanceTests, type StorageAdapter } from '../../../packages/storage/src/index.js';
+import { remapNotFoundKey } from '../../../packages/storage/src/internal/errors.js';
+import { createAzureStorageAdapter } from '../../../packages/storage-azure/src/adapter.js';
+import { createGCSStorageAdapter } from '../../../packages/storage-gcs/src/adapter.js';
+import { createLocalStorageAdapter } from '../../../packages/storage-local/src/adapter.js';
+import { createMinIOStorageAdapter } from '../../../packages/storage-minio/src/adapter.js';
+import { createR2StorageAdapter, type R2Fetch, type R2StorageConfig } from '../../../packages/storage-r2/src/adapter.js';
+import { createS3StorageAdapter } from '../../../packages/storage-s3/src/adapter.js';
+import { isObjectAbsent } from '../src/storage-references.js';
+
+const bucket = 'test-bucket';
+const key = 'nested/test object.txt';
+const credentials = { accessKeyId: 'test-access-key', secretAccessKey: 'test-secret-key' };
+const r2Config = { ...credentials, bucket, accountId: 'test-account' } satisfies R2StorageConfig;
+const cleanup: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(cleanup.splice(0).map((close) => close()));
+});
+
+async function serve(reply: (request: IncomingMessage, response: ServerResponse) => void): Promise<string> {
+  const server = createServer(reply);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  cleanup.push(() => new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+async function expectMissing(result: Promise<unknown>, namedKey?: string): Promise<void> {
+  await expect(result).rejects.toMatchObject({ code: 'STORAGE_NOT_FOUND', message: 'Object not found' });
+  const answer = await result.catch((error: unknown) => error);
+  if (namedKey !== undefined) {
+    expect(answer).toHaveProperty('Key', namedKey);
+    expect(isObjectAbsent(answer, namedKey)).toBe(true);
+    expect(isObjectAbsent(answer, 'test-other-key')).toBe(false);
+  } else {
+    expect(answer).not.toHaveProperty('Key');
+    expect(isObjectAbsent(answer, key)).toBe(true);
+  }
+}
+
+const s3Adapters = [
+  ['S3', (endpoint: string) => createS3StorageAdapter({ ...credentials, bucket, endpoint, region: 'us-east-1', forcePathStyle: true })],
+  ['MinIO', (endpoint: string) => createMinIOStorageAdapter({ ...credentials, bucket, endpoint })],
+  ['R2 S3', (endpoint: string) => createR2StorageAdapter({ ...r2Config, endpoint, retry: { baseDelayMs: 0 } })],
+] as const;
+
+function s3Error(code: string, reportedKey?: string): string {
+  return `<Error><Code>${code}</Code>${reportedKey === undefined ? '' : `<Key>${reportedKey}</Key>`}</Error>`;
+}
+
+const s3Cases = [
+  { label: 'the requested object is missing', status: 404, body: s3Error('NoSuchKey', key), namedKey: key },
+  { label: 'the object-specific response omits Key', status: 404, body: s3Error('NoSuchKey'), namedKey: key },
+  { label: 'the response names another object', status: 404, body: s3Error('NoSuchKey', 'test-other-key') },
+  { label: 'the bucket is missing', status: 404, body: s3Error('NoSuchBucket') },
+  { label: 'the route is missing', status: 404, body: '' },
+  { label: 'the proxy returned an HTML page', status: 404, body: '<html><body><Code>NoSuchKey</Code></body></html>', type: 'text/html' },
+  { label: 'the proxy returned a success page', status: 200, body: '<html>wrong route</html>', type: 'text/html' },
+  { label: 'the range is unsatisfiable', status: 416, body: s3Error('InvalidRange') },
+  { label: 'the read fails', status: 503, body: s3Error('SlowDown') },
+];
+
+describe.each(s3Adapters)('%s stat', (_name, createAdapter) => {
+  it.each(s3Cases)('interprets the second response when $label', async ({ status, body, type, namedKey }) => {
+    const requests: Array<[string | undefined, string | undefined]> = [];
+    const endpoint = await serve((request, response) => {
+      requests.push([request.method, request.headers.range]);
+      if (request.method === 'HEAD') response.writeHead(404).end();
+      else response.writeHead(status, { 'content-type': type ?? 'application/xml', 'content-length': Buffer.byteLength(body) }).end(body);
+    });
+
+    await expectMissing(createAdapter(endpoint).statObject({ key }), namedKey);
+    expect(requests).toEqual([['HEAD', undefined], ['GET', 'bytes=0-0']]);
+  });
+
+  it.each([false, true])('returns full metadata if the object exists (HEAD missed: %s)', async (headMissed) => {
+    const requests: Array<[string | undefined, string | undefined]> = [];
+    const endpoint = await serve((request, response) => {
+      requests.push([request.method, request.headers.range]);
+      if (headMissed && request.method === 'HEAD') {
+        response.writeHead(404).end();
+        return;
+      }
+      const ranged = request.method === 'GET';
+      response.writeHead(ranged ? 206 : 200, {
+        'content-length': ranged ? '1' : '12',
+        ...(ranged && { 'content-range': 'bytes 0-0/12' }),
+        'content-type': 'text/plain',
+        etag: '"test-etag"',
+        'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT',
+      }).end(ranged ? 'x' : undefined);
+    });
+
+    await expect(createAdapter(endpoint).statObject({ key })).resolves.toEqual({
+      key, size: 12, contentType: 'text/plain', etag: '"test-etag"', lastModifiedAt: '2025-01-01T00:00:00.000Z',
+    });
+    expect(requests).toEqual(headMissed ? [['HEAD', undefined], ['GET', 'bytes=0-0']] : [['HEAD', undefined]]);
+  });
+});
+
+it('keeps an R2 miss unnamed if the second request loses its connection', async () => {
+  const methods: string[] = [];
+  const fetch: R2Fetch = async (_url, init) => {
+    methods.push(init.method!);
+    if (init.method === 'HEAD') return new Response(null, { status: 404 });
+    throw new TypeError('test connection failure');
+  };
+  await expectMissing(createR2StorageAdapter({ ...r2Config, fetch }).statObject({ key }));
+  expect(methods).toEqual(['HEAD', 'GET']);
+});
+
+it('names a missing R2 binding object and only calls head', async () => {
+  const head = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+    size: 12, httpEtag: '"test-etag"', uploaded: new Date('2025-01-01'),
+  });
+  const get = vi.fn();
+  const adapter = createR2StorageAdapter({
+    binding: { head, get, put: vi.fn(), delete: vi.fn(), createMultipartUpload: vi.fn() },
+  });
+  await expectMissing(adapter.statObject({ key }), key);
+  await expect(adapter.statObject({ key })).resolves.toMatchObject({ key, size: 12 });
+  expect(head.mock.calls).toEqual([[key], [key]]);
+  expect(get).not.toHaveBeenCalled();
+});
+
+it.each([
+  { message: `No such object: ${bucket}/${key}`, namedKey: key },
+  { message: `No such object: ${bucket}/test-other-key` },
+  { message: 'The specified bucket does not exist.' },
+  { message: undefined },
+])('maps GCS 404 with message $message', async ({ message, namedKey }) => {
+  let requests = 0;
+  const endpoint = await serve((_request, response) => {
+    requests += 1;
+    if (message === undefined) {
+      response.writeHead(404, { 'content-type': 'text/html' }).end('<html>wrong route</html>');
+      return;
+    }
+    response.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({
+      error: { code: 404, message, errors: [{ domain: 'global', reason: 'notFound', message }] },
+    }));
+  });
+  vi.stubEnv('STORAGE_EMULATOR_HOST', endpoint);
+  await expectMissing(createGCSStorageAdapter({ bucket }).statObject({ key }), namedKey);
+  expect(requests).toBe(1);
+});
+
+it.each([
+  { code: 'BlobNotFound', namedKey: key },
+  { code: 'ContainerNotFound' },
+  { code: undefined },
+])('maps Azure HEAD 404 with service code $code', async ({ code, namedKey }) => {
+  const methods: Array<string | undefined> = [];
+  const endpoint = await serve((request, response) => {
+    methods.push(request.method);
+    response.writeHead(404, code ? { 'x-ms-error-code': code } : {}).end();
+  });
+  const adapter = createAzureStorageAdapter({ endpoint, accountName: 'test-account', sasToken: 'sig=test-signature', containerName: bucket });
+  await expectMissing(adapter.statObject({ key }), namedKey);
+  expect(methods).toEqual(['HEAD']);
+});
+
+async function makeLocalRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'file-231-storage-'));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+it('names a missing local file only inside an existing root', async () => {
+  const root = await makeLocalRoot();
+  const adapter = createLocalStorageAdapter({ rootDir: root });
+  await writeFile(join(root, 'test-existing.txt'), 'ok');
+  await expect(adapter.statObject({ key: 'test-existing.txt' })).resolves.toMatchObject({ size: 2 });
+  await expectMissing(adapter.statObject({ key }), key);
+  await expectMissing(createLocalStorageAdapter({ rootDir: join(root, 'missing-root') }).statObject({ key }));
+  await expect(runConformanceTests(adapter, { missingObjectKey: key })).resolves.toMatchObject({
+    ok: true, passed: expect.arrayContaining(['statObject-missing-key']),
+  });
+  await expect(runConformanceTests(adapter, { missingObjectKey: 'test-existing.txt' })).resolves.toMatchObject({
+    ok: false, failed: ['statObject-missing-key'],
+  });
+});
+
+it('keeps the caller spelling through a router and a prefixing wrapper', async () => {
+  const local = createLocalStorageAdapter({ rootDir: await makeLocalRoot() });
+  const prefixed: StorageAdapter = {
+    ...local,
+    async statObject({ key }) {
+      const delegatedKey = `private-prefix/${key}`;
+      try {
+        return await local.statObject({ key: delegatedKey });
+      } catch (error) {
+        throw remapNotFoundKey(error, delegatedKey, key);
+      }
+    },
+  };
+  const storage = createRoutedStorageAdapter({ adapters: { direct: local, prefixed } });
+  await expectMissing(storage.statObject({ key }), key);
+  await expectMissing(storage.statObject({ key, target: 'prefixed' }), key);
+  await expect(storage.statObject({ key, target: 'wrong-route' })).rejects.toMatchObject({
+    code: 'FILEFN_STORAGE_TARGET_NOT_CONFIGURED',
+  });
+  const wrongRoute = await storage.statObject({ key, target: 'wrong-route' }).catch((error: unknown) => error);
+  expect(wrongRoute).not.toHaveProperty('Key');
+});
