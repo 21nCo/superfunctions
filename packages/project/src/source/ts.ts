@@ -17,6 +17,68 @@ export function parseSourceFile(fileName: string, content: string): ts.SourceFil
   return ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true);
 }
 
+/** Resolve bindings within this file without loading imports or TypeScript libraries. */
+export function sourceTypeChecker(sourceFile: ts.SourceFile): ts.TypeChecker {
+  const normalize = (name: string) => ts.sys.resolvePath(name).replaceAll('\\', '/');
+  const fileName = normalize(sourceFile.fileName);
+  const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  const canonical = host.getCanonicalFileName(fileName);
+  host.getSourceFile = name => host.getCanonicalFileName(normalize(name)) === canonical ? sourceFile : undefined;
+  return ts.createProgram([fileName], options, host).getTypeChecker();
+}
+
+/** Calls whose callee resolves to a named or namespace import or a CommonJS require. */
+export function findImportedCalls(sourceFile: ts.SourceFile): { specifier: string; name: string }[] {
+  const calls = findCalls(sourceFile);
+  if (calls.length === 0) return [];
+  const checker = sourceTypeChecker(sourceFile);
+
+  function requireSpecifier(value: ts.Node | undefined): string | undefined {
+    const node = value && unwrapExpression(value);
+    if (node && ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+      node.expression.text === 'require' && !checker.getSymbolAtLocation(node.expression)?.declarations?.length) {
+      const [specifier] = node.arguments;
+      if (specifier && ts.isStringLiteralLike(specifier)) return specifier.text;
+    }
+    return undefined;
+  }
+
+  return calls.flatMap(call => {
+    const callee = unwrapExpression(call.expression);
+    const binding = ts.isPropertyAccessExpression(callee) ? unwrapExpression(callee.expression) : callee;
+    if (!ts.isIdentifier(binding)) return [];
+    const declaration = checker.getSymbolAtLocation(binding)?.declarations?.[0];
+    if (declaration && ts.isImportSpecifier(declaration) && callee === binding) {
+      const { parent: clause } = declaration.parent;
+      const { moduleSpecifier } = clause.parent;
+      if (!clause.isTypeOnly && !declaration.isTypeOnly && ts.isStringLiteralLike(moduleSpecifier)) {
+        return [{ specifier: moduleSpecifier.text, name: (declaration.propertyName ?? declaration.name).text }];
+      }
+    }
+    if (declaration && ts.isNamespaceImport(declaration) && ts.isPropertyAccessExpression(callee)) {
+      const { moduleSpecifier } = declaration.parent.parent;
+      if (!declaration.parent.isTypeOnly && ts.isStringLiteralLike(moduleSpecifier)) {
+        return [{ specifier: moduleSpecifier.text, name: callee.name.text }];
+      }
+    }
+    if (declaration && ts.isBindingElement(declaration) && !declaration.dotDotDotToken &&
+      callee === binding && ts.isObjectBindingPattern(declaration.parent) &&
+      ts.isVariableDeclaration(declaration.parent.parent)) {
+      const property = declaration.propertyName ?? declaration.name;
+      const specifier = requireSpecifier(declaration.parent.parent.initializer);
+      if (specifier && (ts.isIdentifier(property) || ts.isStringLiteralLike(property))) {
+        return [{ specifier, name: property.text }];
+      }
+    }
+    if (declaration && ts.isVariableDeclaration(declaration) && ts.isPropertyAccessExpression(callee)) {
+      const specifier = requireSpecifier(declaration.initializer);
+      if (specifier) return [{ specifier, name: callee.name.text }];
+    }
+    return [];
+  });
+}
+
 /** Calls in source order, optionally only those whose callee text matches. */
 export function findCalls(
   sourceFile: ts.SourceFile,

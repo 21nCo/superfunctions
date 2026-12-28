@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +35,7 @@ it('loads the account-settings golden fixture and finds its library call without
   });
   expect(project.adoption).toEqual({
     db: { sources: ['adapter'] },
-    '@superfunctions/golden-profile': { sources: ['libraries'] },
+    'golden-profile': { sources: ['libraries'] },
   });
   expect(project.scopes.map(scope => scope.cwd)).toEqual([cwd]);
   expect(project.workspaces).toEqual({ directories: [], patterns: [], catalogs: {} });
@@ -57,10 +57,10 @@ it('keeps the configs and adoption of the golden monorepo members scoped to thei
   expect(project.scopes.map(scope => [scope.cwd, scope.configPath, scope.adoption])).toEqual([
     [cwd, null, {}],
     [web, join(web, 'superfunctions.config.json'), {
-      db: { sources: ['adapter'] }, '@superfunctions/golden-profile': { sources: ['libraries'] },
+      db: { sources: ['adapter'] }, 'golden-profile': { sources: ['libraries'] },
     }],
     [worker, join(worker, 'superfunctions.config.json'), {
-      db: { sources: ['adapter'] }, '@superfunctions/golden-profile': { sources: ['libraries'] },
+      db: { sources: ['adapter'] }, 'golden-profile': { sources: ['libraries'] },
     }],
   ]);
 });
@@ -71,7 +71,10 @@ it('uses dependency metadata before the built-in map and classifies specs withou
       'example-library': '1.0.0',
       'legacy-library': '1.0.0',
       'named-library': '1.0.0',
+      'structured-library': '1.0.0',
       '@filefn/client': '^1.0.0',
+      '@iconfn/core': '^1.0.0',
+      '@uifn/core': '^1.0.0',
       '@superfunctions/storage-s3': 'file:./storage.tgz',
       'ui-alias': 'npm:@uifn/core@^1.0.0',
       authfn: '^1.0.0',
@@ -81,6 +84,8 @@ it('uses dependency metadata before the built-in map and classifies specs withou
   await write('node_modules/example-library/package.json', { superfunctions: { fn: 'webhooks' } });
   await write('node_modules/legacy-library/package.json', { superfunctions: { namespace: 'queue', libraryNames: ['other'] } });
   await write('node_modules/named-library/package.json', { superfunctions: { libraryNames: ['middleware'] } });
+  await write('node_modules/structured-library/package.json', { superfunctions: { fn: { name: 'tasks' } } });
+  await write('node_modules/@uifn/core/package.json', { superfunctions: { lint: {} } });
   await write('node_modules/authfn/package.json', { superfunctions: { fn: 'custom-auth' } });
   const project = await loadProject({ cwd });
 
@@ -89,28 +94,35 @@ it('uses dependency metadata before the built-in map and classifies specs withou
     webhooks: { sources: ['dependency'] },
     queue: { sources: ['dependency'] },
     middleware: { sources: ['dependency'] },
+    tasks: { sources: ['dependency'] },
     filefn: { sources: ['dependency'] },
+    iconfn: { sources: ['dependency'] },
     uifn: { sources: ['dependency'] },
     'custom-auth': { sources: ['dependency'] },
   });
   expect(project.dependencies.map(({ name, source }) => [name, source.kind])).toEqual([
-    ['example-library', 'npm'], ['legacy-library', 'npm'], ['named-library', 'npm'],
-    ['@filefn/client', 'npm'], ['@superfunctions/storage-s3', 'local'],
+    ['example-library', 'npm'], ['legacy-library', 'npm'], ['named-library', 'npm'], ['structured-library', 'npm'],
+    ['@filefn/client', 'npm'], ['@iconfn/core', 'npm'], ['@uifn/core', 'npm'], ['@superfunctions/storage-s3', 'local'],
     ['ui-alias', 'alias'], ['authfn', 'npm'], ['unknownfn', 'npm'],
   ]);
 });
 
-it('records each source once and ignores strings and comments that look like initializer calls', async () => {
+it('matches aliased imports and ignores shadowed and unrelated calls', async () => {
   await write('package.json', { dependencies: { authfn: '^1.0.0' } });
   await write('superfunctions.config.json', {
     libraries: ['src/server.ts', 'src/missing.ts'],
     lint: { adopt: ['authfn'] },
   });
   await write('src/server.ts', `
+    import { authfn as makeAuth } from 'authfn';
+    import { searchFn } from '@searchfn/client';
     // sendFn();
     const text = "plugFn()";
-    authfn();
-    authfn({});
+    const sendFn = () => null;
+    sendFn();
+    function run(searchFn: () => void) { searchFn(); }
+    makeAuth();
+    makeAuth({});
   `);
 
   expect((await loadProject({ cwd })).adoption).toEqual({
@@ -143,12 +155,62 @@ it('loads .mts configs with jiti and uses the project walker for opted-in discov
     const patterns: string[] = ['app/**/*.ts'];
     export default { autoDiscover: { patterns, exclude: ['**/*.test.ts'] } };
   `);
-  await write('app/start.ts', 'sendFn({});');
-  await write('app/start.test.ts', 'uiFn({});');
+  await write('app/start.ts', "import * as mail from 'sendfn'; mail.sendfn({});");
+  await write('app/start.test.ts', "import { uiFn } from '@uifn/core'; uiFn({});");
+  await write('app/large.ts', '');
+  await truncate(join(cwd, 'app/large.ts'), 5 * 1024 * 1024 + 1);
 
   const project = await loadProject({ cwd });
   expect(project.configPath).toBe(join(cwd, 'superfunctions.config.mts'));
   expect(project.adoption).toEqual({ sendfn: { sources: ['libraries'] } });
+});
+
+it('unwraps CommonJS config and uses its explicit libraries in preference to discovery', async () => {
+  await write('superfunctions.config.cjs', `module.exports = { config: {
+    adapter: {},
+    libraries: ['src/selected.ts', 'src/send.cjs'],
+    autoDiscover: true,
+  } };`);
+  await write('node_modules/@filefn/server/package.json', { superfunctions: { initFunction: 'createFileFn' } });
+  await write('src/selected.ts', `
+    import { filefn } from '@filefn/server';
+    import { datafn } from '@datafn/server';
+    filefn();
+    datafn({});
+  `);
+  await write('src/send.cjs', `
+    const { createSendFn: makeSender } = require('sendfn');
+    makeSender({});
+  `);
+  await write('src/extra.ts', "import { authfn } from 'authfn'; authfn({});");
+
+  const project = await loadProject({ cwd });
+  expect(project.config).toEqual({ adapter: {}, libraries: ['src/selected.ts', 'src/send.cjs'], autoDiscover: true });
+  expect(project.adoption).toEqual({
+    db: { sources: ['adapter'] },
+    filefn: { sources: ['libraries'] },
+    datafn: { sources: ['libraries'] },
+    sendfn: { sources: ['libraries'] },
+  });
+});
+
+it('ignores a discovered JSON config that points outside the inspected project', async () => {
+  await write('project/package.json', {});
+  await write('outside.json', { adapter: {} });
+  await symlink(join(cwd, 'outside.json'), join(cwd, 'project/superfunctions.config.json'));
+
+  const project = await loadProject({ cwd: join(cwd, 'project') });
+  expect(project.config).toBeNull();
+  expect(project.adoption).toEqual({});
+});
+
+it('reads a manifest with a byte order mark and tolerates empty Yarn members', async () => {
+  await write('package.json', '\uFEFF{"packageManager":"yarn@4.0.0","workspaces":["apps/*"],"dependencies":{"authfn":"^1.0.0"}}');
+  await write('apps/web/package.json', '');
+
+  const project = await loadProject({ cwd });
+  expect(project.dependencies.map(({ name }) => name)).toEqual(['authfn']);
+  expect(project.scopes[1]).toMatchObject({ cwd: join(cwd, 'apps/web'), dependencies: [] });
 });
 
 it('classifies member declarations using the workspace catalog and reads the local-worktree lock', async () => {

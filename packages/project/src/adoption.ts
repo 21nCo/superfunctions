@@ -11,12 +11,13 @@ const knownFns = new Set([
   'authfn', 'datafn', 'mcpfn', 'mdfn', 'sendfn', 'billfn', 'filefn', 'searchfn',
   'logfn', 'secfn', 'apifn', 'extfn', 'flowfn', 'mailfn', 'langfn', 'cachefn', 'catchfn',
   'watchfn', 'recfn', 'memoryfn', 'uifn', 'devfn', 'testfn', 'botfn', 'hostfn', 'clifn',
-  'cmsfn', 'docsfn', 'probefn', 'userfn', 'plugfn', 'reviewfn',
+  'cmsfn', 'docsfn', 'probefn', 'userfn', 'plugfn', 'reviewfn', 'iconfn',
 ]);
-const knownInits = {
-  authfn: 'authfn', dataFn: 'datafn', createFileFn: 'filefn', searchFn: 'searchfn',
-  createSecFnServer: 'secfn', sendFn: 'sendfn', uiFn: 'uifn', plugFn: 'plugfn', hostFn: 'hostfn',
-};
+const knownInits = new Map(Object.entries({
+  authfn: ['authfn'], datafn: ['dataFn', 'datafn'], filefn: ['createFileFn', 'filefn'],
+  searchfn: ['searchFn'], secfn: ['createSecFnServer'], sendfn: ['sendFn', 'sendfn', 'createSendFn'],
+  uifn: ['uiFn'], plugfn: ['plugFn'], hostfn: ['hostFn'], iconfn: ['iconFn'],
+}));
 const packageName = /^(?:@[\w~-][\w.~\-]*\/)?[\w~-][\w.~\-]*$/;
 
 function builtInFn(name: string): string | undefined {
@@ -69,10 +70,12 @@ function nonemptyString(value: unknown): string | undefined {
 export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdoptionOptions): Promise<AdoptionInference> {
   const cfg = record(config);
   const adoption = new Map<string, AdoptionEntry>();
-  const inits = new Map(Object.entries(knownInits));
   const nodeModules = findNodeModulesPaths(cwd);
   const manifests = new Map<string, Awaited<ReturnType<typeof installedField>>>();
-  const targets = new Map<string, string>();
+  const targets = new Map(dependencies.map(({ name, source }) => {
+    const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
+    return [name, spec.kind === 'alias' ? spec.packageName : name];
+  }));
 
   async function installedField(name: string) {
     if (!packageName.test(name)) return undefined;
@@ -90,16 +93,16 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
     return undefined;
   }
 
-  async function register(name: string, registry: Map<string, string>) {
+  async function describePackage(name: string) {
     const target = targets.get(name) ?? name;
     if (!manifests.has(name)) manifests.set(name, await installedField(name));
     const field = manifests.get(name);
+    const builtIn = builtInFn(target);
     const fn = field
-      ? nonemptyString(field.fn) ?? nonemptyString(field.namespace)
-        ?? strings(field.libraryNames).map(nonemptyString).find(Boolean) ?? target
-      : builtInFn(target);
-    if (fn && typeof field?.initFunction === 'string') registry.set(field.initFunction, fn);
-    return fn;
+      ? nonemptyString(field.fn) ?? nonemptyString(record(field.fn)?.name) ?? nonemptyString(field.namespace)
+        ?? strings(field.libraryNames).map(nonemptyString).find(Boolean) ?? builtIn ?? target
+      : builtIn;
+    return { fn, builtIn, initFunction: field?.initFunction };
   }
 
   function add(fn: string, source: AdoptionSource) {
@@ -110,11 +113,8 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
   }
 
   if (record(cfg?.adapter)) add('db', 'adapter');
-  for (const dependency of dependencies) {
-    const spec = dependency.source.kind === 'catalog' && dependency.source.resolvedSpec
-      ? classifySpec(dependency.source.resolvedSpec) : dependency.source;
-    targets.set(dependency.name, spec.kind === 'alias' ? spec.packageName : dependency.name);
-    const fn = await register(dependency.name, inits);
+  for (const name of targets.keys()) {
+    const { fn } = await describePackage(name);
     if (fn) add(fn, 'dependency');
   }
 
@@ -122,23 +122,21 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
   const autoDiscover = record(cfg?.autoDiscover);
   const parser = libraries.length || autoDiscover || cfg?.autoDiscover === true ? await loadSource() : undefined;
   if (parser?.status === 'loaded') {
-    const { findCalls, findImports, parseSourceFile } = parser.source;
-    const discovered = autoDiscover || cfg?.autoDiscover === true ? await walkFiles(cwd, {
+    const { findImportedCalls, parseSourceFile } = parser.source;
+    const selected = libraries.length || !(autoDiscover || cfg?.autoDiscover === true) ? libraries : await walkFiles(cwd, {
       patterns: Array.isArray(autoDiscover?.patterns) ? strings(autoDiscover.patterns) : undefined,
       exclude: Array.isArray(autoDiscover?.exclude) ? strings(autoDiscover.exclude) : undefined,
-    }) : [];
-    for (const library of new Set([...libraries, ...discovered])) {
-      const text = await readMetadataFile(library);
+    });
+    for (const library of new Set(selected)) {
+      const text = await readMetadataFile(library).catch(() => undefined);
       if (text === undefined) continue;
-      const source = parseSourceFile(library, text);
-      const fileInits = new Map(inits);
-      for (const { specifier } of findImports(source)) {
-        const name = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
-        if (packageName.test(name)) await register(name, fileInits);
-      }
-      for (const call of findCalls(source, name => fileInits.has(name))) {
-        const fn = fileInits.get(call.expression.getText(source));
-        if (fn) add(fn, 'libraries');
+      for (const { specifier, name } of findImportedCalls(parseSourceFile(library, text))) {
+        const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+        if (!packageName.test(pkg)) continue;
+        const { fn, builtIn, initFunction } = await describePackage(pkg);
+        if (fn && (name === initFunction || (builtIn && knownInits.get(builtIn)?.includes(name)))) {
+          add(fn, 'libraries');
+        }
       }
     }
   }

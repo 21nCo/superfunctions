@@ -14,6 +14,7 @@ npm install @superfunctions/project
 | `typescript` 5.5 or later, below 7 | `parseInitCalls` and `loadSource` |
 
 TypeScript 7 can be installed next to this package, but it has no compiler API to parse with. The rest of the package works with it.
+The `loadConfigModule` loader also uses `jiti` for `.mts` files.
 
 ## Config
 
@@ -21,13 +22,21 @@ TypeScript 7 can be installed next to this package, but it has no compiler API t
 import { findConfig, loadConfigModule } from "@superfunctions/project";
 
 const { configPath, nested } = await findConfig(process.cwd());
-if (configPath?.endsWith(".mts")) throw new Error(`Rename ${configPath} to .ts: .mts configs cannot be loaded yet`);
 const config = configPath && (await loadConfigModule(configPath)).value;
 ```
 
 - `findConfig(cwd)` looks for `superfunctions.config` with the extensions `ts`, `mts`, `mjs`, `js`, `cjs` and `json`, in that order. `configPath` is the one in `cwd`, or `null`. `nested` has one path for each directory below it that has a config, skipping `node_modules`, `dist` and `build`.
-- `loadConfigModule(path, options)` loads `.ts`, `.js`, `.mjs`, `.cjs` and `.json`. It rejects `.mts`, which `findConfig` can return, so check for it first.
+- `loadConfigModule(path, options)` loads `.ts`, `.mts`, `.js`, `.mjs`, `.cjs` and `.json`.
 - `loadConfig(path)` is the loader of the CLI's schema commands. It rejects `.ts`, and returns `null` when the file does not exist.
+
+Use `loadProject` to read a project and its workspace members together. It returns the config, per-package scopes, adoption sources, classified dependencies, workspace catalogs and a project file walker. Pass a directory whose JavaScript and TypeScript configs you trust.
+
+```ts
+import { loadProject } from "@superfunctions/project";
+
+const project = await loadProject({ cwd: process.cwd() });
+console.log(project.scopes.map(({ cwd, adoption }) => ({ cwd, adoption })));
+```
 
 ## Libraries
 
