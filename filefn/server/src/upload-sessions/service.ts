@@ -4012,10 +4012,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             }
             const unused = savedAfterDelete.get(session);
             if (!publication || !unused) continue;
-            // A reference can protect a copy in another bucket. Retire only
-            // the keys storage confirmed removed or absent in the saved bucket.
+            // A reference can protect a copy in another bucket, so only
+            // remove keys storage confirmed absent from the saved bucket.
             const removedKeys = new Set<string>();
             await deleteUnreferenced(session, unused, { target: undefined, use }, { removedKeys });
+            const buckets = session.completionStitchBuckets;
+            if (buckets?.plain && !removedKeys.has(session.storageKey) && unused.some(({ key }) => key === session.storageKey)) {
+                // unusedStitches uses this retake to link the bucket snapshot
+                // to the publication while the plain stitch still needs it.
+                removedKeys.delete(stitchKey(session.storageKey, buckets.nonce));
+            }
             if (removedKeys.size === 0) continue;
             await db.updateMany({
                 model: 'uploadSessions', namespace,

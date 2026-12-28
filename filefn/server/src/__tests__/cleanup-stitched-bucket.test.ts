@@ -734,7 +734,10 @@ describe('cleanup of proxy stitches across buckets', () => {
       expect(await app.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
       expect(await objects(firstBucket)).toContain(key);
       expect(await objects(retryBucket)).not.toContain(unusedRetry);
-      expect(await readSession()).toMatchObject({ completionClaim: 'file-deleted', completionPublication: { unusedKeys: [key] } });
+      expect(await readSession()).toMatchObject({
+        completionClaim: 'file-deleted',
+        completionPublication: { unusedKeys: expect.arrayContaining([key, unusedRetry]) },
+      });
       await database.update({ ...query, data: { storageKey: version.storageKey } });
     }
 
