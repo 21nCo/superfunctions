@@ -13,7 +13,9 @@ export interface KnownHost {
   key: Buffer;
   fingerprint: string;
   verifiable: boolean;
+  unreadable: boolean;
   revoked: boolean;
+  authority: boolean;
   /** The line can cover other names too: a pattern such as *.example.com, or a list */
   shared: boolean;
 }
@@ -56,6 +58,36 @@ export function knownHostLine(name: string, key: Buffer): string {
   return `${name} ${keyType(key)} ${key.toString('base64')}`;
 }
 
+function lookup(snapshot: string, name: string, printFingerprint: boolean): Map<number, string> {
+  const options = printFingerprint ? ['-l', '-E', 'sha256'] : [];
+  const result = spawnSync('ssh-keygen', ['-F', name, ...options, '-f', snapshot], {
+    encoding: 'utf-8',
+    env: { ...process.env, LC_ALL: 'C' },
+    timeout: 5_000,
+  });
+  if (result.error && (result.error as NodeJS.ErrnoException).code === 'ENOENT') {
+    throw new Error('OpenSSH ssh-keygen is required to read known_hosts. Install OpenSSH and try again.');
+  }
+  if (!result.error && result.status === 1 && !result.stderr && !result.stdout) return new Map();
+  if (result.error || result.status !== 0 || result.stderr) {
+    throw new Error('OpenSSH could not read the server pins. Nothing was sent.');
+  }
+
+  const output = result.stdout.trimEnd().split('\n');
+  const heading = '# Host ' + name + ' found: line ';
+  const matches = new Map<number, string>();
+  for (let index = 0; index < output.length; index += 2) {
+    const header = output[index];
+    const line = Number(header.startsWith(heading) && header.slice(heading.length).match(/^\d+(?= |$)/)?.[0]);
+    const row = output[index + 1];
+    if (!Number.isSafeInteger(line) || line < 1 || !row || matches.has(line)) {
+      throw new Error('OpenSSH returned an unreadable server pin. Nothing was sent.');
+    }
+    matches.set(line, row);
+  }
+  return matches;
+}
+
 /** OpenSSH matches the host field and parses the public key before reporting its fingerprint. */
 export function findKnownHosts(text: string | Buffer, name: string, file?: string): KnownHost[] {
   const directory = mkdtempSync(join(tmpdir(), 'hostfn-known-hosts-'));
@@ -63,39 +95,47 @@ export function findKnownHosts(text: string | Buffer, name: string, file?: strin
   try {
     // OpenSSH and the line-number lookup must see the same private snapshot.
     writeFileSync(snapshot, text, { mode: 0o600 });
-    const lookup = spawnSync('ssh-keygen', ['-F', name, '-l', '-E', 'sha256', '-f', snapshot], {
-      encoding: 'utf-8',
-      env: { ...process.env, LC_ALL: 'C' },
-      timeout: 5_000,
+    const source = text.toString().split('\n').map(raw => raw.match(/^[ \t]*(?:(@\S+)[ \t]+)?(\S+)[ \t]+(\S+)[ \t]+(\S+)/));
+    const verified = lookup(snapshot, name, true);
+    // The raw lookup recognizes known key types even when the key blob is malformed.
+    // Match the remaining host fields with OpenSSH using a placeholder it recognizes.
+    const candidates = source.map((fields, index) => {
+      if (!fields || verified.has(index + 1)) return '';
+      const [, marker, patterns, type, encoded] = fields;
+      const key = Buffer.from(encoded, 'base64');
+      if (key.toString('base64') !== encoded || keyType(key) !== type || key.length <= 4 + type.length) return '';
+      return `${marker ? marker + ' ' : ''}${patterns} ssh-ed25519 unused`;
     });
-    if (lookup.error && (lookup.error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error('OpenSSH ssh-keygen is required to read known_hosts. Install OpenSSH and try again.');
-    }
-    if (!lookup.error && lookup.status === 1 && !lookup.stderr && !lookup.stdout) return [];
-    if (lookup.error || lookup.status !== 0 || lookup.stderr) {
-      throw new Error('OpenSSH could not read the server pins. Nothing was sent.');
+    const unreadable = new Set<number>();
+    if (candidates.some(Boolean)) {
+      const names = join(directory, 'host_fields');
+      writeFileSync(names, candidates.join('\n'), { mode: 0o600 });
+      const matchedNames = lookup(names, name, false);
+      if (matchedNames.size > 0) {
+        const recognized = lookup(snapshot, name, false);
+        for (const line of matchedNames.keys()) {
+          if (!recognized.has(line)) unreadable.add(line);
+        }
+      }
     }
 
-    const source = text.toString().split('\n');
-    const output = lookup.stdout.trimEnd().split('\n');
-    const heading = '# Host ' + name + ' found: line ';
     const found: KnownHost[] = [];
-    for (let index = 0; index < output.length; index += 2) {
-      const header = output[index];
-      const line = Number(header.startsWith(heading) && header.slice(heading.length).match(/^\d+/)?.[0]);
-      const digest = output[index + 1]?.slice(name.length + 1).split(' ')[1];
-      const fields = source[line - 1]?.trimStart().split(/[ \t]+/);
-      const marker = fields?.[0].startsWith('@') ? fields.shift() : undefined;
-      const [patterns, type, encoded] = fields ?? [];
-      if (!encoded || !output[index + 1]?.startsWith(name + ' ') || !digest?.match(/^SHA256:[A-Za-z0-9+/]{43}$/)) {
+    for (const line of [...verified.keys(), ...unreadable]) {
+      const [, marker, patterns, type, encoded] = source[line - 1] ?? [];
+      const cannotRead = unreadable.has(line);
+      // The exact heading identifies the host. OpenSSH can escape its name on the fingerprint row.
+      const digest = verified.get(line)?.split(' ')[2];
+      if (!encoded || (!cannotRead && !digest?.match(/^SHA256:[A-Za-z0-9+/]{43}$/))) {
         throw new Error('OpenSSH returned an unreadable server pin. Nothing was sent.');
       }
       const key = Buffer.from(encoded, 'base64');
       found.push({
-        file, line, key, fingerprint: digest,
+        file, line, key, fingerprint: digest ?? fingerprint(key),
         // An authority can identify a certificate but is never itself a host pin.
         verifiable: marker !== '@cert-authority' && keyType(key) === type && fingerprint(key) === digest,
+        unreadable: cannotRead,
         revoked: marker === '@revoked',
+        authority: marker === '@cert-authority',
         shared: /[*?,]/.test(patterns),
       });
     }

@@ -211,7 +211,7 @@ export async function serverSetupCommand(
     Logger.error(error instanceof Error ? error.message : String(error));
     Logger.br();
     Logger.info('Setup script saved at: ' + scriptPath);
-    if (!(error instanceof ServerIdentityError)) {
+    if (ssh && !(error instanceof ServerIdentityError)) {
       Logger.info('You can try running it manually:');
       Logger.command(`${manual.scp} ${quotedScriptPath} ${manual.to}:~/hostfn-setup.sh`);
       Logger.command(`${manual.ssh} 'bash ~/hostfn-setup.sh'`);

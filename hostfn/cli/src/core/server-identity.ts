@@ -17,6 +17,15 @@ export const KNOWN_HOSTS_SETTING = 'HOSTFN_KNOWN_HOSTS';
 /** The server could not be shown to be the right one. Nothing was sent to it. */
 export class ServerIdentityError extends Error {}
 
+function readIdentity<T>(operation: () => T): T {
+  try {
+    return operation();
+  } catch (cause) {
+    if (cause instanceof ServerIdentityError) throw cause;
+    throw new ServerIdentityError(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export interface IdentityOptions {
   /** Automatic run: never ask, and take the identity from the setting */
   ci?: boolean;
@@ -81,7 +90,8 @@ export class ServerIdentity {
     this.fromSetting = Boolean(setting);
 
     if (setting) {
-      this.known = findKnownHosts(setting, this.name);
+      this.known = readIdentity(() => findKnownHosts(setting, this.name));
+      this.checkUnreadable();
       if (!this.known.some(entry => !entry.revoked)) {
         throw new ServerIdentityError(
           `${KNOWN_HOSTS_SETTING} has no entry for ${this.name}. Nothing was sent.\n${this.howToSet()}`
@@ -93,7 +103,8 @@ export class ServerIdentity {
         `Automatic runs (--ci, CI, or no terminal) take the server's identity from this setting.\n${this.howToSet()}`
       );
     } else {
-      this.known = readKnownHosts(this.name);
+      this.known = readIdentity(() => readKnownHosts(this.name));
+      this.checkUnreadable();
     }
   }
 
@@ -119,11 +130,13 @@ export class ServerIdentity {
   proved(): void {
     const key = this.approved;
     if (!key) return;
-    rememberKnownHost(this.name, key, known => {
+    readIdentity(() => rememberKnownHost(this.name, key, known => {
       this.known = known;
+      this.checkUnreadable();
       this.checkRevocation(key);
       const active = known.filter(entry => !entry.revoked);
-      const conflicting = active.filter(entry => !entry.verifiable || !entry.key.equals(key));
+      const authorities = active.filter(entry => entry.authority);
+      const conflicting = active.filter(entry => !entry.authority && (!entry.verifiable || !entry.key.equals(key)));
       if (conflicting.length > 0) {
         throw new ServerIdentityError(
           `The identity recorded for ${this.name} has changed during confirmation. Nothing was sent.\n` +
@@ -132,8 +145,9 @@ export class ServerIdentity {
           'Review the known_hosts entries before trying again.'
         );
       }
+      if (authorities.length > 0) throw this.authorityError(authorities);
       return active.length === 0;
-    });
+    }));
     this.approved = undefined;
   }
 
@@ -173,6 +187,27 @@ export class ServerIdentity {
     }
   }
 
+  private location(entry: KnownHost): string {
+    return `${entry.file ?? KNOWN_HOSTS_SETTING}, line ${entry.line}`;
+  }
+
+  private checkUnreadable(): void {
+    const entry = this.known.find(pin => pin.unreadable && !pin.authority);
+    if (!entry) return;
+    const kind = entry.revoked ? 'revoked key' : 'pin';
+    throw new ServerIdentityError(
+      `Cannot verify ${this.name}: OpenSSH cannot read the ${kind} (${keyType(entry.key)}) in ${this.location(entry)}. Nothing was sent.`
+    );
+  }
+
+  private authorityError(authorities: KnownHost[]): ServerIdentityError {
+    return new ServerIdentityError(
+      `Cannot verify ${this.name} using a certificate authority entry. Nothing was sent.\n` +
+      authorities.map(entry => `  ${this.location(entry)}\n`).join('') +
+      'Add a separately verified plain host key for this server and keep the certificate authority entry.'
+    );
+  }
+
   private details(key: Buffer): [string, string][] {
     return [
       ['Server', this.server.host],
@@ -185,7 +220,9 @@ export class ServerIdentity {
   /** Return only when the person accepted the new server; otherwise say why HostFn stops */
   private async decide(key: Buffer): Promise<void> {
     this.checkRevocation(key);
-    const remembered = this.known.filter(entry => !entry.revoked);
+    const remembered = this.known.filter(entry => !entry.revoked && !entry.authority);
+    const authorities = this.known.filter(entry => entry.authority);
+    if (remembered.length === 0 && authorities.length > 0) throw this.authorityError(authorities);
     if (remembered.length > 0 && remembered.every(entry => !entry.verifiable || keyAlgorithms(entry.key).length === 0)) {
       throw new ServerIdentityError(
         `The existing identity for ${this.name} uses a key that HostFn cannot verify. Nothing was sent.\n` +

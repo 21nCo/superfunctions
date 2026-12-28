@@ -1,17 +1,26 @@
+import { spawnSync } from 'child_process';
 import { createHmac } from 'crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { createRequire } from 'module';
 import { createServer, type AddressInfo } from 'net';
 import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serverSetupCommand } from '../../commands/server/setup.js';
 import { findKnownHosts } from '../../core/known-hosts.js';
 import { checkServerIdentities, createSSHConnection, readServerIdentity } from '../../core/ssh.js';
+import { NodeJSAdapter } from '../../runtimes/nodejs/index.js';
+import { RuntimeRegistry } from '../../runtimes/registry.js';
+import { Logger } from '../../utils/logger.js';
 import { makeHome, makeKey, startServer, type TestHome, type TestKey, type TestServer } from './helpers.js';
 
 const { ask, homeFolder } = vi.hoisted(() => ({ ask: vi.fn(), homeFolder: vi.fn() }));
 // Setting HOME does not reach homedir() in a worker thread; without this the
 // tests would write to the real home folder.
 vi.mock('os', async load => ({ ...(await load<typeof import('os')>()), homedir: homeFolder }));
+vi.mock('child_process', async load => {
+  const actual = await load<typeof import('child_process')>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
 vi.mock('inquirer', () => ({ default: { createPromptModule: () => ask, prompt: ask } }));
 
 let home: TestHome;
@@ -131,9 +140,34 @@ describe('at the terminal', () => {
     expect(existsSync(home.hostfnFile)).toBe(false);
   });
 
-  it('does not use a certificate authority entry to trust a plain host key', async () => {
-    home.writeUserFile(`@cert-authority ${name()} ${first.line}\n`);
-    expect(await refusal()).toContain('uses a key that HostFn cannot verify');
+  it.each(['', '@revoked '])('keeps a pin using an unreadable key type (%j)', async marker => {
+    const type = 'ssh-test-unsupported';
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(type.length);
+    const encoded = Buffer.concat([length, Buffer.from(type), Buffer.from('test-public-key')]).toString('base64');
+    home.writeUserFile(`# first line\n${marker}${hashedName()} ${type} ${encoded}\n`);
+
+    const message = await refusal();
+    expect(message).toContain(type);
+    expect(message).toContain(`${home.userFile}, line 2`);
+    if (marker) expect(message).toContain('revoked');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('reads the fingerprint of a pinned non-ASCII name', () => {
+    const host = 'münchen.example.test';
+    expect(findKnownHosts(`# example\n${host} ${first.line}\n`, host)).toEqual([
+      expect.objectContaining({ line: 2, verifiable: true, fingerprint: first.fingerprint }),
+    ]);
+  });
+
+  it.each([false, true])('leaves the certificate authority in place (plain pin: %s)', async plainPin => {
+    const authority = `@cert-authority * ${first.line}\n`;
+    home.writeUserFile(authority + (plainPin ? `${name()} ${second.line}\n` : ''));
+    const message = await refusal();
+    expect(message).not.toContain('edit line 1');
+    if (plainPin) expect(message).toContain(second.fingerprint);
+    else expect(message).toContain('certificate authority');
     expect(ask).not.toHaveBeenCalled();
   });
 
@@ -318,6 +352,27 @@ describe('at the terminal', () => {
   });
 });
 
+it.each(['ENOENT', 'lookup failure'])('server setup prints no upload instructions after a reader error (%s)', async error => {
+  RuntimeRegistry.register(new NodeJSAdapter());
+  const exitCode = process.exitCode;
+  const command = vi.spyOn(Logger, 'command').mockImplementation(() => {});
+  vi.stubEnv('TMPDIR', home.path);
+  ask.mockResolvedValueOnce({ executeNow: true });
+  vi.mocked(spawnSync).mockReturnValueOnce({
+    pid: 1, output: [], signal: null, stdout: '', stderr: '', status: error === 'ENOENT' ? null : 2,
+    ...(error === 'ENOENT' ? { error: Object.assign(new Error('test program missing'), { code: error }) } : {}),
+  });
+  try {
+    await serverSetupCommand(target(), { env: 'test', nodeVersion: '22', port: '3000', redis: false });
+    expect(process.exitCode).toBe(1);
+    expect(server.signIns).toEqual([]);
+    expect(command).not.toHaveBeenCalled();
+  } finally {
+    process.exitCode = exitCode;
+    command.mockRestore();
+  }
+});
+
 describe('in an automatic run', () => {
   const ways: [string, () => { ci?: boolean }][] = [
     ['without a terminal', () => { terminal(false); return {}; }],
@@ -455,6 +510,14 @@ it('opens SSH connections in one place only', () => {
   const files = (readdirSync(root, { recursive: true }) as string[])
     .filter(file => file.endsWith('.ts') && !file.includes('__tests__'));
   const using = (text: RegExp) => files.filter(file => text.test(readFileSync(join(root, file), 'utf-8')));
-  expect(using(/\bnew\s+(?:ssh2\.)?Client\s*\(/)).toEqual([join('core', 'ssh.ts')]);
+  const sshFile = join('core', 'ssh.ts');
+  expect(using(/(?:\bfrom\s+|\b(?:import|require)\s*\(\s*)['"]ssh2['"]/)).toEqual([sshFile]);
+  const ssh = readFileSync(join(root, sshFile), 'utf-8');
+  expect(ssh).toMatch(/import\s*\{\s*Client\s*,[^}]*\}\s*from\s*['"]ssh2['"]/);
+  expect(ssh.match(/\.connect\s*\(/g)).toHaveLength(3);
+  expect(ssh).toContain('await ssh.connect()');
+  expect(ssh).toContain('.connect(this.config)');
+  expect(ssh).toMatch(/this\.config = \{[^}]*hostVerifier: \(key: Buffer\) => options\.identity\.accepts\(key\)/);
+  expect(ssh).toMatch(/\.connect\(\{\s*\.\.\.address,\s*algorithms: \{[^}]+\},\s*hostVerifier: \(key: Buffer\) => identity\.accepts\(key\)/);
   expect(using(/StrictHostKeyChecking/)).toEqual([join('core', 'sync.ts')]);
 });
