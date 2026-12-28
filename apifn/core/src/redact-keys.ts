@@ -8,6 +8,12 @@
 
 export const REDACTED = "[REDACTED]";
 
+/** A plain word after an auth label (credentials., invalid_token) is prose, judged as written: a digit, padding or mixed case can make it generated. */
+export function isProseAuthWord(token: string): boolean {
+  // Numeric, hyphenated tokens and ones with two or more inner dots are also used as Bearer credentials.
+  return !/\w\.\w+\.\w/.test(token) && (/^[a-z_.=-]*$/i.test(token) || /^[a-z\d_.=]*$/i.test(token)) && !isOpaqueValue(token);
+}
+
 export const DEFAULT_REDACT_HEADERS = [
   "authorization",
   "proxy-authorization",
