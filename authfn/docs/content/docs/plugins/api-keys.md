@@ -412,6 +412,49 @@ Both answer with `{ rateLimit: { limit, windowSeconds, remaining, resetAt } }` a
 - **It needs the step.** With `apiKeyRateLimit` but no `apiKeyAdmission` that has `readStatus`, it fails with `AUTHFN_CONFIG_INVALID`. The step that `createApiKeyRateLimitAdmission` makes has it; a step of your own that calls that one needs a copy, as shown [above](#enforcing-it).
 - **It never guesses.** When the stored limit or the count cannot be read, or that takes longer than 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`. A failing `ownerDefault` and an incomplete setting in the key's row count as not set, so the [next limit in the order](#rate-limit-per-key) applies. The time starts after AuthFn has found the key and checked who asks.
 
+## Quota from BillFn
+
+A quota is what the plan of a key's owner allows, across all of the owner's keys. [BillFn](https://github.com/21nCo/superfunctions/tree/dev/billfn) holds the plan, the limit and the usage. `createApiKeyQuotaAdmission` makes an [admission step](#admit-each-request) that finds the quota of a key for each request.
+
+**The step does not enforce a quota yet.** It reserves and counts no usage, and it admits a key whose quota is used up. It refuses only a key whose owner has no quota to use, and it fails the check when BillFn cannot say. Until AuthFn reserves usage, call BillFn's `reserveUsage` yourself where a limit must hold.
+
+```ts
+import { createApiKeyQuotaAdmission } from 'authfn/core/api-key-quota-admission';
+
+const quota = createApiKeyQuotaAdmission({
+  billing: billfn, // what createBillFn of @billfn/core returned; it needs getUsageQuota
+  resource: 'api_requests' // the name in the plan's limits
+});
+
+const auth = authApp.createServer({ database, apiKeyAdmission: quota });
+```
+
+AuthFn does not install BillFn. You pass the object, and only its `getUsageQuota` is called.
+
+- **`resource`** is the limit that requests with a key use: a name, or a function of the key that returns one. When the function returns null, the key has no quota and BillFn is not asked.
+- **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. When your customers are tenants, map them: `subject: ({ externalIdentity }) => ({ tenantId: externalIdentity })`, and refuse to answer (throw) for a key without one.
+- **Neither sees the request.** Both get the stored key (`keyId`, `userId`, `externalIdentity`, `expiresAt`), so a client cannot choose the account or the limit. AuthFn installations that share one BillFn need a `subject` that keeps their users apart.
+
+| BillFn's answer | Meaning | The step, for now |
+| --- | --- | --- |
+| A quota whose `period` has an `end` | The limit refills at that moment. | admits |
+| A quota whose `period.end` is null | The limit refills, but nobody knows when. | admits |
+| A quota whose `period` is null | The limit never refills; `used` is the running total. | admits |
+| `null` | No billing account, no active entitlement, or a plan without this limit. | refuses with `usage_exceeded` |
+| An error, a malformed answer, or none within 3 seconds | Unknown. | fails the check with `AUTHFN_INTERNAL_ERROR` |
+
+A key that needs a quota but has no owner or subject fails the check too, and so does a `resource` that no plan has. BillFn's `BILLFN_CONFLICT`, for a plan that kept changing during the call, is such an error: AuthFn does not ask again, so retry the check. Without the step nothing changes and BillFn is not asked.
+
+Each check that reaches the step makes one BillFn call, which reads BillFn's database several times. AuthFn keeps no copy of the answer, so a changed plan counts from the next check on. The [verification cache](#verification-cache) does not change that.
+
+To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)`. The rate limit comes first, so BillFn is not asked about a request that it refuses.
+
+Trusted server code can read the same with `resolveApiKeyQuota({ billing, resource, subject }, key)`. It returns one of these, and throws when the quota is unknown. It sets no time limit of its own:
+
+- `{ state: 'quota', quota }`, with `billingAccountId`, `resource`, `limit` (below 0: unlimited), `used`, `reserved`, `refill` and `period`. It is a reading, not a promise: other requests can use the room meanwhile.
+- `{ state: 'not_entitled', subject, resource }`, for `null` in the table.
+- `{ state: 'not_configured' }`, when `resource` returned null.
+
 ## Rotating a key
 
 Rotation has two steps, so that a client can move to the new secret without an outage:
@@ -543,7 +586,7 @@ Each completed call emits `authfn.api_key.verified` with the code as its `outcom
 
 #### Admit each request
 
-A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. For limits per key, use the [step that AuthFn makes](#enforcing-it). A function of your own looks like this:
+A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. For limits per key, use the [step that AuthFn makes](#enforcing-it); another one [finds the BillFn quota](#quota-from-billfn) of a key. A function of your own looks like this:
 
 ```ts
 const auth = authApp.createServer({
