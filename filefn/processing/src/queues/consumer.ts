@@ -40,8 +40,9 @@ export interface ProcessingQueueConsumer {
 /**
  * Creates the Cloudflare Queues consumer that sends `filefn.processing` jobs to
  * the processing container. A redelivered message goes out with its original
- * body and its new attempt number, so the dispatcher authorizes the same job
- * again and the container recognizes work it already finished.
+ * body and its new attempt number, and the dispatcher authorizes it again. The
+ * container recognizes finished work only under the same run key, so
+ * `authorizeJob` must approve the same key on every delivery of a job.
  *
  * Messages run one at a time, each for up to the dispatcher's `timeoutMs`. Keep
  * the queue's `max_batch_size` small enough for a batch to finish within the
