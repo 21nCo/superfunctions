@@ -17,7 +17,7 @@ it.each(['delayed remount', 'blur handler'] as const)('keeps focus outside the r
         {visible && choices.map((value) => (
           <RadioGroup.Item value={value} key={`${value}-${touched}`}>
             <RadioGroup.ItemControl value={value} aria-label={value}
-              onBlur={cause === 'blur handler' ? () => setTouched(true) : undefined} />
+              onBlur={cause === 'blur handler' && value === 'Banana' ? () => setTouched(true) : undefined} />
           </RadioGroup.Item>
         ))}
       </RadioGroup.Root>
