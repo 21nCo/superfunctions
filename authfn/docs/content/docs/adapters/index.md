@@ -10,13 +10,13 @@ authfn never owns your database, your mail provider, or your OAuth credentials. 
 | Concern | Contract | Built-in implementations |
 | --- | --- | --- |
 | Database | `@superfunctions/db` `Adapter` | memory, Drizzle (Postgres / MySQL / SQLite), raw Postgres, raw SQLite, Cloudflare D1 |
-| Mail | `AuthFnDeliveryProvider` | none — you write a `send` function |
+| Mail | `AuthFnDeliveryProvider` | SendFn bridge, or your own `send` function |
 | OAuth providers | `OAuthProviderPolicy` | Google, Apple, GitHub |
 
 If you need something that's not bundled, the contracts are intentionally small. See:
 
 - [Database adapters](./database) — built-in adapters and how to write a custom one.
-- [Mail adapters](./mail) — drop-in implementations for Resend, Postmark, SendGrid, AWS SES, and a custom contract.
+- [Mail adapters](./mail) — [SendFn](./mail/sendfn), the recommended path, drop-in implementations for Resend, Postmark, SendGrid, AWS SES, and a custom contract.
 - [OAuth adapters](./oauth) — built-in social providers and how to add your own.
 
 ## Why adapters?
