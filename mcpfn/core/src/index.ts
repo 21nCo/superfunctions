@@ -19,6 +19,7 @@ export {
 export * from "./declaration.js";
 export * from "./diff.js";
 export * from "./errors.js";
+export * from "./local.js";
 export * from "./manifest.js";
 export * from "./registry.js";
 export * from "./results.js";
