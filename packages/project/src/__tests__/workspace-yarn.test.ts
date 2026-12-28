@@ -90,6 +90,10 @@ describe('Yarn metadata containment', () => {
     try {
       await expect(readWorkspaces(cwd)).rejects.toThrow('Cannot verify that Yarn metadata');
       await expect(readWorkspaces(join(cwd, 'nested'))).rejects.toThrow('Cannot verify that Yarn metadata');
+      await project({ 'package.json': {} });
+      await expect(readWorkspaces(cwd)).rejects.toThrow('Cannot verify that Yarn metadata');
+      await project({ 'package-lock.json': {}, 'yarn.lock': '# yarn lockfile v1\n' });
+      expect((await readWorkspaces(cwd)).catalogs).toEqual({});
       await project({ 'package.json': { packageManager: 'npm@10.9.9' } });
       expect((await readWorkspaces(cwd)).catalogs).toEqual({});
     } finally {
@@ -119,7 +123,7 @@ describe('Yarn catalogs', () => {
     ['the named default alone', 'catalogs: { default: { is-odd: ^2.0.0 } }\n', undefined, '^2.0.0'],
     ['a repeated key', 'catalog: { is-odd: ^3.0.0 }\ncatalog: { is-odd: ^2.0.0 }\n', '^2.0.0', undefined],
     ['conditional fallbacks', 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_VERSION-^2.0.0}" } }\n', undefined, undefined],
-    ['a Yarn environment file', 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_NAMED_VERSION}" } }\n', '^4.0.0', '^2.0.0', '.yarnrc.yml', 'PROJECT_TEST_VERSION=^4.0.0\nexport PROJECT_TEST_NAMED_VERSION="^2.0.0" # named\n'],
+    ['an ignored Yarn environment file', 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_NAMED_VERSION}" } }\n', undefined, undefined, '.yarnrc.yml', 'PROJECT_TEST_VERSION=^4.0.0\nexport PROJECT_TEST_NAMED_VERSION="^2.0.0" # named\n'],
     ['unresolved environment references', 'catalog: { is-odd: "${PATH}" }\ncatalogs: { default: { is-odd: "${PROJECT_TEST_VERSION}" } }\n', undefined, undefined],
     ['an empty field', 'catalog:\n', undefined, undefined],
     ['an empty file', '# nothing set\n', undefined, undefined],
@@ -135,7 +139,7 @@ describe('Yarn catalogs', () => {
     ]);
   });
 
-  it('loads configured in-root environment files in declaration order', async () => {
+  it('ignores configured environment files', async () => {
     const manifest = { ...yarn, dependencies: { 'is-odd': 'catalog:' } };
     await project({
       'package.json': manifest,
@@ -145,18 +149,6 @@ describe('Yarn catalogs', () => {
       'override.env': 'PROJECT_TEST_VERSION=^3.0.0\n',
     });
     const { catalogs } = await readWorkspaces(cwd);
-    expect(readDependencies(manifest, catalogs)[0]?.source).toMatchObject({ resolvedSpec: '^3.0.0' });
-  });
-
-  it('ignores a default environment file linked outside the project', async () => {
-    const manifest = { ...yarn, dependencies: { 'is-odd': 'catalog:' } };
-    await project({
-      'tree/package.json': manifest,
-      'tree/.yarnrc.yml': 'catalog: { is-odd: "${PROJECT_TEST_VERSION:-^3.0.0}" }\n',
-      'other.env': 'PROJECT_TEST_VERSION=^4.0.0\n',
-    });
-    await symlink(join(cwd, 'other.env'), join(cwd, 'tree', '.env.yarn'));
-    const { catalogs } = await readWorkspaces(join(cwd, 'tree'));
     expect(readDependencies(manifest, catalogs)[0]?.source).toMatchObject({ resolvedSpec: undefined });
   });
 
@@ -214,7 +206,7 @@ describe('workspaces of a Yarn member', () => {
     }, ['packages/app']],
     ['both npm and modern Yarn lockfiles', {
       'package.json': { workspaces: ['packages/*'] }, 'package-lock.json': {}, 'yarn.lock': '',
-    }, nestedMembers],
+    }, ['packages/app']],
     ['Yarn 1', { 'package.json': { packageManager: 'yarn@1.22.22', workspaces: ['packages/*'] } }, ['packages/app']],
     ['npm', { 'package.json': { workspaces: ['packages/*'] } }, ['packages/app']],
     ['pnpm', { 'package.json': yarn, 'pnpm-workspace.yaml': "packages: ['packages/*']" }, ['packages/app']],

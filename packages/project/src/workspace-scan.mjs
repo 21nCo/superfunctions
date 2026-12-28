@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { Glob, hasMagic } from 'glob';
 import { braceExpand, Minimatch } from 'minimatch';
 import { parseDocument, YAMLParseError } from 'yaml';
-import { insideRoot, readMetadataFile, UnverifiableMetadataError } from './files/metadata-read.mjs';
+import { insideRoot, readMetadataFile } from './files/metadata-read.mjs';
 import { MAX_RESULT_CHARACTERS, SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
 /** @typedef {import('./workspaces.js').WorkspaceScanResult} WorkspaceScanResult */
@@ -31,31 +31,12 @@ function entries(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value) : [];
 }
 
-/** @typedef {Map<string, string | undefined>} ProjectEnvironment */
-
-/** @param {string} text @param {ProjectEnvironment} environment */
-function expandYarnSpec(text, environment) {
-  let unresolved = false;
-  const expanded = text.replace(/\\?\$\{(\w+)(:?)(?:-([^}]*))?\}/g, (match, name, colon, fallback) => {
-    if (match.startsWith('\\')) return match.slice(1);
-    const value = environment.get(name);
-    if (value !== undefined) {
-      if (value || !colon) return value;
-      if (fallback !== undefined) return fallback;
-    }
-    // An unknown value may be set in Yarn's invoking environment, even with a fallback.
-    unresolved = true;
-    return match;
-  });
-  return unresolved || expanded.includes('${') ? undefined : expanded;
-}
-
-/** @param {unknown} value @param {ProjectEnvironment} [environment] @returns {Record<string, string>} */
-function catalog(value, environment) {
+/** @param {unknown} value @param {boolean} [yarn] @returns {Record<string, string>} */
+function catalog(value, yarn = false) {
   return Object.fromEntries(entries(value).flatMap(([name, spec]) => {
-    if (typeof spec !== 'string') return [];
-    const resolved = environment ? expandYarnSpec(spec, environment) : spec;
-    return resolved === undefined ? [] : [[name, resolved]];
+    // Yarn catalog references can depend on the environment even when they include a fallback.
+    if (typeof spec !== 'string' || (yarn && spec.includes('${'))) return [];
+    return [[name, spec]];
   }));
 }
 
@@ -263,53 +244,11 @@ function parseYarnrc(source) {
   }
 }
 
-/** @typedef {{ catalog?: unknown, catalogs?: unknown, injectEnvironmentFiles?: unknown }} CatalogManifest */
-
-/** @param {string} source */
-function parseYarnEnvironment(source) {
-  // Dotenv assignments support quoted, multiline values and inline comments.
-  const line = /^[ \t]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=[ \t]*|:[ \t]+)('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|`(?:\\`|[^`])*`|[^#\r\n]*?)[ \t]*(?:#[^\n]*)?$/gm;
-  /** @type {Map<string, string>} */
-  const values = new Map();
-  for (const [, name, value] of source.replace(/\r\n?/g, '\n').matchAll(line)) {
-    const unquoted = value.replace(/^(['"`])([\s\S]*)\1$/, '$2');
-    values.set(name, value.startsWith('"') ? unquoted.replace(/\\n/g, '\n').replace(/\\r/g, '\r') : unquoted);
-  }
-  return values;
-}
-
-/** @param {string} root @param {string} physicalRoot @param {CatalogManifest | null | undefined} manifest */
-async function readYarnEnvironment(root, physicalRoot, manifest) {
-  /** @type {ProjectEnvironment} */
-  const environment = new Map();
-  const definitions = [manifest?.catalog, ...entries(manifest?.catalogs).map(([, value]) => value)];
-  if (!definitions.some((definition) => entries(definition).some(([, spec]) =>
-    typeof spec === 'string' && spec.includes('${')))) return environment;
-
-  const files = manifest?.injectEnvironmentFiles === undefined
-    ? ['.env.yarn?'] : strings(manifest.injectEnvironmentFiles);
-  for (const entry of files) {
-    const optional = entry.endsWith('?');
-    const name = optional ? entry.slice(0, -1) : entry;
-    const file = resolve(root, name);
-    if (name.includes('${') || !insideRoot(root, file)) return new Map();
-    const source = await readMetadataFile(file, { root: physicalRoot });
-    if (source === undefined) {
-      if (!optional) return new Map();
-      continue;
-    }
-    for (const [key, value] of parseYarnEnvironment(source)) {
-      environment.set(key, expandYarnSpec(value, environment));
-    }
-  }
-  return environment;
-}
-
-/** @param {CatalogManifest | null | undefined} manifest @param {ProjectEnvironment} [environment] */
-function readCatalogs(manifest, environment) {
+/** @param {{ catalog?: unknown, catalogs?: unknown } | null | undefined} manifest @param {boolean} [yarn] */
+function readCatalogs(manifest, yarn = false) {
   /** @type {WorkspaceScanResult['catalogs']} */
-  const catalogs = Object.fromEntries(entries(manifest?.catalogs).map(([name, value]) => [name, catalog(value, environment)]));
-  if (!environment && manifest?.catalog != null) catalogs.default = catalog(manifest.catalog);
+  const catalogs = Object.fromEntries(entries(manifest?.catalogs).map(([name, value]) => [name, catalog(value, yarn)]));
+  if (!yarn && manifest?.catalog != null) catalogs.default = catalog(manifest.catalog);
   return catalogs;
 }
 
@@ -336,10 +275,7 @@ async function readFromCaller(file) {
  * @param {string} root @param {string} physicalRoot */
 async function hasModernYarnLockfile(root, physicalRoot) {
   const prefix = await readMetadataFile(join(root, 'yarn.lock'), { root: physicalRoot, prefixBytes: 1024 })
-    .catch((error) => {
-      if (error instanceof UnverifiableMetadataError) throw error;
-      return undefined;
-    });
+    .catch(() => undefined);
   return prefix !== undefined && !prefix.includes('yarn lockfile v1');
 }
 
@@ -357,13 +293,12 @@ async function hasNpmLockfile(root) {
 async function readModernYarn(root, physicalRoot, packageManager, read = {}) {
   const named = typeof packageManager === 'string';
   if (named && !packageManager.startsWith('yarn@')) return undefined;
-  const npmLockfile = !named && await hasNpmLockfile(root);
-  // A leftover .yarnrc.yml is weaker evidence than the project's sole lockfile.
-  if (npmLockfile && !await hasModernYarnLockfile(root, physicalRoot)) return undefined;
+  // Without a declared manager, prefer the npm lockfile over leftover Yarn files.
+  if (!named && await hasNpmLockfile(root)) return undefined;
   if ('error' in read) throw read.error;
   const yarnrc = read.source;
   const modern = yarnrc !== undefined
-    || (named ? !/^yarn@[01]\./.test(packageManager) : npmLockfile || await hasModernYarnLockfile(root, physicalRoot));
+    || (named ? !/^yarn@[01]\./.test(packageManager) : await hasModernYarnLockfile(root, physicalRoot));
   return modern ? { yarnrc } : undefined;
 }
 
@@ -415,12 +350,11 @@ async function readDeclaration({ root, physicalRoot, yaml, json, yarnrc }) {
     const yarn = await readModernYarn(root, physicalRoot, packageManager, yarnrc);
     if (yarn) {
       const manifest = yarn.yarnrc === undefined ? undefined : parseYarnrc(yarn.yarnrc);
-      const environment = await readYarnEnvironment(root, physicalRoot, manifest);
       return {
         patterns,
         directories: await yarnWorkspaceDirectories(root, physicalRoot, patterns),
-        catalogs: readCatalogs(manifest, environment),
-        unnamedYarnCatalog: catalog(manifest?.catalog, environment),
+        catalogs: readCatalogs(manifest, true),
+        unnamedYarnCatalog: catalog(manifest?.catalog, true),
       };
     }
   }
