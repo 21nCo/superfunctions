@@ -1,8 +1,9 @@
 import { createMenuItemSelectHandlers, createContextMenuController, type ContextMenuProps } from '@uifn/core/primitives/context-menu';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 import { uifnMenuAdapterBinding } from '@uifn/dom';
 
-export const ContextMenuDefinition: SveltePrimitiveDefinition<ContextMenuProps> = {
+export const ContextMenuDefinition: SvelteGeneratedDefinition<ContextMenuProps> = {
   name: 'ContextMenu',
   family: 'menu-navigation',
   kind: 'interactive-controller',
@@ -11,5 +12,6 @@ export const ContextMenuDefinition: SveltePrimitiveDefinition<ContextMenuProps> 
   contextKey: Symbol('uifn.ContextMenu'),
   createController: createContextMenuController as never,
   itemSelect: createMenuItemSelectHandlers,
+  domMount: svelteDomMount,
   domBindings: [uifnMenuAdapterBinding],
 };

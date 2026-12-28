@@ -1,8 +1,9 @@
 import { createScrollAreaController, type ScrollAreaProps } from '@uifn/core/primitives/scroll-area';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 import { createUIFnRangeGestureAdapterBinding, uifnScrollAreaGestureDriver } from '@uifn/dom';
 
-export const ScrollAreaDefinition: SveltePrimitiveDefinition<ScrollAreaProps> = {
+export const ScrollAreaDefinition: SvelteGeneratedDefinition<ScrollAreaProps> = {
   name: 'ScrollArea',
   family: 'range-gesture',
   kind: 'interactive-controller',
@@ -10,5 +11,6 @@ export const ScrollAreaDefinition: SveltePrimitiveDefinition<ScrollAreaProps> = 
   inputNames: ["type","scrollHideDelay","orientation","dir"],
   contextKey: Symbol('uifn.ScrollArea'),
   createController: createScrollAreaController as never,
+  domMount: svelteDomMount,
   domBindings: [/* @__PURE__ */ createUIFnRangeGestureAdapterBinding(uifnScrollAreaGestureDriver, {"entries":["thumb"]})],
 };

@@ -92,6 +92,9 @@ export const FRAMEWORKS = Object.freeze({
 });
 
 export const PRIMITIVES = Object.freeze(["tabs", "menu"]);
+export const STATIC_SVELTE_PARTS = Object.freeze(["button", "input", "textarea", "badge", "label"]);
+const staticFixtures = new Set(STATIC_SVELTE_PARTS.map((part) => `svelte/${part}`));
+const STATIC_HEADROOM = 0.05;
 const CORE_FIXTURE = "core/multi-primitive";
 const CORE_ERROR_TABLE_MARKER = "An overlay requiring an accessible name has none.";
 
@@ -100,7 +103,8 @@ export function listFixtures(root = FIXTURE_ROOT) {
   const fixtures = [];
   for (const framework of Object.keys(FRAMEWORKS)) {
     const files = new Set(readdirSync(path.join(root, framework)));
-    for (const primitive of PRIMITIVES) {
+    const primitives = framework === "svelte" ? [...PRIMITIVES, ...STATIC_SVELTE_PARTS] : PRIMITIVES;
+    for (const primitive of primitives) {
       const entry = `${primitive}${FRAMEWORKS[framework].entryExtension}`;
       if (!files.has(entry)) throw new Error(`size fixture ${framework}/${primitive} is missing ${path.join(root, framework, entry)}`);
       fixtures.push({ id: `${framework}/${primitive}`, framework, primitive, entry: path.join(root, framework, entry) });
@@ -151,11 +155,23 @@ export function parseBudgets(document, fixtureIds) {
   return { budgets, errors };
 }
 
-/** Failures for one measured fixture: over budget or violating its marker check. */
-export function evaluateFixture({ id, primitive, gzipBytes: measured, source, budget }) {
+// The published DOM package combines focus, layers, modal and popup code in one dist entry.
+// Also recognize workspace sources, symlinks and the two external focus and positioning libraries.
+const DOM_MODULE = /(?:^|\/)(?:@?uifn\/dom|tabbable|@floating-ui\/[^/]+)(?:\/|$)/;
+
+/** Failures for one measured fixture: over budget, unrelated markers or retained DOM modules. */
+export function evaluateFixture({ id, primitive, gzipBytes: measured, source, budget, modules }) {
   const failures = [];
   if (budget === undefined) failures.push({ code: "UIFN_BUNDLE_BUDGET_MISSING", fixture: id, gzipBytes: measured });
   else if (measured > budget) failures.push({ code: "UIFN_BUNDLE_BUDGET_EXCEEDED", fixture: id, gzipBytes: measured, budgetGzipBytes: budget });
+  if (staticFixtures.has(id)) {
+    if (!modules?.length) failures.push({ code: "UIFN_BUNDLE_MODULES_MISSING", fixture: id, message: `${id} has no rendered module data` });
+    for (const module of modules ?? []) {
+      if (DOM_MODULE.test(module.id.replaceAll("\\", "/").split(/[?#]/)[0])) {
+        failures.push({ code: "UIFN_BUNDLE_STATIC_DOM", fixture: id, ...module });
+      }
+    }
+  }
   if (id === CORE_FIXTURE) {
     const count = source.split(CORE_ERROR_TABLE_MARKER).length - 1;
     if (count !== 1) failures.push({ code: "UIFN_BUNDLE_CORE_RUNTIME_COUNT", fixture: id, count });
@@ -194,6 +210,26 @@ async function loadFrom(workspace, specifier) {
   return import(pathToFileURL(resolveModuleFrom(workspace, specifier)).href);
 }
 
+// Adapter CI builds the headless packages. Resolve the same styled subpaths from source when their
+// packages haven't been built, as in the Svelte workbench. Keep the adapter itself on its dist path.
+function styledAliases() {
+  const aliases = [];
+  if (!existsSync(path.join(repoRoot, "uifn/components-svelte/dist/index.js"))) {
+    aliases.push({ find: /^@uifn\/components-svelte\/(.+)$/, replacement: path.join(repoRoot, "uifn/components-svelte/src/generated/$1/index.ts") });
+  }
+  if (!existsSync(path.join(repoRoot, "uifn/recipes/dist/component.mjs"))) {
+    aliases.push({ find: /^@uifn\/recipes\/component$/, replacement: path.join(repoRoot, "uifn/recipes/src/component.ts") });
+  }
+  return aliases;
+}
+
+/** A tree-shaken module can still have a Rollup entry with no rendered code. */
+export function renderedModules(chunks) {
+  return chunks.flatMap((chunk) => Object.entries(chunk.modules)
+    .filter(([, info]) => info.renderedLength > 0)
+    .map(([id, info]) => ({ id, chunk: chunk.fileName, renderedLength: info.renderedLength })));
+}
+
 /** Builds one fixture with Vite in production mode; returns its emitted JavaScript (all chunks, in name order). */
 export async function buildFixture(fixture) {
   const framework = FRAMEWORKS[fixture.framework];
@@ -212,6 +248,7 @@ export async function buildFixture(fixture) {
       mode: "production",
       logLevel: "silent",
       plugins,
+      resolve: staticFixtures.has(fixture.id) ? { alias: styledAliases() } : undefined,
       build: {
         outDir,
         emptyOutDir: true,
@@ -231,7 +268,11 @@ export async function buildFixture(fixture) {
       .filter((output) => output.type === "chunk")
       .sort((left, right) => left.fileName.localeCompare(right.fileName));
     if (!chunks.length) throw new Error(`size fixture ${fixture.id} produced no JavaScript`);
-    return { files: chunks.map((chunk) => chunk.fileName), source: chunks.map((chunk) => chunk.code).join("\n") };
+    return {
+      files: chunks.map((chunk) => chunk.fileName),
+      source: chunks.map((chunk) => chunk.code).join("\n"),
+      modules: renderedModules(chunks),
+    };
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
@@ -352,11 +393,11 @@ export async function verifyBundleSizes({ budgetsPath = DEFAULT_BUDGETS_PATH, fi
   ];
   const measurements = [];
   for (const fixture of fixtures) {
-    const { files, source } = await build(fixture);
+    const { files, source, modules } = await build(fixture);
     const measured = gzipBytes(source);
     const budget = budgets.get(fixture.id);
     measurements.push({ fixture: fixture.id, files, rawBytes: Buffer.byteLength(source, "utf8"), gzipBytes: measured, budgetGzipBytes: budget ?? null });
-    failures.push(...evaluateFixture({ id: fixture.id, primitive: fixture.primitive, gzipBytes: measured, source, budget }));
+    failures.push(...evaluateFixture({ id: fixture.id, primitive: fixture.primitive, gzipBytes: measured, source, budget, modules }));
   }
   return { ok: failures.length === 0, command: "verify-uifn-bundle-size", budgetsPath: path.relative(repoRoot, budgetsPath), measurements, failures };
 }
@@ -367,10 +408,10 @@ export function recordBudgets(measurements, headroom = DEFAULT_HEADROOM) {
     schemaVersion: 1,
     headroom,
     note: "budgetGzipBytes is the measured gzip size plus headroom. Raising a budget means editing this file in the pull request that needs it.",
-    fixtures: Object.fromEntries(measurements.map((entry) => [
-      entry.fixture,
-      { measuredGzipBytes: entry.gzipBytes, budgetGzipBytes: budgetFor(entry.gzipBytes, headroom) },
-    ])),
+    fixtures: Object.fromEntries(measurements.map(({ fixture, gzipBytes }) => {
+      const override = staticFixtures.has(fixture) ? { headroom: STATIC_HEADROOM } : {};
+      return [fixture, { ...override, measuredGzipBytes: gzipBytes, budgetGzipBytes: budgetFor(gzipBytes, override.headroom ?? headroom) }];
+    })),
   };
 }
 
@@ -385,6 +426,7 @@ function formatReport(report) {
     else if (failure.code === "UIFN_BUNDLE_UNRELATED_PRIMITIVE") lines.push(`  error: ${failure.fixture} contains ${failure.primitive} code (${failure.markers.join(", ")})`);
     else if (failure.code === "UIFN_BUNDLE_CORE_RUNTIME_COUNT") lines.push(`  error: ${failure.fixture} contains ${failure.count} copies of the core error table (expected 1)`);
     else if (failure.code === "UIFN_BUNDLE_BUDGET_MISSING") lines.push(`  error: ${failure.fixture} has no budget`);
+    else if (failure.code === "UIFN_BUNDLE_STATIC_DOM") lines.push(`  error: ${failure.fixture} retains ${failure.id} in ${failure.chunk}`);
     else if (failure.code === "UIFN_ADAPTER_ROOT_BARREL_IMPORT") lines.push(`  error: ${failure.location} imports the @uifn/core root barrel; import the subpath that owns the binding`);
     else lines.push(`  error: ${failure.message}`);
   }
@@ -418,8 +460,8 @@ async function main() {
     if (fixtures.length === 0) throw new Error("no fixture to record a budget for");
     const measurements = [];
     for (const fixture of fixtures) {
-      const { source } = await buildFixture(fixture);
-      const failures = evaluateFixture({ id: fixture.id, primitive: fixture.primitive, gzipBytes: gzipBytes(source), source, budget: Number.POSITIVE_INFINITY });
+      const { source, modules } = await buildFixture(fixture);
+      const failures = evaluateFixture({ id: fixture.id, primitive: fixture.primitive, gzipBytes: gzipBytes(source), source, modules, budget: Number.POSITIVE_INFINITY });
       if (failures.length) {
         console.error(JSON.stringify({ ok: false, command: "verify-uifn-bundle-size --record", failures }, null, 2));
         process.exit(1);

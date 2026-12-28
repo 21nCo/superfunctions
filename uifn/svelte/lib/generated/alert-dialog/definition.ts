@@ -1,8 +1,9 @@
 import { createAlertDialogController, type AlertDialogProps } from '@uifn/core/primitives/alert-dialog';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 import { uifnOverlayAdapterBinding } from '@uifn/dom';
 
-export const AlertDialogDefinition: SveltePrimitiveDefinition<AlertDialogProps> = {
+export const AlertDialogDefinition: SvelteGeneratedDefinition<AlertDialogProps> = {
   name: 'AlertDialog',
   family: 'modal-overlay',
   kind: 'interactive-controller',
@@ -10,5 +11,6 @@ export const AlertDialogDefinition: SveltePrimitiveDefinition<AlertDialogProps> 
   inputNames: ["open","defaultOpen","initialFocus","restoreFocus"],
   contextKey: Symbol('uifn.AlertDialog'),
   createController: createAlertDialogController as never,
+  domMount: svelteDomMount,
   domBindings: [uifnOverlayAdapterBinding],
 };

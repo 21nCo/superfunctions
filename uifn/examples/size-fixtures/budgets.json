@@ -19,6 +19,31 @@
       "measuredGzipBytes": 53807,
       "budgetGzipBytes": 59188
     },
+    "svelte/button": {
+      "headroom": 0.05,
+      "measuredGzipBytes": 17800,
+      "budgetGzipBytes": 18690
+    },
+    "svelte/input": {
+      "headroom": 0.05,
+      "measuredGzipBytes": 16672,
+      "budgetGzipBytes": 17506
+    },
+    "svelte/textarea": {
+      "headroom": 0.05,
+      "measuredGzipBytes": 17627,
+      "budgetGzipBytes": 18509
+    },
+    "svelte/badge": {
+      "headroom": 0.05,
+      "measuredGzipBytes": 16353,
+      "budgetGzipBytes": 17171
+    },
+    "svelte/label": {
+      "headroom": 0.05,
+      "measuredGzipBytes": 17576,
+      "budgetGzipBytes": 18455
+    },
     "solid/tabs": {
       "measuredGzipBytes": 41133,
       "budgetGzipBytes": 45247

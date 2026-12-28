@@ -1,7 +1,8 @@
 import { createClipboardController, type ClipboardProps } from '@uifn/core/primitives/clipboard';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 
-export const ClipboardDefinition: SveltePrimitiveDefinition<ClipboardProps> = {
+export const ClipboardDefinition: SvelteGeneratedDefinition<ClipboardProps> = {
   name: 'Clipboard',
   family: 'status-feedback',
   kind: 'interactive-controller',
@@ -9,4 +10,5 @@ export const ClipboardDefinition: SveltePrimitiveDefinition<ClipboardProps> = {
   inputNames: ["value","timeout","disabled"],
   contextKey: Symbol('uifn.Clipboard'),
   createController: createClipboardController as never,
+  domMount: svelteDomMount,
 };

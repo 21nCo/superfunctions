@@ -9,7 +9,7 @@
     splitSvelteRootProps,
     type AnyRecord,
     type SvelteElementName,
-    type SveltePrimitiveDefinition,
+    type SvelteGeneratedDefinition,
     type SveltePrimitiveRenderPayload,
   } from './compound.js';
   import {
@@ -23,7 +23,7 @@
   import type { SvelteTypedText } from './typed-text.js';
 
   interface Props {
-    definition: SveltePrimitiveDefinition<any>;
+    definition: SvelteGeneratedDefinition<any>;
     element: SvelteElementName;
     props?: AnyRecord;
     children?: import('svelte').Snippet;
@@ -76,7 +76,7 @@
     scopeId: initial.environment?.scopeId ?? `${initialDefinition.name}-${instanceId}`,
     hydrationSeed: initial.environment?.hydrationSeed ?? instanceId,
   };
-  const bridge = new SveltePrimitiveBridge(initialDefinition, initial.inputs, environment);
+  const bridge = new SveltePrimitiveBridge(initialDefinition, initial.inputs, environment, initialDefinition.domMount);
   if (typeof globalThis.document !== 'undefined') bridge.connect();
   setContext(initialDefinition.contextKey, bridge);
   if (initialDefinition.fieldRole === 'field') setContext(SVELTE_FIELD_CONTEXT, bridge);

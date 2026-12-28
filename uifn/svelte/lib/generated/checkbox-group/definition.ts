@@ -1,8 +1,9 @@
 import { createCheckboxGroupController, type CheckboxGroupProps } from '@uifn/core/primitives/checkbox-group';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 import { createUIFnRovingFocusAdapterBinding } from '@uifn/dom';
 
-export const CheckboxGroupDefinition: SveltePrimitiveDefinition<CheckboxGroupProps> = {
+export const CheckboxGroupDefinition: SvelteGeneratedDefinition<CheckboxGroupProps> = {
   name: 'CheckboxGroup',
   family: 'selection-collection',
   kind: 'interactive-controller',
@@ -10,5 +11,6 @@ export const CheckboxGroupDefinition: SveltePrimitiveDefinition<CheckboxGroupPro
   inputNames: ["value","defaultValue","name","disabled","readOnly","required"],
   contextKey: Symbol('uifn.CheckboxGroup'),
   createController: createCheckboxGroupController as never,
+  domMount: svelteDomMount,
   domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["itemControl","item"]})],
 };

@@ -83,6 +83,11 @@ function definitionModule(primitive) {
   const domBindings = adapterDomBindingsSource(primitive);
   const itemSelect = itemSelectSource(primitive);
   const svelteBinding = SVELTE_DOM_BINDINGS[name];
+  // Controllers can expose reset even without an installer. Native text fields reset through their part action.
+  const needsMount = interactive || domBindings.field || svelteBinding || primitive.anatomy.some((part) => part.id === 'portal');
+  const definitionType = needsMount ? 'SvelteGeneratedDefinition' : 'SveltePrimitiveDefinition';
+  const mountImport = needsMount ? "import { svelteDomMount } from '../../internal/dom-mount.js';\n" : '';
+  const mountField = needsMount ? '\n  domMount: svelteDomMount,' : '';
   const svelteBindingImport = svelteBinding ? `import { ${svelteBinding.name} } from '../../internal/${svelteBinding.module}';\n` : '';
   const svelteBindingField = svelteBinding ? `\n  domBindings: [${svelteBinding.name}],` : '';
   // Svelte-only focus work that must wait for the DOM commit, imported only by the primitive that needs it.
@@ -92,9 +97,9 @@ function definitionModule(primitive) {
   const fieldRole = SVELTE_FIELD_ROLES[name];
   const fieldRoleField = fieldRole ? `\n  fieldRole: '${fieldRole}',` : '';
   return `import { ${itemSelect.coreImport}${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
-${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
-export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
+import type { ${definitionType} } from '../../internal/compound.js';
+${mountImport}${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
+export const ${name}Definition: ${definitionType}<${input}> = {
   name: '${name}',
   family: '${primitive.behaviorFamily}',
   kind: '${primitive.implementationKind}',
@@ -110,7 +115,7 @@ export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
     ...(primitive.name === 'Button' ? ['href', 'download'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
-  ${runtimeField}${itemSelect.field}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
+  ${runtimeField}${itemSelect.field}${mountField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
 };
 `;
 }

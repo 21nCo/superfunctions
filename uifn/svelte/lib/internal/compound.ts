@@ -3,15 +3,13 @@ import type { UIFnEnvironment } from '@uifn/core/environment';
 import { mergePartProps, type UIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import type { createMenuItemSelectHandlers, MenuItemSelectEvent, MenuItemSelectHandlers } from '@uifn/core/primitives/menu';
-import {
-  acquireUIFnDomPlatform,
-  createUIFnNativeFormResetBinding,
-  createUIFnPortal,
-  type UIFnAdapterDomBindingContext,
-  type UIFnAdapterDomBindingHandle,
-  type UIFnDomResourceSnapshot,
-  type UIFnPortalTarget,
+import type {
+  UIFnAdapterDomBindingContext,
+  UIFnAdapterDomBindingHandle,
+  UIFnDomResourceSnapshot,
+  UIFnPortalTarget,
 } from '@uifn/dom';
+import type { svelteDomMount } from './dom-mount.js';
 import type { Component, Snippet } from 'svelte';
 import type { SvelteHTMLElements } from 'svelte/elements';
 
@@ -59,6 +57,11 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
    * inside a field, the primitive becomes that field's control.
    */
   readonly fieldRole?: 'field' | 'control';
+}
+
+/** Only generated definitions choose a mount. Hand-built definitions use the public bridge. */
+export interface SvelteGeneratedDefinition<TInputs extends object> extends SveltePrimitiveDefinition<TInputs> {
+  readonly domMount?: typeof svelteDomMount;
 }
 
 /** Svelte context through which a field's bridge reaches the controls rendered inside it. */
@@ -336,6 +339,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     readonly definition: SveltePrimitiveDefinition<TInputs>,
     inputs: TInputs,
     private readonly environment: UIFnEnvironment,
+    private readonly domMount?: typeof svelteDomMount,
   ) {
     this.latestInputs = { current: inputs };
     this.proxiedInputs = inputProxy(this.latestInputs);
@@ -867,7 +871,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.releaseDom = null;
     if (this.destroyed || (this.definition.kind === 'interactive-controller' && !this.live)) return;
     const root = this.getElement(this.definition.rootPart);
-    if (!root) return;
+    if (!root || !this.domMount) return;
+    const { acquireUIFnDomPlatform, createUIFnNativeFormResetBinding, createUIFnPortal } = this.domMount;
     const lease = acquireUIFnDomPlatform({ root: root.ownerDocument });
     const bindings: SvelteDomBinding[] = [];
     const controller = this.current;
