@@ -683,6 +683,41 @@ describe('cleanup of proxy stitches across buckets', () => {
     );
   });
 
+  it.each([[42], [[42]], ['invalid marks']])('isolates an expired refused publication with invalid prior generation marks %j', async (marks) => {
+    const { app, database, key, uploadSessionId, put, updateSession, readSession, objects, warn } = fixture;
+    const healthyId = await stage(app);
+    const healthyQuery = {
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: healthyId }],
+    };
+    const expiresAt = new Date(0).toISOString();
+    await database.update({ ...healthyQuery, data: { expiresAt } });
+    await put(firstBucket, key);
+    await updateSession({
+      expiresAt,
+      status: 'refused',
+      completionClaim: `${expiresAt} test-refused`,
+      fileId: 'test-refused-file',
+      completionPublication: {
+        versionId: 'test-refused-version',
+        storageKey: key,
+        checksumSha256Base64: null,
+        baseVersionId: null,
+        unusedKeys: [key],
+        priorCreationGenerationIds: marks as unknown as string[],
+      },
+    });
+    const before = await readSession();
+
+    expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 1, abortedMultipart: 0 });
+    expect(await database.findOne(healthyQuery)).toBeNull();
+    expect(await readSession()).toEqual(before);
+    expect(await objects(firstBucket)).toEqual(expect.arrayContaining([key, `${key}.part1`]));
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('cleanup record could not be read'), expect.objectContaining({ uploadSessionId }),
+    );
+  });
+
   it('keeps both confirmed removals when sweeps retire different stitches concurrently', async () => {
     const { app, start, storage, database, key, uploadSessionId, put, updateSession, readSession, objects } = fixture;
     const retry = stitchKey(key, 'test-retry');

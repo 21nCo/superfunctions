@@ -3707,12 +3707,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             }
             const publication = session.completionPublication;
             if (publication == null) return true;
-            const { unusedKeys, unusedKeyTargets } = publication;
+            const { unusedKeys, unusedKeyTargets, priorCreationGenerationIds } = publication;
             if (!isStitchBucketRecord(publication) ||
-                (unusedKeys != null && (!Array.isArray(unusedKeys) || !unusedKeys.every((key) => typeof key === 'string'))) ||
+                [unusedKeys, priorCreationGenerationIds].some((values) =>
+                    values != null && (!Array.isArray(values) || !values.every((value) => typeof value === 'string'))) ||
                 (unusedKeyTargets != null && (!isStitchBucketRecord(unusedKeyTargets) ||
                     !Object.values(unusedKeyTargets).every(isRecordedStitchTarget)))) {
-                warnUnreadable(session.uploadSessionId, 'Invalid completionPublication cleanup keys or targets');
+                warnUnreadable(session.uploadSessionId, 'Invalid completionPublication cleanup keys, targets or generation marks');
                 return false;
             }
             return true;
