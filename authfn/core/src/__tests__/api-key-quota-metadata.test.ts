@@ -225,6 +225,12 @@ describe('the quota', () => {
     expect(text).not.toMatch(/test-private-detail|ba_test|quota"/);
   });
 
+  it('of an unowned key is read by an operator of unowned keys', async () => {
+    const { env, issue, read } = await quotaServer({ subject: () => ({ tenantId: 'org_service' }) });
+    await env.entitle('monthly', 'org_service', 'organization');
+    expect(await read((await issue(null)).keyId, { operator: true, userId: null })).toMatchObject({ limit: 10 });
+  });
+
   it('takes each value of the answer once', async () => {
     const reads: Record<string, number> = {};
     const once = <T extends object>(value: T, name: string): T => new Proxy(value, {
@@ -288,7 +294,7 @@ describe('the quota', () => {
     }
     const passing = Object.assign(own, { readQuota: config.apiKeyAdmission!.readQuota });
     expect(await read(keyId, OPERATOR, { ...config, apiKeyAdmission: passing })).toMatchObject({ limit: 10 });
-    for (const wrong of [undefined, {}, { resource }, { quota: { ...answer, resource: undefined } }]) {
+    for (const wrong of [undefined, {}, { resource }, { quota: { ...answer, resource: undefined } }, { quota: null }, { resource: '', quota: null }]) {
       const step = Object.assign((async () => ({ code: 'admitted' })) as ApiKeyAdmission, { readQuota: async () => wrong as never });
       await expect(read(keyId, OPERATOR, { ...config, apiKeyAdmission: step })).rejects.toMatchObject(UNREADABLE);
     }
@@ -422,15 +428,35 @@ describe('who may read it', () => {
     await expect(read(two.keyId, { userId: ada.id }, damaged)).rejects.toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR', message: 'The API key could not be read' });
   });
 
+  it('does not show the holder of a root key that a root key exists whose expiry cannot be decoded', async () => {
+    const { config, roots, root, read } = await tenants();
+    const database = new Proxy(config.database, {
+      get: (target, property) => property !== 'findOne' ? Reflect.get(target, property)
+        : async (params: { select: string[] }) => {
+          const row = await target.findOne<{ id: string }>(params as never);
+          if (row && params.select.includes('expiresAt')) throw new TypeError('test-private-detail');
+          return row;
+        }
+    });
+    const damaged = { ...config, database };
+    const held = { keyId: roots.one.keyId, reservationId: 'test-reservation' };
+    for (const access of [root, roots.one.access]) {
+      expect(await refusal(read(roots.one.keyId, access, damaged), roots.one.keyId)).toBe(await refusal(read('key_test-missing', access, damaged), 'key_test-missing'));
+      expect(await commitApiKeyUsage(damaged, access, held)).toEqual({ code: 'not_found' });
+    }
+  });
+
   it('leaves foreign rows out of its queries', async () => {
     const { ada, config, roots, read, two } = await tenants();
     const queries = vi.spyOn(config.database, 'findOne');
     const id = { field: 'id', operator: 'eq', value: two.keyId };
     const owner = { field: 'userId', operator: 'eq', value: ada.id };
+    const unowned = { ...owner, value: null };
     await read(two.keyId, roots.one.access).catch(() => undefined);
     await read(two.keyId, { userId: ada.id });
+    await read(two.keyId, { operator: true, userId: null }).catch(() => undefined);
     expect(queries.mock.calls.map(([{ where }]) => where)).toEqual([
-      [id, owner, { field: 'externalIdentity', operator: 'eq', value: 'org_one' }], [id, owner], [id, owner]
+      [id, owner, { field: 'externalIdentity', operator: 'eq', value: 'org_one' }], [id, owner], [id, owner], [id, unowned]
     ]);
   });
 

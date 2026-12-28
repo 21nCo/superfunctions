@@ -35,7 +35,7 @@ export type ApiKeyQuotaStatus =
   | ApiKeyQuotaUse & {
       state: 'limited';
       limit: number;
-      /** Whole units that a new request could still reserve. */
+      /** What is left of `limit` after both, in whole units and never below 0. */
       remaining: number;
     }
   | ApiKeyQuotaUse & { state: 'unlimited' }
@@ -64,10 +64,11 @@ export function describeApiKeyQuota(quota: ApiKeyQuota | null): ApiKeyQuotaStatu
  * - `period`: exactly for a limit that refills, with times as `toISOString` writes them and an end after the start.
  */
 export function readApiKeyQuota(value: unknown, asked: string): ApiKeyQuota | null {
+  if (!isName(asked)) throw new TypeError('Unknown quota');
   if (value === null) return null;
   const { billingAccountId, resource, limit, used, reserved, refill, period } = (value ?? {}) as Record<keyof ApiKeyQuota, unknown>;
   if (
-    !isName(billingAccountId) || !isName(resource) || resource !== asked || !isName(refill)
+    !isName(billingAccountId) || resource !== asked || !isName(refill)
     || !Number.isFinite(limit) || !isUse(used) || !isUse(reserved) || !Number.isInteger(reserved)
     || (refill === 'never') !== (period === null)
   ) {
@@ -75,7 +76,7 @@ export function readApiKeyQuota(value: unknown, asked: string): ApiKeyQuota | nu
   }
   return {
     billingAccountId,
-    resource,
+    resource: asked,
     limit: limit as number,
     used,
     reserved,

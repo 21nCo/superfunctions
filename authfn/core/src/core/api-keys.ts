@@ -330,8 +330,9 @@ export async function createApiKey(
 
 /**
  * Issues a root key bound to one tenant or to the installation. It can verify
- * customer keys there, settle the usage that was reserved for them and set
- * their rate limits, and nothing else: it authenticates no customer request. An owner can issue one for their own tenants, an operator
+ * customer keys there, settle the usage that was reserved for them, read their
+ * quota, which is that of who pays, and read and set their rate limits, and
+ * nothing else: it authenticates no customer request. An owner can issue one for their own tenants, an operator
  * for the owners in `issuer`, and only an operator of the whole namespace for
  * the installation; any other scope fails like a missing key. The binding
  * never changes, and `rotateApiKey` carries it over.
@@ -683,12 +684,11 @@ export async function getApiKeyQuota(
   const byRootKey = isRootAccess(access);
   if (!byRootKey) assertValidReadScope(access);
   const record = byRootKey
-    ? await findCoveredApiKey(config, keyId, (key) => coversApiKey(access.rootScope, key), filterOfRootScope(access.rootScope))
+    ? await findCustomerKeyInRootScope(config, access.rootScope, keyId)
     : await findCoveredApiKey(config, keyId, (key) => isInReadScope(key, access),
-        access.userId == null ? [] : [{ field: 'userId', operator: 'eq', value: access.userId }]);
-  const isRootKey = record !== null && readApiKeyRole(record) === 'root';
-  if (!record || (isRootKey && byRootKey)) throw new AuthFnNotFoundError('API key not found', { keyId });
-  if (isRootKey) throw new AuthFnValidationError('A root key has no quota', { field: 'keyId' });
+        access.userId === undefined ? [] : [{ field: 'userId', operator: 'eq', value: access.userId }]);
+  if (!record) throw new AuthFnNotFoundError('API key not found', { keyId });
+  if (readApiKeyRole(record) === 'root') throw new AuthFnValidationError('A root key has no quota', { field: 'keyId' });
   const { apiKeyAdmission } = config;
   const readQuota = apiKeyAdmission?.readQuota;
   if (typeof readQuota !== 'function') {
@@ -798,7 +798,10 @@ function readApiKeyColumns(
   }), 'The API key could not be read');
 }
 
-/** What a step of the host needs of a key that `covers` accepts, and null for any other; `within` leaves other rows out of the query. */
+/**
+ * What a step of the host needs of a key that `covers` accepts, and null for any other; `within` leaves other rows out
+ * of the query. `covers` is asked for each read, the first time without the key's hash.
+ */
 async function findCoveredApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
@@ -811,7 +814,22 @@ async function findCoveredApiKey(
     return key?.id === keyId && covers(key) ? key : null;
   };
   // First only what decides the scope: decoding the rest of a foreign row could fail, and show that it exists.
-  return await read() && read('secretHash', 'expiresAt');
+  return await read() && read('secretHash', 'expiresAt').catch(async (error: unknown) => {
+    // The hash can say that `covers` refuses the key, so that an expiry that cannot be decoded shows nothing either.
+    if (!await read('secretHash')) return null;
+    throw error;
+  });
+}
+
+/** For the holder of a root key, every root key looks like one that does not exist. */
+function findCustomerKeyInRootScope(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  scope: RootApiKeyScope | undefined,
+  keyId: string
+): Promise<AuthFnApiKeyRecord | null> {
+  return findCoveredApiKey(
+    config, keyId, (key) => coversApiKey(scope, key) && readApiKeyRole(key) !== 'root', filterOfRootScope(scope)
+  );
 }
 
 async function findRateLimitedApiKey(
@@ -1171,8 +1189,8 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
   codes: readonly Code[],
   ...[config, { rootScope }, { keyId, reservationId }]: SettleInput
 ): Promise<Code | 'not_found'> {
-  const record = await findCoveredApiKey(config, keyId, (key) => coversApiKey(rootScope, key), filterOfRootScope(rootScope));
-  if (!record || readApiKeyRole(record) === 'root') return 'not_found';
+  const record = await findCustomerKeyInRootScope(config, rootScope, keyId);
+  if (!record) return 'not_found';
   const failed = 'The API key usage could not be settled';
   const held = await askInTime(() => openUsageHandle(record, reservationId), failed);
   if (held === null) return 'not_found';
