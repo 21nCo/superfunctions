@@ -29,8 +29,9 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `idempotencyKey` | string? (max 255) | Keys stored by earlier servers: the client's raw key (0.6 and earlier) or the hashed one (0.7 and 0.8); unique. 0.9.0 reads it for the session's own owner and tenant and never gives it a value; the expiry sweep clears it. |
 | `idempotencyPayloadHash` | string? | |
 | `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
-| `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
-| `completionPublication` | json? | Internal journal. Init records the file the upload replaces, or that there is none, with `targetAtInit`. On the move to `publishing`, the journal records `{ versionId, storageKey, checksumSha256Base64, baseVersionId, baseGenerationId, unusedKeys }`. The base fields identify the file row and version this upload replaces. They are null for a new file. A file without a mark gets its `gen_legacy_` mark before it is recorded. The journal records `createdGenerationId` before inserting a new file, `finishedBy` at completion, and `fileDeleted` and `fileDeletedAt` on delete. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
+| `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain, or `retake-with-plain-stitch` with the current and earlier retake nonces when the plain key may also exist): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
+| `completionStitchBuckets` | json? | Buckets of proxy completion attempts, recorded with the claim nonce before writing. A null bucket in an attempt means the adapter accepted an omitted target and did not expose a known name. Added in `@filefn/server` 0.9.0 (schema version 3). |
+| `completionPublication` | json? | Internal journal. Init records the file the upload replaces, or that there is none, with `targetAtInit`. On the move to `publishing`, the journal records `{ versionId, storageKey, checksumSha256Base64, baseVersionId, baseGenerationId, unusedKeys }`. The optional `unusedKeyTargets` records the buckets of unused stitches separately, including after file deletion. The base fields identify the file row and version this upload replaces. They are null for a new file. A file without a mark gets its `gen_legacy_` mark before it is recorded. The journal records `createdGenerationId` before inserting a new file, `finishedBy` at completion, and `fileDeleted` and `fileDeletedAt` on delete. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
 | `createdAt` | string | ISO. |
 
@@ -43,13 +44,14 @@ Indexes:
 
 ### Upgrade to schema version 3
 
-`@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave `generationId` empty for existing rows and set no default. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
+`@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
 
 The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
 
 ```sql
 BEGIN;
 ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "scopedIdempotencyKey" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "completionStitchBuckets" JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "generationId" TEXT;
@@ -61,6 +63,7 @@ On SQLite and D1 (`ADD COLUMN` has no `IF NOT EXISTS` there, so run it once):
 
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN "scopedIdempotencyKey" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN "completionStitchBuckets" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN "generationId" TEXT;
@@ -71,13 +74,14 @@ On MySQL:
 
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN scopedIdempotencyKey VARCHAR(80) NULL;
+ALTER TABLE filefn_upload_sessions ADD COLUMN completionStitchBuckets JSON NULL;
 CREATE UNIQUE INDEX filefn_sessions_scoped_idem_idx ON filefn_upload_sessions (scopedIdempotencyKey);
 ALTER TABLE filefn_files ADD COLUMN generationId VARCHAR(80) NULL;
 ALTER TABLE filefn_file_versions ADD COLUMN generationId VARCHAR(80) NULL;
 ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
 ```
 
-Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey` and the three `generationId` columns.
+Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 

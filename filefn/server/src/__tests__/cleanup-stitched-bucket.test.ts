@@ -16,6 +16,15 @@ const owner = { principalId: 'test-owner' };
 const body = Buffer.from('test upload');
 const { name, ...policy } = DOCS_POLICY;
 
+async function stage(app: ReturnType<typeof createFileFn>, ctx = owner) {
+  const { uploadSessionId } = await app.createUploadSession({
+    policy: name, fileName: 'upload.txt', size: body.length, mimeType: 'text/plain',
+  }, ctx);
+  const part = await app.services.uploads.uploadPartBytes(uploadSessionId, 1, body, body.length, ctx);
+  await app.completeUploadPart({ uploadSessionId, partNumber: 1, ...part }, ctx);
+  return uploadSessionId;
+}
+
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), 'filefn-stitch-bucket-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
@@ -26,18 +35,15 @@ async function setup() {
     adapters: Object.fromEntries(targets.map((target) => [target, createLocalStorageAdapter({ rootDir: join(root, target) })])),
   });
   const warn = vi.fn();
-  const start = (storageTarget?: string, adapter: StorageAdapter = storage) => createFileFn({
+  const start = (storageTarget?: string, adapter: StorageAdapter = storage, dedup = false) => createFileFn({
     database,
     storage: adapter,
+    dedup: { enabled: dedup },
     policies: storageTarget ? [{ ...DOCS_POLICY, storageTarget }] : [],
     observability: { logger: { warn } },
   });
   const app = start(firstBucket);
-  const { uploadSessionId } = await app.createUploadSession({
-    policy: name, fileName: 'upload.txt', size: body.length, mimeType: 'text/plain',
-  }, owner);
-  const part = await app.services.uploads.uploadPartBytes(uploadSessionId, 1, body, body.length, owner);
-  await app.completeUploadPart({ uploadSessionId, partNumber: 1, ...part }, owner);
+  const uploadSessionId = await stage(app);
   const sessionQuery = {
     model: 'uploadSessions', namespace: 'filefn',
     where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: uploadSessionId }],
@@ -71,14 +77,53 @@ function failStitchStats({ storage, key }: Fixture, onStitch: (key: string) => v
   });
 }
 
-// The previous server treats only a literal "retake" as a suffix on the
-// current key, then appends the suffixes named by the fourth token.
-function previousStitchKeys(key: string, claim: string): string[] {
-  const [, nonce, kind, history = ''] = claim.split(' ');
+// Key parser and claim construction from filefn-server-v0.8.4. The fixture
+// supplies the time and nonce, and applies the old writer's claim to the row.
+function previousAttemptStorageKey(session: Pick<UploadSession, 'uploadMode' | 'storageKey'>, claim: string): string {
+  const [, nonce, retake] = claim.split(' ');
+  return session.uploadMode === 'proxy' && retake === 'retake' && nonce
+    ? stitchKey(session.storageKey, nonce)
+    : session.storageKey;
+}
+
+function previousStitchKeys(session: Pick<UploadSession, 'uploadMode' | 'storageKey'>, claim: string): string[] {
+  const history = session.uploadMode === 'proxy' ? (claim.split(' ')[3] ?? '') : '';
   return [
-    kind === 'retake' && nonce ? stitchKey(key, nonce) : key,
-    ...history.split(',').filter(Boolean).map((earlier) => stitchKey(key, earlier)),
+    previousAttemptStorageKey(session, claim),
+    ...history.split(',').filter(Boolean).map((nonce) => stitchKey(session.storageKey, nonce)),
   ];
+}
+
+function previousClaim(session: Pick<UploadSession, 'completionClaim'>, nonce: string): string {
+  let claim = `${new Date(0).toISOString()} ${nonce}`;
+  if (session.completionClaim) {
+    const [, previousNonce, previousRetake, history] = session.completionClaim.split(' ');
+    const nonces = [...(history ? history.split(',') : []), ...(previousRetake === 'retake' && previousNonce ? [previousNonce] : [])];
+    claim += nonces.length > 0 ? ` retake ${nonces.join(',')}` : ' retake';
+  }
+  return claim;
+}
+
+function implicitAdapter(storage: StorageAdapter, implicitBucket: string, listsBuckets = false): StorageAdapter {
+  const route = (target?: string) => {
+    if (target === undefined) return implicitBucket;
+    if (target === 'docs-alias') return firstBucket;
+    throw new Error('unknown test storage target');
+  };
+  const adapter = {
+    name: 'test-implicit-default',
+    capabilities: storage.capabilities,
+    defaultTarget: implicitBucket,
+    ...(listsBuckets ? { targets: [firstBucket, currentBucket], capabilitiesForTarget: (target: string) => {
+      route(target);
+      return storage.capabilities;
+    } } : {}),
+    statObject: (input: Parameters<StorageAdapter['statObject']>[0]) => storage.statObject({ ...input, target: route(input.target) }),
+    deleteObject: (input: Parameters<NonNullable<StorageAdapter['deleteObject']>>[0]) => storage.deleteObject!({ ...input, target: route(input.target) }),
+    openUploadStream: (input: Parameters<NonNullable<StorageAdapter['openUploadStream']>>[0]) => storage.openUploadStream!({ ...input, target: route(input.target) }),
+    openDownloadStream: (input: Parameters<NonNullable<StorageAdapter['openDownloadStream']>>[0]) => storage.openDownloadStream!({ ...input, target: route(input.target) }),
+  };
+  return adapter;
 }
 
 describe('cleanup of proxy stitches across buckets', () => {
@@ -131,12 +176,19 @@ describe('cleanup of proxy stitches across buckets', () => {
     });
 
     await expect(complete()).rejects.toThrow();
+    const first = (await readSession())!;
+    expect(previousStitchKeys(first, first.completionClaim!)).toEqual([key]);
+    expect(first.completionStitchBuckets).toMatchObject({ plain: { nonce: first.completionClaim!.split(' ')[1], target: firstBucket } });
     move(retryBucket);
     await put(retryBucket, `${key}.part1`);
     await expect(complete()).rejects.toThrow();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(key);
-    expect(previousStitchKeys(key, (await readSession())!.completionClaim!)).toEqual(expect.arrayContaining(keys));
+    const retaken = (await readSession())!;
+    expect(previousStitchKeys(retaken, retaken.completionClaim!)).toEqual(keys);
+    expect(retaken.completionStitchBuckets).toMatchObject({
+      plain: { target: firstBucket }, retakes: { [retaken.completionClaim!.split(' ')[1]]: retryBucket },
+    });
     move(currentBucket);
 
     failedStats.mockRestore();
@@ -161,10 +213,12 @@ describe('cleanup of proxy stitches across buckets', () => {
         await complete();
         const session = (await readSession())!;
         expect(session.completionPublication).toMatchObject({
-          unusedKeys: keys,
+          unusedKeys: expect.arrayContaining(keys),
           unusedKeyTargets: { [keys[0]]: firstBucket, [keys[1]]: retryBucket },
         });
-        expect(previousStitchKeys(key, session.completionClaim!)).toEqual(expect.arrayContaining([...keys, session.completionPublication!.storageKey]));
+        expect(session.completionPublication!.unusedKeys).toHaveLength(2);
+        expect(previousStitchKeys(session, session.completionClaim!)).toEqual([...keys, session.completionPublication!.storageKey]);
+        expect(session.completionClaim).toMatch(/^\S+\/\S+ /);
         blocked = false;
         deleted.mockClear();
         await app.cleanupExpiredSessions();
@@ -220,12 +274,16 @@ describe('cleanup of proxy stitches across buckets', () => {
     await expect(complete()).rejects.toThrow();
     expect(stitchedKeys).toHaveLength(2);
 
-    // The old writer copies history and the prior retake nonce, and drops any following tokens.
-    const [, priorNonce, kind, history = ''] = (await readSession())!.completionClaim!.split(' ');
-    const carried = [...(history ? history.split(',') : []), ...(kind === 'retake' && priorNonce ? [priorNonce] : [])];
+    const session = (await readSession())!;
     const oldNonce = 'test-old-retry';
-    const claim = `${new Date(0).toISOString()} ${oldNonce} retake ${carried.join(',')}`;
-    const oldStitch = stitchKey(key, oldNonce);
+    const claim = previousClaim(session, oldNonce);
+    const oldStitch = previousAttemptStorageKey(session, claim);
+    expect(previousStitchKeys(session, claim)).toEqual([oldStitch, stitchedKeys[1]]);
+    // 0.8.4 includes the predecessor and the plain key in the publication.
+    const unusedKeys = [...new Set([
+      ...previousStitchKeys(session, claim).slice(1), session.storageKey,
+      previousAttemptStorageKey(session, session.completionClaim!),
+    ])];
     await updateSession(state === 'pending' ? { completionClaim: claim } : {
       status: state === 'deleted' ? 'publishing' : 'completed',
       completionClaim: claim,
@@ -234,7 +292,7 @@ describe('cleanup of proxy stitches across buckets', () => {
         storageKey: oldStitch,
         checksumSha256Base64: null,
         baseVersionId: null,
-        unusedKeys: previousStitchKeys(key, claim).filter((key) => key !== oldStitch),
+        unusedKeys,
       },
     });
     move(currentBucket);
@@ -260,36 +318,85 @@ describe('cleanup of proxy stitches across buckets', () => {
     else expect(await objects(currentBucket)).not.toContain(oldStitch);
   });
 
-  it('cleans its own failed stitch in the router default when the policy is absent at completion', async () => {
-    const { storage, start, uploadSessionId, key, objects } = fixture;
+  it('saves the named router default for a later sweep and writes with the target omitted', async () => {
+    const { storage, start, uploadSessionId, key, objects, expire, readSession } = fixture;
     failStitchStats(fixture, () => undefined);
-    const written = vi.spyOn(storage, 'openUploadStream');
-    const deleted = vi.spyOn(storage, 'deleteObject');
-
+    const createStream = storage.openUploadStream!.bind(storage);
+    const written = vi.spyOn(storage, 'openUploadStream').mockImplementationOnce(async (input) => {
+      expect((await readSession())!.completionStitchBuckets).toMatchObject({ plain: { target: firstBucket } });
+      return createStream(input);
+    });
+    const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValueOnce(new Error('test delete failure'));
     await expect(start().completeUploadSession({ uploadSessionId }, owner))
       .rejects.toMatchObject({ code: 'FILEFN_STORAGE_STAT_UNAVAILABLE' });
     expect(written).toHaveBeenCalledWith(expect.objectContaining({ key, target: undefined }));
+    expect(await objects(firstBucket)).toContain(key);
+    await expire();
+    await start(currentBucket).cleanupExpiredSessions();
     expect(await objects(firstBucket)).not.toContain(key);
-    expect(deleted).toHaveBeenCalledWith({ key, target: undefined });
+    expect(deleted).toHaveBeenCalledWith({ key, target: firstBucket });
+    expect(deleted).not.toHaveBeenCalledWith({ key, target: currentBucket });
+  });
+
+  it.each(['refuse', 'dedup', 'early refusal'] as const)('cleans up its own unresolved write on %s', async (finish) => {
+    const { app, storage, start, uploadSessionId, key, expire, readSession, updateSession, objects } = fixture;
+    let existingKey: string | undefined;
+    const adapter = implicitAdapter(storage, firstBucket, true);
+    const deleted = vi.spyOn(adapter, 'deleteObject');
+    const written = vi.spyOn(adapter, 'openUploadStream');
+    const fallback = start(undefined, adapter, finish === 'dedup');
+    if (finish === 'refuse') {
+      const stat = adapter.statObject.bind(adapter);
+      vi.spyOn(adapter, 'statObject').mockImplementation(async (input) => {
+        const object = await stat(input);
+        return input.key === key ? { ...object, size: object.size + 1 } : object;
+      });
+    } else if (finish === 'dedup') {
+      const earlier = start(firstBucket, storage, true);
+      const existing = await earlier.completeUploadSession({ uploadSessionId: await stage(earlier) }, owner);
+      existingKey = (await earlier.services.files.getVersion(existing.fileId, existing.versionId, owner)).storageKey;
+    } else {
+      const rival = { principalId: 'test-rival' };
+      const { fileId } = await app.completeUploadSession({ uploadSessionId: await stage(app, rival) }, rival);
+      await updateSession({ fileId, completionPublication: null });
+    }
+
+    const complete = fallback.completeUploadSession({ uploadSessionId }, owner);
+    if (finish === 'dedup') {
+      await complete;
+      expect((await readSession())!.completionPublication).toMatchObject({ storageKey: existingKey, unusedKeys: [key] });
+    }
+    else await expect(complete).rejects.toThrow();
+    expect(await objects(firstBucket)).not.toContain(key);
+    if (finish === 'early refusal') {
+      expect(written).not.toHaveBeenCalled();
+      expect(deleted).not.toHaveBeenCalledWith({ key, target: undefined });
+      expect(await readSession()).toMatchObject({ completionClaim: null, completionStitchBuckets: null });
+      await expire();
+      expect(await fallback.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    } else {
+      expect(deleted).toHaveBeenCalledWith({ key, target: undefined });
+    }
+  });
+
+  it('does not use a plain-key bucket left behind by another claim', async () => {
+    const { storage, app, key, complete, move, put, updateSession, expire, objects } = fixture;
+    failStitchStats(fixture, () => undefined);
+    const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValueOnce(new Error('test delete failure'));
+    await expect(complete()).rejects.toThrow();
+    await updateSession({ completionClaim: `${new Date(0).toISOString()} test-different-claim` });
+    move(currentBucket);
+    await put(currentBucket, key);
+    await expire();
+    await app.cleanupExpiredSessions();
+    expect(await objects(firstBucket)).toContain(key);
+    expect(await objects(currentBucket)).not.toContain(key);
+    expect(deleted).toHaveBeenLastCalledWith({ key, target: currentBucket });
   });
 
   it.each([false, true])('keeps a failed stitch when the implicit route changes (lists physical buckets: %s)', async (listsBuckets) => {
     const { storage, start, uploadSessionId, key, put, expire, readSession, objects, warn } = fixture;
-    const route = (implicitBucket: string, target?: string) => {
-      if (target === undefined) return implicitBucket;
-      if (target === 'docs-alias') return firstBucket;
-      throw new Error('unknown test storage target');
-    };
-    const adapter = (implicitBucket: string): StorageAdapter & { defaultTarget: string; targets?: string[] } => ({
-      name: 'test-implicit-default',
-      capabilities: storage.capabilities,
-      defaultTarget: implicitBucket,
-      ...(listsBuckets ? { targets: [firstBucket, currentBucket] } : {}),
-      statObject: (input) => storage.statObject({ ...input, target: route(implicitBucket, input.target) }),
-      deleteObject: (input) => storage.deleteObject({ ...input, target: route(implicitBucket, input.target) }),
-      openUploadStream: (input) => storage.openUploadStream!({ ...input, target: route(implicitBucket, input.target) }),
-      openDownloadStream: (input) => storage.openDownloadStream!({ ...input, target: route(implicitBucket, input.target) }),
-    });
+    const adapter = (bucket: string) => implicitAdapter(storage, bucket, listsBuckets);
     failStitchStats(fixture, () => undefined);
     const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValueOnce(new Error('test delete failure'));
     await expect(start(undefined, adapter(firstBucket)).completeUploadSession({ uploadSessionId }, owner))
