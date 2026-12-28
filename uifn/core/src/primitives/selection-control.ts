@@ -608,7 +608,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   const settleSelection = (selectedKeys: readonly string[], sequence: number, syncSequence?: number) => {
     const pending = pendingRadio;
     const explicit = syncSequence !== undefined;
-    const matches = selectedKeys[0] === store.getQueuedState().requestedValue;
+    const matches = selectedKeys[0] === pending?.key;
     const owned = pending?.owned();
     // Even a matching value-only update can belong to an earlier arrow. Keep the anchor while it owns focus.
     if (explicit || (matches && !owned)) pendingRadio = undefined;

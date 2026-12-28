@@ -310,6 +310,29 @@ describe.each(['syncValue', 'items and value'] as const)('a radio replaced after
   });
 });
 
+it('keeps focus when the app sends its answer again with a sequence and replaces the radio', async () => {
+  const body = {};
+  const root = { activeElement: body as unknown, body, querySelectorAll: () => [radio] };
+  const { controller, item, press } = setup('RadioGroup', { value: 'apple' });
+  const newRadio = () => ({
+    id: item('banana').id,
+    isConnected: true,
+    getAttribute: () => 'banana',
+    focus() { root.activeElement = this; },
+  });
+  let radio = newRadio();
+  press('ArrowDown', { currentTarget: { getRootNode: () => root, ownerDocument: root } });
+  controller.actions.syncValue('banana');
+  await Promise.resolve();
+  controller.actions.syncValue('banana', controller.state.pendingSequence);
+  radio.isConnected = false;
+  radio = newRadio();
+  root.activeElement = body;
+  await Promise.resolve();
+  expect(root.activeElement).toBe(radio);
+  controller.destroy();
+});
+
 it('keeps Select option arrows on the headless navigation path', () => {
   const select = createSelectController({ items: FRUITS, defaultOpen: true, multiple: true }, { scopeId: 'select-arrows' });
   const focus = vi.fn();
