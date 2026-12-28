@@ -205,6 +205,9 @@ supply `adapterSchema: fileApp.getSchema()` to a supported adapter (memory or Dr
 host's migration tooling to add both grant indexes and the ordered file-list index in the
 [schema reference's List indexes section](../reference/schema#list-indexes). Leave the physical
 foreign key off `filePermissions.fileId` so concurrent file deletion can finish after removing stored data.
+With related paging enabled, the generated Drizzle module `filefn-schema.ts` adds
+`.references(() => files.fileId)` to `filePermissions.fileId`. Remove that call from the generated table
+definition before generating the migration.
 
 FileFn wraps the supplied adapter with its schema internally. For a custom adapter, implement the exported `Adapter` type rather than a positional CRUD interface: methods receive objects such as `findOne({ model, where })` and `create({ model, data })`. Respect the adapter's transaction and constraint capabilities; pretending to support transactions can break consistency guarantees.
 
