@@ -390,6 +390,51 @@ it('settles a different controlled value after focus left the radio group', () =
   controller.destroy();
 });
 
+it('settles an unrelated value after a single arrow request while focus remains in the group', () => {
+  const onValueChange = vi.fn();
+  const { controller, press } = setup('RadioGroup', { value: 'apple', onValueChange });
+  press('ArrowDown');
+  controller.actions.syncValue('date');
+  expect(controller.state.requestedValue).toBeUndefined();
+  press('ArrowDown');
+  expect(onValueChange.mock.calls).toEqual([['banana']]);
+  controller.destroy();
+});
+
+it.each(['Enter', ' '])('reports one controlled segment choice when %j activates a focused button', (key) => {
+  const onValueChange = vi.fn();
+  const { controller, item, press } = setup('SegmentGroup', { value: 'apple', onValueChange });
+  press('End');
+  // An uncancelled button activation also produces a native click.
+  if (!press(key).mock.calls.length) item('date').on?.click?.({ type: 'click' });
+  expect(onValueChange.mock.calls).toEqual([['date']]);
+  controller.destroy();
+});
+
+it('chooses the reached radio when its focus handler synchronously replaces its button', () => {
+  const { window } = new JSDOM('<button>Apple</button><button>Banana</button>');
+  const onValueChange = vi.fn();
+  const { controller, item, press } = setup('RadioGroup', { onValueChange });
+  try {
+    const [apple, original] = Array.from(window.document.querySelectorAll('button'));
+    original!.id = item('banana').id!;
+    const replacement = original!.cloneNode(true);
+    original!.addEventListener('focus', () => {
+      original!.replaceWith(replacement);
+      controller.update({ items: FRUITS.map((fruit) => ({ ...fruit })) });
+    }, { once: true });
+
+    press('ArrowDown', { currentTarget: apple });
+
+    expect(controller.state.value).toBe('banana');
+    expect(window.document.activeElement === replacement).toBe(true);
+    expect(onValueChange.mock.calls).toEqual([['banana']]);
+  } finally {
+    controller.destroy();
+    window.close();
+  }
+});
+
 it('keeps Select option arrows on the headless navigation path', () => {
   const select = createSelectController({ items: FRUITS, defaultOpen: true, multiple: true }, { scopeId: 'select-arrows' });
   const focus = vi.fn();
