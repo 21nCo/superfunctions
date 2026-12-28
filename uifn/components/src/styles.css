@@ -483,6 +483,18 @@
     z-index: 60;
   }
 
+  /* The page-wide tooltip also names controls inside a dialog, so it paints above one. */
+  :where([data-uifn-component="tooltip"][data-uifn-part="positioner"][data-uifn-tooltip-layer]) {
+    z-index: 60;
+  }
+
+  :where([data-uifn-component="tooltip"][data-uifn-part="positioner"][data-uifn-tooltip-layer] kbd) {
+    margin-inline-start: var(--uifn-space-1, .25rem);
+    color: var(--uifn-component-fg-muted);
+    font-family: var(--uifn-typography-family-mono, monospace);
+    font-size: var(--uifn-typography-size-xs, inherit);
+  }
+
   :where([data-uifn-component="context-menu"][data-uifn-part="positioner"]:has([data-uifn-context-menu-scroll])) {
     inline-size: max-content;
     max-inline-size: min(

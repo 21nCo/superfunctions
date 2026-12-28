@@ -9,6 +9,7 @@ export { default as RadioGroup } from './RadioGroup.svelte';
 export { default as FileUpload } from './FileUpload.svelte';
 export { default as Switch } from './Switch.svelte';
 export { default as SegmentGroup } from './SegmentGroup.svelte';
+export { default as TooltipLayer } from './TooltipLayer.svelte';
 export type { ComposedSelectProps } from './Select.svelte';
 export type { ComposedComboboxFilter, ComposedComboboxProps } from './Combobox.svelte';
 export type { ComposedMenuProps } from './Menu.svelte';
@@ -21,4 +22,5 @@ export type { ComposedRadioGroupProps, ComposedRadioItemAdapter } from './RadioG
 export type { ComposedFiles, ComposedFileUploadProps } from './FileUpload.svelte';
 export type { ComposedSwitchProps } from './Switch.svelte';
 export type { ComposedSegmentGroupProps } from './SegmentGroup.svelte';
+export type { ComposedTooltipLayerProps } from './TooltipLayer.svelte';
 export type { ComposedItem, ComposedRecipeProps, ComposedTab } from './items.js';
