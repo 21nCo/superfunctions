@@ -16,8 +16,8 @@ dependencies.
 version 0.2.0 and later. Coming from 0.1? The
 [changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
 lists what to change. Use the scoped name `@logfn/core`: the unscoped `logfn`
-package on npm belongs to someone else. Python has an early `logfn` 0.0.1 on
-PyPI that these pages don't cover.
+package on npm belongs to someone else. The Python package is
+[`logfn` on PyPI](https://pypi.org/project/logfn/); these pages don't cover it.
 
 The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
 
