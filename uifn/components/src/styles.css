@@ -2001,7 +2001,7 @@
   }
 
   /* Hiding the native bar hides it on both axes, so content that overflows both ways with one custom bar keeps it. */
-  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
     scrollbar-width: thin;
   }
 
@@ -2023,7 +2023,7 @@
     transition: var(--uifn-data-transition);
   }
 
-  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]) {
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]) {
     visibility: hidden;
   }
 

@@ -2,14 +2,23 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const styles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-const forcedStart = styles.indexOf('@media (forced-colors: active) {');
+const forcedQuery = '@media (forced-colors: active) {';
+const forcedStart = styles.indexOf(forcedQuery);
+const forcedBodyStart = forcedStart + forcedQuery.length;
+let forcedBodyEnd = forcedBodyStart;
+let depth = 1;
+while (forcedStart >= 0 && depth > 0 && forcedBodyEnd < styles.length) {
+  const character = styles[forcedBodyEnd++];
+  if (character === '{') depth++;
+  if (character === '}') depth--;
+}
 const rulesIn = (css: string) =>
   [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)].map(([, selector, body]) => ({ selector: selector.trim().replace(/\s+/g, ' '), body }));
 
 const part = (name: string) => `[data-uifn-component="scroll-area"][data-uifn-part="${name}"]`;
 const customPart = /\[data-uifn-component="scroll-area"\]\[data-uifn-part="(?:scrollbar|thumb|corner)"\]/;
-const rest = rulesIn(styles.slice(0, forcedStart)).filter(({ selector }) => customPart.test(selector));
-const forced = rulesIn(styles.slice(forcedStart)).filter(({ selector }) => customPart.test(selector));
+const rest = rulesIn(styles.slice(0, forcedStart) + styles.slice(forcedBodyEnd)).filter(({ selector }) => customPart.test(selector));
+const forced = rulesIn(styles.slice(forcedBodyStart, forcedBodyEnd - 1)).filter(({ selector }) => customPart.test(selector));
 const shown = ':not([hidden], [data-uifn-unstyled="true"])';
 const replaced = `:where(${part('root')}:has(> ${part('scrollbar')}${shown} > ${part('thumb')}${shown}) > ${part('viewport')})`;
 
@@ -44,8 +53,8 @@ describe('styled custom scrollbar', () => {
     for (const { selector, body } of [...rest, ...forced]) expect(body, selector).not.toMatch(/(?:^|[;\s])display:/);
   });
 
-  it('leaves both axes to the native bar when the content overflows both ways and only one custom bar is shown', () => {
-    const bar = (axis: string) => `:has(> ${part('scrollbar')}[data-orientation="${axis}"]${shown})`;
+  it('leaves both axes to the native bar if either overflowing axis lacks a complete custom bar', () => {
+    const bar = (axis: string) => `:has(> ${part('scrollbar')}[data-orientation="${axis}"]${shown} > ${part('thumb')}${shown})`;
     const oneBar = `${part('root')}[data-corner]:not([data-corner="false"]):not(${bar('vertical')}${bar('horizontal')})`;
     const all = rulesIn(styles);
     const native = `:where(${oneBar} > ${part('viewport')})`;
@@ -57,6 +66,8 @@ describe('styled custom scrollbar', () => {
   });
 
   it('draws the bar, thumb and corner with system colors in forced colors', () => {
+    expect(forcedStart).toBeGreaterThanOrEqual(0);
+    expect(depth).toBe(0);
     const styled = ':not([data-uifn-unstyled="true"])';
     expect(value(forced, `:where( ${part('scrollbar')}, ${part('corner')} ):where(${styled})`, 'background')).toBe('Canvas');
     expect(value(forced, `:where(${part('thumb')}${styled})`, 'background')).toBe('CanvasText');

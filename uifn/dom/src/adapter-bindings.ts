@@ -462,7 +462,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       try { update(); } finally { reading = false; }
     };
 
-    const measure = (): void => {
+    const measure = (initial = false): void => {
       const { overflowX, overflowY } = scope.window.getComputedStyle(viewport);
       const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
       const { clientHeight, clientWidth } = viewport;
@@ -474,7 +474,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         scrollWidth: scrolls(overflowX) ? viewport.scrollWidth : clientWidth,
       };
       const known = state().viewport;
-      if ((Object.keys(metrics) as Array<keyof typeof metrics>).every((key) => metrics[key] === known[key])) return;
+      if (!initial && (Object.keys(metrics) as Array<keyof typeof metrics>).every((key) => metrics[key] === known[key])) return;
       report(() => actions.setViewportMetrics({ ...metrics, scrollTop: viewport.scrollTop, scrollLeft: viewport.scrollLeft }));
     };
 
@@ -503,13 +503,15 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       cancelMeasure = scope.requestAnimationFrame(follow);
     };
     // Content can grow without the viewport or its child list changing, so each child is watched as well.
+    const onResize = (): void => measure();
     let releaseChildren: Array<() => void> = [];
     const watchChildren = (): void => {
       releaseChildren.forEach((release) => release());
-      releaseChildren = Array.from(viewport.children, (child) => scope.observeResize(child, measure, true));
+      releaseChildren = Array.from(viewport.children, (child) => scope.observeResize(child, onResize, true));
     };
 
-    measure();
+    // A replacement viewport owns its initial offset, even when its dimensions match the old viewport.
+    measure(true);
     watchChildren();
     let { dir, viewport: { scrollTop, scrollLeft } } = state();
     const unsubscribe = controller.subscribe(() => {
@@ -534,11 +536,12 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         if (altKey || ctrlKey || metaKey || !SCROLLBAR_KEYS.has(key)) return;
         if (bridge.getElementEntries(parts.scrollbar).some(({ element }) => element === event.target)) event.preventDefault();
       }),
-      scope.observeResize(viewport, measure, true),
+      scope.observeResize(viewport, onResize, true),
       scope.observeMutation(viewport, (records) => {
-        if (records.some(({ target }) => target === viewport)) watchChildren();
+        if (records.some(({ target, type }) => target === viewport && type === 'childList')) watchChildren();
+        // Descendant attributes can affect overflow without resizing the viewport or any direct child.
         measureSoon();
-      }, { childList: true, characterData: true, subtree: true }, true),
+      }, { childList: true, characterData: true, attributes: true, subtree: true }, true),
     ];
     add({
       destroy() {

@@ -2,8 +2,11 @@ import { createScrollAreaController, type ScrollAreaProps } from '@uifn/core/pri
 import { describe, expect, it, vi } from 'vitest';
 import { createUIFnScrollViewportAdapterBinding } from './adapter-bindings';
 
-function mount(props: ScrollAreaProps = {}, overflow = { overflowX: 'auto', overflowY: 'auto' }) {
-  const controller = createScrollAreaController(props, { scopeId: 'scroll-viewport' });
+function mount(
+  props: ScrollAreaProps = {},
+  overflow = { overflowX: 'auto', overflowY: 'auto' },
+  controller = createScrollAreaController(props, { scopeId: 'scroll-viewport' }),
+) {
   const listeners = new Map<string, () => void>();
   const child = {};
   const viewport = {
@@ -22,7 +25,8 @@ function mount(props: ScrollAreaProps = {}, overflow = { overflowX: 'auto', over
   const resize = new Map<unknown, () => void>();
   const frames = new Set<() => void>();
   const timers = new Set<() => void>();
-  let mutate = (_records: Array<{ target: unknown }>): void => undefined;
+  let mutate = (_records: Array<{ target: unknown; type: 'childList' | 'attributes' }>): void => undefined;
+  let mutationOptions: MutationObserverInit;
   let keydown: ((event: unknown) => void) | undefined;
   const queue = (set: Set<() => void>) => (callback: () => void) => {
     set.add(callback);
@@ -44,7 +48,11 @@ function mount(props: ScrollAreaProps = {}, overflow = { overflowX: 'auto', over
         track: (_kind: string, cleanup: () => void) => cleanup,
         on: (_type: string, listener: (event: unknown) => void) => { keydown = listener; return () => { keydown = undefined; }; },
         observeResize: (target: unknown, callback: () => void) => { resize.set(target, callback); return () => void resize.delete(target); },
-        observeMutation: (_target: unknown, callback: typeof mutate) => { mutate = callback; return () => { mutate = () => undefined; }; },
+        observeMutation: (_target: unknown, callback: typeof mutate, options: MutationObserverInit) => {
+          mutate = callback;
+          mutationOptions = options;
+          return () => { mutate = () => undefined; };
+        },
       },
     },
     add: (binding: { destroy(): void }) => bindings.push(binding),
@@ -53,7 +61,9 @@ function mount(props: ScrollAreaProps = {}, overflow = { overflowX: 'auto', over
     controller, viewport, child, bar, resize, listeners, frames, timers, bindings,
     paint: () => flush(frames),
     wait: () => flush(timers),
-    mutate: (target: unknown) => mutate([{ target }]),
+    mutate: (target: unknown, type: 'childList' | 'attributes' = 'childList') => {
+      if (mutationOptions[type]) mutate([{ target, type }]);
+    },
     scroll(position: Partial<Record<'scrollTop' | 'scrollLeft', number>>) {
       Object.assign(viewport, position);
       listeners.get('scroll')?.();
@@ -92,6 +102,29 @@ describe('scroll viewport binding', () => {
     expect(controller.getState().vertical.thumbSizePercent).toBe(10);
     expect(resize.has(added)).toBe(true);
     expect(resize.has(child)).toBe(false);
+  });
+
+  it('measures overflow created by a descendant attribute change without a resize event', () => {
+    const { controller, viewport, child, resize, mutate, paint } = mount();
+    viewport.scrollWidth = viewport.clientWidth;
+    resize.get(viewport)!();
+    expect(controller.getState().horizontal.visible).toBe(false);
+    viewport.scrollWidth = 800;
+    mutate({}, 'attributes');
+    paint();
+    expect(controller.getState().horizontal).toMatchObject({ visible: true, thumbSizePercent: 25 });
+    expect(resize.has(child)).toBe(true);
+  });
+
+  it('reads the offset of an equally sized replacement viewport before its first scroll', () => {
+    const previous = mount();
+    previous.scroll({ scrollTop: 150, scrollLeft: 300 });
+    previous.bindings[0]!.destroy();
+    const { controller, viewport } = mount({}, undefined, previous.controller);
+    expect(controller.getState().viewport).toMatchObject({ scrollTop: 0, scrollLeft: 0 });
+    expect(viewport.scrollTo).not.toHaveBeenCalled();
+    controller.actions.handleKeyDown('vertical', 'ArrowDown');
+    expect(viewport.scrollTop).toBe(40);
   });
 
   it.each(['hidden', 'clip', 'visible'])('shows no bar for an axis that cannot scroll (%s)', (overflowX) => {
