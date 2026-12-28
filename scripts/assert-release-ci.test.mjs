@@ -105,12 +105,15 @@ test('public: a push run that skipped the package jobs does not count until all 
   // The name comes from the parts Plan writes. A push of the whole tree gets exactly one, with this name.
   const workflow = readFileSync(path.join(import.meta.dirname, '../.github/workflows/ci.yml'), 'utf8');
   assert.match(workflow, /^ {2}javascript:\n {4}name: \$\{\{ matrix\.part\.name \}\}\n(?: {4}.*\n)*? {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}part: \$\{\{ fromJson\(needs\.plan\.outputs\.js_parts\) \}\}$/m);
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).stdout.trim();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8', env });
+  assert.equal(revision.status, 0, revision.stderr);
+  const head = revision.stdout.trim();
   writeFileSync(path.join(root, 'event.json'), JSON.stringify({ before: head }));
   const planned = spawnSync(process.execPath, ['scripts/ci-plan.mjs'], {
     cwd: path.join(import.meta.dirname, '..'),
     encoding: 'utf8',
-    env: { ...process.env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: path.join(root, 'event.json'), GITHUB_OUTPUT: path.join(root, 'outputs'), GITHUB_STEP_SUMMARY: '' },
+    env: { ...env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: path.join(root, 'event.json'), GITHUB_OUTPUT: path.join(root, 'outputs'), GITHUB_STEP_SUMMARY: '' },
   });
   assert.equal(planned.status, 0, planned.stderr);
   const parts = JSON.parse(/^js_parts<<__CI_EOF__\n(.*)\n__CI_EOF__$/m.exec(readFileSync(path.join(root, 'outputs'), 'utf8'))[1]);

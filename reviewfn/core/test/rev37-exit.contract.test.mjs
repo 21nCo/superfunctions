@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { sha256 } from "../src/canonical.ts";
 import { credentialForms, environmentCredential, namedCredential, plainDiagnostics } from "./fixtures/rev101-credentials.mjs";
+import { block, keyBlockForms, keyData, marker } from "./fixtures/rev105-key-blocks.mjs";
 import { completedGateReceipt, memoryArtifactStore } from "./fixtures/rev37-gate-proof.mjs";
 import { trusted as policyFixtures } from "./fixtures/rev37-gates.mjs";
 
@@ -1299,6 +1300,8 @@ const lineForms = [
   ["an address password with an at sign and a slash", `connect ${address("app:test@private/value", "db.example.test/orders")} failed`, `connect ${address("app:[REDACTED]", "db.example.test/orders")} failed`],
   ["an address password with angle brackets", `connect ${address("app:test<private>value", "db.example.test")} failed`, `connect ${address("app:[REDACTED]", "db.example.test")} failed`],
   ["an address password that starts with an angle bracket", `connect ${address("alice:<test-private>", "db.example.test")} failed`, `connect ${address("alice:[REDACTED]", "db.example.test")} failed`],
+  ["an address password that starts with a hash sign", `connect ${address("alice:#test-private", "db.example.test")} failed`, `connect ${address("alice:[REDACTED]", "db.example.test")} failed`],
+  ["an address password that starts with a question mark", `connect ${address("alice:?test-private", "db.example.test")} failed`, `connect ${address("alice:[REDACTED]", "db.example.test")} failed`],
   ["an address with an email user", `connect ${address("test@example.test:test-pass", "db.example.test")} failed`, `connect ${address("test@example.test:[REDACTED]", "db.example.test")} failed`],
   ["an assignment before a quote", 'size 5 " password=" my private value"', 'size 5 " password=[REDACTED]'],
   ["a flag before a quote", 'size 5 " --password " my private value"', 'size 5 " --password [REDACTED]'],
@@ -1316,6 +1319,12 @@ const deeperLineForms = [
   ["following lines of the same depth", '  "password":\n  "fixture failed"\n  "exit": 1', '  "password":\n  "fixture failed"\n  "exit": 1'],
   ["an object with text after its bracket", '{"credentials": {"login":"test-value"\n{"message":"fixture failed"}\nnext line', '{"credentials": [REDACTED]\n{"message":"fixture failed"}\nnext line'],
 ];
+const longKeyBlocks = {
+  "opening markers": `${marker("BEGIN")}\n`,
+  "opening markers in one line": `${marker("BEGIN")}\\n`,
+  "opening markers with key data": `${marker("BEGIN")}\n12:00:01 ${keyData[0]}\nfixture failed\n`,
+  "closed blocks": `${block().join("\n")}\n`,
+};
 const longDeeperLines = {
   "many opening lines": ['"password": {\n'.repeat(12_000), 12_000],
   "deeper opening lines": [Array.from({ length: 560 }, (_, depth) => " ".repeat(depth) + '"password": {\n').join(""), 1],
@@ -1336,14 +1345,22 @@ for (const [surface, redact] of Object.entries(credentialSurfaces)) {
     }
   });
 
-  for (const [name, input, expected] of [...lineForms, ...deeperLineForms]) {
+  for (const [name, input, expected] of [...lineForms, ...deeperLineForms, ...keyBlockForms]) {
     test(`${surface} hides the value of ${name}`, () => assert.equal(redact(input, []), expected));
   }
 
   test(`${surface} keeps addresses without a password`, () => {
     for (const text of ["http://localhost:4873/@fixture/package", "http://[::1]:4873/@fixture/package", "https://example.test:443/help",
       "http://localhost:8080/a@b", "https://example.com/a:b@c", "https://example.com/?mail=a@b.example",
-      ...["<", ">"].map(end => ["https://example.com:8080", "mail", "b.example"].join(end).replace(`mail${end}`, "mail@"))]) {
+      ...["<", ">"].map(end => ["https://example.com:8080", "mail", "b.example"].join(end).replace(`mail${end}`, "mail@")),
+      ...[":8080?mail=a", ":8080#a", ":8080/a", ":/a"].map(rest => ["https://example.com" + rest, "b.example"].join("@"))]) {
+      assert.equal(redact(text, []), text);
+    }
+  });
+
+  test(`${surface} keeps public keys and certificates`, () => {
+    for (const label of ["PUBLIC KEY", "RSA PUBLIC KEY", "CERTIFICATE"]) {
+      const text = [...block(label), "exit=1"].join("\n");
       assert.equal(redact(text, []), text);
     }
   });
@@ -1365,7 +1382,8 @@ for (const [surface, redact] of Object.entries(credentialSurfaces)) {
     }
   });
 
-  for (const [ending, lines, tail] of [["a line continuation", 3_277, "docker run \\\n"], ["many backslashes", 6_600, "\\".repeat(512)]]) {
+  for (const [ending, lines, tail] of [["a line continuation", 3_277, "docker run \\\n"], ["many backslashes", 6_600, "\\".repeat(512)],
+    ["a line continuation, close to the display limit,", 65_000, "docker run \\\n"]]) {
     test(`${surface} keeps a log with many known values that ends with ${ending}`, () => {
       const line = shown => `value ${shown} ok\n`;
       const result = redact(line(namedCredential).repeat(lines) + tail, [namedCredential]);
@@ -1391,6 +1409,16 @@ for (const [surface, redact] of Object.entries(credentialSurfaces)) {
     });
   }
 
+  for (const [name, text] of Object.entries(longKeyBlocks)) {
+    test(`${surface} hides 160 KB of ${name} within a second`, () => {
+      const started = performance.now();
+      const result = redact(text.repeat(Math.ceil(163_840 / text.length)), []);
+      // The usual duration is below 100 ms, so the limit is a wide distance away.
+      assert.ok(performance.now() - started < 1_000);
+      assert.ok(result.includes("[REDACTED]") && !result.includes("BEGIN") && !result.includes("testKeyData"));
+    });
+  }
+
   for (const [name, [text, masks]] of Object.entries(longDeeperLines)) {
     test(`${surface} hides ${name} of 160 KB within a second`, () => {
       const started = performance.now();
@@ -1410,6 +1438,29 @@ test("command arguments hide a value that follows a name at the end of an argume
     [["fixture", "-proxy-authorization", ': <a b="test-value', "next"], "fixture -proxy-authorization [REDACTED] next"],
   ]) {
     assert.equal(redactArgv(argv).join(" "), expected);
+  }
+});
+
+test("command arguments hide a block that is split over several arguments", () => {
+  assert.equal(redactArgv(["fixture", "--file", ...block(), "next"]).join(" "), "fixture --file [REDACTED] next");
+});
+
+test("command arguments hide an open block behind a flag as one value, whatever follows it", () => {
+  for (const flag of ["--private-key", "--password", "--token", "-api-key"]) {
+    for (const tail of [[], ["test+Data=="], ["value test+Data=="], [keyData[1], "test"]]) {
+      for (const rest of [["--verbose"], ["next", "report.txt"], ["--output", "report.txt", "a b c"]]) {
+        const value = [marker("BEGIN"), ...(tail.length ? [keyData[0]] : []), ...tail].join("\n");
+        assert.equal(redactArgv(["deploy", flag, value, ...rest]).join(" "), ["deploy", flag, "[REDACTED]", ...rest].join(" "));
+      }
+    }
+    assert.equal(redactArgv(["deploy", flag, `${marker("BEGIN")}\nvalue`, "--verbose"]).join(" "), `deploy ${flag} [REDACTED] --verbose`);
+  }
+});
+
+test("command arguments keep what follows an open block that is split over several arguments", () => {
+  const rest = ["--output", "report.txt"];
+  for (const argv of [[marker("BEGIN"), ...keyData], [...marker("BEGIN").split(" "), ...keyData], [`${marker("BEGIN")}\n${keyData.join("\n")}`]]) {
+    assert.equal(redactArgv(["fixture", "--file", ...argv, ...rest]).join(" "), "fixture --file [REDACTED] --output report.txt");
   }
 });
 

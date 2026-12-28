@@ -964,7 +964,7 @@ test("a change to the SecFn redaction corpus selects logfn/python in the Python 
     const outputs = plan("secfn/core/test/redaction-corpus/floor/logfn-python.json");
     assert.equal(outputs.run_python, "true");
     assert.equal(outputs.full_python, "false");
-    assert.equal(outputs.python_matrix, JSON.stringify([{ name: "logfn", path: "logfn/python" }]));
+    assert.equal(outputs.python_matrix, JSON.stringify([{ name: "logfn", path: "logfn/python", id: "logfn-python" }]));
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
 
