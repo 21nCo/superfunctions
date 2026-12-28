@@ -35,6 +35,9 @@ const CACHE_CONTROL = new RegExp(`^${DIRECTIVE}(?:[\\t ]*,[\\t ]*${DIRECTIVE})*$
 const MISUSED_DIRECTIVE = /^(?:(?:max-age|stale-while-revalidate|stale-if-error)(?!="?\d+"?$)|(?:no-store|no-transform|must-revalidate|must-understand|immutable)=)/;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
+/** Longest an answer waits for `onOutcome`. */
+export const AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS = 3_000;
+
 export interface AuthFnGatewayProtectedRoute {
   /**
    * An absolute path. A segment is literal text, `*` (any one segment) or, only at the end, `**`
@@ -65,7 +68,24 @@ export interface AuthFnGatewayAdmissionResult {
   admitted: boolean;
   /** Request headers the backend must not receive, such as the one with the credential `admit` has checked. */
   dropHeaders?: readonly string[];
+  /**
+   * Called once for an admitted request, as soon as its outcome is known and before the client gets its answer, which
+   * waits up to `AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS` for it and is never changed by it. A step that throws or takes
+   * longer is reported as `authfn.routing.outcome_failed`, and not called again.
+   */
+  onOutcome?: (outcome: AuthFnGatewayOutcome) => void | Promise<void>;
 }
+
+/** How an admitted request ended. */
+export type AuthFnGatewayOutcome =
+  /** The backend answered. The body is still to come, and can break off. */
+  | { type: 'answered'; status: number }
+  /**
+   * `refused`: the gateway refused the request, for its body for one, and the backend got nothing.
+   * `failed`: no usable answer came, or none in time. The backend may have done the work.
+   * `abandoned`: the client left before the backend answered, which may have done the work.
+   */
+  | { type: 'refused' | 'failed' | 'abandoned' };
 
 export interface AuthFnGatewayProtectedRoutesOptions {
   /** Backends by ID. `baseUrl` is an http or https origin without a path. */
@@ -115,6 +135,24 @@ export function createProtectedRouteHandler(
     return response;
   }
 
+  async function report(
+    request: Request, backendId: string, outcome: AuthFnGatewayOutcome, decision: AuthFnGatewayAdmissionResult,
+    onOutcome: NonNullable<AuthFnGatewayAdmissionResult['onOutcome']>
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Called before the timer starts, so that a step with this same limit has given up when the client gets its answer.
+      const step = onOutcome.call(decision, outcome);
+      await Promise.race([step, new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS);
+      })]);
+    } catch (cause) {
+      await gateway.emit(request, 'authfn.routing.outcome_failed', { outcome: 'failed', backendId, errorType: transportErrorCode({ cause }) });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function serve(request: Request, { route, origin }: CompiledRoute): Promise<Response> {
     const { method, signal } = request;
     const { pathname, search } = new URL(request.url);
@@ -134,23 +172,33 @@ export function createProtectedRouteHandler(
       if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
       const decision = await admit({ request: new Request(request.url, { method, headers }), route });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
-      const { dropHeaders: named = [] } = decision;
-      // One copy, checked and used: it has no holes, which `every` would skip, and cannot change in between.
-      const dropHeaders: unknown[] | null = Array.isArray(named) ? [...named] : null;
-      // Anything else would send on a header the backend must not get.
-      if (!dropHeaders?.every((name): name is string => typeof name === 'string' && HEADER_NAME.test(name))) {
-        throw new TypeError('dropHeaders must be a list of header names');
-      }
-      headers = withoutHeaders(headers, dropHeaders.map(plainHeader));
-      await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
-      const body = request.body ? await request.arrayBuffer() : undefined;
+      const { onOutcome } = decision;
+      if (onOutcome !== undefined && typeof onOutcome !== 'function') throw new TypeError('onOutcome must be a function');
+      let outcome: AuthFnGatewayOutcome = { type: 'refused' };
       let response: Response;
       try {
-        // The origin is configured and a pathname starts with `/`: the request cannot change where this goes.
-        const answer = await fetch(`${origin}${pathname}${search}`, { method, headers, body, signal, redirect: 'manual' });
-        response = passOn(answer, unavailable);
-      } catch (error) {
-        throw await unavailable(error);
+        const { dropHeaders: named = [] } = decision;
+        // One copy, checked and used: it has no holes, which `every` would skip, and cannot change in between.
+        const dropHeaders: unknown[] | null = Array.isArray(named) ? [...named] : null;
+        // Anything else would send on a header the backend must not get.
+        if (!dropHeaders?.every((name): name is string => typeof name === 'string' && HEADER_NAME.test(name))) {
+          throw new TypeError('dropHeaders must be a list of header names');
+        }
+        headers = withoutHeaders(headers, dropHeaders.map(plainHeader));
+        await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
+        const body = request.body ? await request.arrayBuffer() : undefined;
+        try {
+          // The origin is configured and a pathname starts with `/`: the request cannot change where this goes.
+          const answer = await fetch(`${origin}${pathname}${search}`, { method, headers, body, signal, redirect: 'manual' });
+          response = passOn(answer, unavailable);
+          outcome = { type: 'answered', status: answer.status };
+        } catch (error) {
+          outcome = { type: signal.aborted ? 'abandoned' : 'failed' };
+          throw await unavailable(error);
+        }
+      } finally {
+        // Decided here once: what becomes of the body afterwards changes nothing, so a client cannot put it off by reading slowly.
+        if (onOutcome) await report(request, route.backend, outcome, decision, onOutcome);
       }
       await gateway.emit(request, 'authfn.routing.forwarded', { outcome: 'success', backendId: route.backend });
       return response;
