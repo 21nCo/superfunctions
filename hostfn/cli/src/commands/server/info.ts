@@ -12,7 +12,7 @@ export async function serverInfoCommand(host: string): Promise<void> {
   const spinner = ora('Connecting to server...').start();
 
   try {
-    const ssh = await createSSHConnection(host);
+    const ssh = await createSSHConnection(host, { spinner });
     spinner.succeed('Connected');
 
     Logger.br();
