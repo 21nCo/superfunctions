@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.47
+
+- Release version alignment with the scroll-area scrollbars.
+
 ## 0.0.46
 
 - Release version alignment with the touch text size of fields.

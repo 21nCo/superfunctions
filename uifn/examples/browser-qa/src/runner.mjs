@@ -1439,7 +1439,46 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     headerFocus.firefox = await assertFirefoxTableHeaderFocus({ url, framework, selector, viewport: viewports[viewportId] });
     headerFocus.ok &&= headerFocus.firefox.ok;
   }
-  return { geometry, a11y, surfaceA11y, visual, headerFocus };
+  const scrollBars = route.slug === "scroll-area" && captureSelector ? await assertScrollAreaBars(page) : undefined;
+  return { geometry, a11y, surfaceA11y, visual, headerFocus, scrollBars };
+}
+
+/**
+ * Both custom bars show in place of the native one, their thumbs follow the viewport, and dragging a thumb scrolls it.
+ * With one bar taken away the native bar has to come back, or that axis would have none.
+ */
+async function assertScrollAreaBars(page) {
+  const part = (name, axis) => page.locator(`[data-uifn-component="scroll-area"][data-uifn-part="${name}"]${axis ? `[data-orientation="${axis}"]` : ""}`).first();
+  const viewport = part("viewport");
+  const nativeBar = () => viewport.evaluate((node) => getComputedStyle(node).scrollbarWidth);
+  const read = (axis) => part("scrollbar", axis).evaluate((bar) => {
+    const [track, thumb] = [bar, bar.firstElementChild].map((node) => node.getBoundingClientRect());
+    return { value: Number(bar.getAttribute("aria-valuenow")), length: Math.max(track.width, track.height), x: thumb.x, y: thumb.y, width: thumb.width, height: thumb.height };
+  });
+  const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const native = { both: await nativeBar() };
+  const axes = {};
+  for (const [axis, offset, size, length] of [["vertical", "y", "height", "Height"], ["horizontal", "x", "width", "Width"]]) {
+    const position = () => viewport.evaluate((node, [name, side]) => node[name] / (node[`scroll${side}`] - node[`client${side}`]) * 100, [axis === "vertical" ? "scrollTop" : "scrollLeft", length]);
+    const rest = await read(axis);
+    await viewport.evaluate((node, name) => node.scrollTo(name === "vertical" ? { top: node.scrollHeight } : { left: node.scrollWidth }), axis);
+    await settle();
+    const end = await read(axis);
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rest.x + rest.width / 2, rest.y + rest.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await settle();
+    const dragged = await position();
+    axes[axis] = {
+      ok: rest.value === 0 && rest[size] > 0 && rest[size] < rest.length && end.value === 100 && end[offset] > rest[offset] && dragged < 1,
+      rest, end, dragged,
+    };
+  }
+  await part("scrollbar", "horizontal").evaluate((node) => node.remove());
+  native.one = await nativeBar();
+  native.oneBarHidden = await part("scrollbar", "vertical").evaluate((node) => getComputedStyle(node).visibility === "hidden");
+  return { ok: axes.vertical.ok && axes.horizontal.ok && native.both === "none" && native.one === "thin" && native.oneBarHidden, native, axes };
 }
 
 /** The example's own header first, then one that a regular button makes taller than a row. */
@@ -1612,6 +1651,8 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
             ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
             ...(evidence.headerFocus ? { headerFocusOk: evidence.headerFocus.ok } : {}),
             ...(evidence.headerFocus?.ok === false ? { headerFocusDetails: evidence.headerFocus } : {}),
+            ...(evidence.scrollBars ? { scrollBarsOk: evidence.scrollBars.ok } : {}),
+            ...(evidence.scrollBars?.ok === false ? { scrollBarsDetails: evidence.scrollBars } : {}),
           });
         }
       }
@@ -1890,9 +1931,9 @@ export async function runBrowserQa({ command, argv }) {
             if (evidence.a11y?.ok === false) {
               fail(failures, "UIFN_BROWSER_A11Y", "Axe reported accessibility violations.", route, framework, evidence.a11y, "a11y");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
-            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false)) {
+            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false || entry.scrollBarsOk === false)) {
               fail(failures, "UIFN_VISUAL_MATRIX_FAILED", "Visual matrix has blank, clipped, or inaccessible entries.", route, framework, {
-                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false),
+                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false || entry.scrollBarsOk === false),
               }, "visual");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
             } else if (filters.scope === "visual") {

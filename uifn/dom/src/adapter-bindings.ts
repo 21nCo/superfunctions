@@ -422,3 +422,131 @@ export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHea
     });
   };
 }
+
+export interface UIFnAdapterScrollViewportParts {
+  /** The part that scrolls. */
+  readonly viewport: string;
+  /** The many-part whose elements are the custom scrollbars. */
+  readonly scrollbar: string;
+}
+
+interface ScrollViewportState {
+  readonly status: string;
+  readonly dir: 'ltr' | 'rtl';
+  readonly scrollHideDelay: number;
+  readonly viewport: Readonly<Record<
+    'scrollTop' | 'scrollLeft' | 'scrollHeight' | 'scrollWidth' | 'clientHeight' | 'clientWidth',
+    number
+  >>;
+}
+
+const SCROLLBAR_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+
+/**
+ * Keeps custom scrollbars and the viewport they stand for in step: the viewport's sizes and scroll position go to
+ * the controller, and a position the controller sets itself (a thumb drag, a scrollbar key) scrolls the viewport.
+ */
+export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollViewportParts): UIFnAdapterDomBinding {
+  return ({ bridge, controller, platform, add }) => {
+    const viewport = bridge.getElement(parts.viewport);
+    if (!controller || !viewport) return;
+    const { scope } = platform;
+    const actions = controller.actions as Record<
+      'setViewportMetrics' | 'onViewportScroll' | 'endInteraction',
+      (value?: unknown) => void
+    >;
+    const state = () => controller.getState() as unknown as ScrollViewportState;
+    let reading = false;
+    const report = (update: () => void): void => {
+      reading = true;
+      try { update(); } finally { reading = false; }
+    };
+
+    const measure = (): void => {
+      const { overflowX, overflowY } = scope.window.getComputedStyle(viewport);
+      const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
+      const { clientHeight, clientWidth } = viewport;
+      const metrics = {
+        clientHeight,
+        clientWidth,
+        // An axis nobody can scroll gets no bar, however much content it cuts off.
+        scrollHeight: scrolls(overflowY) ? viewport.scrollHeight : clientHeight,
+        scrollWidth: scrolls(overflowX) ? viewport.scrollWidth : clientWidth,
+      };
+      const known = state().viewport;
+      if ((Object.keys(metrics) as Array<keyof typeof metrics>).every((key) => metrics[key] === known[key])) return;
+      report(() => actions.setViewportMetrics({ ...metrics, scrollTop: viewport.scrollTop, scrollLeft: viewport.scrollLeft }));
+    };
+
+    let cancelIdle = (): void => undefined;
+    const settle = (): void => {
+      cancelIdle();
+      if (state().status !== 'scrolling') return;
+      cancelIdle = scope.setTimeout(() => {
+        if (state().status === 'scrolling') actions.endInteraction();
+      }, state().scrollHideDelay);
+    };
+    const follow = (): void => {
+      measure();
+      const { dir, viewport: known } = state();
+      const left = dir === 'rtl' ? Math.abs(viewport.scrollLeft) : viewport.scrollLeft;
+      // The browser rounds a position the controller set, so its echo can be off by less than a pixel.
+      if (Math.abs(viewport.scrollTop - known.scrollTop) >= 1 || Math.abs(left - known.scrollLeft) >= 1) {
+        report(() => actions.onViewportScroll({ top: viewport.scrollTop, left: viewport.scrollLeft }));
+      }
+      settle();
+    };
+
+    let cancelMeasure = (): void => undefined;
+    const measureSoon = (): void => {
+      cancelMeasure();
+      cancelMeasure = scope.requestAnimationFrame(follow);
+    };
+    // Content can grow without the viewport or its child list changing, so each child is watched as well.
+    let releaseChildren: Array<() => void> = [];
+    const watchChildren = (): void => {
+      releaseChildren.forEach((release) => release());
+      releaseChildren = Array.from(viewport.children, (child) => scope.observeResize(child, measure, true));
+    };
+
+    measure();
+    watchChildren();
+    let { dir, viewport: { scrollTop, scrollLeft } } = state();
+    const unsubscribe = controller.subscribe(() => {
+      const next = state();
+      const target: ScrollToOptions = { behavior: 'instant' };
+      if (next.viewport.scrollTop !== scrollTop) target.top = next.viewport.scrollTop;
+      if (next.viewport.scrollLeft !== scrollLeft) target.left = next.dir === 'rtl' ? -next.viewport.scrollLeft : next.viewport.scrollLeft;
+      if (next.dir !== dir) measureSoon();
+      ({ dir, viewport: { scrollTop, scrollLeft } } = next);
+      if (reading) return;
+      if (target.top !== undefined || target.left !== undefined) viewport.scrollTo(target);
+      settle();
+    }, { emitInitial: false });
+
+    viewport.addEventListener('scroll', follow, { passive: true });
+    const releases = [
+      unsubscribe,
+      scope.track('listener', () => viewport.removeEventListener('scroll', follow), 'scroll-viewport'),
+      // The bar's own key handler ran before the event got here; without this the page scrolls along with it.
+      scope.on('keydown', (event) => {
+        const { altKey, ctrlKey, key, metaKey } = event as KeyboardEvent;
+        if (altKey || ctrlKey || metaKey || !SCROLLBAR_KEYS.has(key)) return;
+        if (bridge.getElementEntries(parts.scrollbar).some(({ element }) => element === event.target)) event.preventDefault();
+      }),
+      scope.observeResize(viewport, measure, true),
+      scope.observeMutation(viewport, (records) => {
+        if (records.some(({ target }) => target === viewport)) watchChildren();
+        measureSoon();
+      }, { childList: true, characterData: true, subtree: true }, true),
+    ];
+    add({
+      destroy() {
+        cancelIdle();
+        cancelMeasure();
+        releaseChildren.forEach((release) => release());
+        releases.forEach((release) => release());
+      },
+    });
+  };
+}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.48
+
+- The scroll area's scrollbars appear when its content overflows, follow scrolling and can be dragged.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
 ## 0.0.47
 
 - Update exact UIfn dependency pins for the touch text size of fields.

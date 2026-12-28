@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.47
+
+- Regenerate the catalog for the scroll-area scrollbars.
+
 ## 0.0.46
 
 - Regenerate the catalog for the touch text size of fields.

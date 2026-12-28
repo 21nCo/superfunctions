@@ -92,6 +92,16 @@ describe('catalog component demos', () => {
     expect(itemValues).not.toContain(submenuValue);
   });
 
+  it('gives the scroll area a vertical and a horizontal scrollbar around content that overflows both ways', () => {
+    const { parts } = getCatalogComponentDemo('scroll-area');
+    for (const id of ['scrollbar', 'thumb']) {
+      const part = parts.find((candidate) => candidate.id === id)!;
+      expect([0, 1].map((index) => catalogDemoPartProps('scroll-area', part, index).value)).toEqual(['vertical', 'horizontal']);
+    }
+    expect(catalogDemoPartInstances(parts.find((part) => part.id === 'scrollbar')!)).toEqual([0, 1]);
+    expect(catalogDemoPartText('scroll-area', parts.find((part) => part.id === 'content')!)?.split('\n').length).toBeGreaterThan(8);
+  });
+
   it('adds safe native defaults for generated buttons and links', () => {
     for (const component of workbenchComponents) {
       const demo = getCatalogComponentDemo(component.slug);

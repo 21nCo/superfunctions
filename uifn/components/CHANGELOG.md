@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.33
+
+- Style the scroll area's custom scrollbar, thumb and corner with UIfn tokens, with system colours in forced colors. The native bar is hidden only while a styled custom bar with its thumb replaces it; content that overflows both ways with one custom bar keeps the native one.
+
 ## 0.0.32
 
 - On devices whose main pointer is a finger, text in inputs, text areas, native selects and date segments is at least 16px in every size, so focusing a field on an iPhone does not zoom the page. A theme with larger text keeps it, and nothing changes with a mouse.

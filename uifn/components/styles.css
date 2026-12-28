@@ -1969,8 +1969,8 @@
 
   /*
    * Scroll area: the viewport scrolls with a thin themed native scrollbar and draws its focus ring inside the
-   * clipped root. Custom scrollbar and thumb parts keep the core's own layout here: the core positions the
-   * thumb, and the native bar stays the accurate one until that travel matches the track.
+   * clipped root. While the root renders a styled custom scrollbar with its thumb, that bar replaces the native
+   * one. The core sizes and moves the thumb as a share of its track.
    */
   :where([data-uifn-component="scroll-area"][data-uifn-part="root"]) {
     position: relative;
@@ -1994,6 +1994,91 @@
 
   :where([data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible) {
     outline-offset: calc(max(2px, .125rem) * -1);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
+    scrollbar-width: none;
+  }
+
+  /* Hiding the native bar hides it on both axes, so content that overflows both ways with one custom bar keeps it. */
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
+    scrollbar-width: thin;
+  }
+
+  /* The bars lie over the viewport's padding, so showing one never moves the content. */
+  :where(
+    [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"],
+    [data-uifn-component="scroll-area"][data-uifn-part="corner"]
+  ) {
+    --uifn-scroll-area-bar-size: min(var(--uifn-data-padding-inline), var(--uifn-space-3, .75rem));
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]) {
+    padding: calc(var(--uifn-scroll-area-bar-size) / 4);
+    transition: var(--uifn-data-transition);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]) {
+    visibility: hidden;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]) {
+    inset-block-start: 0;
+    inline-size: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]) {
+    inset-inline-start: 0;
+    block-size: var(--uifn-scroll-area-bar-size);
+  }
+
+  /* With both bars shown, each stops at the corner between them. */
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]) {
+    inset-block-end: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]) {
+    inset-inline-end: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="corner"]) {
+    inline-size: var(--uifn-scroll-area-bar-size);
+    block-size: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:is(:hover, :focus-visible, :has(> [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:active))) {
+    background: var(--uifn-component-bg-muted);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:focus-visible) {
+    outline-offset: calc(max(2px, .125rem) * -1);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]) {
+    border-radius: var(--uifn-radius-full, 999px);
+    background: var(--uifn-component-border-strong);
+    transition: var(--uifn-data-transition);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="vertical"]) {
+    inline-size: 100%;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="horizontal"]) {
+    block-size: 100%;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:hover) {
+    background: var(--uifn-component-fg-muted);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:active) {
+    background: var(--uifn-component-fg);
   }
 
   /* A separator spans its container: horizontal by default, vertical with data-orientation="vertical". */
@@ -4580,6 +4665,22 @@
       [data-uifn-component="meter"][data-uifn-part="range"]
     ):where(:not([data-uifn-unstyled="true"])) {
       background: CanvasText;
+    }
+
+    /* Forced colors flatten token fills to Canvas, so the custom scrollbar draws with system colors. */
+    :where(
+      [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"],
+      [data-uifn-component="scroll-area"][data-uifn-part="corner"]
+    ):where(:not([data-uifn-unstyled="true"])) {
+      background: Canvas;
+    }
+
+    :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([data-uifn-unstyled="true"])) {
+      background: CanvasText;
+    }
+
+    :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:is(:hover, :active):not([data-uifn-unstyled="true"])) {
+      background: Highlight;
     }
 
     :where(

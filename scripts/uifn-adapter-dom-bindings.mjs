@@ -49,6 +49,10 @@ const POPUP = Object.freeze({
 const STICKY_HEADER = Object.freeze({
   Table: { header: 'header', property: '--uifn-table-header-rendered-size' },
 });
+// Scroll viewports: the part that scrolls and the custom scrollbars that stand for it.
+const SCROLL_VIEWPORT = Object.freeze({
+  ScrollArea: { viewport: 'viewport', scrollbar: 'scrollbar' },
+});
 const MENU_PRIMITIVES = new Set(['ContextMenu', 'Menu']);
 
 const binding = (installer, ready) => ({ installer, ready });
@@ -76,6 +80,7 @@ export function adapterDomBindingSpecs(primitive) {
     specs.push({ ...described('rangeGestureDomBinding', 'createUIFnRangeGestureAdapterBinding', RANGE_GESTURE[primitive.name]), driver: `uifn${primitive.name}GestureDriver` });
   }
   if (STICKY_HEADER[primitive.name]) specs.push(described('stickyHeaderDomBinding', 'createUIFnStickyHeaderAdapterBinding', STICKY_HEADER[primitive.name]));
+  if (SCROLL_VIEWPORT[primitive.name]) specs.push(described('scrollViewportDomBinding', 'createUIFnScrollViewportAdapterBinding', SCROLL_VIEWPORT[primitive.name]));
   return specs;
 }
 

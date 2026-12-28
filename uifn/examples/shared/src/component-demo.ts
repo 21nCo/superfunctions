@@ -44,11 +44,21 @@ export const catalogDeploymentRows: readonly CatalogDeploymentRow[] = Object.fre
   { id: 'qa', environment: 'QA', release: 'e2e-flake', status: 'Failed', updated: '3 hr ago', region: 'iad1' },
 ]);
 
+const scrollAreaAxes = ['vertical', 'horizontal'] as const;
+
+/** The scroll-area demo shows one scrollbar, with its thumb inside, for each axis. */
+function withBothScrollbars(demo: CatalogComponentDemo): CatalogComponentDemo {
+  return {
+    ...demo,
+    parts: demo.parts.map((part) => part.id === 'scrollbar' ? { ...part, repeat: scrollAreaAxes.length } : part),
+  };
+}
+
 const demoBySlug = new Map(
-  STYLED_COMPONENT_CATALOG.map((component) => [
-    component.id,
-    component.demo as CatalogComponentDemo,
-  ]),
+  STYLED_COMPONENT_CATALOG.map((component) => {
+    const demo = component.demo as CatalogComponentDemo;
+    return [component.id, component.id === 'scroll-area' ? withBothScrollbars(demo) : demo];
+  }),
 );
 
 const catalogCropperImage = '/components/crop-landscape.svg';
@@ -756,8 +766,8 @@ export function catalogDemoPartText(
   if (slug === 'scroll-area' && part.id === 'content') {
     return Array.from(
       { length: 18 },
-      (_, index) => `Scrollable production content row ${index + 1}.`,
-    ).join(' ');
+      (_, index) => `Scrollable production content row ${index + 1}, one long line that runs past the right edge of the viewport so that the content scrolls both ways, down through the rows and across each of them to its very end.`,
+    ).join('\n');
   }
   if (slug === 'tabs' && part.id === 'trigger') {
     return ['Overview', 'Activity', 'Deployments'][instanceIndex] ?? `Tab ${instanceIndex + 1}`;
@@ -829,6 +839,8 @@ export function catalogDemoPartProps(
     value = ['nw', 'ne', 'sw', 'se'][instanceIndex] ?? 'se';
   } else if (slug === 'pin-input' && part.id === 'input') {
     value = instanceIndex;
+  } else if (slug === 'scroll-area') {
+    value = scrollAreaAxes[instanceIndex];
   } else if (slug === 'toolbar' && part.id === 'button') {
     value = 'item-1';
   } else if (slug === 'toolbar' && part.id === 'link') {

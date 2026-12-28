@@ -239,6 +239,8 @@ body {
 .qa-edge-box:has([data-uifn-data-controls]) {
   display: block;
 }
+/* The scroll-area example keeps each row on one line, so it scrolls both ways. */
+[data-uifn-component="scroll-area"] [data-uifn-catalog-anatomy="content"] { inline-size: max-content; white-space: pre; }
 @media (max-width: 760px) {
   .workbench-shell { grid-template-columns: 1fr; }
   .workbench-nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--uifn-wb-border); }

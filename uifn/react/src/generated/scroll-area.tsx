@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { createScrollAreaController, type ScrollAreaProps, type ScrollAreaController } from '@uifn/core/primitives/scroll-area';
-import { createUIFnRangeGestureAdapterBinding, uifnScrollAreaGestureDriver } from '@uifn/dom';
+import { createUIFnRangeGestureAdapterBinding, createUIFnScrollViewportAdapterBinding, uifnScrollAreaGestureDriver } from '@uifn/dom';
 import {
   ReactPrimitivePart,
   ReactPrimitiveRoot,
@@ -23,7 +23,7 @@ const ScrollAreaDefinition: ReactPrimitiveDefinition<ScrollAreaProps> = {
   inputNames: ["type","scrollHideDelay","orientation","dir"],
   context: ScrollAreaContext,
   createController: createScrollAreaController as never,
-  domBindings: [/* @__PURE__ */ createUIFnRangeGestureAdapterBinding(uifnScrollAreaGestureDriver, {"entries":["thumb"]})],
+  domBindings: [/* @__PURE__ */ createUIFnRangeGestureAdapterBinding(uifnScrollAreaGestureDriver, {"entries":["thumb"]}), /* @__PURE__ */ createUIFnScrollViewportAdapterBinding({"viewport":"viewport","scrollbar":"scrollbar"})],
 };
 
 export type ScrollAreaRootProps = ReactPrimitiveRootProps<ScrollAreaProps, 'div'>;
