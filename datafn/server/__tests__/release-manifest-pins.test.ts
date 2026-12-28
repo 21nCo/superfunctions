@@ -20,6 +20,7 @@ const VERSION_SOURCES = [
 ];
 
 const CHECKED = [
+  "datafn/client",
   "datafn/admin",
   "datafn/extfn",
   "datafn/cli",

@@ -75,6 +75,12 @@
 - A signal keeps its own copy of the query it was created with. Changing the
   query's filters or lists afterwards no longer changes what the signal reads
   next (DATA-216).
+- Depends on `@datafn/core` 0.3.0, the version `@datafn/server` and
+  `@datafn/svelte` already use, instead of 0.2.0. An app that installs the client
+  next to them now gets one copy of the core and one set of schema types, not
+  two. Nothing the client uses changed between the two versions (0.3.0 only adds
+  the commit-event entries to the namespace storage manifest), so clone, pull,
+  push and cursor recovery behave as before.
 
 ## 0.2.1
 
