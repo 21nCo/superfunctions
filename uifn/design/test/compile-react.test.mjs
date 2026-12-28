@@ -319,8 +319,9 @@ test('nested alternatives, empty documents and numeric token values compile', as
 
 test('slots use a named parent, then the nested composition, in anatomy order', () => {
   const tags = (node) => [...compile(withNodes(node)).matchAll(/^ +<(\/?[A-Z]\w*)/gm)].map(([, tag]) => tag);
-  assert.deepEqual(tags(component('dialog', {}, { content: [], backdrop: [] })), [
-    'DialogRoot', 'DialogPortal', 'DialogBackdrop', 'DialogPositioner', 'DialogContent', '/DialogPositioner', '/DialogPortal', '/DialogRoot',
+  assert.deepEqual(tags(component('dialog', {}, { title: [text('Settings')], content: [], backdrop: [] })), [
+    'DialogRoot', 'DialogPortal', 'DialogBackdrop', 'DialogPositioner', 'DialogContent', 'DialogTitle', '/DialogTitle', '/DialogContent',
+    '/DialogPositioner', '/DialogPortal', '/DialogRoot',
   ]);
   assert.deepEqual(tags(component('meter', { value: 1 }, { range: [], track: [], label: [] })), [
     'MeterRoot', 'MeterLabel', 'MeterTrack', 'MeterRange', '/MeterTrack', '/MeterRoot',
