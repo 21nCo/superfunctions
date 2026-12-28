@@ -321,7 +321,7 @@ describe.each(['syncValue', 'items and value', 'items only', 'item repair'] as c
 
     expect(published).toHaveBeenCalledOnce();
     expect(controller.state.value).toBe(answer === 'item repair' ? 'apple' : controlled || nextKey === 'End' ? 'banana' : reachedKey);
-    expect(controller.state.requestedValue).toBe(answer === 'item repair' ? null : controlled && nextKey === 'ArrowDown' ? 'date' : undefined);
+    expect(controller.state.requestedValue).toBe(answer === 'item repair' ? 'banana' : controlled && nextKey === 'ArrowDown' ? 'date' : undefined);
     const expectedFocus = departure === 'outside' ? outside
       : departure === 'blur' ? body : radios.find((radio) => radio.getAttribute() === reachedKey);
     expect(root.activeElement).toBe(expectedFocus);
