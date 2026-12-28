@@ -27,13 +27,17 @@ import {
   MAX_ARTIFACT_KIND_LENGTH,
   RASTER_ARTIFACT_KINDS,
   isInlineRasterMimeType,
-  generatedArtifactKey,
+  derivedIdSuffix,
   hasValidMediaType,
+  refusedProcessorKeyReason,
+  versionBoundArtifactKey,
+  type ArtifactKeyScope,
 } from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
-import { isFileOwner } from '../authz/ownership.js';
-import { withoutFileGeneration } from '../ids.js';
-import { findFileVersion } from '../files/versions.js';
+import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
+import { matchesFileGeneration, withoutFileGeneration } from '../ids.js';
+import { currentHandoff, noteFile, passOn, withHandoff, withoutHandoff, type AuthorizedFile, type Handoff } from '../files/handoff.js';
+import { fileVersionGeneration, findFileVersion, hasSameGeneration, isVersionOfFile } from '../files/versions.js';
 
 export interface Processor {
   name: string;
@@ -97,6 +101,8 @@ export interface ProcessingJob {
   jobId?: string;
   /** Replace client-supplied artifacts too, instead of skipping their kinds. */
   force?: boolean;
+  /** Internal provenance supplied by FileFn's producer. */
+  generation?: VersionGeneration;
 }
 
 /** Result of running one queued processing job. */
@@ -116,7 +122,11 @@ export type ProcessingJobOutcome =
    * the delivery is not the last; the queue should redeliver.
    */
   | { status: 'retry'; errors: string[] }
-  /** A processor failed on the last delivery; `processing.failed` was emitted. */
+  /**
+   * A processor failed on the last delivery, or a job an earlier server queued
+   * without marks names a marked version; `processing.failed` was emitted. It
+   * is not when the job's last read could not confirm its version is still stored.
+   */
   | { status: 'failed'; errors: string[] };
 
 /**
@@ -163,9 +173,10 @@ export const PROCESSING_RUN_KIND = 'filefn.processing-run';
  * Kind of the `fileArtifacts` rows that keep an object an artifact row stopped
  * naming (a replaced artifact, or a server upload that lost to a client
  * artifact) owned by its file version, so cleanup still finds it. A row is
- * written before the artifact row switches away from the object. A client
- * object's record goes only once its delete is confirmed: file deletion
- * leaves it (and turns each client artifact row into one) for
+ * written before the artifact row switches away from the object. A
+ * processor's object also has one from before its upload until a row names
+ * it (see `recordArtifact`). A client object's record goes only once its
+ * delete is confirmed: file deletion leaves it (and turns each client artifact row into one) for
  * `cleanupOrphanedArtifacts`. A server object's record stays, and nothing
  * deletes its object, since its key may be published again at any moment
  * (see `discardDisplacedObject`). File deletion also writes one for each
@@ -285,6 +296,17 @@ export interface ProcessingServiceConfig {
   readChecker?: { canReadFile(fileId: string, ctx: FileProviderContext): Promise<boolean> };
 }
 
+/**
+ * Who owns a version that has no FileFn file row. The host vouches for it: a
+ * generated artifact's storage key is bound to it, so it must name the owner
+ * of the source, not a worker that processes sources of several owners.
+ */
+export interface ArtifactOwner {
+  ownerId: string;
+  /** Null when the host has no tenants. */
+  tenantId: string | null;
+}
+
 /** A client-supplied artifact for one file version. */
 export interface ClientArtifactUpload {
   fileId: string;
@@ -311,11 +333,13 @@ export interface FileArtifactRecord {
   createdAt: string;
 }
 
+type StoredArtifact = FileArtifactRecord & { generationId?: string | null };
 /** An object an artifact row named, or was about to name. */
-type DisplacedObject = Pick<FileArtifactRecord, 'fileId' | 'versionId' | 'storageKey' | 'metadata'>;
+type DisplacedObject = Pick<StoredArtifact, 'fileId' | 'versionId' | 'storageKey' | 'metadata' | 'generationId'>;
 
 interface FileRecord {
   fileId: string;
+  generationId?: string | null;
   currentVersionId: string;
   ownerId: string;
   tenantId: string | null;
@@ -336,23 +360,165 @@ interface FilePermissionRecord {
 
 interface FileVersionRecord {
   versionId: string;
+  generationId?: string | null;
   fileId: string;
   storageKey: string;
   mimeType: string;
   size: number;
 }
 
-/** Crockford base32, lowercase, matching the alphabet of generated FileFn IDs. */
-const ID_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
+type VersionGeneration = ReturnType<typeof fileVersionGeneration>;
+/**
+ * What a triggered run may publish for: the version stored when it was
+ * triggered, 'unstored' when the host had none, or null when it is gone.
+ */
+type RunBinding = VersionGeneration | 'unstored' | null;
+
+type StoredTrigger = (
+  input: ProcessingTriggerInput,
+  ctx: FileProviderContext,
+  binding: RunBinding,
+) => Promise<{ enqueued: boolean; jobId?: string }>;
+
+type FileTrigger = (
+  fileId: string,
+  ctx: FileProviderContext,
+  versionId?: string,
+  force?: boolean,
+  routeContext?: FileProviderContext,
+) => Promise<{ enqueued: boolean; jobId?: string }>;
+
+type TriggerMethods = Pick<ProcessingService, 'triggerProcessing' | 'getReadableVersionForFile' | 'getWritableVersionForFile'>;
+
+/**
+ * The internal triggers of each service made here, and the public methods they
+ * stand in for. A host's own service, or a wrapped copy of one, has none.
+ */
+const storedTriggers = new WeakMap<object, {
+  stored: StoredTrigger;
+  forFile: FileTrigger;
+  isStored: (versionId: string) => Promise<boolean>;
+  methods: TriggerMethods;
+}>();
+
+/** The internal triggers of `service`, unless the host replaced a method they stand in for. */
+function internalTriggers<Name extends keyof TriggerMethods>(service: Pick<TriggerMethods, Name>, ...names: Name[]) {
+  const triggers = storedTriggers.get(service);
+  return triggers && names.every((name) => service[name] === (triggers.methods as Pick<TriggerMethods, Name>)[name]) ? triggers : undefined;
+}
+
+/** One reading of a host's input, whose fields may be getters of a class. */
+function readInput<Input extends ProcessorInput>(input: Input): Input {
+  const { fileId, versionId, storageKey, mimeType, size, fileName, tenantId, metadata } = input;
+  return { ...input, fileId, versionId, storageKey, mimeType, size, fileName, tenantId, metadata };
+}
+
+function readOptions({ force, owner }: { force?: boolean; owner?: ArtifactOwner }) {
+  return { force, owner: owner && { ownerId: owner.ownerId, tenantId: owner.tenantId } };
+}
+
+/** The hand-off of a run already bound to one version. */
+function boundHandoff({ fileId, versionId }: { fileId: string; versionId: string }, binding: RunBinding): Handoff {
+  const mark = binding && binding !== 'unstored' ? binding.file : undefined;
+  return { files: new Map([[fileId, { mark, version: { versionId, binding } }]]), single: true };
+}
+
+/**
+ * Triggers processing for an upload, which already has the authorized
+ * version's marks. A host's own service gets its public `triggerProcessing`.
+ */
+export function triggerStoredProcessing(
+  service: Pick<ProcessingService, 'triggerProcessing'>,
+  input: ProcessingTriggerInput,
+  ctx: FileProviderContext,
+  binding: RunBinding,
+): Promise<{ enqueued: boolean; jobId?: string }> {
+  const triggers = internalTriggers(service, 'triggerProcessing');
+  if (triggers) return triggers.stored(input, ctx, binding);
+  return passOn(boundHandoff(input, binding), input, (passed) => service.triggerProcessing(passed, ctx));
+}
+
+/**
+ * Keeps an authorized trigger for later. Call it with FileFn's processing
+ * service while a request (the process route or an upload) is passing the
+ * trigger on; the function it returns starts exactly that run, once, for the
+ * same caller and the file as authorized then. When the file was replaced or
+ * deleted meanwhile it rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED` and
+ * runs nothing. A second call does nothing. The function works only inside
+ * this process: it cannot be serialized or stored, so work that leaves the
+ * process belongs on FileFn's own queue.
+ */
+export function deferProcessing(
+  service: Pick<ProcessingService, 'triggerProcessing'>,
+  input: ProcessingTriggerInput,
+  ctx: FileProviderContext,
+): () => Promise<{ enqueued: boolean; jobId?: string }> {
+  const current = currentHandoff(input);
+  if (!current || current.ended || current.handoff.ended) throw errors.processingNotAuthorized();
+  const files = new Map(current.handoff.files);
+  const run = { ...readInput(input), ...readOptions(input) };
+  const caller = { ...ctx };
+  // Looked up now: a version stored now and gone later was deleted, one never stored is the host's own.
+  const stored = files.has(run.fileId) || (storedTriggers.get(service)?.isStored(run.versionId).catch(() => true) ?? true);
+  let started = false;
+  return async () => {
+    if (started) return { enqueued: false };
+    started = true;
+    if (!(await stored)) files.set(run.fileId, { version: { versionId: run.versionId, binding: 'unstored' } });
+    return passOn({ files, deferred: true }, run, (passed) => service.triggerProcessing(passed, caller));
+  };
+}
+
+/**
+ * Authorizes the caller and triggers processing of a stored version, bound to
+ * its marks. A host's own service does both through its public methods; when it
+ * passes the trigger on to FileFn, FileFn runs only for a file it handed out or
+ * authorized while these getters ran (see `handedOff`). The HTTP route passes its write
+ * context as `routeContext`, which also keeps its guest restriction.
+ */
+export async function triggerFileProcessing(
+  service: TriggerMethods,
+  ...[fileId, ctx, versionId, force = false, routeContext]: Parameters<FileTrigger>
+): Promise<{ enqueued: boolean; jobId?: string }> {
+  const triggers = internalTriggers(service, 'triggerProcessing', force ? 'getWritableVersionForFile' : 'getReadableVersionForFile');
+  if (triggers) return triggers.forFile(fileId, ctx, versionId, force, routeContext);
+  // A wrapper may come here from a call that is bound already: what that one is authorized for stays.
+  const current = currentHandoff();
+  const handoff: Handoff = { files: new Map(current?.ended ? undefined : current?.handoff.files) };
+  const { file, version } = await withHandoff(handoff, async () => force
+    ? service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
+    : service.getReadableVersionForFile(fileId, ctx, versionId));
+  // The host's service gets the ID it was asked for, which may be its own alias.
+  const input = { ...fileTriggerInput(file, version, ctx, force), fileId };
+  return passOn(handoff, input, (passed) => service.triggerProcessing(passed, ctx));
+}
+
+function fileTriggerInput(file: FileRecord, version: FileVersionRecord, ctx: FileProviderContext, force: boolean): ProcessingTriggerInput {
+  return {
+    fileId: file.fileId,
+    versionId: version.versionId,
+    storageKey: version.storageKey,
+    mimeType: version.mimeType,
+    size: version.size,
+    fileName: file.name,
+    tenantId: file.tenantId ?? ctx.tenantId,
+    force,
+  };
+}
+
+/**
+ * Whether the stored rows are still the ones `expected` was read from. A file
+ * from before marks gets a legacy mark when a replacement upload opens, and
+ * stays the same file; a version's mark never changes.
+ */
+function sameGeneration(found: { file: FileRecord; version: FileVersionRecord } | null, expected: VersionGeneration): boolean {
+  if (!found || !isVersionOfFile(found.file, found.version)) return false;
+  const actual = fileVersionGeneration(found.file, found.version);
+  return matchesFileGeneration(expected.file, actual.file) && actual.version === expected.version;
+}
 
 function derivedId(prefix: string, parts: (string | number)[]): string {
-  // JSON keeps the parts apart whatever characters they contain.
-  const digest = createHash('sha256').update(JSON.stringify(parts)).digest();
-  let suffix = '';
-  for (let index = 0; index < 20; index += 1) {
-    suffix += ID_ALPHABET[digest[index] & 31];
-  }
-  return `${prefix}_${suffix}`;
+  return `${prefix}_${derivedIdSuffix(parts)}`;
 }
 
 /**
@@ -360,8 +526,8 @@ function derivedId(prefix: string, parts: (string | number)[]): string {
  * of the same job then create the same row, so the unique `artifactId` makes
  * the second insert fail instead of adding a duplicate artifact.
  */
-function artifactIdFor(fileId: string, versionId: string, kind: string): string {
-  return derivedId('art', [fileId, versionId, kind]);
+function artifactIdFor(fileId: string, versionId: string, kind: string, generationId: string | null): string {
+  return derivedId('art', [fileId, versionId, kind, ...(generationId === null ? [] : [generationId])]);
 }
 
 /** Derives the ID of the run row for one processor instance and idempotency key. */
@@ -404,12 +570,30 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /**
+ * Reads a processor's result once, so what is validated is what is stored
+ * even when the processor changes its result, or answers a second read
+ * differently, afterwards. A malformed result is left for
+ * `invalidProcessorResult` to refuse.
+ */
+function captureProcessorResult(returned: ProcessorResult): ProcessorResult {
+  if (typeof returned !== 'object' || returned === null) return returned;
+  const { success, artifacts, error } = returned;
+  if (!Array.isArray(artifacts)) return { success, artifacts, error };
+  const captured = Array.from(artifacts as (ProcessorOutputArtifact | null | undefined)[], (artifact) => {
+    const { kind, data, mimeType, storageKey, metadata } = (artifact ?? {}) as ProcessorOutputArtifact;
+    return { kind, data, mimeType, storageKey, metadata };
+  });
+  return { success, artifacts: captured, error };
+}
+
+/**
  * Why a processor's result cannot be accepted, or `undefined` when it can.
  * `success` must be a boolean; a success needs an `artifacts` array whose
  * every artifact can be stored, under a kind other than the reserved run
- * kind. Nothing is uploaded or recorded for a result this rejects.
+ * kind and with an accepted key (see `refusedProcessorKeyReason`). Nothing is
+ * uploaded or recorded for a result this rejects.
  */
-function invalidProcessorResult(result: unknown): string | undefined {
+function invalidProcessorResult(result: unknown, sourceKey: string): string | undefined {
   if (typeof result !== 'object' || result === null) return 'processor returned an invalid result';
   const { success, artifacts } = result as Partial<ProcessorResult>;
   if (typeof success !== 'boolean') return 'processor returned an invalid result';
@@ -422,6 +606,8 @@ function invalidProcessorResult(result: unknown): string | undefined {
     if (!isNonEmptyString(kind) || !isNonEmptyString(storageKey) || typeof mimeType !== 'string' || !(data instanceof Uint8Array)) {
       return 'processor returned an invalid artifact';
     }
+    const refusedKey = refusedProcessorKeyReason(storageKey, sourceKey);
+    if (refusedKey) return `processor emitted an unsafe storage key for ${kind}: ${refusedKey}`;
     // One artifact per kind: two would share the version's object for that kind.
     if (kinds.has(kind)) return `processor emitted the artifact kind ${kind} more than once`;
     kinds.add(kind);
@@ -445,12 +631,14 @@ async function executeProcessor(
 ): Promise<{ result?: ProcessorResult; error?: string; durationMs: number }> {
   const startedAt = Date.now();
   try {
+    // A copy, so a processor that changes its input cannot redirect what is stored to another file or version.
     // A processor matched only by essence (case or parameters aside) gets the essence, so its own exact checks accept it.
     const exact = processor.supportedMimeTypes.includes('*/*') || processor.supportedMimeTypes.includes(input.mimeType);
-    const result = await processor.process(exact ? input : { ...input, mimeType: normalizeMimeType(input.mimeType) }, getData);
+    const returned = await processor.process({ ...input, mimeType: exact ? input.mimeType : normalizeMimeType(input.mimeType) }, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
+    const result = captureProcessorResult(returned);
     // An invalid result is a processor failure, never a skip or a success.
-    const invalid = invalidProcessorResult(result);
+    const invalid = invalidProcessorResult(result, input.storageKey);
     if (invalid) {
       return { error: invalid, durationMs };
     }
@@ -483,7 +671,34 @@ function emitIsolated(
   });
 }
 
+/**
+ * The owner a run's artifact keys are bound to, or why there is none: the
+ * file row's, else the one the host names, else the signed-in caller. The
+ * caller's owner and tenant come together from the host's context, so an input
+ * that states another tenant is refused. The result is a copy: resolved before
+ * a processor runs, nothing a processor changes can alter it.
+ */
+function resolveArtifactOwner(
+  vouched: ArtifactOwner | null | undefined,
+  inputTenantId: string | null | undefined,
+  ctx: FileProviderContext,
+): ArtifactOwner | { refused: string } {
+  const noOwner = { refused: 'no owner is known for this file version' };
+  if (vouched) {
+    const { ownerId, tenantId } = vouched;
+    return isNonEmptyString(ownerId) ? { ownerId, tenantId: tenantId ?? null } : noOwner;
+  }
+  const { principalId, tenantId } = ctx;
+  if (isAnonymousContext(ctx) || !isNonEmptyString(principalId)) return noOwner;
+  if (inputTenantId != null && inputTenantId !== tenantId) {
+    return { refused: 'the input names a tenant that is not the caller\'s; name the owner to store for another tenant' };
+  }
+  return { ownerId: principalId, tenantId: tenantId ?? null };
+}
+
 const MAX_JOB_FIELD_LENGTH = 512;
+
+const UNMARKED_JOB_ERROR = 'the job was queued by an earlier FileFn server and does not say which stored file it is for; process the version again';
 
 /**
  * Times one artifact write re-reads its row after another writer changed it
@@ -527,9 +742,18 @@ function parseProcessingJob(body: unknown): Omit<ProcessingJob, 'idempotencyKey'
   if (!isJobField(job.fileId) || !isJobField(job.versionId)) {
     return null;
   }
+  const marks = job.generation as Partial<VersionGeneration> | undefined;
+  // Copied, so the check and the run use the marks as delivered.
+  const generation = marks && { file: marks.file, version: marks.version };
+  if (job.generation !== undefined && (!generation ||
+    (generation.file !== null && !isJobField(generation.file)) ||
+    (generation.version !== null && !isJobField(generation.version)))) {
+    return null;
+  }
   return {
     fileId: job.fileId,
     versionId: job.versionId,
+    generation: generation as VersionGeneration | undefined,
     idempotencyKey: optionalJobField(job.idempotencyKey),
     jobId: optionalJobField(job.jobId),
     requestId: optionalJobField(job.requestId),
@@ -580,10 +804,28 @@ function processorEntriesFor(processors: Processor[]): ProcessorEntry[] {
 interface ProcessingWrites {
   artifactsRecorded: number;
   uploadedKeys: Set<string>;
+  /** Records of objects a row names now, to be removed by `retireSettledRecords`. */
+  settledRecords: Set<string>;
 }
 
 function emptyWrites(): ProcessingWrites {
-  return { artifactsRecorded: 0, uploadedKeys: new Set<string>() };
+  return { artifactsRecorded: 0, uploadedKeys: new Set<string>(), settledRecords: new Set<string>() };
+}
+
+/** The version a run without a queue was started for is gone, or its IDs name another one now. */
+class VersionReplacedError extends Error {}
+
+/**
+ * A read that tells whether a run's version is still stored failed. Its IDs may
+ * name another file now, so the failure is logged without an event.
+ */
+class UnconfirmedVersionError extends Error {
+  /** The run had only begun: a backfill, which has just read the file itself, reports it. */
+  first?: true;
+}
+
+function confirmed<T>(read: Promise<T>): Promise<T> {
+  return read.catch((error: unknown) => { throw new UnconfirmedVersionError(errorMessage(error), { cause: error }); });
 }
 
 const SVG_MIME_TYPE = 'image/svg+xml';
@@ -681,6 +923,20 @@ function bodyReader(body: ReadableStream<Uint8Array> | Uint8Array | Blob): {
   };
 }
 
+type ProcessingTriggerInput = {
+  fileId: string;
+  versionId: string;
+  storageKey: string;
+  mimeType: string;
+  size: number;
+  fileName: string;
+  tenantId?: string;
+  /** Replace client-supplied artifacts too; the caller checks the principal may write the file. */
+  force?: boolean;
+  /** See `runProcessing`; a queued job never needs it, since its file row must exist. */
+  owner?: ArtifactOwner;
+};
+
 export function createProcessingService(config: ProcessingServiceConfig) {
   const {
     db,
@@ -741,9 +997,18 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return false;
   }
 
-  // The artifacts listed for a file (internal kinds excluded); callers authorize first.
-  async function queryArtifacts(fileId: string, page?: { limit?: number; offset?: number }): Promise<FileArtifactRecord[]> {
-    const artifacts = await db.findMany<FileArtifactRecord>({
+  // Filter before counting an artifact toward a public or admin page.
+  async function queryArtifacts(
+    fileId: string,
+    file: FileRecord | null,
+    page?: { limit?: number; offset?: number },
+  ): Promise<FileArtifactRecord[]> {
+    const result: FileArtifactRecord[] = [];
+    const limit = page?.limit ?? Infinity;
+    let skip = page?.offset ?? 0;
+    const batchSize = ARTIFACT_LIST_BATCH;
+    for (let offset = 0; result.length < limit; offset += batchSize) {
+      const artifacts = await db.findMany<StoredArtifact>({
         model: 'fileArtifacts',
         where: [
           { field: 'fileId', operator: 'eq', value: fileId },
@@ -755,15 +1020,45 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           { field: 'createdAt', direction: 'desc' },
           { field: 'artifactId', direction: 'asc' },
         ],
-        limit: page?.limit,
-        offset: page?.offset,
+        limit: batchSize,
+        offset,
         namespace,
       });
-
-    return artifacts.map(withoutFileGeneration);
+      if (artifacts.length === 0) break;
+      const versions = file ? await db.findMany<FileVersionRecord>({
+        model: 'fileVersions',
+        where: [
+          { field: 'fileId', operator: 'eq', value: fileId },
+          { field: 'versionId', operator: 'in', value: [...new Set(artifacts.map((row) => row.versionId))] },
+        ],
+        namespace,
+      }) : [];
+      const byId = new Map(versions.map((version) => [version.versionId, version]));
+      for (const artifact of artifacts) {
+        if (!canReadArtifactVersion(file, artifact, byId.get(artifact.versionId))) continue;
+        if (skip > 0) {
+          skip -= 1;
+          continue;
+        }
+        result.push(withoutFileGeneration(artifact));
+        if (result.length >= limit) break;
+      }
+      if (artifacts.length < batchSize) break;
+    }
+    return result;
   }
 
-  async function requireReadableFile(fileId: string, ctx: FileProviderContext): Promise<FileRecord> {
+  async function requireSameFile(file: FileRecord): Promise<void> {
+    const current = await db.findOne<FileRecord>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: file.fileId }],
+      namespace,
+    });
+    // A replacement upload may give a file from before marks its legacy mark meanwhile.
+    if (!current || !matchesFileGeneration(file.generationId ?? null, current.generationId)) throw errors.notFound('File');
+  }
+
+  async function requireReadableFile(fileId: string, ctx: FileProviderContext, allowGuest = false): Promise<FileRecord> {
     const file = await db.findOne<FileRecord>({
       model: 'files',
       where: [{ field: 'fileId', operator: 'eq', value: fileId }],
@@ -777,7 +1072,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     // An unauthenticated guest (no principal, or the shared 'anonymous'
     // principal) reads only public files here, as before, whatever a host
     // authorizer or the fallback rules would allow it.
-    if ((!ctx.principalId || ctx.principalId === 'anonymous') && file.visibility !== 'public') {
+    if (!allowGuest && (!ctx.principalId || ctx.principalId === 'anonymous') && file.visibility !== 'public') {
       throw errors.forbidden();
     }
 
@@ -786,18 +1081,19 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     // never readable by someone the authorizer refuses the file to.
     if (readChecker) {
       if (await readChecker.canReadFile(fileId, ctx)) {
-        return file;
+        await requireSameFile(file);
+        return noteFile(file);
       }
       throw errors.forbidden();
     }
 
     if (canReadByVisibility(file, ctx)) {
-      return file;
+      return noteFile(file);
     }
 
     const grantFileIds = await getReadableGrantFileIds(ctx);
     if (grantFileIds.has(fileId)) {
-      return file;
+      return noteFile(file);
     }
 
     throw errors.forbidden();
@@ -832,7 +1128,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (!canWrite) {
       throw errors.forbidden();
     }
-    return file;
+    if (writeChecker) await requireSameFile(file);
+    return noteFile(file);
   }
 
   async function getReadableVersionForFile(
@@ -858,22 +1155,49 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return recordedStorageTarget(artifact) ?? getArtifactStorageTarget(file);
   }
 
-  async function getBoundArtifact(fileId: string, artifactId: string): Promise<FileArtifactRecord> {
-    const artifact = await db.findOne<FileArtifactRecord>({
-      model: 'fileArtifacts',
-      where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
+  function canReadArtifactVersion(
+    file: FileRecord | null,
+    artifact: StoredArtifact,
+    version?: FileVersionRecord | null,
+  ): boolean {
+    if (file && version) return isVersionOfFile(file, version) && hasSameGeneration(artifact, version);
+    // Standalone hosts can keep their own version records outside FileFn.
+    return !file?.generationId && artifact.generationId == null;
+  }
+
+  async function requireArtifactVersion(file: FileRecord, artifact: StoredArtifact): Promise<void> {
+    const version = await db.findOne<FileVersionRecord>({
+      model: 'fileVersions',
+      where: [{ field: 'versionId', operator: 'eq', value: artifact.versionId }],
       namespace,
     });
+    if (!canReadArtifactVersion(file, artifact, version)) throw errors.notFound('Artifact');
+  }
 
-    if (!artifact || isInternalKind(artifact.kind)) {
+  async function getBoundArtifact(file: FileRecord, artifactId: string): Promise<StoredArtifact> {
+    const artifact = await findArtifactRow(artifactId);
+    if (!artifact || isInternalKind(artifact.kind) || artifact.fileId !== file.fileId) {
       throw errors.notFound('Artifact');
     }
-
-    if (artifact.fileId !== fileId) {
-      throw errors.notFound('Artifact');
-    }
-
+    await requireArtifactVersion(file, artifact);
     return artifact;
+  }
+
+  async function artifactDownloadUrl(
+    file: FileRecord,
+    artifact: StoredArtifact,
+  ): Promise<{ url: string; headers?: Record<string, string> }> {
+    const target = getArtifactReadTarget(file, artifact);
+    if (getStorageCapabilities(storage, target).signedDownloadUrls && storage.signDownloadUrl) {
+      const result = await storage.signDownloadUrl({
+        key: artifact.storageKey,
+        target,
+        expiresInSeconds: 900,
+        ...signedDownloadConstraints(artifact.mimeType),
+      });
+      return { url: result.url, headers: result.headers };
+    }
+    return { url: `/proxy/files/${artifact.fileId}/artifacts/${artifact.artifactId}/download` };
   }
 
   /**
@@ -1042,20 +1366,21 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   }
 
   /** The artifact row for one (file, version, kind), if any. */
-  async function findKindRow(fileId: string, versionId: string, kind: string): Promise<FileArtifactRecord | null> {
-    return db.findOne<FileArtifactRecord>({
+  async function findKindRow(fileId: string, versionId: string, kind: string, generationId: string | null): Promise<StoredArtifact | null> {
+    return db.findOne<StoredArtifact>({
       model: 'fileArtifacts',
       where: [
         { field: 'fileId', operator: 'eq', value: fileId },
         { field: 'versionId', operator: 'eq', value: versionId },
         { field: 'kind', operator: 'eq', value: kind },
+        { field: 'generationId', operator: 'eq', value: generationId },
       ],
       namespace,
     });
   }
 
-  async function findArtifactRow(artifactId: string): Promise<FileArtifactRecord | null> {
-    return db.findOne<FileArtifactRecord>({
+  async function findArtifactRow(artifactId: string): Promise<StoredArtifact | null> {
+    return db.findOne<StoredArtifact>({
       model: 'fileArtifacts',
       where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
       namespace,
@@ -1184,6 +1509,18 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     }
   }
 
+  /** The ID of the record `journalDisplaced` writes for `object` at `target`. */
+  function displacedRecordId(object: DisplacedObject, target: string, purpose?: 'intent' | 'publication'): string {
+    return derivedId('dsp', [
+      DISPLACED_OBJECT_KIND,
+      ...(purpose ? [purpose] : []),
+      object.fileId,
+      object.versionId,
+      target,
+      object.storageKey,
+    ]);
+  }
+
   /**
    * Records that `object` belongs to its file version without an artifact row
    * naming it (see `DISPLACED_OBJECT_KIND`), and returns that record's ID. It
@@ -1192,18 +1529,16 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * the same object twice keeps one record. An upload attempt records its own
    * object under a separate `intent` record before writing it, so removing
    * that record once its row names the object never removes the record of a
-   * concurrent writer that displaced the object in between.
+   * concurrent writer that displaced the object in between. A processor's
+   * object has a separate `publication` record for the same reason (see
+   * `recordArtifact`).
    */
-  async function journalDisplaced(object: DisplacedObject, fallbackTarget: string, purpose?: 'intent'): Promise<string> {
+  async function journalDisplaced(object: DisplacedObject, fallbackTarget: string, purpose?: 'intent' | 'publication'): Promise<string> {
     const target = recordedStorageTarget(object as FileArtifactRecord) ?? fallbackTarget;
-    const artifactId = derivedId('dsp', [
-      DISPLACED_OBJECT_KIND,
-      ...(purpose ? [purpose] : []),
-      object.fileId,
-      object.versionId,
-      target,
-      object.storageKey,
-    ]);
+    const artifactId = displacedRecordId(object, target, purpose);
+    // Every attempt at a processor's object has the same record: an adapter
+    // without a unique `artifactId` would otherwise keep one per attempt.
+    if (purpose === 'publication' && await findArtifactRow(artifactId)) return artifactId;
     try {
       await db.create({
         model: 'fileArtifacts',
@@ -1211,6 +1546,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           artifactId,
           fileId: object.fileId,
           versionId: object.versionId,
+          ...(object.generationId != null ? { generationId: object.generationId } : {}),
           kind: purpose === 'intent' ? UPLOAD_INTENT_KIND : DISPLACED_OBJECT_KIND,
           storageKey: object.storageKey,
           mimeType: 'application/octet-stream',
@@ -1326,51 +1662,76 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * a kind the client supplied keeps the client's artifact and nothing is
    * uploaded for it.
    *
-   * The object goes to a key the server derives for this version and kind
-   * (see `generatedArtifactKey`), never the processor's own. Each row
+   * The object goes to a key the server derives for this owner, version,
+   * processor instance and kind (see `versionBoundArtifactKey`), never the processor's own. Each row
    * write is conditional on the row it read (see `replaceIfUnchanged`); when
    * the row changed in between, it is read again and the decision is made
-   * afresh. An object the row stops naming, and a server object this run
-   * stored but lost to a client artifact, are recorded as displaced (see
+   * afresh. Unless the row names the object already, the object is recorded
+   * before it is uploaded and until a row names it, so one whose row write
+   * failed stays findable; a retry uses the same key and record. An object the
+   * row stops naming, and a server object this run stored but lost to a client
+   * artifact, are recorded as displaced (see
    * `journalDisplaced`) so cleanup still finds them; only a client object is
    * deleted at once, since a server key may be shared (see
    * `discardDisplacedObject`).
+   *
+   * The row and its key belong to the captured generation. A delete that
+   * races with the insert cannot make the row readable for a later import. It
+   * can miss the row in its artifact list and still remove it, so the object's
+   * own record stays until the run has seen its version again after the write
+   * (see `retireSettledRecords`).
    */
   async function recordArtifact(
-    input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
+    input: ArtifactKeyScope,
     artifact: ProcessorOutputArtifact,
     target: string,
     processing: ArtifactProcessingMetadata,
     writes: ProcessingWrites,
     force: boolean,
+    isCurrent?: () => Promise<boolean>,
   ): Promise<void> {
     const keepsClientArtifact = (row: FileArtifactRecord) => !force && artifactSourceOf(row) === 'client';
-    const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
-    // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
-    const storageKey = generatedArtifactKey(derivedId('art', ['generated-key', namespace, input.fileId, input.versionId, artifact.kind]), artifact.kind, artifact.storageKey);
+    const generationId = input.generationId ?? null;
+    const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind, generationId);
+    const storageKey = versionBoundArtifactKey(input, artifact.kind, artifact.storageKey);
     const fields = {
       storageKey,
       mimeType: artifact.mimeType,
       size: artifact.data.length,
       metadata: { ...(artifact.metadata ?? {}), processing },
     };
+    const ownObject: DisplacedObject = {
+      fileId: input.fileId, versionId: input.versionId, generationId, storageKey, metadata: fields.metadata,
+    };
     let uploaded = false;
-    let current = await findKindRow(input.fileId, input.versionId, artifact.kind);
+    // Also covers the record of an earlier attempt whose row write landed but was reported as failed.
+    const retirePublication = () => writes.settledRecords.add(displacedRecordId(ownObject, target, 'publication'));
+    const assertCurrent = async () => {
+      if (!isCurrent || await isCurrent()) return;
+      if (uploaded) await journalDisplaced(ownObject, target, 'publication');
+      throw new VersionReplacedError('the file version was deleted');
+    };
+    let current = await findKindRow(input.fileId, input.versionId, artifact.kind, generationId);
     for (let attempt = 1; ; attempt += 1) {
       if (current && keepsClientArtifact(current)) {
         // The client's artifact stays; nothing of this run is recorded for
         // it, but an object it already stored stays findable by cleanup.
         if (uploaded) {
-          await journalDisplaced({ ...input, storageKey, metadata: fields.metadata }, target);
+          await journalDisplaced(ownObject, target);
+          retirePublication();
         }
         return;
       }
       if (!uploaded) {
+        // A row that names the key already keeps the object findable.
+        if (current?.storageKey !== storageKey) await journalDisplaced(ownObject, target, 'publication');
         writes.uploadedKeys.add(storageKey);
         await writeObject({ key: storageKey, target, contentType: artifact.mimeType }, artifact.data);
         uploaded = true;
       }
+      await assertCurrent();
       if (!current) {
+        const createdAt = new Date().toISOString();
         try {
           await db.create({
             model: 'fileArtifacts',
@@ -1379,13 +1740,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
               fileId: input.fileId,
               versionId: input.versionId,
               kind: artifact.kind,
+              ...(generationId !== null ? { generationId } : {}),
               ...fields,
-              createdAt: new Date().toISOString(),
+              createdAt,
             },
             namespace,
           });
-          writes.artifactsRecorded += 1;
-          return;
         } catch (error) {
           // A concurrent delivery or client upload created the same row first.
           current = await findArtifactRow(artifactId);
@@ -1394,6 +1754,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           }
           continue;
         }
+        writes.artifactsRecorded += 1;
+        retirePublication();
+        return;
       }
       const displaces = current.storageKey !== storageKey;
       if (displaces) {
@@ -1401,6 +1764,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       if (await replaceIfUnchanged(current, fields)) {
         writes.artifactsRecorded += 1;
+        retirePublication();
         if (displaces) {
           await discardDisplacedObject(current, target);
         }
@@ -1415,36 +1779,68 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
   /**
    * Records every artifact of one successful processor run. A failed write
-   * throws; `writes` still counts the artifacts recorded before it.
+   * throws; `writes` still counts the artifacts recorded before it. Without
+   * an owner to bind the keys to, it throws before anything is stored:
+   * services that share storage could otherwise replace each other's objects.
    */
   async function recordArtifacts(
-    input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
-    processor: Processor,
+    input: Pick<ProcessorInput, 'fileId' | 'versionId'> & { generationId: string | null },
+    owner: ReturnType<typeof resolveArtifactOwner>,
+    instance: ProcessorInstance,
     run: { result?: ProcessorResult; durationMs: number },
     target: string,
     idempotencyKey: string,
     writes: ProcessingWrites,
     force: boolean,
+    isCurrent?: () => Promise<boolean>,
   ): Promise<void> {
+    const artifacts = run.result?.artifacts ?? [];
+    if (artifacts.length === 0) return;
+    if ('refused' in owner) {
+      throw new Error(`artifacts not stored: ${owner.refused}`);
+    }
     const processing: ArtifactProcessingMetadata = {
       source: 'server',
-      processor: processor.name,
+      processor: instance.processor,
       durationMs: run.durationMs,
       idempotencyKey,
       storageTarget: target,
     };
-    for (const artifact of run.result?.artifacts ?? []) {
-      await recordArtifact(input, artifact, target, processing, writes, force);
+    const scope: ArtifactKeyScope = {
+      namespace,
+      tenantId: owner.tenantId,
+      ownerId: owner.ownerId,
+      fileId: input.fileId,
+      versionId: input.versionId,
+      generationId: input.generationId,
+      ...instance,
+    };
+    for (const artifact of artifacts) {
+      await recordArtifact(scope, artifact, target, processing, writes, force, isCurrent);
+    }
+  }
+
+  /**
+   * Removes the records of the objects this run's rows name. Called only once
+   * the version was still stored after those writes: a delete removes the
+   * version before it lists the artifacts, so a later one lists these rows.
+   */
+  async function retireSettledRecords(input: Pick<ProcessorInput, 'fileId' | 'versionId'>, writes: ProcessingWrites): Promise<void> {
+    for (const recordId of writes.settledRecords) {
+      await removeDisplacedRecord(recordId).catch((error: unknown) => {
+        logger?.warn('artifact publication record not removed', { fileId: input.fileId, versionId: input.versionId, error: errorMessage(error) });
+      });
     }
   }
 
   /** The run rows recorded for one file version, by ID. */
-  async function findProcessingRuns(fileId: string, versionId: string): Promise<Map<string, FileArtifactRecord>> {
+  async function findProcessingRuns(fileId: string, versionId: string, generationId: string | null): Promise<Map<string, FileArtifactRecord>> {
     const runs = await db.findMany<FileArtifactRecord>({
       model: 'fileArtifacts',
       where: [
         { field: 'fileId', operator: 'eq', value: fileId },
         { field: 'versionId', operator: 'eq', value: versionId },
+        { field: 'generationId', operator: 'eq', value: generationId },
         { field: 'kind', operator: 'eq', value: PROCESSING_RUN_KIND },
       ],
       namespace,
@@ -1457,7 +1853,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * row first, which counts as recorded.
    */
   async function recordRunRow(
-    input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
+    input: Pick<ProcessorInput, 'fileId' | 'versionId'> & { generationId: string | null },
     artifactId: string,
     metadata: Record<string, unknown>,
   ): Promise<void> {
@@ -1468,6 +1864,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           artifactId,
           fileId: input.fileId,
           versionId: input.versionId,
+          ...(input.generationId !== null ? { generationId: input.generationId } : {}),
           kind: PROCESSING_RUN_KIND,
           // No object is stored under this key.
           storageKey: `filefn/processing-runs/${artifactId}`,
@@ -1500,7 +1897,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * delivery uploaded without a row yet are removed best effort.
    */
   async function discardDeletedVersionOutput(
-    input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
+    input: Pick<ProcessorInput, 'fileId' | 'versionId'> & { generationId: string | null },
     writes: ProcessingWrites,
     runTarget?: string,
   ): Promise<void> {
@@ -1511,6 +1908,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [
           { field: 'fileId', operator: 'eq', value: input.fileId },
           { field: 'versionId', operator: 'eq', value: input.versionId },
+          { field: 'generationId', operator: 'eq', value: input.generationId },
           // An upload may still be writing the object its intent row records.
           { field: 'kind', operator: 'ne', value: UPLOAD_INTENT_KIND },
         ],
@@ -1543,11 +1941,25 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     // here (see `discardDisplacedObject`): a processor of any file may publish
     // its key again between the reference scan below and a delete.
     const displacedServer = (row: FileArtifactRecord) => row.kind === DISPLACED_OBJECT_KIND && artifactSourceOf(row) !== 'client';
+    // Except for this run's own uploads and objects an artifact row still names:
+    // their publication records do not keep the objects, and go once the delete
+    // is confirmed.
+    const ownPublications = new Map<string, string>();
+    const retireOwnPublication = async (ref: string) => {
+      const recordId = ownPublications.get(ref);
+      if (recordId) await removeDisplacedRecord(recordId);
+    };
     const journaled = new Set<string>();
     const keptRefs = new Set<string>();
+    const named = new Set(rows.filter((row) => !isInternalKind(row.kind)).map((row) => row.storageKey));
     for (const row of rows) {
-      if (row.kind !== PROCESSING_RUN_KIND) {
-        (displacedServer(row) ? keptRefs : journaled).add(storageRef(recordedStorageTarget(row) ?? fallbackTarget, row.storageKey));
+      if (row.kind === PROCESSING_RUN_KIND) continue;
+      const target = recordedStorageTarget(row) ?? fallbackTarget;
+      const ref = storageRef(target, row.storageKey);
+      if ((writes.uploadedKeys.has(row.storageKey) || named.has(row.storageKey)) && row.artifactId === displacedRecordId(row, target, 'publication')) {
+        ownPublications.set(ref, row.artifactId);
+      } else {
+        (displacedServer(row) ? keptRefs : journaled).add(ref);
       }
     }
     const unjournaled = new Set(
@@ -1562,6 +1974,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     for (const ref of journaled) {
       if (!referenced.has(ref)) {
         await storage.deleteObject(parseStorageRef(ref));
+        await retireOwnPublication(ref);
       }
     }
     for (const ref of unjournaled) {
@@ -1569,8 +1982,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         try {
           await storage.deleteObject(parseStorageRef(ref));
         } catch {
-          // Best effort: the upload may never have completed.
+          // Best effort: the upload may never have completed. Its record stays.
+          continue;
         }
+        await retireOwnPublication(ref);
       }
     }
     // Only the rows listed above: a row written since then names an object
@@ -1585,12 +2000,13 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   }
 
   /** Kinds the client supplied for one file version. */
-  async function findClientSuppliedKinds(fileId: string, versionId: string): Promise<Set<string>> {
+  async function findClientSuppliedKinds(fileId: string, versionId: string, generationId: string | null): Promise<Set<string>> {
     const rows = await db.findMany<FileArtifactRecord>({
       model: 'fileArtifacts',
       where: [
         { field: 'fileId', operator: 'eq', value: fileId },
         { field: 'versionId', operator: 'eq', value: versionId },
+        { field: 'generationId', operator: 'eq', value: generationId },
       ],
       namespace,
     });
@@ -1635,7 +2051,6 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       where: [{ field: 'fileId', operator: 'eq', value: fileId }],
       namespace,
     });
-    // Not compared by mark: callers delete the version's artifacts when it is gone.
     return file ? { file, version } : null;
   }
 
@@ -1643,13 +2058,22 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     job: NonNullable<ReturnType<typeof parseProcessingJob>>,
     delivery: ProcessingJobDelivery,
   ): Promise<ProcessingJobOutcome> {
-    const found = await findVersion(job.fileId, job.versionId);
-    if (!found) {
-      // An earlier delivery may have written rows before it saw the delete.
-      await discardDeletedVersionOutput(job, emptyWrites());
+    const generation = job.generation ?? { file: null, version: null };
+    const generationId = generation.version;
+    const findCurrent = async () => {
+      const stored = await confirmed(findVersion(job.fileId, job.versionId));
+      return sameGeneration(stored, generation) ? stored : null;
+    };
+    const stored = await confirmed(findVersion(job.fileId, job.versionId));
+    if (!sameGeneration(stored, generation) || !stored) {
+      // A mismatched but stored version belongs to no cleanup by this job.
+      if (!stored) await discardDeletedVersionOutput({ ...job, generationId }, emptyWrites());
+      // An earlier server queued the job without marks, so nothing tells whether
+      // it was for this file or for a deleted one with the same IDs.
+      else if (!job.generation) return { status: 'failed', errors: [UNMARKED_JOB_ERROR] };
       return { status: 'dropped', reason: 'version-deleted' };
     }
-    const { file, version } = found;
+    const { file, version } = stored;
     // The database, not the queued body, is the source of the file details.
     const input: ProcessorInput = {
       fileId: file.fileId,
@@ -1660,6 +2084,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       fileName: file.name,
       tenantId: file.tenantId ?? undefined,
     };
+    const artifactScope = { fileId: input.fileId, versionId: input.versionId, generationId };
     const force = job.force === true;
     const idempotencyKey = job.idempotencyKey
       ?? buildProcessingIdempotencyKey(input.fileId, input.versionId, processors, force);
@@ -1670,13 +2095,14 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       // As runProcessing does, a version no processor applies to completes without an event.
       return { status: 'completed', artifactsCreated: 0, skippedProcessors: [] };
     }
-    const clientKinds = force ? new Set<string>() : await findClientSuppliedKinds(input.fileId, input.versionId);
+    const clientKinds = force ? new Set<string>() : await findClientSuppliedKinds(input.fileId, input.versionId, generationId);
     const applicable = excludeClientCovered(supported, (entry) => entry.processor, clientKinds, force);
 
-    const recordedRuns = await findProcessingRuns(input.fileId, input.versionId);
+    const recordedRuns = await findProcessingRuns(input.fileId, input.versionId, generationId);
+    const runKey = generationId === null ? idempotencyKey : JSON.stringify([idempotencyKey, generationId]);
     const runIdFor = (entry: ProcessorEntry) =>
-      processingRunIdFor(input.fileId, input.versionId, idempotencyKey, entry.instance);
-    const completionId = processingCompletionIdFor(input.fileId, input.versionId, idempotencyKey);
+      processingRunIdFor(input.fileId, input.versionId, runKey, entry.instance);
+    const completionId = processingCompletionIdFor(input.fileId, input.versionId, runKey);
     const pending = applicable.filter((entry) => !recordedRuns.has(runIdFor(entry)));
     const skipped = applicable.filter((entry) => recordedRuns.has(runIdFor(entry)));
     if (pending.length === 0 && recordedRuns.has(completionId)) {
@@ -1685,11 +2111,14 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
     const getData = createSourceReader(input.storageKey, getFileStorageTarget(file));
     const artifactStorageTarget = getArtifactStorageTarget(file);
+    const owner = resolveArtifactOwner(file, undefined, {});
     const processingErrors: string[] = [];
     const writes = emptyWrites();
     const startedAt = Date.now();
     const dropDeletedVersion = async (): Promise<ProcessingJobOutcome> => {
-      await discardDeletedVersionOutput(input, writes, artifactStorageTarget);
+      if (!(await confirmed(findVersion(job.fileId, job.versionId)))) {
+        await discardDeletedVersionOutput(artifactScope, writes, artifactStorageTarget);
+      }
       return { status: 'dropped', reason: 'version-deleted' };
     };
 
@@ -1697,7 +2126,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       const run = await executeProcessor(entry.processor, input, getData);
       // The version may have been deleted while the processor ran; its source
       // read then fails too, which is not a failure worth retrying.
-      if (!(await findVersion(input.fileId, input.versionId))) {
+      if (!(await findCurrent())) {
         return dropDeletedVersion();
       }
       if (!run.result) {
@@ -1706,8 +2135,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       const recordedBefore = writes.artifactsRecorded;
       try {
-        await recordArtifacts(input, entry.processor, run, artifactStorageTarget, idempotencyKey, writes, force);
-        await recordRunRow(input, runIdFor(entry), {
+        await recordArtifacts(artifactScope, owner, entry.instance, run, artifactStorageTarget, idempotencyKey, writes, force);
+        await recordRunRow(artifactScope, runIdFor(entry), {
           processingRun: {
             ...entry.instance,
             idempotencyKey,
@@ -1722,7 +2151,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
     // A delete that ran during an upload or row write would leave this run's
     // rows and objects behind for a version that no longer exists.
-    if (!(await findVersion(input.fileId, input.versionId))) {
+    if (!(await findCurrent())) {
+      return dropDeletedVersion();
+    }
+    await retireSettledRecords(input, writes);
+    // The version may have been deleted meanwhile; its IDs may name another file now.
+    if (!(await findCurrent())) {
       return dropDeletedVersion();
     }
 
@@ -1746,7 +2180,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     // Recorded only after the event, so a delivery that fails before this
     // point leaves the job to notify on its next delivery.
     try {
-      await recordRunRow(input, completionId, { processingCompleted: { idempotencyKey, artifactsCreated } });
+      await recordRunRow(artifactScope, completionId, { processingCompleted: { idempotencyKey, artifactsCreated } });
     } catch (error) {
       // The event went out; a later delivery of this job may emit it again.
       logger?.warn('processing job completion not recorded', {
@@ -1760,7 +2194,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     // written would leave that row behind.
     let versionAfterCompletion: Awaited<ReturnType<typeof findVersion>>;
     try {
-      versionAfterCompletion = await findVersion(input.fileId, input.versionId);
+      versionAfterCompletion = await findCurrent();
     } catch (error) {
       // A redelivery checks again (and finds the job a duplicate otherwise);
       // the last delivery must not report a failure after processing.completed.
@@ -1771,7 +2205,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         versionId: input.versionId,
         error: errorMessage(error),
       });
-      versionAfterCompletion = found;
+      versionAfterCompletion = stored;
     }
     if (!versionAfterCompletion) {
       return dropDeletedVersion();
@@ -1779,7 +2213,259 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return { status: 'completed', artifactsCreated, skippedProcessors: skipped.map((entry) => entry.instance) };
   }
 
-  return {
+  /** Whether the version has a row, also under another file ID than the host's own name for the file. */
+  async function isStoredVersion(versionId: string): Promise<boolean> {
+    const where = [{ field: 'versionId', operator: 'eq' as const, value: versionId }];
+    return (await db.findOne<FileVersionRecord>({ model: 'fileVersions', where, namespace })) !== null;
+  }
+
+  /** Whether a file FileFn authorized without a mark still has its row, for hosts that keep no version rows. */
+  async function isStoredUnmarked(fileId: string): Promise<boolean> {
+    const file = await db.findOne<FileRecord>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+      namespace,
+    });
+    return file !== null && matchesFileGeneration(null, file.generationId);
+  }
+
+  /**
+   * What a run of these IDs is bound to by the hand-off it is part of, or
+   * undefined outside one. A hand-off covers only the files on its list. One of
+   * the process route is refused for any other stored file, since nothing tells
+   * which import of it the host meant, unless FileFn has just authorized the
+   * caller for it (`own`, the rows it read). A host that stores no rows for the
+   * version is not bound. `passed` is the host's own object when `input` is a
+   * copy of it: it only tells which hand-off the call is part of.
+   */
+  async function handedOff(
+    input: { fileId: string; versionId: string },
+    { passed = input, own }: { passed?: object; own?: { file: FileRecord; version: FileVersionRecord } } = {},
+  ): Promise<RunBinding | undefined> {
+    const current = currentHandoff(passed);
+    if (!current) return undefined;
+    const { fileId, versionId } = input;
+    const { handoff: { files, single, deferred }, ended } = current;
+    // The call is over, and FileFn has authorized the caller again since.
+    if (ended && own) return undefined;
+    const refuse = (): never => {
+      logger?.error('processing refused: ask FileFn for the file (canReadFile, canWriteFile or getFile) in the same request', { fileId });
+      throw errors.processingNotAuthorized();
+    };
+    const authorized = files.get(fileId) as AuthorizedFile<RunBinding> | undefined;
+    const exact = authorized?.version?.versionId === versionId ? authorized.version : undefined;
+    if (exact && !own && !deferred && !ended) return exact.binding;
+    const found = own ?? (await findVersion(fileId, versionId));
+    if (!authorized) {
+      if (own) return undefined;
+      if (!found && !deferred && (single || ended || !(await isStoredVersion(versionId)))) return 'unstored';
+      // A call for one version, or one that is over, says nothing about other files.
+      return !deferred && (single || ended) ? undefined : refuse();
+    }
+    const { mark, version } = authorized;
+    if (found) {
+      const same = exact
+        ? exact.binding !== null && exact.binding !== 'unstored' && sameGeneration(found, exact.binding)
+        // One version covers no other, unless FileFn has just authorized the caller for that one.
+        : (!version || own) && mark !== undefined && matchesFileGeneration(mark, found.file.generationId);
+      if (same) return exact ? exact.binding : fileVersionGeneration(found.file, found.version);
+    } else if (exact?.binding === 'unstored' || (!version && mark === null && (await isStoredUnmarked(fileId)))) {
+      return 'unstored';
+    }
+    return deferred || ended ? refuse() : null;
+  }
+
+  /** A managed run can publish only for the generation that was authorized. */
+  async function runVersion(
+    input: ProcessorInput,
+    ctx: FileProviderContext,
+    options: { force?: boolean; owner?: ArtifactOwner },
+    managed?: RunBinding,
+  ): Promise<{ artifactsCreated: number; errors: string[]; dropped: boolean }> {
+    const force = options.force === true;
+    const supportedProcessors = processorEntriesFor(processors).filter((entry) =>
+      supportsProcessor(entry.processor, input.mimeType)
+    );
+    if (supportedProcessors.length === 0) {
+      return { artifactsCreated: 0, errors: [], dropped: false };
+    }
+
+    const dropped = () => {
+      logger?.info('processing run dropped: file version deleted', {
+        requestId: ctx.requestId, fileId: input.fileId, versionId: input.versionId,
+      });
+      return { artifactsCreated: 0, errors: [], dropped: true };
+    };
+    if (managed === null) return dropped();
+    const read = findVersion(input.fileId, input.versionId);
+    // A triggered run may start after its IDs name another file.
+    const found = await (managed === undefined ? read : confirmed(read).catch((error: UnconfirmedVersionError) => {
+      error.first = true;
+      throw error;
+    }));
+    const bound = managed === 'unstored' ? undefined : managed;
+    if (bound && !sameGeneration(found, bound)) return dropped();
+    if (found && !isVersionOfFile(found.file, found.version)) return dropped();
+    // Stored only after the trigger, so the trigger was not for it.
+    if (managed === 'unstored' && found) return dropped();
+    const generation = bound ?? (found && fileVersionGeneration(found.file, found.version));
+    const file = found?.file ?? (await db.findOne<FileRecord>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: input.fileId }],
+      namespace,
+    }));
+    // A standalone service may keep no version rows. A marked file cannot
+    // fall back to standalone processing when its version is missing.
+    if (file?.generationId && !generation) return dropped();
+
+    const generationId = generation?.version ?? null;
+    const clientKinds = force ? new Set<string>() : await findClientSuppliedKinds(input.fileId, input.versionId, generationId);
+    const applicableProcessors = excludeClientCovered(supportedProcessors, (entry) => entry.processor, clientKinds, force);
+    const isCurrent = generation ? async () => sameGeneration(await confirmed(findVersion(input.fileId, input.versionId)), generation) : undefined;
+    if (isCurrent && !(await isCurrent())) return dropped();
+    const owner = resolveArtifactOwner(file ?? options.owner, input.tenantId, ctx);
+    const policyRef = file ?? { policy: '' };
+    const getData = createSourceReader(input.storageKey, getFileStorageTarget(policyRef));
+    const artifactStorageTarget = getArtifactStorageTarget(policyRef);
+    const idempotencyKey = buildProcessingIdempotencyKey(input.fileId, input.versionId, processors, force);
+    const writes = emptyWrites();
+
+    const processingErrors: string[] = [];
+    const startedAt = Date.now();
+
+    for (const { processor, instance } of applicableProcessors) {
+      const run = await executeProcessor(processor, input, getData);
+      if (isCurrent && !(await isCurrent())) return dropped();
+      if (!run.result) {
+        processingErrors.push(`${processor.name}: ${run.error || 'processor reported failure'}`);
+        continue;
+      }
+      try {
+        await recordArtifacts({ ...input, generationId }, owner, instance, run, artifactStorageTarget, idempotencyKey, writes, force, isCurrent);
+      } catch (error) {
+        if (error instanceof VersionReplacedError) return dropped();
+        processingErrors.push(`${processor.name}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      }
+    }
+    // The checks inside a failed write may not have run.
+    if (isCurrent && !(await isCurrent())) return dropped();
+    await retireSettledRecords(input, writes);
+    // No event for a version deleted meanwhile: its IDs may name another file now.
+    if (isCurrent && !(await isCurrent())) return dropped();
+    // Artifacts written before a failed write still count.
+    const artifactsCreated = writes.artifactsRecorded;
+
+    emitIsolated(events, logger, 'processing.completed', {
+      requestId: ctx.requestId,
+      fileId: input.fileId,
+      versionId: input.versionId,
+      artifactsCreated,
+    });
+    recordProcessingDuration(metrics, Date.now() - startedAt, processingErrors.length === 0);
+
+    return { artifactsCreated, errors: processingErrors, dropped: false };
+  }
+
+  /** Runs a bound version, through the `runProcessing` of the service it was triggered on when the host replaced that. */
+  async function runBound(
+    receiver: Partial<Pick<ProcessingService, 'runProcessing'>> | undefined,
+    ...[input, ctx, options, binding]: [ProcessorInput, FileProviderContext, { force?: boolean; owner?: ArtifactOwner }, RunBinding]
+  ): Promise<{ artifactsCreated: number; errors: string[]; dropped?: boolean }> {
+    const target = receiver ?? service;
+    if (!target.runProcessing || target.runProcessing === methods.runProcessing) return runVersion(input, ctx, options, binding);
+    const handoff = boundHandoff(input, binding);
+    const run = await passOn(handoff, input, (passed) => target.runProcessing!(passed, ctx, options));
+    return { ...run, dropped: handoff.dropped };
+  }
+
+  async function scheduleProcessing(
+    input: ProcessingTriggerInput,
+    ctx: FileProviderContext,
+    managed: RunBinding,
+    receiver?: Partial<Pick<ProcessingService, 'runProcessing'>>,
+  ): Promise<{ enqueued: boolean; jobId?: string }> {
+    if (!enabled || processors.length === 0 || managed === null) {
+      return { enqueued: false };
+    }
+
+    emitIsolated(events, logger, 'processing.started', {
+      requestId: ctx.requestId,
+      fileId: input.fileId,
+      versionId: input.versionId,
+    });
+
+    if (flowFn) {
+      const queue = flowFn.getQueue(QUEUE_NAME);
+      if (queue) {
+        try {
+          const result = await queue.add({
+            fileId: input.fileId,
+            versionId: input.versionId,
+            storageKey: input.storageKey,
+            mimeType: input.mimeType,
+            size: input.size,
+            fileName: input.fileName,
+            tenantId: input.tenantId,
+            idempotencyKey: buildProcessingIdempotencyKey(input.fileId, input.versionId, processors, input.force === true),
+            requestId: optionalJobField(ctx.requestId),
+            ...(managed !== 'unstored' ? { generation: managed } : {}),
+            ...(input.force === true ? { force: true } : {}),
+          } satisfies ProcessingJob);
+          return { enqueued: true, jobId: result.jobId };
+        } catch {
+          throw errors.processingEnqueueFailed();
+        }
+      }
+    }
+
+    background.schedule(async () => {
+      try {
+        // The host's options stay out of the input processors are given.
+        const { force, owner, ...source } = input;
+        const run = await runBound(receiver, source, ctx, { force: force === true, owner }, managed);
+        // Nobody reads a background run's result, so its errors go out as an event, as a queued job's do.
+        if (run.errors.length > 0) {
+          logger?.error('processing reported errors', { requestId: ctx.requestId, fileId: input.fileId, versionId: input.versionId, errors: run.errors });
+          emitIsolated(events, logger, 'processing.failed', {
+            requestId: ctx.requestId,
+            fileId: input.fileId,
+            versionId: input.versionId,
+            error: run.errors.join('; '),
+          });
+        }
+      } catch (error) {
+        logger?.error('processing failed', {
+          requestId: ctx.requestId,
+          fileId: input.fileId,
+          versionId: input.versionId,
+          error: error instanceof Error ? error.stack ?? error.message : String(error),
+        });
+        if (error instanceof UnconfirmedVersionError) return;
+        emitIsolated(events, logger, 'processing.failed', {
+          requestId: ctx.requestId,
+          fileId: input.fileId,
+          versionId: input.versionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+
+    return { enqueued: false };
+  }
+
+  const triggerForFile: FileTrigger = async (fileId, ctx, versionId, force = false, routeContext) => {
+    const file = force
+      ? await requireWritableFile(fileId, routeContext ?? ctx)
+      : await requireReadableFile(fileId, ctx, routeContext === undefined);
+    const version = await getVersionChecked(file, versionId || file.currentVersionId);
+    const input = fileTriggerInput(file, version, ctx, force);
+    // A wrapper may call this inside a hand-off, where what that one is authorized for decides.
+    const binding = await handedOff(input, { own: { file, version } });
+    const managed = binding === undefined ? fileVersionGeneration(file, version) : binding;
+    return withoutHandoff(() => scheduleProcessing(input, ctx, managed));
+  };
+
+  const service = {
     isEnabled(): boolean {
       return enabled && processors.length > 0;
     },
@@ -1798,130 +2484,41 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return background.drain(options);
     },
 
-    async triggerProcessing(
-      input: {
-        fileId: string;
-        versionId: string;
-        storageKey: string;
-        mimeType: string;
-        size: number;
-        fileName: string;
-        tenantId?: string;
-        /** Replace client-supplied artifacts too; the caller checks the principal may write the file. */
-        force?: boolean;
-      },
-      ctx: FileProviderContext
-    ): Promise<{ enqueued: boolean; jobId?: string }> {
-      if (!enabled || processors.length === 0) {
-        return { enqueued: false };
+    async triggerProcessing(input: ProcessingTriggerInput, ctx: FileProviderContext) {
+      if (!enabled || processors.length === 0) return { enqueued: false };
+      // What is checked here is what runs later, whatever the host changes in its input meanwhile.
+      const given = { ...readInput(input), ...readOptions(input) };
+      let binding = await handedOff(given, { passed: input });
+      if (binding === undefined) {
+        // Read before anything is deferred, so the run never binds to a file imported meanwhile.
+        const found = await findVersion(given.fileId, given.versionId);
+        binding = found ? fileVersionGeneration(found.file, found.version) : 'unstored';
       }
-
-      emitIsolated(events, logger, 'processing.started', {
-        requestId: ctx.requestId,
-        fileId: input.fileId,
-        versionId: input.versionId,
-      });
-
-      if (flowFn) {
-        const queue = flowFn.getQueue(QUEUE_NAME);
-        if (queue) {
-          try {
-            const result = await queue.add({
-              fileId: input.fileId,
-              versionId: input.versionId,
-              storageKey: input.storageKey,
-              mimeType: input.mimeType,
-              size: input.size,
-              fileName: input.fileName,
-              tenantId: input.tenantId,
-              idempotencyKey: buildProcessingIdempotencyKey(input.fileId, input.versionId, processors, input.force === true),
-              requestId: optionalJobField(ctx.requestId),
-              ...(input.force === true ? { force: true } : {}),
-            } satisfies ProcessingJob);
-            return { enqueued: true, jobId: result.jobId };
-          } catch {
-            throw errors.processingEnqueueFailed();
-          }
-        }
-      }
-
-      background.schedule(async () => {
-        try {
-          await this.runProcessing(input, ctx, { force: input.force === true });
-        } catch (error) {
-          logger?.error('processing failed', {
-            requestId: ctx.requestId,
-            fileId: input.fileId,
-            versionId: input.versionId,
-            error: error instanceof Error ? error.stack ?? error.message : String(error),
-          });
-          emitIsolated(events, logger, 'processing.failed', {
-            requestId: ctx.requestId,
-            fileId: input.fileId,
-            versionId: input.versionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      });
-
-      return { enqueued: false };
+      const managed = binding;
+      // Listeners and processors are no part of the hand-off.
+      return withoutHandoff(() => scheduleProcessing(given, ctx, managed, this));
     },
 
+    /**
+     * Runs the processors for one version. Artifacts are stored for the owner
+     * on the file's row. A standalone host that keeps no file rows names the
+     * owner in `options.owner`; left out, the signed-in caller is the owner,
+     * in the caller's own tenant. With neither, or when `input.tenantId` is
+     * not that caller's tenant, artifacts are refused before storage.
+     */
     async runProcessing(
       input: ProcessorInput,
       ctx: FileProviderContext,
-      options: { force?: boolean } = {},
+      options: { force?: boolean; owner?: ArtifactOwner } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
-      const force = options.force === true;
-      const supportedProcessors = processors.filter((p) =>
-        supportsProcessor(p, input.mimeType)
-      );
-
-      if (supportedProcessors.length === 0) {
-        return { artifactsCreated: 0, errors: [] };
-      }
-      const clientKinds = force ? new Set<string>() : await findClientSuppliedKinds(input.fileId, input.versionId);
-      const applicableProcessors = excludeClientCovered(supportedProcessors, (p) => p, clientKinds, force);
-
-      const file = await db.findOne<FileRecord>({
-        model: 'files',
-        where: [{ field: 'fileId', operator: 'eq', value: input.fileId }],
-        namespace,
-      });
-      const policyRef = file ?? { policy: '' };
-      const getData = createSourceReader(input.storageKey, getFileStorageTarget(policyRef));
-      const artifactStorageTarget = getArtifactStorageTarget(policyRef);
-      const idempotencyKey = buildProcessingIdempotencyKey(input.fileId, input.versionId, processors, force);
-
-      const processingErrors: string[] = [];
-      let artifactsCreated = 0;
-      const startedAt = Date.now();
-
-      for (const processor of applicableProcessors) {
-        const run = await executeProcessor(processor, input, getData);
-        if (!run.result) {
-          processingErrors.push(`${processor.name}: ${run.error || 'processor reported failure'}`);
-          continue;
-        }
-        const writes = emptyWrites();
-        try {
-          await recordArtifacts(input, processor, run, artifactStorageTarget, idempotencyKey, writes, force);
-        } catch (error) {
-          processingErrors.push(`${processor.name}: ${error instanceof Error ? error.message : 'Unknown error'}`);
-        }
-        // Artifacts written before a failed write still count, as they did before.
-        artifactsCreated += writes.artifactsRecorded;
-      }
-
-      emitIsolated(events, logger, 'processing.completed', {
-        requestId: ctx.requestId,
-        fileId: input.fileId,
-        versionId: input.versionId,
-        artifactsCreated,
-      });
-      recordProcessingDuration(metrics, Date.now() - startedAt, processingErrors.length === 0);
-
-      return { artifactsCreated, errors: processingErrors };
+      const given = readInput(input);
+      const givenOptions = readOptions(options);
+      const managed = await handedOff(given, { passed: input });
+      const handoff = currentHandoff(input)?.handoff;
+      const { artifactsCreated, errors, dropped } = await withoutHandoff(() =>
+        runVersion(given, ctx, givenOptions, managed));
+      if (handoff && dropped) handoff.dropped = true;
+      return { artifactsCreated, errors };
     },
 
     /**
@@ -1945,9 +2542,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       };
 
       let outcome: ProcessingJobOutcome;
+      let unconfirmed = false;
       try {
         outcome = await processValidJob(job, delivery);
       } catch (error) {
+        unconfirmed = error instanceof UnconfirmedVersionError;
         if (!(error instanceof DeletedVersionCleanupError)) {
           outcome = { status: 'retry', errors: [errorMessage(error)] };
         } else if (!delivery.finalAttempt) {
@@ -1972,15 +2571,16 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         logger?.info('processing job dropped: file version deleted', logContext);
         return outcome;
       }
-      if (outcome.status !== 'retry') {
+      if (outcome.status !== 'retry' && outcome.status !== 'failed') {
         return outcome;
       }
-      if (!delivery.finalAttempt) {
+      if (outcome.status === 'retry' && !delivery.finalAttempt) {
         logger?.warn('processing job will be retried', { ...logContext, errors: outcome.errors });
         return outcome;
       }
 
-      logger?.error('processing job failed after its last attempt', { ...logContext, errors: outcome.errors });
+      logger?.error(outcome.status === 'failed' ? 'processing job failed' : 'processing job failed after its last attempt', { ...logContext, errors: outcome.errors });
+      if (unconfirmed) return { status: 'failed', errors: outcome.errors };
       emitIsolated(events, logger, 'processing.failed', {
         requestId: job.requestId,
         fileId: job.fileId,
@@ -2035,7 +2635,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       const target = getArtifactStorageTarget(file);
       serverUploadMode(target);
       const storageKey = `${version.storageKey}.client-artifacts/${upload.kind}/${randomUUID()}`;
-      const ownObject = { fileId: file.fileId, versionId: version.versionId, storageKey, metadata: { processing: { source: 'client' } } };
+      const generation = fileVersionGeneration(file, version);
+      const ownObject = { fileId: file.fileId, versionId: version.versionId, generationId: generation.version, storageKey, metadata: { processing: { source: 'client' } } };
       // Taken before the record is written, so the record's age bounds the
       // upload's own (see `UPLOAD_INTENT_KIND`).
       const deadline = Date.now() + CLIENT_ARTIFACT_UPLOAD_MS;
@@ -2071,7 +2672,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         storageTarget: target,
       };
       const fields = { storageKey, mimeType, size, metadata: { processing } };
-      const artifactId = artifactIdFor(file.fileId, version.versionId, upload.kind);
+      const artifactId = artifactIdFor(file.fileId, version.versionId, upload.kind, generation.version);
       // A client artifact replaces whatever the row holds, but conditionally on
       // the row it read, so the object it discards is the one it replaced.
       let replaced: FileArtifactRecord | null = null;
@@ -2079,7 +2680,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       try {
         // Past its lifetime a sweep may have retired this attempt's record.
         if (Date.now() > deadline) throw errors.uploadExpired();
-        let current = await findKindRow(file.fileId, version.versionId, upload.kind);
+        let current = await findKindRow(file.fileId, version.versionId, upload.kind, generation.version);
         if (!current) {
           try {
             await db.create({
@@ -2089,6 +2690,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
                 fileId: file.fileId,
                 versionId: version.versionId,
                 kind: upload.kind,
+                ...(generation.version !== null ? { generationId: generation.version } : {}),
                 ...fields,
                 createdAt: new Date().toISOString(),
               },
@@ -2125,7 +2727,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
       // A delete of the version while the body was stored would leave this
       // row and object behind for a version that no longer exists.
-      if (!(await findVersion(file.fileId, version.versionId))) {
+      if (!sameGeneration(await findVersion(file.fileId, version.versionId), generation)) {
         await db.delete({ model: 'fileArtifacts', where: [{ field: 'artifactId', operator: 'eq', value: rowId }], namespace });
         await discardDisplacedObject(ownObject, target, 'intent');
         throw errors.notFound('Version');
@@ -2242,10 +2844,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       page?: { limit?: number; offset?: number },
     ): Promise<FileArtifactRecord[]> {
       // With a read check configured, this entry point is authorized too.
-      if (readChecker) {
-        await requireReadableFile(fileId, ctx);
-      }
-      return queryArtifacts(fileId, page);
+      const file = readChecker ? await requireReadableFile(fileId, ctx) : await db.findOne<FileRecord>({
+        model: 'files',
+        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+        namespace,
+      });
+      return queryArtifacts(fileId, file, page);
     },
 
     async listArtifactsForFile(
@@ -2253,9 +2857,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       ctx: FileProviderContext,
       page?: { limit?: number; offset?: number },
     ): Promise<FileArtifactRecord[]> {
-      // Authorized exactly once.
-      await requireReadableFile(fileId, ctx);
-      return queryArtifacts(fileId, page);
+      const file = await requireReadableFile(fileId, ctx);
+      return queryArtifacts(fileId, file, page);
     },
 
 
@@ -2263,40 +2866,18 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       artifactId: string,
       ctx: FileProviderContext
     ): Promise<{ url: string; headers?: Record<string, string> }> {
-      const artifact = await db.findOne<FileArtifactRecord>({
-        model: 'fileArtifacts',
-        where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
-        namespace,
-      });
-
-      if (!artifact || isInternalKind(artifact.kind)) {
-        throw errors.notFound('Artifact');
+      const artifact = await findArtifactRow(artifactId);
+      if (!artifact || isInternalKind(artifact.kind)) throw errors.notFound('Artifact');
+      try {
+        const file = await requireReadableFile(artifact.fileId, ctx);
+        await requireArtifactVersion(file, artifact);
+        return artifactDownloadUrl(file, artifact);
+      } catch (error) {
+        if (error instanceof errors.FileFnError && error.code === 'FILEFN_NOT_FOUND') {
+          throw errors.notFound('Artifact');
+        }
+        throw error;
       }
-
-      const file = await db.findOne<FileRecord>({
-        model: 'files',
-        where: [{ field: 'fileId', operator: 'eq', value: artifact.fileId }],
-        namespace,
-      });
-      if (!file) {
-        // An orphaned artifact has no parent file to authorize against: fail
-        // closed in every configuration, with or without a readChecker.
-        throw errors.notFound('Artifact');
-      }
-      await requireReadableFile(file.fileId, ctx);
-      const artifactStorageTarget = getArtifactReadTarget(file, artifact);
-
-      if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
-        const result = await storage.signDownloadUrl({
-          key: artifact.storageKey,
-          target: artifactStorageTarget,
-          expiresInSeconds: 900,
-          ...signedDownloadConstraints(artifact.mimeType),
-        });
-        return { url: result.url, headers: result.headers };
-      }
-
-      return { url: `/proxy/files/${artifact.fileId}/artifacts/${artifact.artifactId}/download` };
     },
 
     async getArtifactDownloadUrlForFile(
@@ -2304,26 +2885,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       artifactId: string,
       ctx: FileProviderContext,
     ): Promise<{ url: string; headers?: Record<string, string> }> {
-      await requireReadableFile(fileId, ctx);
-      const artifact = await getBoundArtifact(fileId, artifactId);
-      const file = await db.findOne<FileRecord>({
-        model: 'files',
-        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-        namespace,
-      });
-      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
-
-      if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
-        const result = await storage.signDownloadUrl({
-          key: artifact.storageKey,
-          target: artifactStorageTarget,
-          expiresInSeconds: 900,
-          ...signedDownloadConstraints(artifact.mimeType),
-        });
-        return { url: result.url, headers: result.headers };
-      }
-
-      return { url: `/proxy/files/${fileId}/artifacts/${artifactId}/download` };
+      const file = await requireReadableFile(fileId, ctx);
+      const artifact = await getBoundArtifact(file, artifactId);
+      return artifactDownloadUrl(file, artifact);
     },
 
     async getArtifactDownloadStreamForFile(
@@ -2331,19 +2895,14 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       artifactId: string,
       ctx: FileProviderContext,
     ): Promise<{ stream: ReadableStream; contentType: string; size: number; fileName: string }> {
-      await requireReadableFile(fileId, ctx);
-      const artifact = await getBoundArtifact(fileId, artifactId);
+      const file = await requireReadableFile(fileId, ctx);
+      const artifact = await getBoundArtifact(file, artifactId);
 
       if (!storage.openDownloadStream) {
         throw new Error('Storage adapter does not support streaming');
       }
 
-      const file = await db.findOne<FileRecord>({
-        model: 'files',
-        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
-        namespace,
-      });
-      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
+      const artifactStorageTarget = getArtifactReadTarget(file, artifact);
       const stream = await storage.openDownloadStream({ key: artifact.storageKey, target: artifactStorageTarget });
       return {
         stream: stream as unknown as ReadableStream,
@@ -2380,6 +2939,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       options: BackfillMissingRendersOptions = {},
       ctx: FileProviderContext = {},
     ): Promise<BackfillMissingRendersResult> {
+      const triggers: Pick<ProcessingService, 'triggerProcessing' | 'runProcessing'> = this ?? service;
       const result: BackfillMissingRendersResult = { triggered: 0, skipped: 0, failed: 0, next: null };
       const limit = options.limit ?? BACKFILL_DEFAULT_LIMIT;
       if (!Number.isInteger(limit) || limit < 1) {
@@ -2436,14 +2996,16 @@ export function createProcessingService(config: ProcessingServiceConfig) {
               fileName: file.name,
               tenantId: file.tenantId ?? undefined,
             };
+            const managed = fileVersionGeneration(file, version);
             let started = false;
             try {
               // Only a render the resolver would use counts as done: an inline-safe raster `render-full`.
-              const render = await findKindRow(file.fileId, version.versionId, 'render-full');
+              const render = await findKindRow(file.fileId, version.versionId, 'render-full', managed.version);
               if ((render && isRenderableRaster(render.mimeType)) || !processors.some((processor) => supportsProcessor(processor, version.mimeType))) {
                 result.skipped += 1;
               } else if (flowFn?.getQueue(QUEUE_NAME)) {
-                await this.triggerProcessing(input, ctx);
+                if (triggers.triggerProcessing === methods.triggerProcessing) await scheduleProcessing(input, ctx, managed, triggers);
+                else await passOn(boundHandoff(input, managed), input, (passed) => triggers.triggerProcessing(passed, ctx));
                 result.triggered += 1;
               } else {
                 // Run in turn, not scheduled: a re-run never races a background run it started.
@@ -2453,8 +3015,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
                   versionId: input.versionId,
                 });
                 started = true;
-                const run = await this.runProcessing(input, ctx);
-                if (run.errors.length > 0) {
+                const run = await runBound(triggers, input, ctx, {}, managed);
+                if (run.dropped) {
+                  result.skipped += 1;
+                } else if (run.errors.length > 0) {
                   logger?.warn('backfill processing reported errors', { fileId: input.fileId, versionId: input.versionId, errors: run.errors });
                   result.failed += 1;
                 } else {
@@ -2464,8 +3028,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               logger?.error('backfill processing failed', { fileId: input.fileId, versionId: input.versionId, error: message });
-              if (started) {
-                // As a background run does: a started run always ends with an event.
+              if (started && (!(error instanceof UnconfirmedVersionError) || error.first)) {
+                // As a background run does: a started run that fails ends with an event.
                 emitIsolated(events, logger, 'processing.failed', {
                   requestId: ctx.requestId,
                   fileId: input.fileId,
@@ -2486,6 +3050,15 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
     },
   };
+  // As made here; the host may replace them on the service at any time.
+  const methods = { ...service };
+  storedTriggers.set(service, {
+    stored: scheduleProcessing,
+    forFile: triggerForFile,
+    isStored: isStoredVersion,
+    methods,
+  });
+  return service;
 }
 
 /** Options of {@link ProcessingService.backfillMissingRenders}. */
@@ -2502,13 +3075,19 @@ export interface BackfillMissingRendersOptions {
 export interface BackfillMissingRendersResult {
   /** Versions whose processing was enqueued or run. */
   triggered: number;
-  /** Versions that already had an inline-safe raster `render-full` artifact or have no processor for their type. */
+  /** Versions that already had an inline-safe raster `render-full` artifact, have no processor for their type or were deleted before their run finished. */
   skipped: number;
   /** Versions whose processing could not be enqueued or reported errors. */
   failed: number;
   /** Cursor for the next call, or `null` when the walk is done. */
   next: string | null;
 }
+
+/**
+ * Artifact rows read at a time. Their version IDs are bound in one statement
+ * beside the file ID, and Cloudflare D1 allows 100 bound parameters.
+ */
+const ARTIFACT_LIST_BATCH = 90;
 
 const BACKFILL_DEFAULT_LIMIT = 100;
 const BACKFILL_MAX_LIMIT = 1000;

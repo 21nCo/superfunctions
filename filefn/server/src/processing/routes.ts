@@ -1,4 +1,4 @@
-import type { FileArtifactRecord, ProcessingService } from './service.js';
+import { triggerFileProcessing, type FileArtifactRecord, type ProcessingService } from './service.js';
 import { artifactDurationOf, artifactSourceOf } from './client-artifacts.js';
 import type { AuthConfig } from '../auth.js';
 import type { RateLimiter } from '@superfunctions/middleware';
@@ -276,23 +276,7 @@ export function createProcessingRoutes(config: ProcessingRoutesConfig) {
         const force = body?.force === true;
         // Forcing replaces client-supplied artifacts, so it needs write access,
         // decided by the configured write check alone.
-        const target = force
-          ? await service.getWritableVersionForFile(fileId, writeCtx, body?.versionId)
-          : await service.getReadableVersionForFile(fileId, ctx, body?.versionId);
-
-        const result = await service.triggerProcessing(
-          {
-            fileId,
-            versionId: target.version.versionId,
-            storageKey: target.version.storageKey,
-            mimeType: target.version.mimeType,
-            size: target.version.size,
-            fileName: target.file.name,
-            tenantId: target.file.tenantId ?? ctx.tenantId,
-            force,
-          },
-          ctx
-        );
+        const result = await triggerFileProcessing(service, fileId, ctx, body?.versionId, force, writeCtx);
 
         return jsonResponse(
           {

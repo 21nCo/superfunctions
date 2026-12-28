@@ -82,8 +82,7 @@ function consumerLock(consumer, packs) {
       }
       const owner = packs.find(({ workspace }) => dependency.startsWith(`${workspace}/`));
       const path = owner ? owner.installed + dependency.slice(owner.workspace.length) : dependency;
-      const resolved = entry.resolved ?? `https://registry.npmjs.org/${name}/-/${basename(name)}-${entry.version}.tgz`;
-      packages[path] = { ...entry, resolved };
+      packages[path] = entry;
       pending.push(dependency);
     }
   }
@@ -97,9 +96,9 @@ function install(packs) {
     dependencies: Object.fromEntries(packs.map(({ manifest, archive }) => [manifest.name, archive ? `file:${archive.filename}` : manifest.version])),
   };
   writeFileSync(join(temp, "package.json"), JSON.stringify(consumer));
-  // Reuse locked runtime tarballs so the isolated consumer needs no registry index.
+  // The lock pins each version; npm checks a download against the lock's integrity, or the registry's where it has none.
   writeFileSync(join(temp, "package-lock.json"), JSON.stringify(consumerLock(consumer, packs)));
-  runNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
+  runNpm(["ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
 }
 
 try {
