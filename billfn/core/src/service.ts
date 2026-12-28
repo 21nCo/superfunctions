@@ -111,6 +111,7 @@ import type {
   BillFnUsageLedgerEntry,
   BillFnUsageMeter,
   BillFnUsageQuota,
+  BillFnUsageReservationOwner,
   BillFnUsageResponse,
   BillFnUsageResponseData,
   BillFnVerifyCheckoutRequest,
@@ -2313,8 +2314,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         { billingAccountId: billingAccount.id, resource: input.resource }, input.amount, input.idempotencyKey, input.ttlSeconds
       );
     },
-    commitUsage: (reservationId: string, input?: { amount?: number }) => usageStorage.commit(reservationId, input?.amount),
-    releaseUsage: usageStorage.release,
+    async commitUsage(reservationId: string, input?: { amount?: number } & BillFnUsageReservationOwner) {
+      await usageStorage.commit(reservationId, input?.amount, await resolveReservationOwner(deps, input));
+    },
+    async releaseUsage(reservationId: string, input?: BillFnUsageReservationOwner) {
+      await usageStorage.release(reservationId, await resolveReservationOwner(deps, input));
+    },
     async recordUsage(input: BillFnRecordUsageInput) {
       assertUsageUnits(input.amount);
       const { billingAccount } = await getOrCreateBillingAccount(deps, requireSubject(input.subject));
@@ -3319,6 +3324,20 @@ async function resolveBillingAccountReference(deps: ServiceDeps, subject: Billab
     });
   }
   return resolved;
+}
+
+/** Resolves the account as `reserveUsage` does, without reading or creating it. */
+async function resolveReservationOwner(deps: ServiceDeps, input: BillFnUsageReservationOwner | undefined) {
+  // A field that is there but undefined is refused below, so a missing value never settles for anybody.
+  if (typeof input !== 'object' || input === null || !('subject' in input || 'resource' in input)) {
+    return undefined;
+  }
+  const { subject, resource } = input;
+  if (typeof resource !== 'string' || !resource) {
+    throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'subject and resource must be given together' });
+  }
+  const { billingAccountId } = await resolveBillingAccountReference(deps, requireSubject(subject));
+  return { billingAccountId, resource };
 }
 
 async function findBillingAccountForSubject(deps: ServiceDeps, subject: BillableSubject) {
