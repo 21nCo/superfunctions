@@ -356,7 +356,7 @@ describe('limits that refill each calendar month', () => {
     env.to(DECEMBER);
     await env.record(4, 'test-same-key');
     await env.billfn.commitUsage(held.reservationId);
-    await expect(env.reserve('test-same-hold', 2)).resolves.toEqual({ ...held, granted: false });
+    await expect(env.reserve('test-same-hold', 2)).resolves.toEqual({ ...held, granted: false, state: 'committed', repeated: true });
     await expect(env.shown()).resolves.toBe(0);
     await expect(env.ledger()).resolves.toHaveLength(2);
   });

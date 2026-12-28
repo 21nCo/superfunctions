@@ -3,7 +3,7 @@ title: Storage and lifecycle
 description: The detailed storage, migration, scope and lifecycle contract of @memoryfn/core.
 ---
 
-This is the full contract for storage, migrations, scope and the memory lifecycle in `@memoryfn/core` 0.0.8.
+This is the full contract for storage, migrations, scope and the memory lifecycle in `@memoryfn/core` 0.0.9.
 
 ## PostgreSQL and ownership
 
