@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from superfunctions.http import HttpMethod, Response, Route, RouteContext, SetCookie
 
-from .config import get_plugin_config, resolve_runtime
+from .config import get_plugin, get_plugin_config, resolve_runtime
 from .errors import to_authfn_error
 from .limits import (
     AUTHFN_DATABASE_KEY_MAX_LENGTH,
@@ -26,7 +26,11 @@ from .observability import (
     resolve_request_id as resolve_observability_request_id,
 )
 from .plugins.api_keys import ApiKeyPluginConfig, ApiKeyService, is_authfn_user_disabled
-from .plugins.email_otp import EmailOtpPluginConfig, EmailOtpService
+from .plugins.email_otp import (
+    EmailOtpPluginConfig,
+    EmailOtpService,
+    require_otp_conditional_writes,
+)
 from .plugins.gateway_routing import create_cell_routing_middleware
 from .plugins.multi_region import MultiRegionPluginConfig, MultiRegionService
 from .plugins.two_factor import TwoFactorPluginConfig, TwoFactorService
@@ -169,6 +173,8 @@ def validate_authfn_plugins(config: AuthFnConfig) -> None:
 
 def create_authfn_routes(config: AuthFnConfig) -> List[Route]:
     validate_authfn_plugins(config)
+    if get_plugin(config, "password") is not None:
+        require_otp_conditional_writes(config)
     return _build_authfn_routes(config)
 
 
@@ -1104,14 +1110,9 @@ async def _handle_two_factor_challenge(config: AuthFnConfig, request: Any, _cont
     body = await _read_json(request)
     plugin_config = get_plugin_config(config, "twoFactor", TwoFactorPluginConfig())
     service = TwoFactorService(config, plugin_config)
-    result = await service.complete_sign_in_challenge(
+    result, user = await service._complete_sign_in_challenge_with_user(
         challenge_id=body.get("challengeId", ""),
         code=body.get("code", ""),
-    )
-    user = await config.database.find_one(
-        model="users",
-        where=[{"field": "id", "operator": "eq", "value": result["session"].actor_id}],
-        namespace=config.namespace,
     )
     if user is None:
         raise NotFoundError("User not found", {"userId": result["session"].actor_id})

@@ -114,7 +114,7 @@ class EmailOtpService:
     """Lifecycle manager for email OTP challenges."""
 
     def __init__(self, config: AuthFnConfig, plugin_config: Optional[EmailOtpPluginConfig] = None):
-        _require_conditional_writes(config)
+        require_otp_conditional_writes(config)
         self.config = config
         self.plugin_config = plugin_config or EmailOtpPluginConfig()
 
@@ -239,10 +239,7 @@ class EmailOtpService:
             raise OtpInvalidError("OTP code is invalid")
 
         user = await self._find_user_by_email(challenge["email"])
-        if user is not None and is_authfn_user_disabled(user) and (
-            purpose in ("sign-in", "verify-email")
-            or (purpose == "reset-password" and user.get("emailVerifiedAt") is None)
-        ):
+        if _is_otp_user_ineligible(user, purpose):
             raise SessionRevokedError("User is disabled")
 
         # The user lookup can outlast the challenge or race another claim.
@@ -251,10 +248,12 @@ class EmailOtpService:
             raise OtpExpiredError("OTP code has expired")
 
         claim = {"attemptCount": next_attempt_count, "consumedAt": now, "updatedAt": now}
+        previous = {field: challenge.get(field) for field in claim}
+        challenge_key = {"field": "id", "operator": "eq", "value": challenge["id"]}
         count = await self.config.database.update_many(
             model="otp_challenges",
             where=[
-                {"field": "id", "operator": "eq", "value": challenge["id"]},
+                challenge_key,
                 {"field": "consumedAt", "operator": "eq", "value": None},
                 {"field": "expiresAt", "operator": "gt", "value": now},
             ],
@@ -263,6 +262,24 @@ class EmailOtpService:
         )
         if isinstance(count, bool) or not isinstance(count, int) or count != 1:
             raise OtpReplayedError("OTP code has already been used")
+
+        if purpose in ("sign-in", "verify-email", "reset-password"):
+            # Check the account that will receive the result after the claim.
+            user = await self._find_user_by_email(challenge["email"])
+            if _is_otp_user_ineligible(user, purpose):
+                await self.config.database.update_many(
+                    model="otp_challenges",
+                    where=[
+                        challenge_key,
+                        *[
+                            {"field": field, "operator": "eq", "value": value}
+                            for field, value in claim.items()
+                        ],
+                    ],
+                    data=previous,
+                    namespace=self.config.namespace,
+                )
+                raise SessionRevokedError("User is disabled")
         challenge.update(claim)
 
         if purpose == "verify-email" and user is not None:
@@ -321,7 +338,7 @@ class EmailOtpService:
             request=request,
             runtime=runtime,
         )
-        user = result.get("user") or await self._find_user_by_email(_normalize_email(email))
+        user = result.get("user")
         if user is None:
             raise OtpInvalidError("Password reset requires an existing user")
 
@@ -519,7 +536,14 @@ def _as_utc(value: Any) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _require_conditional_writes(config: AuthFnConfig) -> None:
+def _is_otp_user_ineligible(user: Optional[Dict[str, Any]], purpose: str) -> bool:
+    return user is not None and is_authfn_user_disabled(user) and (
+        purpose in ("sign-in", "verify-email")
+        or (purpose == "reset-password" and user.get("emailVerifiedAt") is None)
+    )
+
+
+def require_otp_conditional_writes(config: AuthFnConfig) -> None:
     if not callable(getattr(config.database, "update_many", None)):
         raise ConfigError("Email OTP needs a database adapter with update_many for conditional writes")
 
@@ -595,7 +619,7 @@ def authfn_email_otp_plugin(config: Optional[EmailOtpPluginConfig] = None) -> Au
             {"method": "POST", "path": "/password/reset/complete"},
         ],
         hooks=None,
-        validate_config=_require_conditional_writes,
+        validate_config=require_otp_conditional_writes,
     )
     plugin._authfn_config = resolved
     return plugin

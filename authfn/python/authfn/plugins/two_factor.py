@@ -317,6 +317,18 @@ class TwoFactorService:
         code: str,
         primary_email: Optional[str] = None,
     ) -> Dict[str, Any]:
+        result, _ = await self._complete_sign_in_challenge_with_user(
+            challenge_id=challenge_id, code=code, primary_email=primary_email
+        )
+        return result
+
+    async def _complete_sign_in_challenge_with_user(
+        self,
+        *,
+        challenge_id: str,
+        code: str,
+        primary_email: Optional[str] = None,
+    ) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
         challenge = await self.config.database.find_one(
             model="two_factor_challenges",
             where=[{"field": "id", "operator": "eq", "value": challenge_id}],
@@ -335,11 +347,7 @@ class TwoFactorService:
             if not self._verify_totp(secret, code):
                 raise TwoFactorInvalidCodeError("Two-factor authentication code is invalid")
 
-        user = await self.config.database.find_one(
-            model="users",
-            where=[{"field": "id", "operator": "eq", "value": challenge["userId"]}],
-            namespace=self.config.namespace,
-        )
+        user = await self._find_sign_in_user(challenge["userId"])
         if user is not None and is_authfn_user_disabled(user):
             raise SessionRevokedError("User is disabled")
 
@@ -360,13 +368,20 @@ class TwoFactorService:
         )
         if not claimed:
             raise TwoFactorInvalidCodeError("Two-factor challenge is invalid or expired")
+
+        # Use this checked row for session issuance and keep the recovery code
+        # unused if the user was disabled while the claim was in flight.
+        user = await self._find_sign_in_user(challenge["userId"])
+        if user is not None and is_authfn_user_disabled(user):
+            await self._reopen_challenge(challenge_id, claimed_at)
+            raise SessionRevokedError("User is disabled")
         if recovery_row is not None:
             # If the write throws or its count is unknown it may have applied,
             # so the challenge stays used and no second code can be spent on
             # it; it is given back only after a confirmed no-op.
             spent = await self._spend_recovery_code(recovery_row["id"])
             if spent == "not-applied":
-                await self._reopen_challenge(challenge_id)
+                await self._reopen_challenge(challenge_id, claimed_at)
             if spent != "applied":
                 raise TwoFactorInvalidCodeError("Two-factor authentication code is invalid")
         used_recovery = recovery_row is not None
@@ -380,7 +395,14 @@ class TwoFactorService:
                 "primaryEmail": primary_email,
             }
         )
-        return {"twoFactorSatisfied": True, "session": session, "usedRecoveryCode": used_recovery}
+        return {"twoFactorSatisfied": True, "session": session, "usedRecoveryCode": used_recovery}, user
+
+    async def _find_sign_in_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        return await self.config.database.find_one(
+            model="users",
+            where=[{"field": "id", "operator": "eq", "value": user_id}],
+            namespace=self.config.namespace,
+        )
 
     async def disable(self, *, user_id: str, code: str) -> Dict[str, Any]:
         enrollment = await self._require_enrollment(user_id)
@@ -464,10 +486,15 @@ class TwoFactorService:
     def _require_conditional_writes(self) -> None:
         _require_conditional_writes(self.config)
 
-    async def _reopen_challenge(self, challenge_id: str) -> None:
+    async def _reopen_challenge(self, challenge_id: str, claimed_at: datetime) -> None:
         now = self.plugin_config.now()
         try:
-            await self._update_if_matches("two_factor_challenges", challenge_id, [], {"consumedAt": None, "updatedAt": now})
+            await self._update_if_matches(
+                "two_factor_challenges",
+                challenge_id,
+                [{"field": "consumedAt", "operator": "eq", "value": claimed_at}],
+                {"consumedAt": None, "updatedAt": now},
+            )
         except Exception:
             # The challenge stays used; the user signs in again.
             pass
