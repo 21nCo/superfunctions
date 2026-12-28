@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from superfunctions.http import HttpMethod, Response, Route, RouteContext, SetCookie
 
-from ._completion import CompletionWrite, lock_completion_user
+from ._completion import CompletionWrite, check_startup_transaction, lock_completion_user
 from .config import get_plugin, get_plugin_config, resolve_runtime
 from .errors import to_authfn_error
 from .limits import (
@@ -174,8 +174,16 @@ def validate_authfn_plugins(config: AuthFnConfig) -> None:
 
 def create_authfn_routes(config: AuthFnConfig) -> List[Route]:
     validate_authfn_plugins(config)
-    if get_plugin(config, "password") is not None:
+    password_enabled = get_plugin(config, "password") is not None
+    if password_enabled:
         require_otp_conditional_writes(config)
+    completion_methods = []
+    if password_enabled or get_plugin(config, "emailOtp") is not None:
+        completion_methods.append("Email OTP")
+    if get_plugin(config, "twoFactor") is not None:
+        completion_methods.append("Two-factor")
+    if completion_methods:
+        check_startup_transaction(config, ", ".join(completion_methods))
     return _build_authfn_routes(config)
 
 

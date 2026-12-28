@@ -1,3 +1,4 @@
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -99,6 +100,59 @@ def test_only_completion_plugins_require_transactions(database, monkeypatch, sta
     config.plugins = [plugin()]
     with pytest.raises(ConfigError, match=f"{method}.*transaction"):
         start(config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start", "plugin", "method"),
+    [
+        (create_authfn, authfn_password_plugin, "Email OTP"),
+        (create_authfn_routes, authfn_email_otp_plugin, "Email OTP"),
+        (create_authfn_routes, authfn_two_factor_plugin, "Two-factor"),
+    ],
+)
+async def test_startup_refuses_transaction_without_conditional_writes(
+    database, monkeypatch, start, plugin, method
+):
+    async def transaction(callback):
+        return await callback(SimpleNamespace())
+
+    monkeypatch.setattr(database, "transaction", transaction)
+    with pytest.raises(ConfigError, match=f"{method}.*transaction.*update_many"):
+        start(AuthFnConfig(database=database, plugins=[plugin()]))
+
+
+def test_startup_tolerates_transaction_that_cannot_open(database, monkeypatch):
+    attempts = []
+
+    async def transaction(_callback):
+        attempts.append("open")
+        raise ConnectionError("test database is unavailable")
+
+    monkeypatch.setattr(database, "transaction", transaction)
+    config = AuthFnConfig(database=database)
+    create_authfn(config)
+    assert attempts == []
+
+    config.plugins = [authfn_password_plugin(), authfn_email_otp_plugin(), authfn_two_factor_plugin()]
+    create_authfn(config)
+    assert attempts == ["open"]
+
+
+def test_startup_tolerates_transaction_open_timeout(database, monkeypatch):
+    from authfn import _completion
+
+    attempted = []
+
+    async def transaction(_callback):
+        attempted.append("open")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(_completion, "_STARTUP_PROBE_TIMEOUT", 0.2, raising=False)
+    monkeypatch.setattr(database, "transaction", transaction)
+    config = AuthFnConfig(database=database, plugins=[authfn_password_plugin()])
+    create_authfn(config)
+    assert attempted == ["open"]
 
 
 @pytest.mark.asyncio
