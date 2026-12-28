@@ -11,12 +11,13 @@
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
     },
-    "./styles.css": "./styles.css"
+    "./styles.css": "./styles.css",
+    "./styles/*.css": "./dist/styles/*.css"
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "prebuild": "npm run clean",
-    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean && node scripts/split-styles.mjs",
     "predev": "npm run clean",
     "dev": "tsup src/index.ts --format esm,cjs --dts --clean --watch",
     "test": "vitest run --config vitest.config.mts",
@@ -31,11 +32,13 @@
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "postcss": "^8.5.26",
+    "postcss-selector-parser": "^7.1.1",
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",
     "vitest": "^3.2.4"
   },
-  "sideEffects": ["styles.css"],
+  "sideEffects": ["styles.css", "./dist/styles/*.css"],
   "files": ["dist", "styles.css", "README.md"],
   "author": "21n",
   "license": "MIT",

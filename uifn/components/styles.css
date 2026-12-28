@@ -3494,15 +3494,15 @@
     appearance: none;
     block-size: max(var(--uifn-selection-size), calc(1lh + 2 * (var(--uifn-selection-padding-block) + var(--uifn-component-border-width))));
     padding-inline-end: calc(2 * var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size));
-    /* The arrow is a triangle drawn from its left and right halves. */
-    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%);
-    background-size: calc(var(--uifn-component-icon-size) / 2) calc(var(--uifn-component-icon-size) / 2);
-    background-position: right calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center, right var(--uifn-selection-padding-inline) center;
+    /* The chevron is drawn from its left and right halves, in the size of the select trigger's own. */
+    background-image: linear-gradient(45deg, transparent calc(50% - .7px), currentColor calc(50% - .4px) calc(50% + .4px), transparent calc(50% + .7px)), linear-gradient(-45deg, transparent calc(50% - .7px), currentColor calc(50% - .4px) calc(50% + .4px), transparent calc(50% + .7px));
+    background-size: calc(var(--uifn-component-icon-size) * .375) calc(var(--uifn-component-icon-size) * .375);
+    background-position: right calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center, right calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) * .125) center;
     background-repeat: no-repeat;
   }
 
   :where(select[data-uifn-component="select"][data-uifn-part="native"]:dir(rtl)) {
-    background-position: left var(--uifn-selection-padding-inline) center, left calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center;
+    background-position: left calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) * .125) center, left calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center;
   }
 
   /* Select and combobox fields: one bordered control holding the trigger or input and its buttons. */
