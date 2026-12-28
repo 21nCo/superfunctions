@@ -627,7 +627,7 @@ class _BufferedRequest:
 
     @property
     def path(self) -> str:
-        return urlparse(self.url).path
+        return urlsplit(self.url).path
 
     @property
     def query_params(self) -> Dict[str, Any]:

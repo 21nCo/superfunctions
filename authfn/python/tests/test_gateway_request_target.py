@@ -37,13 +37,15 @@ async def send_to_cell(routed: Dict[str, Any], url: str) -> Tuple[Response, List
 @pytest.mark.parametrize("binding", ["keyed", "legacy"])
 @pytest.mark.parametrize("path", ["/auth/regions/lookup", "/auth/sign-out"])
 async def test_gateway_classifies_parameterized_paths_as_identity_auth(binding: str, path: str) -> None:
-    url = f"{AUTHORITY}{path};format=json"
+    target = f"{path};format=json"
+    url = f"{AUTHORITY}{target}"
     routed = await route_through_gateway(binding, url=url)
 
     # TypeScript compares the full pathname, so neither exact route matches with parameters.
     assert routed["family"] == "auth"
     assert routed["response"].status == 200
     assert routed["url"] == url
+    assert routed["effects"] == [target]
     if binding == "legacy":
         assert routed["payload"]["path"] == path
 
