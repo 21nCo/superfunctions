@@ -110,6 +110,31 @@ describe('download mount over FileFn services', () => {
     expect(signDownloadUrl).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['files', 'fileId'],
+    ['fileVersions', 'versionId'],
+  ] as const)('rejects mismatched IDs returned by the %s lookup', async (model, field) => {
+    const signDownloadUrl = vi.fn(async () => ({ url: 'https://storage.example.test/download' }));
+    const openDownloadStream = vi.fn(async () => new ReadableStream());
+    const { files, file, database } = await uploadHtml({
+      capabilities: { signedDownloadUrls: true },
+      signDownloadUrl,
+      openDownloadStream,
+    });
+    const findOne = database.findOne.bind(database);
+    database.findOne = (query) => findOne(query.model === model ? {
+      ...query,
+      where: [{ field, operator: 'eq', value: file[field] }],
+    } : query);
+
+    const requested = { fileId: file.fileId, versionId: file.versionId, [field]: 'different-id' };
+    await expect.soft(files.getVersion(requested.fileId, requested.versionId, OWNER)).rejects.toMatchObject({ status: 404 });
+    await expect.soft(files.getDownloadUrl(requested.fileId, requested.versionId, OWNER)).rejects.toMatchObject({ status: 404 });
+    await expect.soft(files.getDownloadStream(requested.fileId, requested.versionId, OWNER)).rejects.toMatchObject({ status: 404 });
+    expect(signDownloadUrl).not.toHaveBeenCalled();
+    expect(openDownloadStream).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('denies callers in another tenant before accessing storage (explicit: %s)', async (explicit) => {
     const signDownloadUrl = vi.fn(async () => ({ url: 'https://storage.example.test/download' }));
     const openDownloadStream = vi.fn(async () => new ReadableStream());

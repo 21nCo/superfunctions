@@ -1159,10 +1159,12 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
 
   async function readVersionForDownload(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
     const file = await readFile(fileId, ctx);
+    // Database equality can be looser than the ID binding used for downloads.
+    if (file.fileId !== fileId) throw errors.notFound('File');
     const targetVersionId = versionId || file.currentVersionId;
     if (!targetVersionId) throw errors.notFound('Version');
     const version = await getVersionChecked(file, targetVersionId);
-    if (!version.versionId || !version.storageKey) throw errors.notFound('Version');
+    if (version.versionId !== targetVersionId || !version.storageKey) throw errors.notFound('Version');
     return { file, version };
   }
 
