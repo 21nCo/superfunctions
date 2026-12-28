@@ -3708,11 +3708,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             const publication = session.completionPublication;
             if (publication == null) return true;
             const { versionId, baseVersionId, baseGenerationId, createdGenerationId, storageKey,
-                unusedKeys, unusedKeyTargets, priorCreationGenerationIds } = publication;
+                unusedKeys, unusedKeyTargets, priorCreationGenerationIds, targetAtInit } = publication;
             const needsStorageKey = session.status === 'publishing' ||
-                (session.status === 'refused' && session.uploadMode === 'proxy' && !publication.targetAtInit);
-            if (!isStitchBucketRecord(publication) ||
-                [versionId, baseVersionId, baseGenerationId, createdGenerationId].some((value) =>
+                (session.status === 'refused' && session.uploadMode === 'proxy' && !targetAtInit);
+            // An adapter can drop an undefined value from a condition (Prisma
+            // does), so a row delete without the version ID would match other
+            // versions. An empty ID is valid: a refused replacement records it.
+            if (!isStitchBucketRecord(publication) || typeof versionId !== 'string' ||
+                (targetAtInit !== undefined && targetAtInit !== true) ||
+                [baseVersionId, baseGenerationId, createdGenerationId].some((value) =>
                     value != null && typeof value !== 'string') ||
                 ((needsStorageKey || storageKey != null) && typeof storageKey !== 'string') ||
                 [unusedKeys, priorCreationGenerationIds].some((values) =>
