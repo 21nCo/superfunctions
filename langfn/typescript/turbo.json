@@ -7,7 +7,8 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/langfn/COMPATIBILITY.md",
         "$TURBO_ROOT$/langfn/README.md",
-        "$TURBO_ROOT$/langfn/RELEASE_GATE.md"
+        "$TURBO_ROOT$/langfn/RELEASE_GATE.md",
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
     "typecheck": {
@@ -15,7 +16,8 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/langfn/COMPATIBILITY.md",
         "$TURBO_ROOT$/langfn/README.md",
-        "$TURBO_ROOT$/langfn/RELEASE_GATE.md"
+        "$TURBO_ROOT$/langfn/RELEASE_GATE.md",
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
     "test": {
@@ -28,10 +30,7 @@
         "$TURBO_ROOT$/langfn/COMPATIBILITY.md",
         "$TURBO_ROOT$/langfn/README.md",
         "$TURBO_ROOT$/langfn/RELEASE_GATE.md",
-        "$TURBO_ROOT$/packages/cli/src/utils/generators.ts",
-        "$TURBO_ROOT$/packages/cli/src/utils/introspection.ts",
-        "$TURBO_ROOT$/packages/cli/src/utils/mysql-types.ts",
-        "$TURBO_ROOT$/packages/cli/src/utils/schema-diff.ts"
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
     "lint": {
@@ -39,7 +38,8 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/langfn/COMPATIBILITY.md",
         "$TURBO_ROOT$/langfn/README.md",
-        "$TURBO_ROOT$/langfn/RELEASE_GATE.md"
+        "$TURBO_ROOT$/langfn/RELEASE_GATE.md",
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     }
   }
