@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { register } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 
 import { verifyLiveGateReceipt } from "../../core/src/panel/gate-proof.ts";
+import { credentialForms, environmentCredential, namedCredential, plainDiagnostics } from "../../core/test/fixtures/rev101-credentials.mjs";
 import { archiveDescriptor, createWarning, gateOutput, isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 
 register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
@@ -447,7 +449,7 @@ test("redacts explicit run secrets before enforcing the retained log byte cap", 
   assert.equal(expanded.retained.size, 0);
 });
 
-test("retains a quoted flag followed by an error and masks explicit and legacy credentials", async () => {
+test("masks the rest of the line behind a quoted flag, and explicit and legacy credentials", async () => {
   const stdout = 'fixture-check --password "test-password" failed to open fixture.txt';
   const explicit = "fixture-private-value";
   const legacyToken = ["token", "fixture-example"].join(" ");
@@ -462,8 +464,17 @@ test("retains a quoted flag followed by an error and masks explicit and legacy c
   });
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, secrets: [explicit] });
   assert.deepEqual(receipt.terminal, { status: "completed", exitCode: 1 });
-  assert.deepEqual(await store.get(receipt.stdout.id), Buffer.from(stdout));
+  assert.deepEqual(await store.get(receipt.stdout.id), Buffer.from("fixture-check --password [REDACTED]"));
   assert.deepEqual(await store.get(receipt.stderr.id), Buffer.from(`${diagnostic}[REDACTED]\ntoken [REDACTED]\n[REDACTED]\n`));
+});
+
+test("retains the line after a quoted flag", async () => {
+  const { request, host, store } = isolatedFixture({
+    execution: { exitCode: 1, stdout: 'fixture-check --password "test-password"\nfailed to open fixture.txt', stderr: "reviewfn:exec:1\nreviewfn:exit:1\n" },
+  });
+  const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
+  assert.deepEqual(receipt.terminal, { status: "completed", exitCode: 1 });
+  assert.deepEqual(await store.get(receipt.stdout.id), Buffer.from("fixture-check --password [REDACTED]\nfailed to open fixture.txt"));
 });
 
 for (const stream of ["stdout", "stderr"]) {
@@ -488,3 +499,70 @@ for (const stream of ["stdout", "stderr"]) {
     assert.deepEqual(await verifyLiveGateReceipt(over.request, over.receipt, over.store), { status: "failed", reason: "output-limited" });
   });
 }
+
+const testRun = async (setup, secrets, maxOutputBytes) => {
+  const { request, host, store } = isolatedFixture({ ...(maxOutputBytes && { maxOutputBytes }), setup: { start: setup } });
+  const adapter = new LocalIsolatedExecutionAdapter(store, host);
+  const [receipt] = await adapter.run(request.root, request.commit, [request.gate.argv], request.policy, undefined, secrets);
+  const text = async id => Buffer.from(await store.get(id)).toString("utf8");
+  return { receipt, stdout: await text(receipt.stdoutArtifact), stderr: await text(receipt.stderrArtifact) };
+};
+
+test("a test command that prints credential forms stores none of the values in either stream", async () => {
+  const input = [...credentialForms.map(form => form.input), ...plainDiagnostics].join("\n");
+  const expected = [...credentialForms.map(form => form.expected), ...plainDiagnostics].join("\n");
+  const print = `process.stdout.write(${JSON.stringify(input)}); process.stderr.write(${JSON.stringify(input)}); process.exitCode = 1;`;
+  const { receipt, stdout, stderr } = await testRun(() => {
+    const result = spawnSync(process.execPath, ["-e", print], { encoding: "utf8", timeout: 5_000 });
+    assert.ifError(result.error);
+    return { exitCode: result.status, stdout: result.stdout, stderr: "reviewfn:archive:ready\n" + result.stderr };
+  }, [namedCredential, environmentCredential]);
+  assert.equal(receipt.exitCode, 1);
+  for (const stored of [stdout, stderr]) assert.deepEqual(stored.split("\n"), expected.split("\n"));
+});
+
+test("a one-line JSON report keeps the exit code and the times in the receipt", async () => {
+  const log = '{"credentials":{"login":"test-value"},"exit":3,"durationMs":12}';
+  const { receipt, stdout } = await testRun({ exitCode: 3, stdout: log, stderr: "reviewfn:archive:ready\n" });
+  assert.equal(stdout, '{"credentials":[REDACTED]');
+  assert.equal(receipt.exitCode, 3);
+  assert.ok(Date.parse(receipt.startedAt) <= Date.parse(receipt.finishedAt));
+  assert.equal(typeof receipt.runtimeMs, "number");
+});
+
+test("a test receipt names the stream that had too many places to mask", async () => {
+  const explicit = "test-credential";
+  const other = "other stream diagnostic\n";
+  for (const stream of ["stdout", "stderr"]) {
+    const log = name => name === stream ? `${explicit}\n`.repeat(65_537) + "test failure detail" : other;
+    const result = await testRun({ exitCode: 1, stdout: log("stdout"), stderr: "reviewfn:archive:ready\n" + log("stderr") }, [explicit], 2_000_000);
+    assert.equal(result.receipt.exitCode, 1);
+    assert.equal(result[stream], "[REDACTED]");
+    assert.equal(result[stream === "stdout" ? "stderr" : "stdout"], other);
+    assert.deepEqual(result.receipt.limitations.filter(item => item.includes("places to mask")),
+      [`Test ${stream} was masked in full because it has too many places to mask.`]);
+  }
+});
+
+test("test output and gate logs hide the same known values", async t => {
+  const names = ["PRIVATE_KEY", "ACCESSKEY", "PASSPHRASE", "PASSWD", "CREDENTIALS", "PASSWORD"].map(name => `REVIEWFN_FIXTURE_${name}`);
+  const values = names.map((_, index) => `test-environment-value-${index}`);
+  for (const [index, name] of names.entries()) {
+    const original = process.env[name];
+    process.env[name] = values[index];
+    t.after(() => {
+      if (original === undefined) delete process.env[name];
+      else process.env[name] = original;
+    });
+  }
+  const line = shown => `fixture before (${shown.join(", ")}) after`;
+  const log = line([...values, namedCredential]);
+  const expected = line([...values, namedCredential].map(() => "[REDACTED]"));
+  const { stdout, stderr } = await testRun({ exitCode: 1, stdout: log, stderr: "reviewfn:archive:ready\n" + log }, [namedCredential]);
+  assert.deepEqual([stdout, stderr], [expected, expected]);
+
+  const { request, host, store } = isolatedFixture({ execution: { exitCode: 1, stdout: log, stderr: `reviewfn:exec:1\n${log}\nreviewfn:exit:1\n` } });
+  const gate = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, secrets: [namedCredential] });
+  assert.deepEqual(await store.get(gate.stdout.id), Buffer.from(expected));
+  assert.deepEqual(await store.get(gate.stderr.id), Buffer.from(expected + "\n"));
+});
