@@ -34,8 +34,8 @@ function entries(value) {
 /** @param {unknown} value @param {boolean} [yarn] @returns {Record<string, string>} */
 function catalog(value, yarn = false) {
   return Object.fromEntries(entries(value).flatMap(([name, spec]) => {
-    // Yarn catalog references can depend on the environment even when they include a fallback.
-    if (typeof spec !== 'string' || (yarn && spec.includes('${'))) return [];
+    // Yarn rejects empty ranges. References can depend on the environment even with a fallback.
+    if (typeof spec !== 'string' || (yarn && (spec === '' || spec.includes('${')))) return [];
     return [[name, spec]];
   }));
 }
@@ -90,6 +90,9 @@ function yarnWalkStart(root, pattern) {
   for (let rest = current.rest(); rest; rest = current.rest()) {
     const name = current.pattern();
     if (typeof name !== 'string') return directory;
+    // Yarn treats a written character class as dynamic even when Minimatch folds it into a literal.
+    const [source] = current.globString().split('/', 1);
+    if (source.includes('[') && source.replace(/\\(.)/gs, '$1') !== name) return directory;
     directory = resolve(directory, name);
     current = rest;
   }
