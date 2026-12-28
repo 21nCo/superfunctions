@@ -40,4 +40,10 @@ describe("administration result redaction", () => {
       "items[0]": masked, "items[*]": masked, "a.b": masked,
     });
   });
+
+  it("takes the declared fields of a list, not those its iterator names", () => {
+    const fields = Object.assign(["id"], { [Symbol.iterator]: () => ["id", "note"].values() });
+    expect(redactAdminOutputValue({ items: [{ id: "one", note: "unlisted" }] }, [], [], undefined, { "$.items[*]": fields }))
+      .toEqual({ items: [{ id: "one" }] });
+  });
 });

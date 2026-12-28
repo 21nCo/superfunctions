@@ -131,7 +131,11 @@ function redactValue(
   const explicit = new Set(sensitiveFields.map(normalizeKey));
   const allowed = new Set(allowedPaths);
   const fieldsByPath = new Map(
-    Object.entries(allowedFields).map(([path, fields]) => [path, new Set(fields)]),
+    // Read by index, as the manifest validator does, so a list's own iterator cannot name other fields.
+    Object.entries(allowedFields).map(([path, fields]) => [
+      path,
+      new Set(Array.from({ length: fields.length }, (_, position) => fields[position])),
+    ]),
   );
   const visit = (current: unknown, path: string): unknown => {
     if (!current || typeof current !== "object") return current;
