@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.46
+
+- Keep the UIfn front door, Core and Registry aligned for the touch text size of fields.
+
 ## 0.0.45
 
 - Keep the UIfn front door, Core and Registry aligned for the React context menu viewport update.

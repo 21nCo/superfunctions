@@ -3437,6 +3437,7 @@ filefn/examples/production/
     ├── package.json
     ├── tsconfig.json
     └── src/
+        ├── filefn-app.ts          # Shared filefn() declaration
         ├── db.ts                  # Drizzle + Postgres
         ├── schema.ts              # Drizzle schema declarations
         └── index.ts               # Hono + filefn + S3 + processing
@@ -3457,8 +3458,58 @@ PORT=3001
 
 ## Server entry
 
+`src/filefn-app.ts` declares FileFn without runtime dependencies so `src/db.ts` and `src/index.ts` share the same schema and namespace:
+
 ```ts
-const fileFn = createFileFn({
+// src/filefn-app.ts
+import { filefn } from "@filefn/server";
+
+export const fileApp = filefn();
+```
+
+`src/db.ts` loads `.env`, validates `DATABASE_URL`, and passes `fileApp.getSchema()` to `drizzleAdapter` alongside the host-owned Drizzle schema and `uploadParts` upsert key:
+
+```ts
+// src/db.ts
+import pg from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { schema, __superfunctions_schema_versions } from "./schema.js";
+import { config } from "dotenv";
+import { fileApp } from "./filefn-app.js";
+
+config();
+
+const { Pool } = pg;
+
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+  throw new Error("DATABASE_URL is required");
+}
+
+export const pool = new Pool({ connectionString: DATABASE_URL });
+export const db = drizzle(pool, { schema });
+
+export const adapter = drizzleAdapter({
+  db,
+  dialect: "postgres",
+  adapterSchema: fileApp.getSchema(),
+  schemaVersionsTable: __superfunctions_schema_versions,
+  upsertKeys: {
+    uploadParts: ["uploadSessionId", "partNumber"],
+  },
+});
+```
+
+`src/index.ts` starts the FileFn server from the same `fileApp` declaration (excerpt — see `filefn/examples/production/server/src/index.ts` for the full setup of `storage`, `demoMode`, and `createThumbnailProcessor`):
+
+```ts
+// src/index.ts (excerpt — see filefn/examples/production/server/src/index.ts for full setup)
+import { adapter } from "./db.js";
+import { fileApp } from "./filefn-app.js";
+
+// storage, demoMode, and createThumbnailProcessor are configured earlier in src/index.ts.
+const fileFn = fileApp.createServer({
   database: adapter,
   storage,
   policies: [
@@ -3500,9 +3551,20 @@ app.all("/filefn/*", async (c) => {
 
 ## Bootstrap
 
-`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every filefn table plus indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). Idempotent — safe to run on every boot.
+The database steps on this page are for a new database. A database that the example's `bootstrap()` already created can hold the same idempotency key for several owners or tenants, so do not apply the generated schema to it, and do not clear a stored key to make a migration pass: that key's owner would lose the replay of their upload.
 
-For real production, prefer your migration tool (Drizzle Kit, Atlas, custom). Use `getSchema()` and the bundled SQL generators rather than maintaining the SQL by hand.
+`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every FileFn table and creates indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). If you keep `bootstrap()`, make its SQL and the Drizzle mappings agree on physical table and column names before its first run. For example, the bootstrap index uses `idempotency_key` and the CLI generates `idempotencyKey`.
+
+Before serving uploads, align both the Drizzle table mapping (`src/schema.ts`) and the new database's PostgreSQL tables with the current `fileApp.getSchema()` declaration — the checked-in `src/schema.ts` and `bootstrap()` DDL omit columns the current server requires, including `uploadSessions.completionClaim` (used by every upload completion) and `uploadSessions.scopedIdempotencyKey` (used by keyed upload initialization).
+
+For real production, manage the database with your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations). Apply the migrations before starting the server. In `src/index.ts`, remove the `bootstrap()` function and its invocation, and move `serve({ fetch: app.fetch, port })` from inside `bootstrap()` to the end of the module so HTTP starts without running the example's DDL.
+
+When you generate PostgreSQL Drizzle table definitions from the `fileApp` declaration with the Superfunctions CLI:
+
+- Retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (defined as `filefn_parts_unique` in `src/schema.ts`) before generating migrations so overlapping part completions cannot write duplicate rows.
+- Keep `src/db.ts` imports aligned with the generated module: the CLI exports each FileFn table individually rather than a named `schema` aggregate or `__superfunctions_schema_versions`, so either merge the generated tables into your host `src/schema.ts` (preserving `schema` and `__superfunctions_schema_versions`) or update `src/db.ts` to namespace-import the generated tables, include `__superfunctions_schema_versions` in the Drizzle schema object, and pass it as `schemaVersionsTable`.
+
+To set up the new database, follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations). The [schema reference](../reference/schema) lists the tables, columns and indexes.
 
 ## Auth
 
@@ -3513,6 +3575,8 @@ For real production, prefer your migration tool (Drizzle Kit, Atlas, custom). Us
 The example wires `createS3StorageAdapter`. Set `S3_ENDPOINT=http://localhost:9000` and `forcePathStyle: true` to point at MinIO / LocalStack instead of AWS. The same adapter works against R2 with `endpoint` set to your account's R2 URL.
 
 ## Run it
+
+Before running `npm run dev`, prepare the database and startup path as described in [Bootstrap](#bootstrap).
 
 ```bash
 cd filefn/examples/production/server
