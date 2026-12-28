@@ -192,6 +192,67 @@ describe('overlay binding reads the offsets from controller state', () => {
     expect(lastCall(floating.offset)).toEqual({ mainAxis: 16, crossAxis: 0 });
     binding.destroy();
   });
+
+  it.each([
+    ['positioner', 'placed'],
+    ['positioner', 'pending'],
+    ['content', 'placed'],
+    ['content', 'pending'],
+  ] as const)('clears placement flags on retained %s after a %s calculation, then positions again on reopen', async (part, phase) => {
+    const attributes = new Map<string, string>();
+    const element = Object.assign(fakeElement(), {
+      setAttribute: (name: string, value: string) => { attributes.set(name, value); },
+      removeAttribute: (name: string) => { attributes.delete(name); },
+      toggleAttribute: (name: string, enabled: boolean) => {
+        if (enabled) attributes.set(name, '');
+        else attributes.delete(name);
+        return enabled;
+      },
+    });
+    const placed = {
+      x: 1,
+      y: 2,
+      placement: 'bottom-start',
+      strategy: 'absolute',
+      middlewareData: {
+        referenceHide: { referenceHidden: true },
+        escapedHide: { escaped: true },
+      },
+    };
+    let finishPosition!: (result: typeof placed) => void;
+    floating.computePosition.mockReturnValueOnce(new Promise((resolve) => { finishPosition = resolve; }));
+    const controller = createPopoverController({ defaultOpen: true }, ids);
+    const platform = fakePlatform();
+    const onPosition = vi.fn();
+    const binding = bindDirectly(controller, part === 'positioner'
+      ? { positioner: element, onPosition }
+      : { positioner: undefined, content: element, onPosition }, platform);
+
+    try {
+      const flags = () => ['data-reference-hidden', 'data-escaped'].map((name) => attributes.get(name));
+      if (phase === 'placed') {
+        finishPosition(placed);
+        await flush();
+        expect(flags()).toEqual(['', '']);
+      }
+
+      controller.actions.setOpen(false, 'close-programmatic');
+      expect(flags()).toEqual([undefined, undefined]);
+      if (phase === 'pending') finishPosition(placed);
+      await flush();
+      expect(flags()).toEqual([undefined, undefined]);
+      expect(onPosition).toHaveBeenCalledTimes(phase === 'placed' ? 1 : 0);
+      expect(platform.scope.environment.error).not.toHaveBeenCalled();
+
+      floating.computePosition.mockResolvedValueOnce(placed);
+      controller.actions.setOpen(true, 'open-programmatic');
+      expect(flags()).toEqual([undefined, undefined]);
+      await flush();
+      expect(flags()).toEqual(['', '']);
+    } finally {
+      binding.destroy();
+    }
+  });
 });
 
 describe('a direct createUIFnOverlayDomBinding call', () => {

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        "dist/**",
+        ".next/**",
+        "!.next/cache/**",
+        "out/**",
+        ".svelte-kit/output/**",
+        ".svelte-kit/cloudflare/**",
+        ".svelte-kit/cloudflare-tmp/**"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-11/phase-11-react-compounds.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-14/phase-14-public-vectors.json",
+        "$TURBO_ROOT$/uifn/parity/src/trace.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/trace.d.mts",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.d.mts",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts"
+      ]
+    },
+    "typecheck": {
+      "dependsOn": [
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-11/phase-11-react-compounds.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-14/phase-14-public-vectors.json",
+        "$TURBO_ROOT$/uifn/parity/src/trace.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/trace.d.mts",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.d.mts",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts"
+      ]
+    },
+    "test": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        "coverage/**"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-11/phase-11-react-compounds.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-14/phase-14-public-vectors.json",
+        "$TURBO_ROOT$/uifn/parity/src/trace.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/trace.d.mts",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.d.mts",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts"
+      ]
+    },
+    "lint": {
+      "dependsOn": [
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-11/phase-11-react-compounds.json",
+        "$TURBO_ROOT$/uifn/evidence/generated/phase-14/phase-14-public-vectors.json",
+        "$TURBO_ROOT$/uifn/parity/src/trace.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/trace.d.mts",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.d.mts",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.mjs",
+        "$TURBO_ROOT$/uifn/parity/src/styling-hooks.d.mts"
+      ]
+    }
+  }
+}

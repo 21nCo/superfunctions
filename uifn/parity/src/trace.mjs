@@ -140,6 +140,14 @@ function normalizeStyle(value) {
   }).sort().join(';');
 }
 
+const PLACEMENT_FLAGS = ['reference-hidden', 'escaped'];
+
+/** @uifn/dom writes these flags on a placed part only while they are true. Any other text stays a string, so it diverges from the golden. */
+function placementFlagValue(value) {
+  if (value === null) return false;
+  return value === '' ? true : value;
+}
+
 function capturePart(element) {
   const aria = {};
   const data = {};
@@ -153,6 +161,9 @@ function capturePart(element) {
     } else if (!['id', 'role', 'tabindex', 'hidden', 'disabled'].includes(name)) {
       attributes[name] = name === 'style' ? normalizeStyle(String(attribute.value)) : value;
     }
+  }
+  if (element.hasAttribute('data-uifn-positioned')) {
+    for (const flag of PLACEMENT_FLAGS) data[flag] = placementFlagValue(element.getAttribute(`data-${flag}`));
   }
   if (element instanceof HTMLInputElement) {
     attributes.value = element.value;
@@ -319,6 +330,31 @@ function cleanupPassed(cleanup) {
     && Object.entries(cleanup).every(([key, value]) => key === 'controllerDestroyed' || key === 'domReleased' || value === 0);
 }
 
+/**
+ * The data-scope and data-part the catalog gives a captured part, from the vector and the harness
+ * marker. `Toast.Provider`, which the shared vector mounts as Toast's root, renders the viewport.
+ */
+function expectedStylingHooks(vector, partId) {
+  const component = vector.anatomy.find((part) => part.id === partId)?.component;
+  const id = component === 'Provider' ? 'viewport' : partId;
+  return { scope: vector.primitiveId, part: id.replace(/([a-z0-9])(?=[A-Z])/g, '$1-').toLowerCase() };
+}
+
+/** Leaves out the styling hooks that are as expected. A different one stays, and a missing one is null, so both diverge from the golden. */
+function recordStylingHookDifferences(vector, checkpoint) {
+  return {
+    ...checkpoint,
+    parts: checkpoint.parts.map((part) => {
+      const data = { ...part.data };
+      for (const [name, value] of Object.entries(expectedStylingHooks(vector, part.part))) {
+        if (data[name] === value) delete data[name];
+        else data[name] ??= null;
+      }
+      return { ...part, data };
+    }),
+  };
+}
+
 export function assemblePhase14Trace({
   vector,
   framework,
@@ -331,7 +367,7 @@ export function assemblePhase14Trace({
   environment = {},
 }) {
   const transactions = run.checkpoints.map((checkpoint) => checkpoint.transaction);
-  const parts = run.checkpoints.map((checkpoint) => checkpoint.parts);
+  const parts = run.checkpoints.map((checkpoint) => recordStylingHookDifferences(vector, checkpoint.parts));
   const dom = run.checkpoints.map((checkpoint) => checkpoint.dom);
   const focus = run.checkpoints.map((checkpoint) => checkpoint.focus);
   const allErrors = [...runtime.environmentErrors, ...errors].map((error, index) => ({

@@ -49,6 +49,10 @@ Every catalog part is also a named export, such as `AccordionRoot` and `Accordio
 - Components use `$props.id()` plus the injected environment to keep IDs stable across SSR and hydration.
 - A `SveltePrimitiveBridge` wires only the `@uifn/dom` bindings its definition lists in `domBindings`, so an app bundles only the bindings of the primitives it imports. A hand-built `SveltePrimitiveDefinition` must list them too. To keep the bundle to one primitive, list the `@uifn/dom` adapter installers with that primitive's parts, as generated definitions do (for example `createUIFnRovingFocusAdapterBinding({ stateKey: 'focusedItem', parts: ['trigger'] })` for Tabs). For convenience, `@uifn/svelte/dom-bindings` exports installers (`overlayDomBinding`, `rovingFocusDomBinding` and so on) and `svelteDomBindingsFor({ name, family })`, which look the definition's parts up by its catalog `name`; importing that subpath bundles every primitive's bindings. A hand-built Menubar definition also sets `commitFocus: svelteMenubarCommitFocus` from that subpath, so focus moves after Svelte commits the new active item.
 
+## Styling
+
+Every rendered part carries `data-scope` (the primitive, such as `tabs`) and `data-part` (the part, such as `trigger`), and its state as `data-state` and flags such as `data-disabled` that are present only while true. Select on those from any CSS. The [theming guide](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md#style-headless-parts) has examples, and the [styling hooks reference](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/reference/styling-hooks.md) lists every part.
+
 ## SSR and packaging
 
 The npm package exports only `dist` entries. JavaScript helpers and declarations are compiled, component sources are preprocessed by the standard Svelte library packager, and no repository TypeScript path is an npm entrypoint.
