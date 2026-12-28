@@ -58,7 +58,7 @@ describe("getSchema of the SQLite storage", () => {
     afterEach(() => sqlite.close());
 
     it("names every table", () => {
-      const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all();
+      const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!'").all();
       expect(tables).toEqual(getSchema().schemas.map(({ modelName }) => ({ name: modelName })));
     });
 
@@ -73,10 +73,11 @@ describe("getSchema of the SQLite storage", () => {
     });
 
     it("has the same unique columns", () => {
-      const described = Object.entries(table.fields).filter(([, field]) => field.unique).map(([name]) => name);
+      // One list of columns per key, so that a key over several columns does not count as a unique column.
+      const described = Object.entries(table.fields).filter(([, field]) => field.unique).map(([name]) => [name]);
       const primary = columns().filter(({ pk }) => pk > 0).map(({ name }) => name);
-      const unique = indexes().filter(({ origin }) => origin === "u").flatMap(({ name }) => indexColumns(name));
-      expect(described.sort()).toEqual([...primary, ...unique].sort());
+      const unique = indexes().filter(({ origin }) => origin === "u").map(({ name }) => indexColumns(name));
+      expect(described.sort()).toEqual([primary, ...unique].sort());
     });
 
     it("has the same indexes", () => {
