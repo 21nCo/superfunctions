@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "logfn"
-version = "0.0.1"
+version = "0.1.0"
 description = "Structured logging for Python with redaction, sampling and bounded transports"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -50,7 +50,7 @@ Issues = "https://github.com/21nCo/superfunctions/issues"
 packages = ["src/logfn"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/logfn", "tests", "scripts", "README.md", "pyproject.toml"]
+include = ["src/logfn", "tests", "scripts", "README.md", "CHANGELOG.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

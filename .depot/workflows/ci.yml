@@ -202,6 +202,7 @@ jobs:
     # enabled by the runner: a push run must run every task on its own commit.
     env:
       TURBO_CACHE: local:rw
+      CI_TURBO_CONTINUE: ${{ github.event_name == 'schedule' && '--continue=dependencies-successful' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -219,11 +220,15 @@ jobs:
           node-version: "22"
 
       - name: Verify UIFn canvas catalog on Node.js 22
+        id: uifn-canvas
         if: matrix.part.checks
+        continue-on-error: ${{ env.CI_TURBO_CONTINUE != '' }}
         run: node --test scripts/uifn-canvas-metadata.test.mjs
 
       - name: Verify offline ReviewFn contracts
+        id: reviewfn-contracts
         if: matrix.part.checks
+        continue-on-error: ${{ env.CI_TURBO_CONTINUE != '' }}
         run: |
           test "$(ls reviewfn/*/test/*.contract.test.mjs | wc -l)" -ge 9
           node --experimental-strip-types --test reviewfn/*/test/*.contract.test.mjs
@@ -272,22 +277,28 @@ jobs:
           echo "typecheck filters: ${{ needs.plan.outputs.js_typecheck_filters }}"
           echo "devfn tests (DevFn tests job): ${{ needs.plan.outputs.devfn_test_filters }}"
 
+      - name: Confirm nightly setup completed
+        id: nightly-setup
+        if: env.CI_TURBO_CONTINUE != ''
+        run: ':'
+
+      # The nightly checks continue after a failure once setup and cache isolation have succeeded.
       # Build, typecheck and lint cap Turbo at one concurrent task per runner vCPU.
       - name: Build
-        if: needs.plan.outputs.has_js_build == 'true'
+        if: needs.plan.outputs.has_js_build == 'true' && (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success'))
         run: |
           status=0
           if [ "${{ needs.plan.outputs.full_js }}" = "true" ]; then
-            ./node_modules/.bin/turbo run build --concurrency=100% --summarize || status=$?
+            ./node_modules/.bin/turbo run build --concurrency=100% --summarize ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           else
-            ./node_modules/.bin/turbo run build --concurrency=100% --summarize ${{ needs.plan.outputs.js_build_filters }} || status=$?
+            ./node_modules/.bin/turbo run build --concurrency=100% --summarize ${{ needs.plan.outputs.js_build_filters }} ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           fi
           exit "$status"
 
       # AGENTS.md, "Function server setup" (SFNS-555). It gets the Build step's filters and loads only what that step
       # built; without filters (a full run) it loads every function in the list.
       - name: Load every function's declaration without a database
-        if: matrix.part.checks
+        if: matrix.part.checks && (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success'))
         run: |
           node --test --test-timeout=60000 scripts/architecture/function-declarations.test.mjs
           node scripts/architecture/function-declarations.mjs --base=${{ needs.plan.outputs.base_ref }} ${{ needs.plan.outputs.js_build_filters }}
@@ -296,23 +307,24 @@ jobs:
         if: >-
           matrix.part.checks && (needs.plan.outputs.full_js == 'true' ||
           contains(format(' {0} ', needs.plan.outputs.js_build_filters), ' --filter=..../packages/http-sveltekit ') ||
-          contains(format(' {0} ', needs.plan.outputs.js_build_filters), ' --filter=..../packages/http '))
+          contains(format(' {0} ', needs.plan.outputs.js_build_filters), ' --filter=..../packages/http ')) &&
+          (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success'))
         timeout-minutes: 10
         run: npm run test:package --workspace=@superfunctions/http-sveltekit
 
       - name: Typecheck
-        if: matrix.part.checks && needs.plan.outputs.has_js_typecheck == 'true'
+        if: matrix.part.checks && needs.plan.outputs.has_js_typecheck == 'true' && (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success'))
         run: |
           status=0
           if [ "${{ needs.plan.outputs.full_js }}" = "true" ]; then
-            ./node_modules/.bin/turbo run typecheck --concurrency=100% --summarize || status=$?
+            ./node_modules/.bin/turbo run typecheck --concurrency=100% --summarize ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           else
-            ./node_modules/.bin/turbo run typecheck --concurrency=100% --summarize ${{ needs.plan.outputs.js_typecheck_filters }} || status=$?
+            ./node_modules/.bin/turbo run typecheck --concurrency=100% --summarize ${{ needs.plan.outputs.js_typecheck_filters }} ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           fi
           exit "$status"
 
-      # Run four packages at a time on the 8 vCPU runners, and two packages with one Vitest worker each on
-      # GitHub-hosted runners. The filters exclude every DevFn package, even on a full run: the
+      # The nightly and push runs test two packages at a time with one Vitest worker each. Pull requests on the
+      # 8 vCPU Depot runners test four at a time. The filters exclude every DevFn package, even on a full run: the
       # DevFn tests job runs those. scripts/ci-vitest-junit.mjs, loaded into every Node process of the step, makes each
       # Vitest run also write a JUnit report under test-results/vitest-junit/ without changing its console output; the
       # next step uploads them, and javascript-test-results.yml reports them to Depot. A task Turbo replays from its cache
@@ -322,15 +334,16 @@ jobs:
       - name: Install Chromium for ProbeFn tests
         if: >-
           matrix.part.tests && needs.plan.outputs.has_js_test == 'true' &&
+          (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success')) &&
           (contains(matrix.part.test_filters, '--filter=..../probefn') || contains(matrix.part.test_filters, '--filter=./probefn') ||
           !contains(matrix.part.test_filters, '--filter=..../') && !contains(matrix.part.test_filters, '--filter=./') && !contains(matrix.part.test_filters, '--filter=!./probefn'))
         run: ./probefn/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Test
-        if: matrix.part.tests && needs.plan.outputs.has_js_test == 'true'
+        if: matrix.part.tests && needs.plan.outputs.has_js_test == 'true' && (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success'))
         env:
           NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
-          TEST_CONCURRENCY: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true')) && 4 || 2 }}
+          TEST_CONCURRENCY: ${{ github.event_name == 'pull_request' && vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && 4 || 2 }}
         run: |
           if [ "$TEST_CONCURRENCY" = 2 ]; then
             # Vitest 1–3 use separate pool limits and can default to more than one minimum worker.
@@ -338,7 +351,7 @@ jobs:
             export VITEST_MAX_WORKERS=1
           fi
           status=0
-          ./node_modules/.bin/turbo run test --concurrency="$TEST_CONCURRENCY" --summarize ${{ matrix.part.test_filters }} || status=$?
+          ./node_modules/.bin/turbo run test --concurrency="$TEST_CONCURRENCY" --summarize ${{ matrix.part.test_filters }} ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           exit "$status"
 
       - name: Upload test results
@@ -353,15 +366,23 @@ jobs:
           retention-days: 7
 
       - name: Lint
-        if: matrix.part.checks && needs.plan.outputs.has_js_lint == 'true'
+        if: matrix.part.checks && needs.plan.outputs.has_js_lint == 'true' && (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success'))
         run: |
           status=0
           if [ "${{ needs.plan.outputs.full_js }}" = "true" ]; then
-            ./node_modules/.bin/turbo run lint --concurrency=100% --summarize || status=$?
+            ./node_modules/.bin/turbo run lint --concurrency=100% --summarize ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           else
-            ./node_modules/.bin/turbo run lint --concurrency=100% --summarize ${{ needs.plan.outputs.js_lint_filters }} || status=$?
+            ./node_modules/.bin/turbo run lint --concurrency=100% --summarize ${{ needs.plan.outputs.js_lint_filters }} ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           fi
           exit "$status"
+
+      # The offline checks can fail before setup on the nightly run. Turn their original outcomes into a job failure
+      # before saving a cache or reporting that this part ran to its end.
+      - name: Enforce nightly offline checks
+        if: >-
+          !cancelled() && env.CI_TURBO_CONTINUE != '' &&
+          (steps.uifn-canvas.outcome == 'failure' || steps.reviewfn-contracts.outcome == 'failure')
+        run: exit 1
 
       # Keep this step last, without a condition: it runs only when every step before it passed.
       - name: Report that this part ran to its end
@@ -400,6 +421,7 @@ jobs:
     runs-on: depot-ubuntu-24.04-4
     env:
       TURBO_CACHE: local:rw
+      CI_TURBO_CONTINUE: ${{ github.event_name == 'schedule' && '--continue=dependencies-successful' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -437,7 +459,7 @@ jobs:
       - name: Test
         run: |
           status=0
-          ./node_modules/.bin/turbo run test --concurrency=1 --summarize ${{ needs.plan.outputs.devfn_test_filters }} || status=$?
+          ./node_modules/.bin/turbo run test --concurrency=1 --summarize ${{ needs.plan.outputs.devfn_test_filters }} ${CI_TURBO_CONTINUE:+"$CI_TURBO_CONTINUE"} || status=$?
           exit "$status"
 
   mcpfn-node20:
@@ -580,6 +602,24 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.plan.outputs.python_matrix) }}
+    # As with JavaScript, the last step reports completion under its own id. Keep the outputs in Plan's path order.
+    outputs:
+      apifn-python: ${{ steps.part-finished.outputs.apifn-python }}
+      authfn-python: ${{ steps.part-finished.outputs.authfn-python }}
+      billfn-python: ${{ steps.part-finished.outputs.billfn-python }}
+      datafn-python: ${{ steps.part-finished.outputs.datafn-python }}
+      filefn-python: ${{ steps.part-finished.outputs.filefn-python }}
+      langfn-python: ${{ steps.part-finished.outputs.langfn-python }}
+      logfn-python: ${{ steps.part-finished.outputs.logfn-python }}
+      memoryfn-python: ${{ steps.part-finished.outputs.memoryfn-python }}
+      packages-python-core: ${{ steps.part-finished.outputs.packages-python-core }}
+      packages-python-fastapi: ${{ steps.part-finished.outputs.packages-python-fastapi }}
+      packages-python-flask: ${{ steps.part-finished.outputs.packages-python-flask }}
+      packages-python-sqlalchemy: ${{ steps.part-finished.outputs.packages-python-sqlalchemy }}
+      plugfn-python: ${{ steps.part-finished.outputs.plugfn-python }}
+      searchfn-python: ${{ steps.part-finished.outputs.searchfn-python }}
+      secfn-python: ${{ steps.part-finished.outputs.secfn-python }}
+      sendfn-python: ${{ steps.part-finished.outputs.sendfn-python }}
     env:
       TURBO_CACHE: local:rw
     steps:
@@ -643,6 +683,11 @@ jobs:
             "$floors_python" -I -m pytest tests
           done
 
+      # Keep this step last, without a condition: it runs only when every step before it passed.
+      - name: Report that this package ran to its end
+        id: part-finished
+        run: echo "${{ matrix.package.id }}=${{ matrix.package.id }}" >> "$GITHUB_OUTPUT"
+
   python-result:
     name: Python
     needs: [plan, python]
@@ -655,7 +700,16 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           SELECTED: ${{ needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
-          CHECKS_RESULT: ${{ needs.python.result }}
+          CHECKS_RESULT: >-
+            ${{ needs.python.result == 'success' && !(startsWith(needs.plan.outputs.python_matrix, '[{') &&
+            format('{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}{14}{15}',
+            needs.python.outputs.apifn-python, needs.python.outputs.authfn-python, needs.python.outputs.billfn-python,
+            needs.python.outputs.datafn-python, needs.python.outputs.filefn-python, needs.python.outputs.langfn-python,
+            needs.python.outputs.logfn-python, needs.python.outputs.memoryfn-python, needs.python.outputs.packages-python-core,
+            needs.python.outputs.packages-python-fastapi, needs.python.outputs.packages-python-flask, needs.python.outputs.packages-python-sqlalchemy,
+            needs.python.outputs.plugfn-python, needs.python.outputs.searchfn-python, needs.python.outputs.secfn-python,
+            needs.python.outputs.sendfn-python)
+            == join(fromJson(needs.plan.outputs.python_matrix).*.id, '')) && 'a package did not run to its end' || needs.python.result }}
         run: |
           echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, Python checks: ${CHECKS_RESULT}"
           case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in

@@ -213,7 +213,7 @@ importers:
         version: 0.0.7(@searchfn/client@searchfn+client)(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))
       '@docsfn/sveltekit':
         specifier: 0.0.6
-        version: 0.0.6(@searchfn/client@searchfn+client)(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))
+        version: 0.0.6(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))
       '@mcpfn/auth':
         specifier: 0.2.0
         version: link:mcpfn/auth
@@ -6443,6 +6443,12 @@ importers:
       glob:
         specifier: ^10.3.10
         version: 10.5.0
+      minimatch:
+        specifier: ^9.0.9
+        version: 9.0.9
+      yaml:
+        specifier: 2.8.3
+        version: 2.8.3
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -7010,8 +7016,8 @@ importers:
         specifier: ^2.4.2
         version: 2.7.0
       parse5:
-        specifier: ^7.3.0
-        version: 7.3.0
+        specifier: 8.1.1
+        version: 8.1.1
       playwright:
         specifier: 1.65.2
         version: 1.65.2
@@ -7107,8 +7113,8 @@ importers:
         specifier: 0.0.0
         version: link:../storage
       parse5:
-        specifier: ^7.3.0
-        version: 7.3.0
+        specifier: 8.1.1
+        version: 8.1.1
     devDependencies:
       '@types/node':
         specifier: ^22.14.0
@@ -9760,6 +9766,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.14)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)
+      kysely:
+        specifier: ^0.28.0
+        version: 0.28.14
       tsup:
         specifier: ^8.0.0
         version: 8.5.1(jiti@2.7.0)(postcss@8.5.34)(supports-color@10.2.2)(tsx@4.21.0)(typescript@5.9.3)(yaml@2.8.3)
@@ -17703,6 +17712,10 @@ packages:
     resolution: {integrity: sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA==}
     engines: {node: '>=0.12'}
 
+  entities@9.0.0:
+    resolution: {integrity: sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==}
+    engines: {node: '>=20.19.0'}
+
   error-stack-parser-es@1.0.5:
     resolution: {integrity: sha512-5qucVt2XcuGMcEGgWI7i+yZpmpByQ8J1lHhcL7PwqCwu9FPP3VUXzT4ltHe5i2z9dePwEHcDVOAfSnHsOlCXRA==}
 
@@ -20055,6 +20068,9 @@ packages:
 
   parse5@8.0.0:
     resolution: {integrity: sha512-9m4m5GSgXjL4AjumKzq1Fgfp3Z8rsvjRNbnkVwfu2ImRqE5D0LnY2QfDen18FSY9C573YU5XxSapdHZTZ2WolA==}
+
+  parse5@8.1.1:
+    resolution: {integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==}
 
   parseurl@1.3.3:
     resolution: {integrity: sha512-CiyeOxFT/JZyN5m0z9PfXw4SCBJ6Sygz1Dpl0wqjlhDEGGBP1GnsUVEL0p63hoG1fcj3fHynXi9NYO4nWOL+qQ==}
@@ -24080,15 +24096,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@docsfn/sveltekit@0.0.6(@searchfn/client@searchfn+client)(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))':
-    dependencies:
-      '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
-      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))
-      svelte: 5.59.2(@typescript-eslint/types@8.47.0)
-    transitivePeerDependencies:
-      - '@searchfn/client'
-      - supports-color
-
   '@docsfn/sveltekit@0.0.6(@searchfn/client@searchfn+client)(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@5.1.1(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))':
     dependencies:
       '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
@@ -24103,6 +24110,15 @@ snapshots:
       '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
       '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@5.1.1(supports-color@10.2.2)(svelte@5.60.2(@typescript-eslint/types@8.47.0))(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)))(svelte@5.60.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3))
       svelte: 5.60.2(@typescript-eslint/types@8.47.0)
+    transitivePeerDependencies:
+      - '@searchfn/client'
+      - supports-color
+
+  '@docsfn/sveltekit@0.0.6(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))':
+    dependencies:
+      '@docsfn/core': 0.0.9(@searchfn/client@searchfn+client)(supports-color@10.2.2)
+      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))
+      svelte: 5.59.2(@typescript-eslint/types@8.47.0)
     transitivePeerDependencies:
       - '@searchfn/client'
       - supports-color
@@ -29518,10 +29534,10 @@ snapshots:
       istanbul-lib-coverage: 3.2.2
       istanbul-lib-report: 3.0.1
       istanbul-reports: 3.2.0
-      magicast: 0.5.4
+      magicast: 0.5.5
       obug: 2.1.4
-      std-env: 4.2.0
-      tinyrainbow: 3.1.1
+      std-env: 4.3.0
+      tinyrainbow: 3.2.0
       vitest: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@20.19.43)(@vitest/coverage-v8@4.1.11)(@vitest/ui@4.1.11)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)
     optional: true
 
@@ -29768,7 +29784,7 @@ snapshots:
       pathe: 2.0.3
       sirv: 3.0.2
       tinyglobby: 0.2.17
-      tinyrainbow: 3.1.1
+      tinyrainbow: 3.2.0
       vitest: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@20.19.43)(@vitest/coverage-v8@4.1.11)(@vitest/ui@4.1.11)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3)
     optional: true
 
@@ -31353,6 +31369,8 @@ snapshots:
   entities@6.0.1: {}
 
   entities@7.0.1: {}
+
+  entities@9.0.0: {}
 
   error-stack-parser-es@1.0.5: {}
 
@@ -35025,6 +35043,10 @@ snapshots:
   parse5@8.0.0:
     dependencies:
       entities: 6.0.1
+
+  parse5@8.1.1:
+    dependencies:
+      entities: 9.0.0
 
   parseurl@1.3.3: {}
 
