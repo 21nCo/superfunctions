@@ -1,6 +1,6 @@
 import type { AuthFnEventInput } from '../types.js';
 import { AuthFnConfigError, AuthFnError, AuthFnUnauthenticatedError, AuthFnValidationError } from './errors.js';
-import { jsonError, resolveRequestId } from '../http/envelopes.js';
+import { errorEnvelope, jsonError, resolveRequestId } from '../http/envelopes.js';
 import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit } from '../http/body-limit.js';
 
 /** AuthFn's public routes outside the base path; the gateway serves them before any declaration. */
@@ -9,15 +9,31 @@ const LITERAL_SEGMENT = /^(?!\.{1,2}$)[a-z0-9._~-]+$/;
 const NON_ASCII_BYTES = /(?:%[89a-f][0-9a-f])+/gi;
 /** Fetch refuses to send the excluded three. */
 const METHOD = /^(?!(?:CONNECT|TRACE|TRACK)$)[A-Z][A-Z-]*$/;
+const RESERVED_HEADER = /^x-authfn-(routing|caller)-/;
 const HOP_BY_HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
   'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const CONDITIONAL_HEADERS = ['if-match', 'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since'];
+/** With these an edge says that it assembles pages. The gateway removes the headers that make it do so from the answer. */
+const EDGE_ASSEMBLY_HEADERS = ['surrogate-capability', 'x-lscache', 'x-litemage'];
 /** Also what the runtime writes itself, and headers some backends route by instead of the URL. */
 const DROPPED_REQUEST_HEADERS = [
-  ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host', 'sec-fetch-mode',
+  ...HOP_BY_HOP_HEADERS, ...EDGE_ASSEMBLY_HEADERS, 'content-length', 'expect', 'host', 'sec-fetch-mode',
   'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix', 'x-forwarded-proto', 'x-http-method',
   'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url'
 ];
+/** Request headers the gateway writes itself. */
+const WRITTEN_REQUEST_HEADERS = ['accept-encoding', 'cache-control', 'x-request-id'];
+/** Response headers that some shared caches obey before `Cache-Control`. */
+const SHARED_CACHE_HEADER = /^(?:.+-cache-control|surrogate-control|edge-control|x-accel-expires)$/;
+/** What `private` replaces or contradicts. `private="a-header"` covers that header only. */
+const SHARED_CACHE_DIRECTIVE = /^(?:private|public|s-maxage|proxy-revalidate)(?:=|$)/;
+/** A directive as HTTP writes it: a name, and after `=` a word or a quoted text. Leaves out `\` escapes, which not every cache reads. */
+const WORD = "[!#$%&'*+.^_`|~0-9a-z-]+";
+const DIRECTIVE = `${WORD}(?:=(?:${WORD}|"[\\t !#-[\\]-~]*"))?`;
+const CACHE_CONTROL = new RegExp(`^${DIRECTIVE}(?:[\\t ]*,[\\t ]*${DIRECTIVE})*$`, 'i');
+/** Known directives with a missing, wrong or needless value. */
+const MISUSED_DIRECTIVE = /^(?:(?:max-age|stale-while-revalidate|stale-if-error)(?!="?\d+"?$)|(?:no-store|no-transform|must-revalidate|must-understand|immutable)=)/;
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
 export interface AuthFnGatewayProtectedRoute {
   /**
@@ -36,12 +52,20 @@ export interface AuthFnGatewayProtectedRoute {
  * Decides whether a protected request may reach its backend. It runs once per request, before the
  * body is read. `request` has the method, the URL and the headers the gateway would send; the
  * runtime can add its own defaults, such as `user-agent`.
- * Only `admitted: true` admits. Throw an `AuthFnError` to choose the refusal.
+ * Only `admitted: true` admits. Throw an `AuthFnError` to choose the refusal; for
+ * `AUTHFN_RATE_LIMITED`, `details.retryAfterSeconds` becomes the `Retry-After` header.
+ * `createAuthFnGatewayKeyAdmission` makes one that verifies API keys.
  */
 export type AuthFnGatewayAdmission = (input: {
   request: Request;
   route: Readonly<AuthFnGatewayProtectedRoute>;
-}) => Promise<{ admitted: boolean }> | { admitted: boolean };
+}) => Promise<AuthFnGatewayAdmissionResult> | AuthFnGatewayAdmissionResult;
+
+export interface AuthFnGatewayAdmissionResult {
+  admitted: boolean;
+  /** Request headers the backend must not receive, such as the one with the credential `admit` has checked. */
+  dropHeaders?: readonly string[];
+}
 
 export interface AuthFnGatewayProtectedRoutesOptions {
   /** Backends by ID. `baseUrl` is an http or https origin without a path. */
@@ -80,7 +104,15 @@ export function createProtectedRouteHandler(
 
   function refuse(request: Request, error: unknown): Response {
     if (request.body && !request.body.locked) void request.body.cancel().catch(() => undefined);
-    return jsonError(request, error);
+    const response = jsonError(request, error);
+    // `private` too: some shared caches ignore `no-store`.
+    response.headers.set('cache-control', 'private, no-store');
+    const { code, details } = errorEnvelope(resolveRequestId(request), error).error;
+    const seconds = details?.retryAfterSeconds;
+    if (code === 'AUTHFN_RATE_LIMITED' && Number.isSafeInteger(seconds) && Number(seconds) >= 0) {
+      response.headers.set('retry-after', String(seconds));
+    }
+    return response;
   }
 
   async function serve(request: Request, { route, origin }: CompiledRoute): Promise<Response> {
@@ -93,7 +125,7 @@ export function createProtectedRouteHandler(
       return new AuthFnError('AUTHFN_BACKEND_UNAVAILABLE', 'The backend did not return a usable response', { status: 502 });
     };
     try {
-      const headers = withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS);
+      let headers = withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS);
       headers.set('accept-encoding', 'identity');
       headers.set('x-forwarded-host', authority.host);
       headers.set('x-forwarded-proto', authority.protocol.slice(0, -1));
@@ -102,6 +134,14 @@ export function createProtectedRouteHandler(
       if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
       const decision = await admit({ request: new Request(request.url, { method, headers }), route });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
+      const { dropHeaders: named = [] } = decision;
+      // One copy, checked and used: it has no holes, which `every` would skip, and cannot change in between.
+      const dropHeaders: unknown[] | null = Array.isArray(named) ? [...named] : null;
+      // Anything else would send on a header the backend must not get.
+      if (!dropHeaders?.every((name): name is string => typeof name === 'string' && HEADER_NAME.test(name))) {
+        throw new TypeError('dropHeaders must be a list of header names');
+      }
+      headers = withoutHeaders(headers, dropHeaders.map(plainHeader));
       await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
       const body = request.body ? await request.arrayBuffer() : undefined;
       let response: Response;
@@ -281,22 +321,52 @@ function couldMean({ open, fixed }: CompiledRoute, names: readonly string[], few
   return states.has(fixed.length) && (open || fixed.length >= fewest);
 }
 
+/**
+ * Whether the gateway removes, replaces or logs this request header, so that `admit` cannot rely on it.
+ * @internal
+ */
+export function isGatewayRequestHeader(name: string): boolean {
+  return [...DROPPED_REQUEST_HEADERS, ...WRITTEN_REQUEST_HEADERS].includes(name) || RESERVED_HEADER.test(name);
+}
+
+/** CGI and WSGI backends read `_` and `-` in a header name as the same character. */
+function plainHeader(name: string): string {
+  return name.trim().toLowerCase().replace(/_/g, '-');
+}
+
 /** Copies the headers without `dropped`, the gateway's own and those `Connection` names. */
 function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
-  // CGI and WSGI backends read `_` and `-` in a header name as the same character.
-  const plain = (key: string) => key.trim().toLowerCase().replace(/_/g, '-');
-  const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plain)];
+  const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plainHeader)];
   const headers = new Headers(input);
   input.forEach((_value, key) => {
-    if (all.includes(plain(key)) || /^x-authfn-(routing|caller)-/.test(plain(key))) headers.delete(key);
+    if (all.includes(plainHeader(key)) || RESERVED_HEADER.test(plainHeader(key))) headers.delete(key);
   });
+  return headers;
+}
+
+/**
+ * Keeps shared caches from storing the answer to an admitted request: they would give it to clients
+ * that `admit` has not seen. The backend cannot see to it, as it is not told that a request was checked.
+ */
+function forThisClientOnly(headers: Headers): Headers {
+  new Headers(headers).forEach((_value, name) => {
+    if (SHARED_CACHE_HEADER.test(plainHeader(name))) headers.delete(name);
+  });
+  const sent = headers.get('cache-control');
+  const directives = (sent?.match(new RegExp(DIRECTIVE, 'gi')) ?? [])
+    .map((directive) => directive.replace(/^[^=]+/, (name) => name.toLowerCase()));
+  // A cache may drop a header that it cannot read, and `private` with it, so nothing of such a header is passed on.
+  const readable = sent === null || (CACHE_CONTROL.test(sent) && !directives.some((directive) => MISUSED_DIRECTIVE.test(directive)));
+  const kept = readable ? directives.filter((directive) => !SHARED_CACHE_DIRECTIVE.test(directive)) : ['no-store'];
+  // Also beside `no-store`, which `must-understand` can switch off.
+  headers.set('cache-control', ['private', ...kept].join(', '));
   return headers;
 }
 
 /** Streams the response on, or throws. A body the backend breaks off fails with the gateway's own error. */
 function passOn(response: Response, unavailable: (error: unknown) => Promise<AuthFnError>): Response {
   const { status, statusText } = response;
-  const headers = withoutHeaders(response.headers, HOP_BY_HOP_HEADERS);
+  const headers = forThisClientOnly(withoutHeaders(response.headers, HOP_BY_HOP_HEADERS));
   const encoding = response.headers.get('content-encoding');
   const reader = response.body?.getReader();
   let canceled = false;
