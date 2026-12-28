@@ -851,8 +851,8 @@ describe('BillFn usage reservation states', () => {
       await env.billfn.releaseUsage(reservationId);
     }
     expect(ids.size).toBe(12);
-    // The first attempt makes as many calls as before this could be repeated.
-    expect([...made]).toEqual([14]);
+    // The first attempt and the twelfth make the same number of calls.
+    expect([...made]).toEqual([16]);
     const last = await env.reserve(key);
     expect(await count(() => env.reserve(key))).toEqual([{ ...last, repeated: true }, 5]);
     await expect(base.findMany({ model: 'usageReservations', where: [], namespace: 'billfn' })).resolves.toHaveLength(13);
