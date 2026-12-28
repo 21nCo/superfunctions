@@ -75,6 +75,20 @@ program
           process.exit(1);
         }
       })
+  )
+  .addCommand(
+    new Command('identity')
+      .description('Check a server\'s identity and show the value automatic deploys need')
+      .argument('<host>', 'SSH connection string (user@host)')
+      .action(async (host) => {
+        try {
+          const { serverIdentityCommand } = await import('./commands/server/identity.js');
+          await serverIdentityCommand(host);
+        } catch (error) {
+          Logger.error(error instanceof Error ? error.message : String(error));
+          process.exit(1);
+        }
+      })
   );
 
 // Deploy command
