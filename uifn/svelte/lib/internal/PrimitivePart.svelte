@@ -131,10 +131,10 @@
     const reference = isSwitchLabel ? control.id : control.aria?.labelledby;
     return typeof reference === 'string' ? reference : null;
   });
-  function withoutGeneratedReference(params: UIFnPartProps): UIFnPartProps {
-    if (!isSwitchControl || ownReference !== null) return params;
-    return { ...params, aria: { ...params.aria, labelledby: undefined } };
-  }
+  // Leave the generated reference to the action before handing props to a snippet.
+  const actionParams = $derived(isSwitchControl && ownReference === null && partProps.aria?.labelledby !== undefined
+    ? { ...partProps, aria: { ...partProps.aria, labelledby: undefined } }
+    : partProps);
   const referenceAction = isSwitchControl || isSwitchLabel ? (node: HTMLElement, initial: UIFnPartProps = {}) => {
     const readOwn = () => untrack(() => ownReference);
     const readGenerated = () => untrack(() => generatedReference);
@@ -157,7 +157,7 @@
       }
       applied = next;
     };
-    const inner = action(node, untrack(() => withoutGeneratedReference(initial)));
+    const inner = action(node, initial);
     // The app can change these attributes on the element, in its snippet or through `bind:ref`.
     const observer = new MutationObserver(sync);
     observer.observe(node, { attributes: true, attributeFilter: ['aria-label', referenceAttribute] });
@@ -165,8 +165,10 @@
     return {
       update(params: UIFnPartProps = {}) {
         // From here on the attribute is the app's, also when it equals the generated one.
-        if (readOwn() !== null) applied = null;
-        inner.update(untrack(() => withoutGeneratedReference(params)));
+        if (readOwn() !== null || (isSwitchControl && (params.aria?.labelledby != null || params.attributes?.['aria-labelledby'] != null))) {
+          applied = null;
+        }
+        inner.update(params);
         sync();
       },
       destroy() {
@@ -177,10 +179,10 @@
   } : action;
   // The server runs no action, so the default control's output keeps the generated reference there.
   const defaultSpreadProps = $derived(isSwitchControl && typeof globalThis.document !== 'undefined'
-    ? toSvelteSpreadProps(withoutGeneratedReference(partProps))
+    ? toSvelteSpreadProps(actionParams)
     : spreadProps);
   function renderedProps(): Record<string, unknown> {
-    if (isSwitchControl) return toSvelteSpreadProps(withoutGeneratedReference(partProps));
+    if (isSwitchControl) return toSvelteSpreadProps(actionParams);
     return isSwitchLabel && ownReference === null ? { ...spreadProps, for: generatedReference } : spreadProps;
   }
   $effect(() => {
@@ -202,7 +204,7 @@
     return {
       props: renderedProps(),
       action: referenceAction,
-      actionParams: partProps,
+      actionParams,
       state: bridge.getSnapshot().state,
       actions: bridge.getActions(),
       status: bridge.getStatus(),
@@ -226,7 +228,7 @@
 {#if render}
   {@render render(payload)}
 {:else}
-  <PrimitiveElement {element} spreadProps={defaultSpreadProps} action={isSwitchControl ? referenceAction : action} actionParams={partProps} bind:ref>
+  <PrimitiveElement {element} spreadProps={defaultSpreadProps} action={isSwitchControl ? referenceAction : action} {actionParams} bind:ref>
     {@render children?.()}
     <!-- Svelte drops the whitespace here inside a component, and inline layout such as table columns depends on it. -->
     {' '}

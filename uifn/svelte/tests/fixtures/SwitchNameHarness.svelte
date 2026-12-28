@@ -5,10 +5,11 @@
     label?: 'before' | 'after';
     ariaLabel?: string;
     ariaLabelledby?: string;
+    actionLabelledby?: string;
     customRenderer?: boolean;
   }
 
-  let { label, ariaLabel, ariaLabelledby, customRenderer = false }: Props = $props();
+  let { label, ariaLabel, ariaLabelledby, actionLabelledby, customRenderer = false }: Props = $props();
   let control = $state<HTMLElement | SVGElement | null>(null);
   /** The element an app reaches through `bind:ref`. */
   export function controlElement(): HTMLElement | SVGElement | null { return control; }
@@ -20,7 +21,15 @@
   {#if customRenderer}
     <Switch.Control>
       {#snippet render(payload)}
-        <button {...payload.props} use:payload.action={payload.actionParams} aria-label={ariaLabel} aria-labelledby={ariaLabelledby}></button>
+        <button
+          {...payload.props}
+          use:payload.action={actionLabelledby === undefined ? payload.actionParams : {
+            ...payload.actionParams,
+            aria: { ...payload.actionParams.aria, labelledby: actionLabelledby },
+          }}
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledby}
+        ></button>
       {/snippet}
     </Switch.Control>
   {:else}

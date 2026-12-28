@@ -374,7 +374,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
       if (!generated) throw new TypeError(`${this.definition.name}.${part} is absent from the public static contract.`);
       return mergePartProps(generated as UIFnPartProps, userProps);
     }
-    return projectControllerPartProps(this.definition.name, this.current?.parts, part, value, userProps);
+    return projectControllerPartProps(this.definition.name, this.current?.parts, part, value, userProps, this.definition.name === 'Switch');
   }
 
   registerElement(part: string, value: unknown, element: HTMLElement | null): void {

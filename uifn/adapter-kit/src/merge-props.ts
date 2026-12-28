@@ -1,5 +1,3 @@
-import type { UIFnPartProps } from '@uifn/core/parts';
-
 export type AdapterEvent = {
   type: string;
   key?: string;
@@ -20,31 +18,6 @@ export interface AdapterProps {
   data?: AdapterAttributes;
   on?: Record<string, AdapterEventHandler | undefined>;
   [key: string]: unknown;
-}
-
-/** Project a controller part for the React and Solid adapters. */
-export function projectControllerPartProps(
-  primitive: string,
-  parts: Readonly<Record<string, unknown>> | undefined,
-  part: string,
-  value: unknown,
-  userProps: UIFnPartProps,
-): UIFnPartProps {
-  const getPart = (name: string) => {
-    const controllerPart = parts?.[name] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
-    if (!controllerPart) throw new TypeError(`${primitive}.${name} is absent from the public core controller.`);
-    return controllerPart;
-  };
-  const controllerPart = getPart(part);
-  const props = value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
-  if (primitive !== 'Switch') return props;
-
-  // UIF-300: preserve native label activation until these adapters name the control by its label.
-  if (part === 'label') {
-    return { ...props, attributes: { for: getPart('control').getProps({}).id, ...props.attributes } };
-  }
-  if (part !== 'control' || userProps.aria?.labelledby != null) return props;
-  return { ...props, aria: { ...props.aria, labelledby: undefined } };
 }
 
 const EVENT_HANDLER_PATTERN = /^on[A-Z]/;
