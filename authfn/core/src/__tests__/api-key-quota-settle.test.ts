@@ -174,6 +174,26 @@ describe('settling', () => {
     expect([await usage(), await usage(bob.id)]).toEqual([{ used: 0, reserved: 1 }, { used: 0, reserved: 1 }]);
   });
 
+  it.each([commitApiKeyUsage, cancelApiKeyUsage])('does not show that a foreign key exists when its row cannot be decoded: %o', async (settle) => {
+    const { config, ada, ask } = await quotaServer();
+    const held = heldOf(await ask());
+    const { secret } = await issueRootApiKey(config, OPERATOR, {
+      name: 'test-tenant-root', rootScope: { type: 'tenant', userId: ada.id, externalIdentity: 'org_other' }
+    });
+    const outside = (await authenticateRootApiKey(config, secret, { now }))!;
+    // An adapter that fails for a stored date it cannot read, as soon as it decodes the row.
+    const database = new Proxy(config.database, {
+      get: (target, property) => property !== 'findOne' ? Reflect.get(target, property)
+        : async (params: { select?: string[] }) => {
+          const row = await target.findOne<{ id: string }>(params as never);
+          if (row?.id === held.keyId && params.select?.includes('expiresAt')) throw new TypeError('Invalid date');
+          return row;
+        }
+    });
+    expect(await settle({ ...config, database }, outside, held)).toEqual(NOT_FOUND);
+    expect(await settle(config, outside, { ...held, keyId: 'test-missing-key' })).toEqual(NOT_FOUND);
+  });
+
   it('keeps tenants with accounts of their own apart, and refuses another resource', async () => {
     const env = billing();
     await env.entitle('running', 'org_one', 'organization');

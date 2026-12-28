@@ -736,11 +736,12 @@ function readRateLimitRow(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
   /** For the read after a write, which is of a covered key. */
-  more = ['revokedAt']
+  more = ['revokedAt'],
+  within: ReturnType<typeof filterOfRootScope> = []
 ): Promise<AuthFnApiKeyRecord | null> {
   return keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
-    where: [{ field: 'id', operator: 'eq', value: keyId }],
+    where: [{ field: 'id', operator: 'eq', value: keyId }, ...within],
     select: ['id', 'userId', 'externalIdentity', 'secretHash', 'rateLimit', 'rateLimitWindowSeconds', ...more],
     namespace: namespace(config)
   }), 'The API key could not be read');
@@ -1104,7 +1105,7 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
   ...[config, { rootScope }, { keyId, reservationId }]: SettleInput
 ): Promise<Code | 'not_found'> {
   if (!isStorableText(keyId)) return 'not_found';
-  const record = await readRateLimitRow(config, keyId, ['expiresAt']);
+  const record = await readRateLimitRow(config, keyId, ['expiresAt'], filterOfRootScope(rootScope));
   if (!record || record.id !== keyId || readApiKeyRole(record) === 'root' || !coversApiKey(rootScope, record)) return 'not_found';
   const failed = 'The API key usage could not be settled';
   const held = await askInTime(() => openUsageHandle(record, reservationId), failed);
@@ -1131,12 +1132,7 @@ async function checkApiKeyInRootScope(
 ): Promise<ApiKeyCheck> {
   const rootScope: RootApiKeyScope | undefined = root.rootScope;
   const covers = (key: ApiKeyScopeColumns) => coversApiKey(rootScope, key);
-  const within = rootScope?.type === 'tenant'
-    ? [
-        { field: 'userId', operator: 'eq' as const, value: rootScope.userId },
-        { field: 'externalIdentity', operator: 'eq' as const, value: rootScope.externalIdentity }
-      ]
-    : [];
+  const within = filterOfRootScope(rootScope);
   const { apiKeyAdmission } = config;
   // Under the key's stored hash, so that neither a step nor a client can work out the value of another key.
   const operation = operationKey === undefined ? undefined : createHmac('sha256', secretHash).update(operationKey).digest('hex');
@@ -1550,6 +1546,16 @@ function findApiKeyOwner(
   userId: string
 ): Promise<AuthFnUserRecord | null> {
   return keepRowOutOfErrors(() => findActiveApiKeyOwner(config, userId), 'The API key owner could not be read');
+}
+
+/** Leaves a tenant's foreign rows out of a query, so that none of them is decoded; `coversApiKey` still decides. */
+function filterOfRootScope(scope: RootApiKeyScope | undefined) {
+  return scope?.type === 'tenant'
+    ? [
+        { field: 'userId', operator: 'eq' as const, value: scope.userId },
+        { field: 'externalIdentity', operator: 'eq' as const, value: scope.externalIdentity }
+      ]
+    : [];
 }
 
 type ApiKeyScopeColumns = Pick<AuthFnApiKeyRecord, 'userId' | 'externalIdentity'>;
