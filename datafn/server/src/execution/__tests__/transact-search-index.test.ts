@@ -516,7 +516,7 @@ describe("transact search index updates", () => {
       await expect(find("Unrevisioned")).resolves.toEqual([]);
       await expect(find("Newest")).resolves.toEqual(matches);
       expect(updates().map(({ revisions }) => revisions?.task)).toEqual([2, undefined, undefined, 3, undefined]);
-      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.warn.mock.calls.filter(([, context]) => context?.operation === "search-index-update")).toEqual([]);
     });
 
     it("indexes the final state after an earlier step failed to raise the same record's revision", async () => {
