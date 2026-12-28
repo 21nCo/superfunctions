@@ -364,19 +364,19 @@ class UploadSessionService:
             )
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
-    async def _has_published_version(self, version_id: Optional[str], file_id: Optional[str]) -> bool:
+    async def _has_stored_version(self, version_id: Optional[str], file_id: Optional[str]) -> bool:
         if not version_id:
             return False
-        published = await self.db.find_one(
+        version = await self.db.find_one(
             model="fileVersions",
             where=[{"field": "versionId", "operator": "eq", "value": version_id}],
             namespace=self.namespace,
         )
         return bool(
-            published
-            and published.get("versionId") == version_id
-            and published.get("fileId")
-            and (not file_id or published["fileId"] == file_id)
+            version
+            and version.get("versionId") == version_id
+            and version.get("fileId")
+            and (not file_id or version["fileId"] == file_id)
         )
 
     async def _find_idempotent_session(
@@ -414,7 +414,7 @@ class UploadSessionService:
             ):
                 completion_started = row.get("status") in (
                     "pending", "in_progress", "completing", "publishing"
-                ) and await self._has_published_version(row.get("completionVersionId"), row.get("fileId"))
+                ) and await self._has_stored_version(row.get("completionVersionId"), row.get("fileId"))
                 if not completion_started:
                     continue
             if row.get("admission") == "pending":
@@ -624,19 +624,41 @@ class UploadSessionService:
                     "warnings": [],
                 }
                 if existing.status == "completed":
-                    publication = existing_data.get("completionPublication")
+                    version_id = existing.completionVersionId or existing_data.get("versionId")
+                    # TypeScript deletes Python publications without marking their sessions.
+                    if version_id and not await self._has_stored_version(version_id, existing.fileId):
+                        raise errors.upload_already_completed()
+                    # A delete can mark the session while its version still exists.
+                    current = await self._get_session_data(existing.uploadSessionId)
+                    publication = current.get("completionPublication")
                     if isinstance(publication, dict) and (
                         publication.get("fileDeleted") or publication.get("fileDeletedAt")
                     ):
                         raise errors.upload_already_completed()
                     replay["status"] = "completed"
-                    version_id = existing.completionVersionId or existing_data.get("versionId")
                     if version_id:
-                        # TypeScript deletes Python publications without marking their sessions.
-                        if not await self._has_published_version(version_id, existing.fileId):
-                            raise errors.upload_already_completed()
                         replay["versionId"] = version_id
                 elif completion_started:
+                    # TypeScript can insert a replacement version before it moves the file pointer.
+                    # Keep the key attached to this upload while its publication is unconfirmed.
+                    file = None
+                    if existing.fileId:
+                        file = await self.db.find_one(
+                            model="files",
+                            where=[{"field": "fileId", "operator": "eq", "value": existing.fileId}],
+                            namespace=self.namespace,
+                        )
+                    if (
+                        not file
+                        or file.get("fileId") != existing.fileId
+                        or file.get("currentVersionId") != existing.completionVersionId
+                    ):
+                        raise errors.FileFnError(
+                            "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS",
+                            "The upload version has not been confirmed as current; retry the init later",
+                            409,
+                            {"retryable": True},
+                        )
                     replay.update(status="in_progress", completionStarted=True)
                 return replay
 
@@ -1516,7 +1538,7 @@ class UploadSessionService:
             # `completed` is left for the client's retry, which finishes it
             # through the normal path (quota, upload event, processing): the
             # file is live, so the session must not be swept.
-            if session.status in ("pending", "in_progress") and await self._has_published_version(
+            if session.status in ("pending", "in_progress") and await self._has_stored_version(
                 session.completionVersionId, session.fileId
             ):
                 continue

@@ -236,21 +236,41 @@ async def test_expired_unfinished_raw_key_still_replays_until_sweep(uploads):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version_owner", ["matching file", "another file", "missing"])
-async def test_expired_transitional_key_replays_only_a_published_upload(uploads, version_owner):
+@pytest.mark.parametrize("publication", ["current", "staged replacement", "another file", "missing"])
+async def test_expired_transitional_key_replays_only_a_published_upload(uploads, publication):
     db, service = uploads
     case = CASES[1]
     row = _fixture_row(case)
-    row.update(status="in_progress", expiresAt=EXPIRED_AT)
+    staged = publication == "staged replacement"
+    row.update(status="publishing" if staged else "in_progress", expiresAt=EXPIRED_AT)
     await db.create("uploadSessions", row)
-    if version_owner != "missing":
-        file_id = row["fileId"] if version_owner == "matching file" else "test-other-file"
+    if publication != "missing":
+        file_id = "test-other-file" if publication == "another file" else row["fileId"]
         await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": file_id})
+        await db.create(
+            "files",
+            {
+                "fileId": file_id,
+                "currentVersionId": "test-previous-version" if staged else row["completionVersionId"],
+            },
+        )
     ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
     request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
 
+    if staged:
+        with pytest.raises(errors.FileFnError) as in_flight:
+            await service.create_session(request, ctx)
+        assert (in_flight.value.status_code, in_flight.value.code) == (
+            409, "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS"
+        )
+        assert in_flight.value.details == {"retryable": True}
+        assert db.tables["uploadSessions"] == [row]
+        assert db.tables["files"][0]["currentVersionId"] == "test-previous-version"
+        # The TypeScript publisher advances the pointer on the same file.
+        db.tables["files"][0]["currentVersionId"] = row["completionVersionId"]
+
     replay = await service.create_session(request, ctx)
-    if version_owner == "matching file":
+    if publication in ("current", "staged replacement"):
         assert replay["uploadSessionId"] == row["uploadSessionId"]
         assert (replay["status"], replay["completionStarted"]) == ("in_progress", True)
         assert await service.complete_session(replay["uploadSessionId"], ctx) == {
@@ -265,16 +285,30 @@ async def test_expired_transitional_key_replays_only_a_published_upload(uploads,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("publication", [{"fileDeleted": True}, {"fileDeletedAt": EXPIRED_AT}])
-async def test_retry_refuses_completed_session_marked_by_file_deletion(uploads, publication):
+@pytest.mark.parametrize("mark_during_lookup", [False, True])
+async def test_retry_refuses_completed_session_marked_by_file_deletion(
+    uploads, publication, mark_during_lookup, monkeypatch
+):
     db, service = uploads
     case = CASES[0]
     row = _fixture_row(case)
-    row["completionPublication"] = publication
+    row["completionPublication"] = {} if mark_during_lookup else publication
     await db.create("uploadSessions", row)
     # TypeScript can mark the session before removing its version.
     await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": row["fileId"]})
     ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
     request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+
+    if mark_during_lookup:
+        find_one = db.find_one
+
+        async def find_one_and_mark_deleted(model, where=None, namespace=None):
+            found = await find_one(model, where, namespace)
+            if model == "fileVersions":
+                db.tables["uploadSessions"][0]["completionPublication"] = publication
+            return found
+
+        monkeypatch.setattr(db, "find_one", find_one_and_mark_deleted)
 
     with pytest.raises(errors.FileFnError) as deleted:
         await service.create_session(request, ctx)
