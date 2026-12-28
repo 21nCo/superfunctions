@@ -114,7 +114,7 @@ And register a render profile that maps `"preview"` to the `watermarked` artifac
 
 - Processors run sequentially within a single `complete` call (or in a single queue worker). For parallel execution, split into multiple processors with disjoint output `kind`s.
 - Processor failures are isolated — one processor's exception doesn't block the others. The `processing.failed` event fires per processor.
-- With [Dedup](../features/dedup) on, versions can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per version and kind (see [Artifacts](../core-concepts/artifacts)).
+- With [Dedup](../features/dedup) on, versions can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per owner, version, processor and kind. A result with an unsafe `storageKey` (absolute, or with a `..` segment, say) is refused before anything is stored (see [Artifacts](../core-concepts/artifacts)).
 
 ## See also
 

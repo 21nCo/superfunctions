@@ -18,7 +18,7 @@ import {
 } from '../processing/service.js';
 import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
-import { findFileVersion, isVersionOfFile } from './versions.js';
+import { findFileVersion, hasSameGeneration, isVersionOfFile } from './versions.js';
 import { isUploadKey, withoutFileGeneration } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
@@ -53,6 +53,7 @@ export interface FileVersionRecord {
 }
 
 interface FileArtifactRecord {
+  generationId?: string | null;
   artifactId: string;
   fileId: string;
   versionId: string;
@@ -1329,7 +1330,9 @@ export function createFileService(config: FileServiceConfig) {
       // names an artifact URL its proxy would refuse.
       const guestOnPrivate = (!ctx.principalId || ctx.principalId === 'anonymous') && file.visibility !== 'public';
       const previewArtifacts = (guestOnPrivate ? [] : artifacts).filter(
-        (artifact) => contentTypeEssence(artifact.mimeType).startsWith('image/') && isInlineSafeContentType(artifact.mimeType),
+        (artifact) => hasSameGeneration(artifact, version)
+          && contentTypeEssence(artifact.mimeType).startsWith('image/')
+          && isInlineSafeContentType(artifact.mimeType),
       );
 
       const originalDescriptor = async (): Promise<RenderDescriptor> => {

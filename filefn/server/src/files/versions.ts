@@ -13,6 +13,19 @@ interface StoredVersion {
   generationId?: string | null;
 }
 
+/** The marks on the rows authorized together, including the legacy nulls. */
+export function fileVersionGeneration(file: Pick<StoredFile, 'generationId'>, version: Pick<StoredVersion, 'generationId'>) {
+  return { file: file.generationId ?? null, version: version.generationId ?? null };
+}
+
+/** Strict mark equality, including a legacy null mark. */
+export function hasSameGeneration(
+  left: Pick<StoredVersion, 'generationId'>,
+  right: Pick<StoredVersion, 'generationId'>,
+): boolean {
+  return (left.generationId ?? null) === (right.generationId ?? null);
+}
+
 /**
  * Whether a version row belongs to this stored file: both carry the same mark.
  * An unmarked version belongs to a file from before marks, and to any file
