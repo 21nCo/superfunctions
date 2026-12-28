@@ -374,8 +374,28 @@ type VersionGeneration = ReturnType<typeof fileVersionGeneration>;
  */
 type RunBinding = VersionGeneration | 'unstored' | null;
 
-/** Internal entry point for uploads, which already have the authorized version's marks. */
-export const triggerStoredProcessing = Symbol('filefn.triggerStoredProcessing');
+type StoredTrigger = (
+  input: ProcessingTriggerInput,
+  ctx: FileProviderContext,
+  binding: RunBinding,
+) => Promise<{ enqueued: boolean; jobId?: string }>;
+
+/** The internal trigger of each service made here. A host's own service, or a wrapped copy of one, has none. */
+const storedTriggers = new WeakMap<object, StoredTrigger>();
+
+/**
+ * Triggers processing for an upload, which already has the authorized
+ * version's marks. A host's own service gets its public `triggerProcessing`.
+ */
+export function triggerStoredProcessing(
+  service: ProcessingService,
+  input: ProcessingTriggerInput,
+  ctx: FileProviderContext,
+  binding: RunBinding,
+): Promise<{ enqueued: boolean; jobId?: string }> {
+  const trigger = storedTriggers.get(service);
+  return trigger ? trigger(input, ctx, binding) : service.triggerProcessing(input, ctx);
+}
 
 /**
  * Whether the stored rows are still the ones `expected` was read from. A file
@@ -862,7 +882,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const result: FileArtifactRecord[] = [];
     const limit = page?.limit ?? Infinity;
     let skip = page?.offset ?? 0;
-    const batchSize = 100;
+    const batchSize = ARTIFACT_LIST_BATCH;
     for (let offset = 0; result.length < limit; offset += batchSize) {
       const artifacts = await db.findMany<StoredArtifact>({
         model: 'fileArtifacts',
@@ -910,7 +930,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       where: [{ field: 'fileId', operator: 'eq', value: file.fileId }],
       namespace,
     });
-    if (!current || !hasSameGeneration(current, file)) throw errors.notFound('File');
+    // A replacement upload may give a file from before marks its legacy mark meanwhile.
+    if (!current || !matchesFileGeneration(file.generationId ?? null, current.generationId)) throw errors.notFound('File');
   }
 
   async function requireReadableFile(fileId: string, ctx: FileProviderContext, allowGuest = false): Promise<FileRecord> {
@@ -2221,7 +2242,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return { enqueued: false };
   }
 
-  return {
+  const service = {
     isEnabled(): boolean {
       return enabled && processors.length > 0;
     },
@@ -2246,8 +2267,6 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       const found = await findVersion(input.fileId, input.versionId);
       return scheduleProcessing(input, ctx, found ? fileVersionGeneration(found.file, found.version) : 'unstored');
     },
-
-    [triggerStoredProcessing]: scheduleProcessing,
 
     async triggerProcessingForFile(
       fileId: string,
@@ -2813,6 +2832,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
     },
   };
+  storedTriggers.set(service, scheduleProcessing);
+  return service;
 }
 
 /** Options of {@link ProcessingService.backfillMissingRenders}. */
@@ -2836,6 +2857,12 @@ export interface BackfillMissingRendersResult {
   /** Cursor for the next call, or `null` when the walk is done. */
   next: string | null;
 }
+
+/**
+ * Artifact rows read at a time. Their version IDs are bound in one statement
+ * beside the file ID, and Cloudflare D1 allows 100 bound parameters.
+ */
+const ARTIFACT_LIST_BATCH = 90;
 
 const BACKFILL_DEFAULT_LIMIT = 100;
 const BACKFILL_MAX_LIMIT = 1000;

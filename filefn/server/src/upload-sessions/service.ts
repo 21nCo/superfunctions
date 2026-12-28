@@ -2154,7 +2154,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
 
     if (processingService) {
-      await processingService[triggerStoredProcessing]({
+      await triggerStoredProcessing(processingService, {
         fileId,
         versionId,
         storageKey,

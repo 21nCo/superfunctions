@@ -52,7 +52,15 @@ Runs one job. Send `Content-Type: application/json` and
 `Authorization: Bearer <token>` with the `FILEFN_CONTAINER_TOKEN` value.
 
 ```json
-{ "job": { "fileId": "…", "versionId": "…", "idempotencyKey": "…" }, "attempts": 1 }
+{
+  "job": {
+    "fileId": "…",
+    "versionId": "…",
+    "idempotencyKey": "…",
+    "generation": { "file": "…", "version": "…" }
+  },
+  "attempts": 1
+}
 ```
 
 - `job` is the queued message body exactly as FileFn enqueued it, including its

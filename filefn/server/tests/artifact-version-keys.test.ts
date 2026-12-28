@@ -6,6 +6,7 @@ import {
   versionBoundArtifactKey,
   type ArtifactKeyScope,
 } from '../src/processing/artifact-keys.js';
+import { triggerStoredProcessing } from '../src/processing/service.js';
 import {
   createEventEmitter,
   createFileFn,
@@ -940,6 +941,72 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
 
     await legacySource(app.database, source.fileId);
     expect(await host.processJob(earlier, { attempts: 1, finalAttempt: false })).toMatchObject({ status: 'completed', artifactsCreated: 1 });
+  });
+
+  it.each(['read', 'write'] as const)('keeps a file that gets its legacy mark during the %s check, and refuses one stored again', async (check) => {
+    const { app, openReplacement } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    await legacySource(app.database, source.fileId);
+    let during: () => Promise<unknown> = () => openReplacement(source);
+    const allow = async () => { await during(); return true; };
+    const checked = createProcessingService({
+      db: app.database, storage: app.storage, events: createEventEmitter(), namespace: NAMESPACE,
+      readChecker: { canReadFile: allow }, writeChecker: { canWriteFile: allow },
+    });
+    const call = () => check === 'read'
+      ? checked.listArtifactsForFile(source.fileId, alice)
+      : checked.attachClientArtifact({ ...source, kind: 'thumbnail-small', mimeType: 'image/png', body: new Uint8Array([1]) }, alice);
+    await call();
+
+    await legacySource(app.database, source.fileId);
+    during = async () => {
+      await app.deleteFile(alice, source);
+      await app.source(alice, 'src/one.txt');
+    };
+    await expect(call()).rejects.toMatchObject({ code: 'FILEFN_NOT_FOUND' });
+  });
+
+  it('lists the artifacts of a file with many versions within the 100 parameters D1 binds', async () => {
+    const { app } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    const generationId = await markOf(app.database, source.versionId);
+    const count = 205;
+    for (let index = 0; index < count; index += 1) {
+      const row = {
+        fileId: source.fileId, versionId: `ver-${index}`, generationId, storageKey: `src/${index}`,
+        mimeType: 'text/plain', size: 3, createdAt: new Date(index).toISOString(),
+      };
+      await app.database.create({ model: 'fileVersions', data: row, namespace: NAMESPACE });
+      await app.database.create({ model: 'fileArtifacts', data: { ...row, artifactId: `art-${index}`, kind: 'ocr-text' }, namespace: NAMESPACE });
+    }
+    const findMany = app.database.findMany.bind(app.database);
+    const bound: number[] = [];
+    app.database.findMany = (async (params: Parameters<typeof findMany>[0]) => {
+      // A limit and an offset are bound as well.
+      bound.push(2 + (params.where ?? []).flatMap(({ value }) => value).length);
+      return findMany(params);
+    }) as typeof app.database.findMany;
+
+    const listed = await app.processing.listArtifactsForFile(source.fileId, alice);
+    expect(listed.map((row) => row.artifactId)).toEqual(Array.from({ length: count }, (_, index) => `art-${count - 1 - index}`));
+    expect(Math.max(...bound)).toBeGreaterThan(50);
+    expect(Math.max(...bound)).toBeLessThanOrEqual(100);
+  });
+
+  it('starts processing of an upload through the public trigger of a wrapped or host-made service', async () => {
+    const { app, host, scheduled } = overtaken();
+    const generation = { file: 'gen_example', version: 'gen_example' };
+    const input = { fileId: 'file-1', versionId: 'ver-1', storageKey: 'src/one.txt', mimeType: 'text/plain', size: 3, fileName: 'source.bin' };
+    const calls: unknown[] = [];
+    const wrapped = { ...host, triggerProcessing: async (...args: unknown[]) => { calls.push(args); return { enqueued: true }; } };
+
+    expect(await triggerStoredProcessing(wrapped, input, alice, generation)).toEqual({ enqueued: true });
+    expect(calls).toEqual([[input, alice]]);
+    expect(await triggerStoredProcessing(host, input, alice, generation)).toEqual({ enqueued: false });
+    expect(calls).toHaveLength(1);
+    // The service's own trigger holds the run to the upload's marks.
+    await scheduled[0]();
+    expect(app.generated()).toEqual([]);
   });
 
   it('processes the current version when the version ID is empty', async () => {

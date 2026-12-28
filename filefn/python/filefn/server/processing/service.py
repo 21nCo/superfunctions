@@ -1,5 +1,6 @@
 import asyncio
 import math
+import re
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, Tuple, cast
@@ -162,13 +163,30 @@ def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) 
     return created is not None and parent_created is not None and created >= parent_created
 
 
-def _has_foreign_mark(artifact: Dict[str, Any], version: Dict[str, Any]) -> bool:
-    # The TypeScript server marks each artifact row with its version's mark. A
-    # row left by a run for a deleted file keeps the old mark, even when the
-    # file was imported again under the same ids. This server's own writer sets
-    # no mark, so a row without one binds by its version id alone.
+# Rows the TypeScript server keeps in fileArtifacts for its own bookkeeping: runs,
+# and objects it is about to store, replaced or could not delete. They are
+# never artifacts of a file.
+_INTERNAL_KINDS = frozenset({"filefn.processing-run", "filefn.displaced-object", "filefn.upload-intent"})
+
+# Every form of artifact id the TypeScript server has generated: 20 base32
+# characters, or an 8-character time and up to 6 random characters. This
+# server's ids (_generate_id) have 16 characters, so they never match.
+_TYPESCRIPT_ARTIFACT_ID = re.compile(r"art_(?:[0-9a-hjkmnp-tv-z]{20}|[0-9a-z]{8}_[0-9a-z]{0,6})")
+
+
+def _is_version_artifact(artifact: Dict[str, Any], version: Dict[str, Any]) -> bool:
+    # Whether a row is an artifact of exactly this stored version. The
+    # TypeScript server marks each artifact row with its version's mark. A row
+    # left by a run for a deleted file keeps the old mark, or none when an
+    # earlier release wrote it, even when the file was imported again under the
+    # same ids; so a row that server wrote needs the version's own mark. This
+    # server's writer sets no mark yet, so its rows bind by version id alone.
+    if artifact.get("kind") in _INTERNAL_KINDS:
+        return False
     stamp = artifact.get("generationId")
-    return stamp is not None and stamp != version.get("generationId")
+    if stamp == version.get("generationId"):
+        return True
+    return stamp is None and not _TYPESCRIPT_ARTIFACT_ID.fullmatch(str(artifact.get("artifactId")))
 
 
 # How long a refused download may take to close. The refusal is raised once
@@ -1071,7 +1089,7 @@ class ProcessingService:
             where=[{"field": "versionId", "operator": "eq", "value": artifact.versionId}],
             namespace=self.namespace,
         )
-        if not version or not _is_generation_version(version, file) or _has_foreign_mark(artifact_data, version):
+        if not version or not _is_generation_version(version, file) or not _is_version_artifact(artifact_data, version):
             raise errors.not_found("Artifact")
         return artifact
 
@@ -1090,12 +1108,13 @@ class ProcessingService:
         )
         generation = {version.get("versionId"): version for version in versions if _is_generation_version(version, file)}
         await self._ensure_parent_unchanged(file)
+        # The mark is internal and is not part of a returned artifact.
         return [
-            artifact
+            {field: value for field, value in artifact.items() if field != "generationId"}
             for artifact in cast(List[Dict[str, Any]], artifacts)
             if artifact.get("fileId") == file.fileId
             and artifact.get("versionId") in generation
-            and not _has_foreign_mark(artifact, generation[artifact.get("versionId")])
+            and _is_version_artifact(artifact, generation[artifact.get("versionId")])
         ]
 
     async def get_artifact_download_url(
