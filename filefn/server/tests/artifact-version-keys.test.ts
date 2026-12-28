@@ -877,6 +877,33 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     expect(seen).toEqual([]);
   });
 
+  it('a run triggered before its version was stored stores nothing for an unmarked file found later', async () => {
+    const { app, seen, scheduled, trigger, rows } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    await app.deleteFile(alice, source);
+    await trigger(source);
+    expect(await app.source(bob, 'src/one.txt')).toEqual(source);
+    await legacySource(app.database, source.fileId);
+    await scheduled[0]();
+
+    expect(await rows('ocr-text')).toEqual([]);
+    expect(app.generated()).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
+  it('reports nothing for a queued job whose first read of the version fails on its last delivery', async () => {
+    const { app, host, seen } = overtaken();
+    const job = await app.enqueue(alice, await app.source(alice, 'src/one.txt'));
+    const findOne = app.database.findOne.bind(app.database);
+    app.database.findOne = (async (params: Parameters<typeof findOne>[0]) => {
+      if (params.model === 'fileVersions') throw new Error('database unavailable');
+      return findOne(params);
+    }) as typeof app.database.findOne;
+    expect(await host.processJob(job, { attempts: 1, finalAttempt: false })).toEqual({ status: 'retry', errors: ['database unavailable'] });
+    expect(await host.processJob(job, { attempts: 2, finalAttempt: true })).toEqual({ status: 'failed', errors: ['database unavailable'] });
+    expect(seen).toEqual([]);
+  });
+
   it('finishes runs and client artifacts of an unmarked version when its file gets a legacy mark meanwhile', async () => {
     const { app, host, seen, scheduled, trigger, rows, openReplacement } = overtaken();
     const source = await app.source(alice, 'src/one.txt');
@@ -1198,7 +1225,7 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       /** Runs what the trigger queued or deferred. */
       async settle() {
         for (const job of app.jobs) await inner.processJob(job, { attempts: 1, finalAttempt: true });
-        for (const run of scheduled) await run();
+        while (scheduled.length > 0) await scheduled.shift()!();
       },
     };
   }
@@ -1434,6 +1461,32 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       await triggerStoredProcessing(wrapper as unknown as ProcessingService, input(source), alice, { file: mark, version: mark });
       await settle();
       expect((await rows('ocr-text')).map((row) => row.versionId)).toEqual([source.versionId]);
+    });
+
+    it('runs runProcessing with the options as they were given, whatever the host changes in them afterwards', async () => {
+      const { app, inner, rows } = wrappedService('passes both arguments on', false);
+      const source = await app.source(alice, 'src/one.txt');
+      const own = await app.processing.attachClientArtifact({ ...source, kind: 'thumbnail-small', mimeType: 'image/png', body: new Uint8Array([7]) }, alice);
+      const options = { force: false };
+      const run = inner.runProcessing(input(source), alice, options);
+      options.force = true;
+      await run;
+      expect((await rows('thumbnail-small')).map((row) => row.storageKey)).toEqual([own.storageKey]);
+
+      // Without stored rows the named owner is part of the generated key.
+      const hosted = input({ fileId: 'file_host', versionId: 'ver_host' });
+      const generatedBy = async (call: () => Promise<unknown>) => {
+        const before = new Set(app.generated());
+        await call();
+        return app.generated().filter((key) => !before.has(key));
+      };
+      const owner = { ownerId: 'alice', tenantId: 'tenant-a' };
+      expect(await generatedBy(async () => {
+        const changed = inner.runProcessing(hosted, alice, { owner });
+        owner.ownerId = 'bob';
+        await changed;
+      })).toHaveLength(2);
+      expect(await generatedBy(() => inner.runProcessing(hosted, alice, { owner: { ownerId: 'alice', tenantId: 'tenant-a' } }))).toEqual([]);
     });
 
     it('covers only the version of a deferred run of a host that stores no rows in FileFn', async () => {
@@ -1716,11 +1769,10 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     });
 
     it.each(['triggerProcessingForFile', 'the process route'])('runs for the file imported again when FileFn authorizes the caller again through %s', async (through) => {
-      const { app, inner, scheduled, post, process, settle, rows } = lazyWorker(true);
+      const { app, inner, post, process, settle, rows } = lazyWorker(true);
       const source = await app.source(alice, 'src/one.txt');
       await process(source.fileId, true);
       await settle();
-      scheduled.length = 0;
       await app.deleteFile(alice, source);
       await app.source(alice, 'src/one.txt');
       const mark = await markOf(app.database, source.versionId);

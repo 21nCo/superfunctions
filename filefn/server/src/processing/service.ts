@@ -2052,7 +2052,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       const stored = await confirmed(findVersion(job.fileId, job.versionId));
       return sameGeneration(stored, generation) ? stored : null;
     };
-    const stored = await findVersion(job.fileId, job.versionId);
+    const stored = await confirmed(findVersion(job.fileId, job.versionId));
     if (!sameGeneration(stored, generation) || !stored) {
       // A mismatched but stored version belongs to no cleanup by this job.
       if (!stored) await discardDeletedVersionOutput({ ...job, generationId }, emptyWrites());
@@ -2293,9 +2293,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const bound = managed === 'unstored' ? undefined : managed;
     if (bound && !sameGeneration(found, bound)) return dropped();
     if (found && !isVersionOfFile(found.file, found.version)) return dropped();
-    const generation = bound ?? (found && fileVersionGeneration(found.file, found.version));
     // Stored only after the trigger, so the trigger was not for it.
-    if (managed === 'unstored' && (generation?.file || generation?.version)) return dropped();
+    if (managed === 'unstored' && found) return dropped();
+    const generation = bound ?? (found && fileVersionGeneration(found.file, found.version));
     const file = found?.file ?? (await db.findOne<FileRecord>({
       model: 'files',
       where: [{ field: 'fileId', operator: 'eq', value: input.fileId }],
@@ -2499,10 +2499,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       options: { force?: boolean; owner?: ArtifactOwner } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
       const given = { ...input };
+      const { force, owner } = options;
+      const givenOptions = { force, owner: owner && { ...owner } };
       const managed = await handedOff(input);
       const handoff = currentHandoff(input)?.handoff;
       const { artifactsCreated, errors, dropped } = await withoutHandoff(() =>
-        runVersion(given, ctx, { force: options.force, owner: options.owner }, managed));
+        runVersion(given, ctx, givenOptions, managed));
       if (handoff && dropped) handoff.dropped = true;
       return { artifactsCreated, errors };
     },
