@@ -12,10 +12,17 @@ npm install @filefn/server @superfunctions/storage @superfunctions/db
 ## Top-level API
 
 ```ts
-import { createFileFn, type FileFnConfig, type FileFn } from "@filefn/server";
+import { filefn, type FileFn } from "@filefn/server";
 
-const fileFn: FileFn = createFileFn(config);
+const fileApp = filefn({ namespace: "filefn" });
+const fileFn: FileFn = fileApp.createServer({ database, storage });
 ```
+
+`filefn()` returns a `FileFnApp`. Its `getSchema()` works before you configure any runtime dependencies.
+`createServer()` takes `FileFnServerConfig` and returns a `FileFn` synchronously.
+
+The deprecated `createFileFn({ namespace, database, storage, ... })` accepts `FileFnConfig` and returns the same
+server interface. It accepts the deprecated `db` alias. If both names are present they must reference the same adapter.
 
 `FileFn` exposes:
 
@@ -30,6 +37,10 @@ interface FileFn extends FileProvider {
 ```
 
 ## `FileFnConfig`
+
+Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
+To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
+See [DB adapters](../adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -286,6 +297,7 @@ See [Core Concepts › Events](../core-concepts/events).
 import {
   composeAuthorizers,
   createDefaultAuthorizer,
+  filefn,
   type AuthorizerStrategy,
 } from "@filefn/server";
 
@@ -301,8 +313,9 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({
-  db,
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
+  database: db,
   storage,
   authorizer,
   listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,

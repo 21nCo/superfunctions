@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.46
+
+- Keep long ContextMenu lists built with `render` or `asChild` reachable in a short viewport, with their nested flyouts visible and clickable. Menus that fit keep their own layout.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.0.45
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.

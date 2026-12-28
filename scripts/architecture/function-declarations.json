@@ -42,8 +42,7 @@
     "devfn": { "outside": "No product server and no tables: a local development tool." },
     "extfn": { "outside": "No server and no tables: browser extensions." },
     "filefn": {
-      "declaration": { "module": "@filefn/server", "export": "filefn" },
-      "exception": { "issue": "FILE-203", "missing": "no declaration" }
+      "declaration": { "module": "@filefn/server", "export": "filefn" }
     },
     "hostfn": { "outside": "No server and no tables: a deployment CLI." },
     "iconfn": { "outside": "No server and no tables: icons." },
