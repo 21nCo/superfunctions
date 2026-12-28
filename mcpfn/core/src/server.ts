@@ -1519,6 +1519,11 @@ export class McpFnServer<TContext = undefined> {
         admitted.delete(session);
         if (claimedId !== undefined) claimedIds.delete(claimedId);
       };
+      const closeBoundTransport = () => {
+        const bound = requestServer.protocol.transport;
+        if (bound === transport) void transport.close().catch(() => undefined);
+        if (!bound || bound === transport) requestServer.connected = false;
+      };
       const close = () => {
         if (closing) return closing;
         clearTimeout(timer);
@@ -1531,6 +1536,8 @@ export class McpFnServer<TContext = undefined> {
             try {
               await requestServer.close();
             } finally {
+              // A host's close wrapper can throw or skip the transport.
+              closeBoundTransport();
               await notifyClosed();
             }
           } finally {
@@ -1633,7 +1640,13 @@ export class McpFnServer<TContext = undefined> {
           if (closing) return setupStopped();
           await configureRequestServer?.(requestServer);
           if (closing) return setupStopped();
-          await requestServer.connect(transport);
+          try {
+            await requestServer.connect(transport);
+          } finally {
+            // The host can finish binding the transport after cleanup has run.
+            if (closing) closeBoundTransport();
+          }
+          if (closing) return setupStopped();
           const onClose = transport.onclose;
           transport.onclose = () => {
             try {
@@ -1642,7 +1655,6 @@ export class McpFnServer<TContext = undefined> {
               expire();
             }
           };
-          if (closing) return setupStopped();
           const sdkRequest = requestWithInterruptibleBody(request, handleOptions, stopBody.signal);
           const response = await respondUntilClosed(
             () => transport.handleRequest(sdkRequest, handleOptions),

@@ -20,18 +20,16 @@ const fake = vi.hoisted(() => ({
   tornDown: [] as (string | undefined)[],
   closeStarted: undefined as (() => void) | undefined,
   closeGate: undefined as Promise<void> | undefined,
+  useSdk: false,
 }));
 
-vi.mock("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js", () => ({
-  WebStandardStreamableHTTPServerTransport: class {
+vi.mock(import("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"), async (importOriginal) => {
+  const { WebStandardStreamableHTTPServerTransport: SdkTransport } = await importOriginal();
+  class FakeTransport {
     sessionId?: string;
     onclose?: () => void;
     private closed = false;
-    constructor(private readonly options: {
-      sessionIdGenerator: () => string;
-      onsessioninitialized?: (id: string) => Promise<void>;
-      onsessionclosed?: (id: string) => Promise<void>;
-    }) {}
+    constructor(private readonly options: ConstructorParameters<typeof SdkTransport>[0] = {}) {}
     async start() {}
     async send() {}
     async close() {
@@ -48,13 +46,20 @@ vi.mock("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js", () => (
         await this.options.onsessionclosed?.(this.sessionId!);
         await this.close();
       } else if (!this.sessionId) {
-        this.sessionId = this.options.sessionIdGenerator();
+        this.sessionId = this.options.sessionIdGenerator!();
         await this.options.onsessioninitialized?.(this.sessionId);
       }
       return new Response(null, { status: 200, headers: { "mcp-session-id": this.sessionId! } });
     }
-  },
-}));
+  }
+  return {
+    WebStandardStreamableHTTPServerTransport: new Proxy(SdkTransport, {
+      construct(target, [options]) {
+        return fake.useSdk ? new target(options) : new FakeTransport(options);
+      },
+    }),
+  };
+});
 
 function signal() {
   let resolve!: () => void;
@@ -80,6 +85,28 @@ function waitForParentClose(child: McpFnServer<undefined>, order: string, closeP
   };
 }
 
+function sdkRequest(method: string, sessionId?: string) {
+  const headers: Record<string, string> = {
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+    "mcp-protocol-version": "2025-11-25",
+  };
+  if (sessionId) headers["mcp-session-id"] = sessionId;
+  const body = method === "POST" ? JSON.stringify(sessionId ? { jsonrpc: "2.0", id: 1, method: "ping" } : {
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "client", version: "1.0.0" } },
+  }) : undefined;
+  return new Request("http://127.0.0.1:8080/mcp", { method, headers, body });
+}
+
+function wrapProtocolClose(child: McpFnServer<undefined>, throws: boolean, failures: number) {
+  const closeProtocol = child.protocol.close.bind(child.protocol);
+  child.protocol.close = async () => {
+    if (failures-- <= 0) await closeProtocol();
+    else if (throws) throw new Error("test wrapper failure");
+  };
+}
+
 async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
   const server = createMcpFnServer({ info: { name: "session-close", version: "1.0.0" }, registry: new McpFnRegistry() });
   const children: McpFnServer<undefined>[] = [];
@@ -101,7 +128,7 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     },
     ...options,
   });
-  const send = (method: string, sessionId?: string) => handler(new Request("http://127.0.0.1:8080/mcp", {
+  const send = (method: string, sessionId?: string) => handler(fake.useSdk ? sdkRequest(method, sessionId) : new Request("http://127.0.0.1:8080/mcp", {
     method,
     headers: sessionId ? { "mcp-session-id": sessionId } : {},
   }));
@@ -116,7 +143,11 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     fake.closeStarted = undefined;
     fake.closeGate = undefined;
   });
-  afterEach(() => { vi.restoreAllMocks(); });
+  afterEach(() => {
+    fake.useSdk = false;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   async function expectClosedOnce({ send, onClosed }: Context, tornDown = ["session-1"]) {
     fake.dispatched.length = 0;
@@ -162,20 +193,15 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
   });
 
   it.each([
-    ["always throws", true, Infinity, []],
+    ["always throws", true, Infinity, ["session-1"]],
     ["throws once", true, 1, ["session-1"]],
-    ["always returns without closing the transport", false, Infinity, []],
+    ["always returns without closing the transport", false, Infinity, ["session-1"]],
     ["returns once without closing the transport", false, 1, ["session-1"]],
   ])("ends the session after its own close when the host's protocol.close() wrapper %s", async (_how, throws, failures, tornDown) => {
-    let left = failures;
     const context = await setup({
       configureRequestServer: (child) => {
         children.push(child);
-        const closeProtocol = child.protocol.close.bind(child.protocol);
-        child.protocol.close = async () => {
-          if (left-- <= 0) await closeProtocol();
-          else if (throws) throw new Error("test wrapper failure");
-        };
+        wrapProtocolClose(child, throws, failures);
       },
     });
     const { children } = context;
@@ -185,6 +211,89 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     else await closing;
     // The one slot is free again and the hook ran once.
     await expectClosedOnce(context, tornDown);
+  });
+
+  it.each([true, false])("closes the idle session's transport even when the host wrapper skips it (throws: %s)", async (throws) => {
+    vi.useFakeTimers();
+    const context = await setup({
+      sessionIdleTimeoutMs: 100,
+      configureRequestServer: (child) => wrapProtocolClose(child, throws, Infinity),
+    });
+    expect((await context.send("POST")).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(100);
+    await expectClosedOnce(context);
+    await context.server.close();
+  });
+
+  it.each([false, true])("closes and unbinds a late transport even when the connect wrapper rejects after binding (%s)", async (throws) => {
+    const entered = signal();
+    const resume = signal();
+    const context = await setup({
+      configureRequestServer: (child) => {
+        if (children.push(child) !== 1) return;
+        const connect = child.connect.bind(child);
+        child.connect = async (transport) => {
+          entered.resolve();
+          await resume.promise;
+          await connect(transport);
+          if (throws) throw new Error("test connect failure");
+        };
+      },
+    });
+    const { children, send, onClosed, server } = context;
+    const pending = send("POST");
+    await entered.promise;
+    try {
+      await children[0]!.close();
+      expect((await pending).status).toBe(503);
+      expect((await send("POST")).status).toBe(503);
+    } finally {
+      resume.resolve();
+    }
+    await vi.waitFor(async () => expect((await send("POST")).status).toBe(200));
+    expect(fake.tornDown).toEqual([undefined]);
+    expect(children[0]!.protocol.transport).toBeUndefined();
+    expect(onClosed).not.toHaveBeenCalled();
+    await server.close();
+  });
+
+  it.each([
+    ["own", true, Infinity],
+    ["own", false, Infinity],
+    ["idle", true, Infinity],
+    ["idle", false, Infinity],
+    ["own", false, 2],
+  ] as const)("ends an SDK GET stream after %s close (throws: %s, skips: %s)", async (trigger, throws, failures) => {
+    fake.useSdk = true;
+    vi.useFakeTimers();
+    const { server, children, send, onClosed } = await setup({
+      enableJsonResponse: true,
+      sessionIdleTimeoutMs: 100,
+      configureRequestServer: (child) => {
+        children.push(child);
+        wrapProtocolClose(child, throws, failures);
+      },
+    });
+    expect((await send("POST")).status).toBe(200);
+    const [child] = children;
+    const closeTransport = vi.spyOn(child!.protocol.transport!, "close");
+    const stream = await send("GET", "session-1");
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    try {
+      if (trigger === "idle") await vi.advanceTimersByTimeAsync(100);
+      else if (throws) await expect(child!.close()).rejects.toThrow("test wrapper failure");
+      else await child!.close();
+      expect((await reader.read()).done).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closeTransport).toHaveBeenCalledTimes(1);
+      expect(child!.protocol.transport).toBeUndefined();
+      expect(onClosed).toHaveBeenCalledExactlyOnceWith("session-1");
+      expect((await send("POST")).status).toBe(200);
+    } finally {
+      await reader.cancel();
+      await server.close();
+    }
   });
 
   it("cleans up once when server closes overlap a DELETE teardown", async () => {

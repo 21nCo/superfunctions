@@ -135,3 +135,10 @@ type changes.
 As before, `onsessionclosed` runs once per session, also when closes and DELETE
 requests overlap. A close can resolve before that hook has finished; the
 session's slot stays held until it has.
+
+## Upgrading `@mcpfn/core` from 0.4.1 to 0.4.2
+
+Stateful Streamable HTTP session cleanup closes the transport and ends open
+streams even if a host's `protocol.close()` wrapper throws or skips the close.
+A transport connected after its session starts closing is also closed, and
+the initialization still returns HTTP 503.
