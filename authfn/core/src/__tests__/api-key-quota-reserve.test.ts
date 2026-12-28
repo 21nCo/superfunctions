@@ -177,18 +177,44 @@ describe('a reservation', () => {
     await expect(after(AUTHFN_API_KEY_QUOTA_HOLD_SECONDS * 1_000)).rejects.toMatchObject(SERVICE_ERROR);
   });
 
-  it.each([false, true])('is not returned with a key that was moved to another tenant meanwhile (cache %s)', async (cache) => {
-    const { config, root, issue } = await quotaServer(cache);
+  /** Checks a key that another program moves from `org_one` to `org_two` while the step runs. */
+  async function checkMovedKey({ cache = false, warm = false, step }: { cache?: boolean; warm?: boolean; step?: ApiKeyAdmission }) {
+    const { env, config, root, issue } = await quotaServer(cache, {
+      subject: ({ externalIdentity }) => ({ tenantId: externalIdentity! })
+    });
+    await env.entitle('monthly', 'org_one', 'organization');
+    await env.entitle('monthly', 'org_two', 'organization');
     const { keyId, secret } = await issue(undefined, 'org_one');
-    const step = config.apiKeyAdmission!;
+    const admit = step ?? config.apiKeyAdmission!;
     const moving: ApiKeyAdmission = async (check) => {
-      const answer = await step(check);
+      const answer = await admit(check);
       await config.database.update({
         model: 'api_keys', where: [{ field: 'id', operator: 'eq', value: keyId }], data: { externalIdentity: 'org_two' }, namespace: 'authfn'
       });
       return answer;
     };
-    expect(await verifyApiKey({ ...config, apiKeyAdmission: moving }, root, secret, { now })).toEqual({ code: 'invalid' });
+    const ask = (apiKeyAdmission = admit) => verifyApiKey({ ...config, apiKeyAdmission }, root, secret, { now });
+    if (warm) await ask();
+    const reserved = async (tenantId: string) => (await env.billfn.getUsageQuota({ subject: { tenantId }, resource }))?.reserved;
+    return { answer: await ask(moving), ask, reserved };
+  }
+
+  it.each([false, true])('is not returned by a full check of a key that was moved to another tenant meanwhile (cache %s)', async (cache) => {
+    expect((await checkMovedKey({ cache })).answer).toEqual({ code: 'invalid' });
+  });
+
+  it('stays with the tenant that a warm cache check named when the key is moved meanwhile', async () => {
+    const { answer, ask, reserved } = await checkMovedKey({ cache: true, warm: true });
+    expect(answer).toMatchObject({ code: 'allowed', key: { externalIdentity: 'org_one' }, reservation: RESERVATION });
+    expect([await reserved('org_one'), await reserved('org_two')]).toEqual([2, 0]);
+    expect(await ask()).toMatchObject({ code: 'allowed', key: { externalIdentity: 'org_two' }, reservation: RESERVATION });
+    expect([await reserved('org_one'), await reserved('org_two')]).toEqual([2, 1]);
+  });
+
+  it('is what a move to another tenant is checked for: a step that reserves nothing still admits', async () => {
+    const { answer } = await checkMovedKey({ step: () => ({ code: 'admitted' }) });
+    expect(answer).toMatchObject({ code: 'allowed', key: { externalIdentity: 'org_two' } });
+    expect(answer).not.toHaveProperty('reservation');
   });
 
   it('is never taken from another owner or tenant', async () => {
@@ -301,7 +327,7 @@ describe('a reservation call that does not succeed', () => {
     const { ask, quota } = await quotaServer(false, {
       billing: { reserveUsage: async (input) => { await env.billfn.reserveUsage(input); reserved(); return new Promise(() => undefined); } }
     }, env);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const failed = expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
     await done;
     await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
