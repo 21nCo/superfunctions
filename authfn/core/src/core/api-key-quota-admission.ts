@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, FOR_TENANT, isPlainObjectWith, isReservationId, type ApiKeyAdmission, type VerifiedApiKey
 } from './api-keys.js';
+import { QUOTA_HOLD } from './api-key-usage-handle.js';
 import { isIsoTime } from './api-key-rate-limits.js';
 import { AuthFnConfigError } from './errors.js';
 
@@ -126,8 +127,8 @@ export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: Verif
  * An `apiKeyAdmission` step that reserves units of a key's BillFn quota for each
  * request, with one call to BillFn, and refuses with `usage_exceeded` when BillFn
  * does not grant them. An admitted request of a key with a quota carries the
- * `reservation`. Your server settles it with `commitApiKeyUsage` or
- * `cancelApiKeyUsage`; otherwise it ends after `holdSeconds`, the units are free
+ * `reservation`, whose ID `verifyApiKey` turns into a handle of that key. Your
+ * server settles it with `commitApiKeyUsage` or `cancelApiKeyUsage`; otherwise it ends after `holdSeconds`, the units are free
  * again and nothing is counted. A request with an `operationKey` whose earlier
  * request still holds its units or was counted is refused with
  * `operation_repeated`. When BillFn cannot say, the step throws, so the check
@@ -158,7 +159,9 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
       ttlSeconds: holdSeconds
     }));
     // Nobody else has a random key, so what BillFn found under it is this request's own.
-    if (state === 'active' && (!repeated || operation === undefined)) return { code: 'admitted', reservation: { id: reservationId, expiresAt } };
+    if (state === 'active' && (!repeated || operation === undefined)) {
+      return { code: 'admitted', reservation: Object.assign({ id: reservationId, expiresAt }, { [QUOTA_HOLD]: true }) };
+    }
     if (state === 'denied') return { code: 'usage_exceeded' };
     if (operation !== undefined && (state === 'active' || state === 'committed')) return { code: 'operation_repeated', state };
     throw new Error('The reservation ended during the check');

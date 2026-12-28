@@ -265,8 +265,8 @@ describe('settling', () => {
   ])('fails, and says nothing of the cause: %s', async (_name, answer) => {
     const call = answer as () => Promise<void>;
     const context = await quotaServer({ billing: source(async () => GRANT, { commitUsage: call, releaseUsage: call }) });
-    const { keyId, commit, cancel } = context;
-    const held = { keyId, reservationId: GRANT.reservationId };
+    const { ask, commit, cancel } = context;
+    const held = heldOf(await ask());
     for (const settle of [commit, cancel]) await expect(settle(held)).rejects.toMatchObject(SETTLE_ERROR);
     const posted = await send(context, 'usage/commit', held);
     expect(posted).toMatchObject({ status: 500, body: { ok: false, error: { code: 'AUTHFN_INTERNAL_ERROR' } } });
@@ -276,11 +276,12 @@ describe('settling', () => {
   it('fails when BillFn does not answer in time', async () => {
     let asked = () => {};
     const waiting = new Promise<void>((resolve) => { asked = resolve; });
-    const { keyId, commit } = await quotaServer({
+    const { ask, commit } = await quotaServer({
       billing: source(async () => GRANT, { commitUsage: () => { asked(); return new Promise(() => undefined); } })
     });
+    const held = heldOf(await ask());
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const failed = expect(commit({ keyId, reservationId: GRANT.reservationId })).rejects.toMatchObject(SETTLE_ERROR);
+    const failed = expect(commit(held)).rejects.toMatchObject(SETTLE_ERROR);
     await waiting;
     await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
     await failed;
@@ -297,9 +298,10 @@ describe('settling', () => {
   );
 
   it.each(['ended', 'unknown', undefined, true])('takes no other answer from a settle of the host for a commit: %s', async (answer) => {
-    const { config, root, keyId } = await quotaServer();
+    const { ask, config, root } = await quotaServer();
+    const held = heldOf(await ask());
     const apiKeyAdmission = Object.assign(async () => ({ code: 'admitted' as const }), { settle: async () => answer as never });
-    await expect(commitApiKeyUsage({ ...config, apiKeyAdmission }, root, { keyId, reservationId: 'usr_test' })).rejects.toMatchObject(SETTLE_ERROR);
+    await expect(commitApiKeyUsage({ ...config, apiKeyAdmission }, root, held)).rejects.toMatchObject(SETTLE_ERROR);
   });
 });
 
@@ -420,6 +422,21 @@ describe('through the routes', () => {
     expect(await context.usage()).toEqual({ used: 0, reserved: 1 });
   });
 
+  it.each(['commit', 'cancel'])('%s reaches only keys of the tenant that the root key is for, as verify does', async (action) => {
+    const context = await quotaServer();
+    const { ada, config, issue, ask, usage } = context;
+    const rootFor = async (externalIdentity: string) => (await issueRootApiKey(config, OPERATOR, {
+      name: 'test-tenant-root', rootScope: { type: 'tenant', userId: ada.id, externalIdentity }
+    })).secret;
+    const [mine, other] = [await rootFor('org_one'), await rootFor('org_two')];
+    const { secret } = await issue(ada.id, 'org_one');
+    const held = heldOf(await ask(undefined, secret));
+    expect((await send(context, 'verify', { secret }, other)).body.data).toEqual({ code: 'invalid' });
+    expect(await send(context, `usage/${action}`, held, other)).toMatchObject({ status: 200, body: { data: NOT_FOUND } });
+    expect(await usage()).toEqual({ used: 0, reserved: 1 });
+    expect((await send(context, `usage/${action}`, held, mine)).body.data).toEqual({ code: action === 'commit' ? 'committed' : 'ended' });
+  });
+
   it('never repeats a presented secret in a refusal of the body', async () => {
     const context = await quotaServer();
     const { status, text } = await send(context, 'verify', { secret: context.secret, [context.secret]: 'x' });
@@ -428,23 +445,33 @@ describe('through the routes', () => {
   });
 });
 
-describe('a repeat from a step of the host', () => {
+describe('an answer from a step of the host', () => {
   const answering = async (result: unknown) => {
     const { config, issue, root } = await serve(() => result as ApiKeyAdmissionResult);
     return { config, root, ...await issue() };
   };
 
-  it('is passed on with its state only', async () => {
+  it('that is a repeat is passed on with its state only', async () => {
     const { config, root, secret } = await answering({ code: 'operation_repeated', state: 'committed', reservation: { id: 'test-hold' }, note: 'x' });
     expect(await verifyApiKey(config, root, secret, { now })).toEqual({ code: 'operation_repeated', state: 'committed', key: expect.any(Object) });
   });
 
-  it.each([undefined, 'released', true])('fails the check with the state %s', async (state) => {
+  it.each([undefined, 'released', true])('that is a repeat fails the check with the state %s', async (state) => {
     const { config, root, secret } = await answering({ code: 'operation_repeated', state });
     await expect(verifyApiKey(config, root, secret, { now })).rejects.toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
   });
 
-  it('is a conflict at the gateway, which passes no operation key itself', async () => {
+  it('with a reservation is passed on with its own ID, and AuthFn does not settle it', async () => {
+    const settle = vi.fn(async () => 'committed' as const);
+    const reservation = { id: 'test-hold', expiresAt: '2099-12-01T00:00:00.000Z' };
+    const { config, issue, root } = await serve(Object.assign(() => ({ code: 'admitted' as const, reservation }), { settle }));
+    const { keyId, secret } = await issue();
+    expect(await verifyApiKey(config, root, secret, { now })).toMatchObject({ code: 'allowed', reservation });
+    expect(await commitApiKeyUsage(config, root, { keyId, reservationId: reservation.id })).toEqual(NOT_FOUND);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('that is a repeat is a conflict at the gateway, which passes no operation key itself', async () => {
     const { config, secret } = await answering({ code: 'operation_repeated', state: 'active' });
     const seen: unknown[] = [];
     const step = config.apiKeyAdmission!;

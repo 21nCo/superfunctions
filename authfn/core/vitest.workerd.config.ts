@@ -8,6 +8,7 @@ import nodeConfig from './vitest.config.js';
  */
 export default defineWorkersConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
+  plugins: nodeConfig.plugins,
   resolve: nodeConfig.resolve,
   test: {
     include: ['src/__tests__/workerd/**/*.test.ts'],

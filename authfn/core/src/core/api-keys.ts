@@ -6,6 +6,7 @@ import type {
   AuthFnRuntimeConfig,
   AuthFnUserRecord
 } from '../types.js';
+import { openUsageHandle, QUOTA_HOLD, sealUsageHandle } from './api-key-usage-handle.js';
 import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
 import {
   assertValidApiKeyRateLimit,
@@ -175,6 +176,10 @@ export interface VerifiedApiKey {
 
 /** Usage that an `apiKeyAdmission` step holds for one admitted request. */
 export interface ApiKeyReservation {
+  /**
+   * From AuthFn's quota step: a handle that only `commitApiKeyUsage` and `cancelApiKeyUsage` can read, for the key it
+   * was made for. From a step of your own: the ID that it returned.
+   */
   id: string;
   /** Settle the reservation before this time, as `toISOString` writes it. */
   expiresAt: string;
@@ -236,12 +241,13 @@ export interface ApiKeyAdmission {
   readStatus?: (key: Pick<VerifiedApiKey, 'keyId' | 'userId' | 'externalIdentity'>) => Promise<ApiKeyRateLimitStatus>;
   /**
    * Ends a reservation that the step made for the payer of `key`, for `commitApiKeyUsage` and `cancelApiKeyUsage`.
+   * Asked only about a reservation of AuthFn's quota step, with BillFn's ID.
    * The step that `createApiKeyQuotaAdmission` makes has it; copy it to a step of your own that calls that one.
    */
   settle?: (action: 'commit' | 'cancel', key: VerifiedApiKey, reservationId: string) => Promise<ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>;
 }
 
-/** `cancelled`: the hold was given back before. `not_found`: this key's payer has no such reservation. */
+/** `cancelled`: the hold was given back before. `not_found`: this key has no such reservation. */
 export type ApiKeyUsageCommitCode = 'committed' | 'expired' | 'cancelled' | 'not_found';
 
 /** `ended`: the reservation holds nothing any more. One that was committed before stays counted. */
@@ -1083,13 +1089,13 @@ type SettleInput = [
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'apiKeyAdmission'>,
   /** What `authenticateRootApiKey` returned for the caller. */
   root: Pick<RootApiKeyPrincipal, 'rootScope'>,
-  /** `key.keyId` and `reservation.id` of the answer. */
+  /** `key.keyId` and `reservation.id` of the answer, unchanged. */
   reservation: { keyId: string; reservationId: string }
 ];
 
 /**
  * Whatever does not belong together is `not_found`: a key outside the root key's scope, a root key, a reservation of
- * another payer or resource, a malformed ID. The key may have been disabled or revoked since: its work was admitted.
+ * another key, payer or resource, one of a host's own step, a malformed handle. The key may have been disabled or revoked since: its work was admitted.
  * A failure throws the retryable service error, and the same call can be repeated.
  */
 async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>(
@@ -1102,11 +1108,13 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
   if (typeof settle !== 'function') {
     throw new AuthFnConfigError('Settling API key usage needs an apiKeyAdmission with settle', { option: 'apiKeyAdmission' });
   }
-  if (!isStorableText(keyId) || !isReservationId(reservationId)) return 'not_found';
+  if (!isStorableText(keyId)) return 'not_found';
   const record = await readRateLimitRow(config, keyId, ['expiresAt']);
   if (!record || record.id !== keyId || readApiKeyRole(record) === 'root' || !coversApiKey(rootScope, record)) return 'not_found';
   return askInTime(async () => {
-    const answer = await settle.call(apiKeyAdmission, action, describeVerifiedKey(record), reservationId);
+    const held = await openUsageHandle(record, reservationId);
+    if (held === null) return 'not_found';
+    const answer = await settle.call(apiKeyAdmission, action, describeVerifiedKey(record), held);
     const code = codes.find((known) => known === answer);
     if (!code) throw new TypeError('Unknown settlement');
     return code;
@@ -1193,7 +1201,7 @@ async function admitApiKey(
     const result = await admission(check);
     const { code } = result;
     if (code === 'rate_limited') return { code, details: readApiKeyRateLimitRefusal(result) };
-    if (code === 'admitted') return { code, reservation: readReservation(result.reservation), forTenant: FOR_TENANT in result };
+    if (code === 'admitted') return { code, reservation: await readReservation(result.reservation, record), forTenant: FOR_TENANT in result };
     if (code === 'operation_repeated') {
       const { state } = result;
       if (state !== 'active' && state !== 'committed') throw new TypeError('Unknown operation state');
@@ -1213,13 +1221,15 @@ export const FOR_TENANT = Symbol.for('authfn.apiKeyAdmission.forTenant');
 
 /**
  * The one check of a reservation that a step gives: a plain object, not a promise of one, with both fields of its own,
- * each read once. Only these two are passed on.
+ * each read once. Only these two are passed on, and the ID of AuthFn's quota step only as a handle of the key.
  */
-function readReservation(value: unknown): ApiKeyReservation | undefined {
+async function readReservation(value: unknown, record: AuthFnApiKeyRecord): Promise<ApiKeyReservation | undefined> {
   if (value === undefined) return undefined;
   if (isPlainObjectWith(value, 'id', 'expiresAt') && !('then' in value)) {
     const { id, expiresAt } = value;
-    if (isReservationId(id) && isIsoTime(expiresAt) && !isPast(expiresAt)) return { id, expiresAt };
+    if (isReservationId(id) && isIsoTime(expiresAt) && !isPast(expiresAt)) {
+      return { id: QUOTA_HOLD in value ? await sealUsageHandle(record, id) : id, expiresAt };
+    }
   }
   throw new TypeError('Unknown reservation');
 }

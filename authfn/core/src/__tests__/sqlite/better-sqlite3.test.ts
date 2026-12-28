@@ -1,9 +1,10 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { authFnSqliteSchema } from './fixture.js';
-import { describeAuthFnSqliteConformance } from './suite.js';
+import { describeAuthFnSqliteConformance, type SqliteHarness } from './suite.js';
+import { describeApiKeyUsageHandles } from './usage-handle-suite.js';
 
-describeAuthFnSqliteConformance('better-sqlite3', async () => {
+async function open(): Promise<SqliteHarness> {
   const sqlite = new Database(':memory:');
   return {
     db: drizzle(sqlite, { schema: authFnSqliteSchema }),
@@ -17,4 +18,7 @@ describeAuthFnSqliteConformance('better-sqlite3', async () => {
       sqlite.close();
     }
   };
-});
+}
+
+describeAuthFnSqliteConformance('better-sqlite3', open);
+describeApiKeyUsageHandles('better-sqlite3', open);

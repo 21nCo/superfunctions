@@ -9,6 +9,7 @@ import {
 } from '../core/api-key-quota-admission.js';
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
+  commitApiKeyUsage,
   findApiKeyById,
   setApiKeyEnabled,
   updateApiKey,
@@ -23,7 +24,7 @@ import { LIMITS, now, OPERATOR } from './api-key-limit-helpers.js';
 import { billing, GRANT, keyOf, resource, serve, SERVICE_ERROR, source, sqliteBillingDatabase } from './api-key-quota-helpers.js';
 import { createHarness } from './gateway-harness.js';
 
-const RESERVATION = { id: expect.stringMatching(/^usr_[0-9a-f]{64}$/), expiresAt: expect.any(String) };
+const RESERVATION = { id: expect.stringMatching(/^authfn_usage_v1\.[\w-]+$/), expiresAt: expect.any(String) };
 
 /** BillFn with a quota of 10 for one owner, and a server that reserves from it. */
 async function quotaServer(cache = false, options: Partial<ApiKeyQuotaAdmissionOptions> = {}, env = billing()) {
@@ -158,12 +159,12 @@ describe('a reservation', () => {
   it('is the one BillFn stored, and its expiry is not later than BillFn\'s on the same clock', async () => {
     vi.useFakeTimers({ now: new Date('2026-11-15T12:00:00.000Z'), toFake: ['Date'] });
     const env = billing(undefined, { now: () => { vi.advanceTimersByTime(1); return new Date(); } });
-    const { ask } = await quotaServer(false, {}, env);
-    const reservation = reservationOf(await ask())!;
-    const [stored] = await env.db.findMany<{ id: string; expiresAt: string }>({ model: 'usageReservations', where: [], namespace: 'billfn' });
-    expect(reservation.id).toBe(stored!.id);
+    const { ask, config, root } = await quotaServer(false, {}, env);
+    const answer = await ask();
+    const reservation = reservationOf(answer)!;
+    const [stored] = await env.db.findMany<{ expiresAt: string }>({ model: 'usageReservations', where: [], namespace: 'billfn' });
     expect(reservation.expiresAt <= stored!.expiresAt).toBe(true);
-    await env.billfn.commitUsage(reservation.id);
+    await commitApiKeyUsage(config, root, { keyId: (answer as { key: { keyId: string } }).key.keyId, reservationId: reservation.id });
     expect(await env.holds()).toEqual(['committed']);
   });
 
@@ -333,7 +334,8 @@ describe('a reservation call that does not succeed', () => {
     ['repeated as text', answering({ ...GRANT, repeated: 'false' })], ['no word on whether it is a repeat', answering({ reservationId: 'usr_test', state: 'active' })],
     ['a grant without an ID', answering({ ...GRANT, reservationId: undefined })], ['a grant with a blank ID', answering({ ...GRANT, reservationId: ' ' })],
     ['a grant with an ID that is no text', answering({ ...GRANT, reservationId: 7 })],
-    ['a grant with an endless ID', answering({ ...GRANT, reservationId: 'x'.repeat(257) })]
+    ['a grant with an endless ID', answering({ ...GRANT, reservationId: 'x'.repeat(257) })],
+    ['a grant with an ID too long for a handle', answering({ ...GRANT, reservationId: 'x'.repeat(153) })]
   ])('fails the check for %s', async (_name, wrong) => {
     const { ask, post, secret } = await quotaServer(false, { billing: wrong });
     await expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
