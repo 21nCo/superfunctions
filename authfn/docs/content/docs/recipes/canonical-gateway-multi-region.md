@@ -271,7 +271,7 @@ The gateway sets no time limit of its own on a backend. Node's `fetch` gives up 
 | `{ type: 'failed' }` | The backend gave no usable answer, or none in time. It may have done the work. |
 | `{ type: 'abandoned' }` | The client left after its body had arrived and before the backend answered. The backend may have done the work. |
 
-The function gets nothing else of the request or the answer, and cannot change the answer. The client waits for it, and for the event about its failure, at most 3 seconds together (`AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS`), because some platforms stop work that nothing waits for. When it fails or takes longer, the client gets the same answer, `onEvent` receives `authfn.routing.outcome_failed` with the backend's ID and the error's code, and the gateway does not call it again. It is not called for a request that was not admitted. An `onOutcome` that is no function refuses the request with `AUTHFN_INTERNAL_ERROR` (500) before the backend gets it.
+The function gets nothing else of the request or the answer, and cannot change the answer. Its second argument is a `deadline`, a time of `performance.now()` just before the gateway stops waiting. If your `admit` wraps the one that AuthFn makes and has an `onOutcome` of its own, call AuthFn's with both arguments: it settles nothing after the deadline, and nothing without one. The client waits for it, and for the event about its failure, at most 3 seconds together (`AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS`), because some platforms stop work that nothing waits for. When it fails or takes longer, the client gets the same answer, `onEvent` receives `authfn.routing.outcome_failed` with the backend's ID and the error's code, and the gateway does not call it again. It is not called for a request that was not admitted. An `onOutcome` that is no function refuses the request with `AUTHFN_INTERNAL_ERROR` (500) before the backend gets it.
 
 ### API keys and rate limits
 
@@ -337,13 +337,13 @@ With the [quota step](../plugins/api-keys#quota-from-billfn) as `apiKeyAdmission
 
 So a backend says with its status whether a request counts: one that finds out halfway through a streamed answer that the work failed can no longer take the charge back.
 
-**Give the hold more time than your slowest answer.** The units are held from the admission on, for `holdSeconds` of the quota step, 60 seconds by default. An answer that arrives later still reaches the client, but its usage cannot be counted. Allow another 5 seconds for a request body to arrive. The gateway cannot check this for you: it sets no time limit on a backend.
+**Give the hold more time than your slowest answer.** The units are held from the admission on, for `holdSeconds` of the quota step, 60 seconds by default. An answer that arrives later, or too shortly before the end, still reaches the client, but its usage cannot be counted. Allow another 5 seconds for a request body to arrive and 3 to settle. The gateway cannot check this for you: it sets no time limit on a backend.
 
 **When settling fails**, the client's answer stays as it is. The gateway asks once, for at most 3 seconds, and does not try again. `onEvent` receives `authfn.routing.outcome_failed` with one of these as `errorType`; the usage then goes uncounted. Only when BillFn was asked and its answer failed or came too late is the result unknown: BillFn can have counted the usage, or still count it a moment later. The gateway does not ask BillFn after its 3 seconds:
 
 | `errorType` | Meaning |
 | --- | --- |
-| `AUTHFN_USAGE_EXPIRED` | The hold ended before the backend answered. |
+| `AUTHFN_USAGE_EXPIRED` | The hold ended before the usage could be counted. |
 | `AUTHFN_USAGE_NOT_FOUND` | The key was deleted or moved to another owner, tenant or payer meanwhile, or a step of your own made the reservation. The gateway settles only those of the quota step. |
 | `AUTHFN_USAGE_CANCELLED` | The hold was given back by something else. |
 | `AUTHFN_CONFIG_INVALID` | Your step calls the quota step but has no [`settle`](../plugins/api-keys#counting-the-usage). |

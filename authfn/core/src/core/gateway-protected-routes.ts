@@ -71,9 +71,10 @@ export interface AuthFnGatewayAdmissionResult {
   /**
    * Called once for an admitted request, as soon as its outcome is known and before the client gets its answer, which
    * waits up to `AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS` for it and is never changed by it. A step that throws or takes
-   * longer is reported as `authfn.routing.outcome_failed`, and not called again.
+   * longer is reported as `authfn.routing.outcome_failed`, and not called again. At `deadline`, a time of
+   * `performance.now()`, the gateway is about to stop waiting. A function that wraps another one's step passes it on.
    */
-  onOutcome?: (outcome: AuthFnGatewayOutcome) => void | Promise<void>;
+  onOutcome?: (outcome: AuthFnGatewayOutcome, deadline: number) => void | Promise<void>;
 }
 
 /** How an admitted request ended. */
@@ -142,18 +143,22 @@ export function createProtectedRouteHandler(
     const end = performance.now() + AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS;
     /** The step and the event about its failure share the time. What takes longer goes on, and nothing waits for it. */
     const waitFor = async (step: () => unknown) => {
+      const lateError = () => Object.assign(new Error(), { code: 'ETIMEDOUT' });
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const running = step();
         await Promise.race([running, new Promise((_resolve, reject) => {
-          timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), Math.max(0, end - performance.now()));
+          timer = setTimeout(() => reject(lateError()), Math.max(0, end - performance.now()));
         })]);
+        // Code that blocks the process also holds up the timer.
+        if (performance.now() >= end) throw lateError();
       } finally {
         clearTimeout(timer);
       }
     };
     try {
-      await waitFor(() => onOutcome.call(decision, outcome));
+      // A little earlier than the timer, so that a step which keeps to it does nothing after the client has its answer.
+      await waitFor(() => onOutcome.call(decision, outcome, end - 100));
     } catch (cause) {
       const metadata = { outcome: 'failed', backendId, errorType: transportErrorCode({ cause }) };
       await waitFor(() => gateway.emit(request, 'authfn.routing.outcome_failed', metadata)).catch(() => undefined);
@@ -182,7 +187,8 @@ export function createProtectedRouteHandler(
       const { onOutcome } = decision;
       if (onOutcome !== undefined && typeof onOutcome !== 'function') throw new TypeError('onOutcome must be a function');
       let outcome: AuthFnGatewayOutcome = { type: 'refused' };
-      let response: Response;
+      let response: Response | undefined;
+      let failure: Promise<AuthFnError> | undefined;
       try {
         const { dropHeaders: named = [] } = decision;
         // One copy, checked and used: it has no holes, which `every` would skip, and cannot change in between.
@@ -201,12 +207,14 @@ export function createProtectedRouteHandler(
           outcome = { type: 'answered', status: answer.status };
         } catch (error) {
           outcome = { type: signal.aborted ? 'abandoned' : 'failed' };
-          throw await unavailable(error);
+          // Awaited below: a slow event must not hold up `onOutcome`.
+          failure = unavailable(error);
         }
       } finally {
         // Decided here once: what becomes of the body afterwards changes nothing, so a client cannot put it off by reading slowly.
         if (onOutcome) await report(request, route.backend, outcome, decision, onOutcome);
       }
+      if (!response) throw await failure;
       await gateway.emit(request, 'authfn.routing.forwarded', { outcome: 'success', backendId: route.backend });
       return response;
     } catch (error) {

@@ -406,6 +406,55 @@ describe('settling that fails', () => {
     expect(await usage()).toEqual({ used: 0, reserved: 1 });
   });
 
+  it.each([true, false])('asks BillFn nothing when a wrapper of the outcome step is late or drops the deadline: %s', async (late) => {
+    const { config, secret, usage, commits } = await start();
+    const admit = createAuthFnGatewayKeyAdmission(config);
+    let [reach, go] = [() => {}, () => {}];
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    const waiting = new Promise<void>((resolve) => { go = resolve; });
+    let ended!: Promise<void>;
+    const gateway = gatewayOf(async (input) => {
+      const { onOutcome, ...admitted } = await admit(input);
+      return {
+        ...admitted,
+        onOutcome: async (outcome, deadline) => {
+          reach();
+          if (late) await waiting;
+          ended = onOutcome!(outcome, late ? deadline : undefined as never) as Promise<void>;
+          return ended;
+        }
+      };
+    });
+    const send = () => gateway.send('/work/200', [['authorization', `Bearer ${secret}`]]);
+    expect((await (late ? outlast(send, reached) : send())).status).toBe(200);
+    go();
+    await settled();
+    await expect(ended).rejects.toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
+    expect(commits).not.toHaveBeenCalled();
+    expect(failures()).toHaveLength(1);
+    expect(await usage()).toEqual({ used: 0, reserved: 1 });
+  });
+
+  it('gives the units back while the event about a failed backend is still being delivered', async () => {
+    const env = billing();
+    const releases = vi.spyOn(env.billfn, 'releaseUsage');
+    const { config, ada, issue } = await serve(createApiKeyQuotaAdmission({ billing: env.billfn, resource }));
+    await env.entitle('running', ada.id);
+    let deliver = () => {};
+    const { send } = createHarness(undefined, {
+      onEvent: ({ type }) => type === 'authfn.routing.backend_unavailable' ? new Promise<void>((resolve) => { deliver = resolve; }) : undefined,
+      protectedRoutes: {
+        backends: { work: { baseUrl: origin } }, routes: [{ path: '/work/**', backend: 'work' }], admit: createAuthFnGatewayKeyAdmission(config)
+      }
+    });
+    BROKEN['closes the connection']!();
+    const answer = send('/work/200', [['authorization', `Bearer ${(await issue()).secret}`]]);
+    await vi.waitFor(() => expect(releases).toHaveBeenCalledTimes(1));
+    deliver();
+    expect((await answer).status).toBe(502);
+    expect(await env.holds()).toEqual(['released']);
+  });
+
   it('asks BillFn nothing when reading the key took the time', async () => {
     const { send, config, commits, usage } = await start();
     const findOne = config.database.findOne.bind(config.database);
@@ -443,7 +492,8 @@ describe('the outcome step of an admission', () => {
     BROKEN['closes the connection']!();
     await send('/work/200', []);
     expect(seen).toEqual([
-      ...[200, 304, 429, 500].map((status) => [{ type: 'answered', status }]), [{ type: 'refused' }], [{ type: 'failed' }]
+      ...[200, 304, 429, 500].map((status) => [{ type: 'answered', status }, expect.any(Number)]),
+      [{ type: 'refused' }, expect.any(Number)], [{ type: 'failed' }, expect.any(Number)]
     ]);
   });
 
@@ -500,6 +550,13 @@ it('holds the answer up no longer than the time limit for the step and the event
   await vi.advanceTimersByTimeAsync(1_000);
   expect((await answer).status).toBe(200);
   expect(performance.now() - start).toBe(AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS);
+});
+
+it('reports a step that kept the process busy past the time limit, although it returned', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  const { send } = gatewayOf(() => ({ admitted: true, onOutcome: () => { vi.advanceTimersByTime(AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS); } }));
+  expect((await send('/work/200', [])).status).toBe(200);
+  expect(failures()).toEqual([failed('ETIMEDOUT')]);
 });
 
 it('settles with a config that inherits its settings', async () => {

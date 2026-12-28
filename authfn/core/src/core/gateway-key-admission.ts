@@ -20,7 +20,6 @@ import {
   AuthFnValidationError
 } from './errors.js';
 import {
-  AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS,
   isGatewayRequestHeader,
   type AuthFnGatewayAdmission,
   type AuthFnGatewayAdmissionResult
@@ -148,14 +147,12 @@ export function createAuthFnGatewayKeyAdmission(
     if (!reservation) return admitted;
     return {
       ...admitted,
-      onOutcome: async (outcome) => {
-        // A little before the gateway stops waiting, so that nothing is settled after the client has its answer.
-        const deadline = performance.now() + AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS - 100;
+      onOutcome: async (outcome, deadline) => {
         // Nobody knows whether the work was done: the hold stays until it expires, so that hanging up frees no units.
         if (outcome.type === 'abandoned') return;
         const succeeded = outcome.type === 'answered' && outcome.status >= 200 && outcome.status < 400;
         const inTime: ApiKeyAdmission['settle'] = settle && ((action, key, id, until) =>
-          // The gateway stops waiting at its own deadline, also when reading the key took most of the time.
+          // The gateway's own, when reading the key took most of the time. Without it this is no number, and the quota step fails.
           settle.call(apiKeyAdmission, action, key, id, Math.min(until, deadline)));
         const step = apiKeyAdmission && Object.assign(apiKeyAdmission.bind(null), { settle: inTime });
         const { code } = await (succeeded ? commitApiKeyUsage : cancelApiKeyUsage)(
