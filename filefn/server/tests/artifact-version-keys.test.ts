@@ -1396,6 +1396,27 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       expect(app.generated()).toEqual([]);
     });
 
+    it.each(['as it is', 'later with deferProcessing'])('covers only the version of an upload when a wrapper passes the trigger on %s for another version', async (how) => {
+      const { app, inner, settle } = wrappedService('passes both arguments on', false);
+      const source = await app.source(alice, 'src/one.txt');
+      const mark = await markOf(app.database, source.versionId);
+      const newer = { fileId: source.fileId, versionId: 'ver_newer' };
+      await app.database.create({ model: 'fileVersions', data: {
+        ...newer, storageKey: 'src/two.txt', mimeType: 'text/plain', size: 3, generationId: mark,
+      }, namespace: NAMESPACE });
+      let start: ReturnType<typeof deferProcessing> | undefined;
+      const wrapper = { triggerProcessing: async (given: Parameters<Trigger>[0], ctx: Caller) => {
+        const changed = { ...given, versionId: newer.versionId };
+        if (how === 'as it is') return inner.triggerProcessing(changed, ctx);
+        start = deferProcessing(inner, changed, ctx);
+        return { enqueued: false };
+      } };
+      await triggerStoredProcessing(wrapper as unknown as ProcessingService, input(source), alice, { file: mark, version: mark });
+      if (start) await expect(start()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+      await settle();
+      expect(app.generated()).toEqual([]);
+    });
+
     it.each(['stays', 'is deleted'] as const)('starts nothing for a file deferred during the process route that FileFn was not asked for (the file %s)', async (change) => {
       const { app, inner, service, process, settle, rows } = wrappedService('passes both arguments on', false, ({ stored }) => stored);
       const source = await app.source(alice, 'src/one.txt');
@@ -1659,6 +1680,26 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       await expect(again()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
       expect(await post(() => files.canReadFile(one.fileId, alice))).toBe(true);
       await expect(again()).rejects.toMatchObject({ code: 'FILEFN_PROCESSING_NOT_AUTHORIZED' });
+    });
+
+    it.each(['triggerProcessingForFile', 'the process route'])('runs for the file imported again when FileFn authorizes the caller again through %s', async (through) => {
+      const { app, inner, scheduled, post, process, settle, rows } = lazyWorker(true);
+      const source = await app.source(alice, 'src/one.txt');
+      await process(source.fileId, true);
+      await settle();
+      scheduled.length = 0;
+      await app.deleteFile(alice, source);
+      await app.source(alice, 'src/one.txt');
+      const mark = await markOf(app.database, source.versionId);
+
+      const wrapper = { ...inner, triggerProcessing: async (...args: Parameters<Trigger>) => inner.triggerProcessing(...args) };
+      const routes = createProcessingRoutes({ service: wrapper, auth: { resolveSession: async () => alice } });
+      await post(async () => {
+        if (through === 'triggerProcessingForFile') await app.processing.triggerProcessingForFile(source.fileId, alice);
+        else await routes.triggerProcessing(new Request('https://files.example.test/process', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } }), source.fileId);
+      });
+      await settle();
+      expect(await rows('ocr-text')).toEqual([expect.objectContaining({ ...source, generationId: mark })]);
     });
   });
 

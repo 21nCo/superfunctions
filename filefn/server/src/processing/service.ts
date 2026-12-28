@@ -473,7 +473,8 @@ export async function triggerFileProcessing(
   const triggers = internalTriggers(service, 'triggerProcessing', force ? 'getWritableVersionForFile' : 'getReadableVersionForFile');
   if (triggers) return triggers.forFile(fileId, ctx, versionId, force, routeContext);
   // A wrapper may come here from a call that is bound already: what that one is authorized for stays.
-  const handoff: Handoff = { files: new Map(currentHandoff()?.handoff.files) };
+  const current = currentHandoff();
+  const handoff: Handoff = { files: new Map(current?.ended ? undefined : current?.handoff.files) };
   const { file, version } = await withHandoff(handoff, async () => force
     ? service.getWritableVersionForFile(fileId, routeContext ?? ctx, versionId)
     : service.getReadableVersionForFile(fileId, ctx, versionId));
@@ -2232,6 +2233,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (!current) return undefined;
     const { fileId, versionId } = input;
     const { handoff: { files, single, deferred }, ended } = current;
+    // The call is over, and FileFn has authorized the caller again since.
+    if (ended && own) return undefined;
     const refuse = (): never => {
       logger?.error('processing refused: ask FileFn for the file (canReadFile, canWriteFile or getFile) in the same request', { fileId });
       throw errors.processingNotAuthorized();
@@ -2250,9 +2253,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (found) {
       const same = exact
         ? exact.binding !== null && exact.binding !== 'unstored' && sameGeneration(found, exact.binding)
-        : mark !== undefined && matchesFileGeneration(mark, found.file.generationId);
+        // One version covers no other, unless FileFn has just authorized the caller for that one.
+        : (!version || own) && mark !== undefined && matchesFileGeneration(mark, found.file.generationId);
       if (same) return exact ? exact.binding : fileVersionGeneration(found.file, found.version);
-    } else if (version?.binding === 'unstored' || (!exact && mark === null && (await isStoredUnmarked(fileId)))) {
+    } else if (version?.binding === 'unstored' || (!version && mark === null && (await isStoredUnmarked(fileId)))) {
       return 'unstored';
     }
     return deferred || ended ? refuse() : null;
