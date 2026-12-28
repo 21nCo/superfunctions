@@ -72,7 +72,9 @@ export function readDependencies(manifest: Partial<Record<DependencySection, unk
     for (const [name, spec] of Object.entries(declarations)) {
       if (typeof spec !== 'string') continue;
       const source = classifySpec(spec);
-      if (source.kind === 'catalog') source.resolvedSpec = resolveCatalogSpec(catalogs, source.catalog, name);
+      if (source.kind === 'catalog') {
+        source.resolvedSpec = resolveCatalogSpec(catalogs, source.catalog, name, source.spec === 'catalog:');
+      }
       dependencies.push({ name, section, source });
     }
   }
