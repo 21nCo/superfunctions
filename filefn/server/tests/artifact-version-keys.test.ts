@@ -891,6 +891,21 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
     expect(seen).toEqual([]);
   });
 
+  it('checks and runs a queued job for the marks it was delivered with', async () => {
+    const { app, host, seen, rows } = overtaken();
+    const source = await app.source(alice, 'src/one.txt');
+    const job = await app.enqueue(alice, source) as { generation: { file: string | null; version: string | null } };
+    await app.deleteFile(alice, source);
+    expect(await app.source(bob, 'src/one.txt')).toEqual(source);
+    const mark = await markOf(app.database, source.versionId);
+    const run = host.processJob(job, { attempts: 1, finalAttempt: true });
+    Object.assign(job.generation, { file: mark, version: mark });
+    expect(await run).toEqual({ status: 'dropped', reason: 'version-deleted' });
+    expect(await rows('ocr-text')).toEqual([]);
+    expect(app.generated()).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
   it('reports nothing for a queued job whose first read of the version fails on its last delivery', async () => {
     const { app, host, seen } = overtaken();
     const job = await app.enqueue(alice, await app.source(alice, 'src/one.txt'));
@@ -1461,6 +1476,36 @@ describe('runs that a delete, an import or an upgrade overtakes', () => {
       await triggerStoredProcessing(wrapper as unknown as ProcessingService, input(source), alice, { file: mark, version: mark });
       await settle();
       expect((await rows('ocr-text')).map((row) => row.versionId)).toEqual([source.versionId]);
+    });
+
+    it.each(['triggerProcessing', 'triggerProcessing with a queue', 'deferProcessing', 'runProcessing'])('takes an input that answers through getters of a class in %s', async (through) => {
+      const queued = through === 'triggerProcessing with a queue';
+      const { app, inner, settle, rows } = wrappedService('passes both arguments on', queued);
+      const source = await app.source(alice, 'src/one.txt');
+      const values = input(source);
+      class HostInput {
+        get fileId() { return values.fileId; }
+        get versionId() { return values.versionId; }
+        get storageKey() { return values.storageKey; }
+        get mimeType() { return values.mimeType; }
+        get size() { return values.size; }
+        get fileName() { return values.fileName; }
+      }
+      const given = new HostInput();
+      if (through === 'runProcessing') await inner.runProcessing(given, alice);
+      else if (through === 'deferProcessing') {
+        const mark = await markOf(app.database, source.versionId);
+        let start: ReturnType<typeof deferProcessing> | undefined;
+        const wrapper = { triggerProcessing: async (_input: unknown, ctx: Caller) => {
+          start = deferProcessing(inner, given, ctx);
+          return { enqueued: false };
+        } };
+        await triggerStoredProcessing(wrapper as unknown as ProcessingService, values, alice, { file: mark, version: mark });
+        await start!();
+      } else await inner.triggerProcessing(given, alice);
+      if (queued) expect(app.jobs).toEqual([expect.objectContaining({ ...values, idempotencyKey: expect.stringContaining(source.versionId) })]);
+      await settle();
+      expect(await rows('ocr-text')).toEqual([expect.objectContaining(source)]);
     });
 
     it.each(['triggerProcessing', 'runProcessing'] as const)('checks and runs %s for one reading of the input', async (method) => {

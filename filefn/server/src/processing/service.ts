@@ -407,6 +407,16 @@ function internalTriggers<Name extends keyof TriggerMethods>(service: Pick<Trigg
   return triggers && names.every((name) => service[name] === (triggers.methods as Pick<TriggerMethods, Name>)[name]) ? triggers : undefined;
 }
 
+/** One reading of a host's input, whose fields may be getters of a class. */
+function readInput<Input extends ProcessorInput>(input: Input): Input {
+  const { fileId, versionId, storageKey, mimeType, size, fileName, tenantId, metadata } = input;
+  return { ...input, fileId, versionId, storageKey, mimeType, size, fileName, tenantId, metadata };
+}
+
+function readOptions({ force, owner }: { force?: boolean; owner?: ArtifactOwner }) {
+  return { force, owner: owner && { ownerId: owner.ownerId, tenantId: owner.tenantId } };
+}
+
 /** The hand-off of a run already bound to one version. */
 function boundHandoff({ fileId, versionId }: { fileId: string; versionId: string }, binding: RunBinding): Handoff {
   const mark = binding && binding !== 'unstored' ? binding.file : undefined;
@@ -446,7 +456,7 @@ export function deferProcessing(
   const current = currentHandoff(input);
   if (!current || current.ended || current.handoff.ended) throw errors.processingNotAuthorized();
   const files = new Map(current.handoff.files);
-  const run = { ...input, ...(input.owner && { owner: { ...input.owner } }) };
+  const run = { ...readInput(input), ...readOptions(input) };
   const caller = { ...ctx };
   // Looked up now: a version stored now and gone later was deleted, one never stored is the host's own.
   const stored = files.has(run.fileId) || (storedTriggers.get(service)?.isStored(run.versionId).catch(() => true) ?? true);
@@ -732,7 +742,9 @@ function parseProcessingJob(body: unknown): Omit<ProcessingJob, 'idempotencyKey'
   if (!isJobField(job.fileId) || !isJobField(job.versionId)) {
     return null;
   }
-  const generation = job.generation as Partial<VersionGeneration> | undefined;
+  const marks = job.generation as Partial<VersionGeneration> | undefined;
+  // Copied, so the check and the run use the marks as delivered.
+  const generation = marks && { file: marks.file, version: marks.version };
   if (job.generation !== undefined && (!generation ||
     (generation.file !== null && !isJobField(generation.file)) ||
     (generation.version !== null && !isJobField(generation.version)))) {
@@ -2475,7 +2487,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     async triggerProcessing(input: ProcessingTriggerInput, ctx: FileProviderContext) {
       if (!enabled || processors.length === 0) return { enqueued: false };
       // What is checked here is what runs later, whatever the host changes in its input meanwhile.
-      const given = { ...input, ...(input.owner && { owner: { ...input.owner } }) };
+      const given = { ...readInput(input), ...readOptions(input) };
       let binding = await handedOff(given, { passed: input });
       if (binding === undefined) {
         // Read before anything is deferred, so the run never binds to a file imported meanwhile.
@@ -2499,9 +2511,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       ctx: FileProviderContext,
       options: { force?: boolean; owner?: ArtifactOwner } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
-      const given = { ...input };
-      const { force, owner } = options;
-      const givenOptions = { force, owner: owner && { ...owner } };
+      const given = readInput(input);
+      const givenOptions = readOptions(options);
       const managed = await handedOff(given, { passed: input });
       const handoff = currentHandoff(input)?.handoff;
       const { artifactsCreated, errors, dropped } = await withoutHandoff(() =>
