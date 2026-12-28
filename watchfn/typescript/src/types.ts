@@ -122,6 +122,8 @@ export interface StorageAdapter {
   readonly kind: string;
   /** Whether writes outlive the process. The memory adapter is not durable. */
   readonly durable: boolean;
+  /** Set only if writing an ID already in storage rejects the whole batch without replacing the stored event. */
+  readonly rejectsDuplicateIds?: true;
   /** Prepares the adapter. Called by `start()`; must be safe to call again after `close()`. */
   open?(): Promise<void>;
   /** Releases only what `open()` acquired. Never closes a connection the caller passed in. */
