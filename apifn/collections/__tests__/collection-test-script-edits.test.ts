@@ -172,6 +172,31 @@ it("validates arguments for cookie clearing and serialization", async () => {
   expect(toJSON.mock.calls).toEqual([[], []]);
 });
 
+it("rejects an empty cookie deletion URL and accepts scoped and unscoped deletion", async () => {
+  const options = fixture(`
+    const url = new URL(req.url);
+    const otherUrl = "https://example.test/";
+    let refusal;
+    try { cookies.delete("test-item", ""); } catch (error) { refusal = error; }
+    expect(refusal?.name).to.equal("TypeError");
+    expect(cookies.get("test-item", url)).to.equal("local");
+    expect(cookies.get("test-item", otherUrl)).to.equal("remote");
+    cookies.delete("test-item", url);
+    expect(cookies.get("test-item", url)).to.equal(undefined);
+    expect(cookies.get("test-item", otherUrl)).to.equal("remote");
+    cookies.delete("test-item");
+  `);
+  options.cookies.set("test-item", "local", options.req.url);
+  options.cookies.set("test-item", "remote", "https://example.test/");
+  const deleteCookie = vi.spyOn(options.cookies, "delete");
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({});
+  expect(options.assertionResults).toHaveLength(5);
+  expect(options.assertionResults.every(({ passed }) => passed)).toBe(true);
+  expect(deleteCookie.mock.calls).toEqual([["test-item", new URL(options.req.url)], ["test-item"]]);
+  expect(options.cookies.get("test-item")).toBeUndefined();
+});
+
 it.each([
   ["requests", 'cookies.set("test-loop", text + index)', "Cookie requests exceeds the 10 MiB script transport limit"],
   ["replies", 'cookies.get("test-large")', "Cookie replies exceed the script transport limit"],
