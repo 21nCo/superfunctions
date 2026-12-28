@@ -612,26 +612,27 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   const restoreRadio = (focus: UIFnItemFocus | undefined) => {
     // The framework can render after update() returns. Restore only if no later keyboard move took over.
     if (focus) queueMicrotask(() => {
-      if (radioFocus === focus && reached(focus.key)) focus.restore();
+      if (radioFocus !== focus) return;
+      if (reached(focus.key)) focus.restore();
+      else radioFocus = undefined;
     });
   };
-  // A keyed renderer can replace the button without publishing new selection inputs.
-  const radioRef = (element: unknown) => { if (element) restoreRadio(radioFocus); };
+  const focusFor = (key: string | null) => radioFocus?.key === key ? radioFocus : undefined;
 
   // Capture focus before publishing a supplied value, since subscribers can replace the focused radio.
   const settleSelection = (selectedKeys: readonly string[], sequence: number, keepOlder: boolean) => {
-    // Only a matching older request can explain a different unsequenced answer.
-    const key = selectedKeys[0]!;
+    // An unsequenced answer acknowledges the first outstanding request for that value.
     const state = getQueuedState();
-    const older = keepOlder && key !== state.requestedValue ? arrowRequests.indexOf(key) : -1;
-    if (older < 0) arrowRequests = [];
-    else arrowRequests.splice(older, 1);
+    const index = keepOlder ? arrowRequests.indexOf(selectedKeys[0]!) : -1;
+    const pending = index >= 0 && index < arrowRequests.length - 1;
+    if (pending) arrowRequests.splice(index, 1);
+    else arrowRequests = [];
     return {
       selectedKeys,
       lastErrorCode: null,
       lastError: null,
-      requestedValue: older < 0 ? undefined : state.requestedValue,
-      settledSequence: older < 0 ? sequence : state.settledSequence,
+      requestedValue: pending ? state.requestedValue : undefined,
+      settledSequence: pending ? state.settledSequence : sequence,
     };
   };
 
@@ -1348,7 +1349,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       role: part === 'itemControl' ? (config.itemRole === 'checkbox' ? 'checkbox' : 'radio') : config.itemRole,
       tabIndex: !listOptions && state.focusedItem === key ? 0 : -1,
       disabled: state.disabled || itemDisabled,
-      ref: key === radioFocus?.key ? radioRef : undefined,
+      // Both detachment and attachment can happen without new selection inputs.
+      ref: config.itemRole === 'radio' ? () => restoreRadio(focusFor(key)) : undefined,
       aria: {
         selected: config.selectionAria === 'selected' ? selected : undefined,
         checked: config.selectionAria === 'checked'
@@ -1358,7 +1360,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || itemDisabled,
       },
       on: {
-        blur: config.itemRole === 'radio' ? (event) => radioFocus?.blurred(event) : undefined,
+        blur: config.itemRole === 'radio' ? (event) => focusFor(key)?.blurred(event) : undefined,
         click: (event) => {
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input

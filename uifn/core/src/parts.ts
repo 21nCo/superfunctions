@@ -87,6 +87,8 @@ export interface UIFnPartEvent<TCurrentTarget = unknown> {
   /** AltGr is held. Some browsers report it as Control and Alt as well, for a real Control and Alt press too. */
   readonly altGraph?: boolean;
   readonly relatedTarget?: unknown;
+  /** The adapter knows this blur is a focus departure rather than an unmount. */
+  readonly focusDeparture?: boolean;
   readonly currentTarget?: TCurrentTarget | null;
   readonly isComposing?: boolean;
   /** The legacy key code; 229 marks a key the IME is handling. */

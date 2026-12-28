@@ -74,23 +74,23 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
     focus(id: string, key: string): UIFnItemFocus {
       let item = find(id, key);
       const taken = () => root?.activeElement === undefined || root.activeElement === item;
-      const replaced = () => item?.isConnected === false
-        && (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body);
+      const onBody = () => !ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body;
       item?.focus?.();
       // With no DOM focus to read, the headless request still owns its logical focus.
-      const owned = () => taken() || replaced();
+      const owned = () => taken() || (item?.isConnected === false && onBody());
       return {
         key,
         owned,
         blurred(event) {
           // Removing the item can fire blur before the node disconnects. Check after the DOM update to distinguish that
           // from an ordinary blur that leaves the original item in the group.
-          if (event?.relatedTarget || item?.isConnected === false) item = undefined;
+          if (event?.focusDeparture || event?.relatedTarget || item?.isConnected === false) item = undefined;
           else queueMicrotask(() => { if (!owned()) item = undefined; });
         },
         restore() {
-          if (replaced()) {
-            item = find(id, key) ?? item;
+          if (item?.isConnected === false) {
+            // A missing replacement ends ownership when this render finishes.
+            item = onBody() ? find(id, key) : undefined;
             item?.focus?.();
           }
           return taken();
