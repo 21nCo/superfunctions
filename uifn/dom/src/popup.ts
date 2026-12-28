@@ -1,4 +1,5 @@
 import type { UIFnController } from '@uifn/core';
+import modalPopups from './modal';
 import type { UIFnDomPlatform } from './platform';
 import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import {
@@ -89,6 +90,7 @@ export function createUIFnPopupDomBinding(
   scope.assertAlive('create popup DOM binding');
   let destroyed = false;
   let open = false;
+  let releasePopup: () => void = () => undefined;
   let positioner: UIFnPositioner | null = null;
   let portal: UIFnPortalHandle | null = null;
   let cancelDeferredStart: () => void = () => undefined;
@@ -183,6 +185,7 @@ export function createUIFnPopupDomBinding(
     revealPending = true;
     cancelDeferredStart();
     const floatingNode = floating();
+    releasePopup = modalPopups.mount(scope, trigger() ?? reference(), floatingNode);
     if (floatingNode) delete floatingNode.dataset.uifnPositioned;
     // Frameworks publish controller state before committing `hidden=false`.
     // Defer one task so Floating UI measures the visible, portalled surface.
@@ -232,6 +235,7 @@ export function createUIFnPopupDomBinding(
     ) {
       trigger()?.focus({ preventScroll: true });
     }
+    releasePopup();
   };
 
   const sync = () => {
@@ -279,6 +283,7 @@ export function createUIFnPopupDomBinding(
     sync();
   } catch (error) {
     unsubscribe();
+    releasePopup();
     releaseKeyDown();
     positioner?.destroy();
     portal?.destroy();

@@ -4,6 +4,7 @@ import type {
   NavigationMenuController,
   UIFnChangeMeta,
 } from '@uifn/core';
+import modalPopups from './modal';
 import type { UIFnDomPlatform } from './platform';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnFocusScopeHandle } from './focus-scope';
@@ -137,6 +138,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   const submenus = [...(options.submenus ?? [])];
   let destroyed = false;
   let open = false;
+  let releasePopup: () => void = () => undefined;
   let rootFocus: UIFnFocusScopeHandle | null = null;
   let rootPositioner: UIFnPositioner | null = null;
   let rootPresence: UIFnPresence | null = null;
@@ -256,6 +258,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   if (managesContextViewport) rootContent.setAttribute(scrollAttribute, '');
 
   const openRootResources = () => {
+    releasePopup = modalPopups.mount(scope, trigger(), positioner());
     portal?.refreshContext();
     if (!rootFocus) {
       rootFocus = platform.focusScopes.register({
@@ -272,6 +275,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     rootPositioner?.start();
   };
   const closeRootResources = () => {
+    releasePopup();
     submenuFocus.forEach((focus) => focus.destroy()); submenuFocus.clear();
     submenuPositioners.forEach((value) => value.stop());
     rootPositioner?.stop(); rootFocus?.destroy(); rootFocus = null;

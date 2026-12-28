@@ -8,7 +8,7 @@ import type { UIFnController } from '@uifn/core/controller';
 import type { UIFnPartProps } from '@uifn/core/parts';
 import type { UIFnFocusScopeHandle } from './focus-scope';
 import type { UIFnDismissableLayerHandle } from './layers';
-import type { UIFnModalHandle } from './modal';
+import modalPopups, { type UIFnModalHandle } from './modal';
 import type { UIFnDomPlatform } from './platform';
 import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
@@ -71,16 +71,18 @@ function partTarget(
 ): HTMLElement | null {
   const explicit = resolve(configured);
   if (explicit) return explicit;
+  const tree = content.getRootNode();
+  const root = 'getElementById' in tree ? tree as Document | ShadowRoot : content.ownerDocument;
   if (state.initialFocusId) {
-    const byId = content.ownerDocument.getElementById(state.initialFocusId);
+    const byId = root.getElementById(state.initialFocusId);
     if (byId instanceof HTMLElement) return byId;
   }
   if (state.policy.initialFocus === 'cancel') {
-    return content.ownerDocument.getElementById(state.ids.cancelId) as HTMLElement | null;
+    return root.getElementById(state.ids.cancelId) as HTMLElement | null;
   }
   if (state.policy.initialFocus === 'next') {
     return content.querySelector<HTMLElement>('[data-uifn-part="next"]')
-      ?? content.ownerDocument.getElementById(`${state.ids.contentId}-next`) as HTMLElement | null;
+      ?? root.getElementById(`${state.ids.contentId}-next`) as HTMLElement | null;
   }
   if (state.policy.initialFocus === 'content') return content;
   return null;
@@ -135,6 +137,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
   let positioner: UIFnPositioner | null = null;
   let presence: UIFnPresence | null = null;
   let cancelDelay: () => void = () => undefined;
+  let releasePopups: () => void = () => undefined;
   let releaseParentBranch: () => void = () => undefined;
   const branchSet = new Set<Element>(options.branches ?? []);
   const dynamicBranchReleases = new Map<Element, Array<() => void>>();
@@ -198,6 +201,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
   if (triggerElement) layer.addBranch(triggerElement);
 
   const portalNode = options.portalNode ?? floating();
+  const parent = options.parent;
   if (portalNode && policy.portal && !options.portalManagedExternally) {
     portal = createUIFnPortal(scope, {
       id: state().ids.portalId,
@@ -205,21 +209,11 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       target: options.portalTarget,
       environment: options.portalEnvironment,
       disabled: options.portalDisabled,
-      registerBranch(element) {
-        releaseParentBranch();
-        const releases = [options.parent?.addBranch(element) ?? (() => undefined)];
-        const root = element.getRootNode();
-        if (root instanceof ShadowRoot) releases.push(options.parent?.addBranch(root.host) ?? (() => undefined));
-        releaseParentBranch = () => releases.forEach((release) => release());
-        return () => {
-          releaseParentBranch();
-          releaseParentBranch = () => undefined;
-        };
-      },
+      registerBranch: parent ? (element) => parent.addBranch(element) : undefined,
     });
-  } else if (options.parent) {
+  } else if (parent) {
     const branch = elementNode(portalNode) ?? content();
-    if (branch) releaseParentBranch = options.parent.addBranch(branch);
+    if (branch) releaseParentBranch = parent.addBranch(branch);
   }
 
   const contentElement = content();
@@ -267,6 +261,9 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     if (options.validateAccessibleName !== false) {
       assertUIFnOverlayAccessibleName(current.policy, accessibleNameEvidence(node));
     }
+    if (!current.modal && !parent) {
+      releasePopups = modalPopups.mount(scope, trigger(), elementNode(portalNode) ?? node);
+    }
     if (!focusScope && (current.trapFocus || current.policy.restoreFocus || current.policy.initialFocus !== 'none')) {
       focusScope = platform.focusScopes.register({
         id: `${current.ids.rootId}-focus`,
@@ -285,13 +282,20 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       });
     }
     if (!modal && current.modal) {
+      const wrapper = elementNode(portalNode);
       modal = platform.modals.acquire({
         id: `${current.ids.rootId}-modal`,
-        content: node,
+        // The backdrop and positioner are part of the modal too.
+        content: wrapper?.contains(node) ? wrapper as HTMLElement : node,
         branches: [...branchSet],
         isolate: current.policy.isolateBackground,
         disableOutsidePointerEvents: current.policy.preventOutsideInteraction || current.modal,
         lockScroll: current.scrollLock,
+      });
+      releasePopups = modalPopups.watch(scope, node, (element) => {
+        const releaseLayer = layer.addBranch(element);
+        const releaseFocus = focusScope?.addBranch(element as HTMLElement);
+        return () => { releaseLayer(); releaseFocus?.(); };
       });
     }
     positioner?.start();
@@ -299,6 +303,8 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
 
   const closeResources = () => {
     positioner?.stop();
+    releasePopups();
+    releasePopups = () => undefined;
     modal?.destroy();
     modal = null;
     focusScope?.destroy();
@@ -343,6 +349,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     sync();
   } catch (error) {
     unsubscribe();
+    closeResources();
     releaseParentBranch();
     positioner?.destroy();
     presence?.destroy();

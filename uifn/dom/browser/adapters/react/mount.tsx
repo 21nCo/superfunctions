@@ -8,11 +8,13 @@ import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
+import { ModalBackgroundScenario } from './ModalBackgroundScenario';
 import { PORTAL_SCENARIOS } from '../portal-containers';
 import { PortalContainersScenario } from './PortalContainersScenario';
 
 const scenarios: Record<string, React.ComponentType> = {
   'long-popups': LongPopupsScenario,
+  'modal-background': ModalBackgroundScenario,
   'menu-select': MenuSelectScenario,
   tabs: TabsScenario,
   typeahead: TypeaheadScenario,

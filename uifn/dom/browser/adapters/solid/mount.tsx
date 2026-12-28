@@ -7,6 +7,7 @@ import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
+import { ModalBackgroundScenario } from './ModalBackgroundScenario';
 import { PORTAL_SCENARIOS } from '../portal-containers';
 import { PortalContainersScenario } from './PortalContainersScenario';
 
@@ -14,6 +15,7 @@ import { PortalContainersScenario } from './PortalContainersScenario';
 const toolbarScenarios = Object.entries(TOOLBAR_SCENARIOS).filter(([, options]) => !options.polymorphic);
 const scenarios: Record<string, Component> = {
   'long-popups': LongPopupsScenario,
+  'modal-background': ModalBackgroundScenario,
   'menu-select': MenuSelectScenario,
   tabs: TabsScenario,
   typeahead: TypeaheadScenario,

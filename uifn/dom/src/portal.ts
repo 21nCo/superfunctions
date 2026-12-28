@@ -145,6 +145,28 @@ function warningEnvironment(scope: UIFnDomScope | null, environment?: UIFnPortal
   return environment?.mode !== undefined || environment?.warn !== undefined ? environment : scope?.environment;
 }
 
+const detachedRoots = new WeakMap<ShadowRoot, () => void>();
+
+// The stylesheet probe needs a connected tree to read computed styles. A
+// document observer must not keep an abandoned host or its environment alive.
+function whenConnected(root: ShadowRoot, check: () => void): void {
+  if (root.isConnected) return check();
+  const Observer = root.ownerDocument.defaultView?.MutationObserver;
+  if (!Observer || detachedRoots.has(root)) return;
+  detachedRoots.set(root, check);
+  const ref = new WeakRef(root);
+  const observer = new Observer(() => {
+    const target = ref.deref();
+    if (target && !target.isConnected) return;
+    observer.disconnect();
+    if (target) {
+      detachedRoots.get(target)?.();
+      detachedRoots.delete(target);
+    }
+  });
+  observer.observe(root.ownerDocument, { childList: true, subtree: true });
+}
+
 const warnedTargets = new WeakMap<object, Set<string>>();
 
 /** Bindings remount portals often, so each environment reports a given problem once. */
@@ -184,12 +206,14 @@ export function resolveUIFnPortalTarget(
   const scope = isDomScope(scopeOrRoot) ? scopeOrRoot : null;
   const root = scope?.root ?? scopeOrRoot as UIFnDomRoot;
   const resolved = findPortalTarget(scope, root, target, environment);
-  // Production bundlers can drop the diagnostic chunk, and other builds only load it for development environments.
-  if (!(import.meta as { env?: { PROD?: boolean } }).env?.PROD && resolved?.nodeType === 11) {
+  // Only development environments load the diagnostic chunk.
+  if (resolved?.nodeType === 11) {
     const channel = warningEnvironment(scope, environment);
     if (channel?.mode === 'development' && channel.warn) {
       void import('./portal-stylesheet').then(
-        ({ checkShadowRoot }) => checkShadowRoot(resolved as ShadowRoot, (warning) => channel.warn?.(warning)),
+        ({ checkShadowRoot }) => whenConnected(resolved as ShadowRoot, () => {
+          checkShadowRoot(resolved as ShadowRoot, (warning) => channel.warn?.(warning));
+        }),
         () => undefined,
       );
     }

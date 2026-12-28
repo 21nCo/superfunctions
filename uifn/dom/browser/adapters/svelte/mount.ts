@@ -11,6 +11,7 @@ import TextValueScenario from './TextValueScenario.svelte';
 import TypeaheadScenario from './TypeaheadScenario.svelte';
 import ToolbarScenario from './ToolbarScenario.svelte';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
+import ModalBackgroundScenario from './ModalBackgroundScenario.svelte';
 import { PORTAL_SCENARIOS } from '../portal-containers';
 import PortalContainersScenario from './PortalContainersScenario.svelte';
 
@@ -18,6 +19,7 @@ const scenarios: Record<string, Component> = {
   'composed-menu': ComposedMenuScenario,
   'form-controls': FormControlsScenario,
   'long-popups': LongPopupsScenario,
+  'modal-background': ModalBackgroundScenario,
   'menu-filter': MenuFilterScenario,
   'menu-select': MenuSelectScenario,
   'menubar-control': MenubarControlScenario,
