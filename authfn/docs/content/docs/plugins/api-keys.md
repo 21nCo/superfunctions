@@ -563,7 +563,7 @@ The delay was artificial, on a database in memory with one run each; no networke
 
 BillFn decides every period and every limit when it is asked. AuthFn calculates no date and remembers no limit, no period and no "this key has no quota" from one check to the next, also not with the [verification cache](#verification-cache).
 
-- **A limit that refills each month** has its whole room again from the first moment of the new month, in UTC and by BillFn's clock. Nothing has to run for it.
+- **A limit that refills each month** counts from 0 again from the first moment of the new month, in UTC and by BillFn's clock. Nothing has to run for it.
 - **A request that is still held when the month ends** takes room in the new month until it is settled. Committed, it counts in the new month. When its hold expires, it counts in neither.
 - **A changed entitlement** (another plan, a new or a revoked grant) counts from the first check after BillFn stored it. A check that runs at that moment can still get the old answer. How soon a change at a payment provider is stored is up to BillFn and its webhooks. A change of the plans in your catalog reaches an entitlement that BillFn stored for a paid plan when BillFn recomputes it (`recomputeEntitlements`).
 - **A request that was admitted before the change** keeps its hold and can still be committed, also when the account has no quota any more. Usage can then be above a limit that was lowered.
@@ -586,7 +586,7 @@ Both answer with `{ quota }` as `data`. For a key that has a `resource` they ask
 | --- | --- |
 | `{ state: 'limited', limit, used, reserved, remaining, refillsAt? }` | The key has a limit. |
 | `{ state: 'unlimited', used, reserved, refillsAt? }` | The plan sets no limit; BillFn still counts. |
-| `{ state: 'not_entitled' }` | The key needs a quota and there is none to use: no billing account, no active entitlement, or a plan without this limit. Its requests are refused. |
+| `{ state: 'not_entitled' }` | The key needs a quota and there is none to use: no billing account, no active entitlement, or a plan without this limit. Its requests are refused. A resource that no plan and no entitlement lists is an error instead. |
 | `{ state: 'not_configured' }` | Your `resource` function returned null: the key has no quota, and none of its requests is refused for one. |
 
 - **`used`** is what was counted in the current period, or in total for a limit that never refills. **`reserved`** is held by requests that are not settled yet. **`remaining`** is what is left of `limit` after both, in whole units and never below 0. Whatever the limit, BillFn grants no reservation that takes usage and holds together above 2,147,483,647 units.
