@@ -644,6 +644,24 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       ? { focusedItem: key, highlightedItem: key }
       : {};
   };
+  const trackRadioFocus = (key: string, id: string, event: UIFnPartEvent | undefined) => {
+    const state = getQueuedState();
+    if (!event?.currentTarget || state.disabled || !enabledKeys().includes(key)) return;
+    radioFocus = getUIFnItemTargets(event).track(id, key);
+    if (state.focusedItem !== key) patch({ focusedItem: key, highlightedItem: key });
+  };
+  const releaseRadioFocus = (key: string | null, event: UIFnPartEvent | undefined) => {
+    const focus = focusFor(key);
+    if (!focus) return;
+    focus.blurred(event);
+    // Give focus a chance to arrive at a sibling or a replacement before changing the Tab stop.
+    queueMicrotask(() => {
+      if (torndown || radioFocus !== focus || focus.owned()) return;
+      radioFocus = undefined;
+      const stop = checkedStop(getQueuedState().selectedKeys);
+      if (stop.focusedItem !== undefined) patch(stop);
+    });
+  };
 
   const syncSelection = (value: UIFnSelectionValue, syncSequence?: number) => {
     const state = getState();
@@ -1370,7 +1388,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || itemDisabled,
       },
       on: {
-        blur: config.itemRole === 'radio' ? (event) => focusFor(key)?.blurred(event) : undefined,
+        focus: config.itemRole === 'radio' && key ? (event) => trackRadioFocus(key, itemId, event) : undefined,
+        blur: config.itemRole === 'radio' ? (event) => releaseRadioFocus(key, event) : undefined,
         click: (event) => {
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input

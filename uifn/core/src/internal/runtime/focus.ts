@@ -25,7 +25,7 @@ export interface UIFnItemFocus {
   restore(): boolean;
 }
 
-interface UIFnFocusableCurrentTarget {
+interface UIFnFocusableCurrentTarget extends UIFnFocusableTarget {
   ownerDocument?: UIFnFocusableRoot & {
     readonly body?: unknown;
     defaultView?: {
@@ -64,38 +64,44 @@ export function getUIFnItemTargets(event: UIFnPartEvent | undefined) {
   const find = (id: string, key: string): UIFnFocusableTarget | undefined =>
     query('[data-value]').find((item) => item.id === id && item.getAttribute?.('data-value') === key)
       ?? root?.getElementById?.(id) ?? ownerDocument?.getElementById?.(id) ?? undefined;
+  const track = (id: string, key: string, item: UIFnFocusableTarget | undefined): UIFnItemFocus => {
+    const taken = () => root?.activeElement === undefined || root.activeElement === item;
+    const onBody = () => !ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body;
+    // With no DOM focus to read, the headless request still owns its logical focus.
+    const owned = () => taken() || (item?.isConnected === false && onBody());
+    return {
+      key,
+      owned,
+      blurred(event) {
+        // Removing the item can fire blur before the node disconnects. Check after the DOM update to distinguish that
+        // from an ordinary blur that leaves the original item in the group.
+        if (event?.focusDeparture || event?.relatedTarget || item?.isConnected === false) item = undefined;
+        else queueMicrotask(() => { if (!owned()) item = undefined; });
+      },
+      restore() {
+        if (item?.isConnected === false) {
+          // A missing replacement ends ownership when this render finishes.
+          item = onBody() ? find(id, key) : undefined;
+          item?.focus?.();
+        }
+        return taken();
+      },
+    };
+  };
   return {
     /** The ids of natively disabled controls are read once, so a list without any looks up no item. */
     nativeDisabled(): (id: string, key: string) => boolean {
       const disabled = query(':disabled');
       return (id, key) => disabled.some((item) => item.id === id) && find(id, key)?.matches?.(':disabled') === true;
     },
+    track(id: string, key: string): UIFnItemFocus {
+      return track(id, key, event?.currentTarget as UIFnFocusableCurrentTarget | undefined);
+    },
     /** Moves native focus to the item part with this id and key. */
     focus(id: string, key: string): UIFnItemFocus {
-      let item = find(id, key);
-      const taken = () => root?.activeElement === undefined || root.activeElement === item;
-      const onBody = () => !ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body;
+      const item = find(id, key);
       item?.focus?.();
-      // With no DOM focus to read, the headless request still owns its logical focus.
-      const owned = () => taken() || (item?.isConnected === false && onBody());
-      return {
-        key,
-        owned,
-        blurred(event) {
-          // Removing the item can fire blur before the node disconnects. Check after the DOM update to distinguish that
-          // from an ordinary blur that leaves the original item in the group.
-          if (event?.focusDeparture || event?.relatedTarget || item?.isConnected === false) item = undefined;
-          else queueMicrotask(() => { if (!owned()) item = undefined; });
-        },
-        restore() {
-          if (item?.isConnected === false) {
-            // A missing replacement ends ownership when this render finishes.
-            item = onBody() ? find(id, key) : undefined;
-            item?.focus?.();
-          }
-          return taken();
-        },
-      };
+      return track(id, key, item);
     },
   };
 }

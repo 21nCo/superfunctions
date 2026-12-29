@@ -408,6 +408,33 @@ it('settles a different controlled value after focus left the radio group', () =
   controller.destroy();
 });
 
+it.each(['Tab entry', 'arrow movement'])('keeps the reached radio as the Tab stop until departure after %s', async (entry) => {
+  const dom = new JSDOM('<button>Apple</button><button>Banana</button><button>Outside</button>');
+  const { controller, item, press } = setup('RadioGroup', { value: 'apple' });
+  const [apple, banana, outside] = Array.from(dom.window.document.querySelectorAll('button'));
+  try {
+    for (const [key, button] of [['apple', apple!], ['banana', banana!]] as const) {
+      button.id = item(key).id!;
+      button.dataset.value = key;
+      button.addEventListener('focus', (event) => item(key).on?.focus?.(event));
+      button.addEventListener('blur', (event) => item(key).on?.blur?.(event));
+    }
+    apple!.focus();
+    if (entry === 'arrow movement') press('ArrowDown', { currentTarget: apple });
+    controller.update({ value: 'date' });
+    expect(item(entry === 'Tab entry' ? 'apple' : 'banana').tabIndex).toBe(0);
+    expect(item('date').tabIndex).toBe(-1);
+
+    outside!.focus();
+    await Promise.resolve();
+    expect(item('date').tabIndex).toBe(0);
+    expect(dom.window.document.activeElement).toBe(outside);
+  } finally {
+    controller.destroy();
+    dom.window.close();
+  }
+});
+
 it('settles an unrelated value after a single arrow request while focus remains in the group', () => {
   const onValueChange = vi.fn();
   const { controller, press } = setup('RadioGroup', { value: 'apple', onValueChange });
