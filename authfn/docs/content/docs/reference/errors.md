@@ -47,7 +47,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_PLACEMENT_CONTEXT_INVALID` | 401 | no | A signed placement-bound auth context failed signature, audience, issuer, or expiry verification. |
 | `AUTHFN_DELIVERY_FAILED` | 502 | yes | OTP/email delivery provider returned an error. |
 | `AUTHFN_PLUGIN_ABORTED` | 400 | no | A `before*` hook threw `AuthFnPluginAbortedError` to reject the operation. `details.reason`. |
-| `AUTHFN_CONFLICT` | 409 | no | Duplicate primary email, duplicate OAuth identity, etc. |
+| `AUTHFN_CONFLICT` | 409 | no | Duplicate primary email, duplicate OAuth identity, a repeated [operation key](../recipes/canonical-gateway-multi-region#usage-of-a-quota) at a gateway protected route, etc. |
 | `AUTHFN_NOT_FOUND` | 404 | no | Resource doesn't exist (e.g., revoke a non-existent session). |
 | `AUTHFN_NOT_IMPLEMENTED` | 501 | no | Plugin or runtime feature not implemented in this build. |
 | `AUTHFN_CONFIG_INVALID` | 500 | no | Programmer error — plugin or kernel config is invalid. |

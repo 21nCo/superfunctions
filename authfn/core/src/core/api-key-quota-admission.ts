@@ -137,7 +137,7 @@ export async function resolveApiKeyQuota(options: ApiKeyQuotaOptions, key: Verif
 export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions): ApiKeyAdmission {
   const { ask, units, holdSeconds, ...rules } = readOptions(options, 'reserveUsage', 'commitUsage', 'releaseUsage');
   const admit: ApiKeyAdmission = async ({ key, root, operation }) => {
-    const start = performance.now();
+    const deadline = performance.now() + AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS;
     const check = { key: copyKey(key), root: { keyId: root.keyId, rootScope: { ...root.rootScope } } };
     const payer = await findPayer(rules, check.key);
     if (!payer) return Object.assign({ code: 'admitted' as const }, { [FOR_TENANT]: true });
@@ -147,7 +147,7 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     if (!Number.isInteger(amount) || (amount as number) < 1 || (amount as number) > MAX_UNITS) {
       throw new TypeError('The units of an API key request must be a whole number from 1 to 2^31 - 1');
     }
-    assertInTime(start);
+    assertInTime(deadline);
     // Taken before the call, so that BillFn's own expiry is not earlier on the same clock.
     const expiresAt = new Date(Date.now() + holdSeconds * 1_000).toISOString();
     const { state, repeated, reservationId } = readReply(await ask.reserveUsage({
@@ -166,11 +166,10 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
     if (operation !== undefined && (state === 'active' || state === 'committed')) return { code: 'operation_repeated', state };
     throw new Error('The reservation ended during the check');
   };
-  const settle: ApiKeyAdmission['settle'] = async (action, key, reservationId) => {
-    const start = performance.now();
+  const settle: ApiKeyAdmission['settle'] = async (action, key, reservationId, deadline) => {
     const payer = await findPayer(rules, copyKey(key));
     if (!payer) return 'not_found';
-    assertInTime(start);
+    assertInTime(deadline);
     try {
       const answer: unknown = await ask[action === 'commit' ? 'commitUsage' : 'releaseUsage'](reservationId, payer);
       if (answer !== undefined) throw new TypeError('Unknown settlement');
@@ -187,9 +186,13 @@ export function createApiKeyQuotaAdmission(options: ApiKeyQuotaAdmissionOptions)
   return Object.assign(admit, { settle });
 }
 
-/** Before BillFn is asked: a check or settlement that has failed for its time by now must not hold, count or free units. */
-function assertInTime(start: number): void {
-  if (performance.now() - start >= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('The check took too long');
+/**
+ * Before BillFn is asked: a check or settlement that has failed for its time by now must not hold, count or free units.
+ * A step of the host that did not pass the deadline on fails too.
+ */
+function assertInTime(deadline: number): void {
+  if (typeof deadline !== 'number') throw new TypeError('Settling needs its deadline');
+  if (!(performance.now() < deadline)) throw new Error('The check took too long');
 }
 
 const STATES = ['active', 'committed', 'released', 'expired', 'denied'] as const;

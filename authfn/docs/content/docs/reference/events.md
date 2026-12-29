@@ -64,6 +64,7 @@ type AuthFnEvent = {
 | `authfn.routing.directory_unavailable` | Placement storage failed closed. | rejected | `errorType` |
 | `authfn.routing.cell_unavailable` | Cell resolution or internal dispatch failed. | rejected / unknown | `regionId`, `epoch`, `errorType` |
 | `authfn.routing.backend_unavailable` | The backend of a protected route gave no usable response, or broke off inside it. | unknown | `backendId`, `errorType` |
+| `authfn.routing.outcome_failed` | The [`onOutcome`](../recipes/canonical-gateway-multi-region#the-outcome-of-a-request) step of a protected route failed or took longer than 3 seconds, such as when an API key's [usage could not be settled](../recipes/canonical-gateway-multi-region#usage-of-a-quota). The client's answer is not affected. | failed | `backendId`, `errorType` |
 | `authfn.placement_context.issued` | Trusted consumer code derived placement-bound auth context. | success | `epoch`, `audience`, `actorType`, hashed `subjectDigest` |
 | `authfn.placement_context.rejected` | Context derivation failed closed. | rejected | `errorType` |
 | `authfn.placement_context.verified` | A private-service assertion verified. | success | `epoch`, `audience`, hashed `subjectDigest` |
