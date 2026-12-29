@@ -421,6 +421,38 @@ describe('an outcome that is not known at once', () => {
     expect(seen).toEqual([[how === 'has failed' ? { type: 'failed' } : { type: 'answered', status: 200 }], [{ type: 'failed' }]]);
   });
 
+  it('does not count a call that a fetch of the host never started', async () => {
+    const { seen, calls, clients, sent } = await pending(1);
+    vi.stubGlobal('fetch', () => { throw new Error('no call'); });
+    const client = new AbortController();
+    const thrown: AuthFnGatewayOutcome[] = [];
+    let settling = () => {};
+    const reached = new Promise<void>((resolve) => { settling = resolve; });
+    sent.push(gatewayOf(() => ({
+      admitted: true, onOutcome: (outcome) => { thrown.push(outcome); settling(); return new Promise((resolve) => { setTimeout(resolve, 20); }); }
+    })).send('/work/200', [], { signal: client.signal }));
+    await reached;
+    expect(thrown).toEqual([{ type: 'failed' }]);
+    client.abort();
+    setTimeout(() => calls[0]!.reject(new Error('own')), 0);
+    clients[0]!.abort();
+    await Promise.all(sent);
+    expect(seen).toEqual([[{ type: 'failed' }]]);
+  });
+
+  it('does not take the failure of one backend for a call to another that it ended', async () => {
+    const own = origin;
+    const first = await pending(1);
+    origin = 'http://127.0.0.1:9';
+    const second = await pending(1);
+    origin = own;
+    first.clients[0]!.abort();
+    setTimeout(() => second.calls[0]!.reject(new Error('own')), 0);
+    second.clients[0]!.abort();
+    await Promise.all([...first.sent, ...second.sent]);
+    expect([first.seen, second.seen]).toEqual([[[{ type: 'abandoned' }]], [[{ type: 'failed' }]]]);
+  });
+
   it('counts a shared call that it ended once, not again for each client that left', async () => {
     const { seen, calls, clients, sent } = await pending(3);
     calls[0]!.signal.addEventListener('abort', () => { for (const { reject } of calls.slice(0, 2)) reject(new Error('ended')); });

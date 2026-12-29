@@ -110,19 +110,20 @@ interface CompiledRoute {
   open: boolean;
 }
 
-/** How many calls to backends the gateway has ended because a client left, before they were answered or failed. */
-let endedCalls = 0;
+/** How many calls to each backend's origin the gateway has ended because a client left, before they were answered or failed. */
+const endedCalls = new Map<string, number>();
 
 /**
  * Tells whether the client left while its backend call was under way. What the gateway saw first decides: the end of
  * the call, or the client's signal. The error of the call and the reason of the abort say nothing certain: a runtime
  * copies them, a host chooses them, and a host's `fetch` can share one call between requests, so that it ends for all.
  */
-function watchClient(client: AbortSignal) {
+function watchClient(client: AbortSignal, origin: string) {
   const call = new AbortController();
   let stopWaiting: (left: typeof CLIENT_LEFT) => void;
   const left = new Promise<typeof CLIENT_LEFT>((resolve) => { stopWaiting = resolve; });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const ended = () => endedCalls.get(origin) ?? 0;
   let endedBefore = 0;
   /** The call was answered or has failed, whatever ended it: it can no longer be ended here. */
   let over = false;
@@ -130,13 +131,13 @@ function watchClient(client: AbortSignal) {
     // Host code can dispatch the event too.
     if (!client.aborted) return;
     client.removeEventListener('abort', onAbort);
-    endedBefore = endedCalls;
+    endedBefore = ended();
     // A moment later (Node waits a millisecond), so that a call which ends by itself meanwhile keeps its own outcome.
     timer = setTimeout(() => {
       stopWaiting(CLIENT_LEFT);
       call.abort();
       // After it, as this can make another client leave. The calls that it ended fail only when this has run.
-      if (!over) endedCalls += 1;
+      if (!over) endedCalls.set(origin, ended() + 1);
     }, 0);
   };
   client.addEventListener('abort', onAbort);
@@ -146,7 +147,7 @@ function watchClient(client: AbortSignal) {
       return Promise.race([left, answer.then((response) => { over = true; return response; }, (error: unknown): typeof CLIENT_LEFT => {
         over = true;
         // The client left too, and the gateway has just ended a call that this one may share: no failure of its own.
-        if (timer !== undefined && endedCalls !== endedBefore) return CLIENT_LEFT;
+        if (timer !== undefined && ended() !== endedBefore) return CLIENT_LEFT;
         throw error;
       })]);
     },
@@ -255,7 +256,7 @@ export function createProtectedRouteHandler(
         const body = request.body ? await request.arrayBuffer() : undefined;
         // Without a call the backend gets nothing, and the outcome stays `refused`.
         if (!signal.aborted) {
-          watch = watchClient(signal);
+          watch = watchClient(signal, origin);
           try {
             // The origin is configured and a pathname starts with `/`: the request cannot change where this goes.
             const answer = await watch.wait(fetch(`${origin}${pathname}${search}`, { method, headers, body, signal: watch.signal, redirect: 'manual' }));
@@ -267,6 +268,8 @@ export function createProtectedRouteHandler(
             }
           } catch (error) {
             outcome = { type: 'failed' };
+            // Before the settling, which takes time: a client that leaves meanwhile ends nothing.
+            watch.stop();
             // Reported below: a slow event must not hold up `onOutcome`.
             failure = error;
           }
