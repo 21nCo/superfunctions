@@ -54,7 +54,7 @@ it.each<[string, Matcher, string, string, string[]]>([
   ['stringLiteral', { stringLiteral: 'createHmac' }, 'a.ts', "createHmac(k); const s = 'use createHmac(k)';", ['createHmac']],
   ['sqlTable', { sqlTable: '(^|_)jobs$' }, 'a.sql', '-- create table old_jobs (id int);\nCREATE TABLE "Email_Jobs" (id int);', ['Email_Jobs']],
   ['sqlText', { sqlText: 'for update\\s+skip locked' }, 'a.ts', 'const q = `SELECT 1 FOR UPDATE SKIP LOCKED`; // FOR UPDATE SKIP LOCKED', ['FOR UPDATE SKIP LOCKED']],
-  ['routeFile', { routeFile: 'oauth/token' }, 'src/routes/oauth/token/+server.ts', 'export {};', ['oauth/token']],
+  ['routeFile', { routeFile: 'oauth/token' }, 'src/routes/oauth/token/+server.ts', 'export {};', ['src/routes/oauth/token/+server.ts']],
   ['fileMentions', { fileMentions: 'webhook' }, 'a.ts', '// webhook\nconst Webhook = 1;', ['Webhook']],
   ['any', { any: [{ call: 'a' }, { call: 'b' }] }, 'a.ts', 'a(); b(); c();', ['a', 'b']],
   ['all', { all: [{ fileMentions: 'webhook' }, { call: 'createHmac' }] }, 'a.ts', 'const webhook = createHmac();', ['createHmac']],
