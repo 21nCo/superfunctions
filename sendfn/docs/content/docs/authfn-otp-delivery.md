@@ -6,7 +6,7 @@ description: Deliver AuthFn email codes and magic links through SendFn with Clou
 Use AuthFn's email OTP plugin to issue and verify codes. Pass it a SendFn delivery provider backed
 by one email client, with Cloudflare Email first and Resend second.
 
-Use a `sendfn` version that supports `emailProviders` (after 0.0.8), or build from source. Set up the
+Use `sendfn` 0.1.0 or later for `emailProviders` and the `sendfn/authfn` helper. Set up the
 [Cloudflare Email binding](/docs/providers#email-cloudflare-email), store the Resend API key as a
 Worker secret, and verify the same sender domain with both providers. On Workers Free, Cloudflare
 Email can send only to verified destination addresses. Both setups below require Workers Paid to

@@ -457,6 +457,10 @@ Atomic multi-step transactions mixing queries and mutations.
 
 Atomic execution needs database transactions. When the adapter reports `capabilities.transactions.supported === false` (for example the Drizzle adapter on SQLite or Cloudflare D1), an atomic transact with any mutation step returns HTTP 400 with `DFQL_UNSUPPORTED` (`details.path: "atomic"`) before anything is written. Send `"atomic": false` to apply steps one at a time.
 
+With a `searchProvider`, `insert`, `merge`, `replace`, `trash`, `restore`, `archive`, `unarchive` and `delete` steps update search for the records they write, including records written by a delete's relation policy or another cascade. The server sends each record's stored state after commit, with its committed revision when available, even if API responses omit revisions. If a newer state is committed meanwhile, it sends that record again. An atomic request that rolls back updates nothing. With `"atomic": false`, updates include writes that were stored before a step failed. A provider failure is logged and does not change the response.
+
+`relate`, `modifyRelation` and `unrelate` do not update search, either in a `transact` request or as single mutations.
+
 **Request:**
 
 ```json

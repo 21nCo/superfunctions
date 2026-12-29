@@ -8,12 +8,13 @@ import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js
 import { storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
 import { isVersionOfFile } from './versions.js';
+import { noteFile } from './handoff.js';
 import { deriveImportId, generateFileGenerationId, isUploadKey, isUploadPartKey, matchesFileGeneration, withoutFileGeneration } from '../ids.js';
 import { isGeneratedArtifactKey } from '../processing/artifact-keys.js';
-import type { FileRecord, FileVersionRecord } from './service.js';
+import type { FileRecord, FileVersionRecord, StoredFileVersionRecord } from './service.js';
 
 type ImportedFileRow = FileRecord & { generationId?: string | null };
-type ImportedVersionRow = FileVersionRecord & { generationId?: string | null };
+type ImportedVersionRow = StoredFileVersionRecord;
 
 /** Policy recorded on an imported file when the caller names none. */
 export const DEFAULT_IMPORT_POLICY = 'default';
@@ -282,7 +283,7 @@ export function createImportObject(deps: ImportObjectDeps) {
         throw reservedUploadKey(request.storageKey);
       }
     }
-    return { file: withoutFileGeneration(file), version: withoutFileGeneration(version), created: false };
+    return { file: withoutFileGeneration(noteFile(file)), version: withoutFileGeneration(version), created: false };
   }
 
   async function statImported(request: ParsedImport, target: string): Promise<StorageObjectStat> {
@@ -448,6 +449,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       fileId,
       generationId,
       storageKey: request.storageKey,
+      storageTarget: target,
       mimeType: request.mimeType,
       size: request.size,
       checksumSha256Base64: null,
@@ -592,7 +594,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       });
     }
     return {
-      file: withoutFileGeneration(outcome.file),
+      file: withoutFileGeneration(noteFile(outcome.file)),
       version: withoutFileGeneration(outcome.version),
       created: outcome.created,
     };

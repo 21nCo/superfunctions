@@ -103,25 +103,26 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
     name: 'local',
     capabilities,
 
-    async statObject(input: { key: string }): Promise<StorageObjectStat> {
-      const filePath = resolvePath(input.key);
+    async statObject({ key }): Promise<StorageObjectStat> {
+      const filePath = resolvePath(key);
 
       try {
         await validateResolvedPath(filePath);
         const stats = await stat(filePath);
 
         if (!stats.isFile()) {
-          throw createNotFoundError();
+          throw createNotFoundError(undefined, key);
         }
 
         return {
-          key: input.key,
+          key,
           size: stats.size,
           lastModifiedAt: stats.mtime.toISOString(),
         };
       } catch (err: unknown) {
         if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
-          throw createNotFoundError();
+          const root = await stat(normalizedRoot).catch(() => undefined);
+          throw createNotFoundError(undefined, root?.isDirectory() ? key : undefined);
         }
         throw err;
       }

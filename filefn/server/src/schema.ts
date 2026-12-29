@@ -61,6 +61,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       fileId: { type: 'string', required: true },
       generationId: { type: 'string', required: false },
       storageKey: { type: 'string', required: true },
+      storageTarget: { type: 'string', required: false },
       mimeType: { type: 'string', required: true },
       size: { type: 'number', required: true },
       checksumSha256Base64: { type: 'string', required: false },
@@ -88,6 +89,8 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       totalParts: { type: 'number', required: true },
       storageKey: { type: 'string', required: true },
       storageUploadId: { type: 'string', required: false },
+      // Lowercase for migration generators that emit unquoted column names.
+      uploadtarget: { type: 'string', required: false },
       ownerId: { type: 'string', required: true },
       tenantId: { type: 'string', required: false },
       metadata: { type: 'json', required: false },
@@ -215,8 +218,9 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     // 2: uploadSessions.admission, the bounded unique idempotencyKey (FILE-92),
     // and the files list indexes (FILE-99).
     // 3: uploadSessions.scopedIdempotencyKey and its unique index (FILE-44),
-    // completionStitchBuckets (FILE-173), and the nullable generationId on
-    // files, fileVersions and fileArtifacts (FILE-197).
+    // completionStitchBuckets (FILE-173), the nullable generationId on
+    // files, fileVersions and fileArtifacts (FILE-197), fileVersions.storageTarget (FILE-217),
+    // and uploadSessions.uploadtarget (FILE-174).
     version: 3,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };

@@ -687,7 +687,6 @@ describe('@superfunctions/storage-r2', () => {
         [() => new Response(xmlError('AccessDenied', 'no'), { status: 403 }), (a) => a.deleteObject({ key: 'k' })],
         [() => new Response(xmlError('InvalidPart', 'no'), { status: 400 }), (a) => a.completeMultipartUpload!({ key: 'k', uploadId: 'u', parts: PARTS })],
         [() => new Response(xmlError('NoSuchUpload', 'no'), { status: 404 }), (a) => a.abortMultipartUpload!({ key: 'k', uploadId: 'u' })],
-        [() => new Response(null, { status: 404 }), (a) => a.statObject({ key: 'k' })],
         [() => new Response(null, { status: 412 }), (a) => a.openDownloadStream!({ key: 'k' })],
         [() => new DOMException('aborted', 'AbortError'), (a) => a.statObject({ key: 'k' })],
       ];
@@ -696,6 +695,19 @@ describe('@superfunctions/storage-r2', () => {
         await expect(run(createR2StorageAdapter({ ...BASE, ...NO_DELAY, fetch }))).rejects.toBeDefined();
         expect(requests).toHaveLength(1);
       }
+    });
+
+    it('probes a missing object once without retrying HEAD or GET', async () => {
+      const { fetch, requests } = scriptedFetch(
+        () => new Response(null, { status: 404 }),
+        () => new Response(xmlError('NoSuchKey', 'gone'), { status: 404 }),
+        () => new Response(null, { status: 200 }),
+      );
+      const adapter = createR2StorageAdapter({ ...BASE, ...NO_DELAY, fetch });
+      await expect(adapter.statObject({ key: 'k' })).rejects.toMatchObject({ code: 'STORAGE_NOT_FOUND', Key: 'k' });
+      expect(requests.map(({ method, headers }) => [method, headers.range])).toEqual([
+        ['HEAD', undefined], ['GET', 'bytes=0-0'],
+      ]);
     });
 
     it('gives up after maxAttempts and surfaces the last failure', async () => {

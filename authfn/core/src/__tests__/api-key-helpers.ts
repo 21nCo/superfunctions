@@ -40,7 +40,7 @@ export async function signInToApiKeys(config: AuthFnRuntimeConfig, user: { id: s
 const servers = new WeakMap<AuthFnRuntimeConfig, AuthFnServer>();
 
 /** One server per config, as in a process: what a server remembers lasts from call to call. */
-function serverOf(config: AuthFnRuntimeConfig): AuthFnServer {
+export function serverOf(config: AuthFnRuntimeConfig): AuthFnServer {
   if (!servers.has(config)) servers.set(config, createTestServer(config));
   return servers.get(config)!;
 }

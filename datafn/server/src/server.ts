@@ -1608,6 +1608,7 @@ export async function createDatafnServer<TContext = any>(
       debug: debugMode,
     },
     logger,
+    config.searchProvider,
   );
 
   const cloneHandler = createCloneHandler(

@@ -1,4 +1,5 @@
 export * from './merge-props';
+export { projectControllerPartProps } from './controller-parts';
 export * from './events';
 export * from './refs';
 export * from './lifecycle';

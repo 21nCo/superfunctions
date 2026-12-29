@@ -4,6 +4,15 @@
 
 ### Changed
 
+- After a `POST /datafn/transact` request commits, `insert`, `merge`, `replace`,
+  `trash`, `restore`, `archive`, `unarchive` and `delete` steps update search
+  for the records they write, including records written by a delete's relation
+  policy or another cascade. The server sends the stored state with its
+  committed revision when available and repeats up to three times if a newer
+  state is committed meanwhile. A rollback updates nothing, and a provider
+  failure is logged without changing the response. `relate`, `modifyRelation`
+  and `unrelate` do not update search in a `transact` or as single mutations
+  (DATA-250).
 - Server rules run for each read of a combined request. Every successful query
   response includes `rulesPerRead: true`, for single and combined requests.
 - A combined request may hold at most `limits.maxBatchSize` reads (default 500). Larger requests return `LIMIT_EXCEEDED`.
@@ -13,6 +22,9 @@
   from programs that do not use the DataFn client. Update `@datafn/server` before
   or together with `@datafn/client`. An older server replaces stored text, a
   number, or a list with the patch (DATA-212).
+- On SQLite and PostgreSQL, `readStoredLegacyGrantClassification` returns
+  `unclassified` for an id with an unpaired surrogate without querying the
+  database (DATA-209).
 
 ### You must change this
 

@@ -16,7 +16,7 @@ hostfn deploy production --ci
 In CI mode, HostFn:
 
 - Skips all interactive prompts (no confirmation dialogs)
-- Reads SSH credentials from environment variables instead of the local keychain
+- Reads SSH credentials and the server's identity from environment variables instead of this machine's files
 - Outputs clean, machine-readable log lines
 
 ## Environment Variables
@@ -26,9 +26,36 @@ HostFn uses the following environment variables for CI/CD authentication:
 | Variable | Required | Description |
 |---|---|---|
 | `HOSTFN_HOST` | No | Override the server from config (format: `user@host`) |
+| `HOSTFN_KNOWN_HOSTS` | Yes | The [identity of your server](#server-identity) |
 | `HOSTFN_SSH_KEY` | Yes (if using key auth) | Base64-encoded SSH private key |
 | `HOSTFN_SSH_PASSWORD` | Yes (if using password auth) | SSH password |
 | `HOSTFN_SSH_PASSPHRASE` | No | Passphrase for the SSH key (if encrypted) |
+
+### Server Identity
+
+HostFn checks that it is talking to your server before it signs in or sends anything. In an automatic run it cannot ask you, so it takes the server's identity from `HOSTFN_KNOWN_HOSTS`. If the variable is missing or does not match the server, the deploy stops.
+
+To get the value, run this at your own terminal:
+
+```bash
+hostfn server identity ubuntu@your-server.com
+```
+
+HostFn shows the server's fingerprint and, the first time, asks whether it is your server. Compare it with the one your provider or the server itself shows. HostFn then prints a line like this one:
+
+```
+your-server.com ssh-ed25519 <the server's public key>
+```
+
+Store that line as `HOSTFN_KNOWN_HOSTS` in your CI platform. It is not a secret, so a GitHub Actions variable (Settings > Secrets and variables > Actions > Variables) works; a secret works too.
+
+- **Several servers:** put one line per server in the same variable.
+- **Name and port:** the line belongs to the name or address, and the port, that the deploy uses. If you set `HOSTFN_HOST`, get the value for that address.
+- **New server keys:** if you reinstall the server or replace its keys, get the value again.
+
+<Callout type="warn">
+Do not fill the variable from inside the pipeline, for example with `ssh-keyscan`. That accepts whichever server answers, so nothing is checked.
+</Callout>
 
 ### SSH Key Setup
 
@@ -98,6 +125,7 @@ jobs:
       - name: Deploy to production
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci
 ```
 
@@ -109,7 +137,13 @@ Add the following secrets in your repository settings (Settings > Secrets and va
 |---|---|
 | `SSH_PRIVATE_KEY` | Base64-encoded SSH private key (`base64 < ~/.ssh/id_rsa \| tr -d '\n'`) |
 
-If your key has a passphrase, also add:
+Add this variable on the **Variables** tab of the same page:
+
+| Variable Name | Value |
+|---|---|
+| `HOSTFN_KNOWN_HOSTS` | The line from `hostfn server identity` ([Server Identity](#server-identity)) |
+
+If your key has a passphrase, also add this secret:
 
 | Secret Name | Value |
 |---|---|
@@ -121,6 +155,7 @@ And update your workflow to include it:
       - name: Deploy to production
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
           HOSTFN_SSH_PASSPHRASE: ${{ secrets.SSH_PASSPHRASE }}
         run: hostfn deploy production --ci
 ```
@@ -151,6 +186,7 @@ jobs:
       - name: Deploy all services
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci
 ```
 
@@ -176,6 +212,7 @@ jobs:
       - name: Deploy account service
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci --service account
 
   deploy-auth:
@@ -190,6 +227,7 @@ jobs:
       - name: Deploy auth service
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci --service auth
 ```
 
@@ -235,6 +273,7 @@ jobs:
       - name: Deploy account service
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci --service account
 
   deploy-auth:
@@ -251,6 +290,7 @@ jobs:
       - name: Deploy auth service
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci --service auth
 ```
 
@@ -278,6 +318,7 @@ jobs:
       - name: Deploy to staging
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy staging --ci
 
   deploy-production:
@@ -294,6 +335,7 @@ jobs:
       - name: Deploy to production
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci
 ```
 
@@ -307,6 +349,7 @@ Use `--dry-run` in your CI pipeline to preview deployments without executing the
       - name: Deployment dry run
         env:
           HOSTFN_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
         run: hostfn deploy production --ci --dry-run
 ```
 

@@ -43,14 +43,13 @@ may already have been sent.
 
 ### Provider fallback
 
-After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered list instead of
+In `sendfn` 0.1.0 and later, `emailProviders` takes an ordered list instead of
 `emailProvider`. These clients send through Cloudflare Email, and through Resend when Cloudflare Email
 could not send.
 
 `sendfn` 0.0.8 does not accept `emailProviders`: in JavaScript, each email then fails with an error that
-no provider is configured. Until a release has the list, use one provider, as in
-[Cloudflare Email](/docs/providers#email-cloudflare-email), or build `sendfn` from the
-[source repository](https://github.com/21nCo/superfunctions).
+no provider is configured. On 0.0.8, configure a single provider, such as
+[Cloudflare Email](/docs/providers#email-cloudflare-email).
 
 In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
 
