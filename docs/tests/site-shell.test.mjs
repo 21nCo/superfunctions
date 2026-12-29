@@ -121,7 +121,7 @@ test("a new section is found automatically and removing a function also removes 
 
 test("package facts use only the registry release and the local manifest exports", async () => {
   const lookups = [];
-  const page = (await render(undefined, undefined, lookups))["packages/http.md"];
+  const page = (await render(undefined, undefined, lookups))["packages/http/index.md"];
   assert.ok(lookups.includes("https://registry.npmjs.org/%40superfunctions%2Fhttp/latest"));
   assert.match(page, /title: '@superfunctions\/http'/);
   assert.match(page, /Published version: \[1\.2\.3\]\(https:\/\/www\.npmjs\.com\/package\/@superfunctions\/http\)/);
