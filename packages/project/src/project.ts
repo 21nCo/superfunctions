@@ -4,13 +4,13 @@ import { inferAdoption, type AdoptionInference } from './adoption.js';
 import { findConfig } from './config/find.js';
 import { unwrapProjectConfig } from './config/load.js';
 import { loadConfigModule } from './config/module.js';
-import { readDependencies, readLocalWorktreeLock, type Dependency, type LocalWorktreeLock } from './deps.js';
+import { dependencySections, readDependencies, readLocalWorktreeLock, type Dependency, type LocalWorktreeLock } from './deps.js';
 import { readMetadataFile } from './files/metadata.js';
 import { walkFiles, type WalkFilesOptions } from './files/walk.js';
-import { readWorkspaces, type Workspaces } from './workspaces.js';
+import { readWorkspacesWithDependencies, type Workspaces } from './workspaces.js';
 
 export interface ProjectDependency extends Dependency {
-  /** Absolute directory of the declaring package.json. */
+  /** Absolute directory of the declaring package manifest. */
   cwd: string;
 }
 
@@ -57,9 +57,9 @@ async function readProjectConfig(file: string, root: string): Promise<unknown> {
 /** Describe a local project. JavaScript and TypeScript config modules must be trusted by the caller. */
 export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project> {
   const root = resolve(cwd);
-  const [configs, workspaces, localWorktreeLock] = await Promise.all([
+  const [configs, { memberDependencies, ...workspaces }, localWorktreeLock] = await Promise.all([
     findConfig(root),
-    readWorkspaces(root),
+    readWorkspacesWithDependencies(root, dependencySections),
     readLocalWorktreeLock(root),
   ]);
   const configPaths = new Map(configs.nested.map(file => [dirname(file), file]));
@@ -69,11 +69,12 @@ export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project>
 
   async function loadScope(directory: string, configPath: string | null): Promise<ProjectScope> {
     const config = configPath === null ? null : await readProjectConfig(configPath, physicalRoot);
-    const manifestPath = join(directory, 'package.json');
-    const text = await readMetadataFile(manifestPath, {
-      root: directory === root ? undefined : physicalRoot,
-    });
-    const manifest = text === undefined ? undefined : parseJson(text, manifestPath, directory !== root);
+    let manifest: unknown = memberDependencies?.[directory];
+    if (manifest === undefined) {
+      const manifestPath = join(directory, 'package.json');
+      const text = await readMetadataFile(manifestPath, { root: directory === root ? undefined : physicalRoot });
+      if (text !== undefined) manifest = parseJson(text, manifestPath, directory !== root);
+    }
     const dependencies = readDependencies(manifest && typeof manifest === 'object' ? manifest : {}, workspaces.catalogs)
       .map(dependency => ({ ...dependency, cwd: directory }));
     const inference = await inferAdoption({ cwd: directory, config, dependencies });

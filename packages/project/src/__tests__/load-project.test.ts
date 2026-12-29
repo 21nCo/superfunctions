@@ -230,3 +230,35 @@ it('classifies member declarations using the workspace catalog and reads the loc
   expect(project.scopes[1]).toMatchObject({ cwd: member, adoption: { authfn: { sources: ['dependency'] } } });
   expect(project.localWorktreeLock).toEqual({ mode: 'local-worktree', branch: 'test-branch' });
 });
+
+it.each([
+  { name: 'package.json5', source: "{ // the only manifest\n dependencies: { authfn: '1.0', }, }", shadowed: [] },
+  { name: 'package.yaml', source: 'dependencies:\n  authfn: 1.0\n', shadowed: [] },
+  { name: 'package.json', source: '{"dependencies":{"authfn":"1.0"}}', shadowed: ['package.json5', 'package.yaml'] },
+  { name: 'package.json5', source: "{ dependencies: { authfn: '1.0', }, }", shadowed: ['package.yaml'] },
+])('reads the pnpm member manifest $name ahead of $shadowed', async ({ name, source, shadowed }) => {
+  await write('pnpm-workspace.yaml', 'packages: ["apps/*"]\n');
+  await write(`apps/web/${name}`, source);
+  for (const file of shadowed) await write(`apps/web/${file}`, '{');
+
+  const project = await loadProject({ cwd });
+  const member = join(cwd, 'apps/web');
+  expect(project.workspaces.directories).toEqual([member]);
+  expect(project.dependencies).toEqual([{
+    cwd: member, name: 'authfn', section: 'dependencies', source: { kind: 'npm', spec: '1.0', range: '1.0' },
+  }]);
+  expect(project.scopes[1]).toMatchObject({ cwd: member, adoption: { authfn: { sources: ['dependency'] } } });
+});
+
+it('does not read a pnpm member manifest outside the project boundary', async () => {
+  await write('project/pnpm-workspace.yaml', 'packages: ["apps/*"]\n');
+  await write('outside.yaml', 'dependencies:\n  authfn: 1.0\n');
+  const member = join(cwd, 'project/apps/web');
+  await mkdir(member, { recursive: true });
+  await symlink(join(cwd, 'outside.yaml'), join(member, 'package.yaml'));
+
+  const project = await loadProject({ cwd: join(cwd, 'project') });
+  expect(project.workspaces.directories).toEqual([member]);
+  expect(project.scopes[1]).toMatchObject({ cwd: member, dependencies: [], adoption: {} });
+  expect(project.dependencies).toEqual([]);
+});
