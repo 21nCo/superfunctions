@@ -172,7 +172,7 @@ async function writeJournal(layout: Layout, state: Journal): Promise<void> {
 // Paths are validated by the core before walking them. The allocation lock serializes host
 // mutations, and the caller vouches for the private allocation and its ancestors.
 async function sourcePath(
-  layout: Layout, path: string, syncParents?: Set<string>, createParents = false,
+  layout: Layout, path: string, syncParents?: Set<string>, beforeCreate?: () => void,
 ): Promise<SourcePath | undefined> {
   const segments = path.split('/');
   let parent = layout.src;
@@ -181,7 +181,8 @@ async function sourcePath(
     parent = join(parent, segment);
     let stat = await statIfPresent(parent);
     if (!stat) {
-      if (!createParents) return undefined;
+      if (!beforeCreate) return undefined;
+      beforeCreate();
       await mkdir(parent, { mode: 0o700 });
       stat = await lstat(parent);
     }
@@ -221,10 +222,11 @@ async function verifyManifest(layout: Layout, entries: Iterable<WorkspaceEntry>,
   if (manifestDigest(actual) !== digest) fail();
 }
 
-async function safeResult<T>(run: () => Promise<T>): Promise<T> {
+async function safeResult<T>(run: () => Promise<T>, mayHaveRun: () => boolean = () => false): Promise<T> {
   try {
     return await run();
   } catch (error) {
+    if (mayHaveRun()) throw new RunFnError(error instanceof RunFnError ? error.code : 'TRANSFER_FAILED', { mayHaveRun: true });
     if (error instanceof RunFnError) throw error;
     return fail();
   }
@@ -250,6 +252,8 @@ export function workspaceStatus(allocationDir: string, bootId: string): Promise<
 export function applyWorkspace(
   allocationDir: string, bootId: string, input: WorkspaceApplyOptions,
 ): Promise<WorkspaceStatus> {
+  let uncertain = false;
+  const beforeMutation = () => { uncertain = true; };
   return safeResult(async () => {
     const request = prepareWorkspaceApply(input);
     if (!isIdentity(bootId) || !isOperationId(request.operationId)) throw new RunFnError('INVALID_INPUT');
@@ -267,11 +271,13 @@ export function applyWorkspace(
     if (receipt && receipt.inputDigest !== operation.inputDigest) throw new RunFnError('INVALID_INPUT');
     if (state.pending && state.pending.id !== operation.id) throw new RunFnError('PROVIDER_BUSY');
     if (receipt) {
+      uncertain = true;
       await verifyManifest(layout, state.entries, state.digest);
       await syncDirectory(layout.run);
       return receipt.status;
     }
     if (state.pending && state.pending.inputDigest !== operation.inputDigest) throw new RunFnError('INVALID_INPUT');
+    uncertain = state.pending?.started === true;
     if (request.baseDigest !== state.digest) fail();
 
     const base = new Map(state.entries.map((entry) => [entry.path, entry]));
@@ -301,9 +307,11 @@ export function applyWorkspace(
     await inspectCurrent();
     if (!state.pending) await writeJournal(layout, { ...state, pending });
 
+    let stage: Stats | undefined;
     if (updates.length > 0) {
       if (!await statIfPresent(layout.stage)) await mkdir(layout.stage, { mode: 0o700 });
-      checkNode(layout, await lstat(layout.stage), 'directory');
+      stage = await lstat(layout.stage);
+      checkNode(layout, stage, 'directory');
       for (const [index, { file, entry }] of updates.entries()) {
         if (request.signal?.aborted) throw new RunFnError('ABORTED');
         const path = join(layout.stage, String(index));
@@ -322,7 +330,18 @@ export function applyWorkspace(
 
     // Staging can take time. If a fresh operation is refused here, it has made no live writes.
     const current = await inspectCurrent().catch(async (error: unknown) => {
-      if (!state.pending) await writeJournal(layout, state);
+      if (!state.pending) {
+        try {
+          if (stage) {
+            const present = await lstat(layout.stage);
+            if (present.dev !== stage.dev || present.ino !== stage.ino) fail();
+            for (const index of updates.keys()) await removeTemporaryFile(layout, join(layout.stage, String(index)));
+            await syncDirectory(layout.stage);
+          }
+        } finally {
+          await writeJournal(layout, state);
+        }
+      }
       throw error;
     });
     const recheck = async (path: string, target: SourcePath | undefined) => {
@@ -338,17 +357,23 @@ export function applyWorkspace(
     const syncParents = new Set<string>();
     for (const [index, { entry }] of updates.entries()) {
       if (request.signal?.aborted) throw new RunFnError('ABORTED');
-      const target = (await sourcePath(layout, entry.path, syncParents, true))!;
+      const target = (await sourcePath(layout, entry.path, syncParents, beforeMutation))!;
       const staged = join(layout.stage, String(index));
       await recheck(entry.path, target);
       if (sameFile(current.get(entry.path), entry)) await unlink(staged);
-      else await rename(staged, target.path);
+      else {
+        beforeMutation();
+        await rename(staged, target.path);
+      }
     }
     for (const path of request.deletes) {
       if (request.signal?.aborted) throw new RunFnError('ABORTED');
       const target = await sourcePath(layout, path, syncParents);
       await recheck(path, target);
-      if (target?.stat) await unlink(target.path);
+      if (target?.stat) {
+        beforeMutation();
+        await unlink(target.path);
+      }
     }
 
     await verifyManifest(layout, intended.values(), request.digest);
@@ -366,5 +391,5 @@ export function applyWorkspace(
       receipts: [...state.receipts, { ...operation, sequence, status }],
     });
     return status;
-  });
+  }, () => uncertain);
 }

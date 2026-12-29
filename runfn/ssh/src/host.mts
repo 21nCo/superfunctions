@@ -11,7 +11,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { RunFnError, validateWorkspacePath } from "@runfn/core";
 import { createPeerValidator } from "./linux-peer.mts";
 import { linuxPathOnly, transferFile, type FileOperation } from "./file-transfer.mts";
-import { isOperationId, mutatingRequests } from "./protocol.mts";
+import { isOperationId, mutatingRequests, workspaceApplyWireLimit } from "./protocol.mts";
 import {
   maxServicePlanBytes, parseService, serviceDigest, serviceDirectory, serviceOperation, superviseAllocation,
 } from "./supervisor.mts";
@@ -484,12 +484,12 @@ async function changeDeadline(state: Allocation, request: Json, renew: boolean) 
   throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
 }
 
-async function readRequest() {
+async function readRequest(limit = 90 * 1024 * 1024) {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const part of process.stdin) {
     size += part.length;
-    if (size > 90 * 1024 * 1024) throw new RunFnError("INVALID_INPUT");
+    if (size > limit) throw new RunFnError("INVALID_INPUT");
     parts.push(part);
   }
   return parts.length ? record(JSON.parse(Buffer.concat(parts).toString("utf8"))) : {};
@@ -762,7 +762,8 @@ async function main() {
     return;
   }
   if (!name) throw new RunFnError("INVALID_INPUT");
-  if (argument === "locked") return action(name, await readRequest());
+  const requestLimit = name === "workspaceApply" ? workspaceApplyWireLimit : undefined;
+  if (argument === "locked") return action(name, await readRequest(requestLimit));
   if (name === "expire") {
     const id = validId(argument);
     await withLifecycleLock(id, () => expire(id, true));
@@ -772,7 +773,7 @@ async function main() {
   await directory(root);
   await directory(records);
   process.env.PATH = commandPath;
-  const input = await readRequest();
+  const input = await readRequest(requestLimit);
   const run = () => action(name, input);
   let value;
   if (name === "create") {

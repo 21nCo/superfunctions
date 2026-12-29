@@ -56,6 +56,7 @@ interface LocalMachine {
   expiresAt: number;
   persistent?: boolean;
   lease?: ReturnType<typeof maintainLease>;
+  leaseExpiresAt?: number;
   leaseMs?: number;
   closed: boolean;
   phase: MachineState | "unknown";
@@ -226,6 +227,8 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
   }
 
   function beginLease(state: LocalMachine, info: MachineInfo, adapter: RunFnAdapter) {
+    state.leaseExpiresAt = info.leaseExpiresAt === undefined ? state.lease?.leaseExpiresAt ?? state.leaseExpiresAt
+      : Math.min(info.leaseExpiresAt, state.expiresAt);
     state.lease?.close();
     state.lease = undefined;
     const refKey = key(info);
@@ -313,6 +316,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
         const before = currentSecrets();
         const previousPhase = current.phase;
         const deadline = current.expiresAt;
+        current.leaseExpiresAt = current.lease?.leaseExpiresAt ?? current.leaseExpiresAt;
         current.lease?.close();
         current.lease = undefined;
         closeForwards(current);
@@ -361,10 +365,10 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
       return checked;
     };
     const { leaseExpiresAt, leaseMs, ...identity } = info;
-    const offeredLease = stale ? current.lease?.leaseExpiresAt : leaseExpiresAt;
-    return Object.freeze({
+    const offeredLease = stale ? current.lease?.leaseExpiresAt ?? current.leaseExpiresAt : leaseExpiresAt;
+    const machine: Machine = {
       ...identity,
-      ...(offeredLease !== undefined && { leaseExpiresAt: offeredLease, leaseMs: current.leaseMs ?? leaseMs }),
+      ...(offeredLease !== undefined && { leaseMs: current.leaseMs ?? leaseMs }),
       get expiresAt() { return current.expiresAt; },
       get state() { return !adapter.capabilities.pause ? info.state : current.phase === "unknown" ? undefined : current.phase; },
       stop: stopMachine,
@@ -485,7 +489,11 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
           void handle.closed.then(forget, forget);
         },
       }),
+    };
+    if (offeredLease !== undefined) Object.defineProperty(machine, "leaseExpiresAt", {
+      enumerable: true, get: () => current.lease?.leaseExpiresAt ?? current.leaseExpiresAt ?? offeredLease,
     });
+    return Object.freeze(machine);
   }
 
   function resolveRef(ref: MachineRef, containsSecret: SecretCheck) {

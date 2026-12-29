@@ -294,6 +294,31 @@ describe("machine lifecycle", () => {
     }
   });
 
+  it("reports the last confirmed lease on existing handles through renew, pause and resume", async () => {
+    vi.useFakeTimers();
+    try {
+      const memory = createInMemoryAdapter({ optionalFeatures: true });
+      const { machines } = setup(memory);
+      const machine = await machines.create({ ...options, leaseMs: 6000 });
+      const first = machine.leaseExpiresAt!;
+      const attached = await machines.attach(machine);
+      await vi.advanceTimersByTimeAsync(2000);
+      const renewed = (await memory.get(machine.id))!.leaseExpiresAt!;
+      expect(renewed).toBeGreaterThan(first);
+      expect(machine.leaseExpiresAt).toBe(renewed);
+      expect(attached.leaseExpiresAt).toBe(renewed);
+      await machine.pause();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(machine.leaseExpiresAt).toBe(renewed);
+      await machine.resume();
+      expect(machine.leaseExpiresAt).toBe((await memory.get(machine.id))!.leaseExpiresAt);
+      expect(machine.leaseExpiresAt).toBeGreaterThan(renewed);
+      await machine.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["paused", "lease", "deadline"] as const)("reconciles a stale attach after a completed change (%s)", async (field) => {
     vi.useFakeTimers();
     try {

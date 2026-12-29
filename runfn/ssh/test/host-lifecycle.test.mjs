@@ -5,11 +5,14 @@ import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, truncate, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { buffer, text } from "node:stream/consumers";
+import { pipeline } from "node:stream/promises";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { packFolder, unpackFolder } from "@runfn/core/archive";
+import { manifestDigest } from "@runfn/core";
 
 async function hostFixture(t) {
   const fixture = await realpath(await mkdtemp(join(tmpdir(), "runfn-host-lifecycle-")));
@@ -67,6 +70,21 @@ async function hostFixture(t) {
 
   return { fixture, request, start, activeAllocation, fakeSystemctl, units };
 }
+
+test("SSH workspace apply accepts an envelope above the ordinary request limit", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, start } = await hostFixture(t);
+  const { id } = await activeAllocation("test-workspace-envelope");
+  const digest = manifestDigest([]);
+  const child = start("workspaceApply", ["locked"]);
+  const output = text(child.stdout);
+  const closed = once(child, "close");
+  const input = JSON.stringify({ id, options: { operationId: "test-apply", baseDigest: digest, digest, updates: [], deletes: [] } });
+  const chunk = Buffer.alloc(1024 * 1024, " ");
+  const sending = pipeline(Readable.from([...Array(91).fill(chunk), input]), child.stdin);
+  const [reply, [exitCode]] = await Promise.all([output, closed, sending.catch(() => undefined)]);
+  assert.equal(exitCode, 0);
+  assert.equal(JSON.parse(reply).ok, true);
+});
 
 test("SSH stop settles an absent create operation and rejects a delayed create", { skip: process.platform !== "linux" }, async (t) => {
   const { fixture, request, fakeSystemctl } = await hostFixture(t);

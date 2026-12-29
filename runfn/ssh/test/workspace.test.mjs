@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import {
-  chmod, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile,
+  chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile,
 } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { describeWorkspaceFile, manifestDigest } from '@runfn/core';
+import { workspaceApplyWireLimit } from '../src/protocol.mts';
 import { applyWorkspace, workspaceStatus } from '../src/workspace.mts';
 
 const boot = 'test-boot';
@@ -37,6 +38,18 @@ async function fixture(t) {
     read: (path) => readFile(join(src, path), 'utf8'),
   };
 }
+
+test('bounds the wire representation of a maximum workspace delta', () => {
+  const entries = 10_000;
+  const bytes = 64 * 1024 * 1024;
+  const maxFilePath = `${'p'.repeat(255)}/`.repeat(15) + 'q'.repeat(255);
+  const frame = JSON.stringify({ path: maxFilePath, executable: false, bytes: '' }).length + 1;
+  const allocation = JSON.stringify({ id: 'i'.repeat(32), options: {
+    operationId: 'o'.repeat(128), baseDigest: digest(), digest: digest(), updates: [], deletes: [],
+  } }).length;
+  const maxBase64 = 4 * (entries - 1 + Math.ceil((bytes - entries + 1) / 3));
+  assert.ok(allocation + entries * frame + maxBase64 <= workspaceApplyWireLimit);
+});
 
 test('uses the RunFn operation ID format for workspace changes', async (t) => {
   const { apply } = await fixture(t);
@@ -170,6 +183,56 @@ test('preserves a host edit saved after inspecting a pending workspace change', 
 });
 
 const lstatOriginal = lstat;
+
+test('marks an interrupted live change and its replay as uncertain until the receipt commits', async (t) => {
+  const { apply, status, read } = await fixture(t);
+  const base = [file('a', 'old a'), file('b', 'old b')];
+  await apply(copy('initial', [], base));
+  const edit = copy('edit', base, [file('a', 'new a'), file('b', 'new b')]);
+  const original = fs.rename;
+  const hook = t.mock.method(fs, 'rename', (from, to) => {
+    if (to.endsWith('/b')) throw new Error('test interrupted rename');
+    return original(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(apply(edit), { code: 'TRANSFER_FAILED', mayHaveRun: true });
+      assert.equal(await read('a'), 'new a');
+      assert.equal(await read('b'), 'old b');
+      assert.equal((await status()).pendingOperationId, 'edit');
+    }
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await apply(edit), { digest: edit.digest, bootId: boot });
+});
+
+test('discards staging slots and rolls back the journal on a fresh preflight refusal', async (t) => {
+  const { src, run, apply, status } = await fixture(t);
+  const base = [file('a', 'old a')];
+  await apply(copy('initial', [], base));
+  const stage = join(run, 'transfer');
+  const original = fs.lstat;
+  let inspected = 0;
+  const hook = t.mock.method(fs, 'lstat', async (path, ...options) => {
+    if (path.endsWith('/a') && ++inspected === 2) await writeFile(join(src, 'a'), 'own a');
+    return original(path, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const edit = copy('refused', base, [file('a', 'new a'), file('b', 'new b')]);
+    await assert.rejects(apply(edit), { code: 'TRANSFER_FAILED', mayHaveRun: false });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await writeFile(join(src, 'a'), base[0].bytes);
+  assert.deepEqual(await status(), { digest: digest(...base), bootId: boot });
+  await apply(copy('smaller', base, [file('a', 'new a')]));
+  assert.deepEqual(await readdir(stage), []);
+});
 
 test('refuses unsafe or unexpected source nodes before replacing any file', async (t) => {
   const cases = [
