@@ -175,12 +175,12 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
 
       const end = prefixEnd(prefix);
       const upperBound = end === undefined ? '' : ` AND key < ${param(3)}`;
-      // Materialize the bounded key list separately so PostgreSQL can plan it as
-      // an index-only read. The delete rechecks expiry after a concurrent writer.
+      // Order candidates by both index columns so PostgreSQL can plan an
+      // index-only read. The delete rechecks expiry after a concurrent writer.
       const rows = await query(`WITH candidates AS MATERIALIZED (
           SELECT key FROM sf_kv
           WHERE key >= ${param(1)}${upperBound} AND ${expired}
-          ORDER BY key LIMIT ${param(2)}
+          ORDER BY key, expires_at LIMIT ${param(2)}
         )
         DELETE FROM sf_kv WHERE ${expired} AND key IN (SELECT key FROM candidates)
         RETURNING '1' AS value`, end === undefined ? [prefix, limit] : [prefix, limit, end]);

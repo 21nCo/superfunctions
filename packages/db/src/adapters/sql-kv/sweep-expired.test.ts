@@ -105,8 +105,7 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
       await writer.query(SQL_ATOMIC_KV_DDL.postgres);
       await writer.query(SQL_ATOMIC_KV_SWEEP_INDEX_DDL);
     }
-    // Mark the newly loaded pages all-visible so the planner can cost index-only reads.
-    await writer.query('VACUUM (ANALYZE) sf_kv');
+    await writer.query('ANALYZE sf_kv');
     const explainStore = createSqlAtomicKVStore({
       dialect: 'postgres',
       async query(sql, params) {
