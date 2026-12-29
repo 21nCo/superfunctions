@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
-import { constants, createWriteStream, lstatSync, renameSync, type Stats } from "node:fs";
+import { constants, createWriteStream, lstatSync, realpathSync, renameSync, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, opendir, readdir, rm, rmdir, type FileHandle } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { extract, pack, type Header } from "tar-stream";
@@ -474,6 +474,10 @@ async function extractArchive(source: ReadableStream<Uint8Array>, staging: strin
   if (failure) throw failure;
 }
 
+function trustedArchiveDirectory(info: Stats, uid: number): boolean {
+  return info.isDirectory() && (info.uid === uid || info.uid === 0) && (!(info.mode & 0o022) || !!(info.mode & 0o1000));
+}
+
 /** Receive a complete plain tar archive before renaming a sibling directory into place. */
 export async function unpackFolder(
   source: ReadableStream<Uint8Array>,
@@ -493,10 +497,8 @@ export async function unpackFolder(
       return actual?.isDirectory() && actual.dev === expected?.dev && actual.ino === expected?.ino;
     };
     const uid = process.getuid?.();
-    const trusted = !rollback || !!handle || uid === undefined || (!!parentIdentity && (
-      (parentIdentity.uid === uid && !(parentIdentity.mode & 0o022)) ||
-      ((parentIdentity.uid === uid || parentIdentity.uid === 0) && !!(parentIdentity.mode & 0o1000))
-    ));
+    const trusted = !rollback || !!handle || uid === undefined || (!!parentIdentity &&
+      trustedArchiveDirectory(parentIdentity, uid) && (parentIdentity.uid === uid || !!(parentIdentity.mode & 0o1000)));
     try { if (trusted && staging && same(staging, identity) && same(parent, parentIdentity)) return; } catch { /* Refuse. */ }
     const error = new RunFnError("TRANSFER_FAILED");
     error.message = "RunFn could not verify the archive staging directory. Files were left in place.";
@@ -505,11 +507,24 @@ export async function unpackFolder(
   try {
     const limits = optionsFor(localFolder, options);
     checkAbort(limits.signal);
-    const target = resolve(localFolder);
-    if (lstatSync(target, { throwIfNoEntry: false })) throw new RunFnError("TRANSFER_FAILED");
+    let target = resolve(localFolder);
     parent = `${dirname(target)}/.`;
+    if (process.platform !== "linux") {
+      parent = realpathSync(parent);
+      const uid = process.getuid?.();
+      for (let ancestor = parent; ; ancestor = dirname(ancestor)) {
+        if (uid === undefined || !trustedArchiveDirectory(lstatSync(ancestor), uid)) {
+          const error = new RunFnError("TRANSFER_FAILED");
+          error.message = `RunFn refused an unsafe archive destination ancestor (ownership or permissions): ${ancestor}`;
+          throw error;
+        }
+        if (dirname(ancestor) === ancestor) break;
+      }
+      target = join(parent, basename(target));
+    }
+    if (lstatSync(target, { throwIfNoEntry: false })) throw new RunFnError("TRANSFER_FAILED");
     parentIdentity = lstatSync(parent);
-    staging = await mkdtemp(join(dirname(target), ".runfn-archive-"));
+    staging = await mkdtemp(join(parent, ".runfn-archive-"));
     identity = lstatSync(staging);
     if (process.platform === "linux") {
       handle = await open(staging, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);

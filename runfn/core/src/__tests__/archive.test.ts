@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import fs from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import { pack, type Header } from "tar-stream";
@@ -131,6 +131,31 @@ describe("folder archives", () => {
     await expect(unpackFolder(waiting, target, { signal: abort.signal })).rejects.toMatchObject({ code: "ABORTED" });
     await expectNoTarget();
   });
+
+  it.skipIf(process.platform !== "darwin")("refuses a writable ancestor before staging archive files", async () => {
+    const shared = join(scratch, "shared");
+    const parent = join(shared, "private");
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    await chmod(shared, 0o770);
+    const bytes = await fixtureArchive([{ name: "test-file", body: binary }]);
+    await expect(unpackFolder(download(bytes), join(parent, "target"))).rejects.toThrow(/unsafe archive destination ancestor.*shared/i);
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it.skipIf(process.platform !== "darwin").each(["home", "sticky"] as const)(
+    "extracts an archive under a %s directory", async (location) => {
+      const parent = location === "home" ? await mkdtemp(join(homedir(), ".runfn-test-archive-")) : scratch;
+      if (location === "sticky") await chmod(parent, 0o1777);
+      try {
+        const bytes = await fixtureArchive([{ name: "test-file", body: binary }]);
+        const destination = join(parent, "unpacked");
+        await unpackFolder(download(bytes), destination);
+        expect(await readFile(join(destination, "test-file"))).toEqual(binary);
+      } finally {
+        if (location === "home") await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("round-trips bytes, portable names, an empty directory, and the execute bit", async () => {
     await mkdir(join(source, "nested", "empty"), { recursive: true });
