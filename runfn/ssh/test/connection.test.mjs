@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createSshConnection } from "../dist/connection.mjs";
+import { openSshForward } from "../dist/forward.mjs";
 
 const run = promisify(execFile);
 
@@ -118,6 +121,41 @@ test("accepts only the supplied host key and checks it again on reconnect", { ti
   assert.equal(firstChannel.code, 0, firstChannel.stderr);
   assert.equal(nextChannel.stdout, firstChannel.stdout);
   assert.notEqual((await command(correct, ["printenv", "SSH_CONNECTION"])).stdout, firstChannel.stdout);
+  await t.test("forwards both half-closes over the shared SSH connection", { timeout: 7_000 }, async () => {
+    const endpoint = join(dir, "service.sock");
+    const reply = Buffer.alloc(256 * 1024, "a");
+    const service = createServer({ allowHalfOpen: true });
+    const deadline = AbortSignal.timeout(4_000);
+    const accepted = once(service, "connection", { signal: deadline });
+    service.listen(endpoint);
+    await once(service, "listening");
+    const forward = await openSshForward(pooled, endpoint);
+    const client = connect({ port: forward.port, host: forward.host, allowHalfOpen: true, signal: deadline });
+    const chunks = [];
+    client.on("data", (chunk) => chunks.push(chunk));
+    const end = once(client, "end");
+    void end.catch(() => {});
+    try {
+      const [upstream] = await accepted;
+      const received = text(upstream);
+      void received.catch(() => {});
+      try {
+        upstream.end(reply);
+        await end;
+        assert.deepEqual(Buffer.concat(chunks), reply);
+        assert.equal(client.writableEnded, false);
+        client.end("test request after EOF");
+        assert.equal(await received, "test request after EOF");
+        assert.equal((await command(pooled, ["printenv", "SSH_CONNECTION"])).stdout, firstChannel.stdout);
+      } finally {
+        upstream.destroy();
+      }
+    } finally {
+      client.destroy();
+      await forward.close();
+      await new Promise((resolve) => service.close(resolve));
+    }
+  });
   await pooled.close();
   assert.throws(() => pooled.open(["true"]), { code: "PROVIDER_UNAVAILABLE" });
   const refused = await command(wrong, ["printf", "%s", "must not run"]);

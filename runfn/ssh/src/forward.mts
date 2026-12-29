@@ -1,4 +1,5 @@
 import { createServer, type Socket } from "node:net";
+import { createInterface } from "node:readline";
 import { RunFnError } from "@runfn/core";
 import type { SshConnection } from "./connection.mts";
 
@@ -12,6 +13,7 @@ export interface SshForward {
 // The socket path is unique to the supervised launch and stays in a private directory.
 // A later launch always gets a new endpoint, even if it reuses the same HTTP port.
 const connectionReset = 3;
+const outputEnd = "runfn-output-end ";
 const relay = `
 const net = require("node:net");
 const upstream = net.connect({ path: process.argv[1], allowHalfOpen: true });
@@ -22,8 +24,11 @@ upstream.once("error", (error) => {
   process.exit(endpointLost ? 1 : ${connectionReset});
 });
 process.stdout.once("error", () => upstream.destroy());
+let sent = 0;
+upstream.on("data", (chunk) => { sent += chunk.length; });
 upstream.pipe(process.stdout, { end: false });
-upstream.once("end", () => { process.stdout.end(); process.stderr.end(); });
+// OpenSSH retains the stdout descriptor until the session ends.
+upstream.once("end", () => process.stderr.write("\\n${outputEnd}" + sent + "\\n"));
 process.stdin.pipe(upstream);
 `;
 
@@ -49,9 +54,20 @@ export async function openSshForward(
       void close();
       return;
     }
-    child.stderr.resume();
     let cancelled = false;
     let upstreamEnded = false;
+    let received = 0;
+    let expected: number | undefined;
+    const finishOutput = () => {
+      if (received !== expected || upstreamEnded) return;
+      upstreamEnded = true;
+      socket.end();
+    };
+    createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", (line) => {
+      if (!line.startsWith(outputEnd)) return;
+      expected = Number(line.slice(outputEnd.length));
+      finishOutput();
+    });
     child.stdout.once("end", () => { upstreamEnded = true; socket.end(); });
     child.once("error", () => { if (!cancelled) void close(); });
     child.once("close", (code) => {
@@ -73,6 +89,8 @@ export async function openSshForward(
     });
     socket.pipe(child.stdin);
     child.stdout.pipe(socket, { end: false });
+    // Count bytes after pipe writes them. SSH may deliver stderr ahead of stdout.
+    child.stdout.on("data", (chunk: Buffer) => { received += chunk.length; finishOutput(); });
   });
   let closing = false;
   const close = () => {
