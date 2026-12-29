@@ -3,6 +3,7 @@
  */
 
 import type { Logger } from "../core/logger.js";
+import { withPageFlush } from "../page-flush.js";
 import { isErrorValue } from "../pipeline/redact.js";
 
 /**
@@ -50,7 +51,9 @@ export function captureBrowserErrors(logger: Logger): () => void {
 }
 
 /**
- * Attach flush hooks for browser unload events
+ * Attach flush hooks for browser unload events. While the page is hidden such a
+ * flush starts no ordinary request of a sinkHttp memory queue: what does not fit
+ * in keepalive requests stays queued until the page is visible again.
  */
 export function attachFlushHooks(logger: Logger): () => void {
   if (typeof window === "undefined") {
@@ -61,7 +64,7 @@ export function attachFlushHooks(logger: Logger): () => void {
 
   const visibilityHandler = () => {
     if (document.visibilityState === "hidden") {
-      logger.flush().catch(() => {
+      withPageFlush(true, () => logger.flush()).catch(() => {
         console.error("[logfn] Failed to flush on visibility change");
       });
     }
@@ -69,7 +72,7 @@ export function attachFlushHooks(logger: Logger): () => void {
 
   const unloadHandler = () => {
     // Try to flush synchronously (may not complete)
-    logger.flush().catch(() => {
+    withPageFlush(true, () => logger.flush()).catch(() => {
       // Best effort
     });
   };

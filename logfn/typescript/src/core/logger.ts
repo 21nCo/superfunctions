@@ -15,6 +15,7 @@ import type {
   Sink,
   SinkDropReason,
 } from "../types.js";
+import { isPageFlush, withPageFlush } from "../page-flush.js";
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
 import { mergeContext, sanitizeEvent, sanitizeValue, trustedFacts, trustedField, type TrustedFacts } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
@@ -464,6 +465,8 @@ export class Logger {
     // stack: a flush that onError started reports its failures to the
     // default reporter, not back into that handler.
     const provenance = activeHandlers;
+    // Taken here too, and handed on to every sink this flush reaches.
+    const pageFlush = isPageFlush();
     // Also flushed: a sink detached while the pending calls settle.
     const attached = new Set(this.attached.values());
     await this.drain();
@@ -476,7 +479,7 @@ export class Logger {
         // failure, reported like any other, and siblings still flush.
         const flush: unknown = sink.flush;
         if (typeof flush !== "function") return;
-        await (flush as () => unknown).call(sink);
+        await withPageFlush(pageFlush, () => (flush as () => unknown).call(sink));
       } catch (error) {
         this.countsOf(sink).failedFlushes += 1;
         this.report(error, { sink: callableName(sink) }, provenance);

@@ -419,6 +419,17 @@ Posts `{"events": [...]}` to `url` in batches.
   browsers the request uses `keepalive` when the body fits in 60,000 bytes of
   UTF-8, a limit shared by all open `keepalive` requests of the page's HTTP
   sinks; otherwise it is sent without `keepalive`.
+- When a browser page is hidden or about to unload, a sink with the default
+  memory queue hands its undelivered events to the browser at once, as
+  `keepalive` requests with the usual headers, cookies and redirect rule, as
+  far as they fit in what is left of those 60,000 bytes. They count as sent
+  only once the collector confirms them. What does not fit, is not confirmed
+  or fails stays queued. While the page is hidden, the sink and
+  `attachFlushHooks` send only what fits in this way, also of events logged
+  meanwhile, and the rest goes out when the page is visible again; a `flush()`
+  or `close()` that you call still sends or drops everything. Events can still
+  be lost when the page closes, and an event can arrive twice. The sink listens
+  for these page events until `close()`, so close a sink you no longer use.
 - `fetch` can be supplied; by default `globalThis.fetch` is used per request.
   An instrumented `fetch`, `onDrop` or `onError` may log to the same sink or
   call its `flush()`/`close()`: those calls join the running delivery and
@@ -443,7 +454,7 @@ Posts `{"events": [...]}` to `url` in batches.
 
 ### Keep events across page loads (`offlineBuffer: "indexeddb"`)
 
-By default undelivered events wait in memory and are gone when the page closes.
+By default undelivered events wait in memory and can be lost when the page closes.
 A browser app can store them in IndexedDB instead:
 
 ```typescript
