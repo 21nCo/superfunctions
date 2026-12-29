@@ -296,6 +296,104 @@ describe('AuthFn sign-up and social store', () => {
     expect(get(store)).toEqual({ step: 'signed-up', provider: 'google', pending: false, error: null });
   });
 
+  it('retires a handoff cancelled before its return claims the stored record', async () => {
+    const { store, handoff, exchange, onHandoff, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const read = deferred<void>();
+    const completeHandoff = handoff.complete;
+    vi.spyOn(handoff, 'complete').mockImplementationOnce(async (...args) => {
+      await read.promise;
+      return completeHandoff(...args);
+    });
+
+    const complete = store.completeSocialHandoff(callback);
+    await store.cancelSocialHandoff();
+    read.resolve();
+    await complete;
+
+    expect(get(store)).toMatchObject({ step: 'handoff-cancelled', pending: false });
+    expect(await completeHandoff(callback)).toMatchObject({ status: 'failed', reason: 'already-used' });
+    expect(exchange).not.toHaveBeenCalled();
+    expect(onHandoff).not.toHaveBeenCalled();
+  });
+
+  it('ignores a successful exchange from a cancelled return after starting a new handoff', async () => {
+    const { store, exchange, onHandoff, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const exchanging = deferred<void>();
+    const finishExchange = deferred<void>();
+    const exchangeHandoff = exchange.getMockImplementation()!;
+    exchange.mockImplementationOnce(async (...args) => {
+      exchanging.resolve();
+      await finishExchange.promise;
+      return exchangeHandoff(...args);
+    });
+
+    const complete = store.completeSocialHandoff(callback);
+    await exchanging.promise;
+    await store.cancelSocialHandoff();
+    const cancelled = get(store);
+    const retry = await startSocial();
+    finishExchange.resolve();
+    await complete;
+
+    expect(cancelled).toMatchObject({ step: 'handoff-cancelled', pending: false });
+    expect(get(store)).toMatchObject({ step: 'awaiting-handoff', pending: false, error: null });
+    expect(onHandoff).not.toHaveBeenCalled();
+    expect(onOnboarding).not.toHaveBeenCalled();
+    await store.completeSocialHandoff(addHandoffCode(retry));
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips onboarding when the app is already handling a return at cancellation', async () => {
+    const { store, onHandoff, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const handling = deferred<void>();
+    const finishHandling = deferred<void>();
+    onHandoff.mockImplementationOnce(() => {
+      handling.resolve();
+      return finishHandling.promise;
+    });
+
+    const complete = store.completeSocialHandoff(callback);
+    await handling.promise;
+    await store.cancelSocialHandoff();
+    finishHandling.resolve();
+    await complete;
+
+    expect(get(store)).toMatchObject({ step: 'handoff-cancelled', pending: false });
+    expect(onOnboarding).not.toHaveBeenCalled();
+  });
+
+  it('allows a new attempt when the app rejects a completed handoff', async () => {
+    const { store, exchange, onHandoff, onOnboarding, startSocial } = setup();
+    onHandoff.mockRejectedValueOnce(new Error('test-app-handoff-error'));
+    await store.completeSocialHandoff(addHandoffCode(await startSocial()));
+    expect(get(store)).toMatchObject({ step: 'provider-selected', pending: false, error: 'handoff-callback-failed' });
+    expect(onOnboarding).not.toHaveBeenCalled();
+
+    await store.completeSocialHandoff(addHandoffCode(await startSocial()));
+    expect(exchange).toHaveBeenCalledTimes(2);
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to password sign-up when a fresh store cannot hand off a second factor', async () => {
+    const { onHandoff, onOnboarding, newStore, startSocial } = setup();
+    const callback = await startSocial();
+    callback.search = new URLSearchParams({
+      authfnCode: 'AUTHFN_2FA_REQUIRED', challengeId: 'test-challenge', primaryMethod: 'oauth-google'
+    }).toString();
+    onHandoff.mockRejectedValueOnce(new Error('test-app-handoff-error'));
+
+    const returnedStore = newStore();
+    await returnedStore.completeSocialHandoff(callback);
+
+    expect(get(returnedStore)).toEqual({
+      step: 'password', pending: false, provider: null, error: 'handoff-callback-failed'
+    });
+    expect(onOnboarding).not.toHaveBeenCalled();
+  });
+
   it('does not retire a pending handoff when the same ID returns on the wrong origin', async () => {
     const { store, onOnboarding, startSocial } = setup();
     const callback = addHandoffCode(await startSocial());
