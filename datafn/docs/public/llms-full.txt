@@ -376,9 +376,9 @@ To let a coding tool read these docs, give it one of these addresses:
 
 - [`llms.txt`](https://datafn.dev/docs/llms.txt) — every documentation page, one line each, with links.
 - [`llms-full.txt`](https://datafn.dev/docs/llms-full.txt) — every documentation page in one file. It is large, so use `llms.txt` when space is short.
-- The Markdown copy of a page — replace the slash at the end of the page's address with `.md`, for example [`https://datafn.dev/docs/dfql/queries.md`](https://datafn.dev/docs/dfql/queries.md).
+- The Markdown copy of a page — remove the slash at the end of the page's address if there is one, then add `.md`, for example [`https://datafn.dev/docs/dfql/queries.md`](https://datafn.dev/docs/dfql/queries.md).
 
-To let an agent work with your app's own data, use [`@mcpfn/datafn`](https://www.npmjs.com/package/@mcpfn/datafn). It turns the DataFn operations you approve into MCP tools, on an MCP server that you run. No resource is exposed until you list it, and returned records hold only the fields you choose. Version 0.3.1 needs `@datafn/server` 0.7 (`>=0.7.0 <0.8.0`) and does not support later server versions.
+To let an agent work with your app's own data, use [`@mcpfn/datafn`](https://www.npmjs.com/package/@mcpfn/datafn). It turns the DataFn operations you approve into MCP tools, on an MCP server that you run. No resource is exposed until you list it. Version 0.3.1 needs `@datafn/server` 0.7 (`>=0.7.0 <0.8.0`) and does not support later server versions.
 
 ## What the docs helper is planned to do
 
