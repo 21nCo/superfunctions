@@ -180,7 +180,9 @@ export async function deleteAccountForUser(
     // Only after every local deletion, bounded, and never failing it: the
     // revoked key rows it cannot retire stay until a backfill retires their
     // entries and deletes them (their owner is gone), as for the tokens.
-    const retirement = await retireAuthFnUserCredentials(config, user.id, { apiKeys, oauthTokens, identityKey }, new Date())
+    const retirement = await retireAuthFnUserCredentials(config, user.id, {
+      apiKeys, oauthTokens, identityKey, operationState: hookContext.operationState
+    }, new Date())
       .catch(() => ({
         apiKeysDeleted: apiKeys?.deleted ?? 0,
         apiKeysKept: (apiKeys?.pending.length ?? 0) + (apiKeys?.unread?.revoked ?? 0),

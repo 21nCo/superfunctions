@@ -444,6 +444,8 @@ async function issueApiKey(
           namespace: namespace(config)
         }), 'The API key could not be deleted');
       }
+    } catch {
+      // Preserve the issuance error if deleting the row fails too.
     } finally {
       // Use the identity from the indexed write, even when its owner is gone.
       if (retire) await awaitAuthFnPlacementDeadline(retire()).catch(() => undefined);
