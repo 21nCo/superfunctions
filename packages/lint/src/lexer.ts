@@ -20,8 +20,9 @@ export interface Lexed {
   strings: Entry[];
   /** The parts of the source that hold script. */
   scripts: Range[];
+  comments: Range[];
 }
-type Range = readonly [start: number, end: number];
+export type Range = readonly [start: number, end: number];
 
 const WORD = /[\w$\u0080-\uffff]/;
 const BEFORE_OPERAND = new Set(('as await case default delete do else export extends from import in instanceof new of ' +
@@ -226,5 +227,5 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     const edges = [0, ...scripts.flat(), source.length];
     code = blank(code, edges.flatMap((edge, index): Range[] => index % 2 ? [] : [[edge, edges[index + 1]]]));
   }
-  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts };
+  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts, comments };
 }

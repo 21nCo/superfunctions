@@ -1,12 +1,16 @@
 import { realpath } from 'node:fs/promises';
 import { platform } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { join, relative } from 'node:path';
+import { inferAdoption, type LintSeverity } from '@superfunctions/project';
 import { DEFAULT_EXCLUDE, readProjectSourceFile } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
+import { readDirectives } from './directives.js';
 import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
 import { compile } from './match.js';
 import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
+import { contains, createPolicy, relativePath } from './severity.js';
+import { checkSupply } from './supply.js';
 
 export interface Finding {
   rule: string;
@@ -19,12 +23,16 @@ export interface Finding {
   match: string;
   fingerprint: string;
   suggestion?: string;
+  severity?: LintSeverity;
+  fn?: string;
 }
 
 export interface LintOptions {
   project: LintProject;
-  packs: Pack[];
+  packs?: Pack[];
   includeTests?: boolean;
+  /** Include the dependency-only adoption notes in generic pack runs. Function lint and supply-only runs include them by default. */
+  includeAdoptionNotes?: boolean;
 }
 
 const PATTERNS = ['**/*.{ts,tsx,js,jsx,mjs,cjs,svelte,vue,astro,sql}'];
@@ -42,13 +50,27 @@ function prepare(pack: Pack, rule: Rule) {
 }
 
 /** Runs every rule of the packs over the project's source files. Findings are in file and line order. */
-export async function runLint({ project, packs, includeTests = false }: LintOptions): Promise<Finding[]> {
+export async function runLint({ project, packs = [], includeTests = false, includeAdoptionNotes }: LintOptions): Promise<Finding[]> {
   const host = platform();
   if (host !== 'linux' && host !== 'darwin') throw new Error('Superfunctions lint currently runs only on macOS and Linux.');
   for (const { id, engine } of packs) {
     if (!satisfies(ENGINE_VERSION.split('.').map(Number), engine)) {
       throw new Error(`Pack ${id} needs lint engine ${engine}, and this is ${ENGINE_VERSION}`);
     }
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const policy = createPolicy(project, today);
+  const packFunctions = new Map<string, string>();
+  for (const pack of packs) {
+    const { id, fn } = pack;
+    if (fn || policy.functions.has(id)) {
+      packFunctions.set(id, fn ?? id);
+      continue;
+    }
+    const { adoption } = await inferAdoption({ cwd: project.cwd,
+      dependencies: [{ name: id, section: 'dependencies', source: { kind: 'npm', spec: '*', range: '*' } }],
+    });
+    if (Object.hasOwn(adoption, id)) packFunctions.set(id, id);
   }
   const rules = packs.flatMap(pack => pack.rules.map(rule => prepare(pack, rule)));
   const entries = packs.flatMap(pack => Object.entries(pack.facets ?? {}));
@@ -66,31 +88,76 @@ export async function runLint({ project, packs, includeTests = false }: LintOpti
   const findings = new Map<string, Finding>();
   const root = await realpath(project.cwd);
 
+  const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
+  for (const { rule, file, fn, severity, message, match } of await checkSupply(project, notes)) {
+    const path = relativePath(project.cwd, file);
+    const configured = await policy.forFile(file)(rule, fn, severity);
+    const key = JSON.stringify([rule, path, 0, match]);
+    findings.set(key, { rule, pack: 'superfunctions', file: path, line: 1, column: 1, match, message,
+      fingerprint: fingerprint(rule, path, match), severity: configured, ...(fn && { fn }),
+    });
+  }
+  for (const { scope, exception } of policy.expired) {
+    const rule = 'superfunctions/stale-exception';
+    const file = relativePath(project.cwd, scope.configPath ?? join(scope.cwd, 'package.json'));
+    const match = `${exception.rule} (${exception.issue}): ${exception.paths.join(', ')}`;
+    findings.set(JSON.stringify([rule, file, 0, match]), {
+      rule, pack: 'superfunctions', file, line: 1, column: 1, match, severity: 'warn',
+      message: `Exception for ${exception.rule} (${exception.issue}) expired on ${exception.expires}.`,
+      fingerprint: fingerprint(rule, file, match),
+    });
+  }
+
   // Only directly inside a scope, because a route such as `app/tests` is not a test.
   const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
   for (const absolute of (await project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] })).sort()) {
-    const path = relative(project.cwd, absolute).split(sep).join('/');
+    const path = relativePath(project.cwd, absolute);
     const source = await readProjectSourceFile(absolute, root);
     if (source === undefined) continue;
     const file = readFile(path, source, facets, typescript);
-    const scopes = project.scopes.filter(({ cwd }) => cwd === project.cwd || absolute.startsWith(cwd + sep));
+    const scopes = project.scopes.filter(({ cwd }) => contains(cwd, absolute));
+    const severityFor = policy.forFile(absolute);
+    const { disabled, invalid } = readDirectives(file);
+
+    const report = (rule: string, pack: string, { match, index, message, suggestion, fn }: {
+      match: string; index: number; message: string; suggestion?: string; fn?: string;
+    }): Finding => {
+      const before = source.slice(0, index);
+      const line = before.split('\n').length;
+      const finding: Finding = {
+        rule, pack, file: path, line, column: index - before.lastIndexOf('\n'), message, match,
+        fingerprint: fingerprint(rule, path, match), ...(suggestion !== undefined && { suggestion }), ...(fn && { fn }),
+      };
+      findings.set(JSON.stringify([rule, path, index, match]), finding);
+      return finding;
+    };
+
+    for (const invalidDirective of invalid) {
+      const finding = report('superfunctions/disable-needs-issue', 'superfunctions', {
+        ...invalidDirective, message: 'Supply an issue key after -- to disable a rule on the next line.',
+      });
+      finding.severity = 'error';
+    }
     for (const { pack, rule, test } of rules) {
       const { appliesWhen } = rule;
       if (appliesWhen && !scopes.some(scope => scope.dependencies.some(item => declares(item, appliesWhen)))) continue;
-      const report = ({ match, index, message = rule.message, suggestion }: {
+      const reported: Finding[] = [];
+      const fn = packFunctions.get(pack.id);
+      const emit = ({ match, index, message = rule.message, suggestion }: {
         match: string; index: number; message?: string; suggestion?: string;
       }) => {
-        const before = file.source.slice(0, index);
-        const line = before.split('\n').length;
-        findings.set(JSON.stringify([rule.id, path, index, match]), {
-          rule: rule.id, pack: pack.id, file: path, line, column: index - before.lastIndexOf('\n'), message, match,
-          fingerprint: fingerprint(rule.id, path, match), ...(suggestion !== undefined && { suggestion }),
-        });
+        reported.push(report(rule.id, pack.id, { match, index, message, suggestion, fn }));
       };
       const result = test?.(file);
       // A rule of `not` alone matches the file as a whole.
-      if (result) for (const { value, index } of result.found.length > 0 ? result.found : [{ value: '', index: 0 }]) report({ match: value, index });
-      await rule.check?.(file, { project, report });
+      if (result) for (const { value, index } of result.found.length > 0 ? result.found : [{ value: '', index: 0 }]) emit({ match: value, index });
+      await rule.check?.(file, { project, report: emit });
+      if (reported.length === 0) continue;
+      const severity = await severityFor(rule.id, fn);
+      for (const finding of reported) {
+        if (disabled.get(finding.line)?.has(rule.id)) finding.severity = 'off';
+        else if (severity !== undefined) finding.severity = severity;
+      }
     }
   }
   const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;

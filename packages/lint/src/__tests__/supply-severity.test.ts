@@ -1,0 +1,218 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { loadProject, type LintConfig } from '@superfunctions/project';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { formatJson, formatText, LintConfigurationError, runLint, type Pack } from '../index.js';
+
+let cwd: string;
+beforeEach(async () => { cwd = await mkdtemp(join(tmpdir(), 'sfs-supply-')); });
+afterEach(() => rm(cwd, { recursive: true, force: true }));
+
+async function write(files: Record<string, string | object>) {
+  for (const [file, value] of Object.entries(files)) {
+    const path = join(cwd, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value));
+  }
+}
+
+function pack(fn: string): Pack {
+  return { id: fn, fn, engine: '^0.1', rules: [{ id: `${fn}/old-call`, message: 'Use the package.', match: { call: 'oldCall' } }] };
+}
+
+async function lint(...packs: Pack[]) {
+  return runLint({ project: await loadProject({ cwd }), packs });
+}
+
+it('enforces a library initialized through a configured source file and db through the adapter', async () => {
+  await write({
+    'superfunctions.config.json': { libraries: ['./src/auth.ts'], adapter: { type: 'drizzle' } },
+    'package.json': { dependencies: { authfn: '0.13.2' } },
+    'src/auth.ts': "import { authfn as init } from 'authfn'; init({}); oldCall();",
+  });
+  const findings = await lint(pack('authfn'), pack('db'));
+  expect(findings.map(({ rule, severity }) => [rule, severity])).toEqual([
+    ['authfn/old-call', 'error'], ['db/old-call', 'error'],
+  ]);
+});
+
+it('enforces metadata-only adoption, reports a confirmation note, and suggests an unadopted fn', async () => {
+  await write({
+    'package.json': { dependencies: { '@example/custom': '1.0.0' } },
+    'node_modules/@example/custom/package.json': { name: '@example/custom', version: '1.0.0', superfunctions: { fn: 'custom' } },
+    'src/index.ts': 'oldCall();',
+  });
+  const findings = await lint(pack('custom'), pack('authfn'));
+  expect(findings).toEqual([
+    expect.objectContaining({ rule: 'superfunctions/adopted-by-dependency-only', fn: 'custom', severity: 'info' }),
+    expect.objectContaining({ rule: 'authfn/old-call', severity: 'info' }),
+    expect.objectContaining({ rule: 'custom/old-call', severity: 'error' }),
+  ]);
+});
+
+it('keeps declined findings in JSON counts and hides them from the visible results', async () => {
+  const config: LintConfig = { decline: { searchfn: { reason: 'Project-specific search' } }, rules: { 'searchfn/old-call': 'error' } };
+  await write({
+    'superfunctions.config.json': { lint: config },
+    'package.json': { dependencies: { searchfn: '0.4.1' } },
+    'src/index.ts': 'oldCall();',
+  });
+  const findings = await lint(pack('searchfn'));
+  expect(findings).toEqual([expect.objectContaining({ rule: 'searchfn/old-call', severity: 'off' })]);
+  expect(JSON.parse(formatJson(findings))).toMatchObject({
+    findings: [], counts: { bySeverity: { off: 1 }, byRule: { 'searchfn/old-call': 1 }, byFunction: { searchfn: 1 } },
+  });
+  expect(formatText(findings)).toBe('0 findings\n');
+});
+
+it('intersects scoped adoption paths with lint.scopes and reports an adopted fn without a dependency', async () => {
+  await write({
+    'superfunctions.config.json': { lint: {
+      adopt: [{ fn: 'mcpfn', paths: ['src/{api,extra}/**'] }], scopes: { mcpfn: ['src/{api,ui}/**'] },
+    } },
+    'src/api/runtime.ts': 'oldCall();',
+    'src/extra/runtime.ts': 'oldCall();',
+    'src/ui/runtime.ts': 'oldCall();',
+  });
+  expect((await lint(pack('mcpfn'))).map(({ file, rule, severity }) => [file, rule, severity])).toEqual([
+    ['src/api/runtime.ts', 'mcpfn/old-call', 'error'],
+    ['src/extra/runtime.ts', 'mcpfn/old-call', 'info'],
+    ['src/ui/runtime.ts', 'mcpfn/old-call', 'info'],
+    ['superfunctions.config.json', 'superfunctions/declared-not-installed', 'error'],
+  ]);
+});
+
+it('applies paths and severity overrides in nested configs relative to their own directories', async () => {
+  await write({
+    'package.json': { workspaces: ['apps/*'], dependencies: { '@mcpfn/core': '0.0.7' } },
+    'apps/one/package.json': {},
+    'apps/two/package.json': {},
+    'apps/one/superfunctions.config.json': { lint: {
+      rules: { 'mcpfn/old-call': 'warn' }, allow: { 'mcpfn/old-call': ['src/generated.ts'] },
+    } },
+    'apps/one/src/generated.ts': 'oldCall();',
+    'apps/one/src/index.ts': 'oldCall();',
+    'apps/two/src/index.ts': 'oldCall();',
+  });
+  const findings = (await lint(pack('mcpfn'))).filter(({ rule }) => rule === 'mcpfn/old-call');
+  expect(findings.map(({ file, severity }) => [file, severity])).toEqual([
+    ['apps/one/src/generated.ts', 'off'], ['apps/one/src/index.ts', 'warn'], ['apps/two/src/index.ts', 'error'],
+  ]);
+});
+
+it('honours adapter directories and active exceptions while expired exceptions warn and leave the rule active', async () => {
+  await write({
+    'superfunctions.config.json': { adapter: { type: 'drizzle' }, lint: {
+      adapterDirs: ['src/adapters/**'],
+      exceptions: [
+        { rule: 'db/old-call', paths: ['src/expired.ts'], issue: 'SFNS-101', expires: '2000-01-01' },
+        { rule: 'db/old-call', paths: ['src/active.ts'], issue: 'SFNS-102', expires: '2999-01-01' },
+      ],
+    } },
+    'src/adapters/query.ts': 'oldCall();',
+    'src/expired.ts': 'oldCall();',
+    'src/active.ts': 'oldCall();',
+  });
+  const findings = await lint(pack('db'), pack('mcpfn'));
+  expect(findings.filter(({ pack }) => pack !== 'mcpfn').map(({ file, rule, severity }) => [file, rule, severity])).toEqual([
+    ['src/active.ts', 'db/old-call', 'off'],
+    ['src/adapters/query.ts', 'db/old-call', 'off'],
+    ['src/expired.ts', 'db/old-call', 'error'],
+    ['superfunctions.config.json', 'superfunctions/stale-exception', 'warn'],
+  ]);
+  expect(findings.find(({ pack, file }) => pack === 'mcpfn' && file === 'src/adapters/query.ts')?.severity).toBe('info');
+});
+
+it.each([
+  ['src/index.ts', '// sfs-lint-disable-next-line authfn/old-call -- SFNS-101'],
+  ['src/index.ts', '/*\n * sfs-lint-disable-next-line authfn/old-call -- SFNS-101\n */'],
+  ['src/index.svelte', '<!-- sfs-lint-disable-next-line authfn/old-call -- SFNS-101 -->'],
+])('applies the %s directive to the following line only', async (file, comment) => {
+  const call = file.endsWith('.svelte') ? '<script>\noldCall();\n</script>' : 'oldCall();';
+  const first = file.endsWith('.svelte') ? '<script>oldCall();</script>' : 'oldCall();';
+  await write({ [file]: `${comment}\r\n${first}\r\n${call}\n` });
+  expect((await lint(pack('authfn'))).map(({ severity }) => severity)).toEqual(['off', 'info']);
+});
+
+it('requires a valid issue key in real directive comments and ignores directive-shaped strings', async () => {
+  await write({ 'src/index.ts': [
+    "const message = '// sfs-lint-disable-next-line authfn/old-call';",
+    '// sfs-lint-disable-next-line authfn/old-call',
+    'oldCall();',
+    '/* sfs-lint-disable-next-line authfn/old-call -- missing */',
+    'oldCall();',
+  ].join('\n') });
+  expect((await lint(pack('authfn'))).map(({ rule, line, severity }) => [rule, line, severity])).toEqual([
+    ['superfunctions/disable-needs-issue', 2, 'error'], ['authfn/old-call', 3, 'info'],
+    ['superfunctions/disable-needs-issue', 4, 'error'], ['authfn/old-call', 5, 'info'],
+  ]);
+});
+
+it('flags Pager-style tarballs, catalog-resolved git specs and an OMR-style local-worktree lock', async () => {
+  await write({
+    'package.json': { dependencies: {
+      '@mcpfn/core': 'file:vendor/npm/mcpfn-core.tgz', '@authfn/password': 'catalog:forks',
+      '@filefn/server': 'workspace:*', other: './vendor/other',
+    } },
+    'pnpm-workspace.yaml': "catalogs:\n  forks:\n    '@authfn/password': github:example/authfn#test-branch\n",
+    'superfunctions.lock.json': { mode: 'local-worktree', branch: 'test-branch' },
+  });
+  const findings = (await lint()).filter(({ rule }) => rule === 'superfunctions/no-local-source');
+  expect(findings).toHaveLength(3);
+  expect(findings.map(({ match }) => match)).toEqual([
+    expect.stringContaining('catalog:forks → github:example/authfn'), expect.stringContaining('file:vendor/npm/'), 'local-worktree',
+  ]);
+  expect(findings.every(({ severity }) => severity === 'error')).toBe(true);
+});
+
+it('finds the Subset-style mixed pins, including a catalog pin, and a plugin incompatible with its resolved authfn', async () => {
+  await write({
+    'package.json': { dependencies: { authfn: '0.13.2', '@authfn/password': '0.3.5' } },
+    'pnpm-workspace.yaml': "packages: ['apps/*']\ncatalog:\n  '@mcpfn/core': 0.0.5\n",
+    'apps/one/package.json': { dependencies: { '@mcpfn/core': 'catalog:' } },
+    'apps/two/package.json': { dependencies: { '@mcpfn/core': '0.0.7' } },
+    'node_modules/authfn/package.json': { name: 'authfn', version: '0.13.2' },
+    'node_modules/@authfn/password/package.json': {
+      name: '@authfn/password', version: '0.3.5', peerDependencies: { authfn: '^0.12.0' },
+    },
+  });
+  const findings = (await lint()).filter(({ rule }) => rule === 'superfunctions/mixed-versions');
+  expect(findings.map(({ fn, match }) => [fn, match])).toEqual([
+    ['mcpfn', '@mcpfn/core: 0.0.5, 0.0.7'], ['authfn', '@authfn/password@^0.12.0 vs authfn@0.13.2'],
+  ]);
+});
+
+it('rejects invalid lint config with an exit-code-2 diagnostic and JSON pointer before checking source', async () => {
+  await write({ 'superfunctions.config.json': { lint: { rules: { 'db/old-call': 'warning' } } } });
+  const check = lint(pack('db'));
+  await expect(check).rejects.toBeInstanceOf(LintConfigurationError);
+  await expect(check).rejects.toMatchObject({
+    exitCode: 2, message: expect.stringContaining('superfunctions.config.json/lint/rules/db~1old-call'),
+  });
+});
+
+it('finds distinct installed workspace copies even when the declared ranges are identical', async () => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'apps/one/package.json': { dependencies: { '@mcpfn/core': '^0.0' } },
+    'apps/two/package.json': { dependencies: { '@mcpfn/core': '^0.0' } },
+    'apps/one/node_modules/@mcpfn/core/package.json': { name: '@mcpfn/core', version: '0.0.5' },
+    'apps/two/node_modules/@mcpfn/core/package.json': { name: '@mcpfn/core', version: '0.0.7' },
+  });
+  const findings = (await lint()).filter(({ rule }) => rule === 'superfunctions/mixed-versions');
+  expect(findings).toEqual([expect.objectContaining({ fn: 'mcpfn', match: '@mcpfn/core: 0.0.5, 0.0.7' })]);
+});
+
+it('recognizes an implicit function pack ID and keeps informational notes optional for generic packs', async () => {
+  await write({
+    'package.json': { dependencies: { authfn: '^0.13.0' } },
+    'src/index.ts': 'oldCall();',
+  });
+  const registered = pack('authfn');
+  const project = await loadProject({ cwd });
+  const inferred = await runLint({ project, packs: [{ ...registered, fn: undefined }] });
+  expect(inferred.map(({ severity }) => severity)).toEqual(['info', 'error']);
+  const generic = await runLint({ project, packs: [{ ...pack('example'), fn: undefined }], includeAdoptionNotes: true });
+  expect(generic.map(({ severity }) => severity)).toEqual(['info', undefined]);
+});
