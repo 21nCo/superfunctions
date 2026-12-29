@@ -12,7 +12,7 @@ import {
   type AdminOperationContext,
   validateAdminValue,
 } from "@superfunctions/admin";
-import { consoleSmsAdapter, sendfn, ValidationError, type PushProvider, type SendfnClient } from "sendfn";
+import { consoleSmsAdapter, sendfn, SendfnError, ValidationError, type PushProvider, type SendfnClient } from "sendfn";
 import {
   createSendFnDomainAdminAdapter,
   sendFnAdminCapability,
@@ -329,5 +329,20 @@ describe("@sendfn/admin", () => {
     const result = await dispatch.dispatch({ operationId: "sendfn.templates.list", input: {}, context: context() });
     expect(result).toMatchObject({ ok: false, error: { code: "internal", retryable: false } });
     expect(JSON.stringify(result)).not.toContain("private cause");
+  });
+
+  it.each([
+    ["SENDFN_EMAIL_PROVIDER_ERROR", "dependency_unavailable"],
+    ["SENDFN_PUSH_PROVIDER_ERROR", "dependency_unavailable"],
+    ["SENDFN_SMS_PROVIDER_ERROR", "dependency_unavailable"],
+    ["SENDFN_WHATSAPP_PROVIDER_ERROR", "dependency_unavailable"],
+    ["SENDFN_DATABASE_ERROR", "dependency_unavailable"],
+    ["SENDFN_ACME_PROVIDER_ERROR", "internal"],
+  ])("reports %s as %s", async (code, expected) => {
+    const { client, dispatch } = dispatcher();
+    vi.spyOn(client, "listTemplates").mockRejectedValue(new SendfnError("provider message", { code }));
+    const result = await dispatch.dispatch({ operationId: "sendfn.templates.list", input: {}, context: context() });
+    expect(result).toMatchObject({ ok: false, error: { code: expected } });
+    expect(JSON.stringify(result).includes("provider message")).toBe(expected !== "internal");
   });
 });

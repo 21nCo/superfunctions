@@ -57,6 +57,15 @@ function requiredIdempotencyKey(context: AdminOperationContext): string {
   return context.idempotencyKey;
 }
 
+/** SendFn's own codes. An app's provider can use any other code, so its message must not pass. */
+const DEPENDENCY_ERROR_CODES = new Set([
+  "SENDFN_EMAIL_PROVIDER_ERROR",
+  "SENDFN_PUSH_PROVIDER_ERROR",
+  "SENDFN_SMS_PROVIDER_ERROR",
+  "SENDFN_WHATSAPP_PROVIDER_ERROR",
+  "SENDFN_DATABASE_ERROR",
+]);
+
 /**
  * Recognises a SendFn error by its shape, because the client can come from another copy of `sendfn`.
  * The code isn't always a `SENDFN_` one: SendFn passes on the code of a provider that refused a message.
@@ -92,7 +101,7 @@ function translateSendFnError(error: unknown): never {
       cause: error,
     });
   }
-  if (/^SENDFN_.*_PROVIDER_ERROR$/.test(error.code) || error.code === "SENDFN_DATABASE_ERROR") {
+  if (DEPENDENCY_ERROR_CODES.has(error.code)) {
     throw new AdminError("dependency_unavailable", error.message, {
       details: error.details,
       retryable: error.retryable,
