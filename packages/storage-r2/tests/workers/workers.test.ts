@@ -147,6 +147,15 @@ describe('storage-r2 on workerd', () => {
     });
   });
 
+  it('cancels a pending write and preserves the first stream failure without unhandled rejections', async () => {
+    const response = await mf.dispatchFetch('https://storage-r2.test/binding-stream-failures', { method: 'POST' });
+    const result = await response.text();
+    expect(response.status, result).toBe(200);
+    expect(JSON.parse(result)).toEqual({
+      earlyOriginal: true, sourceCancelled: true, sourceOriginal: true, downstreamRejected: true, unhandled: 0,
+    });
+  });
+
   it.skipIf(!endpoint)('drives uploads, downloads and multipart against an S3-compatible server', async () => {
     const response = await mf.dispatchFetch('https://storage-r2.test/roundtrip', { method: 'POST' });
     const text = await response.text();

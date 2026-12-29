@@ -144,49 +144,54 @@ async function sendStream<T>(
   }
   const Fixed = (globalThis as { FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array> })
     .FixedLengthStream;
-  const fixed = Fixed && bytes > 0 ? new Fixed(bytes) : undefined;
-  let remaining = bytes;
-  let lastByte: number | undefined;
-  const verified = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
+  const stream = bytes === 0 ? undefined : Fixed ? new Fixed(bytes) : new TransformStream<Uint8Array, Uint8Array>();
+  const writer = stream?.writable.getWriter();
+  const reader = body.getReader();
+
+  async function transfer(): Promise<void> {
+    let remaining = bytes;
+    let lastByte: number | undefined;
+    for (;;) {
+      const { done, value: chunk } = await reader.read();
+      if (done) break;
       if (!(chunk instanceof Uint8Array) || chunk.byteLength > remaining) {
         throw createStorageError('Invalid upload chunk or length', 'STORAGE_UPLOAD_INVALID');
       }
-      if (chunk.byteLength === 0) return;
+      if (chunk.byteLength === 0) continue;
       remaining -= chunk.byteLength;
       if (remaining > 0) {
-        controller.enqueue(chunk);
-        return;
+        await writer?.write(chunk);
+      } else {
+        const lastIndex = chunk.byteLength - 1;
+        lastByte = chunk[lastIndex];
+        if (lastIndex > 0) await writer?.write(chunk.subarray(0, lastIndex));
       }
-      const lastIndex = chunk.byteLength - 1;
-      lastByte = chunk[lastIndex];
-      if (lastIndex > 0) controller.enqueue(chunk.subarray(0, lastIndex));
-    },
-    flush(controller) {
-      if (remaining) throw createStorageError('Incomplete upload body', 'STORAGE_UPLOAD_INVALID');
-      if (lastByte !== undefined) controller.enqueue(Uint8Array.of(lastByte));
-    },
-  });
-  const controller = new AbortController();
-  const options = { signal: controller.signal };
-  const pipe = body.pipeTo(verified.writable, options);
-  const fixedPipe = fixed && verified.readable.pipeTo(fixed.writable, options);
-  const readable = fixed?.readable ?? verified.readable;
+    }
+    if (remaining) throw createStorageError('Incomplete upload body', 'STORAGE_UPLOAD_INVALID');
+    if (lastByte !== undefined) await writer?.write(Uint8Array.of(lastByte));
+    await writer?.close();
+  }
+
   try {
-    if (bytes === 0) {
+    if (!stream) {
       // A zero-byte R2 write can commit without reading the body at all.
-      await Promise.all([pipe, readable.pipeTo(new WritableStream(), options)]);
+      await transfer();
       return await send(new Response('').body!);
     }
-    const [result] = await Promise.all([send(readable), pipe, fixedPipe]);
+    const [result] = await Promise.all([send(stream.readable), transfer()]);
     return result;
   } catch (error) {
-    controller.abort(error);
-    // A binding may fail before reading. Release a pending backpressured write.
-    if (!readable.locked) void readable.cancel(error).catch(() => {});
-    void pipe.catch(() => {});
-    void fixedPipe?.catch(() => {});
+    // Choose the caller's error before waking the other side of the transfer.
+    void reader.cancel(error).catch(() => {});
+    if (stream && !stream.readable.locked) {
+      void stream.readable.cancel(error).catch(() => {});
+    } else {
+      void writer?.abort(error).catch(() => {});
+    }
     throw error;
+  } finally {
+    reader.releaseLock();
+    writer?.releaseLock();
   }
 }
 

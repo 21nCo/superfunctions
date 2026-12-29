@@ -1,6 +1,7 @@
 import type { R2UploadedPart } from '@cloudflare/workers-types';
 import { runConformanceTests } from '@superfunctions/storage';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkBindingStreamFailures } from '../tests/binding-stream-failures.js';
 import { createR2StorageAdapter, type R2BucketBinding } from './index.js';
 import { sha256Hex, toHex } from './sigv4.js';
 
@@ -197,6 +198,12 @@ describe('Workers R2 bucket', () => {
     const body = new ReadableStream<Uint8Array>({ cancel });
     await expect(multipart().putPart(key, 'test-unknown', 1, body, 1)).rejects.toThrow('NoSuchUpload');
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+  });
+
+  it('cancels a pending write and preserves the first stream failure', async () => {
+    expect(await checkBindingStreamFailures()).toEqual({
+      earlyOriginal: true, sourceCancelled: true, sourceOriginal: true, downstreamRejected: true,
+    });
   });
 
   it.each([0, 1.5, 10_001])('refuses part number %s', async (number) => {

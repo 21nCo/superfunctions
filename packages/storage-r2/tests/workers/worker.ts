@@ -11,6 +11,7 @@
 import { runConformanceTests } from '@superfunctions/storage';
 import { createR2StorageAdapter, type R2CheckedWriteBinding } from '@superfunctions/storage-r2';
 import { presignUrl, sha256Hex } from '../../src/sigv4.js';
+import { checkBindingStreamFailures } from '../binding-stream-failures.js';
 
 interface Env {
   BUCKET: R2CheckedWriteBinding;
@@ -129,6 +130,18 @@ async function checkedWriteLength(binding: R2CheckedWriteBinding): Promise<Respo
   return Response.json({ overlong, short, original, zeroOverlong, missingKey, emptySize: empty.size });
 }
 
+async function bindingStreamFailures(binding: R2CheckedWriteBinding): Promise<Response> {
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled++; };
+  addEventListener('unhandledrejection', onUnhandled);
+  try {
+    const result = await checkBindingStreamFailures(binding);
+    return Response.json({ ...result, unhandled });
+  } finally {
+    removeEventListener('unhandledrejection', onUnhandled);
+  }
+}
+
 async function vector(): Promise<Response> {
   const url = await presignUrl(
     { accessKeyId: 'AKIA' + 'IOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUt' + 'nFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' },
@@ -230,6 +243,7 @@ export default {
       if (request.method === 'POST' && pathname === '/roundtrip') return await roundtrip(env);
       if (request.method === 'POST' && pathname === '/binding') return await bindingRoundtrip(env.BUCKET);
       if (request.method === 'POST' && pathname === '/checked-write-length') return await checkedWriteLength(env.BUCKET);
+      if (request.method === 'POST' && pathname === '/binding-stream-failures') return await bindingStreamFailures(env.BUCKET);
       return new Response('not found', { status: 404 });
     } catch (error) {
       return new Response(error instanceof Error ? `${error.name}: ${error.message}` : String(error), { status: 500 });

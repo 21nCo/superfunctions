@@ -23,6 +23,8 @@ const storage = createR2StorageAdapter({
 
 Add an R2 bucket binding named `BUCKET` in your Worker configuration. The
 binding supports stat, delete, listing, and streaming uploads and downloads.
+Binding uploads require `streams_enable_constructors`, enabled by default with
+a Workers `compatibility_date` of `2022-11-30` or later.
 
 ```ts
 import { createR2StorageAdapter } from '@superfunctions/storage-r2';
