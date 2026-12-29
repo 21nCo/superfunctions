@@ -1019,7 +1019,6 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     const shrinking = oldLength !== undefined && length !== undefined && length < oldLength;
     let hiddenValueChanged = false;
     let replacedIndexWithAccessor = false;
-    let survivingIndexChanged = false;
     eachMapEntry.call(next, (value, key: PropKey) => {
       const existed = base.has(key);
       const valueChanged = !existed || !Object.is(base.get(key), value);
@@ -1030,7 +1029,6 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
         if (typeof key === "number" && valueChanged) {
           if (replacedWithAccessor) replacedIndexWithAccessor = true;
           else if (newlyHidden) hiddenValueChanged = true;
-          else if (oldLength !== undefined && key < oldLength) survivingIndexChanged = true;
         }
         emit((encode) => {
           if (!fitsPropertyName(key)) return undefined;
@@ -1041,7 +1039,6 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     });
     eachMapEntry.call(base, (_, key: PropKey) => {
       if (next.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) return;
-      if (typeof key === "number") survivingIndexChanged = true;
       emit((encode) => {
         if (!fitsPropertyName(key)) return undefined;
         if (readOwn(node, key)) return ["p", id, key, encode(UNREADABLE)];
@@ -1050,9 +1047,8 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     });
     if (oldLength !== undefined && length !== undefined && oldLength !== length) {
       emit(() => shrinking ? ["S", id, length, oldLength] : ["g", id, length]);
-      // A shortening can move a tail value into the accessor's slot even if no other index changed.
-      // A growth that leaves all other surviving indices alone can still append its new entries.
-      return hiddenValueChanged || (replacedIndexWithAccessor && (shrinking || survivingIndexChanged));
+      // An accessor can conceal the only index moved by either a growth or a shortening.
+      return hiddenValueChanged || replacedIndexWithAccessor;
     }
   } else if (before.entries && now.entries) {
     const base = before.entries;

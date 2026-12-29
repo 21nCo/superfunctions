@@ -63,7 +63,10 @@ it.each(["property", "index"] as const)("skips a %s made hidden or replaced with
   expect(get).not.toHaveBeenCalled();
 });
 
-it.each(["shortening", "growth"] as const)("skips descriptor edits and still replays array %s", (resize) => {
+it.each([
+  ["shortening", 2, [10, 20, 6]],
+  ["growth", 4, [10, 20, 3, 4]],
+] as const)("preserves live values across descriptor edits and array %s", (resize, count, expected) => {
   const worker = [1, 2, 3, 4];
   const live = [10, 20, 3, 4];
   const collect = snapshotGraph([worker]);
@@ -79,9 +82,9 @@ it.each(["shortening", "growth"] as const)("skips descriptor edits and still rep
   }
 
   const { edits, skipped } = collect();
-  expect(skipped).toBe(2);
+  expect(skipped).toBe(count);
   expect(applyTransportOps([live], edits)).toBe(0);
-  expect(live).toStrictEqual(resize === "shortening" ? [10, 20, 6] : [10, 20, 3, 4, 5]);
+  expect(live).toStrictEqual(expected);
   expect(get).not.toHaveBeenCalled();
 });
 
@@ -113,18 +116,22 @@ it.each([
   expect(get).not.toHaveBeenCalled();
 });
 
-it.each([{ entries: [1, 2] }, { entries: [1, 2, 3, 4] }])("keeps $entries when a getter conceals its only moved index", ({ entries }) => {
+it.each([
+  { entries: [1, 2], index: 0, insert: false, count: 2 },
+  { entries: [1, 2, 3, 4], index: 2, insert: false, count: 2 },
+  { entries: [1, 2, 3], index: 2, insert: true, count: 3 },
+])("keeps $entries when a getter conceals a splice at $index", ({ entries, index, insert, count }) => {
   const worker = [...entries];
   const live = [...entries];
   const collect = snapshotGraph([worker]);
-  const movedIndex = worker.length - 2;
-  worker.splice(movedIndex, 1);
-  const moved = worker[movedIndex];
+  if (insert) worker.splice(index, 0, 9);
+  else worker.splice(index, 1);
+  const moved = worker[index];
   const get = vi.fn(() => moved);
-  Object.defineProperty(worker, movedIndex, { get });
+  Object.defineProperty(worker, index, { get });
 
   const { edits, skipped } = collect();
-  expect(skipped).toBe(2);
+  expect(skipped).toBe(count);
   expect(applyTransportOps([live], edits)).toBe(0);
   expect(live).toStrictEqual(entries);
   expect(get).not.toHaveBeenCalled();
