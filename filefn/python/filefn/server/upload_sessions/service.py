@@ -364,24 +364,24 @@ class UploadSessionService:
             )
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
-    async def _has_stored_version(self, version_id: Optional[str], file_id: Optional[str]) -> bool:
+    async def _has_published_version(self, version_id: Optional[str], file_id: Optional[str]) -> bool:
         if not version_id:
             return False
-        version = await self.db.find_one(
+        published = await self.db.find_one(
             model="fileVersions",
             where=[{"field": "versionId", "operator": "eq", "value": version_id}],
             namespace=self.namespace,
         )
         return bool(
-            version
-            and version.get("versionId") == version_id
-            and version.get("fileId")
-            and (not file_id or version["fileId"] == file_id)
+            published
+            and published.get("versionId") == version_id
+            and published.get("fileId")
+            and (not file_id or published["fileId"] == file_id)
         )
 
     async def _find_idempotent_session(
         self, scoped_key: str, request_key: str, ctx: FileProviderContext
-    ) -> tuple[Optional[Dict[str, Any]], bool, bool]:
+    ) -> tuple[Optional[Dict[str, Any]], bool]:
         tenant = getattr(ctx, "tenantId", None) or None
         for field, key in (
             ("scopedIdempotencyKey", scoped_key),
@@ -403,27 +403,22 @@ class UploadSessionService:
                 if not legacy:
                     raise errors.idempotency_conflict()
                 continue
-            # Raw keys and completed legacy keys still belong to their rows until the sweep.
-            # An expired transitional key also keeps a publication awaiting completion.
-            completion_started = False
+            # Only the transitional scoped lookup skips expired rows, and only those that are
+            # neither completed nor being published. Raw keys belong to their rows until the sweep.
             if (
                 legacy
                 and key != request_key
-                and row.get("status") != "completed"
+                and row.get("status") not in ("completed", "publishing")
                 and self._is_expired(row["expiresAt"])
             ):
-                completion_started = row.get("status") in (
-                    "pending", "in_progress", "completing", "publishing"
-                ) and await self._has_stored_version(row.get("completionVersionId"), row.get("fileId"))
-                if not completion_started:
-                    continue
+                continue
             if row.get("admission") == "pending":
                 if legacy and key == request_key:
                     # A pending admission from TypeScript holds a scoped value, never a raw key.
                     continue
                 row = await self._recover_admission(row, scoped_key)
-            return row, legacy, completion_started
-        return None, False, False
+            return row, legacy
+        return None, False
 
     async def _recover_admission(self, row: Dict[str, Any], scoped_key: str) -> Dict[str, Any]:
         """Admit the session of an interrupted TypeScript init, as that server's retry does (recoverKey)."""
@@ -586,7 +581,7 @@ class UploadSessionService:
             _scope_idempotency_key(input.idempotencyKey, ctx) if input.idempotencyKey and not anonymous else None
         )
         if scoped_idempotency_key and input.idempotencyKey:
-            existing_data, legacy, completion_started = await self._find_idempotent_session(
+            existing_data, legacy = await self._find_idempotent_session(
                 scoped_idempotency_key, input.idempotencyKey, ctx
             )
             if existing_data:
@@ -605,6 +600,15 @@ class UploadSessionService:
                     and json.loads(json.dumps(input.metadata)) != json.loads(json.dumps(existing.metadata))
                 ):
                     raise errors.idempotency_conflict()
+                # Python cannot finish a session that is being published (FILE-36), so the key
+                # stays with it, expired or not, and the caller retries.
+                if existing.status == "publishing":
+                    raise errors.FileFnError(
+                        "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS",
+                        "The upload for this idempotency key is being published; retry the init later",
+                        409,
+                        {"retryable": True},
+                    )
                 # An ended session can't take parts: a restart needs a new key.
                 if existing.status in ("aborted", "refused"):
                     raise errors.FileFnError(
@@ -626,7 +630,7 @@ class UploadSessionService:
                 if existing.status == "completed":
                     version_id = existing.completionVersionId or existing_data.get("versionId")
                     # TypeScript deletes Python publications without marking their sessions.
-                    if version_id and not await self._has_stored_version(version_id, existing.fileId):
+                    if version_id and not await self._has_published_version(version_id, existing.fileId):
                         raise errors.upload_already_completed()
                     # A delete can mark the session while its version still exists.
                     current = await self._get_session_data(existing.uploadSessionId)
@@ -638,28 +642,6 @@ class UploadSessionService:
                     replay["status"] = "completed"
                     if version_id:
                         replay["versionId"] = version_id
-                elif completion_started:
-                    # TypeScript can insert a replacement version before it moves the file pointer.
-                    # Keep the key attached to this upload while its publication is unconfirmed.
-                    file = None
-                    if existing.fileId:
-                        file = await self.db.find_one(
-                            model="files",
-                            where=[{"field": "fileId", "operator": "eq", "value": existing.fileId}],
-                            namespace=self.namespace,
-                        )
-                    if (
-                        not file
-                        or file.get("fileId") != existing.fileId
-                        or file.get("currentVersionId") != existing.completionVersionId
-                    ):
-                        raise errors.FileFnError(
-                            "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS",
-                            "The upload version has not been confirmed as current; retry the init later",
-                            409,
-                            {"retryable": True},
-                        )
-                    replay.update(status="in_progress", completionStarted=True)
                 return replay
 
         policy = self.policies.get(input.policy)
@@ -1538,7 +1520,7 @@ class UploadSessionService:
             # `completed` is left for the client's retry, which finishes it
             # through the normal path (quota, upload event, processing): the
             # file is live, so the session must not be swept.
-            if session.status in ("pending", "in_progress") and await self._has_stored_version(
+            if session.status in ("pending", "in_progress") and await self._has_published_version(
                 session.completionVersionId, session.fileId
             ):
                 continue

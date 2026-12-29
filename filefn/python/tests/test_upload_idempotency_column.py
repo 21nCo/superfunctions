@@ -79,6 +79,31 @@ def uploads():
     return db, service
 
 
+async def _store_upload(uploads, case, status, expired, version_file, current_version=None):
+    """Stores the case's row in `status`, and its version under `version_file` when one is given."""
+    db, service = uploads
+    row = _fixture_row(case)
+    row["status"] = status
+    if expired:
+        row["expiresAt"] = EXPIRED_AT
+    await db.create("uploadSessions", row)
+    if version_file:
+        await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": version_file})
+        await db.create("files", {
+            "fileId": version_file,
+            "ownerId": row["ownerId"],
+            "tenantId": row["tenantId"],
+            "currentVersionId": current_version or row["completionVersionId"],
+        })
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+
+    async def init(**changes):
+        request = {**case["request"], **changes}
+        return await service.create_session(CreateSessionInput(**request, idempotencyKey=case["key"]), ctx)
+
+    return init, row
+
+
 def test_schema_has_nullable_bounded_unique_scoped_column():
     schema = get_schema(FileFnSchemaOptions(namespace="testfiles"))
     sessions = next(table for table in schema.schemas if table.modelName == "uploadSessions")
@@ -236,51 +261,78 @@ async def test_expired_unfinished_raw_key_still_replays_until_sweep(uploads):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("publication", ["current", "staged replacement", "another file", "missing"])
-async def test_expired_transitional_key_replays_only_a_published_upload(uploads, publication):
-    db, service = uploads
-    case = CASES[1]
-    row = _fixture_row(case)
-    staged = publication == "staged replacement"
-    row.update(status="publishing" if staged else "in_progress", expiresAt=EXPIRED_AT)
-    await db.create("uploadSessions", row)
-    if publication != "missing":
-        file_id = "test-other-file" if publication == "another file" else row["fileId"]
-        await db.create("fileVersions", {"versionId": row["completionVersionId"], "fileId": file_id})
-        await db.create(
-            "files",
-            {
-                "fileId": file_id,
-                "currentVersionId": "test-previous-version" if staged else row["completionVersionId"],
-            },
-        )
-    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
-    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+@pytest.mark.parametrize("version_stored", [True, False], ids=["version stored", "no version"])
+@pytest.mark.parametrize("expired", [False, True], ids=["live", "expired"])
+@pytest.mark.parametrize("case", FIXTURE_CASES)
+async def test_publishing_session_keeps_its_key_and_answers_retryable(uploads, case, expired, version_stored):
+    db, _ = uploads
+    # As TypeScript leaves a replacement whose publication stopped before the file pointer moved.
+    init, row = await _store_upload(
+        uploads, case, "publishing", expired, case["row"]["fileId"] if version_stored else None, "test-previous-version"
+    )
+    before = deepcopy(db.tables)
 
-    if staged:
+    for _ in range(2):
         with pytest.raises(errors.FileFnError) as in_flight:
-            await service.create_session(request, ctx)
-        assert (in_flight.value.status_code, in_flight.value.code) == (
-            409, "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS"
-        )
+            await init()
+        assert (in_flight.value.status_code, in_flight.value.code) == (409, "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS")
         assert in_flight.value.details == {"retryable": True}
-        assert db.tables["uploadSessions"] == [row]
-        assert db.tables["files"][0]["currentVersionId"] == "test-previous-version"
-        # The TypeScript publisher advances the pointer on the same file.
-        db.tables["files"][0]["currentVersionId"] = row["completionVersionId"]
+    with pytest.raises(errors.FileFnError) as conflict:
+        await init(size=row["size"] + 1)
+    assert (conflict.value.status_code, conflict.value.code) == (409, "FILEFN_IDEMPOTENCY_CONFLICT")
+    assert len(db.tables["uploadSessions"]) == 1
+    assert db.tables == before
 
-    replay = await service.create_session(request, ctx)
-    if publication in ("current", "staged replacement"):
-        assert replay["uploadSessionId"] == row["uploadSessionId"]
-        assert (replay["status"], replay["completionStarted"]) == ("in_progress", True)
-        assert await service.complete_session(replay["uploadSessionId"], ctx) == {
-            "fileId": row["fileId"], "versionId": row["completionVersionId"]
-        }
-        assert len(db.tables["uploadSessions"]) == 1
-        assert len(db.tables["fileVersions"]) == 1
-    else:
-        assert replay["uploadSessionId"] != row["uploadSessionId"]
-        assert len(db.tables["uploadSessions"]) == 2
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "version_file"),
+    [
+        ("in_progress", CASES[1]["row"]["fileId"]),
+        ("in_progress", "test-other-file"),
+        ("in_progress", None),
+        ("completing", CASES[1]["row"]["fileId"]),
+    ],
+    ids=["version stored", "version of another file", "no version", "completing"],
+)
+async def test_expired_transitional_key_is_released_unless_completed_or_publishing(uploads, status, version_file):
+    db, _ = uploads
+    init, row = await _store_upload(uploads, CASES[1], status, True, version_file)
+    before = deepcopy(db.tables)
+
+    fresh = await init()
+    old, created = db.tables["uploadSessions"]
+    assert fresh["uploadSessionId"] == created["uploadSessionId"] != row["uploadSessionId"]
+    assert created["status"] == "pending"
+    assert [old] == before["uploadSessions"]
+    for model in ("files", "fileVersions"):
+        assert db.tables.get(model, []) == before.get(model, [])
+    assert (await init())["uploadSessionId"] == fresh["uploadSessionId"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "expired"),
+    [
+        pytest.param(case, expired, id=f"{case['name']}, {'expired' if expired else 'live'}")
+        for case in CASES
+        for expired in (False, True)
+        # An expired 0.7/0.8 row is released (see the test above).
+        if not (expired and case is CASES[1])
+    ],
+)
+async def test_completing_session_is_given_back_without_a_status(uploads, case, expired):
+    db, _ = uploads
+    init, row = await _store_upload(uploads, case, "completing", expired, None)
+    before = deepcopy(db.tables)
+
+    assert await init() == {
+        **{field: row[field] for field in (
+            "uploadSessionId", "fileId", "uploadMode", "chunkSizeBytes", "totalParts", "expiresAt"
+        )},
+        "warnings": [],
+    }
+    assert db.tables == before
 
 
 @pytest.mark.asyncio
