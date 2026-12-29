@@ -3,15 +3,21 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
+    "predev": "node ../../scripts/build-outside-turbo.mjs --task=sync:injected --filter=@superfunctions/docs-theme",
     "dev": "next dev -p 6001",
-    "prebuild": "node ../../scripts/build-outside-turbo.mjs --filter=@superfunctions/docs-theme && node scripts/generate-llms.mjs && node ../../scripts/fumadocs-static-seo.mjs --name DataFn --origin https://datafn.dev --llms-from public",
+    "prebuild": "node ../../scripts/build-outside-turbo.mjs --task=sync:injected --filter=@superfunctions/docs-theme && node scripts/generate-llms.mjs && node ../../scripts/fumadocs-static-seo.mjs --name DataFn --origin https://datafn.dev --llms-from public",
     "build": "next build",
     "start": "next start",
     "generate:llms": "node scripts/generate-llms.mjs"
   },
+  "dependenciesMeta": {
+    "@superfunctions/docs-theme": {
+      "injected": true
+    }
+  },
   "dependencies": {
     "@21n/fonts": "^1.0.1",
-    "@superfunctions/docs-theme": "*",
+    "@superfunctions/docs-theme": "workspace:*",
     "@tailwindcss/postcss": "^4",
     "fumadocs-core": "^15",
     "fumadocs-mdx": "^11",

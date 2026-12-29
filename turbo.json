@@ -75,6 +75,11 @@
     "clean": {
       "cache": false
     },
+    "@superfunctions/docs-theme#sync:injected": { "dependsOn": ["build"], "cache": false },
+    "@billfn/docs#build": { "dependsOn": ["^build", "@superfunctions/docs-theme#sync:injected"] },
+    "@datafn/docs#build": { "dependsOn": ["^build", "@superfunctions/docs-theme#sync:injected"] },
+    "@hostfn/docs#build": { "dependsOn": ["^build", "@superfunctions/docs-theme#sync:injected"] },
+    "@searchfn/docs#build": { "dependsOn": ["^build", "@superfunctions/docs-theme#sync:injected"] },
     "@devfn/cli#build": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#typecheck": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#test": { "dependsOn": ["^build"], "cache": false },

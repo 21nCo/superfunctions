@@ -174,7 +174,6 @@ overrides:
   seroval-plugins: 1.9.1
   undici@6.21.3: 6.29.2
   ioredis: 6.0.0
-  '@searchfn/docs>@superfunctions/docs-theme': link:packages/docs-theme
 
 packageExtensionsChecksum: sha256-VVg1VasBC3HByyU75ae/Td85SZtGC4jiKZghoge+BNQ=
 
@@ -1906,8 +1905,8 @@ importers:
         specifier: ^1.0.1
         version: 1.0.1
       '@superfunctions/docs-theme':
-        specifier: ^0.1.1
-        version: link:../../packages/docs-theme
+        specifier: workspace:*
+        version: file:packages/docs-theme(fumadocs-ui@15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.20.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2))(mermaid@11.17.2)(next-themes@0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react@19.2.4)
       '@tailwindcss/postcss':
         specifier: ^4
         version: 4.2.2
@@ -1944,6 +1943,9 @@ importers:
       styled-jsx:
         specifier: 5.1.6
         version: 5.1.6(@babel/core@7.29.7(supports-color@10.2.2))(react@19.2.4)
+    dependenciesMeta:
+      '@superfunctions/docs-theme':
+        injected: true
     devDependencies:
       '@authfn/password':
         specifier: 0.3.5
@@ -2650,8 +2652,8 @@ importers:
         specifier: ^1.0.1
         version: 1.0.1
       '@superfunctions/docs-theme':
-        specifier: '*'
-        version: link:../../packages/docs-theme
+        specifier: workspace:*
+        version: file:packages/docs-theme(fumadocs-ui@15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.15)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2))(mermaid@11.17.2)(next-themes@0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react@19.2.4)
       '@tailwindcss/postcss':
         specifier: ^4
         version: 4.2.2
@@ -2694,6 +2696,9 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    dependenciesMeta:
+      '@superfunctions/docs-theme':
+        injected: true
     devDependencies:
       '@types/mdx':
         specifier: ^2
@@ -3838,8 +3843,8 @@ importers:
         specifier: ^1.0.1
         version: 1.0.1
       '@superfunctions/docs-theme':
-        specifier: '*'
-        version: link:../../packages/docs-theme
+        specifier: workspace:*
+        version: file:packages/docs-theme(fumadocs-ui@15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.15)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2))(mermaid@11.17.2)(next-themes@0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react@19.2.4)
       '@tailwindcss/postcss':
         specifier: ^4
         version: 4.2.2
@@ -3876,6 +3881,9 @@ importers:
       styled-jsx:
         specifier: 5.1.6
         version: 5.1.6(@babel/core@7.29.7(supports-color@10.2.2))(react@19.2.4)
+    dependenciesMeta:
+      '@superfunctions/docs-theme':
+        injected: true
     devDependencies:
       '@types/mdx':
         specifier: ^2
@@ -7897,8 +7905,8 @@ importers:
         specifier: ^1.0.1
         version: 1.0.1
       '@superfunctions/docs-theme':
-        specifier: link:../../packages/docs-theme
-        version: link:../../packages/docs-theme
+        specifier: workspace:*
+        version: file:packages/docs-theme(fumadocs-ui@15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.17)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2))(mermaid@11.17.2)(next-themes@0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react@19.2.4)
       '@tailwindcss/postcss':
         specifier: ^4
         version: 4.2.2
@@ -7935,6 +7943,9 @@ importers:
       styled-jsx:
         specifier: 5.1.6
         version: 5.1.6(@babel/core@7.29.7(supports-color@10.2.2))(react@19.2.4)
+    dependenciesMeta:
+      '@superfunctions/docs-theme':
+        injected: true
     devDependencies:
       '@types/mdx':
         specifier: ^2
@@ -14866,6 +14877,19 @@ packages:
 
   '@superfunctions/delivery@0.1.0':
     resolution: {integrity: sha512-ZszY8CArsOgl36eWLHUPMT12o3Q9gaOoFK70vG8cqXqt3GIxPG+YJNRu9hA3Eq8e0hVjbVSqrD0zXGxtTo0wLA==}
+
+  '@superfunctions/docs-theme@file:packages/docs-theme':
+    resolution: {directory: packages/docs-theme, type: directory}
+    peerDependencies:
+      fumadocs-ui: ^15
+      mermaid: ^11
+      next-themes: ^0.4
+      react: ^18.2.0 || ^19.0.0
+    peerDependenciesMeta:
+      mermaid:
+        optional: true
+      next-themes:
+        optional: true
 
   '@superfunctions/http-express@0.2.1':
     resolution: {integrity: sha512-W60bibM8evXcElpP+UzNH+uLOwW3HHmZBzacIj7E3l2+Z9fviUicB5XabqDV2BkT9YL1qJ9rqy/41kgx+HZlLw==}
@@ -28071,6 +28095,30 @@ snapshots:
       - aws-crt
 
   '@superfunctions/delivery@0.1.0': {}
+
+  '@superfunctions/docs-theme@file:packages/docs-theme(fumadocs-ui@15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.15)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2))(mermaid@11.17.2)(next-themes@0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react@19.2.4)':
+    dependencies:
+      fumadocs-ui: 15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.15)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2)
+      react: 19.2.4
+    optionalDependencies:
+      mermaid: 11.17.2
+      next-themes: 0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+
+  '@superfunctions/docs-theme@file:packages/docs-theme(fumadocs-ui@15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.17)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2))(mermaid@11.17.2)(next-themes@0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react@19.2.4)':
+    dependencies:
+      fumadocs-ui: 15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.19.17)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2)
+      react: 19.2.4
+    optionalDependencies:
+      mermaid: 11.17.2
+      next-themes: 0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+
+  '@superfunctions/docs-theme@file:packages/docs-theme(fumadocs-ui@15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.20.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2))(mermaid@11.17.2)(next-themes@0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react@19.2.4)':
+    dependencies:
+      fumadocs-ui: 15.8.5(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(lucide-react@0.575.0(react@19.2.4))(next@15.5.31(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@playwright/test@1.59.1)(@types/node@22.20.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(supports-color@10.2.2)(tailwindcss@4.2.2)
+      react: 19.2.4
+    optionalDependencies:
+      mermaid: 11.17.2
+      next-themes: 0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
 
   '@superfunctions/http-express@0.2.1(@superfunctions/http@0.2.0)(express@4.22.3(supports-color@10.2.2))':
     dependencies:

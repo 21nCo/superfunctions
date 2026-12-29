@@ -66,6 +66,9 @@ nodeLinker: isolated
 hoist: false
 linkWorkspacePackages: deep
 preferWorkspacePackages: true
+# Turbo restores the theme build before running this uncached task.
+syncInjectedDepsAfterScripts:
+  - sync:injected
 
 # strictDepBuilds stops an install on a build script that is not listed here.
 allowBuilds:
@@ -102,7 +105,6 @@ overrides:
   "undici@6.21.3": "6.29.2"
   "ioredis": "6.0.0"
   # Build and consume the docs theme through the same workspace link.
-  "@searchfn/docs>@superfunctions/docs-theme": link:packages/docs-theme
 
 # Next.js uses the React types without declaring them. Without this it finds the root's version 19,
 # also in an app that uses the React 18 types.

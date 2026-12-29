@@ -71,6 +71,9 @@ test('the dependencies are built outside Turbo and left alone inside it', t => {
   const outside = run(['--filter=@example/fn...']);
   assert.deepEqual(JSON.parse(outside.stdout), [root, 'run', 'build', '--filter=@example/fn...']);
   assert.equal(outside.status, 0);
+  const custom = run(['--task=sync:injected', '--filter=@example/fn']);
+  assert.deepEqual(JSON.parse(custom.stdout), [root, 'run', 'sync:injected', '--filter=@example/fn']);
+  assert.equal(custom.status, 0);
   assert.equal(run(['--fail']).status, 3);
   const inside = run(['--fail'], { TURBO_HASH: 'test-hash' });
   assert.deepEqual([inside.status, inside.stdout], [0, 'Turbo has already built the dependencies.\n']);

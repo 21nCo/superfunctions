@@ -25,6 +25,7 @@
   ],
   "scripts": {
     "build": "tsc --project tsconfig.build.json && cp src/tokens.css dist/tokens.css",
+    "sync:injected": "node --check dist/index.js",
     "typecheck": "tsc --project tsconfig.json --noEmit",
     "test": "npm run build && node --test tests/theme.test.mjs",
     "prepack": "npm run typecheck && npm test"

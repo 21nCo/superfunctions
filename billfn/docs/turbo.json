@@ -4,6 +4,9 @@
     "//"
   ],
   "tasks": {
+    "dev": {
+      "dependsOn": ["@superfunctions/docs-theme#sync:injected"]
+    },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
