@@ -307,6 +307,27 @@ describe("memory queue of a hidden or closing page", () => {
     expect(sink.stats()).toMatchObject({ queued: 1, sent: 1, dropped: 0 });
   });
 
+  it("starts no ordinary request when the sink is created on a page that is already hidden", async () => {
+    vi.stubGlobal("document", { visibilityState: "hidden" });
+    const { fetch, replies, seen } = openFetch();
+    const { sink } = hooked(fetch, { batch: 1 });
+    sink([event("a")]);
+    sink([eventOf("b", LIMIT + 1)]);
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    unload();
+    await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
+    expect(seen()).toEqual([["a", true]]);
+    replies[0].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 1, dropped: 0 });
+
+    show();
+    expect(seen()[1]).toEqual(["b", false]);
+    replies[1].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 2, dropped: 0 });
+  });
+
   it("hands over an event logged by a later listener of the same page event", async () => {
     const { fetch, seen } = openFetch();
     const sink = http(fetch);

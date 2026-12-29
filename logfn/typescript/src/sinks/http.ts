@@ -365,7 +365,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   const handovers = new Set<Promise<void>>();
   // `accepted` at the last handOver()
   let offered = 0;
-  // Whether the page was hidden since the sink was created
+  // Whether the page is hidden; stays false for a stored queue and outside a browser
   let hidden = false;
   let closed = false;
   let flushTimer: Timer | null = null;
@@ -1095,6 +1095,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   // Stored events outlive the page, so their queue needs no handover. Capturing
   // listeners run before those of attachFlushHooks, whose flush sends the rest.
   const page = !stored && typeof window !== "undefined" && typeof document !== "undefined" ? window : undefined;
+  // A page can be hidden from the start (a background tab); no event tells so.
+  if (page) hidden = document.visibilityState === "hidden";
   page?.addEventListener?.("visibilitychange", onVisibilityChange, true);
   page?.addEventListener?.("beforeunload", handOver, true);
 
