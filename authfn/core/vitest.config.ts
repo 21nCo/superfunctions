@@ -1,23 +1,9 @@
 import { fileURLToPath } from 'node:url';
-import { configDefaults, defineConfig, type Plugin } from 'vitest/config';
-
-const repository = fileURLToPath(new URL('../../', import.meta.url)).replaceAll('\\', '/');
-// The quota tests run on BillFn's source. It is no dependency of this package: a release would then wait until that
-// exact version is on npm. So the packages that BillFn imports come from their sources too, for its files only.
-const billFnSources = ['billfn/core', ...['envelope', 'errors', 'http', 'metrics', 'observability'].map((name) => `packages/${name}`)];
-const billFnFromSource: Plugin = {
-  name: 'billfn-from-source',
-  enforce: 'pre',
-  resolveId(id, importer = '') {
-    const file = importer.replaceAll('\\', '/');
-    if (!billFnSources.some((path) => file.startsWith(`${repository}${path}/src/`))) return null;
-    const path = id.replace(/^@superfunctions\//, 'packages/');
-    return path !== id && billFnSources.includes(path) ? `${repository}${path}/src/index.ts` : null;
-  }
-};
+import { configDefaults, defineConfig } from 'vitest/config';
+import { productsFromSource } from './vitest.from-source';
 
 export default defineConfig({
-  plugins: [billFnFromSource],
+  plugins: [productsFromSource],
   resolve: {
     // The Apple tests mock jose across core and the sibling social OAuth source.
     // Resolve both through core's install when the release job installs core in isolation.

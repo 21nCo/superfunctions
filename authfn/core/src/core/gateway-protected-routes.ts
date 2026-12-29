@@ -1,5 +1,6 @@
 import type { AuthFnEventInput } from '../types.js';
 import { AuthFnConfigError, AuthFnError, AuthFnUnauthenticatedError, AuthFnValidationError } from './errors.js';
+import { readConcreteScope } from './scopes.js';
 import { errorEnvelope, jsonError, resolveRequestId } from '../http/envelopes.js';
 import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit } from '../http/body-limit.js';
 
@@ -37,6 +38,9 @@ const MISUSED_DIRECTIVE = /^(?:(?:max-age|stale-while-revalidate|stale-if-error)
 const CLIENT_LEFT = Symbol('client left');
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
+/** What `@secfn/server` takes as the ID of an API. */
+const API_ID = /^[^\s*\p{C}]{1,256}$/u;
+
 /** Longest an answer waits for `onOutcome`. */
 export const AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS = 3_000;
 
@@ -51,6 +55,10 @@ export interface AuthFnGatewayProtectedRoute {
   methods?: readonly string[];
   /** The ID of a configured backend. */
   backend: string;
+  /** The one AuthFn scope, `<owner>:<action>`, that a key needs here. `admit` checks it, not the gateway. Goes with `apiId`. */
+  permission?: string;
+  /** Your own ID of the API this route belongs to, by which policies for the API are found. Goes with `permission`. */
+  apiId?: string;
 }
 
 /**
@@ -64,6 +72,8 @@ export interface AuthFnGatewayProtectedRoute {
 export type AuthFnGatewayAdmission = (input: {
   request: Request;
   route: Readonly<AuthFnGatewayProtectedRoute>;
+  /** What the option `peerAddress` gave for this request; null when that is no text, and without the option. */
+  peerAddress?: string | null;
 }) => Promise<AuthFnGatewayAdmissionResult> | AuthFnGatewayAdmissionResult;
 
 export interface AuthFnGatewayAdmissionResult {
@@ -97,6 +107,12 @@ export interface AuthFnGatewayProtectedRoutesOptions {
   routes: readonly AuthFnGatewayProtectedRoute[];
   /** Required: a gateway that declares protected routes without it is refused when it is created. */
   admit: AuthFnGatewayAdmission;
+  /**
+   * The address of the connection a request came in on, as the transport reports it, for policies about the client's
+   * address: never a header that a client can set. It gets the `Request` that the gateway was given, once for each
+   * request of a declared route, and answers at once. Without it, and when it throws, the address is unknown.
+   */
+  peerAddress?: (request: Request) => string | null | undefined;
   /** Body-size limit for protected routes. Defaults to the AuthFn limit (64 KiB). */
   maxBodyBytes?: number;
 }
@@ -168,12 +184,22 @@ export function createProtectedRouteHandler(
     emit(request: Request, type: AuthFnEventInput['type'], metadata: Record<string, unknown>): Promise<void>;
   }
 ): (request: Request, pathname: string) => Promise<Response> | Response | null {
-  requireFields(options, ['backends', 'routes', 'admit', 'maxBodyBytes'], 'protectedRoutes');
-  const { admit, maxBodyBytes = AUTHFN_MAX_BODY_BYTES } = options;
+  requireFields(options, ['backends', 'routes', 'admit', 'peerAddress', 'maxBodyBytes'], 'protectedRoutes');
+  const { admit, peerAddress, maxBodyBytes = AUTHFN_MAX_BODY_BYTES } = options;
+  if (peerAddress !== undefined && typeof peerAddress !== 'function') throw invalid('protectedRoutes.peerAddress must be a function');
   if (typeof admit !== 'function') throw invalid('protectedRoutes.admit must be a function');
   if (gateway.basePath === '/') throw invalid('protectedRoutes require a basePath other than /');
   const routes = compileRoutes(options, gateway.basePath.toLowerCase());
   const authority = new URL(gateway.publicAuthority);
+
+  function readPeerAddress(request: Request): string | null {
+    try {
+      const address: unknown = peerAddress?.(request);
+      return typeof address === 'string' ? address : null;
+    } catch {
+      return null;
+    }
+  }
 
   function refuse(request: Request, error: unknown): Response {
     if (request.body && !request.body.locked) void request.body.cancel().catch(() => undefined);
@@ -235,7 +261,9 @@ export function createProtectedRouteHandler(
       headers.set('x-request-id', resolveRequestId(request));
       // Node's fetch would add `no-cache` to a conditional request, and a backend then never answers 304.
       if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
-      const decision = await admit({ request: new Request(request.url, { method, headers }), route });
+      const decision = await admit({
+        request: new Request(request.url, { method, headers }), route, peerAddress: readPeerAddress(request)
+      });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
       const { onOutcome } = decision;
       if (onOutcome !== undefined && typeof onOutcome !== 'function') throw new TypeError('onOutcome must be a function');
@@ -317,8 +345,8 @@ function compileRoutes(options: AuthFnGatewayProtectedRoutesOptions, basePath: s
   if (!Array.isArray(options.routes)) throw invalid('protectedRoutes.routes must be an array');
   const compiled: CompiledRoute[] = [];
   for (const declared of options.routes as readonly AuthFnGatewayProtectedRoute[]) {
-    requireFields(declared, ['path', 'methods', 'backend'], 'protected route');
-    const { path, backend } = declared;
+    requireFields(declared, ['path', 'methods', 'backend', 'permission', 'apiId'], 'protected route');
+    const { path, backend, permission, apiId } = declared;
     const label = `protected route ${JSON.stringify(path)}`;
     const key = String(path).toLowerCase();
     const segments = key === '/' ? [] : key.slice(1).split('/');
@@ -339,7 +367,11 @@ function compileRoutes(options: AuthFnGatewayProtectedRoutesOptions, basePath: s
       && (!methods || !other.route.methods || methods.some((method) => other.route.methods!.includes(method))))) {
       throw invalid(`${label} is declared twice for a method`);
     }
-    const route = Object.freeze({ path, methods: methods && Object.freeze(methods), backend });
+    const hasPolicy = permission !== undefined || apiId !== undefined;
+    if (hasPolicy && !(readConcreteScope(permission) && typeof apiId === 'string' && API_ID.test(apiId))) {
+      throw invalid(`${label} needs both a permission, one <owner>:<action>, and an apiId without spaces or *`);
+    }
+    const route = Object.freeze({ path, methods: methods && Object.freeze(methods), backend, ...(hasPolicy && { permission, apiId }) });
     const open = segments.at(-1) === '**';
     compiled.push({ route, origin, key, fixed: open ? segments.slice(0, -1) : segments, open });
   }
@@ -463,8 +495,8 @@ function plainHeader(name: string): string {
   return name.trim().toLowerCase().replace(/_/g, '-');
 }
 
-/** Copies the headers without `dropped`, the gateway's own and those `Connection` names. */
-function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
+/** Copies the headers without `dropped`, the gateway's own and those `Connection` names. @internal */
+export function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
   const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plainHeader)];
   const headers = new Headers(input);
   input.forEach((_value, key) => {

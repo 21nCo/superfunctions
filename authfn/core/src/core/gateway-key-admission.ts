@@ -7,6 +7,9 @@ import {
   commitApiKeyUsage,
   verifyApiKey,
   type ApiKeyAdmission,
+  type ApiKeyPolicyCheck,
+  type ApiKeyPolicyDecision,
+  type ApiKeyPolicyDenial,
   type ApiKeyVerification,
   type RootApiKeyScope
 } from './api-keys.js';
@@ -21,6 +24,7 @@ import {
 } from './errors.js';
 import {
   isGatewayRequestHeader,
+  withoutHeaders,
   type AuthFnGatewayAdmission,
   type AuthFnGatewayAdmissionResult
 } from './gateway-protected-routes.js';
@@ -43,6 +47,18 @@ const AUTHORIZATION = /^(?:bearer|api-key) +([^ ]+)$/i;
 
 type VerifierConfig = Parameters<typeof verifyApiKey>[0];
 
+/** What a gateway's policy decides about. */
+export interface AuthFnGatewayKeyPolicyInput {
+  /** The key, which may act now, and its scopes. */
+  verification: ApiKeyPolicyCheck;
+  /** The request as `admit` gets it, without the headers that can hold the key. */
+  request: Request;
+  /** The address of the connection, from `protectedRoutes.peerAddress`; null when it is unknown. */
+  peerAddress: string | null;
+  /** What the route declares; null for a route that declares no permission. */
+  action: { permission: string; apiId: string } | null;
+}
+
 export interface AuthFnGatewayKeyAdmissionOptions {
   /**
    * The headers a client may present its key in; `['authorization']` by default. A request must
@@ -58,6 +74,13 @@ export interface AuthFnGatewayKeyAdmissionOptions {
    * the header as it came. `false`: none is read.
    */
   operationKeyHeader?: string | false;
+  /**
+   * Asked once about every request with a key that may act, on routes with and without a `permission`, before
+   * `apiKeyAdmission`, so that a refused request is not counted and holds nothing. The client of a refused one gets
+   * `AUTHFN_FORBIDDEN` (403), whatever the reason. A policy that fails, takes longer than 3 seconds or could not decide
+   * refuses with `AUTHFN_INTERNAL_ERROR` (500). Without it, a route that declares a `permission` refuses every request.
+   */
+  policy?: (input: AuthFnGatewayKeyPolicyInput) => ApiKeyPolicyDecision | Promise<ApiKeyPolicyDecision>;
 }
 
 /**
@@ -75,8 +98,9 @@ export function createAuthFnGatewayKeyAdmission(
   options: AuthFnGatewayKeyAdmissionOptions = {}
 ): AuthFnGatewayAdmission {
   const hasScope = 'rootScope' in options;
-  const { headers = ['authorization'], rootScope: given, operationKeyHeader = AUTHFN_GATEWAY_OPERATION_KEY_HEADER, ...unknown } = options;
-  if (Object.keys(unknown).length > 0) throw invalid('takes only headers, rootScope and operationKeyHeader');
+  const { headers = ['authorization'], rootScope: given, operationKeyHeader = AUTHFN_GATEWAY_OPERATION_KEY_HEADER, policy, ...unknown } = options;
+  if (Object.keys(unknown).length > 0) throw invalid('takes only headers, rootScope, operationKeyHeader and policy');
+  if ('policy' in options && typeof policy !== 'function') throw invalid('needs policy to be left out or a function');
   if (typeof config?.database?.findOne !== 'function') throw invalid('needs the database that holds the keys');
   // Kept from here on, so that limits cannot stop applying while the gateway runs.
   const { apiKeyAdmission } = config;
@@ -113,7 +137,9 @@ export function createAuthFnGatewayKeyAdmission(
   // Fixed here, so nothing in a request can choose whose keys are accepted.
   const verifier = { keyId: AUTHFN_GATEWAY_VERIFIER_ID, rootScope };
 
-  return async ({ request }) => {
+  return async ({ request, route, peerAddress }) => {
+    // Nobody would check it. The gateway answers 500.
+    if (!policy && route?.permission !== undefined) throw new Error('The route needs a policy');
     const key = readKey(request.headers, names);
     // The same answer as for an unknown key.
     if (key === null) throw new AuthFnUnauthenticatedError();
@@ -139,7 +165,19 @@ export function createAuthFnGatewayKeyAdmission(
           return apiKeyAdmission(check);
         })
       } satisfies Record<keyof VerifierConfig, unknown>;
-      return verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request), operationKey });
+      const asked = { requestId: eventRequestId(request), operationKey };
+      if (!policy) return verifyApiKey(timed, verifier, key, asked);
+      const { method, url, headers: sent } = request;
+      const { permission, apiId } = route;
+      return verifyApiKey(timed, verifier, key, {
+        ...asked,
+        policy: (found) => policy({
+          verification: found,
+          request: new Request(url, { method, headers: withoutHeaders(sent, names) }),
+          peerAddress: peerAddress ?? null,
+          action: permission !== undefined && apiId !== undefined ? { permission, apiId } : null
+        })
+      });
     }, 'The API key could not be verified', AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
     if (verification.code !== 'allowed') throw refusalOf(verification);
     const { key: { keyId }, reservation } = verification;
@@ -175,7 +213,7 @@ function readKey(headers: Headers, names: readonly string[]): string | null {
 }
 
 /** What the client is told. Only the holder of a key's secret gets past `invalid`, and no answer names the key or its owner. */
-function refusalOf(verification: Exclude<ApiKeyVerification, { code: 'allowed' }>): AuthFnError {
+function refusalOf(verification: Exclude<ApiKeyVerification, { code: 'allowed' }> | ApiKeyPolicyDenial): AuthFnError {
   switch (verification.code) {
     case 'invalid':
       return new AuthFnUnauthenticatedError();
@@ -185,6 +223,8 @@ function refusalOf(verification: Exclude<ApiKeyVerification, { code: 'allowed' }
       return new AuthFnError('AUTHFN_API_KEY_DISABLED', 'API key is disabled', { status: 401 });
     case 'expired':
       return new AuthFnError('AUTHFN_API_KEY_EXPIRED', 'API key has expired', { status: 401 });
+    case 'policy_denied':
+      return new AuthFnError('AUTHFN_FORBIDDEN', 'This request is not allowed', { status: 403 });
     case 'rate_limited': {
       const { retryAfterSeconds, rateLimit } = verification;
       return new AuthFnRateLimitedError(undefined, { retryAfterSeconds, rateLimit });

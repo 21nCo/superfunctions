@@ -193,36 +193,44 @@ The policy of the key and the policy of the API apply together, in this order:
 ```ts
 import type { IncomingMessage } from "node:http";
 import { hasScopes } from "authfn";
-import { authenticateRootApiKey, verifyApiKey } from "authfn/core/api-keys";
+import { authenticateRootApiKey, verifyApiKey, type ApiKeyPolicyCheck } from "authfn/core/api-keys";
 import { createClientAddressResolver } from "@secfn/core";
-import { createKeyPolicyEvaluator, describeKeyPolicyDenial, KeyIpPolicyService } from "@secfn/server";
+import { createKeyPolicyEvaluator, describeKeyPolicyDenial, KeyIpPolicyService, type KeyPolicyDecision } from "@secfn/server";
 
 // authConfig, rootSecret, store and readKey (the request's key, or "") are yours.
 const installation = "installation_main"; // the owner every policy is stored under
 const ipPolicies = new KeyIpPolicyService(store);
-const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
+const evaluate = createKeyPolicyEvaluator<{ request: IncomingMessage; verification: ApiKeyPolicyCheck }>({
   installation,
-  verify: async (request) => {
-    // On every call, so that a revoked or expired root key stops counting.
-    const root = await authenticateRootApiKey(authConfig, rootSecret);
-    if (!root) throw new Error("The root key may not act");
-    return verifyApiKey(authConfig, root, readKey(request));
-  },
+  verify: async ({ verification }) => verification, // what AuthFn has just found, unchanged
   hasScopes,
   // Only your own proxies: anyone who connects from a listed address can name any client. Leave it out without a proxy.
   clientAddress: createClientAddressResolver({ trustedProxies: ["10.0.0.5"] }),
-  connection: (request) => ({ peerAddress: request.socket.remoteAddress, headers: request.headers }),
+  connection: ({ request }) => ({ peerAddress: request.socket.remoteAddress, headers: request.headers }),
   ipPolicies,
 });
 
-const decision = await evaluate(request, { permission: "orders:read", apiId: "api_orders" });
-if (!decision.allowed) {
+// On every call, so that a revoked or expired root key stops counting.
+const root = await authenticateRootApiKey(authConfig, rootSecret);
+if (!root) throw new Error("The root key may not act");
+let decision: KeyPolicyDecision | undefined;
+// Throws, and so allows nothing, when a source of the evaluator failed.
+const result = await verifyApiKey(authConfig, root, readKey(request), {
+  policy: async (verification) =>
+    (decision = await evaluate({ request, verification }, { permission: "orders:read", apiId: "api_orders" })),
+});
+if (result.code === "policy_denied" && decision?.allowed === false) {
   telemetry(decision); // stage, category, keyId and scope; or see "Reporting decisions to LogFn"
   return respond(403, describeKeyPolicyDenial(decision)); // { allowed: false, code: "denied" }
 }
+if (result.code !== "allowed") return refuse(result.code); // the key itself, its request limit or its quota
 ```
 
-The first refusal ends the evaluation:
+AuthFn's `verifyApiKey` asks the evaluator as its `policy`: after it has found that the key may act, and before it counts the request or holds quota for it. A request that a permission or an IP policy refuses so costs the key nothing. Behind the AuthFn gateway, use the `policy` of its key admission in the same way.
+
+You can also call `verifyApiKey` inside `verify`, without a `policy`, and `evaluate` first. The decisions are the same, but AuthFn's `apiKeyAdmission` step then runs first: **a request that the permission or IP stage refuses has already been counted against the key's request limit and holds quota until the hold expires**, unless you cancel it. Use that only for keys without such a step.
+
+The first refusal ends the evaluation. As a `policy`, the evaluator is asked only about keys that may act, so the refusals of AuthFn itself (`invalid_key` to `revoked_key`, `rate_limited`, `quota_exceeded` and `operation_repeated`) are codes of `verifyApiKey` instead and never reach it:
 
 | Stage | Category | Meaning |
 | --- | --- | --- |
@@ -238,10 +246,10 @@ The first refusal ends the evaluation:
 | `ip` | `policy_unavailable` | An IP policy could not be read. |
 
 - **Permissions are the key's AuthFn scopes** and mean what they mean in AuthFn: `*` covers everything and `orders:*` every action of `orders`. SecFn stores no permissions for a key. To change them, change the scopes in AuthFn; the next verification sees it. Register every permission you ask for in the `scopes` of your AuthFn config: AuthFn drops a scope that is not registered from what a key grants, while `*` still covers it.
-- **Only the connected sources count.** A call takes the request and the service's own names for the permission and the API. It has no input for a key ID, scopes, an owner or an address. SecFn cannot tell whether a function you connect verifies anything, so connect AuthFn's own, and return what `verifyApiKey` returned unchanged.
+- **Only the connected sources count.** A call takes the request and the service's own names for the permission and the API. It has no input for a key ID, scopes, an owner or an address. SecFn cannot tell whether a function you connect verifies anything, so connect AuthFn's own, and return what AuthFn gave, to the `policy` or as the answer of `verifyApiKey`, unchanged.
 - **One owner for all policies.** Store the policies with `installation` as their `owner`. One stored under another owner, such as a tenant, is not read and denies nobody. Write them where an administrator changes them, as in `ipPolicies.set({ owner: installation, scope: "api", id: "api_orders" }, { deny: ["203.0.113.9"] })`, not when the service starts: `set` replaces the whole stored policy. An API's deny list then applies to the keys of every tenant. The owner therefore does not keep tenants apart: code that lets a tenant read or write the policy of a key must first check that the key is that tenant's.
 - **Answer every denial alike**, with the same status and the result of `describeKeyPolicyDenial`. Which stage refused, and why, describes a protected policy. The time an answer takes can still differ, because an earlier refusal reads less. Pass `{ mayReadPolicy: true }` only when your own admin check allows this reader to see it; the view then adds `category` and `scope`, never a list entry or an address.
-- **Changes count from the next call on, on every instance**, because the evaluator remembers nothing between calls. Do the same in the functions you connect: authenticate the root key in `verify`, as above, because `verifyApiKey` does not check again whether the root key it is given may still act. It also needs a policy store and an AuthFn database that answer with the latest write: a lagging replica, or a query cache in front of the database, can still give the old answer.
+- **Changes count from the next call on, on every instance**, because the evaluator remembers nothing between calls. Do the same around it: authenticate the root key for every request, as above, because `verifyApiKey` does not check again whether the root key it is given may still act. It also needs a policy store and an AuthFn database that answer with the latest write: a lagging replica, or a query cache in front of the database, can still give the old answer.
 - **A source that fails denies.** Its error is left out of the decision, so log it in the source. Only a mistake in `apiId`, or a `permission` that is not a string, rejects.
 - **A trusted proxy must set the header itself.** Each address in `trustedProxies` must belong to a proxy that writes the address it sees into the header the resolver reads (`x-forwarded-for` unless configured), by appending it. Only the first proxy, which clients connect to, may replace the header instead: a later one that does erases the client, and every request is denied as `client_address_unknown`. A proxy that passes the header on unchanged lets a client choose its own address, and so get past an IP policy. List every proxy between the client and the service: the nearest address in the header that is not listed counts as the client, so with one left out the policies are checked against that proxy. The one exception is the AuthFn gateway behind such a proxy, described next.
 - **Behind the AuthFn gateway**, a backend sees the gateway as its client. The gateway does not sign the client's address and passes on forwarding headers as the client sent them. Do not use IP policies in such a backend unless all of this holds: the ingress in front of the gateway sets the header `createClientAddressResolver` is configured to read, every request that reaches the gateway passes that ingress, and `trustedProxies` names the addresses the gateway connects from and those of every proxy in front of it. Without the last, the policies are checked against the address of the gateway or of one of those proxies. The gateway itself, which the client or a trusted proxy connects to, can use IP policies.
@@ -255,10 +263,10 @@ import { createKeyDecisionEvent, createLogger } from "@logfn/core";
 
 // sinks, requestIds (your own ID for each request) and countRefusedEvent are yours.
 const logger = createLogger({ name: "orders-api", level: "info", sinks });
-const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
+const evaluate = createKeyPolicyEvaluator<{ request: IncomingMessage; verification: ApiKeyPolicyCheck }>({
   ...sources, // the options above
   events: {
-    requestId: (request) => requestIds.get(request) ?? "",
+    requestId: ({ request }) => requestIds.get(request) ?? "",
     emit: (event) => {
       try {
         const checked = createKeyDecisionEvent(event); // throws on an ID that LogFn does not accept
@@ -271,7 +279,7 @@ const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
 });
 ```
 
-- **One event for each evaluation**, for its final decision and not for every stage on the way. A denial has the `stage` and `category` of the table above. An allowed request has the stage `ip`, which is the last one, and the category `allowed`: its permission was granted as well. A call that rejects because of a wrong `apiId` or `permission` made no decision and gives no event.
+- **One event for each evaluation**, for its own final decision and not for every stage on the way. As a `policy`, the evaluator decides before AuthFn's request limit and quota: `allow` at stage `ip` then says that permission and IP allowed the request, which AuthFn can still refuse. AuthFn's event `authfn.api_key.verified` has that outcome. A denial has the `stage` and `category` of the table above. An allowed request has the stage `ip`, which is the last one, and the category `allowed`: its permission was granted as well. A call that rejects because of a wrong `apiId` or `permission` made no decision and gives no event.
 - **An event holds** the stage, `decision` (`allow` or `deny`), category, time, your request ID, the API ID, and the key ID when the verification named a key. SecFn never adds the secret, the client address, a policy entry, the key's scopes or an error. It passes the three IDs on as they are, so use none that contains such a value, such as a request ID built from the client address. The event names the stage that refused, which describes a protected policy, so keep it in your own logs.
 - **LogFn requires a request ID.** Use your own, not a header the client sent. When `requestId` throws or returns no string, the event has an empty one, and LogFn refuses it.
 - **LogFn accepts fewer IDs than SecFn:** 1 to 255 letters, digits, `_`, `.` or `-`, and nothing that looks like a credential. An event with another key, API or request ID, such as the API ID `orders:v2`, is refused. SecFn ignores whatever `emit` throws, so count refused events there, as above.

@@ -729,9 +729,10 @@ if (result.code === 'allowed') {
 | `disabled` | The key is disabled, or its owner was deleted or is disabled. | `key` |
 | `rate_limited`, `usage_exceeded` | The key may act, but your [admission step](#admit-each-request) refused this request. Only with `apiKeyAdmission`. | `key`; for `rate_limited` also [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), when known |
 | `operation_repeated` | An earlier request with the same [operation key](#retrying-an-operation) still holds its units or was counted. | `key`, and `state`: `active` or `committed` |
+| `policy_denied` | The key may act, but the [`policy`](#ask-a-policy-first) of this call refused the request. Only with `policy`. | `key` |
 | `invalid` | No key in the root key's scope. | nothing |
 
-- **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned. The admission step is asked only when none of them applies.
+- **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned. The `policy` and then the admission step are asked only when none of them applies.
 - **A key outside the root key's scope is `invalid`**, exactly like a value that is no key: another tenant's key, a root key, a mistyped secret. Such a key is not changed either. A tenant root key covers the keys with its `userId` and its `externalIdentity`, so a key without an `externalIdentity` is verified only by an installation root key.
 - **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time. The [verification cache](#verification-cache) changes both points.
 - **`scopes` can hold `*` and `<owner>:*`.** Check them with `requireScopes(result, 'repo:read')`. A refused key has none.
@@ -756,12 +757,28 @@ const auth = authApp.createServer({
 
 A request with an [operation key](#retrying-an-operation) also has an `operation`: a hash that is the same for the same key and operation key. Return `{ code }` with `admitted`, `rate_limited`, `usage_exceeded` or `operation_repeated`; the last one needs a `state` of `active` or `committed`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), with `resetAt` as `toISOString()` writes it. A malformed one is left out, and so is a `retryAfterSeconds` longer than the window. With `admitted` you can also return a `reservation: { id, expiresAt }` for usage that you hold for the request, a plain object with both fields of its own and no `then`: an `id` of 1 to 256 characters that is not blank, and a time as `toISOString()` writes it. It is passed on as it is in an `allowed` answer; a malformed or expired one fails the check. AuthFn does not [settle](#counting-the-usage) it.
 
-- **It runs on every allowed check, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
+- **It runs on every allowed check that a [`policy`](#ask-a-policy-first) does not refuse, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
 - **It runs before the key is marked as used.** A request that the step refuses changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`. When the step admits the request, a full check answers `invalid` when the key was given another owner meanwhile, and, when the step returned a reservation or is AuthFn's [quota step](#the-reservation), also another `externalIdentity`. `lastUsedAt` stays as it was when that change was stored before AuthFn marked the key as used and the database compares the two values as different; some collations ignore case, accents or trailing spaces.
 - **It fails closed.** When the step throws, returns anything else or its promise is still pending after 3 seconds, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500) with a fixed message. The step's own error text is dropped. AuthFn cannot interrupt a step that blocks the process, but refuses its answer after 3 seconds all the same. It does not stop one that is still running: its late answer is ignored, but what it counted stays counted.
 - **A count can be spent without an `allowed` answer**: when the key is revoked, disabled or expires while the step runs, or when marking it as used fails without the [verification cache](#verification-cache).
 - **Keep it fast.** Every check waits for it. When the step admits the request, a full check still sees a change of the key or its owner stored during that time: it reads the owner, if there is one, once more, then the key. A refused request gets the step's code, or `expired` when the key expired meanwhile. A check from the cache sees it only on the next call.
 - **It covers nothing else.** Requests that authenticate with the key itself (`authenticateApiKey`, the auth provider) and the root key's own check do not call it. When you call `verifyApiKey` with a `config` of your own, set `apiKeyAdmission` there; without it every allowed key is admitted.
+
+#### Ask a policy first
+
+Whether a key may be used for this action, or from this address, depends on the request, so it is not in the config: give the call a `policy`. It is asked once, after AuthFn has found that the key may act and before `apiKeyAdmission`. A request it refuses is not counted, holds no quota and does not mark the key as used. If you check the scopes after `verifyApiKey` instead, the request has already been counted and holds its units.
+
+```ts
+const result = await verifyApiKey(config, root, presentedSecret, {
+  policy: async ({ key, scopes }) => ({ allowed: hasScopes({ scopes }, 'repo:read') && await mayCall(key.keyId, address) })
+});
+if (result.code === 'policy_denied') return respond(403);
+```
+
+- **It gets** `{ code: 'allowed', key, scopes }`, copies of what AuthFn read. `createKeyPolicyEvaluator` of `@secfn/server` takes that as its `verify` answer and gives an answer that fits; its README has the wiring. Behind the gateway, use the [`policy` of the key admission](../recipes/canonical-gateway-multi-region#permissions-and-addresses).
+- **It answers** `{ allowed: true }` or `{ allowed: false }`. When it throws, returns anything else, takes longer than 3 seconds or refuses with a `category` that ends with `_unavailable`, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500). `policy: undefined` is refused with `AuthFnConfigError`.
+- **It is asked for every request**, also with the [verification cache](#verification-cache), and its answer is never kept. A change of the key's scopes during the call can count only from the next one on.
+- **It belongs to the call.** `POST /auth/api-keys/verify` has none: it does not know the action or the client of the caller's request. Compare the `scopes` of its answer yourself; the request is counted by then.
 
 #### Verification cache
 

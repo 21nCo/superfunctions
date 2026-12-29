@@ -2331,6 +2331,7 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_CSRF_INVALID` | 403 | no | CSRF token missing, malformed, or doesn't match. |
 | `AUTHFN_DELIVERY_FAILED` | 503 | yes | Mail delivery for an OTP failed. Safe to retry. |
 | `AUTHFN_EMAIL_NOT_VERIFIED` | 403 | no | The action requires a verified email address. |
+| `AUTHFN_FORBIDDEN` | 403 | no | The policy of a gateway [protected route](../recipes/canonical-gateway-multi-region#permissions-and-addresses) refused the request. The answer does not say why. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | 403 | no | `requireScopes` found a needed scope the session does not grant. `details.missingScopes` lists them. |
 | `AUTHFN_INTERNAL_ERROR` | 500 | yes | Generic kernel error. Logged with full context. |
 | `AUTHFN_INVALID_CREDENTIALS` | 401 | no | Password/email pair is wrong. |
@@ -6100,9 +6101,10 @@ if (result.code === 'allowed') {
 | `disabled` | The key is disabled, or its owner was deleted or is disabled. | `key` |
 | `rate_limited`, `usage_exceeded` | The key may act, but your [admission step](#admit-each-request) refused this request. Only with `apiKeyAdmission`. | `key`; for `rate_limited` also [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), when known |
 | `operation_repeated` | An earlier request with the same [operation key](#retrying-an-operation) still holds its units or was counted. | `key`, and `state`: `active` or `committed` |
+| `policy_denied` | The key may act, but the [`policy`](#ask-a-policy-first) of this call refused the request. Only with `policy`. | `key` |
 | `invalid` | No key in the root key's scope. | nothing |
 
-- **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned. The admission step is asked only when none of them applies.
+- **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned. The `policy` and then the admission step are asked only when none of them applies.
 - **A key outside the root key's scope is `invalid`**, exactly like a value that is no key: another tenant's key, a root key, a mistyped secret. Such a key is not changed either. A tenant root key covers the keys with its `userId` and its `externalIdentity`, so a key without an `externalIdentity` is verified only by an installation root key.
 - **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time. The [verification cache](#verification-cache) changes both points.
 - **`scopes` can hold `*` and `<owner>:*`.** Check them with `requireScopes(result, 'repo:read')`. A refused key has none.
@@ -6127,12 +6129,28 @@ const auth = authApp.createServer({
 
 A request with an [operation key](#retrying-an-operation) also has an `operation`: a hash that is the same for the same key and operation key. Return `{ code }` with `admitted`, `rate_limited`, `usage_exceeded` or `operation_repeated`; the last one needs a `state` of `active` or `committed`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), with `resetAt` as `toISOString()` writes it. A malformed one is left out, and so is a `retryAfterSeconds` longer than the window. With `admitted` you can also return a `reservation: { id, expiresAt }` for usage that you hold for the request, a plain object with both fields of its own and no `then`: an `id` of 1 to 256 characters that is not blank, and a time as `toISOString()` writes it. It is passed on as it is in an `allowed` answer; a malformed or expired one fails the check. AuthFn does not [settle](#counting-the-usage) it.
 
-- **It runs on every allowed check, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
+- **It runs on every allowed check that a [`policy`](#ask-a-policy-first) does not refuse, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
 - **It runs before the key is marked as used.** A request that the step refuses changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`. When the step admits the request, a full check answers `invalid` when the key was given another owner meanwhile, and, when the step returned a reservation or is AuthFn's [quota step](#the-reservation), also another `externalIdentity`. `lastUsedAt` stays as it was when that change was stored before AuthFn marked the key as used and the database compares the two values as different; some collations ignore case, accents or trailing spaces.
 - **It fails closed.** When the step throws, returns anything else or its promise is still pending after 3 seconds, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500) with a fixed message. The step's own error text is dropped. AuthFn cannot interrupt a step that blocks the process, but refuses its answer after 3 seconds all the same. It does not stop one that is still running: its late answer is ignored, but what it counted stays counted.
 - **A count can be spent without an `allowed` answer**: when the key is revoked, disabled or expires while the step runs, or when marking it as used fails without the [verification cache](#verification-cache).
 - **Keep it fast.** Every check waits for it. When the step admits the request, a full check still sees a change of the key or its owner stored during that time: it reads the owner, if there is one, once more, then the key. A refused request gets the step's code, or `expired` when the key expired meanwhile. A check from the cache sees it only on the next call.
 - **It covers nothing else.** Requests that authenticate with the key itself (`authenticateApiKey`, the auth provider) and the root key's own check do not call it. When you call `verifyApiKey` with a `config` of your own, set `apiKeyAdmission` there; without it every allowed key is admitted.
+
+#### Ask a policy first
+
+Whether a key may be used for this action, or from this address, depends on the request, so it is not in the config: give the call a `policy`. It is asked once, after AuthFn has found that the key may act and before `apiKeyAdmission`. A request it refuses is not counted, holds no quota and does not mark the key as used. If you check the scopes after `verifyApiKey` instead, the request has already been counted and holds its units.
+
+```ts
+const result = await verifyApiKey(config, root, presentedSecret, {
+  policy: async ({ key, scopes }) => ({ allowed: hasScopes({ scopes }, 'repo:read') && await mayCall(key.keyId, address) })
+});
+if (result.code === 'policy_denied') return respond(403);
+```
+
+- **It gets** `{ code: 'allowed', key, scopes }`, copies of what AuthFn read. `createKeyPolicyEvaluator` of `@secfn/server` takes that as its `verify` answer and gives an answer that fits; its README has the wiring. Behind the gateway, use the [`policy` of the key admission](../recipes/canonical-gateway-multi-region#permissions-and-addresses).
+- **It answers** `{ allowed: true }` or `{ allowed: false }`. When it throws, returns anything else, takes longer than 3 seconds or refuses with a `category` that ends with `_unavailable`, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500). `policy: undefined` is refused with `AuthFnConfigError`.
+- **It is asked for every request**, also with the [verification cache](#verification-cache), and its answer is never kept. A change of the key's scopes during the call can count only from the next one on.
+- **It belongs to the call.** `POST /auth/api-keys/verify` has none: it does not know the action or the client of the caller's request. Compare the `scopes` of its answer yourself; the request is counted by then.
 
 #### Verification cache
 
@@ -9594,7 +9612,7 @@ const gateway = createAuthFnCanonicalGateway({
 });
 ```
 
-**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). For `AUTHFN_RATE_LIMITED`, a whole number of seconds in `details.retryAfterSeconds` also becomes the `Retry-After` header. An answer can name request headers the backend must not get: `{ admitted: true, dropHeaders: ['authorization'] }`. To check AuthFn's API keys, use the [`admit` that AuthFn makes](#api-keys-and-rate-limits). An answer can also carry a function that hears how the request ended, [`onOutcome`](#the-outcome-of-a-request). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
+**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). For `AUTHFN_RATE_LIMITED`, a whole number of seconds in `details.retryAfterSeconds` also becomes the `Retry-After` header. An answer can name request headers the backend must not get: `{ admitted: true, dropHeaders: ['authorization'] }`. To check AuthFn's API keys, use the [`admit` that AuthFn makes](#api-keys-and-rate-limits). An answer can also carry a function that hears how the request ended, [`onOutcome`](#the-outcome-of-a-request). `admit` also gets the declared `route` and, as `peerAddress`, what the [option of that name](#permissions-and-addresses) gave. `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
 
 **Matching.**
 
@@ -9697,7 +9715,7 @@ const gateway = createAuthFnCanonicalGateway({
 
 - **Use the settings of the server that issues the keys**: the same `database` and `namespace`, and the same `scopes` if you set them. Several gateways that share `atomicStore` share each key's count, also with servers that verify the key with the same step.
 - **Without `apiKeyAdmission` no limit applies**, and every key that may act is let through. A config with `apiKeyRateLimit` and no `apiKeyAdmission` is refused with `AuthFnConfigError`. The step is taken from the config once, when `admit` is created.
-- **It says which key may act, not what for.** The key's scopes are not compared with the route, so any valid key passes on every protected route.
+- **Without a [policy](#permissions-and-addresses) it says which key may act, not what for.** The key's scopes are not compared with the route, so any valid key passes on every protected route that declares no `permission`.
 - **Whose keys.** By default all customer keys of the installation. `rootScope: { type: 'tenant', userId, externalIdentity }` accepts only one tenant's; the others are then unknown keys. `rootScope: undefined` is refused with `AuthFnConfigError`, so a tenant you failed to look up does not open the installation. The gateway needs no root key, and a root key that a client presents is an unknown key. One database is read, so on a multi-region deployment the keys of other regions are unknown too.
 - **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
 - **The backend does not get the key.** All the headers in `headers` are removed before the request is sent. The backend is not told who the caller is either.
@@ -9712,13 +9730,76 @@ The client gets the usual error envelope, without the ID, the owner or any other
 | Neither revoked nor expired, but disabled, or its owner is disabled or missing | 401 `AUTHFN_API_KEY_DISABLED` |
 | Expired and not revoked | 401 `AUTHFN_API_KEY_EXPIRED` |
 | Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
+| Refused by your [policy](#permissions-and-addresses), whatever the reason | 403 `AUTHFN_FORBIDDEN`, the same for all |
 | Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
 | Refused by the [quota step](../plugins/api-keys#quota-from-billfn), or one of your own, with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
 | Refused with `operation_repeated`, because an earlier request with the same [operation key](#usage-of-a-quota) holds its units or was counted | 409 `AUTHFN_CONFLICT`, with `active` or `committed` as `details.state` |
 | Sent with an operation key that is empty, malformed or there twice | 400 `AUTHFN_VALIDATION_ERROR`, before the key is looked up |
-| Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
+| Could not be verified: the database, the limiter, your policy or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key and your policy took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
 
 None of these requests reaches a backend, and their bodies are not read. A 500 can come after your step has counted the request, for example when the store or the event sink is slow, so a retry can use another unit of the limit. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
+
+### Permissions and addresses
+
+A `policy` decides whether a key may be used for this route and from this address. AuthFn asks it once per request, when it has found that the key may act and before your admission step, so a request that the policy refuses is not counted, holds no quota and does not mark the key as used. AuthFn has no such policy of its own. This one uses `@secfn/server`, which AuthFn does not depend on:
+
+```ts
+import { hasScopes } from 'authfn';
+import { createAuthFnGatewayKeyAdmission, type AuthFnGatewayKeyPolicyInput } from '@authfn/multi-region';
+import { createClientAddressResolver } from '@secfn/core';
+import { createKeyPolicyEvaluator, KeyIpPolicyService } from '@secfn/server';
+
+const installation = 'installation_main'; // the owner every IP policy is stored under
+const ipPolicies = new KeyIpPolicyService(store);
+// Every proxy in front of the gateway. Without one: createClientAddressResolver().
+const clientAddress = createClientAddressResolver({ trustedProxies: ['10.0.0.5'] });
+const connection = ({ request, peerAddress }: Pick<AuthFnGatewayKeyPolicyInput, 'request' | 'peerAddress'>) =>
+  ({ peerAddress, headers: request.headers });
+
+const evaluate = createKeyPolicyEvaluator<Omit<AuthFnGatewayKeyPolicyInput, 'action'>>({
+  installation,
+  verify: async ({ verification }) => verification, // what AuthFn has just found
+  hasScopes,
+  clientAddress,
+  connection,
+  ipPolicies,
+});
+
+const peers = new WeakMap<Request, string | undefined>();
+
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  protectedRoutes: {
+    backends,
+    routes: [
+      { path: '/v1/notes/**', methods: ['GET'], backend: 'notes', permission: 'notes:read', apiId: 'api_notes' },
+      { path: '/v1/status', backend: 'notes' }, // any key, from an address that its own IP policy allows
+    ],
+    peerAddress: (request) => peers.get(request),
+    admit: createAuthFnGatewayKeyAdmission(keysWithSteps, {
+      policy: (input) => input.action
+        ? evaluate(input, input.action)
+        : ipPolicies.check({
+            owner: installation,
+            keyId: input.verification.key.keyId,
+            apiId: 'undeclared', // no API: store no policy under this ID
+            client: clientAddress(connection(input)),
+          }),
+    }),
+  },
+});
+
+// Where your Node server turns `incoming` into a Request, before gateway.handle(request):
+peers.set(request, incoming.socket.remoteAddress);
+```
+
+- **What a route declares.** `permission` is one AuthFn scope, `<owner>:<action>`, and `apiId` your own ID of the API; a route has both or neither. Register the scope in the `scopes` of the config, as for [every scope](../plugins/api-keys#scopes). The most specific route decides, so a more specific one without a `permission` asks for none. A route that declares a `permission` behind an admission without `policy` refuses every request with `AUTHFN_INTERNAL_ERROR` (500). An `admit` of your own must check `route.permission` itself.
+- **What the policy gets.** `verification`, the key's ID, owner, external identity, expiry and scopes; `request`, with the method, the URL and the headers the backend would get, without those that can hold the key; `peerAddress`; and `action`, the `permission` and `apiId` of the route, or `null` when it declares none. The policy is asked on those routes too, so that the IP policy of a key holds everywhere, as above.
+- **The address comes from your server.** `peerAddress` gets the `Request` you gave the gateway and returns the address of its connection, at once and not as a promise. A `Request` holds no address, so keep it beside the request, as above, or read it from what your platform sets itself: on a Cloudflare Worker that clients reach directly, `request.headers.get('cf-connecting-ip')`. Never read a header there that a client can set. SecFn's resolver, and nothing in AuthFn, then decides whether a forwarding header counts: only when the connection comes from a listed proxy.
+- **An unknown address is refused.** Without `peerAddress`, or when it throws or returns no text, the policy gets `null`. SecFn refuses that, an address it cannot read, and a listed proxy that names no client, also when no IP policy is stored. A policy of your own must do the same.
+- **What the policy answers.** `{ allowed: true }` lets the request go on to your step. `{ allowed: false }` refuses it with `AUTHFN_FORBIDDEN` (403), with the same body whichever rule refused; the time it takes can still differ, because a policy that finds a missing permission reads no IP policy. A `category` that ends with `_unavailable` means that the policy could not decide. That, an error, any other answer and one later than 3 seconds refuse with `AUTHFN_INTERNAL_ERROR` (500), which can be retried.
+- **No answer is remembered**, with or without the [verification cache](../plugins/api-keys#verification-cache): that holds facts about the key only. A change of an IP policy counts from the next request on, on every gateway whose store returns the latest write.
+- **It is one of two decisions.** The quota can still refuse a request that the policy allowed. SecFn's event then says that the `ip` stage allowed it, and `authfn.api_key.verified` says `usage_exceeded`. For a request the policy refused, `authfn.api_key.verified` says `policy_denied`. `ipPolicies.check`, used above for routes without a `permission`, reports no event of its own.
 
 ### Usage of a quota
 
@@ -11326,6 +11407,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - A shared cache, such as a CDN, that follows the HTTP caching rules does not store what the TypeScript canonical gateway answers on `protectedRoutes`. It adds `private` to the backend's `Cache-Control`, takes out `public`, `s-maxage` and `proxy-revalidate`, replaces a malformed one by `private, no-store`, and removes headers meant for shared caches, such as `CDN-Cache-Control` and `Surrogate-Control`. Its own refusals and errors there are `private, no-store`. It also removes `Surrogate-Capability` and similar request headers, so edge includes are not available on these routes. Public paths are not changed. See [Protected routes](../recipes/canonical-gateway-multi-region#protected-routes).
 - The gateway's protected routes can check API keys. `createAuthFnGatewayKeyAdmission` in `@authfn/multi-region` makes an `admit` that verifies the key of each request once, in the gateway's process, and runs your `apiKeyAdmission` step, such as the one `createApiKeyRateLimitAdmission` makes, as part of that. A refused request never reaches the backend, and the key itself is removed from an admitted one. New error codes: `AUTHFN_API_KEY_DISABLED` and `AUTHFN_API_KEY_EXPIRED` (401), and `AUTHFN_USAGE_EXCEEDED` (429). For any `admit`, `AUTHFN_RATE_LIMITED` with `details.retryAfterSeconds` now sets the `Retry-After` header, and an answer can name request headers to remove with `dropHeaders`. See [API keys and rate limits](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits).
 - The gateway counts the usage of API keys. When the `apiKeyAdmission` of `createAuthFnGatewayKeyAdmission` is the step of `createApiKeyQuotaAdmission`, the usage reserved for a request is committed when the backend answers 2xx or 3xx and given back when it answers 4xx or 5xx, fails or times out. A client that leaves while the gateway waits for the backend is charged; on Cloudflare Workers this needs [two settings](../recipes/canonical-gateway-multi-region#usage-of-a-quota). A client names its operation in `Idempotency-Key`, or the header you set as `operationKeyHeader`, and a repeat is [not charged again](../recipes/canonical-gateway-multi-region#usage-of-a-quota) but gets `AUTHFN_CONFLICT` (409) while the first request holds its units or after it was counted. The backend gets that header unchanged; `operationKeyHeader: false` reads none. A failed settlement never changes the client's answer and emits the new event `authfn.routing.outcome_failed`. An `admit` of your own can return `onOutcome` to hear how its request ended, and until when the gateway waits. The `settle` of an `apiKeyAdmission` step gets a `deadline` as its fourth argument, which a function that wraps the quota step's `settle` must pass on. See [Usage of a quota](../recipes/canonical-gateway-multi-region#usage-of-a-quota).
+- A policy can refuse a request with an API key before it is counted or holds quota, for example by the key's scopes and the client's address. `verifyApiKey` takes it as the new `policy` option and answers `policy_denied`; `createAuthFnGatewayKeyAdmission` has a `policy` too. Protected routes can declare a `permission` with an `apiId`, and the new option `protectedRoutes.peerAddress` gives the address of the connection. The gateway answers with the new error code `AUTHFN_FORBIDDEN` (403), whatever the reason. The evaluation of `@secfn/server` fits, and AuthFn does not depend on it. Without a `policy` nothing changes. See [Permissions and addresses](../recipes/canonical-gateway-multi-region#permissions-and-addresses) and [Ask a policy first](../plugins/api-keys#ask-a-policy-first).
 - `verifyApiKey` and `POST /auth/api-keys/verify` now refuse an answer of `apiKeyAdmission` that comes after 3 seconds also when the step blocked the process meanwhile. Before, such a late answer was accepted. The check fails with the retryable `AUTHFN_INTERNAL_ERROR`, as for any other late answer.
 
 ### Migration
@@ -11573,7 +11655,7 @@ rateLimit: {
 
 ### `apiKeyAdmission`
 
-Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, and an `operation` hash for a request with an operation key, never a secret, and returns `{ code: 'admitted' }`, with a `reservation` if it holds usage for the request, `{ code: 'rate_limited' }`, `{ code: 'usage_exceeded' }` or `{ code: 'operation_repeated', state }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. AuthFn makes two such steps: `createApiKeyRateLimitAdmission` for a limit per key, and `createApiKeyQuotaAdmission({ billing, resource, subject?, units?, holdSeconds? })`, which reserves from the [BillFn quota](../plugins/api-keys#quota-from-billfn) of a key. `holdSeconds` is a whole number from 10 to 900, 60 by default. Usage counts when your server [commits the reservation](../plugins/api-keys#counting-the-usage); behind the gateway, [`createAuthFnGatewayKeyAdmission(config, { headers?, rootScope?, operationKeyHeader? })`](../recipes/canonical-gateway-multi-region#usage-of-a-quota) does that by the backend's status and reads the operation key from `Idempotency-Key`, or from the header that `operationKeyHeader` names, and passes that header on to the backend unchanged. The step's `readQuota` lets [`getApiKeyQuota` and the quota routes](../plugins/api-keys#reading-the-quota) read the limit, the usage and the refill time; copy it, with `settle`, to a step of your own that calls this one. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
+Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, and an `operation` hash for a request with an operation key, never a secret, and returns `{ code: 'admitted' }`, with a `reservation` if it holds usage for the request, `{ code: 'rate_limited' }`, `{ code: 'usage_exceeded' }` or `{ code: 'operation_repeated', state }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. AuthFn makes two such steps: `createApiKeyRateLimitAdmission` for a limit per key, and `createApiKeyQuotaAdmission({ billing, resource, subject?, units?, holdSeconds? })`, which reserves from the [BillFn quota](../plugins/api-keys#quota-from-billfn) of a key. `holdSeconds` is a whole number from 10 to 900, 60 by default. Usage counts when your server [commits the reservation](../plugins/api-keys#counting-the-usage); behind the gateway, [`createAuthFnGatewayKeyAdmission(config, { headers?, rootScope?, operationKeyHeader?, policy? })`](../recipes/canonical-gateway-multi-region#usage-of-a-quota) does that by the backend's status and reads the operation key from `Idempotency-Key`, or from the header that `operationKeyHeader` names, and passes that header on to the backend unchanged. The step's `readQuota` lets [`getApiKeyQuota` and the quota routes](../plugins/api-keys#reading-the-quota) read the limit, the usage and the refill time; copy it, with `settle`, to a step of your own that calls this one. Whether a key may be used for an action or from an address is no matter for this step: a [`policy`](../plugins/api-keys#ask-a-policy-first) of the call, or of the [gateway's key admission](../recipes/canonical-gateway-multi-region#permissions-and-addresses) with `permission`, `apiId` and `peerAddress` in `protectedRoutes`, decides that before anything is counted. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
 
 ### `apiKeyRateLimit`
 
@@ -11734,6 +11816,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_INVALID_CREDENTIALS` | 401 | no | Password mismatch or unknown user. |
 | `AUTHFN_UNAUTHENTICATED` | 401 | no | No session present on a route that requires one. |
 | `AUTHFN_CSRF_INVALID` | 403 | no | Missing or wrong `X-CSRF-Token` on a state-changing request. |
+| `AUTHFN_FORBIDDEN` | 403 | no | The policy of a gateway [protected route](../recipes/canonical-gateway-multi-region#permissions-and-addresses) refused the request. The answer does not say why. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | 403 | no | `requireScopes` found a needed scope the session does not grant. `details.requiredScopes`, `details.missingScopes`. |
 | `AUTHFN_2FA_REQUIRED` | 401 | yes | Sign-in succeeded credentials-wise; user must complete `/2fa/challenge`. `details.challengeId`. |
 | `AUTHFN_2FA_INVALID_CODE` | 401 | yes | Wrong TOTP / recovery code. |
@@ -11859,7 +11942,7 @@ type AuthFnEvent = {
 | `authfn.api_key.enabled` | An API key was enabled. | success | `keyId` |
 | `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes`, `role` (`root`) for a root key |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
-| `authfn.api_key.verified` | `verifyApiKey`, `POST /auth/api-keys/verify` or a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) checked a key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` / `operation_repeated` with `apiKeyAdmission` | `rootKeyId` (`gateway` for a protected route), `keyId` unless the outcome is `invalid` |
+| `authfn.api_key.verified` | `verifyApiKey`, `POST /auth/api-keys/verify` or a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) checked a key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` / `operation_repeated` with `apiKeyAdmission`, and `policy_denied` with a `policy` | `rootKeyId` (`gateway` for a protected route), `keyId` unless the outcome is `invalid` |
 | `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. | `updated` | `keyId`, `rateLimit` and `previousRateLimit` (`{ limit, windowSeconds }` or null), `rootKeyId` when a root key made the change, `operator` (`true`) when trusted server code did; for the owner, neither, and the event's own `actorId` and `userId` name them |
 | `authfn.api_key.last_used_failed` | Storing the time of a key's use failed. Only with `apiKeyVerificationCache`; without it the check fails. It is no proof that the key was accepted: the key is read once more afterwards and can still be refused. | failure | `keyId`, `errorType`, `errorCode` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |

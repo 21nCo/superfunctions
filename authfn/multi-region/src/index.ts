@@ -85,7 +85,7 @@ export {
   AUTHFN_GATEWAY_VERIFIER_ID,
   createAuthFnGatewayKeyAdmission
 } from 'authfn/core/gateway-key-admission';
-export type { AuthFnGatewayKeyAdmissionOptions } from 'authfn/core/gateway-key-admission';
+export type { AuthFnGatewayKeyAdmissionOptions, AuthFnGatewayKeyPolicyInput } from 'authfn/core/gateway-key-admission';
 export { AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS } from 'authfn/core/gateway-protected-routes';
 export type {
   AuthFnGatewayAdmission,
