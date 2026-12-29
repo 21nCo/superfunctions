@@ -587,6 +587,10 @@ replica routers do not advertise this capability.
 import {
   CommitOutcomeUnknownError, postgresTransaction,
 } from '@superfunctions/db/adapters/drizzle';
+import { createQueueProducer } from '@flowfn/core/producer';
+
+// flowfnAdapter is FlowFn's PostgresAdapter on the same database.
+const producer = createQueueProducer('orders', flowfnAdapter);
 
 if (!adapter.capabilities.transactions.postgresTransaction) {
   throw new Error('A Drizzle node-postgres pool is required');
@@ -614,6 +618,12 @@ try {
   throw error;
 }
 ```
+
+The producer is FlowFn's. Its `tx` option writes the job inside the
+transaction, so the job rolls back with the order update. A
+`@superfunctions/queue` adapter created outside the callback does not take
+part in the transaction: it has no `tx` option, so its job would stay after
+a rollback.
 
 `query<R>(text, params, options)` sends one statement and its values directly to
 node-postgres. It preserves numbered placeholders, arrays, dates, JSON
