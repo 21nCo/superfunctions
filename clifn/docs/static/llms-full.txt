@@ -647,7 +647,7 @@ commandsFromMcpRegistry(registry, {
   call,
   writeImage: async ({ data, mimeType, index }, tool) => {
     const extension = extensions.get(mimeType) ?? "bin";
-    const path = `${tool.name}-${index}.${extension}`;
+    const path = `image-${tool.name.replace(/[^A-Za-z0-9_-]/g, "-")}-${index}.${extension}`;
     await writeFile(path, Buffer.from(data, "base64"));
     return path;
   },
@@ -659,6 +659,8 @@ Blocks other than text and images are not printed.
 ## Repeated parses
 
 Generate commands at setup and run one parse at a time per program. Values added to a generated command with `setOptionValue` before its first parse become defaults for its tool arguments. A flag replaces its default for that run, including a repeatable flag. An explicit `--input` replaces the entire argument object. A default for `input` applies to runs with no generated options supplied.
+
+A value that a `preSubcommand` hook sets on the command in its first run is kept as a default too. A value that such a hook sets in a later run is ignored.
 
 Commander 12 can retain program-level options from earlier parses. Commander 13 and later reset them and require a fresh program for each parse when `storeOptionsAsProperties(true)` is enabled.
 
