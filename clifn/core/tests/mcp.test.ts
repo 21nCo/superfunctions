@@ -185,6 +185,22 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     expect(h.calls).toEqual([{ name: "delete_item", args: { usage: "sample" } }]);
   });
 
+  it.each([
+    ["help", "help"],
+    ["usage", "usage"],
+    ["usage", "usage list"],
+    ["usage", "items usage"],
+  ])("reserves the help command %s against the generated path %s", (help, path) => {
+    const program = demoProgram();
+    if (help !== "help") program.helpCommand(`${help} [command]`);
+    expect(generationCode(() => commandsFromMcpRegistry({ listTools: () => [DELETE] }, {
+      program,
+      naming: () => path,
+      call: async () => ({}),
+    }))).toBe("CLIFN_MCP_NAME_CONFLICT");
+    expect(program.commands).toEqual([]);
+  });
+
   it("keeps tool properties from overwriting command members", async () => {
     const h = harness({
       tools: [{
@@ -276,16 +292,24 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     expect(h.calls).toEqual([]);
   });
 
-  it("keeps malformed JSON flag values out of the error", async () => {
+  it.each([[[]], [["--filter", "{}"]]])("keeps malformed JSON flag values out of the error with extra flags %j", async (extra) => {
     const h = harness();
     const value = '{"token":"test-secret-value"';
-    const run = h.run("search-items", "--query", "x", "--filter", value);
+    const run = h.run("search-items", "--query", "x", "--filter", value, ...extra);
     await expect(run).rejects.toMatchObject({
       code: "commander.invalidArgument",
       message: "Expected a JSON value for --filter.",
     });
     expect(h.stderr.join("")).toBe("Expected a JSON value for --filter.\n");
     expect(h.calls).toEqual([]);
+  });
+
+  it("retains the last valid JSON value and clears failed parses between invocations", async () => {
+    const h = harness();
+    expect(await h.refused("search-items", "--query", "x", "--filter", "{}", "--filter", "{price"))
+      .toBe("commander.invalidArgument");
+    expect(await h.run("search-items", "--query", "x", "--filter", "{}", "--filter", '{"price":2}')).toBe(0);
+    expect(h.calls).toEqual([{ name: "search_items", args: { query: "x", filter: { price: 2 } } }]);
   });
 
   it("does not keep a repeatable option's items from an earlier run", async () => {

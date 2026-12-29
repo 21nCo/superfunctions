@@ -8,7 +8,7 @@ import { writeTextResult } from "../openapi/text-output.js";
 import { runAction, type RunnerActionResult, type RunnerOptions } from "../runner.js";
 import { readJsonStdin } from "../stdio.js";
 import { McpCommandError, McpGenerationError } from "./errors.js";
-import { addOptions, kebabCase, planOptions, readOptions, resetOptions, resetOptionsBeforeParse, type GivenOptions, type ToolOptions } from "./options.js";
+import { addOptions, invalidJsonValue, kebabCase, planOptions, readOptions, resetOptions, resetOptionsBeforeParse, type GivenOptions, type ToolOptions } from "./options.js";
 
 /** A tool as an MCP registry lists it. Only these fields are read, so any MCP library's tool listing fits. */
 export interface McpToolLike {
@@ -101,7 +101,7 @@ function planTool(tool: McpToolLike, naming: (tool: McpToolLike) => string, clai
   return { tool, path, options: planOptions(tool.inputSchema, claimed, program) };
 }
 
-function rejectNameConflicts(program: McpProgram, plans: readonly ToolPlan[]): void {
+function rejectNameConflicts(program: McpProgram, plans: readonly ToolPlan[], helpNames: ReadonlySet<string>): void {
   const existing = new Set<string>();
   for (const command of program.commands) {
     existing.add(command.name());
@@ -112,6 +112,10 @@ function rejectNameConflicts(program: McpProgram, plans: readonly ToolPlan[]): v
   const leaves = new Map<string, string>();
   const groups = new Set<string>();
   for (const { tool, path } of plans) {
+    const helpName = path.find((name) => helpNames.has(name));
+    if (helpName !== undefined) {
+      throw new McpGenerationError("CLIFN_MCP_NAME_CONFLICT", `${helpName} is the program's help command`, tool.name);
+    }
     if (existing.has(path[0])) {
       throw new McpGenerationError("CLIFN_MCP_NAME_CONFLICT", `the program already has a ${path[0]} command or alias`, tool.name);
     }
@@ -269,16 +273,12 @@ async function runTool(
   const given = readOptions(plan.options, values);
   const operands = command.args?.length ?? 0;
   resetOptions(command, plan.options);
-  for (const { flag, kind, property } of plan.options.options) {
-    if (kind !== "json" || !Object.hasOwn(given.flags, property)) continue;
-    try {
-      given.flags[property] = JSON.parse(given.flags[property] as string) as unknown;
-    } catch {
-      const message = `Expected a JSON value for --${flag}.`;
-      const options = { code: "commander.invalidArgument", exitCode: 1 };
-      command.error?.(message, options);
-      throw Object.assign(new Error(message), options);
-    }
+  const invalid = plan.options.options.find(({ property }) => given.flags[property] === invalidJsonValue);
+  if (invalid !== undefined) {
+    const message = `Expected a JSON value for --${invalid.flag}.`;
+    const options = { code: "commander.invalidArgument", exitCode: 1 };
+    command.error?.(message, options);
+    throw Object.assign(new Error(message), options);
   }
 
   const failure: { thrown: boolean; error: unknown } = { thrown: false, error: undefined };
@@ -336,7 +336,8 @@ export function commandsFromMcpRegistry<TProgram extends McpProgram>(
   const include = options.include ?? (() => true);
   const naming = options.naming ?? ((tool: McpToolLike) => kebabCase(tool.name));
   const claimed = ancestorFlags(options.program);
-  for (const flag of helpSpellings(options.program, false).flags) claimed.add(flag);
+  const help = helpSpellings(options.program, false);
+  for (const flag of help.flags) claimed.add(flag);
   const plans = registry
     .listTools()
     .filter((tool) => include(tool))
@@ -344,7 +345,7 @@ export function commandsFromMcpRegistry<TProgram extends McpProgram>(
   if (plans.length > 0 && (claimed.has("input") || optionOverwritesCommandMember(options.program, "input"))) {
     throw new McpGenerationError("CLIFN_MCP_NAME_CONFLICT", "--input conflicts with the host command");
   }
-  rejectNameConflicts(options.program, plans);
+  rejectNameConflicts(options.program, plans, help.names);
 
   const groups = new Map<string, McpProgram>();
   const created: TProgram[] = [];

@@ -143,9 +143,17 @@ function invalidValue(message: string): Error {
   return Object.assign(new Error(message), { code: "commander.invalidArgument", exitCode: 1 });
 }
 
-function parseValue(option: ToolOption, text: string): unknown {
+// Passing the raw value to Commander's parser error path would print it.
+export const invalidJsonValue = Symbol("invalid JSON option");
+
+function parseValue(option: ToolOption, text: string, previous: unknown): unknown {
   if (option.kind === "json") {
-    return text;
+    try {
+      const value: unknown = JSON.parse(text);
+      return previous === invalidJsonValue ? invalidJsonValue : value;
+    } catch {
+      return invalidJsonValue;
+    }
   }
   if (option.kind === "boolean" && text !== "true" && text !== "false") {
     throw invalidValue(`Expected true or false, got ${JSON.stringify(text)}.`);
@@ -176,7 +184,7 @@ export function addOptions(command: OpenApiProgram, plan: ToolOptions): void {
     }
     // commander passes the value kept so far as a second argument, which a repeatable flag appends to.
     added.argParser((text: string, ...rest: unknown[]) => {
-      const value = parseValue(option, text);
+      const value = parseValue(option, text, rest[0]);
       if (!option.repeatable) {
         return value;
       }

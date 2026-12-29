@@ -124,7 +124,7 @@ Generated commands use the program's declared global `--json`, `--quiet`, `--ver
 
 In JSON mode the action writes one [result document](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md). Its `data` is the result's `structuredContent` when there is one, and otherwise the text blocks joined with line breaks.
 
-In text mode, `structuredContent` prints as a table for a list of objects or one line per field, and text prints as given with control characters made visible.
+In text mode, `structuredContent` prints one line per field, with arrays printed as JSON. Text prints as given with control characters made visible.
 
 A result with `isError: true` fails the run with exit code 1. Its text is the message of the `{"ok":false,"error":...}` document, with code `CLIFN_MCP_TOOL_ERROR`, or of the error line on stderr in text mode. A `call` that throws is reported the same way with the thrown error's own code and exit code, or `CLIFN_RUNNER_FAILED` and 1. A `call` that returns no result object fails with `CLIFN_MCP_INVALID_RESULT`.
 
