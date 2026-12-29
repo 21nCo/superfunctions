@@ -55,9 +55,11 @@ export async function resolveInstanceIdentity(projectId: string, root: string, r
   const runtime = selectRuntime(requestedRuntime);
   const named = isNamedRuntime(runtime);
   const manifestPath = await realpath(root);
-  const topLevel = await git(root, ["rev-parse", "--show-toplevel"]);
-  const worktreePath = topLevel ? await realpath(topLevel) : manifestPath;
+  // A Git common directory is available in both bare repositories and worktrees.
+  // Outside a repository the remaining Git queries have no result.
   const commonDirectory = await git(root, ["rev-parse", "--git-common-dir"]);
+  const topLevel = commonDirectory ? await git(root, ["rev-parse", "--show-toplevel"]) : undefined;
+  const worktreePath = topLevel ? await realpath(topLevel) : manifestPath;
   const repositoryIdentity = commonDirectory ? await realpath(path.resolve(root, commonDirectory)) : manifestPath;
   // Instance IDs predate readable domain aliases and remain tied to the
   // manifest root. Routing names instead describe the Git worktree itself.
@@ -82,6 +84,8 @@ export async function resolveInstanceIdentity(projectId: string, root: string, r
   // collision resistant, including paths that share the old six-hex prefix.
   const suffix = createHash("sha256").update(named ? `${worktreePath}\0runtime\0${runtime}` : worktreePath).digest("hex").slice(0, 20);
   const readableWorktreeLabel = `${readable}-${suffix}`;
+  const revision = commonDirectory ? await git(root, ["rev-parse", "HEAD"]) : undefined;
+  const branch = commonDirectory ? await git(root, ["branch", "--show-current"]) : undefined;
   return {
     projectId,
     repositoryRoot: root,
@@ -91,8 +95,8 @@ export async function resolveInstanceIdentity(projectId: string, root: string, r
     ...(named ? { runtime } : {}),
     isPrimaryWorktree,
     readableWorktreeLabel,
-    ...(await git(root, ["rev-parse", "HEAD"]) ? { revision: await git(root, ["rev-parse", "HEAD"]) } : {}),
-    ...(await git(root, ["branch", "--show-current"]) ? { branch: await git(root, ["branch", "--show-current"]) } : {}),
+    ...(revision ? { revision } : {}),
+    ...(branch ? { branch } : {}),
   };
 }
 
