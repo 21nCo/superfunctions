@@ -27,7 +27,8 @@ const unitDirectory = join(home, ".config", "systemd", "user");
 const idPattern = /^[a-f0-9]{32}$/;
 const maxLifeMs = 14 * 24 * 60 * 60 * 1000;
 const maxRecordBytes = 8 * 1024 * 1024;
-const maxLegacyAllocationBytes = maxRecordBytes + ',"cleanupRefused":true'.length;
+// Older requests may already fill the record before it gains cleanup identity fields.
+const maxLegacyAllocationBytes = maxRecordBytes + 128;
 const commandPath = "/usr/local/bin:/usr/bin:/bin";
 const unitName = (id: string) => `runfn-${id}.service`;
 const expiryName = (id: string) => `runfn-expire-${id}`;
@@ -45,7 +46,7 @@ interface Allocation {
   state: "creating" | "active" | "stopping" | "stopped";
   keepFiles?: true;
   unitStopped?: true;
-  cleanupRefused?: true;
+  cleanupRefused?: true | [device: number, inode: number, owner: number, birthtime: number];
 }
 
 type Deadline = Pick<Allocation, "expiresAt" | "leaseExpiresAt">;
@@ -363,14 +364,29 @@ async function stop(id: string, keepFiles = false) {
     return removeExpiry(id);
   }
   if (state.id !== id) throw new RunFnError("STOP_FAILED");
+  const folder = allocationDir(id);
   if (state.cleanupRefused) {
-    if (lstatSync(allocationDir(id), { throwIfNoEntry: false })) throw directoryChanged("STOP_FAILED");
+    const refusal = state.cleanupRefused;
+    const kept = await underRoot(id, async (path, check) => {
+      const actual = lstatSync(path, { throwIfNoEntry: false });
+      if (!actual) return;
+      if (!state.keepFiles || !Array.isArray(refusal) || !actual.isDirectory() ||
+        actual.dev !== refusal[0] || actual.ino !== refusal[1] || actual.uid !== refusal[2] ||
+        (refusal[3] !== 0 && actual.birthtimeMs !== refusal[3])) throw directoryChanged("STOP_FAILED");
+      const allocation = await pinDirectory(path, actual);
+      try {
+        if (lstatSync(join(allocation.path, "run"), { throwIfNoEntry: false })) throw directoryChanged("STOP_FAILED");
+        check();
+        checkDirectory(path, actual);
+        return folder;
+      } finally { await allocation.handle.close(); }
+    });
     await writeJson(recordPath(id), { ...state, state: "stopped", cleanupRefused: undefined });
-    return removeExpiry(id);
+    await removeExpiry(id);
+    return kept;
   }
   const retained = async () => {
     if (!state.keepFiles) return;
-    const folder = allocationDir(id);
     const info = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
@@ -382,7 +398,6 @@ async function stop(id: string, keepFiles = false) {
     await removeExpiry(id);
     return retained();
   }
-  const folder = allocationDir(id);
   const expected = lstatSync(folder, { throwIfNoEntry: false });
   await markStopping(state, keepFiles);
   if (!state.unitStopped) {
@@ -394,6 +409,7 @@ async function stop(id: string, keepFiles = false) {
   // The run directory holds RunFn's sockets and request state. Keep the
   // remaining allocation intact because its files may be the only copy.
   let kept: string | undefined;
+  let verifiedRetention = false;
   await underRoot(id, async (path, check) => {
     const actual = lstatSync(path, { throwIfNoEntry: false });
     if (!actual) return;
@@ -407,6 +423,7 @@ async function stop(id: string, keepFiles = false) {
       return;
     }
     const allocation = await pinDirectory(path, expected);
+    verifiedRetention = true;
     try {
       const run = join(allocation.path, "run");
       await removeDirectory(run, [{ path, info: expected }], check);
@@ -417,7 +434,10 @@ async function stop(id: string, keepFiles = false) {
     } finally { await allocation.handle.close(); }
   }).catch(async (error: unknown) => {
     if (error instanceof RunFnError && error.providerCode === "DIRECTORY_CHANGED") {
-      await writeJson(recordPath(id), { ...state, cleanupRefused: true });
+      const actual = lstatSync(folder, { throwIfNoEntry: false });
+      const cleanupRefused: Allocation["cleanupRefused"] = verifiedRetention && expected && actual && sameCleanupDirectory(actual, expected)
+        ? [expected.dev, expected.ino, expected.uid, expected.birthtimeMs === expected.ctimeMs ? 0 : expected.birthtimeMs] : true;
+      await writeJson(recordPath(id), { ...state, cleanupRefused });
       throw directoryChanged("STOP_FAILED");
     }
     throw error;

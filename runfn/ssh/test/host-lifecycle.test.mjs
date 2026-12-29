@@ -567,6 +567,35 @@ test("SSH expiry disarms after refused cleanup and stop can settle an absent all
   assert.deepEqual((await request("list", {})).value, []);
 });
 
+test("SSH keep-files stop can settle after the runtime is manually removed", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, fakeSystemctl, request } = await hostFixture(t);
+  await fakeSystemctl("exit 0");
+  const operationId = "test-repaired-keep-files";
+  const { run, source } = await activeAllocation(operationId, { request: { idempotencyKey: operationId }, unitStopped: true });
+  await writeFile(join(source, "test-file"), "test retained content");
+  const hook = `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const open = fs.open;
+    fs.open = async (path, ...args) => {
+      const handle = await open(path, ...args);
+      if (String(path).endsWith("/run")) {
+        const stat = handle.stat.bind(handle);
+        handle.stat = async () => { const value = await stat(); value.ino++; return value; };
+      }
+      return handle;
+    };
+    syncBuiltinESMExports();`;
+  const target = { operationId, keepFiles: true };
+  assert.equal((await request("stop", target, [], {
+    NODE_OPTIONS: "--import data:text/javascript," + encodeURIComponent(hook),
+  })).code, "STOP_FAILED");
+  assert.equal((await request("stop", target)).code, "STOP_FAILED");
+  await rm(run, { recursive: true });
+  assert.deepEqual(await request("stop", target), { ok: true, value: join(source, "..") });
+  assert.equal(await readFile(join(source, "test-file"), "utf8"), "test retained content");
+});
+
 test("SSH enforces a fixed or leased hard end with an unreadable journal", {
   skip: process.platform !== "linux",
 }, async (t) => {
