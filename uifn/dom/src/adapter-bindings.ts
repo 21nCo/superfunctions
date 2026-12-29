@@ -571,6 +571,11 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
           removedNodes.forEach((node) => resizeTree(node, 'unobserve'));
           addedNodes.forEach((node) => resizeTree(node, 'observe'));
         }
+        // Removing a track can restore the native bars through CSS before the scheduled measurement.
+        // Clear the remaining overlay in the same mutation callback so it cannot cover the native gutter.
+        if (records.some(({ target, type, removedNodes }) => (
+          target === root && type === 'childList' && removedNodes.length > 0
+        ))) syncFallback();
         if (records.some(({ attributeName }) => attributeName !== NATIVE_SCROLLBARS)) measureSoon();
       }, { childList: true, characterData: true, attributes: true, subtree: true }, true),
       // A stylesheet may hide or reveal a thumb without a mutation inside the area or a resize notification.
