@@ -65,6 +65,13 @@ export class KnownValues {
     return applySpans(text, this.spans(text));
   }
 
+  /** scrub, also without regard to ASCII capitals (the URL parser writes a host in small letters). */
+  scrubAnyCase(text: string): string {
+    const lower = text.replace(/[A-Z]+/g, (run) => run.toLowerCase());
+    const folded = this.automata().flatMap((level) => this.spans(lower, this.folded(level)));
+    return applySpans(text, withoutMarkers(text, mergeSpans([...this.spans(text), ...folded])));
+  }
+
   /** The automata over every registered value, with pending values built into a level first. */
   private automata(): Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> {
     if (this.pending.size > 0) {
@@ -102,11 +109,12 @@ export class KnownValues {
   inHost(host: string): boolean {
     if (this.values.size === 0 || host.length === 0) return false;
     const lower = host.toLowerCase();
-    return this.automata().some((level) => {
-      // Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is.
-      level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(value.toLowerCase(), (folded.get(value.toLowerCase()) ?? true) && bounded), new Map<string, boolean>()));
-      return spansOf(lower, level.lower).length > 0;
-    });
+    return this.automata().some((level) => spansOf(lower, this.folded(level)).length > 0);
+  }
+
+  /** A level's values in small letters. Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is. */
+  private folded(level: { values: Map<string, boolean>; lower?: Automaton }): Automaton {
+    return (level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(value.toLowerCase(), (folded.get(value.toLowerCase()) ?? true) && bounded), new Map<string, boolean>())));
   }
 
   /**

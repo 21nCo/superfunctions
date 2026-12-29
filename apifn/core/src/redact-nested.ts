@@ -138,20 +138,27 @@ export function redactJsonLeaf(text: string, ctx: Context): string {
 
 const readKey = (key: string): string => /^[\0- ]*(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key) ? redactUrl(key) : maskNested(key, 0);
 
+/** Whether a key is an address that is, as a whole, the value of an XML attribute. Reading it as an address would keep parts of it. */
+export const isXmlAddress = (key: string, xml?: Registry): boolean => xml !== undefined && readKey(key) !== key && xml.scrubAnyCase(key) === REDACTED;
+
 function maskJsonKeys(holder: Record<string, unknown>, names: ReadonlySet<string>, xml?: Registry): void {
   const keys = Object.keys(holder);
   if ((!xml || xml.empty) && !keys.some((key) => /[@%]|\[REDACTED\]$/.test(key))) return;
   const [reserved, used] = [new Set(keys), { names: new Set<string>(), n: 1 }];
   const entries = keys.map((key) => {
-    const masked = readKey(key);
-    const scrubbed = xml?.scrub(masked) ?? masked;
+    const masked = isXmlAddress(key, xml) ? REDACTED : readKey(key);
+    // An address is written with a host in small letters, whatever the value's capitals.
+    const scrubbed = (masked === key ? xml?.scrub(masked) : xml?.scrubAnyCase(masked)) ?? masked;
     const member = scrubbed === masked ? masked : readKey(scrubbed);
     // A renamed metadata key must not become a credential name on the next pass, whatever collision suffix it gets.
     const named = (text: string) => scrubbed !== masked && isParamName(text, names, true);
     const stable = [scrubbed, member].some((text) => named(text) || named(`${text} (2)`)) ? REDACTED : member;
-    return [memberName(key, (text) => text === key ? stable : named(text) ? REDACTED : text, reserved, used), holder[key]] as const;
+    const name = memberName(key, (text) => text === key ? stable : named(text) ? REDACTED : text, reserved, used);
+    // A masked name can be a credential name on the next pass: its value is masked now.
+    const credential = name === key ? name === REDACTED && names.has(REDACTED.toLowerCase()) : isParamName(name, names, true);
+    return [name, credential ? REDACTED : holder[key]] as const;
   });
-  if (used.names.size === 0) return;
+  if (entries.every(([name, value], i) => name === keys[i] && value === holder[name])) return;
   for (const key of keys) delete holder[key];
   for (const [key, value] of entries) setMember(holder, key, value);
 }

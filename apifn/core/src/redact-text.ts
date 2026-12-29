@@ -337,17 +337,22 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
-const TAG_LABEL = /<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
+const TAG_LABEL = /<\/?[\p{L}_][\p{L}\p{N}_.:-]{0,318}(?=[\s/>])/u;
+/** A comment, CDATA section or processing instruction, or else a tag's name (as TAG_LABEL, or of any length). */
+const LABEL = /<!--|<!\[CDATA\[|<\?|<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
+const FULL_LABEL = /<!--|<!\[CDATA\[|<\?|<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu;
 export const firstTagStart = (text: string): number => text.search(TAG_LABEL);
 
 function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = false): Generator<[string, number, number]> {
   const open = new Set<string>();
-  const tags = fullAttributes ? /<!--|<!\[CDATA\[|<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu : new RegExp(TAG_LABEL);
+  const tags = new RegExp(fullAttributes ? FULL_LABEL : LABEL);
   const attribute = fullAttributes && new RegExp(XML_ATTRIBUTE);
   for (let match; (match = tags.exec(text)); ) {
     const [label, closing, name] = match;
     if (name === undefined) {
-      const closer = label === "<!--" ? "-->" : "]]>";
+      // A name collected from a value counts wherever it stands; a copy inside these sections is text, not a name.
+      if (!pairedClosers) continue;
+      const closer = label === "<!--" ? "-->" : label === "<?" ? "?>" : "]]>";
       const end = text.indexOf(closer, tags.lastIndex);
       if (end < 0) break;
       tags.lastIndex = end + closer.length;

@@ -364,6 +364,82 @@ describe.each(addressKeyEmitters)("address keys that repeat an XML attribute in 
   });
 });
 
+describe.each(addressKeyEmitters)("address keys and values of XML attributes in a %s", (_name, emit) => {
+  const signIn = `${fake("user")}:${fake("pass")}@`;
+
+  it.each([["https:", "https://"], ["https:/", "https://"], [" https:", "https://"]])("masks a value in the host of a key that starts with %j whatever its capitals", (scheme, shown) => {
+    const input = { data: xml("password", 'a="Test-Host-Value"'), [`${scheme}${signIn}Test-Host-Value.example.test/Path`]: 1 };
+    const once = emit(input);
+    expect(once).toEqual({ data: xml("password", `a="${REDACTED}"`), [`${shown}${REDACTED}.example.test/Path`]: 1 });
+    expect(emit(once)).toEqual(once);
+  });
+
+  it("compares capitals in a key that is not an address", () => {
+    const data = xml("password", 'a="Test-Member-Value"');
+    expect(emit({ data, "test-member-value": 1 })).toEqual({ data: xml("password", `a="${REDACTED}"`), "test-member-value": 1 });
+  });
+
+  it.each(["https://", "https:/", "https:"])("masks a whole key that starts with %j and is the value of an attribute", (scheme) => {
+    const key = `${scheme}${signIn}files.example.test/reports`;
+    const once = emit({ data: xml("password", `a="${key}"`), [key]: 1, [`${key}/other`]: 2 }) as Record<string, unknown>;
+    expect(Object.entries(once)[1]).toEqual([REDACTED, 1]);
+    // An address that only starts with the value is still read as an address.
+    expect(Object.keys(once)[2]).toMatch(/\/other$/);
+    expect(Object.keys(emit(once))).toEqual(Object.keys(once));
+  });
+});
+
+describe("names inside comments, CDATA sections and processing instructions", () => {
+  const label = fake("label");
+  const literals = [["<!--", "-->"], ["<![CDATA[", "]]>"], ["<?note ", "?>"]];
+
+  it.each(literals)("masks a repeated attribute value that stands as a name in %s", (open, close) => {
+    const expected = `${xml("password", `a="${REDACTED}"`)}${open}<${REDACTED} id="1">${close}`;
+    expect(redactText(`${xml("password", `a="${label}"`)}${open}<${label} id="1">${close}`)).toBe(expected);
+    expect(redactText(expected)).toBe(expected);
+  });
+
+  it.each(literals)("masks a repeated element value that stands as a name in %s and keeps the tag after it", (open, close) => {
+    const generated = ["Test", "Label", "2026", "Value", "99"].join("");
+    const text = (value: string, name: string) => `<password>${value}</password> ${open}<${name} id="1">${close} <${generated} id="2">`;
+    const expected = text(REDACTED, REDACTED);
+    expect(redactText(text(`note <${generated} id="1"/>`, generated))).toBe(expected);
+    expect(redactText(expected)).toBe(expected);
+  });
+
+  it.each(literals)("keeps the end of an element whose value names it in %s", (open, close) => {
+    const text = `<password>${fake("own")}${open}</password>${close}${fake("own")}</password> safe text`;
+    expect(redactText(text)).toBe(`<password>${REDACTED}</password> safe text`);
+  });
+});
+
+describe("a masked name that is configured as a credential name", () => {
+  const options = { redactHeaders: [REDACTED] };
+
+  it("masks the value with the name of a JSON member or header", () => {
+    const registry = createCredentialRegistry();
+    registry.add(fake("known"));
+    for (const emit of [redactJsonValue, redactHeaders] as Array<(value: any, options: object) => unknown>) {
+      const once = emit({ [fake("known")]: "plain note", other: "plain note" }, { ...options, registry });
+      expect(once).toEqual({ [REDACTED]: REDACTED, other: "plain note" });
+      expect(emit(once, options)).toEqual(once);
+    }
+  });
+
+  it("masks the value when the name repeats an XML attribute", () => {
+    const once = redactJsonValue({ data: xml("password", `a="${fake("member")}"`), [fake("member")]: "plain note" }, options);
+    expect(once).toEqual({ data: xml("password", `a="${REDACTED}"`), [REDACTED]: REDACTED });
+    expect(redactJsonValue(once, options)).toEqual(once);
+  });
+
+  it("masks the value when only the address in the name is masked", () => {
+    const names = { redactHeaders: [`${outer}${REDACTED}@${host}`] };
+    const once = redactJsonValue({ [address("first")]: "plain note" }, names);
+    expect(once).toEqual({ [`${outer}${REDACTED}@${host}`]: REDACTED });
+    expect(redactJsonValue(once, names)).toEqual(once);
+  });
+});
+
 it.each([
   ["JSON value", redactJsonValue],
   ["JSON body", (value: unknown, options: object) => JSON.parse(redactBody(JSON.stringify(value), options)!)],
