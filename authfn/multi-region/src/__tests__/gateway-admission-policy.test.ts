@@ -436,6 +436,39 @@ describe('the policy of the gateway', () => {
     expect(steps).toEqual([]);
   });
 
+  it('is not asked about a key that expires while its owner is read', async () => {
+    const { config, ada } = await setup();
+    let now = new Date();
+    const expiring = await createApiKey(config, {
+      userId: ada.userId, name: 'test-expiring-key', scopes: ['docs:read'], expiresAt: new Date(now.getTime() + 60_000)
+    });
+    const find = config.database.findOne.bind(config.database);
+    vi.spyOn(config.database, 'findOne').mockImplementation(async (query) => {
+      if (query.model === 'users') now = new Date(now.getTime() + 120_000);
+      return find(query) as never;
+    });
+    const policy = vi.fn(() => { throw new Error('test-policy-down'); });
+    const root = { keyId: 'key_test-root', rootScope: { type: 'installation' } } as const;
+    expect((await verifyApiKey(config, root, expiring.secret, { policy, now: () => now })).code).toBe('expired');
+    expect(policy).not.toHaveBeenCalled();
+  });
+
+  it('starts no full check when the time runs out during the cached one', async () => {
+    const { config, open } = await setup({ cache: true });
+    const send = open();
+    expect((await send(OPEN)).status).toBe(200);
+    const find = config.database.findOne.bind(config.database);
+    const reads: string[] = [];
+    vi.spyOn(config.database, 'findOne').mockImplementation(async (query) => {
+      reads.push(query.model);
+      if (reads.length <= 2) await new Promise((resolve) => { setTimeout(resolve, 5_200); });
+      return find(query) as never;
+    });
+    expect((await send(OPEN)).status).toBe(500);
+    await new Promise((resolve) => { setTimeout(resolve, 600); });
+    expect(reads.sort()).toEqual(['api_keys', 'users']);
+  }, 10_000);
+
   it('is needed by a route that declares a permission', async () => {
     const { open, steps } = await setup();
     const send = open({});
