@@ -8,5 +8,5 @@
   </ScrollArea.Viewport>
   <ScrollArea.Scrollbar value="vertical" data-part="scrollbar"><ScrollArea.Thumb value="vertical" data-part="thumb" /></ScrollArea.Scrollbar>
   <ScrollArea.Scrollbar value="horizontal" data-part="scrollbar"><ScrollArea.Thumb value="horizontal" data-part="thumb" /></ScrollArea.Scrollbar>
-  <ScrollArea.Corner />
+  <ScrollArea.Corner data-part="corner" />
 </ScrollArea.Root>
