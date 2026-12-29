@@ -1,10 +1,13 @@
 # Changelog
 
+## 0.0.49
+
+- The scroll area's scrollbars appear when its content overflows, follow scrolling and can be dragged.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
 ## 0.0.48
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.
-- The scroll area's scrollbars appear when its content overflows, follow scrolling and can be dragged.
-- Update exact UIfn dependency pins for the scroll-area scrollbars.
 
 ## 0.0.47
 

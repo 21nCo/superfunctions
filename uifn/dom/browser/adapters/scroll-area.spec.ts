@@ -109,6 +109,56 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 
+  test(`${framework} anchors the horizontal thumb to viewport-only RTL`, async ({ page }) => {
+    const { viewport, bar, thumb } = await mountStyled(page, framework);
+    await addComponentStyles(page);
+    await page.addStyleTag({ content: '[data-part="viewport"] { direction: rtl; }' });
+    const track = bar('horizontal');
+    const handle = thumb('horizontal');
+    await expect(track).toHaveCSS('direction', 'ltr');
+    await expect.poll(async () => {
+      const rail = (await track.boundingBox())!;
+      const knob = (await handle.boundingBox())!;
+      return rail.x + rail.width - knob.x - knob.width;
+    }).toBeLessThan(4);
+    await viewport.evaluate((node) => { node.scrollLeft = -100; });
+    await expect(track).not.toHaveAttribute('aria-valuenow', '0');
+    await dragBy(page, handle, -400, 0);
+    await expect(track).toHaveAttribute('aria-valuenow', '100');
+    expect(await viewport.evaluate((node) => Math.round(node.scrollWidth - node.clientWidth + node.scrollLeft))).toBe(0);
+    const end = (await handle.boundingBox())!;
+    const padding = Number.parseFloat(await track.evaluate((node) => getComputedStyle(node).paddingLeft));
+    expect(end.x).toBeCloseTo((await track.boundingBox())!.x + padding, 0);
+    await unmountAdapterScenario(page);
+  });
+
+  test(`${framework} keeps both thumbs draggable above sticky content`, async ({ page }) => {
+    const { viewport, bar, thumb } = await mountStyled(page, framework);
+    await addComponentStyles(page);
+    await page.addStyleTag({ content: `
+      [data-part="viewport"] { padding: 0; }
+      .test-sticky { position: sticky; top: 0; left: 0; width: 220px; height: 220px; z-index: 10; background: lightblue; }
+    ` });
+    await page.locator('[data-part="content"]').evaluate((content) => {
+      const sticky = document.createElement('div');
+      sticky.className = 'test-sticky';
+      sticky.textContent = 'Sticky content';
+      content.prepend(sticky);
+    });
+    await viewport.evaluate((node) => node.scrollTo(100, 100));
+    for (const [axis, x, y] of [['vertical', 0, 30], ['horizontal', 30, 0]] as const) {
+      await expect(bar(axis)).not.toHaveAttribute('aria-valuenow', '0');
+      const handle = thumb(axis);
+      expect(await handle.evaluate((node) => {
+        const { left, top, width, height } = node.getBoundingClientRect();
+        return document.elementFromPoint(left + width / 2, top + height / 2) === node;
+      })).toBe(true);
+      await dragBy(page, handle, x, y);
+      expect((await position(viewport))[axis === 'vertical' ? 'top' : 'left']).toBeGreaterThan(100);
+    }
+    await unmountAdapterScenario(page);
+  });
+
   test(`${framework} ScrollArea keeps a usable native bar with incomplete or CSS-hidden replacements`, async ({ page, browserName, headless }) => {
     const { viewport } = await mountStyled(page, framework);
     const root = page.locator('[data-part="root"]');

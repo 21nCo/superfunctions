@@ -1,10 +1,13 @@
 # Changelog
 
+## 0.0.51
+
+- The scroll area's scrollbars appear when its content overflows, follow scrolling and can be dragged. `@uifn/svelte/dom-bindings` exports the new `scrollViewportDomBinding`.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
 ## 0.0.50
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.
-- The scroll area's scrollbars appear when its content overflows, follow scrolling and can be dragged. `@uifn/svelte/dom-bindings` exports the new `scrollViewportDomBinding`.
-- Update exact UIfn dependency pins for the scroll-area scrollbars.
 
 ## 0.0.49
 

@@ -1974,6 +1974,7 @@
    */
   :where([data-uifn-component="scroll-area"][data-uifn-part="root"]) {
     position: relative;
+    isolation: isolate;
     inline-size: min(100%, 28rem);
     block-size: 12rem;
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
@@ -1986,6 +1987,7 @@
     inline-size: 100%;
     block-size: 100%;
     overflow: auto;
+    isolation: isolate;
     border-radius: inherit;
     padding: var(--uifn-data-padding-inline);
     scrollbar-color: var(--uifn-component-border-strong) transparent;
@@ -2005,13 +2007,14 @@
     scrollbar-width: thin;
   }
 
-  /* The bars lie over the viewport's padding, so showing one never moves the content. */
+  /* Keep the bars above the viewport and its sticky content without moving that content. */
   :where(
     [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"],
     [data-uifn-component="scroll-area"][data-uifn-part="corner"]
   ) {
     --uifn-scroll-area-bar-size: min(var(--uifn-data-padding-inline), var(--uifn-space-3, .75rem));
     position: absolute;
+    z-index: 1;
     inset-block-end: 0;
     inset-inline-end: 0;
     border-radius: 0;

@@ -1,9 +1,12 @@
 # Changelog
 
+## 0.0.49
+
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
 ## 0.0.48
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.
-- Update exact UIfn dependency pins for the scroll-area scrollbars.
 
 ## 0.0.47
 

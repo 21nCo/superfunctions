@@ -427,8 +427,7 @@ export function createScrollAreaController(
       () => ({
         role: 'presentation',
         id: ids.root,
-        // The value comes from the state, so the browser anchors the thumb and signs scrollLeft the way the thumb
-        // travels, also while a live prop is ahead of update().
+        // Keep inherited viewport direction intact unless a prop or the environment supplies it.
         attributes: rootDir() === undefined ? {} : { dir: rootDir() },
         data: {
           type: machine.getState().type,
@@ -502,7 +501,7 @@ export function createScrollAreaController(
         const state = axisState(axis);
         // translate percentages are relative to the thumb, so scale the track's free space by the thumb size.
         const travel = (state.thumbPositionPercent * (100 - state.thumbSizePercent)) / state.thumbSizePercent;
-        const inlineTravel = machine.getState().dir === 'rtl' ? -travel : travel;
+        const rtl = machine.getState().dir === 'rtl';
         return mergePartProps(
           {
             role: 'presentation',
@@ -514,7 +513,13 @@ export function createScrollAreaController(
             style:
               axis === 'vertical'
                 ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${travel}%)` }
-                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${inlineTravel}%)` },
+                // The track can inherit a different direction from the viewport.
+                : {
+                    width: `${state.thumbSizePercent}%`,
+                    marginLeft: rtl ? 'auto' : '0',
+                    marginRight: rtl ? '0' : 'auto',
+                    transform: `translateX(${rtl ? -travel : travel}%)`,
+                  },
             hidden: !state.visible,
           },
           userProps,
