@@ -906,6 +906,7 @@ test("SSH recovery stops the program and retains edited project files through re
   const allocation = join(root, id);
   const units = join(fixture, ".config", "systemd", "user");
   const bin = join(fixture, "bin");
+  await mkdir(root, { mode: 0o700 });
   await Promise.all([join(root, "records"), join(allocation, "run"), join(allocation, "src"), units, bin]
     .map((dir) => mkdir(dir, { recursive: true })));
   const unit = join(units, `runfn-${id}.service`);
