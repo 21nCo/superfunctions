@@ -1,9 +1,15 @@
 import type { Finding } from '../run.js';
 
+const cleanClassifiedRuns = new WeakSet<Finding[]>();
+
+export function markClassified(findings: Finding[]): void {
+  if (findings.length === 0) cleanClassifiedRuns.add(findings);
+}
+
 /** Pass includeCounts for a report that always includes a severity summary, even when clean. */
 export function formatJson(findings: Finding[], { includeCounts = false }: { includeCounts?: boolean } = {}): string {
   // Keep the engine-only shape for callers that supply only unclassified rules.
-  if (!includeCounts && findings.every(finding => finding.severity === undefined)) {
+  if (!includeCounts && !cleanClassifiedRuns.has(findings) && findings.every(finding => finding.severity === undefined)) {
     return `${JSON.stringify({ schemaVersion: 1, findings }, null, 2)}\n`;
   }
 

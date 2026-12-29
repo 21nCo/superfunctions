@@ -1,11 +1,7 @@
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 import { validateLintConfig, type LintConfig, type LintConfigError, type LintSeverity, type ProjectScope } from '@superfunctions/project';
-import { DEFAULT_EXCLUDE } from '@superfunctions/project/files';
+import { createFileMatcher } from '@superfunctions/project/files';
 import type { LintProject } from './pack.js';
-
-const PARENT_SEGMENT = /(?:^|\/)\.\.(?=$|\/)/;
-// A dot-only fragment at a brace boundary can form a parent segment after expansion.
-const BRACE_DOTS = /[{},]\.{1,2}(?=$|[/,{}])|(?:^|[/,{])\.{1,2}[{},]/;
 
 export class LintConfigurationError extends Error {
   readonly exitCode = 2;
@@ -44,20 +40,16 @@ export function createPolicy(project: LintProject, today: string) {
     .sort((a, b) => b.scope.cwd.length - a.scope.cwd.length);
   const expired = scopes.flatMap(({ scope, config }) => (config.exceptions ?? [])
     .filter(exception => exception.expires && exception.expires < today).map(exception => ({ scope, exception })));
-  const pathSets = new Map<string, Promise<Set<string>>>();
+  const matchers = new Map<string, ReturnType<typeof createFileMatcher>>();
 
-  function paths(cwd: string, patterns: string[]) {
+  function matches(cwd: string, patterns: string[], file: string) {
     const key = JSON.stringify([cwd, patterns]);
-    let files = pathSets.get(key);
-    if (!files) {
-      const resolved = patterns.filter(pattern => !isAbsolute(pattern) && !PARENT_SEGMENT.test(pattern) && !BRACE_DOTS.test(pattern))
-        .map(pattern => resolve(cwd, pattern)).filter(pattern => contains(project.cwd, pattern));
-      files = resolved.length === 0 ? Promise.resolve(new Set()) : project.walkFiles({
-        patterns: resolved, exclude: DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern)),
-      }).then(files => new Set(files));
-      pathSets.set(key, files);
+    let matcher = matchers.get(key);
+    if (!matcher) {
+      matcher = createFileMatcher(cwd, patterns);
+      matchers.set(key, matcher);
     }
-    return files;
+    return matcher(file);
   }
 
   const functions = new Set(scopes.flatMap(({ scope, config }) => [
@@ -73,9 +65,9 @@ export function createPolicy(project: LintProject, today: string) {
 
   function forFile(file: string) {
     const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
-    const severities = new Map<string, Promise<LintSeverity | undefined>>();
+    const severities = new Map<string, LintSeverity | undefined>();
 
-    async function evaluate(rule: string, fn?: string, fallback?: LintSeverity): Promise<LintSeverity | undefined> {
+    function evaluate(rule: string, fn?: string, fallback?: LintSeverity): LintSeverity | undefined {
       let adoption: LintSeverity | undefined = fn ? 'info' : undefined;
       let adopted = false;
       let matchesAdoption = false;
@@ -87,18 +79,18 @@ export function createPolicy(project: LintProject, today: string) {
           const scopePaths = config.scopes && Object.hasOwn(config.scopes, fn) ? config.scopes[fn] : entry?.scopePaths;
           if (entry) {
             adopted = true;
-            matchesAdoption ||= !entry.paths || (await paths(scope.cwd, entry.paths)).has(file);
+            matchesAdoption ||= !entry.paths || matches(scope.cwd, entry.paths, file);
           }
-          if (scopePaths && !(await paths(scope.cwd, scopePaths)).has(file)) inScope = false;
+          if (scopePaths && !matches(scope.cwd, scopePaths, file)) inScope = false;
         }
         const allow = config.allow && Object.hasOwn(config.allow, rule) ? config.allow[rule] : undefined;
         const adapterPaths = fn === 'db' || fn === 'filefn' ? config.adapterDirs?.flatMap(directoryGlobs) : undefined;
         for (const patterns of [allow, adapterPaths]) {
-          if (patterns && (await paths(scope.cwd, patterns)).has(file)) return 'off';
+          if (patterns && matches(scope.cwd, patterns, file)) return 'off';
         }
         for (const exception of config.exceptions ?? []) {
           if (exception.rule === rule && (!exception.expires || exception.expires >= today) &&
-              (await paths(scope.cwd, exception.paths)).has(file)) return 'off';
+              matches(scope.cwd, exception.paths, file)) return 'off';
         }
       }
       if (adopted && !matchesAdoption) inScope = false;
@@ -111,12 +103,8 @@ export function createPolicy(project: LintProject, today: string) {
 
     return (rule: string, fn?: string, fallback?: LintSeverity) => {
       const key = JSON.stringify([rule, fn, fallback]);
-      let result = severities.get(key);
-      if (!result) {
-        result = evaluate(rule, fn, fallback);
-        severities.set(key, result);
-      }
-      return result;
+      if (!severities.has(key)) severities.set(key, evaluate(rule, fn, fallback));
+      return severities.get(key);
     };
   }
 

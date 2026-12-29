@@ -7,6 +7,7 @@ import { loadSource } from '@superfunctions/project/source';
 import { readDirectives } from './directives.js';
 import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
+import { markClassified } from './format/json.js';
 import { compile } from './match.js';
 import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
@@ -89,9 +90,9 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
   const root = await realpath(project.cwd);
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
-  for (const { rule, file, fn, severity, message, match, severityResolved } of await checkSupply(project, notes, policy)) {
+  for (const { rule, file, fn, severity, message, match, severityResolved } of await checkSupply(project, notes, policy, root)) {
     const path = relativePath(project.cwd, file);
-    const configured = severityResolved ? severity : await policy.forFile(file)(rule, fn, severity);
+    const configured = severityResolved ? severity : policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
     findings.set(key, { rule, pack: 'superfunctions', file: path, line: 1, column: 1, match, message,
       fingerprint: fingerprint(rule, path, match), severity: configured, ...(fn && { fn }),
@@ -101,7 +102,7 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
     const rule = 'superfunctions/stale-exception';
     const absolute = scope.configPath ?? join(scope.cwd, 'package.json');
     const file = relativePath(project.cwd, absolute);
-    const severity = await policy.forFile(absolute)(rule, undefined, 'warn');
+    const severity = policy.forFile(absolute)(rule, undefined, 'warn');
     const match = `${exception.rule} (${exception.issue}): ${exception.paths.join(', ')}`;
     findings.set(JSON.stringify([rule, file, 0, match]), {
       rule, pack: 'superfunctions', file, line: 1, column: 1, match, severity,
@@ -136,7 +137,7 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
 
     if (invalid.length) {
       const rule = 'superfunctions/disable-needs-issue';
-      const severity = await severityFor(rule, undefined, 'error');
+      const severity = severityFor(rule, undefined, 'error');
       for (const invalidDirective of invalid) {
         report(rule, 'superfunctions', {
           ...invalidDirective, message: 'Supply an issue key after -- to disable a rule on the next line.',
@@ -158,7 +159,7 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
       if (result) for (const { value, index } of result.found.length > 0 ? result.found : [{ value: '', index: 0 }]) emit({ match: value, index });
       await rule.check?.(file, { project, report: emit });
       if (reported.length === 0) continue;
-      const severity = await severityFor(rule.id, fn);
+      const severity = severityFor(rule.id, fn);
       for (const finding of reported) {
         if (disabled.get(finding.line)?.has(rule.id)) finding.severity = 'off';
         else if (severity !== undefined) finding.severity = severity;
@@ -166,6 +167,8 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
     }
   }
   const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
-  return [...findings.values()].sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
+  const result = [...findings.values()].sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
+  if (packs.length === 0 || packFunctions.size > 0 || notes) markClassified(result);
+  return result;
 }

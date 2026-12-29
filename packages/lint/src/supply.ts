@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
 import { satisfies, type LintProject } from './pack.js';
@@ -118,7 +118,7 @@ function comparePrerelease(left?: string, right?: string): number {
 }
 
 export async function checkSupply(project: LintProject, includeAdoptionNotes: boolean,
-  policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>): Promise<SupplyFinding[]> {
+  policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>, physicalRoot: string): Promise<SupplyFinding[]> {
   const findings: SupplyFinding[] = [];
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
@@ -235,33 +235,37 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     }
   }
 
-  const ownerOf = (path: string) => scopes.find(({ cwd }) => contains(cwd, path));
-  for (const { cwd, configPath, adoption, config } of project.scopes) {
-    const file = join(cwd, 'package.json');
-    const libraries = config && typeof config === 'object' && 'libraries' in config && Array.isArray(config.libraries)
-      ? config.libraries.filter((path): path is string => typeof path === 'string') : [];
-    const libraryOwners = new Map<string, string[]>();
-    for (const library of libraries) {
-      const directory = dirname(resolve(cwd, library));
-      if (!contains(project.cwd, directory)) continue;
-      const { adoption } = await inferAdoption({ cwd, config: { libraries: [library] },
-        dependenciesAt: directory => ownerOf(directory)?.dependencies });
-      for (const fn of Object.keys(adoption)) {
-        libraryOwners.set(fn, [...(libraryOwners.get(fn) ?? []), directory]);
-      }
+  const libraryScopes = project.scopes.filter(({ adoption }) =>
+    Object.values(adoption).some(({ sources }) => sources.includes('libraries')));
+  const missingLibraries = new Map<string, Set<string>>();
+  if (libraryScopes.length) {
+    const owners = await Promise.all(scopes.map(async ({ cwd, dependencies }) => ({
+      directory: await realpath(cwd).catch(() => undefined), dependencies,
+    })));
+    owners.sort((a, b) => (b.directory?.length ?? 0) - (a.directory?.length ?? 0));
+    const dependenciesAt = (directory: string) =>
+      owners.find(owner => owner.directory && contains(owner.directory, directory))?.dependencies;
+    for (const { cwd, config, dependencies } of libraryScopes) {
+      const initializers: { fn: string; packageName: string; directory: string }[] = [];
+      await inferAdoption({ cwd, config, dependencies, physicalRoot, dependenciesAt,
+        onLibraryInitializer: initializer => initializers.push(initializer),
+      });
+      const unresolved = await Promise.all(initializers.map(async ({ fn, packageName, directory }) =>
+        await lookup(directory, packageName) ? [] : [fn]));
+      missingLibraries.set(cwd, new Set(unresolved.flat()));
     }
+  }
+
+  for (const { cwd, configPath, adoption } of project.scopes) {
+    const file = join(cwd, 'package.json');
     for (const [fn, { sources }] of Object.entries(adoption)) {
       if (includeAdoptionNotes && sources.length === 1 && sources[0] === 'dependency' && !policy.hasAdoptionDecision(cwd, fn)) {
         findings.push({ rule: 'superfunctions/adopted-by-dependency-only', file, match: fn, fn, severity: 'info',
           message: `Confirm ${fn} in lint.adopt or lint.decline. Adoption currently comes only from a dependency field or package name.` });
       }
-      const installedAt = (path: string, includeMembers: boolean) => [...installedByScope].some(([directory, functions]) =>
-        functions.has(fn) && (contains(directory, path) || (includeMembers && contains(path, directory))));
-      const missingExplicit = sources.includes('lint.adopt') && !installedAt(cwd, true);
-      const owners = libraryOwners.get(fn);
-      const missingLibrary = sources.includes('libraries') &&
-        (owners ? owners.some(owner => !installedAt(owner, false)) : !installedAt(cwd, true));
-      if (missingExplicit || missingLibrary) {
+      const missingExplicit = sources.includes('lint.adopt') && ![...installedByScope].some(([directory, functions]) =>
+        functions.has(fn) && (contains(directory, cwd) || contains(cwd, directory)));
+      if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
         findings.push({ rule: 'superfunctions/declared-not-installed', file: configPath ?? file, match: fn, fn, severity: 'error',
           message: `Install a dependency for ${fn} or remove its adoption declaration.` });
       }
@@ -271,7 +275,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   for (const [name, { fn, declared, installed }] of versions) {
     // A stale installation of a single declared version is a different
     // problem from a repository using two versions of the same package.
-    const severityAt = async (file: string) => (await policy.forFile(file)(mixedRule, fn, 'error')) ?? 'error';
+    const severityAt = async (file: string) => policy.forFile(file)(mixedRule, fn, 'error') ?? 'error';
     const contributors = await Promise.all([strongestMismatch(declared, severityAt), strongestMismatch(installed, severityAt)]);
     const match = contributors.filter(candidate => candidate !== undefined).sort((a, b) => order(b.severity, a.severity))[0];
     if (!match) continue;

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject, type LintConfig } from '@superfunctions/project';
@@ -262,6 +262,26 @@ it('checks installations in the adopting workspace and the workspace that owns a
   expect((await lint()).filter(({ rule, match }) => rule.endsWith('adopted-by-dependency-only') && match === 'mcpfn')).toEqual([]);
 });
 
+it.each([
+  { libraries: ['apps/web/src/server.ts'] },
+  { autoDiscover: { patterns: ['apps/*/src/*.ts'] } },
+])('checks the exact installed package for library selection %j', async config => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'superfunctions.config.json': config,
+    'apps/web/package.json': { dependencies: { '@authfn/password': '*' } },
+    'apps/web/node_modules/@authfn/password/package.json': { name: '@authfn/password' },
+    'apps/web/src/server.ts': "import { authfn } from 'authfn'; authfn({});",
+    'apps/other/package.json': { dependencies: { authfn: '*' } },
+    'apps/other/node_modules/authfn/package.json': { name: 'authfn' },
+  });
+  const missing = async () => (await lint()).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
+  expect(await missing()).toEqual([expect.objectContaining({ match: 'authfn', severity: 'error' })]);
+
+  await write({ 'apps/web/node_modules/authfn/package.json': { name: 'authfn' } });
+  expect(await missing()).toEqual([]);
+});
+
 it('walks installed dependency edges to find a nested copy behind a generic dependency', async () => {
   await write({
     'package.json': { dependencies: { '@mcpfn/core': '^0.0', 'test-wrapper': '^1.0.0' } },
@@ -306,23 +326,42 @@ it('keeps independent workspace adoption outside the parent adoption paths', asy
   expect(await lint(pack('mcpfn'))).toContainEqual(expect.objectContaining({ file: 'apps/api/src/index.ts', severity: 'error' }));
 });
 
-it('keeps parent paths out of policy walks and accepts in-project brace patterns', async () => {
+it('rejects parent paths and matches brace extensions without invoking the project walker', async () => {
   const rule = 'db/old-call';
-  const safePattern = '{src,lib}/**';
   await write({
     'superfunctions.config.json': {
-      lint: { allow: { [rule]: ['../**', '{src,..}/**', '{src,.}{,.}/**', safePattern] } },
+      adapter: { type: 'drizzle' },
+      lint: { allow: { [rule]: ['../**', '{src,..}/**', '{bad,.}{,.}/**', 'src/{auth,session}.{ts,tsx}'] } },
     },
   });
   const project = await loadProject({ cwd });
-  const file = join(project.cwd, 'src/index.ts');
-  const walkFiles = vi.fn(async () => [file]);
+  const walkFiles = vi.fn(async () => []);
   const policy = createPolicy({ ...project, walkFiles }, '2026-12-30');
 
-  expect(await policy.forFile(file)(rule, 'db')).toBe('off');
-  expect(walkFiles).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    patterns: [join(project.cwd, safePattern)],
-  }));
+  expect(policy.forFile(join(cwd, 'src/auth.ts'))(rule, 'db')).toBe('off');
+  expect(policy.forFile(join(cwd, 'src/index.ts'))(rule, 'db')).toBe('error');
+  expect(policy.forFile(join(cwd, 'bad/index.ts'))(rule, 'db')).toBe('error');
+  expect(walkFiles).not.toHaveBeenCalled();
+});
+
+it('does not walk a policy glob through a symlink outside the project', async () => {
+  const rule = 'db/old-call';
+  const outside = await mkdtemp(join(tmpdir(), 'sfs-policy-outside-'));
+  try {
+    await writeFile(join(outside, 'query.ts'), 'oldCall();');
+    await write({
+      'superfunctions.config.json': { adapter: { type: 'drizzle' }, lint: { allow: { [rule]: ['alias/**'] } } },
+      'src/index.ts': 'oldCall();',
+    });
+    await symlink(outside, join(cwd, 'alias'), 'dir');
+    const project = await loadProject({ cwd });
+    const walkFiles = vi.fn(project.walkFiles);
+    const findings = await runLint({ project: { ...project, walkFiles }, packs: [pack('db')] });
+    expect(findings.map(({ file, severity }) => [file, severity])).toEqual([['src/index.ts', 'error']]);
+    expect(walkFiles).toHaveBeenCalledTimes(1);
+  } finally {
+    await rm(outside, { recursive: true, force: true });
+  }
 });
 
 it('applies rule overrides to stale exceptions and invalid directives', async () => {
@@ -366,9 +405,11 @@ it('keeps ambiguous JSX directives inactive without TypeScript and tolerates par
   expect(readDirectives(script, parser).disabled.get(2)?.has('authfn/old-call')).toBe(true);
 });
 
-it('can format zero severity counts while retaining the generic empty output by default', () => {
-  expect(JSON.parse(formatJson([]))).toEqual({ schemaVersion: 1, findings: [] });
-  expect(JSON.parse(formatJson([], { includeCounts: true }))).toMatchObject({
-    findings: [], counts: { bySeverity: { error: 0, warn: 0, info: 0, off: 0 }, byRule: {}, byFunction: {} },
-  });
+it('formats zero severity counts for clean classified runs and preserves the generic empty output', async () => {
+  const generic = { ...pack('example'), fn: undefined };
+  expect(JSON.parse(formatJson(await lint(generic)))).toEqual({ schemaVersion: 1, findings: [] });
+  const classified = { findings: [], counts: { bySeverity: { error: 0, warn: 0, info: 0, off: 0 }, byRule: {}, byFunction: {} } };
+  expect(JSON.parse(formatJson(await lint(pack('db'))))).toMatchObject(classified);
+  expect(JSON.parse(formatJson(await lint()))).toMatchObject(classified);
+  expect(JSON.parse(formatJson([], { includeCounts: true }))).toMatchObject(classified);
 });
