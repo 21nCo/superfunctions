@@ -298,7 +298,7 @@ const gateway = createAuthFnCanonicalGateway({
 ```
 
 - **Use the settings of the server that issues the keys**: the same `database` and `namespace`, and the same `scopes` if you set them. Several gateways that share `atomicStore` share each key's count, also with servers that verify the key with the same step.
-- **Without `apiKeyAdmission` no limit applies**, and every key that may act is let through. A config with `apiKeyRateLimit` and no `apiKeyAdmission` is refused with `AuthFnConfigError`. The step is taken from the config once, when `admit` is created.
+- **Without `apiKeyAdmission` no limit applies**, and without a [`policy`](#permissions-and-addresses) either, every key that may act is let through. A config with `apiKeyRateLimit` and no `apiKeyAdmission` is refused with `AuthFnConfigError`. The step is taken from the config once, when `admit` is created.
 - **Without a [policy](#permissions-and-addresses) it says which key may act, not what for.** The key's scopes are not compared with the route, so any valid key passes on every protected route that declares no `permission`.
 - **Whose keys.** By default all customer keys of the installation. `rootScope: { type: 'tenant', userId, externalIdentity }` accepts only one tenant's; the others are then unknown keys. `rootScope: undefined` is refused with `AuthFnConfigError`, so a tenant you failed to look up does not open the installation. The gateway needs no root key, and a root key that a client presents is an unknown key. One database is read, so on a multi-region deployment the keys of other regions are unknown too.
 - **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
@@ -329,12 +329,16 @@ A `policy` decides whether a key may be used for this route and from this addres
 
 ```ts
 import { hasScopes } from 'authfn';
-import { createAuthFnGatewayKeyAdmission, type AuthFnGatewayKeyPolicyInput } from '@authfn/multi-region';
+import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
+import { createAuthFnCanonicalGateway, createAuthFnGatewayKeyAdmission, type AuthFnGatewayKeyPolicyInput } from '@authfn/multi-region';
 import { createClientAddressResolver } from '@secfn/core';
 import { createKeyPolicyEvaluator, KeyIpPolicyService } from '@secfn/server';
 
+// `keys` and `atomicStore` as in the example above; the quota step goes here too.
+const keysWithSteps = { ...keys, apiKeyAdmission: createApiKeyRateLimitAdmission(keys, { atomicStore }) };
+
 const installation = 'installation_main'; // the owner every IP policy is stored under
-const ipPolicies = new KeyIpPolicyService(store);
+const ipPolicies = new KeyIpPolicyService(store); // your own durable key-value store
 // Every proxy in front of the gateway. Without one: createClientAddressResolver().
 const clientAddress = createClientAddressResolver({ trustedProxies: ['10.0.0.5'] });
 const connection = ({ request, peerAddress }: Pick<AuthFnGatewayKeyPolicyInput, 'request' | 'peerAddress'>) =>

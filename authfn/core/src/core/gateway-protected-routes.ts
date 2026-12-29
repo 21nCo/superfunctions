@@ -39,7 +39,7 @@ const CLIENT_LEFT = Symbol('client left');
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
 /** What `@secfn/server` takes as the ID of an API. */
-const API_ID = /^[^\s*\p{C}]{1,256}$/u;
+const API_ID = /^[^\s*\p{C}]+$/u;
 
 /** Longest an answer waits for `onOutcome`. */
 export const AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS = 3_000;
@@ -72,7 +72,7 @@ export interface AuthFnGatewayProtectedRoute {
 export type AuthFnGatewayAdmission = (input: {
   request: Request;
   route: Readonly<AuthFnGatewayProtectedRoute>;
-  /** What the option `peerAddress` gave for this request; null when that is no text, and without the option. */
+  /** What the option `peerAddress` gave for this request; null when that is no text. Left out without the option. */
   peerAddress?: string | null;
 }) => Promise<AuthFnGatewayAdmissionResult> | AuthFnGatewayAdmissionResult;
 
@@ -195,7 +195,10 @@ export function createProtectedRouteHandler(
   function readPeerAddress(request: Request): string | null {
     try {
       const address: unknown = peerAddress?.(request);
-      return typeof address === 'string' ? address : null;
+      if (typeof address === 'string') return address;
+      // A promise is no address either, and nobody else would handle its rejection.
+      void Promise.resolve(address).catch(() => undefined);
+      return null;
     } catch {
       return null;
     }
@@ -262,7 +265,7 @@ export function createProtectedRouteHandler(
       // Node's fetch would add `no-cache` to a conditional request, and a backend then never answers 304.
       if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
       const decision = await admit({
-        request: new Request(request.url, { method, headers }), route, peerAddress: readPeerAddress(request)
+        request: new Request(request.url, { method, headers }), route, peerAddress: peerAddress && readPeerAddress(request)
       });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
       const { onOutcome } = decision;
@@ -368,7 +371,7 @@ function compileRoutes(options: AuthFnGatewayProtectedRoutesOptions, basePath: s
       throw invalid(`${label} is declared twice for a method`);
     }
     const hasPolicy = permission !== undefined || apiId !== undefined;
-    if (hasPolicy && !(readConcreteScope(permission) && typeof apiId === 'string' && API_ID.test(apiId))) {
+    if (hasPolicy && !(readConcreteScope(permission) && typeof apiId === 'string' && apiId.length <= 256 && API_ID.test(apiId))) {
       throw invalid(`${label} needs both a permission, one <owner>:<action>, and an apiId without spaces or *`);
     }
     const route = Object.freeze({ path, methods: methods && Object.freeze(methods), backend, ...(hasPolicy && { permission, apiId }) });

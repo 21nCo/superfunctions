@@ -1292,7 +1292,7 @@ async function checkApiKeyInRootScope(
     : async (record: AuthFnApiKeyRecord, clock: () => Date): Promise<AdmittedApiKey | RefusedApiKeyCheck> =>
       // First what costs nothing: the step counts the request and can hold its units.
       (policy && await askApiKeyPolicy(config, policy, record, clock))
-        ?? (apiKeyAdmission ? admitApiKey(apiKeyAdmission, root, record, clock, operation) : { code: 'admitted', forTenant: false });
+        ?? (apiKeyAdmission === undefined ? { code: 'admitted', forTenant: false } : admitApiKey(apiKeyAdmission, root, record, clock, operation));
   const clock = () => options?.now?.() ?? new Date();
   const check = () => checkApiKey(config, [secretHash], options, covers, within, admit);
   if (config.apiKeyVerificationCache !== true || !rootScope) return check();

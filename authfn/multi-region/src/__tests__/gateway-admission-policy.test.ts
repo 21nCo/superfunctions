@@ -8,12 +8,12 @@ import {
   createApiKey, getApiKey, verifyApiKey, type ApiKeyAdmission, type ApiKeyPolicy, type ApiKeyPolicyDecision
 } from 'authfn/core/api-keys';
 import { createUser } from 'authfn/core/users';
-import { createBillFn } from '../../../../billfn/core/src/index.js';
 import { createMemoryAtomicKVStore } from '../../../../packages/db/src/adapters/memory/stores.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { createClientAddressResolver } from '../../../../secfn/core/src/network/client-address.js';
 import { KeyIpPolicyService } from '../../../../secfn/server/src/key-ip-policy.js';
 import { createKeyPolicyEvaluator, KEY_POLICY_DENIAL_STAGES, type KeyPolicyEvent } from '../../../../secfn/server/src/key-policy-eval.js';
+import { billing, plan, resource } from '../../../core/src/__tests__/billfn-fixture.js';
 import {
   createAuthFnCanonicalGateway,
   createAuthFnGatewayKeyAdmission,
@@ -32,7 +32,6 @@ const INSTALLATION = 'installation_main';
 const CLIENT = '198.51.100.7';
 const BLOCKED = '203.0.113.9';
 const PROXY = '10.0.0.5';
-const RESOURCE = 'api_requests';
 const READ = '/docs/read/1';
 const WRITE = '/docs/write/1';
 const OPEN = '/open/1';
@@ -63,8 +62,8 @@ afterEach(async () => {
 });
 
 /** The real BillFn, the real limiter and SecFn's real evaluation, connected as the guides say. */
-async function setup({ cache = false, limit = 100, quota = 10, billing = {} }: {
-  cache?: boolean; limit?: number; quota?: number; billing?: Partial<Parameters<typeof createApiKeyQuotaAdmission>[0]['billing']>;
+async function setup({ cache = false, limit = 100, quota = 10, reserver = {} }: {
+  cache?: boolean; limit?: number; quota?: number; reserver?: Partial<Parameters<typeof createApiKeyQuotaAdmission>[0]['billing']>;
 } = {}) {
   const events: { type: string; outcome?: string }[] = [];
   const decisions: KeyPolicyEvent[] = [];
@@ -76,23 +75,16 @@ async function setup({ cache = false, limit = 100, quota = 10, billing = {} }: {
     apiKeyRateLimit: { maxLimit: 1_000, minWindowSeconds: 1, default: { limit, windowSeconds: 3_600 } },
     observability: { events: { emit: async (event: (typeof events)[number]) => { events.push(event); } } } as never
   };
-  const billingDb = memoryAdapter({ debug: false });
-  const billfn = createBillFn({
-    db: billingDb as never,
-    catalog: { plans: [{ productKey: 'test-product', planKey: 'running', displayName: 'running', features: {}, prices: [], limits: { [RESOURCE]: quota } }] }
-  });
+  const env = billing(undefined, { catalog: { plans: [plan('running', { [resource]: quota })] } });
   const addTenant = async (name: string, scopes = ['docs:read']) => {
     const { id } = await createUser(config, { primaryEmail: `${name}@example.com` });
-    await billfn.services.grants.create({
-      billingAccountId: `ba_user_${id}`, planKey: 'running', kind: 'comp', expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-      subject: { principalId: id }, operator: { id: 'test-operator', type: 'service' }
-    });
+    await env.entitle('running', id);
     return { userId: id, ...await createApiKey(config, { userId: id, name: 'test-key', scopes }) };
   };
   const ada = await addTenant('ada');
 
   const rateLimit = createApiKeyRateLimitAdmission(config, { atomicStore: createMemoryAtomicKVStore() as RateLimitStore });
-  const reserve = createApiKeyQuotaAdmission({ billing: Object.assign(Object.create(billfn), billing), resource: RESOURCE });
+  const reserve = createApiKeyQuotaAdmission({ billing: Object.assign(Object.create(env.billfn), reserver), resource });
   const steps: string[] = [];
   const settled: string[] = [];
   config.apiKeyAdmission = Object.assign(async (check: Parameters<ApiKeyAdmission>[0]) => {
@@ -125,11 +117,10 @@ async function setup({ cache = false, limit = 100, quota = 10, billing = {} }: {
 
   /** Everything a refused request must leave as it was. */
   const state = async ({ userId, keyId } = ada) => {
-    const { used, reserved } = (await billfn.getUsageQuota({ subject: { principalId: userId }, resource: RESOURCE }))!;
+    const { used, reserved } = (await env.billfn.getUsageQuota({ subject: { principalId: userId }, resource }))!;
     const { remaining } = await rateLimit.readStatus({ keyId, userId, externalIdentity: null });
-    const holds = await billingDb.findMany<{ status: string }>({ model: 'usageReservations', where: [], namespace: 'billfn' });
     const { lastUsedAt } = (await getApiKey(config, { operator: true }, keyId))!;
-    return { used, reserved, requestsLeft: remaining, holds: holds.map(({ status }) => status), lastUsedAt };
+    return { used, reserved, requestsLeft: remaining, holds: await env.holds(), lastUsedAt };
   };
 
   const open = (options: AuthFnGatewayKeyAdmissionOptions = { policy }, changes: Partial<AuthFnGatewayProtectedRoutesOptions> = {}) => {
@@ -158,7 +149,7 @@ async function setup({ cache = false, limit = 100, quota = 10, billing = {} }: {
     };
   };
   const checks = () => events.filter(({ type }) => type === 'authfn.api_key.verified').map(({ outcome }) => outcome);
-  return { config, ada, addTenant, billfn, ipPolicies, policies, evaluate, policy, asked, decisions, steps, settled, state, open, checks };
+  return { config, ada, addTenant, ipPolicies, policies, evaluate, policy, asked, decisions, steps, settled, state, open, checks };
 }
 
 /** No address at all, also against the default of `send`. */
@@ -276,7 +267,7 @@ describe.each([['off', false], ['on', true]])('gateway admission by policy and q
   it.each<[string, () => unknown]>([
     ['fails', async () => { throw new Error('test-billing-detail'); }], ['answers malformed', async () => ({ state: 'active' })]
   ])('refuses with a retryable error when BillFn %s', async (_name, reserveUsage) => {
-    const { open, settled } = await setup({ cache, billing: { reserveUsage: reserveUsage as never } });
+    const { open, settled } = await setup({ cache, reserver: { reserveUsage: reserveUsage as never } });
     const { status, error } = await open()(READ);
     expect([status, error]).toEqual([500, FAILED]);
     expect([received, settled]).toEqual([[], []]);
@@ -328,7 +319,8 @@ describe('the address of the client', () => {
   });
 
   it.each<[string, AuthFnGatewayProtectedRoutesOptions['peerAddress']]>([
-    ['is missing', undefined], ['throws', () => { throw new Error('test-detail'); }], ['answers later', (async () => CLIENT) as never]
+    ['is missing', undefined], ['throws', () => { throw new Error('test-detail'); }],
+    ['answers later', (async () => CLIENT) as never], ['rejects', (async () => { throw new Error('test-detail'); }) as never]
   ])('is unknown when peerAddress %s', async (_name, peerAddress) => {
     const { open, asked } = await setup();
     const { status, error } = await open(undefined, { peerAddress })(READ);
@@ -395,6 +387,27 @@ describe('the policy of the gateway', () => {
     expect([await state(), steps, received]).toEqual([before, [], []]);
   });
 
+  it('does not mark a key as used when the whole check took too long', async () => {
+    const { config, open, state } = await setup();
+    const find = config.database.findOne.bind(config.database);
+    vi.spyOn(config.database, 'findOne').mockImplementationOnce(async (query) => {
+      await new Promise((resolve) => { setTimeout(resolve, 3_000); });
+      return find(query) as never;
+    });
+    const policy = async () => { await new Promise((resolve) => { setTimeout(resolve, 2_200); }); return { allowed: true } as const; };
+    expect(await open({ policy })(OPEN)).toMatchObject({ status: 500, error: FAILED });
+    await new Promise((resolve) => { setTimeout(resolve, 400); });
+    expect(await state()).toMatchObject({ requestsLeft: 100, holds: [], lastUsedAt: null });
+  }, 10_000);
+
+  it('goes before a missing step, and a step that is no function still fails the check', async () => {
+    const { config, ada } = await setup();
+    const root = { keyId: 'key_test-root', rootScope: { type: 'installation' } } as const;
+    const policy = () => ({ allowed: true }) as const;
+    expect((await verifyApiKey({ ...config, apiKeyAdmission: undefined }, root, ada.secret, { policy })).code).toBe('allowed');
+    await expect(verifyApiKey({ ...config, apiKeyAdmission: null as never }, root, ada.secret, { policy })).rejects.toMatchObject({ status: 500 });
+  });
+
   it('answers expired for a key that expires while the policy runs', async () => {
     const { config, open, ada, steps } = await setup();
     const { secret } = await createApiKey(config, { userId: ada.userId, name: 'test-key', expiresAt: new Date(Date.now() + 300) });
@@ -426,6 +439,7 @@ describe('the policy of the gateway', () => {
   it.each<[string, Partial<AuthFnGatewayProtectedRoute>]>([
     ['a permission alone', { permission: 'docs:read' }], ['an API alone', { apiId: 'api_docs' }],
     ['a wildcard', { permission: 'docs:*', apiId: 'api_docs' }], ['every scope', { permission: '*', apiId: 'api_docs' }],
+    ['an API that SecFn would refuse', { permission: 'docs:read', apiId: '\u{1f600}'.repeat(129) }],
     ['an API with a space', { permission: 'docs:read', apiId: 'api docs' }], ['an unknown field', { permissions: 'docs:read' } as never]
   ])('refuses a route with %s at startup', async (_name, fields) => {
     const { open } = await setup();

@@ -228,7 +228,7 @@ if (result.code !== "allowed") return refuse(result.code); // the key itself, it
 
 AuthFn's `verifyApiKey` asks the evaluator as its `policy`: after it has found that the key may act, and before it counts the request or holds quota for it. A request that a permission or an IP policy refuses so costs the key nothing. Behind the AuthFn gateway, use the `policy` of its key admission in the same way.
 
-You can also call `verifyApiKey` inside `verify`, without a `policy`, and `evaluate` first. The decisions are the same, but AuthFn's `apiKeyAdmission` step then runs first: **a request that the permission or IP stage refuses has already been counted against the key's request limit and holds quota until the hold expires**, unless you cancel it. Use that only for keys without such a step.
+You can also call `verifyApiKey` inside `verify`, without a `policy`, and `evaluate` first. The same requests are then allowed, but AuthFn's `apiKeyAdmission` step runs first, so a request that several rules refuse can get another reason. **A request that the permission or IP stage refuses has already been counted against the key's request limit and holds quota until the hold expires**, unless you cancel it. Use that only for keys without such a step.
 
 The first refusal ends the evaluation. As a `policy`, the evaluator is asked only about keys that may act, so the refusals of AuthFn itself (`invalid_key` to `revoked_key`, `rate_limited`, `quota_exceeded` and `operation_repeated`) are codes of `verifyApiKey` instead and never reach it:
 
