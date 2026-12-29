@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 // Validate only: the envelope is stored as it was received, not as Zod returns it.
-const requiredText = z.string().trim().min(1);
-const isoDateTime = z.string().datetime({ offset: true });
+// Check length only after confirming the input is a string, so [] has one type issue.
+const requiredText = z.string().trim().pipe(z.string().min(1));
+const isoDateTime = z.iso.datetime({ offset: true });
 const TIME_ZONE = /(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 /** Adds the seconds and the offset colon that the accepted short forms leave out. */
@@ -22,28 +23,26 @@ const timestamp = z.string().refine((value) => {
 }, "Invalid datetime");
 
 export const bugReportSchema = z
-  .object({
+  .looseObject({
     id: requiredText,
     type: z.literal("bug_report"),
     timestamp,
-    app: z.object({ name: requiredText, version: z.string().optional() }).passthrough(),
+    app: z.looseObject({ name: requiredText, version: z.string().optional() }),
     sessionId: requiredText,
     report: z
-      .object({
+      .looseObject({
         title: requiredText,
         description: z.string().optional(),
         steps: z.array(z.string()).optional(),
         severity: z.enum(["low", "medium", "high", "critical"]),
         tags: z.array(z.string()).optional(),
-      })
-      .passthrough(),
+      }),
     context: z.record(z.string(), z.unknown()),
     attachments: z.array(z.record(z.string(), z.unknown())).optional(),
     user: z.record(z.string(), z.unknown()).optional(),
     integration: z.record(z.string(), z.unknown()).optional(),
     replayId: z.string().optional(),
-  })
-  .passthrough();
+  });
 
 /** A validated report envelope, including the fields the schema does not name. */
 export type BugReport = z.infer<typeof bugReportSchema>;

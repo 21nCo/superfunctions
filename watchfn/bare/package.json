@@ -1,6 +1,6 @@
 {
   "name": "watchfn",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "WatchFn event runtime for explicit telemetry ingestion, storage and queries",
   "type": "module",
   "exports": {
@@ -20,7 +20,7 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@watchfn/core": "0.0.5"
+    "@watchfn/core": "0.0.6"
   },
   "license": "MIT",
   "repository": {

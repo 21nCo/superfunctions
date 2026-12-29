@@ -28,6 +28,20 @@ function run(command, args, cwd) {
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const rootVersion = (name) => readJson(path.join(repoRoot, "node_modules", name, "package.json")).version;
 
+function checkZod(consumer) {
+  const { packages } = readJson(path.join(consumer, "package-lock.json"));
+  const versions = Object.entries(packages)
+    .filter(([name]) => name.endsWith("node_modules/zod"))
+    .map(([, entry]) => entry.version);
+  if (versions.length === 0 || versions.some((version) => {
+    const [major, minor, patch] = version.split(".").map(Number);
+    return major !== 4 || !(minor > 6 || (minor === 6 && patch >= 6));
+  })) {
+    throw new Error(`expected Zod >=4.6.6 in ${consumer}, found: ${versions.join(", ")}`);
+  }
+  console.log(`${path.basename(consumer)} resolves Zod ${versions.join(", ")}`);
+}
+
 // Workspace packages @watchfn/core needs at run time, packed from this checkout
 // because their current versions are not on the registry.
 const WORKSPACE_PACKAGES = ["watchfn/typescript", "packages/http", "packages/observability", "packages/db"];
@@ -235,6 +249,7 @@ try {
   }
   const manifest = readJson(path.join(consumer, "node_modules/@watchfn/core/package.json"));
   console.log(`installed @watchfn/core@${manifest.version} with dependencies ${JSON.stringify(manifest.dependencies)}`);
+  checkZod(consumer);
 
   writeFileSync(path.join(consumer, "main.mjs"), esmConsumer);
   writeFileSync(path.join(consumer, "main.cjs"), cjsConsumer);
@@ -254,6 +269,26 @@ try {
   writeFileSync(path.join(consumer, "without-db.mjs"), withoutDbConsumer);
   console.log(run("node", ["without-db.mjs"], consumer).trim());
   console.log(`PACKED_CONSUMER_OK ${path.basename(tarballs[0])} in ${consumer}`);
+
+  const bareDir = path.join(repoRoot, "watchfn/bare");
+  const [bare] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", workdir], bareDir));
+  const bareConsumer = path.join(workdir, "bare-consumer");
+  mkdirSync(bareConsumer);
+  writeFileSync(path.join(bareConsumer, "package.json"), JSON.stringify({ name: "watchfn-bare-consumer", private: true, type: "module" }));
+  // Make the unpublished core and its two runtime dependencies available to npm.
+  run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", path.join(workdir, bare.filename), ...tarballs.slice(0, 3), "@types/node@20"], bareConsumer);
+  const installedBare = readJson(path.join(bareConsumer, "node_modules/watchfn/package.json"));
+  const installedCore = readJson(path.join(bareConsumer, "node_modules/@watchfn/core/package.json"));
+  if (installedBare.version !== installedCore.version || installedBare.dependencies["@watchfn/core"] !== installedCore.version) {
+    throw new Error(`watchfn does not pin the packed @watchfn/core@${installedCore.version}`);
+  }
+  checkZod(bareConsumer);
+  run("node", ["--input-type=module", "-e", 'import assert from "node:assert/strict"; import * as bare from "watchfn"; import * as core from "@watchfn/core"; assert.deepEqual(bare, core);'], bareConsumer);
+  writeFileSync(path.join(bareConsumer, "typed.ts"), `import { createMemoryStorage, createWatch, type Watch } from "watchfn";
+export const watch: Watch = createWatch({ storage: createMemoryStorage() });`);
+  writeFileSync(path.join(bareConsumer, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["typed.ts"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.json"], bareConsumer);
+  console.log(`PACKED_CONSUMER_OK ${bare.filename} in ${bareConsumer}`);
 } finally {
   if (!keep) rmSync(workdir, { recursive: true, force: true });
 }
