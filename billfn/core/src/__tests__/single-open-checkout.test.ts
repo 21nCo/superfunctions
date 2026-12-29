@@ -559,6 +559,157 @@ describe('one open checkout per billing account', () => {
     })]);
   });
 
+  it('audits an older payment notice that races the settlement of a replaced checkout', async () => {
+    const s = setup();
+    const expired = await opened(s.checkout());
+    s.advance(ttlMs + minute);
+    const next = await opened(s.checkout(other.priceId));
+    const payment = paymentEvent(expired, s.now());
+    s.advance(minute);
+    s.parseWebhook.mockResolvedValueOnce([{
+      ...payment,
+      providerEventId: 'test-dodo-subscription-active',
+      type: 'subscription.active',
+      occurredAt: s.now(),
+      billingState: { ...stateFor(expired), providerChargeId: undefined, paymentConfirmed: undefined }
+    }]).mockResolvedValue([payment]);
+    // Stop the activation once its purchase is stored and its checkout is not.
+    const pause = pauseStoreCall(({ model }) => model === 'checkoutSessions');
+    const updateMany = s.db.updateMany.bind(s.db);
+    vi.spyOn(s.db, 'updateMany').mockImplementation(async (args) => {
+      await pause.hook(args);
+      return updateMany(args);
+    });
+    await expect(pause.around(() => s.webhook(), async () => {
+      expect(await s.rows('subscriptions')).toHaveLength(1);
+      await expect(s.webhook()).resolves.toMatchObject({ ok: true });
+    })).resolves.toMatchObject({ ok: true });
+    await expect(s.webhook()).resolves.toMatchObject({ ok: true });
+
+    expect(await s.rows('checkoutSessions')).toContainEqual(expect.objectContaining({
+      checkoutSessionId: expired.checkoutSessionId, status: 'succeeded', providerChargeId: payment.billingState?.providerChargeId
+    }));
+    expect(await s.latePayments()).toEqual([expect.objectContaining({
+      payload: expect.objectContaining({ checkoutSessionId: expired.checkoutSessionId, occurredAt: payment.occurredAt })
+    })]);
+    await expect(s.checkout()).rejects.toMatchObject({ details: { checkoutSessionId: next.checkoutSessionId } });
+  });
+
+  describe('StoreKit purchases', () => {
+    const month = 30 * 24 * 60 * minute;
+    const at = (ms: number) => new Date(start + ms).toISOString();
+    /** A StoreKit subscription read. A renewal, a return after a lapse and an upgrade keep the original ID. */
+    function storeKit(purchasedAt: number, charge = 'test-original', overrides: Partial<BillFnVerifiedBillingState> = {}) {
+      return {
+        subscriptionStatus: 'active',
+        checkoutStatus: 'succeeded',
+        providerSubscriptionId: 'test-original',
+        providerChargeId: charge,
+        currentPeriodStart: at(purchasedAt),
+        currentPeriodEnd: at(purchasedAt + month),
+        autoRenew: true,
+        ...overrides
+      } satisfies BillFnVerifiedBillingState;
+    }
+    const apple = () => setup({ providerName: 'apple', supportsExpiry: false });
+    type Setup = ReturnType<typeof apple>;
+    /** Buys through a first checkout one minute after the start, then opens another at `openedAt`. */
+    async function openedAfterPurchase(s: Setup, openedAt: number, bought = storeKit(minute)) {
+      const first = await opened(s.checkout());
+      s.advance(minute);
+      s.verifyCheckout.mockResolvedValueOnce(bought);
+      await s.verify(first.checkoutSessionId);
+      s.advance(openedAt - minute);
+      return opened(s.checkout());
+    }
+    const statusOf = async (s: Setup, checkout: BillFnCheckoutSession) =>
+      (await s.rows<BillFnCheckoutSession>('checkoutSessions'))
+        .find(({ checkoutSessionId }) => checkoutSessionId === checkout.checkoutSessionId)?.status;
+
+    it.each([
+      ['the earlier purchase', storeKit(minute)],
+      ['the earlier purchase after it lapsed', storeKit(minute, 'test-original', { subscriptionStatus: 'expired', checkoutStatus: 'failed' })],
+      ['a renewal during the open checkout', storeKit(minute + month, 'test-renewal')]
+    ])('keeps an open checkout reserved when verified or restored with %s', async (_name, state) => {
+      const s = apple();
+      const next = await openedAfterPurchase(s, month);
+      s.advance(2 * minute);
+      s.verifyCheckout.mockResolvedValue(state);
+      s.restorePurchases.mockResolvedValue([state]);
+      await expect(s.verify(next.checkoutSessionId)).resolves.toMatchObject({
+        ok: true, data: { subscription: { providerChargeId: state.providerChargeId } }
+      });
+      await expect(s.restore(monthly.priceId, 'test-original')).resolves.toMatchObject({ ok: true });
+      expect(await statusOf(s, next)).toBe('requires_action');
+      await expect(s.checkout()).rejects.toMatchObject({
+        ...unavailable, details: { ...unavailable.details, checkoutSessionId: next.checkoutSessionId }
+      });
+    });
+
+    it('does not settle a newer checkout with the transaction that paid the expired one', async () => {
+      const s = apple();
+      const expired = await opened(s.checkout());
+      s.advance(ttlMs);
+      const next = await opened(s.checkout());
+      s.advance(minute);
+      s.verifyCheckout.mockResolvedValue(storeKit(ttlMs + minute));
+      await s.verify(expired.checkoutSessionId);
+      await s.verify(next.checkoutSessionId);
+      expect(await statusOf(s, expired)).toBe('succeeded');
+      expect(await statusOf(s, next)).toBe('requires_action');
+      await expect(s.checkout()).rejects.toMatchObject(unavailable);
+      expect(await s.latePayments()).toEqual([expect.objectContaining({
+        payload: expect.objectContaining({ checkoutSessionId: expired.checkoutSessionId })
+      })]);
+    });
+
+    it.each(['verify', 'restore', 'notice'] as const)('settles the checkout of a returning subscriber by %s', async (path) => {
+      const s = apple();
+      const lapsed = storeKit(minute, 'test-original', { autoRenew: false });
+      const next = await openedAfterPurchase(s, month + 2 * minute, lapsed);
+      s.advance(minute);
+      const returned = storeKit(month + 3 * minute, 'test-return');
+      s.verifyCheckout.mockResolvedValue(returned);
+      s.restorePurchases.mockResolvedValue([returned]);
+      s.parseWebhook.mockResolvedValue([{
+        providerEventId: 'test-storekit-return',
+        type: 'SUBSCRIBED.RESUBSCRIBE',
+        signatureVerified: true,
+        occurredAt: s.now(),
+        billingState: returned,
+        raw: {}
+      }]);
+      if (path === 'verify') await s.verify(next.checkoutSessionId);
+      else if (path === 'restore') await s.restore(monthly.priceId, 'test-return');
+      else await s.webhook();
+      expect(await statusOf(s, next)).toBe('succeeded');
+      await opened(s.checkout());
+    });
+
+    it.each([false, true])('settles the reserved checkout from a first restore and audits it once (late: %s)', async (late) => {
+      const s = apple();
+      const checkout = await opened(s.checkout());
+      const purchasedAt = late ? ttlMs + minute : minute;
+      s.advance(purchasedAt + minute);
+      s.restorePurchases.mockResolvedValue([storeKit(purchasedAt)]);
+      const updateMany = s.db.updateMany.bind(s.db);
+      const interrupted = vi.spyOn(s.db, 'updateMany').mockImplementation(async (args) => {
+        if (args.model === 'checkoutSessions') throw new Error('test interrupted restore after purchase write');
+        return updateMany(args);
+      });
+      await expect(s.restore(monthly.priceId, 'test-original')).rejects.toThrow('test interrupted restore after purchase write');
+      interrupted.mockRestore();
+      expect(await s.rows('subscriptions')).toHaveLength(1);
+      await s.restore(monthly.priceId, 'test-original');
+      await s.restore(monthly.priceId, 'test-original');
+      expect(await statusOf(s, checkout)).toBe('succeeded');
+      expect(await s.latePayments()).toEqual(late ? [expect.objectContaining({
+        payload: expect.objectContaining({ checkoutSessionId: checkout.checkoutSessionId, occurredAt: at(purchasedAt) })
+      })] : []);
+      await opened(s.checkout());
+    });
+  });
+
   it('keeps an unrelated one-time Dodo payment from taking the checkout charge', async () => {
     const s = setup();
     const checkout = await opened(s.checkout(lifetime.priceId));
