@@ -332,6 +332,7 @@ describe('options and functions of the host', () => {
       reserveUsage(input: Parameters<ApiKeyQuotaAdmissionOptions['billing']['reserveUsage']>[0]) { return this.#billfn.reserveUsage(input); }
       commitUsage() { return Promise.resolve(); }
       releaseUsage() { return Promise.resolve(); }
+      getUsageQuota() { return Promise.resolve(null); }
     }
     class Getters {
       #source = new Source();
