@@ -23,4 +23,5 @@ authorization and audit logging. Don't expose an action just because the manifes
 [admin source](https://github.com/21nCo/superfunctions/tree/dev/sendfn/admin/src) has the exact
 resource IDs and action schemas.
 
-Install it with `sendfn` 0.1.0: beside another version, 0.1.5 reports every SendFn error as `internal`.
+Use the same `sendfn` 0.1.0 package instance for `@sendfn/admin` 0.1.5 and your client. It reports SendFn
+errors from a separate instance as `internal`, even when both are 0.1.0.
