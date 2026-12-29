@@ -33,15 +33,19 @@ function missingPath(error) {
  * @param {import('node:fs').BigIntStats} opened
  * @param {string} root
  * @param {string} file
+ * @param {boolean} allowRealpathFallback
  */
-async function openedInsideRoot(handle, opened, root, file) {
+async function openedInsideRoot(handle, opened, root, file, allowRealpathFallback) {
   if (process.platform === 'linux') {
-    const path = await readlink(`/proc/self/fd/${handle.fd}`);
-    return isAbsolute(path) && insideRoot(root, path);
+    const path = await readlink(`/proc/self/fd/${handle.fd}`).catch((error) => {
+      if (!allowRealpathFallback || !missingPath(error)) throw error;
+    });
+    if (path !== undefined) return isAbsolute(path) && insideRoot(root, path);
   }
   // Check that the canonical name still leads to the same inode as the handle.
   const current = await lstat(file, { bigint: true });
-  return current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
+  return opened.dev > 0n && opened.ino > 0n
+    && current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
 }
 
 /**
@@ -74,8 +78,8 @@ export async function readMetadataFile(file, { root, prefixBytes, allowRealpathF
   try {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile()) throw new Error(`Not a regular file: ${file}`);
-    if (verifyOpenedPath) {
-      const contained = await openedInsideRoot(handle, opened, root, path).catch((error) => {
+    if (root !== undefined) {
+      const contained = await openedInsideRoot(handle, opened, root, path, allowRealpathFallback).catch((error) => {
         if (!missingPath(error)) throw error;
         return false;
       });

@@ -30,6 +30,7 @@ const config = configPath && (await loadConfigModule(configPath)).value;
 - `loadConfig(path)` is the loader of the CLI's schema commands. It rejects `.ts`, and returns `null` when the file does not exist.
 
 Use `loadProject` to read a project and its workspace members together. It returns the config, per-package scopes, adoption sources, classified dependencies, workspace catalogs and a project file walker. Pass a directory whose JavaScript and TypeScript configs you trust.
+Adoption scans keep library source reads inside the project and trust `name` and `superfunctions` from manifests found by normal `node_modules` lookup, including hoisted and linked installs outside the project.
 
 ```ts
 import { loadProject } from "@superfunctions/project";

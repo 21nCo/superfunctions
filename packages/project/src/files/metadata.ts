@@ -6,7 +6,7 @@ export { readMetadataFile };
 
 type RootDeclaration = 'package.json' | 'pnpm-workspace.yaml' | 'superfunctions.lock.json';
 
-/** Root declarations may use pre-open containment where descriptor verification is unavailable. */
+/** Where the descriptor path is unavailable, match the open file's device and inode to the canonical path. */
 export function readRootDeclaration(cwd: string, physicalRoot: string, file: RootDeclaration): Promise<string | undefined> {
   return readMetadataFile(join(cwd, file), { root: physicalRoot, allowRealpathFallback: true });
 }

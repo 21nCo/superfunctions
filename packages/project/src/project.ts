@@ -5,6 +5,7 @@ import { findConfig } from './config/find.js';
 import { unwrapProjectConfig } from './config/load.js';
 import { loadConfigModule } from './config/module.js';
 import { dependencySections, readDependencies, readProjectWorktreeLock, type Dependency, type LocalWorktreeLock } from './deps.js';
+import { insideRoot } from './files/metadata-read.mjs';
 import { readMetadataFile, readRootDeclaration } from './files/metadata.js';
 import { walkFiles, type WalkFilesOptions } from './files/walk.js';
 import { readWorkspacesWithDependencies, type Workspaces } from './workspaces.js';
@@ -66,7 +67,7 @@ export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project>
   const directories = new Set([...configPaths.keys(), ...workspaces.directories]);
   directories.delete(root);
 
-  async function loadScope(directory: string, configPath: string | null): Promise<ProjectScope> {
+  async function loadScope(directory: string, configPath: string | null) {
     const config = configPath === null ? null : await readProjectConfig(configPath, physicalRoot);
     let manifest: unknown = memberDependencies?.[directory];
     if (manifest === undefined) {
@@ -78,17 +79,21 @@ export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project>
     }
     const dependencies = readDependencies(manifest && typeof manifest === 'object' ? manifest : {}, workspaces.catalogs)
       .map(dependency => ({ ...dependency, cwd: directory }));
-    const inference = await inferAdoption({ cwd: directory, config, dependencies });
-    return { cwd: directory, configPath, config, dependencies, ...inference };
+    return { cwd: directory, configPath, config, dependencies };
   }
 
-  const rootScope = await loadScope(root, configs.configPath);
-  const scopes = [rootScope];
+  const declarations = [await loadScope(root, configs.configPath)];
   for (const directory of [...directories].sort()) {
-    scopes.push(await loadScope(directory, configPaths.get(directory) ?? null));
+    declarations.push(await loadScope(directory, configPaths.get(directory) ?? null));
+  }
+  const deepestFirst = [...declarations].reverse();
+  const dependenciesAt = (directory: string) => deepestFirst.find(scope => insideRoot(scope.cwd, directory))?.dependencies;
+  const scopes: ProjectScope[] = [];
+  for (const declaration of declarations) {
+    scopes.push({ ...declaration, ...await inferAdoption({ ...declaration, physicalRoot, dependenciesAt }) });
   }
   return {
-    ...rootScope,
+    ...scopes[0],
     dependencies: scopes.flatMap(scope => scope.dependencies),
     scopes,
     workspaces,

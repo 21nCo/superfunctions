@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { classifySpec, type Dependency } from './deps.js';
-import { readMetadataFile } from './files/metadata.js';
+import { findMetadataRoot, readMetadataFile } from './files/metadata.js';
 import { walkFiles } from './files/walk.js';
 import { findNodeModulesPaths } from './packages/discover.js';
 import { readSuperfunctionsField } from './packages/field.js';
@@ -53,6 +53,8 @@ export interface InferAdoptionOptions {
   cwd: string;
   config?: unknown;
   dependencies?: readonly Dependency[];
+  physicalRoot?: string;
+  dependenciesAt?: (directory: string) => readonly Dependency[] | undefined;
 }
 
 export interface AdoptionInference {
@@ -74,22 +76,27 @@ function nonemptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+function dependencyTargets(dependencies: readonly Dependency[]) {
+  return new Map(dependencies.map(({ name, source }) => {
+    const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
+    return [name, spec.kind === 'alias' ? spec.packageName : name];
+  }));
+}
+
 /** Infer adoption from local declarations. Library calls are read as source when TypeScript is available. */
-export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdoptionOptions): Promise<AdoptionInference> {
+export async function inferAdoption({ cwd, config, dependencies = [], physicalRoot, dependenciesAt }: InferAdoptionOptions): Promise<AdoptionInference> {
   const cfg = record(config);
   const adoption = new Map<string, AdoptionEntry>();
+  const targets = dependencyTargets(dependencies);
   const resolutionContexts = new Map<string, {
     nodeModules: string[];
     manifests: Map<string, Awaited<ReturnType<typeof installedManifest>>>;
   }>();
-  const targets = new Map(dependencies.map(({ name, source }) => {
-    const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
-    return [name, spec.kind === 'alias' ? spec.packageName : name];
-  }));
 
   async function installedManifest(name: string, nodeModules: readonly string[]) {
     if (!packageName.test(name)) return undefined;
     for (const dir of nodeModules) {
+      // Trust ordinary node_modules lookup, including hoisted and linked installs outside the project, for name and superfunctions only.
       const source = await readMetadataFile(join(dir, name, 'package.json'));
       if (source !== undefined) {
         try {
@@ -108,7 +115,7 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
     return undefined;
   }
 
-  async function describePackage(name: string, importingDirectory?: string) {
+  async function describePackage(name: string, importingDirectory?: string, declaredTargets?: Map<string, string>) {
     const directory = importingDirectory ?? cwd;
     let context = resolutionContexts.get(directory);
     if (!context) {
@@ -118,7 +125,8 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
     const { nodeModules, manifests } = context;
     if (!manifests.has(name)) manifests.set(name, await installedManifest(name, nodeModules));
     const manifest = manifests.get(name);
-    const target = (importingDirectory === undefined ? undefined : manifest?.packageName) ?? targets.get(name) ?? name;
+    const target = (importingDirectory === undefined ? undefined : manifest?.packageName)
+      ?? declaredTargets?.get(name) ?? targets.get(name) ?? name;
     const field = manifest?.field;
     const builtIn = builtInFn(target);
     const initFunction = nonemptyString(field?.initFunction);
@@ -143,20 +151,23 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
   const libraries = strings(cfg?.libraries).map(file => resolve(cwd, file));
   const autoDiscover = record(cfg?.autoDiscover);
   const parser = libraries.length || autoDiscover || cfg?.autoDiscover === true ? await loadSource() : undefined;
-  if (parser?.status === 'loaded') {
+  const root = parser?.status === 'loaded' ? physicalRoot ?? await findMetadataRoot(cwd) : undefined;
+  if (parser?.status === 'loaded' && root !== undefined) {
     const { findImportedCalls, parseSourceFile } = parser.source;
     const selected = libraries.length || !(autoDiscover || cfg?.autoDiscover === true) ? libraries : await walkFiles(cwd, {
       patterns: Array.isArray(autoDiscover?.patterns) ? strings(autoDiscover.patterns) : undefined,
       exclude: Array.isArray(autoDiscover?.exclude) ? strings(autoDiscover.exclude) : undefined,
     });
     for (const library of new Set(selected)) {
-      const text = await readMetadataFile(library).catch(() => undefined);
+      const text = await readMetadataFile(library, { root }).catch(() => undefined);
       if (text === undefined) continue;
       const directory = dirname(library);
+      const declared = dependenciesAt?.(directory);
+      const declaredTargets = declared && dependencyTargets(declared);
       for (const { specifier, name } of findImportedCalls(parseSourceFile(library, text))) {
         const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
         if (!packageName.test(pkg)) continue;
-        const { fn, builtIn, initFunction } = await describePackage(pkg, directory);
+        const { fn, builtIn, initFunction } = await describePackage(pkg, directory, declaredTargets);
         if (fn && (name === initFunction || (builtIn && knownInits.get(builtIn)?.includes(name)))) {
           add(fn, 'libraries');
         }
