@@ -66,7 +66,8 @@ test('the dependencies are built outside Turbo and left alone inside it', t => {
   const script = path.join(root, 'scripts/build-outside-turbo.mjs');
   copyFileSync(path.join(import.meta.dirname, 'build-outside-turbo.mjs'), script);
   writeFileSync(path.join(root, 'node_modules/turbo/bin/turbo'), 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)])); process.exit(process.argv.includes("--fail") ? 3 : 0);\n');
-  const { TURBO_HASH: _, ...env } = process.env;
+  // This subprocess invokes a fake Turbo and checks the arguments supplied by the helper.
+  const { TURBO_HASH: _, NODE_OPTIONS: _nodeOptions, ...env } = process.env;
   const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { cwd: tmpdir(), env: { ...env, ...extra }, encoding: 'utf8' });
   const outside = run(['--filter=@example/fn...']);
   assert.deepEqual(JSON.parse(outside.stdout), [root, 'run', 'build', '--filter=@example/fn...']);
