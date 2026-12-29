@@ -1,0 +1,227 @@
+import { describe, expect, it } from "vitest";
+import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactJsonValue, redactText, redactUrl } from "../src/index.js";
+import { WITHHELD } from "../src/redact.js";
+
+const fake = (...parts: string[]) => ["test", ...parts, "value"].join("-");
+const xml = (name: string, attributes: string, end = "/>") => `<${name} ${attributes}${end}`;
+
+describe("empty XML elements", () => {
+  const emitters = {
+    text: redactText,
+    header: (text: string) => redactHeaders({ "x-note": text })["x-note"],
+    body: (text: string) => redactBody(text, { contentType: "application/xml" }),
+    "JSON text value": (text: string) => redactJsonValue(text),
+  };
+
+  it.each(Object.entries(emitters))("masks every attribute value in credential elements in %s", (_name, emit) => {
+    const attr = fake("xml");
+    const input = xml("password", `a="${attr}"`) + xml("ns:token", `a='${attr}' b="${attr}"`, "></ns:token>");
+    const expected = xml("password", `a="${REDACTED}"`) + xml("ns:token", `a='${REDACTED}' b="${REDACTED}"`, "></ns:token>");
+    expect(emit(input)).toBe(expected);
+    expect(emit(expected)).toBe(expected);
+  });
+
+  it("keeps attributes on ordinary empty elements", () => {
+    const input = xml("ns:item", `a='${fake("xml")}' b="${fake("note")}"`);
+    expect(redactText(input)).toBe(input);
+  });
+
+  it("reads values beside valueless attributes and keeps markup labels", () => {
+    const input = xml("password", 'hidden note="note"');
+    expect(redactText(`${input} echo note`)).toBe(`${xml("password", `hidden note="${REDACTED}"`)} echo ${REDACTED}`);
+    expect(redactText('<code class="example" data-scope>sample</code>')).toBe(`<code class="example" data-scope>${REDACTED}</code>`);
+  });
+
+  it("keeps the header mask through the existing field boundary", () => {
+    const suffix = fake("suffix");
+    const field = xml("token", "note='><' token=") + suffix;
+    const out = redactHeaders({ "x-note": field })["x-note"];
+    expect(out).toMatch(/\[REDACTED(?::|\])/);
+    expect(out).not.toContain(suffix);
+  });
+
+  it("masks later copies of attribute values in text", () => {
+    const value = fake("echo");
+    expect(redactText(`${xml("password", `a="${value}"`)} echo ${value}`)).toBe(`${xml("password", `a="${REDACTED}"`)} echo ${REDACTED}`);
+  });
+
+  it.each(["collectRequest", "collectResponse"] as const)("masks echoes after %s using the element name", (collect) => {
+    const strong = "plainword";
+    const weak = ["test", "stage", "0527"].join("/");
+    const ordinary = fake("ordinary");
+    const input = xml("password", `a='${strong}'`) + xml("ns:state", `a="${weak}" b="idle"`) + xml("item", `a="${ordinary}"`);
+    const registry = createCredentialRegistry();
+    registry[collect]({ body: input });
+    expect(registry.scrub(`echo ${strong} ${weak} idle ${ordinary}`)).toBe(`echo ${REDACTED} ${REDACTED} idle ${ordinary}`);
+  });
+
+  it("masks an unfinished attribute and reports incomplete collection", () => {
+    const value = fake("unfinished");
+    const body = xml("password", `a="${value}`, "");
+    expect(redactText(body)).not.toContain(value);
+    expect(() => createCredentialRegistry().collectResponse({ body })).toThrow(/could not be read completely/);
+  });
+
+  it("masks an unfinished tag even after an earlier marker", () => {
+    const unfinished = xml("password", `a="${fake("unfinished")}`, "");
+    const input = `other ${REDACTED} then ${unfinished}`;
+    const out = redactText(input);
+    expect(out).toBe(redactText(unfinished));
+    expect(redactText(out)).toBe(out);
+    expect(() => createCredentialRegistry().collectResponse({ body: input })).toThrow(/could not be read completely/);
+  });
+
+  it("checks unfinished attributes and continues collecting at the next tag", () => {
+    const value = fake("second");
+    const first = xml("token", `a="${REDACTED}" b="${fake("first")}"`, "");
+    const registry = createCredentialRegistry();
+    expect(() => registry.collectResponse({ body: `${first}\n${xml("password", `a="${value}"`)}` })).toThrow(/could not be read completely/);
+    expect(registry.scrub(`echo ${value}`)).toBe(`echo ${REDACTED}`);
+    expect(redactText(`${xml("password", `a="${value}`, "")}\nstatus >${REDACTED}`)).toBe(WITHHELD);
+  });
+
+  it("keeps sibling JSON strings beside an unfinished tag", () => {
+    const input = { data: xml("password", `a="${fake("unfinished")}`, ""), status: "ok" };
+    const expected = { data: WITHHELD, status: "ok" };
+    expect(redactJsonValue(input)).toEqual(expected);
+    expect(JSON.parse(redactBody(JSON.stringify(input))!)).toEqual(expected);
+  });
+
+  it("keeps the result stable after a keyword cut inside a quoted attribute", () => {
+    const out = redactText(xml("password", `title="token=${fake("inside")}"`));
+    expect(out).toContain(REDACTED);
+    expect(redactText(out)).toBe(out);
+  });
+
+  it.each(["status ok", 'status "ok"'])("keeps a keyword cut stable before a later line with %s", (line) => {
+    const input = `${xml("password", `title="token=${fake("inside")}"`)}\n${line}`;
+    const out = redactText(input);
+    expect(out).toBe(`<password title="token=${REDACTED}\n${line}`);
+    expect(redactText(out)).toBe(out);
+    expect(() => createCredentialRegistry().collectResponse({ body: out })).not.toThrow();
+  });
+
+  it.each(['/>', '></password>'])("withholds unreadable attributes in an empty tag ending with %s", (end) => {
+    const attributes = `a="${fake("attribute")}"b="test-other"`;
+    expect(redactText(xml("password", attributes, end))).toBe(WITHHELD);
+    expect(redactText(xml("password", attributes, ">sample</password>")))
+      .toBe(xml("password", attributes, `>${REDACTED}</password>`));
+  });
+
+  it("finds an empty element after a quoted name in prose", () => {
+    const prefix = "<user's name> then ";
+    expect(redactText(prefix + xml("password", `note="${fake("attribute")}"`)))
+      .toBe(prefix + xml("password", `note="${REDACTED}"`));
+  });
+
+  it("masks echoes while keeping attribute names after a long value", () => {
+    const item = xml("item", `padding="${"x".repeat(700)}" note="plain"`);
+    expect(redactText(`${xml("password", 'a="note"')}${item} echo note`))
+      .toBe(`${xml("password", `a="${REDACTED}"`)}${item} echo ${REDACTED}`);
+  });
+
+  it.each(["<user note>", "<item echo note"])("masks an echo in %s", (text) => {
+    expect(redactText(`${xml("password", 'a="note"')} ${text}`))
+      .toBe(`${xml("password", `a="${REDACTED}"`)} ${text.replace("note", REDACTED)}`);
+  });
+
+  it("masks a complete quoted value that contains a line-ending marker", () => {
+    const input = xml("password", `note="token=${REDACTED}\n${fake("sample")}"`);
+    expect(redactText(input)).toBe(xml("password", `note="${REDACTED}"`));
+  });
+
+  it("masks later attributes after a marker on their own preceding line", () => {
+    const input = `<auth\n  password="${fake("inside")}"\n  user="alice"/>`;
+    expect(redactText(input)).toContain(`user="${REDACTED}"`);
+  });
+
+  it.each(["token: ", "heading\ntoken="])("keeps a keyword cut stable after %j", (prefix) => {
+    const input = `${xml("password", `title="${prefix}${fake("inside")}"`)}\nstatus "ok"`;
+    const out = redactText(input);
+    expect(out).toContain(`${REDACTED}\nstatus "ok"`);
+    expect(redactText(out)).toBe(out);
+    expect(() => createCredentialRegistry().collectResponse({ body: out })).not.toThrow();
+  });
+
+  it("masks a short attribute inside a tag whose boundary was masked", () => {
+    const input = `${xml("password", `note="x" token="${fake("xml")}"`)} echo x`;
+    for (const emit of Object.values(emitters)) {
+      const out = emit(input);
+      expect(out).toMatch(/^<password note="\[REDACTED\]" token=\[REDACTED\]/);
+      expect(emit(out as string)).toBe(out);
+    }
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ body: input });
+    expect(registry.scrub("echo x")).toBe("echo x");
+  });
+});
+
+const outer = "https://outer.example.test/go/https://";
+const host = "inner.example.test/path";
+const address = (label: string, separator = "@") => `${outer}${fake("user")}:${fake(label)}${separator}${host}`;
+
+it("masks address keys in JSON values and bodies and keeps both members", () => {
+  const value = { [address("first")]: 1, [address("second")]: 2, normal: address("third") };
+  for (const out of [redactJsonValue(value), JSON.parse(redactBody(JSON.stringify(value))!)]) {
+    const members = Object.entries(out);
+    const masked = `${outer}${REDACTED}@${host}`;
+    expect(members).toEqual([[masked, 1], [`${masked} (2)`, 2], ["normal", masked]]);
+  }
+});
+
+it("masks a slashless HTTPS address in a JSON key", () => {
+  const key = `https:${fake("user")}:${fake("pass")}@${host}`;
+  expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
+});
+
+it("masks a single-slash HTTPS address in a JSON key", () => {
+  const key = `https:/${fake("user")}:${fake("pass")}@${host}`;
+  expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
+});
+
+it("masks both authorities in a single-slash HTTPS address key", () => {
+  const key = `https:/${fake("user")}:${fake("pass")}@example.test//${fake("inner")}@inner.example.test`;
+  expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
+});
+
+it("masks sign-in data through a literal question mark before an encoded @", () => {
+  const input = address("left?right", encodeURIComponent("@"));
+  const expected = `${outer}${REDACTED}%40${host}`;
+  expect(redactUrl(input)).toBe(expected);
+  expect(redactText(`see ${input}`)).toBe(`see ${expected}`);
+});
+
+it("keeps an encoded email delimiter in an ordinary query", () => {
+  const query = `?email=${encodeURIComponent("help@example.test")}`;
+  expect(redactUrl(`${outer}${host}${query}`)).toBe(`${outer}${host}${query}`);
+  expect(redactUrl(`${address("sign-in")}${query}`)).toBe(`${outer}${REDACTED}@${host}${query}`);
+});
+
+it("masks empty elements in linear work across text, headers and JSON leaves", () => {
+  const sample = xml("password", `a="${fake("scale")}>" b='test-note'`);
+  const expected = xml("password", `a="${REDACTED}" b='${REDACTED}'`);
+  const headers = (n: number, text: string) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`x-note-${i}`, text]));
+  const json = (n: number, text: string) => Array<string>(n).fill(text);
+  const families = [
+    [redactText, (n: number, text: string) => text.repeat(n)],
+    [redactHeaders, headers],
+    [redactJsonValue, json],
+  ] as const;
+  const time = (run: () => unknown, wanted: unknown) => {
+    return Math.min(...[1, 2, 3].map(() => {
+      const start = performance.now();
+      const out = run();
+      const elapsed = performance.now() - start;
+      expect(out).toEqual(wanted);
+      return elapsed;
+    }));
+  };
+  for (const [emit, make] of families) {
+    const measure = (n: number) => {
+      const input = make(n, sample);
+      return time(() => (emit as (value: unknown) => unknown)(input), make(n, expected));
+    };
+    measure(128);
+    expect(measure(4_096)).toBeLessThan(Math.max(measure(512), 2) * 28);
+  }
+}, 30_000);

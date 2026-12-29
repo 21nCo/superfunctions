@@ -6,7 +6,15 @@
       "cache": false
     },
     "test": {
-      "cache": false
+      "cache": false,
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/release-packages.json",
+        "$TURBO_ROOT$/superfunctions.owners.json",
+        "$TURBO_ROOT$/packages/**/package.json",
+        "!$TURBO_ROOT$/packages/**/node_modules/**"
+      ]
     }
   }
 }
