@@ -72,15 +72,15 @@ An unknown route returns `404 AUTHFN_NOT_FOUND`. A known route called with an un
 
 ## Password resets on PostgreSQL
 
-A PostgreSQL database whose default isolation level is `repeatable read` can make a password reset fail when somebody signs in to the same account at the same moment. The old password then still works, and the reset has to be repeated with a new code. This applies to the Prisma adapter in every version, and to the Kysely adapter of `@superfunctions/db` below 0.4.0.
+On a PostgreSQL database whose default isolation level was changed to `repeatable read`, a sign-in or a password change for the same account at the same moment can make the reset fail, or leave that sign-in's session open; `read committed` avoids both. After a failed reset the old password still works, and the reset has to be repeated with a new code. This applies to the Prisma adapter in every version, and to the Kysely adapter of `@superfunctions/db` below 0.4.0.
 
-`read committed`, which PostgreSQL uses unless you change it, avoids it:
+PostgreSQL uses `read committed` unless you change it. To set it back:
 
 ```sql
 ALTER DATABASE your_database SET default_transaction_isolation = 'read committed';
 ```
 
-The setting applies to new connections.
+The setting applies to new connections. A setting on the database user overrides it, so check `SHOW default_transaction_isolation` on a new connection of your app.
 
 ## Release notes
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { authfn, authFnPlugins } from 'authfn';
 import { authFnPasswordPlugin } from '../index.js';
@@ -43,8 +44,8 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
     let schemas: ReturnType<ReturnType<typeof authfn>['getSchema']>['schemas'];
     const hooks: DatabaseHooks = {};
     let database: TestDatabase;
-    /** PostgreSQL only: runs on connections with these settings, such as `-c role=name`. */
-    let withSettings: (options: string, run: (database: TestDatabase) => Promise<void>) => Promise<void>;
+    /** PostgreSQL only: runs on connections with these settings. */
+    let withSettings: (settings: Record<string, string>, run: (database: TestDatabase) => Promise<void>) => Promise<void>;
 
     const execute = (text: string) => sql.raw(text).execute(db);
     const quote = (name: string) => dialect === 'mysql' ? `\`${name}\`` : `"${name}"`;
@@ -60,9 +61,13 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
         const connect = (options?: string) =>
           new kysely.Kysely<any>({ dialect: new kysely.PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 6, options }) }) });
         db = connect();
-        withSettings = async (options, run) => {
-          const connection = connect(options);
+        withSettings = async (settings, run) => {
+          const connection = connect(Object.entries(settings).map(([name, value]) => `-c ${name}=${value.replaceAll(' ', '\\ ')}`).join(' '));
           try {
+            // `options` in the test URL would replace these settings.
+            for (const [name, value] of Object.entries(settings)) {
+              expect((await kysely.sql`select current_setting(${name}) as ${kysely.sql.ref(name)}`.execute(connection)).rows).toEqual([{ [name]: value }]);
+            }
             await run(adapterFor(connection));
           } finally {
             await connection.destroy();
@@ -296,15 +301,18 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
       });
 
       it.runIf(dialect === 'postgres')('works for a database user who may not change the id of a code', async () => {
-        const role = 'authfn_test_limited';
+        // Roles belong to the whole server, so each run has its own.
+        const role = `authfn_test_limited_${randomUUID().slice(0, 8)}`;
         await execute(`create role ${role}`);
         try {
+          // Without it only a superuser may take the role.
+          await execute(`grant ${role} to current_user`);
           await execute(`grant usage on schema public to ${role}`);
           await execute(`grant select, insert, update, delete on all tables in schema public to ${role}`);
           await execute(`revoke update on otp_challenges from ${role}`);
           const { fields } = schemas.find(({ modelName }) => modelName === 'otp_challenges')!;
           await execute(`grant update (${Object.keys(fields).filter((name) => name !== 'id').map(quote).join(', ')}) on otp_challenges to ${role}`);
-          await withSettings(`-c role=${role}`, async (limited) => {
+          await withSettings({ role }, async (limited) => {
             const account = await createVerifiedAccount(limited, { secondFactor: true });
             await account.signIn();
             expect((await account.reset()).status).toBe(200);
@@ -361,7 +369,7 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
       // The reset does not depend on the default. The other one does: the database may refuse it after it waited for the reset.
       describe.runIf(dialect === 'postgres')('where repeatable read is the default of the database', () => {
         const besideReset = (run: (options: { account: Awaited<ReturnType<typeof createVerifiedAccount>>; hooks: DatabaseHooks; settled: typeof settled; answers: number[] }) => Promise<void>) =>
-          withSettings('-c default_transaction_isolation=repeatable\\ read', async (repeatable) => {
+          withSettings({ default_transaction_isolation: 'repeatable read' }, async (repeatable) => {
             const account = await createVerifiedAccount(repeatable, { emailOtpPlugin: await loadEmailOtpPlugin() });
             expect((await account.requestSignInCode()).status).toBe(200);
             await run({ account, hooks, settled, answers: [200, 401, 500, 503] });
