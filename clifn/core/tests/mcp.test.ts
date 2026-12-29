@@ -346,6 +346,26 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     expect(h.calls[0].args).toEqual({ query: "x", archived: false });
   });
 
+  it("compares numeric choices after parsing while keeping string choices exact", async () => {
+    const tool: McpToolLike = {
+      ...DELETE,
+      inputSchema: {
+        type: "object",
+        properties: {
+          count: { type: "integer", enum: [1] },
+          ratio: { type: "number", enum: [1] },
+          label: { type: "string", enum: ["1"] },
+        },
+      },
+    };
+    const h = harness({ tools: [tool] });
+    expect(await h.run("delete-item", "--count", "01", "--ratio", "1.0", "--label", "1")).toBe(0);
+    expect(h.calls).toEqual([{ name: tool.name, args: { count: 1, ratio: 1, label: "1" } }]);
+    expect(await h.refused("delete-item", "--count", "1.0")).toBe("commander.invalidArgument");
+    expect(await h.refused("delete-item", "--ratio", "2")).toBe("commander.invalidArgument");
+    expect(await h.refused("delete-item", "--label", "01")).toBe("commander.invalidArgument");
+  });
+
   it.each([
     ["an integer", ["--page-size", "five"]],
     ["a fractional integer", ["--page-size", "1.5"]],

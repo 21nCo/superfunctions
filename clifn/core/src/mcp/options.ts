@@ -158,9 +158,6 @@ function parseValue(option: ToolOption, text: string, previous: unknown): unknow
   if (option.kind === "boolean" && text !== "true" && text !== "false") {
     throw invalidValue(`Expected true or false, got ${JSON.stringify(text)}.`);
   }
-  if (option.choices !== undefined && !option.choices.includes(text)) {
-    throw invalidValue(`Allowed choices are ${option.choices.map(terminalSafe).join(", ")}.`);
-  }
   const parameter: QueryParameter = {
     name: option.property,
     flag: option.flag,
@@ -168,7 +165,11 @@ function parseValue(option: ToolOption, text: string, previous: unknown): unknow
     type: option.kind,
     required: option.required,
   };
-  return parseQueryValue(parameter, text);
+  const value = parseQueryValue(parameter, text);
+  if (option.choices !== undefined && !option.choices.includes(String(value))) {
+    throw invalidValue(`Allowed choices are ${option.choices.map(terminalSafe).join(", ")}.`);
+  }
+  return value;
 }
 
 function placeholder(option: ToolOption): string {
