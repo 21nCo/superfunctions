@@ -9,6 +9,11 @@
 - `permanentRejections` lists the statuses (400, 413 or 422) by which your collector says that it will never accept an event. In this mode an event refused alone with such a status is dropped; without the option it stays stored.
 - `logger.addSink(sink)` attaches a sink to a running logger and its family and returns a function that detaches it; with any sink, only events logged before the last `flush()` starts are sure to be delivered.
 
+### Fixed
+
+- In browsers, all open `keepalive` requests of `sinkHttp` on a page share one limit of 60,000 bytes; a body that does not fit is sent without `keepalive`.
+- `attachFlushHooks` prints a fixed message when a flush fails, without the error.
+
 ## 0.2.0
 
 `@logfn/core` 0.2.0, compared with 0.1.1.
