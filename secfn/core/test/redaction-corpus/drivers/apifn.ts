@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+
 import { runCollection } from "../../../../../apifn/collections/src/runner/runner.js";
 import type { Collection, HttpClientResponse } from "../../../../../apifn/collections/src/types.js";
 import { listLength, READ_CAP } from "../../../../../apifn/core/src/header-map.js";
@@ -21,14 +24,16 @@ interface ApiFnOptions {
   bases?: string[];
   /** The body's Content-Type. */
   contentType?: string;
-  /** Report whether a second pass over the output changes nothing (`details.stable`); boolean[] selects per row. */
-  stable?: boolean | boolean[];
+  /** Report whether a second pass over the output changes nothing (`details.stable`); boolean[] selects per row, `"uncapped"` checks non-structural uncapped rows. */
+  stable?: boolean | boolean[] | "uncapped";
   /** Report whether the output equals the input exactly (`details.unchanged`). */
   unchanged?: boolean;
   /** `false` skips the marker provenance check (`details.provenance`). */
   provenance?: boolean;
   /** What each output is, in input order (`details.expected`); a header map is compared as its JSON. */
   expected?: string[];
+  /** Frozen split-reference expectation, recorded separately from `expected` (`details.frozenExpected`). */
+  frozenExpected?: string[];
   /** Text each output holds, in input order (`details.keeps`). */
   keeps?: Array<string | string[]>;
   /** `keeps` reads the output percent-decoded up to three times (with `+` as space). */
@@ -86,7 +91,49 @@ interface ApiFnOptions {
   eitherCompleteOrEchoed?: boolean;
   /** Run each exchange's `verify()` callback after collection (`details.verified`). */
   verified?: boolean;
+  /** Per-row parsed target URL and relative-reference invariants (`details.targetCheck`). */
+  targetCheck?: TargetCheckSpec[];
+  /** Check that non-structural rows preserve a safe suffix (`details.suffixCheck`). */
+  suffixCheck?: { suffix: string; present: boolean[] };
+  /** Check report output shape at actual paths (`details.reportShape`). */
+  reportShape?: ReportShapeSpec;
+  /** Check LogFn reporter lifecycle outcome per row (`details.lifecycleCheck`). */
+  lifecycleCheck?: LifecycleCheckSpec[];
 }
+
+interface TargetCheckSpec {
+  ref: string;
+  hop: string;
+  relative?: boolean;
+  mustStayRelative?: boolean;
+  safeParam?: [string, string];
+  maskedSegment?: string;
+  allowHostDrop?: boolean;
+}
+
+interface ReportShapeSpec {
+  resultsLength?: number;
+  resultStatuses?: string[];
+  summaryEquals?: Record<string, unknown>;
+  undefinedPaths?: string[];
+}
+
+interface LifecycleCheckSpec {
+  threw?: boolean;
+  errorCalls?: number;
+}
+
+export interface SourceCheckInput {
+  file: string;
+  check: "no-compensator" | "no-reader-scrub";
+  sourceOverride?: string;
+}
+
+type LogFnEvent =
+  | { op: "start"; redactHeaders?: string[]; named?: Array<Record<string, unknown>>; collection?: string; environment?: string }
+  | { op: "requestStart"; item: { name?: string; path?: string; request?: { url?: string; headers?: unknown } } }
+  | { op: "requestComplete"; result: Exchange }
+  | { op: "complete"; results?: Exchange[]; reportMeta?: ReportMeta; sinkThrows?: boolean };
 
 interface ReportMeta {
   collection?: string;
@@ -119,6 +166,7 @@ interface RunSpec {
 /** One exchange to collect into a registry and then emit, with text that echoes its values later. */
 interface Exchange {
   url?: string;
+  status?: string;
   request?: { url?: string; headers?: unknown; body?: unknown; details?: unknown };
   response?: { url?: string; headers?: unknown; body?: unknown; size?: number; incomplete?: boolean; redirects?: unknown; details?: unknown };
   /** A body emitted with the registry and never collected. */
@@ -133,10 +181,14 @@ interface Exchange {
   named?: Array<Record<string, unknown>>;
   /** Report-level metadata fields and extra nodes. */
   reportMeta?: ReportMeta;
-  /** Additional exchanges sharing the same report registry. */
-  results?: Exchange[];
-  /** Multi-run lifecycle sequence (sequential, concurrent, or abandoned runs on one reporter). */
+  /** Additional exchanges sharing the same report registry (may be an array with unreadable slots). */
+  results?: unknown;
+  /** Multi-run lifecycle sequence (legacy shape). */
   runs?: RunSpec[];
+  /** Stateful event sequence for the LogFn reporter lifecycle model. */
+  events?: LogFnEvent[];
+  /** After collecting the exchange, emit `registry.scrub(redactUrl(ref, { base, registry }))` at `scrubbedUrl`. */
+  scrubUrl?: { ref: string; base: string };
   /** A sibling result's error in the same report. */
   siblingError?: string;
   echo?: string;
@@ -298,8 +350,19 @@ function trimClipped(text: string, limit: number, size: number | undefined, regi
   return cut.slice(0, cut.length - danglingPrefix(registry, cut));
 }
 
+const hasOwnData = (obj: object, prop: string): boolean => {
+  try {
+    const d = Reflect.getOwnPropertyDescriptor(obj, prop);
+    return d !== undefined && "value" in d;
+  } catch { return false; }
+};
+
+const hasOwnProp = (obj: object, prop: string): boolean => {
+  try { return Reflect.getOwnPropertyDescriptor(obj, prop) !== undefined; } catch { return true; }
+};
+
 /** Collects one exchange into `registry`, returning whether all reads completed cleanly. */
-function collectExchange(rawExchange: Exchange, registry: CredentialRegistry, budget: { left: number }): boolean {
+function collectExchange(rawExchange: Exchange, registry: CredentialRegistry, budget: { left: number }, report = false): boolean {
   const exchange = rawExchange.prepare ? { ...rawExchange, ...rawExchange.prepare(registry) } : rawExchange;
   const { url, request, response, diagnostics = [], named = [], reportMeta, siblingError } = exchange;
   let complete = true;
@@ -312,22 +375,17 @@ function collectExchange(rawExchange: Exchange, registry: CredentialRegistry, bu
     }
   };
   for (const bag of named) attempt(() => registry.collectNamed(bag));
-  const hasOwnUrl = url !== undefined;
-  const requestUrl = hasOwnUrl ? url : undefined;
+  const requestDataUrl = request && hasOwnData(request, "url") && typeof request.url === "string" ? request.url : undefined;
+  const requestUrl = requestDataUrl ?? url;
   if (url !== undefined) attempt(() => registry.collectRequest({ url }));
   if (request) {
-    // Pass `request` directly when `url` is not overridden so getters on `request` run inside `collectRequest`.
-    attempt(() => registry.collectRequest(hasOwnUrl ? { ...request, url: requestUrl } : request));
-    if (request.details !== undefined) safeCollectNode(request.details, registry, fault, budget);
+    // Keep `request`'s own `url` property (data or getter) intact; only supply `exchange.url` when `request` has none.
+    attempt(() => registry.collectRequest(!hasOwnProp(request, "url") && url !== undefined ? { ...request, url } : request));
+    if (hasOwnData(request, "details") && request.details !== undefined) safeCollectNode(request.details, registry, fault, budget);
   }
   if (response) {
-    const hasOwn = (obj: object, prop: string) => {
-      try {
-        const d = Reflect.getOwnPropertyDescriptor(obj, prop);
-        return d !== undefined && "value" in d;
-      } catch { return false; }
-    };
-    if (hasOwn(response, "incomplete") && response.incomplete) fault();
+    if (hasOwnData(response, "incomplete") && response.incomplete) fault();
+    const withBase = requestUrl !== undefined && !hasOwnProp(response, "url") ? { ...response, url: requestUrl } : response;
     // Validate redirects list length safely when redirects is a plain data property; getters run inside `collectResponse`.
     const redirectsDesc = (() => {
       try { return Reflect.getOwnPropertyDescriptor(response, "redirects"); } catch { fault(); return undefined; }
@@ -337,20 +395,22 @@ function collectExchange(rawExchange: Exchange, registry: CredentialRegistry, bu
       const len = listLength(redirectsVal);
       if (!len.complete || len.count > 100_000) {
         fault();
-        attempt(() => registry.collectResponse({ ...response, redirects: undefined, ...(hasOwnUrl && !hasOwn(response, "url") ? { url: requestUrl } : {}) }));
+        attempt(() => registry.collectResponse({ ...withBase, redirects: undefined }));
       } else {
         const before = complete;
-        attempt(() => registry.collectResponse(hasOwnUrl && !hasOwn(response, "url") ? { ...response, url: requestUrl } : response));
-        if (!complete && before && Array.isArray(redirectsVal)) {
+        attempt(() => registry.collectResponse(withBase));
+        // Only the report-boundary sanitizer walks redirect slots individually after a failing collectResponse;
+        // redact-families cases must record strictly what one collectResponse call captures.
+        if (report && !complete && before && Array.isArray(redirectsVal)) {
           for (const hop of safeList(redirectsVal, 100_000, fault)) {
             if (hop && typeof hop === "object") attempt(() => registry.collectResponse({ redirects: [hop] }));
           }
         }
       }
     } else {
-      attempt(() => registry.collectResponse(hasOwnUrl && !hasOwn(response, "url") ? { ...response, url: requestUrl } : response));
+      attempt(() => registry.collectResponse(withBase));
     }
-    if (hasOwn(response, "details") && response.details !== undefined) safeCollectNode(response.details, registry, fault, budget);
+    if (hasOwnData(response, "details") && response.details !== undefined) safeCollectNode(response.details, registry, fault, budget);
   }
   for (const item of diagnostics) {
     try {
@@ -391,6 +451,132 @@ function collectExchange(rawExchange: Exchange, registry: CredentialRegistry, bu
 }
 
 /**
+ * Stateful LogFn reporter lifecycle model (restating the split-reference `logfnReporter` run-lifecycle rules while
+ * delegating all credential collection and redaction to dev's `createCredentialRegistry`, `collectNamed`,
+ * `redactTextIn`, `urlIn` and `walkJson`).
+ */
+function runLogfnLifecycle(
+  events: readonly LogFnEvent[], names: readonly string[], report: boolean,
+  options: Pick<ApiFnOptions, "bodyLimit" | "provenanceIncomplete">,
+): Record<string, unknown> {
+  let openRuns = 0;
+  let activeNames: string[] = [...names];
+  let activeRegistry = createCredentialRegistry(activeNames);
+  let openHistory: Array<{ named?: Array<Record<string, unknown>>; exchanges: Exchange[] }> = [];
+  let buffered: Exchange[] = [];
+  let runComplete = true;
+  let allComplete = true;
+  let errorCalls = 0;
+  let threw = false;
+  const emitted: Array<Record<string, unknown>> = [];
+
+  const recollectHistory = (): void => {
+    const budget = { left: 100_000 };
+    for (const entry of openHistory) {
+      for (const bag of entry.named ?? []) {
+        try { activeRegistry.collectNamed(bag); } catch { runComplete = false; }
+      }
+      for (const ex of entry.exchanges) {
+        if (!collectExchange(ex, activeRegistry, budget, report)) runComplete = false;
+      }
+    }
+  };
+
+  for (const ev of events) {
+    if (ev.op === "start") {
+      openRuns += 1;
+      const runNames = ev.redactHeaders ?? [];
+      const widened = runNames.some((n) => !activeNames.includes(n));
+      if (widened) {
+        activeNames = [...new Set([...activeNames, ...runNames])];
+        activeRegistry = createCredentialRegistry(activeNames);
+        recollectHistory();
+      }
+      const budget = { left: 100_000 };
+      for (const bag of ev.named ?? []) {
+        try { activeRegistry.collectNamed(bag); } catch { runComplete = false; }
+      }
+      openHistory.push({ named: ev.named, exchanges: [] });
+      const ctx = contextOf({ registry: activeRegistry, redactHeaders: activeNames });
+      if (ev.collection !== undefined || ev.environment !== undefined) {
+        emitted.push({
+          event: "collection_run_start",
+          collection: ev.collection === undefined ? undefined : redactTextIn(ev.collection, ctx),
+          environment: ev.environment === undefined ? undefined : redactTextIn(ev.environment, ctx),
+        });
+      }
+      void budget;
+      continue;
+    }
+    if (ev.op === "requestStart") {
+      const budget = { left: 100_000 };
+      if (ev.item.request) {
+        const reqEx: Exchange = { request: ev.item.request };
+        if (!collectExchange(reqEx, activeRegistry, budget, report)) runComplete = false;
+        if (openHistory.length > 0) openHistory[openHistory.length - 1]!.exchanges.push(reqEx);
+      }
+      const ctx = contextOf({ registry: activeRegistry, redactHeaders: activeNames });
+      emitted.push({
+        event: "collection_request_start",
+        name: ev.item.name === undefined ? undefined : redactTextIn(ev.item.name, ctx),
+        path: ev.item.path === undefined ? undefined : redactTextIn(ev.item.path, ctx),
+      });
+      continue;
+    }
+    if (ev.op === "requestComplete") {
+      const budget = { left: 100_000 };
+      if (!collectExchange(ev.result, activeRegistry, budget, report)) runComplete = false;
+      if (openHistory.length > 0) openHistory[openHistory.length - 1]!.exchanges.push(ev.result);
+      buffered.push(ev.result);
+      continue;
+    }
+    // `complete`: snapshot and release buffered raw results before attempting emission, so a sink throw never replays them.
+    const streamed = buffered;
+    buffered = [];
+    const budget = { left: 100_000 };
+    for (const ex of ev.results ?? []) {
+      if (!collectExchange(ex, activeRegistry, budget, report)) runComplete = false;
+    }
+    if (ev.reportMeta) {
+      if (!collectExchange({ reportMeta: ev.reportMeta }, activeRegistry, budget, report)) runComplete = false;
+    }
+    const targetResults = ev.results !== undefined ? ev.results : (openRuns <= 1 ? streamed : []);
+    const withheld = report && (!runComplete || options.provenanceIncomplete === true);
+    const ctx = contextOf({ registry: activeRegistry, redactHeaders: activeNames });
+    try {
+      for (const res of targetResults) {
+        const isDiag = res.status === "error" || res.status === "failed" || res.reportMeta?.error !== undefined;
+        if (isDiag) {
+          errorCalls += 1;
+          if (ev.sinkThrows) throw new Error("logfn unavailable");
+        }
+        emitted.push(emitExchange(res, activeRegistry, ctx, withheld, options.bodyLimit));
+      }
+      if (ev.reportMeta) {
+        emitted.push({
+          event: "collection_run_complete",
+          collection: ev.reportMeta.collection === undefined || withheld ? undefined : redactTextIn(ev.reportMeta.collection, ctx),
+          environment: ev.reportMeta.environment === undefined || withheld ? undefined : redactTextIn(ev.reportMeta.environment, ctx),
+          counts: ev.reportMeta.counts,
+        });
+      }
+    } catch {
+      threw = true;
+    } finally {
+      if (!runComplete) allComplete = false;
+      openRuns = Math.max(0, openRuns - 1);
+      if (openRuns === 0) {
+        activeNames = [...names];
+        activeRegistry = createCredentialRegistry(activeNames);
+        openHistory = [];
+        runComplete = true;
+      }
+    }
+  }
+  return { complete: allComplete, errorCalls, threw, events: emitted };
+}
+
+/**
  * The registry's collect-then-scrub over one exchange (or a multi-result report / multi-run lifecycle): everything is
  * collected first, then each field is emitted by its own pass and the echo is scrubbed. A source the registry reports
  * incomplete (it throws) keeps what it collected.
@@ -402,21 +588,34 @@ function collectThenScrub(
   exchange: Exchange, registry: CredentialRegistry, names: readonly string[], report = false,
   options: Pick<ApiFnOptions, "bodyLimit" | "provenanceIncomplete"> = {},
 ): Record<string, unknown> {
+  if (exchange.events) {
+    return runLogfnLifecycle(exchange.events, names, report, options);
+  }
   if (exchange.runs) {
     let activeRegistry: CredentialRegistry | undefined;
     let activeNames: string[] = [...names];
     let openRuns = 0;
+    const openHistory: Array<{ named?: Array<Record<string, unknown>>; exchanges: Exchange[] }> = [];
     const runOutputs: Array<Record<string, unknown>> = [];
     for (const run of exchange.runs) {
       const runNames = run.redactHeaders ?? [];
       if (run.sharedWithPrevious && activeRegistry) {
+        const widened = runNames.some((n) => !activeNames.includes(n));
         activeNames = [...new Set([...activeNames, ...runNames])];
-        const merged = createCredentialRegistry(activeNames);
-        // Re-collect prior exchanges into the widened registry if headers changed.
-        if (runNames.length > 0 && runNames.some((n) => !names.includes(n))) activeRegistry = merged;
+        if (widened) {
+          activeRegistry = createCredentialRegistry(activeNames);
+          const reBudget = { left: 100_000 };
+          for (const prev of openHistory) {
+            for (const bag of prev.named ?? []) {
+              try { activeRegistry.collectNamed(bag); } catch { /* captured in complete */ }
+            }
+            for (const ex of prev.exchanges) collectExchange(ex, activeRegistry, reBudget, report);
+          }
+        }
       } else if (!run.sharedWithPrevious) {
         activeNames = [...new Set([...names, ...runNames])];
         activeRegistry = createCredentialRegistry(activeNames);
+        openHistory.length = 0;
       }
       openRuns += 1;
       const current = activeRegistry ?? createCredentialRegistry(activeNames);
@@ -426,19 +625,17 @@ function collectThenScrub(
         try { current.collectNamed(bag); } catch { complete = false; }
       }
       for (const ex of run.exchanges ?? []) {
-        if (!collectExchange(ex, current, budget)) complete = false;
+        if (!collectExchange(ex, current, budget, report)) complete = false;
       }
       if (run.reportMeta) {
-        if (!collectExchange({ reportMeta: run.reportMeta }, current, budget)) complete = false;
+        if (!collectExchange({ reportMeta: run.reportMeta }, current, budget, report)) complete = false;
       }
+      openHistory.push({ named: run.named, exchanges: run.exchanges ?? [] });
       if (run.abandoned) continue;
       const withheld = report && (!complete || options.provenanceIncomplete === true);
       const ctx = contextOf({ registry: current, redactHeaders: activeNames });
       const meta = run.reportMeta;
-      const emittedExchanges = (run.exchanges ?? []).map((ex) => {
-        if (run.throwOnComplete) return { dropped: true };
-        return emitExchange(ex, current, ctx, withheld, options.bodyLimit);
-      });
+      const emittedExchanges = (run.exchanges ?? []).map((ex) => emitExchange(ex, current, ctx, withheld, options.bodyLimit));
       runOutputs.push({
         complete,
         collection: meta?.collection === undefined ? undefined : withheld ? undefined : redactTextIn(meta.collection, ctx),
@@ -449,15 +646,44 @@ function collectThenScrub(
         exchanges: emittedExchanges,
       });
       openRuns = Math.max(0, openRuns - 1);
-      if (openRuns === 0) activeRegistry = undefined;
+      if (openRuns === 0) { activeRegistry = undefined; openHistory.length = 0; }
     }
     return { complete: runOutputs.every((r) => r.complete !== false), runs: runOutputs };
   }
 
   const budget = { left: 100_000 };
-  let complete = collectExchange(exchange, registry, budget);
-  for (const child of exchange.results ?? []) {
-    if (!collectExchange(child, registry, budget)) complete = false;
+  let complete = collectExchange(exchange, registry, budget, report);
+  // Drive collection and emission from the same `exchange.results` list, preserving slot count on unreadable slots.
+  type ResultSlot = { unreadable: true } | { unreadable: false; exchange: Exchange };
+  let resultSlots: ResultSlot[] | undefined;
+  if (exchange.results !== undefined) {
+    resultSlots = [];
+    if (exchange.results === null || typeof exchange.results !== "object") {
+      complete = false;
+    } else {
+      const len = listLength(exchange.results);
+      if (!len.complete || len.count > 100_000) {
+        complete = false;
+      } else {
+        for (let i = 0; i < len.count; i += 1) {
+          let item: unknown;
+          try {
+            item = (exchange.results as Record<number, unknown>)[i];
+          } catch {
+            complete = false;
+            resultSlots.push({ unreadable: true });
+            continue;
+          }
+          if (item && typeof item === "object") {
+            if (!collectExchange(item as Exchange, registry, budget, report)) complete = false;
+            resultSlots.push({ unreadable: false, exchange: item as Exchange });
+          } else {
+            complete = false;
+            resultSlots.push({ unreadable: true });
+          }
+        }
+      }
+    }
   }
   const verified = exchange.verify ? exchange.verify() : true;
   const hasIncompleteSide = (ex: Exchange): boolean => {
@@ -481,12 +707,14 @@ function collectThenScrub(
   };
   const withheld = report && (
     !complete || options.provenanceIncomplete === true || hasIncompleteSide(exchange)
-    || (exchange.results ?? []).some(hasIncompleteSide)
+    || (resultSlots ?? []).some((slot) => !slot.unreadable && hasIncompleteSide(slot.exchange))
   );
   const ctx = contextOf({ registry, redactHeaders: names });
   const base = emitExchange(exchange, registry, ctx, withheld, options.bodyLimit);
-  if (exchange.results) {
-    base.results = exchange.results.map((child) => emitExchange(child, registry, ctx, withheld, options.bodyLimit));
+  if (resultSlots !== undefined) {
+    base.results = resultSlots.map((slot) => (
+      slot.unreadable ? { withheld: WITHHELD } : emitExchange(slot.exchange, registry, ctx, withheld, options.bodyLimit)
+    ));
   }
   return { complete, verified, ...base };
 }
@@ -576,6 +804,8 @@ function emitExchange(
     diagnostics: diagnostics.map(diagnostic),
     sibling: siblingError === undefined ? undefined : { error: diagnostic(siblingError) },
     echo: echo === undefined ? undefined : registry.scrub(echo),
+    ...(exchange.status === undefined ? {} : { status: exchange.status }),
+    ...(exchange.scrubUrl === undefined ? {} : { scrubbedUrl: registry.scrub(urlIn(exchange.scrubUrl.ref, ctx, exchange.scrubUrl.base)) }),
   };
   if (reportMeta) {
     out.reportMeta = {
@@ -587,6 +817,7 @@ function emitExchange(
       path: reportMeta.path === undefined ? undefined : withheld ? WITHHELD : redactTextIn(reportMeta.path, ctx),
       error: reportMeta.error === undefined ? undefined : withheld ? WITHHELD : redactTextIn(reportMeta.error, ctx),
       counts: reportMeta.counts,
+      ...(reportMeta.counts === undefined ? {} : { summary: reportMeta.counts }),
     };
   }
   return out;
@@ -665,13 +896,76 @@ function sameSegments(input: unknown, output: unknown, base: string | undefined,
     || segment.includes(encodeURIComponent(REDACTED)) || hidden.some((text) => before[i].toLowerCase().includes(text.toLowerCase())));
 }
 
-const decodedThree = (text: string): string => {
+/** Lenient three-round percent/form decode so one malformed escape never disables decoding of other escapes or rows. */
+const decodeLenientThree = (text: string): string => {
   let out = text;
-  for (let k = 0; k < 3; k += 1) {
-    try { out = decodeURIComponent(out.replace(/\+/g, " ")); } catch { /* keep */ }
-  }
+  for (let k = 0; k < 3; k += 1) out = formDecode(out);
   return out;
 };
+
+/** Checks the parsed host, path segments, safe query parameter and relative-reference invariants of a redacted URL output. */
+function checkTarget(out: string, spec: TargetCheckSpec): boolean {
+  if (spec.mustStayRelative && spec.relative && /^[a-z]+:/i.test(out)) return false;
+  const want = new URL(spec.ref, spec.hop);
+  let got: URL;
+  try {
+    got = new URL(out, spec.hop);
+  } catch {
+    const [, authority = "", rest = out] = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)(.*)$/is.exec(out) ?? [];
+    got = new URL(rest, "https://unparsable.invalid");
+    got.host = authority.slice(authority.lastIndexOf("@") + 1).replace(/[^a-z0-9.-]/gi, "_") || "unparsable.invalid";
+  }
+  const segments = (url: URL) => url.pathname.split("/");
+  const masked = spec.maskedSegment ? segments(want).indexOf(spec.maskedSegment) : -1;
+  const keep = (url: URL) => segments(url).filter((_, at) => at !== masked).join("/");
+  if (!spec.allowHostDrop && got.host !== want.host) return false;
+  if (segments(got).length !== segments(want).length || keep(got) !== keep(want)) return false;
+  if (spec.safeParam) {
+    const [name, value] = spec.safeParam;
+    if (got.searchParams.get(name) !== value) return false;
+  }
+  return true;
+}
+
+/** Checks report output structure at its actual output paths (`results`, `reportMeta.summary`, undefined fields). */
+function checkReportShape(out: unknown, spec: ReportShapeSpec): boolean {
+  const results = (out as { results?: unknown } | undefined)?.results;
+  if (spec.resultsLength !== undefined && (!Array.isArray(results) || results.length !== spec.resultsLength)) return false;
+  if (spec.resultStatuses !== undefined) {
+    if (!Array.isArray(results)) return false;
+    const statuses = results.map((item) => (item as { status?: unknown } | undefined)?.status);
+    if (!isDeepStrictEqual(statuses, spec.resultStatuses)) return false;
+  }
+  if (spec.summaryEquals !== undefined && !isDeepStrictEqual(fieldAt(out, "reportMeta.summary"), spec.summaryEquals)) return false;
+  if (spec.undefinedPaths !== undefined && !spec.undefinedPaths.every((path) => fieldAt(out, path) === undefined)) return false;
+  return true;
+}
+
+/** Runs source-code invariants for `apifn.sourceCheck` (source blocks 2197 and 2202). */
+export function runSourceCheck(spec: SourceCheckInput): { file: string; check: SourceCheckInput["check"]; passed: boolean } {
+  const code = spec.sourceOverride ?? readFileSync(new URL(`../../../../../${spec.file}`, import.meta.url), "utf8");
+  if (spec.check === "no-compensator") {
+    const forbidden = ["wholeRef", "masksOf", "inPlace", "united", "scrubPiece", "spansIn", "unitePieces", "encodePiece", "relativeIn"];
+    const passed = forbidden.every((name) => !new RegExp(`\\b${name}\\b`).test(code));
+    return { file: spec.file, check: spec.check, passed };
+  }
+  const body = (name: string): string => {
+    const start = code.indexOf(`function ${name}(`);
+    if (start < 0) return "";
+    const end = code.indexOf("\n}\n", start);
+    return end < 0 ? code.slice(start) : code.slice(start, end);
+  };
+  const readers = [
+    "redactPiece", "redactParams", "redactPathParam", "redactMatrix", "redactOpaquePath",
+    "redactSegments", "segmentRef", "redactComponent", "redactRef", "readUrl", "resolved", "emit",
+  ];
+  const readersClean = readers.every((name) => {
+    const text = body(name);
+    return text.length > 0 && !/\.scrub\(|\bspans\(/.test(text);
+  });
+  const noSelfCall = !/\bredactSegments\(/.test(body("redactSegments").slice("function redactSegments(".length));
+  return { file: spec.file, check: spec.check, passed: readersClean && noSelfCall };
+}
 
 /** The per-output facts a case's options ask for. */
 function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hidden: readonly string[]): Record<string, unknown> {
@@ -680,24 +974,54 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
   const count = (text: string): number => text.split(options.sameCount!).length - 1;
   const details: Record<string, unknown> = {};
   if (options.expected) details.expected = texts.length === options.expected.length && texts.every((text, i) => text === options.expected![i]);
+  if (options.frozenExpected) {
+    details.frozenExpected = texts.length === options.frozenExpected.length && texts.every((text, i) => text === options.frozenExpected![i]);
+  }
   if (options.keeps) {
     details.keeps = texts.length === options.keeps.length && read.every((out, i) => {
       const raw = typeof out === "string" ? out : flatten(out);
-      const shown = options.decodedKeeps ? decodedThree(raw) : raw;
+      const shown = options.decodedKeeps ? decodeLenientThree(raw) : raw;
       return [options.keeps![i]].flat().every((kept) => shown.includes(kept));
     });
   }
   if (options.absent) {
-    const written = flatten(outputs);
-    const shown = (options.decoded ? decodedThree(written.split(REDACTED).join("")) : written).toLowerCase();
-    details.absent = options.absent.every((text) => !shown.includes(text.toLowerCase()));
+    const items = outputs.map((out) => {
+      const raw = typeof out === "string" ? out : flatten(out);
+      return (options.decoded ? decodeLenientThree(raw.split(REDACTED).join("")) : raw).toLowerCase();
+    });
+    details.absent = options.absent.every((text) => {
+      const needle = text.toLowerCase();
+      return items.every((shown) => !shown.includes(needle));
+    });
   }
   if (options.parses) details.parses = outputs.every(parses);
   if (options.segments) details.segments = outputs.every((out, i) => sameSegments(inputs[i], out, options.base, options.segments === "masked" ? [] : hidden));
   if (options.member) details.member = outputs.length === options.member.length && outputs.every((out, i) => !options.member![i] || maskedMember(inputs[i], out, options.member![i]));
   if (options.echoed) details.echoed = outputs.length === options.echoed.length && outputs.every((out, i) => (out as { echo?: unknown }).echo === options.echoed![i]);
   if (options.matches) details.matches = outputs.length === options.matches.length && outputs.every((out, i) => new RegExp(options.matches![i]).test(textOf(read[i])));
-  if (options.sameCount !== undefined) details.sameCount = outputs.every((out, i) => count(out as string) === count(inputs[i] as string));
+  if (options.sameCount !== undefined) {
+    details.sameCount = outputs.every((out, i) => {
+      const outText = options.shown ? textOf(read[i]) : textOf(out);
+      const inText = options.shown ? textOf(fieldAt(inputs[i], options.shown[i])) : textOf(inputs[i]);
+      return count(outText) === count(inText);
+    });
+  }
+  if (options.targetCheck) {
+    details.targetCheck = texts.length === options.targetCheck.length
+      && texts.every((text, i) => checkTarget(text, options.targetCheck![i]));
+  }
+  if (options.reportShape) {
+    details.reportShape = outputs.every((out) => checkReportShape(out, options.reportShape!));
+  }
+  if (options.lifecycleCheck) {
+    details.lifecycleCheck = outputs.length === options.lifecycleCheck.length && outputs.every((out, i) => {
+      const spec = options.lifecycleCheck![i];
+      const record = out as { threw?: unknown; errorCalls?: unknown };
+      if (spec.threw !== undefined && record.threw !== spec.threw) return false;
+      if (spec.errorCalls !== undefined && record.errorCalls !== spec.errorCalls) return false;
+      return true;
+    });
+  }
   return details;
 }
 
@@ -770,6 +1094,10 @@ function emitter(entry: string, options: ApiFnOptions): (one: unknown, ctx: Cont
 /** One run of a synchronous entry. */
 function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions): DriverRun {
   const names = options.redactHeaders ?? [];
+  if (testCase.entry === "apifn.sourceCheck") {
+    const result = runSourceCheck(input as SourceCheckInput);
+    return { output: result.file, value: result, details: { sourceCheck: result.passed } };
+  }
   if (testCase.entry === "apifn.collect") {
     const echo = [...testCase.hidden, ...(testCase.safe ?? [])].map((spec) => resolveSpan(input, spec).text).join(" ");
     const value = collect(input as Collected, echo, options);
@@ -812,7 +1140,7 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
       });
     }
     // The driver's own flags are not part of the redactor's output.
-    const emitted = outputs.map(({ complete: _complete, verified: _verified, ...out }) => out);
+    const emitted = outputs.map(({ complete: _complete, verified: _verified, errorCalls: _errorCalls, threw: _threw, ...out }) => out);
     return { output: flatten(emitted), value: emitted, details };
   }
   if (testCase.entry === "apifn.registry") {
@@ -840,15 +1168,25 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   const emit = emitter(testCase.entry, options);
   const shared = known.length || options.collected !== undefined ? registryOf(names, known) : undefined;
   if (options.collected !== undefined) shared!.collectResponse({ headers: { "content-type": "application/json" }, body: options.collected });
-  const redact = (one: unknown, index: number): unknown => {
-    const registry = options.registerBatches
+  const rowRegistry = (index: number): CredentialRegistry | undefined => (
+    options.registerBatches
       ? registryFromBatches(names, options.registerBatches[index])
-      : options.registers ? registryOf(names, options.registers[index]) : shared;
-    const rowBase = options.bases ? options.bases[index] : options.base;
+      : options.registers ? registryOf(names, options.registers[index]) : shared
+  );
+  const rowEmitter = (index: number) => (options.bases ? emitter(testCase.entry, { ...options, base: options.bases[index] }) : emit);
+  const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => {
     if (testCase.entry === "apifn.redactText") return redactText(one as string, { redactHeaders: names, registry });
-    const rowEmit = options.bases ? emitter(testCase.entry, { ...options, base: rowBase }) : emit;
-    return rowEmit(one, contextOf({ redactHeaders: names, registry }));
+    return rowEmitter(index)(one, contextOf({ redactHeaders: names, registry }));
   };
+  const redact = (one: unknown, index: number): unknown => redactWith(one, index, rowRegistry(index));
+  const isCapped = (one: unknown, index: number, registry: CredentialRegistry | undefined): boolean => {
+    let unparsed = false;
+    rowEmitter(index)(one, { ...contextOf({ redactHeaders: names, registry }), capture: { found: () => undefined, unparsed: () => void (unparsed = true) } });
+    return unparsed;
+  };
+  const isStructural = (one: unknown, index: number): boolean => (
+    isCapped(one, index, rowRegistry(index)) || JSON.stringify(redactWith(one, index, createCredentialRegistry(names))) !== JSON.stringify(one)
+  );
   // A parsed value is one input, a root array included.
   const rows = testCase.entry === "apifn.redactJsonValue" ? [input] : each<unknown>(input);
   const outputs = rows.map(redact);
@@ -863,9 +1201,21 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     details.provenance = rows.every((one) => fields(one).every(([text, run]) => provenance(text, run, names)));
   }
   if (options.unchanged) details.unchanged = rows.every((one, index) => outputs[index] === one);
+  if (options.suffixCheck) {
+    const { suffix, present } = options.suffixCheck;
+    details.suffixCheck = outputs.every((out, index) => !present[index] || isStructural(rows[index], index) || textOf(out).includes(suffix));
+  }
   if (options.stable) {
-    const check = Array.isArray(options.stable) ? options.stable : rows.map(() => true);
-    details.stable = outputs.every((out, index) => !check[index] || JSON.stringify(redact(out, index)) === JSON.stringify(out));
+    if (options.stable === "uncapped") {
+      details.stable = outputs.every((out, index) => (
+        isStructural(rows[index], index)
+        || isCapped(out, index, rowRegistry(index))
+        || JSON.stringify(redact(out, index)) === JSON.stringify(out)
+      ));
+    } else {
+      const check = Array.isArray(options.stable) ? options.stable : rows.map(() => true);
+      details.stable = outputs.every((out, index) => !check[index] || JSON.stringify(redact(out, index)) === JSON.stringify(out));
+    }
   }
   return { output: flatten(value), value, details };
 }
@@ -1002,7 +1352,7 @@ export const apifnDriver: Driver = {
   mode: "redact",
   entries: [
     "apifn.redactText", "apifn.redactUrl", "apifn.redactBody", "apifn.redactHeaders", "apifn.redactJsonValue",
-    "apifn.collect", "apifn.collectThenScrub", "apifn.registry", "apifn.runCollection",
+    "apifn.collect", "apifn.collectThenScrub", "apifn.registry", "apifn.runCollection", "apifn.sourceCheck",
   ],
   implementation: "@apifn/core 0.4.1 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b with API-80, unreleased) and @apifn/collections 0.0.8 (runner)",
   available: async () => true,

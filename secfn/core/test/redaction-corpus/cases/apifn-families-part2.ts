@@ -1,7 +1,6 @@
 /**
  * The ApiFn redact-families suite, lines 1957 to 3196 (SEC-88, part 2 of 3). One case per source test block (or split
- * by entry/registry), built from each block's own tables. Source-code checks at lines 2197 and 2202 run directly in
- * `apifn.test.ts`.
+ * by entry/registry), built from each block's own tables, including the two source-code checks at lines 2197 and 2202.
  */
 import { fake, type RedactionCase } from "../schema.js";
 import {
@@ -32,19 +31,19 @@ function round15(): RedactionCase[] {
   const urlRows = triggers.flatMap((trigger) => {
     const value = `${left}${trigger}${right}`;
     return urlPositions.flatMap((make) => [value, encode(value)].flatMap((x) => ["?r=a%2fb", ""].map((s) => ({
-      input: make(x, s), reg: value,
+      input: make(x, s), reg: value, hasSuffix: s !== "",
     }))));
   });
   const locRows = triggers.flatMap((trigger) => {
     const value = `${left}${trigger}${right}`;
     return [value, encode(value)].flatMap((x) => ["?r=a%2fb", ""].map((s) => ({
-      input: location(`../${x}/b${s}`), reg: value,
+      input: location(`../${x}/b${s}`), reg: value, hasSuffix: s !== "",
     })));
   });
   const formRows = triggers.flatMap((trigger) => {
     const value = `${left}${trigger}${right}`;
     return [value, encode(value)].flatMap((x) => ["?r=a%2fb", ""].map((s) => ({
-      input: `next=https://o.example.test/p?q=${x}${s}&mode=1`, reg: value,
+      input: `next=https://o.example.test/p?q=${x}${s}&mode=1`, reg: value, hasSuffix: s !== "",
     })));
   });
 
@@ -99,11 +98,11 @@ function round15(): RedactionCase[] {
 
   return [
     row(2007, "ledger-triggers-url", "round 15: a registered value holding any delimiter or transform trigger in URL positions", "apifn.redactUrl",
-      urlRows.map((r) => r.input), [left, right], { options: { registers: urlRows.map((r) => [r.reg]) } }),
+      urlRows.map((r) => r.input), [left, right], { options: { registers: urlRows.map((r) => [r.reg]), suffixCheck: { suffix: "r=a%2fb", present: urlRows.map((r) => r.hasSuffix) }, stable: "uncapped" } }),
     row(2007, "ledger-triggers-location", "round 15: a registered value holding any delimiter or transform trigger in relative Location", "apifn.redactHeaders",
-      locRows.map((r) => r.input), [left, right], { options: { base: HOP15, registers: locRows.map((r) => [r.reg]), segments: true } }),
+      locRows.map((r) => r.input), [left, right], { options: { base: HOP15, registers: locRows.map((r) => [r.reg]), segments: true, suffixCheck: { suffix: "r=a%2fb", present: locRows.map((r) => r.hasSuffix) }, stable: "uncapped" } }),
     row(2007, "ledger-triggers-form", "round 15: a registered value holding any delimiter or transform trigger in form body", "apifn.redactBody",
-      formRows.map((r) => r.input), [left, right], { options: { contentType: FORM, registers: formRows.map((r) => [r.reg]) } }),
+      formRows.map((r) => r.input), [left, right], { options: { contentType: FORM, registers: formRows.map((r) => [r.reg]), suffixCheck: { suffix: "r=a%2fb", present: formRows.map((r) => r.hasSuffix) }, stable: "uncapped" } }),
     row(2030, "dot-segment-url", "round 15: a registered value survives dot-segment resolution (redactUrl)", "apifn.redactUrl",
       dotRows.map(({ dot, s }) => `${H}/${left}${dot}${right}${s}`), [left, right],
       { options: { registers: dotRows.map((r) => [r.reg]), keeps: dotRows.map((r) => r.keep) } }),
@@ -152,6 +151,10 @@ function round15(): RedactionCase[] {
     row(2176, "count-spellings-kept", "round 15: a count's every spelling is compared with the registry (kept)", "apifn.redactBody",
       countKept.map((r) => r.body), [],
       { safe: [V], options: { contentType: JSON_CT, redactHeaders: ["X-Credential-Count"], registers: countKept.map(() => []), parses: true, keeps: countKept.map((r) => [V, '"other": 1']) } }),
+    row(2197, "no-compensator-left", "round 15: source has no compensator left", "apifn.sourceCheck",
+      { file: "apifn/core/src/redact.ts", check: "no-compensator" }, [], { safe: ["apifn/core/src/redact.ts"] }),
+    row(2202, "no-reader-scrub", "round 15: never scrubs in a reader below the entry wrappers, and never re-reads a path's own output", "apifn.sourceCheck",
+      { file: "apifn/core/src/redact.ts", check: "no-reader-scrub" }, [], { safe: ["apifn/core/src/redact.ts"] }),
   ];
 }
 
@@ -461,8 +464,12 @@ function rounds18To20(): RedactionCase[] {
       tagCred.map((r) => r.input), [attrV], { options: { contentType: XML_CT, stable: true, keeps: tagCred.map((r) => r.prefix), absent: [">x<"] } }),
     row(2490, "xml-start-tag-cred-plain", "round 18: a key in any start tag is read (text body)", "apifn.redactBody",
       tagCred.map((r) => r.input), [attrV], { options: { contentType: TEXT_CT, stable: true, keeps: tagCred.map((r) => r.prefix), absent: [">x<"] } }),
-    row(2490, "xml-start-tag-safe", "round 18: non-credential attribute keeps start tag and close tag", "apifn.redactText",
+    row(2490, "xml-start-tag-safe", "round 18: non-credential attribute keeps start tag and close tag (redactText)", "apifn.redactText",
       tagSafe.map((r) => r.input), [], { safe: [attrV], options: { stable: true, expected: tagSafe.map((r) => r.expected!) } }),
+    row(2490, "xml-start-tag-safe-xml", "round 18: non-credential attribute keeps start tag and close tag (xml body)", "apifn.redactBody",
+      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { contentType: XML_CT, stable: true, expected: tagSafe.map((r) => r.expected!) } }),
+    row(2490, "xml-start-tag-safe-plain", "round 18: non-credential attribute keeps start tag and close tag (text body)", "apifn.redactBody",
+      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { contentType: TEXT_CT, stable: true, expected: tagSafe.map((r) => r.expected!) } }),
     row(2551, "decoded-carrier-text", "round 18: every carrier is matched on its percent-decoded view (text)", "apifn.redactText",
       rows18.map((r) => `see ${r.ref}${r.sfx ? "/keep1" : ""} done`), ["hidden", "value"],
       { options: { registers: rows18.map((r) => [r.reg]), absent: ["hidden", "value"], decoded: true, decodedKeeps: true, keeps: rows18.map((r) => r.keepProse), stable: true } }),
@@ -484,7 +491,7 @@ function rounds18To20(): RedactionCase[] {
       { options: { registers: rows18.flatMap((r) => [[r.reg], [r.reg], [r.reg]]), absent: ["hidden", "value"], decoded: true, decodedKeeps: true, keeps: rows18.flatMap((r) => [r.keepStruct, r.keepStruct, r.keepStruct]), stable: true } }),
     row(2551, "decoded-carrier-location", "round 18: every carrier is matched on its percent-decoded view (Location)", "apifn.redactHeaders",
       rows18.map((r) => location(`${r.ref}${r.sfx ? "/keep1" : ""}`)), ["hidden", "value"],
-      { options: { base: "https://e.example.test/a/b/c", registers: rows18.map((r) => [r.reg]), absent: ["hidden", "value"], decoded: true, decodedKeeps: true, keeps: rows18.map((r) => r.keepStruct), stable: true } }),
+      { options: { base: "https://e.example.test/a/b/c", registers: rows18.map((r) => [r.reg]), shown: all(rows18, "location"), sameCount: "/", absent: ["hidden", "value"], decoded: true, decodedKeeps: true, keeps: rows18.map((r) => r.keepStruct), stable: true } }),
     row(2568, "decoded-view-linear", "round 18: decoded-view matching is linear", "apifn.registry",
       (n: number) => ({ add: [vals18[0], "test value two"], texts: ["a%2Db+c%41 ".repeat(n)] }), [],
       { safe: ["a%2Db+c%41 "], work: [20_000, 160_000] }),
@@ -673,26 +680,39 @@ function api71AndRound23(): RedactionCase[] {
     input: `${H}${lead}${path}?ok=3`, expected: `${H}${written23[lead]}${out}?ok=3`,
   })));
 
+  const hop71 = `${H}/a/b`;
+  const targetOf = (r: (typeof refs71)[number], extra: { mustStayRelative?: boolean; allowHostDrop?: boolean } = {}) => ({
+    ref: r.ref,
+    hop: hop71,
+    relative: r.relative,
+    ...(r.safe ? { safeParam: r.safe.split("=") as [string, string] } : {}),
+    ...(r.reg ? { maskedSegment: r.reg } : {}),
+    ...extra,
+  });
+
   return [
     row(2865, "api71-userinfo-url", "API-71 inherited userinfo: absolute and scheme-relative redactUrl rows", "apifn.redactUrl",
       uinfoPassUrl.map(({ r }) => r.ref), [{ text: "x1", exact: true }],
-      { safe: ["ok=1"], options: { bases: uinfoPassUrl.map(({ i }) => baseOf(i.info)), keeps: uinfoPassUrl.map(({ r }) => [r.ref.includes("h2") ? "h2.example.test" : "h.example.test", "ok=1"]), absent: ["test-user", "test-base-pass", "test%3Abase"] } }),
+      { safe: ["ok=1"], options: { bases: uinfoPassUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoPassUrl.map(({ r }) => targetOf(r)), absent: ["test-user", "test-base-pass", "test%3Abase"] } }),
     row(2865, "api71-userinfo-headers", "API-71 inherited userinfo: Location and Content-Location rows", "apifn.redactHeaders",
       uinfoPassHeader.map(({ r, h }) => ({ [h]: r.ref })), [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoPassHeader.map(({ i }) => baseOf(i.info)), keeps: uinfoPassHeader.map(({ r }) => r.safe ?? ""), absent: ["test-user", "test-base-pass", "test%3Abase", echoed71] } }),
+      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoPassHeader.map(({ i }) => baseOf(i.info)), shown: uinfoPassHeader.map(({ h }) => h), targetCheck: uinfoPassHeader.map(({ r }) => targetOf(r, { mustStayRelative: true })), absent: ["test-user", "test-base-pass", "test%3Abase", echoed71] } }),
     row(2865, "api71-userinfo-collect", "API-71 inherited userinfo: collectResponse then scrub (non-percent-encoded)", "apifn.collectThenScrub",
       uinfoPassCollect.map(({ r, i }): Exchange => ({
         response: { url: baseOf(i.info), headers: { location: r.ref } },
-        echo: r.reg ? echoOf(r.reg) : undefined,
+        scrubUrl: { ref: r.ref, base: baseOf(i.info) },
       })), [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { absent: ["test-user", "test-base-pass", echoed71], keeps: uinfoPassCollect.map(({ r }) => r.safe ?? "") } }),
+      { register: [echoed71], safe: ["ok=1"], options: { shown: all(uinfoPassCollect, "scrubbedUrl"), targetCheck: uinfoPassCollect.map(({ r }) => targetOf(r)), absent: ["test-user", "test-base-pass", echoed71] } }),
     row(2868, "api71-userinfo-todo-url", "API-71 inherited userinfo: relative redactUrl rows keep every non-API-71 clause", "apifn.redactUrl",
       uinfoTodoUrl.map(({ r }) => r.ref), [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoTodoUrl.map(({ i }) => baseOf(i.info)), keeps: uinfoTodoUrl.map(({ r }) => [r.safe ?? "", "h.example.test"]) } }),
+      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoTodoUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoTodoUrl.map(({ r }) => targetOf(r)) } }),
     row(2868, "api71-userinfo-todo-collect", "API-71 inherited userinfo: percent-encoded collectResponse keeps every non-API-71 clause", "apifn.collectThenScrub",
-      uinfoTodoCollect.map(({ r, i }): Exchange => ({ response: { url: baseOf(i.info), headers: { location: r.ref } } })),
+      uinfoTodoCollect.map(({ r, i }): Exchange => ({
+        response: { url: baseOf(i.info), headers: { location: r.ref } },
+        scrubUrl: { ref: r.ref, base: baseOf(i.info) },
+      })),
       [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { absent: ["test-user%40x", "test%3Abase", "test-user@x", "test:base", echoed71], keeps: uinfoTodoCollect.map(({ r }) => r.safe ?? "") } }),
+      { register: [echoed71], safe: ["ok=1"], options: { shown: all(uinfoTodoCollect, "scrubbedUrl"), targetCheck: uinfoTodoCollect.map(({ r }) => targetOf(r, { allowHostDrop: true })), absent: ["test-user%40x", "test%3Abase", "test-user@x", "test:base", echoed71] } }),
     row(2920, "api71-xml-quoted-text", "API-71 XML start-tag quoting: passing redactText rows", "apifn.redactText",
       xmlPass("text").map((r) => r.input), [xmlV], { safe: ["</password>", " tail"], options: { stable: true, keeps: all(xmlPass("text"), ["</password>", " tail"]) } }),
     row(2920, "api71-xml-quoted-plain", "API-71 XML start-tag quoting: passing text/plain body rows", "apifn.redactBody",
@@ -705,8 +725,12 @@ function api71AndRound23(): RedactionCase[] {
       xmlTodoHides("plain").map((r) => r.input), [xmlV], { safe: [" tail"], options: { contentType: TEXT_CT, keeps: all(xmlTodoHides("plain"), " tail") } }),
     row(2923, "api71-xml-todo-xml", "API-71 XML start-tag quoting: todo xml rows hiding V", "apifn.redactBody",
       xmlTodoHides("xml").map((r) => r.input), [xmlV], { safe: [" tail"], options: { contentType: XML_CT, keeps: all(xmlTodoHides("xml"), " tail") } }),
-    row(2923, "api71-xml-todo-unquoted-secret", "API-71 XML start-tag quoting: unquoted client_secret keeps close tag and tail", "apifn.redactText",
+    row(2923, "api71-xml-todo-unquoted-secret", "API-71 XML start-tag quoting: unquoted client_secret redactText (API-71 known gap: dev emits V; close tag and tail kept)", "apifn.redactText",
       xmlTodoEmits("text").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { keeps: all(xmlTodoEmits("text"), ["</password>", " tail"]) } }),
+    row(2923, "api71-xml-todo-unquoted-secret-plain", "API-71 XML start-tag quoting: unquoted client_secret text/plain (API-71 known gap: dev emits V; close tag and tail kept)", "apifn.redactBody",
+      xmlTodoEmits("plain").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { contentType: TEXT_CT, keeps: all(xmlTodoEmits("plain"), ["</password>", " tail"]) } }),
+    row(2923, "api71-xml-todo-unquoted-secret-xml", "API-71 XML start-tag quoting: unquoted client_secret xml (API-71 known gap: dev emits V; close tag and tail kept)", "apifn.redactBody",
+      xmlTodoEmits("xml").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { contentType: XML_CT, keeps: all(xmlTodoEmits("xml"), ["</password>", " tail"]) } }),
     row(2981, "api71-shared-static", "API-71 structured JSON capture: static shared container", "apifn.collectThenScrub",
       { build: () => sharedCombos.map(({ pair, sharing, carrier }) => buildShared(pair, sharing, "static", carrier)) }, [sharedV],
       { safe: ["safe sibling"], options: { complete: true, echoed: all(sharedCombos, `echo ${MARK}`), keeps: all(sharedCombos, "safe sibling"), verified: true } }),

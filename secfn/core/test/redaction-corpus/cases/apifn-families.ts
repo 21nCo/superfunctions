@@ -30,6 +30,8 @@ export interface Extra {
   workReference?: () => unknown;
   /** Minimum denominator in ms for timing-based work checks (default 0.05; source uses 1 for rounds 16-17). */
   workMinBaseMs?: number;
+  /** Expected detail overrides (e.g. `{ frozenExpected: false }` when dev intentionally diverges from a frozen expectation). */
+  expectOverrides?: Record<string, unknown>;
 }
 
 /** A work block's rows at any size: the driver checks scaling across both sizes (`details.linear`). */
@@ -45,8 +47,9 @@ export interface Work {
 export const workInputs = new Map<string, Work>();
 
 const CHECK_KEYS = [
-  "expected", "keeps", "absent", "unchanged", "stable", "parses", "segments", "sameCount", "member",
+  "expected", "frozenExpected", "keeps", "absent", "unchanged", "stable", "parses", "segments", "sameCount", "member",
   "complete", "parity", "echoed", "matches", "withheld", "levels", "finalUrlThrows", "eitherCompleteOrEchoed", "verified",
+  "targetCheck", "suffixCheck", "reportShape", "lifecycleCheck",
 ] as const;
 
 export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
@@ -57,6 +60,7 @@ export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
       options: { provenance: false, ...extra.options },
     };
     const checks: string[] = CHECK_KEYS.filter((key) => extra.options?.[key] !== undefined);
+    if (entry === "apifn.sourceCheck") checks.push("sourceCheck");
     if (extra.work) {
       workInputs.set(id, {
         sizes: extra.work, at: input as Work["at"], only: extra.times,
@@ -65,10 +69,13 @@ export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
       checks.push("linear");
     }
     const [small] = extra.work ?? [];
+    const expect = checks.length || extra.expectOverrides
+      ? { ...Object.fromEntries(checks.map((key) => [key, true])), ...extra.expectOverrides }
+      : undefined;
     return {
       id, origin: { ...origin, test }, status: "intended", product: "apifn",
       entry, context, input: small === undefined ? input : { build: () => (input as Work["at"])(small) }, hidden, safe: extra.safe ?? [],
-      ...(checks.length ? { expect: Object.fromEntries(checks.map((key) => [key, true])) } : {}),
+      ...(expect ? { expect } : {}),
     };
   };
 }
@@ -96,13 +103,16 @@ export const GET = `${H}/`;
 /** A URL at each report position, as an exchange to collect and then scrub, with a later echo of `value`. */
 export type Exchange = {
   url?: string;
+  status?: string;
   request?: Record<string, unknown>;
   response?: Record<string, unknown>;
   diagnostics?: unknown[];
   named?: Array<Record<string, unknown>>;
   reportMeta?: Record<string, unknown>;
-  results?: Exchange[];
+  results?: unknown;
   runs?: Array<Record<string, unknown>>;
+  events?: Array<Record<string, unknown>>;
+  scrubUrl?: { ref: string; base: string };
   siblingError?: string;
   echo?: string;
   emit?: string;
