@@ -9745,7 +9745,7 @@ After the migration is applied, record schema version 3 for the namespace if the
 
 #### Using a different store for new uploads
 
-Do not point an existing policy at another store or bucket. To store new uploads elsewhere, add a policy with a new name and use it for those uploads. Keep the old policy and its storage and artifact targets configured as long as it has files, artifacts, or unfinished uploads.
+Do not point an existing policy at another store or bucket. To store new uploads elsewhere, add a policy with a new name and use it for those uploads. Keep the old policy and its storage and artifact targets configured while it has files, artifacts, or uploads still in progress or awaiting cleanup.
 
 Older file versions without a recorded target, staged proxy upload parts, and older artifacts without a recorded target follow the policy's current targets. FileFn has no tool to move a policy's existing files, artifacts, or unfinished uploads to another store.
 
