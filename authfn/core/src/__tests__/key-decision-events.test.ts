@@ -452,9 +452,11 @@ describe('the option', () => {
   it.each(['the function', 'the gateway'])('runs no code of the host to find the stage: %s', async (caller) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const asked = vi.fn();
+    // Longer than the time of the step, and of the gateway's whole check.
+    const ask = (name: PropertyKey) => { if (name === WITHIN_LIMIT) { asked(); vi.advanceTimersByTime(6_000); } };
     const { config, root, key, events } = await open(false, () => new Proxy({ code: 'admitted' }, {
-      // Longer than the time of the step, and of the gateway's whole check.
-      has: (_target, name) => { if (name === WITHIN_LIMIT) { asked(); vi.advanceTimersByTime(6_000); } return false; }
+      has: (_target, name) => { ask(name); return false; },
+      getOwnPropertyDescriptor: (target, name) => { ask(name); return Reflect.getOwnPropertyDescriptor(target, name); }
     }));
     const request = new Request('https://account.example.com/work', { headers: { authorization: `Bearer ${key.secret}` } });
     await (caller === 'the function'
