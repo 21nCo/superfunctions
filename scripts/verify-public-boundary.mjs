@@ -7,9 +7,10 @@
 //   workspace-package  every root workspace package has a name, the name belongs to exactly one workspace, and its
 //                      directory lies under a listed top-level directory. A tracked submodule at a workspace match
 //                      or an ancestor of one fails; a tracked symlink there passes only when it points to a file, or
-//                      to an in-repository directory whose tracked subtree has no package.json that is a workspace
+//                      to an in-repository directory whose tracked subtree has no manifest that is a workspace
 //                      match through the link and no tracked symlink or submodule at all (nothing is followed
-//                      recursively), so npm cannot read a package this check does not inventory.
+//                      recursively), so the package manager cannot read a package this check does not inventory.
+//                      Matched pnpm workspaces must use package.json, which the ownership and dependency checks read.
 //   fn-dependency      no source file imports, and no package.json depends on (including npm aliases in
 //                      dependency fields and overrides), a `*fn` package (`@<name>fn/<pkg>` or bare `<name>fn`) that
 //                      is neither a public workspace package nor pinned in scripts/public-boundary.allow.json.
@@ -216,13 +217,17 @@ export function reachesWorkspace(pattern, directory) {
   return segments.length <= patternSegments.length && segments.every((segment, index) => segmentPattern(patternSegments[index]).test(segment));
 }
 
+function isWorkspaceDirectory(patterns, directory) {
+  return !directory.split("/").includes("node_modules") &&
+    patterns.some((pattern) => matchesWorkspace(pattern, directory));
+}
+
 /** Workspace package directories: directories of tracked package.json files (outside node_modules) a pattern matches. */
 export function workspaceDirectories(patterns, files) {
   return files
     .filter((file) => file.endsWith("/package.json"))
     .map((file) => file.slice(0, -"/package.json".length))
-    .filter((directory) => !directory.split("/").includes("node_modules"))
-    .filter((directory) => patterns.some((pattern) => matchesWorkspace(pattern, directory)))
+    .filter((directory) => isWorkspaceDirectory(patterns, directory))
     .sort(compareStrings);
 }
 
@@ -1127,10 +1132,16 @@ function publicReleaseFindings(owners, releases, python) {
  * Workspace packages and their findings. Returns the names of public workspace packages: named, unique and under a
  * listed top-level directory.
  */
-function workspaceFindings(publicManifest, { directories, linked, patterns, files, root, modes, resolve, readJson }) {
+function workspaceFindings(publicManifest, { directories, linked, patterns, files, root, modes, resolve, readJson, pnpm }) {
   const findings = [];
+  const alternateManifests = pnpm ? ["package.json5", "package.yaml"] : [];
+  for (const file of files) {
+    if (alternateManifests.includes(path.posix.basename(file)) && isWorkspaceDirectory(patterns, path.posix.dirname(file))) {
+      findings.push(finding(file, RULES.workspacePackage, "use package.json so the workspace name and dependencies can be checked"));
+    }
+  }
   for (const entry of linked) {
-    const message = linkedWorkspaceProblem({ entry, patterns, files, root, modes });
+    const message = linkedWorkspaceProblem({ entry, patterns, files, root, modes, alternateManifests });
     if (message) findings.push(finding(entry, RULES.workspacePackage, message));
   }
   const byName = new Map();
@@ -1174,12 +1185,12 @@ function workspaceFindings(publicManifest, { directories, linked, patterns, file
  * matters when it is a workspace match or an ancestor of one, since npm expands patterns through links. Closed rule,
  * with nothing followed recursively: a submodule there always fails (its packages are not tracked in this tree). A
  * symlink there passes only when it points to a file, or to a directory inside the repository whose tracked subtree
- * holds no package.json that is a workspace match through the link's path (that package would be read under a path
+ * holds no manifest that is a workspace match through the link's path (that package would be read under a path
  * this check does not inventory) and no tracked symlink or submodule at all (npm could follow it further). Anything
- * else (a dangling link, a link leaving the repository, a matching package.json, any nested link) fails, naming the
+ * else (a dangling link, a link leaving the repository, a matching manifest, any nested link) fails, naming the
  * nested link when there is one.
  */
-function linkedWorkspaceProblem({ entry, patterns, files, root, modes }) {
+function linkedWorkspaceProblem({ entry, patterns, files, root, modes, alternateManifests }) {
   const reached = patterns.filter((pattern) => reachesWorkspace(pattern, entry));
   if (reached.length === 0) return null;
   const via = `workspace pattern${reached.length > 1 ? "s" : ""} ${reached.map((pattern) => JSON.stringify(pattern)).join(", ")}`;
@@ -1206,11 +1217,12 @@ function linkedWorkspaceProblem({ entry, patterns, files, root, modes }) {
       const kind = mode === GITLINK ? "submodule (gitlink)" : "symlink";
       return `${link}, whose target holds the tracked ${kind} ${file}, which npm could follow where it expands ${via}; a linked workspace directory may not hold links`;
     }
-    if (path.posix.basename(file) !== "package.json") continue;
+    const basename = path.posix.basename(file);
+    if (basename !== "package.json" && !alternateManifests.includes(basename)) continue;
     const directory = path.posix.dirname(`${entry}/${file.slice(prefix.length)}`);
-    if (directory.split("/").includes("node_modules")) continue;
-    if (reached.some((pattern) => matchesWorkspace(pattern, directory))) {
-      return `${link}; npm reads workspace ${JSON.stringify(directory)} through it from ${file}, so that package is not checked at the path npm uses`;
+    if (isWorkspaceDirectory(reached, directory)) {
+      const manager = basename === "package.json" ? "npm" : "pnpm";
+      return `${link}; ${manager} reads workspace ${JSON.stringify(directory)} through it from ${file}, so that package is not checked at the path ${manager} uses`;
     }
   }
   return null;
@@ -1386,8 +1398,9 @@ export async function verifyPublicBoundary({ root = REPO_ROOT } = {}) {
   const allowed = readAllowFile(root);
   const manifest = readJson("package.json");
   const npmPatterns = workspacePatterns(manifest);
+  const pnpm = manifest.packageManager?.startsWith("pnpm@") || modes.has("pnpm-workspace.yaml");
   let patterns = npmPatterns;
-  if (manifest.packageManager?.startsWith("pnpm@") || modes.has("pnpm-workspace.yaml")) {
+  if (pnpm) {
     const content = resolve("pnpm-workspace.yaml");
     if (!content?.absolute || content.problem) throw new BoundaryError("pnpm-workspace.yaml must be tracked and readable");
     patterns = workspacePatterns({ workspaces: readWorkspaceConfig(content.absolute).packages });
@@ -1405,6 +1418,7 @@ export async function verifyPublicBoundary({ root = REPO_ROOT } = {}) {
     modes,
     resolve,
     readJson,
+    pnpm,
   });
   const pyprojects = files.filter((file) => path.posix.basename(file) === "pyproject.toml");
   const unreadablePython = pyprojects

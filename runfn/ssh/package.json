@@ -15,7 +15,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild src/host.mts --bundle --platform=node --format=esm --target=node20 --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/host-agent.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "pretest": "pnpm run build",
+    "pretest": "npm run build",
     "test": "node --test --test-timeout=45000 test/*.test.mjs"
   },
   "dependencies": {

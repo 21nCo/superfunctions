@@ -1,7 +1,7 @@
 // Run after building core and shared admin. Optional NODE18/NODE20 executable paths.
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -13,7 +13,8 @@ function run(command, args, cwd = temporary) {
 // Run npm's own CLI through Node when started by npm (npm_execpath), so no
 // shell is needed; on Windows the npm.cmd shim cannot be executed directly.
 function npmInvocation(args) {
-  if (process.env.npm_execpath) return [process.execPath, [process.env.npm_execpath, ...args]];
+  const npmCli = process.env.npm_execpath;
+  if (npmCli && basename(npmCli) === 'npm-cli.js') return [process.execPath, [npmCli, ...args]];
   if (process.platform === 'win32') {
     throw new Error('On Windows, run this script through npm (for example `npm exec -- node scripts/packed-runtime-acceptance.mjs`).');
   }

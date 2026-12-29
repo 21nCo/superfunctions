@@ -184,25 +184,25 @@ importers:
   .:
     devDependencies:
       '@apifn/collections':
-        specifier: 0.0.9
+        specifier: workspace:*
         version: link:apifn/collections
       '@billfn/provider-apple':
-        specifier: 0.11.3
+        specifier: workspace:*
         version: link:billfn/provider-apple
       '@billfn/provider-dodo':
-        specifier: 0.10.2
+        specifier: workspace:*
         version: link:billfn/provider-dodo
       '@cloudflare/vitest-pool-workers':
         specifier: ^0.10.4
         version: 0.10.8(@cloudflare/workers-types@4.20251120.0)(@vitest/runner@3.2.7)(@vitest/snapshot@3.2.7)(vitest@3.2.4)
       '@datafn/server':
-        specifier: 0.12.0
+        specifier: workspace:*
         version: link:datafn/server
       '@datafn/swift-bridge':
-        specifier: 0.1.5
+        specifier: workspace:*
         version: link:datafn/swift-bridge
       '@devfn/processes':
-        specifier: 0.1.5
+        specifier: workspace:*
         version: link:devfn/processes
       '@docsfn/core':
         specifier: 0.0.9
@@ -217,61 +217,61 @@ importers:
         specifier: 0.0.6
         version: 0.0.6(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))
       '@mcpfn/auth':
-        specifier: 0.2.0
+        specifier: workspace:*
         version: link:mcpfn/auth
       '@mcpfn/client':
-        specifier: 0.1.4
+        specifier: workspace:*
         version: link:mcpfn/client
       '@mcpfn/core':
-        specifier: 0.4.1
+        specifier: workspace:*
         version: link:mcpfn/core
       '@mcpfn/testing':
-        specifier: 0.1.0
+        specifier: workspace:*
         version: link:mcpfn/testing
       '@mdfn/dom':
-        specifier: 0.1.3
+        specifier: workspace:*
         version: link:mdfn/dom
       '@mdfn/extensions':
-        specifier: 0.1.3
+        specifier: workspace:*
         version: link:mdfn/extensions
       '@mdfn/facade':
-        specifier: 0.1.3
+        specifier: workspace:*
         version: link:mdfn/facade
       '@mdfn/react':
-        specifier: 0.1.3
+        specifier: workspace:*
         version: link:mdfn/react
       '@mdfn/solid':
-        specifier: 0.1.3
+        specifier: workspace:*
         version: link:mdfn/solid
       '@mdfn/svelte':
-        specifier: 0.1.3
+        specifier: workspace:*
         version: link:mdfn/svelte
       '@memoryfn/core':
-        specifier: 0.0.9
+        specifier: workspace:*
         version: link:memoryfn/typescript
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(@cfworker/json-schema@4.1.6)(supports-color@10.2.2)(zod@3.25.76)
       '@probefn/browser-runner':
-        specifier: 0.0.0
+        specifier: workspace:*
         version: link:probefn/packages/browser-runner
       '@probefn/core':
-        specifier: 0.0.0
+        specifier: workspace:*
         version: link:probefn/packages/core
       '@probefn/dev-server':
-        specifier: 0.0.0
+        specifier: workspace:*
         version: link:probefn/packages/dev-server
       '@probefn/mcp-server':
-        specifier: 0.0.0
+        specifier: workspace:*
         version: link:probefn/packages/mcp-server
       '@superfunctions/db':
-        specifier: 0.6.0
+        specifier: workspace:*
         version: link:packages/db
       '@superfunctions/evidence':
         specifier: '*'
         version: link:packages/evidence
       '@superfunctions/middleware':
-        specifier: 0.4.1
+        specifier: workspace:*
         version: link:packages/middleware
       '@sveltejs/kit':
         specifier: 2.70.4
@@ -283,22 +283,22 @@ importers:
         specifier: ^20.0.0
         version: 20.19.43
       '@uifn/components-svelte':
-        specifier: 0.0.49
+        specifier: workspace:*
         version: link:uifn/components-svelte
       '@uifn/react':
-        specifier: 0.0.50
+        specifier: workspace:*
         version: link:uifn/react
       '@uifn/solid':
-        specifier: 0.0.48
+        specifier: workspace:*
         version: link:uifn/solid
       '@uifn/svelte':
-        specifier: 0.0.50
+        specifier: workspace:*
         version: link:uifn/svelte
       '@uifn/theme':
-        specifier: 0.0.16
+        specifier: workspace:*
         version: link:uifn/theme
       '@uifn/tokens':
-        specifier: 0.0.8
+        specifier: workspace:*
         version: link:uifn/tokens
       '@vitest/expect':
         specifier: 3.2.4
@@ -6050,6 +6050,9 @@ importers:
       kysely:
         specifier: 0.28.17
         version: 0.28.17
+      mysql2:
+        specifier: 3.27.0
+        version: 3.27.0(@types/node@22.19.1)
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -35412,7 +35415,6 @@ snapshots:
       long: 5.3.2
       lru.min: 1.1.5
       sql-escaper: 1.10.5
-    optional: true
 
   mysql2@3.27.0(@types/node@22.19.15):
     dependencies:
