@@ -61,8 +61,8 @@ async function hostFixture(t) {
     await mkdir(join(root, "records"), { recursive: true, mode: 0o700 });
     const run = join(root, id, "run");
     const source = join(root, id, "src");
-    await mkdir(source, { recursive: true });
-    await mkdir(run);
+    await mkdir(source, { recursive: true, mode: 0o700 });
+    await mkdir(run, { mode: 0o700 });
     await writeFile(join(root, "records", id + ".json"), JSON.stringify({
       id, request: {}, expiresAt: Date.now() + 120_000, port: 8080, state: "active", ...timing,
     }));
