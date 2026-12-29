@@ -298,7 +298,11 @@ async function removeDirectory(path: string | Buffer, parents: { path: string | 
           const entry = Buffer.isBuffer(folder.path) ? Buffer.concat([directory, Buffer.from("/"), folder.path]) : folder.path;
           const fd = openSync(entry, linuxPathOnly | constants.O_NOFOLLOW);
           handles.push(fd);
-          if (!sameCleanupDirectory(fstatSync(fd), folder.info) || !sameCleanupDirectory(lstatSync(entry), folder.info)) {
+          const opened = fstatSync(fd);
+          const named = lstatSync(entry);
+          if (!sameCleanupDirectory(opened, folder.info) || !sameCleanupDirectory(named, folder.info)) {
+            if (folder !== parents[0] && opened.dev === folder.info.dev && opened.uid === folder.info.uid &&
+              sameCleanupDirectory(named, opened)) throw new RunFnError("STOP_FAILED");
             throw directoryChanged("STOP_FAILED");
           }
           directory = process.platform === "linux" ? Buffer.from(`/proc/self/fd/${fd}`) : Buffer.isBuffer(entry) ? entry : Buffer.from(entry);
@@ -315,7 +319,10 @@ async function removeDirectory(path: string | Buffer, parents: { path: string | 
       const info = await inPlace(async (_path, directory) => {
         const entry = Buffer.concat([directory, Buffer.from("/"), child.name]);
         const info = lstatSync(entry, { throwIfNoEntry: false });
-        if (info && child.isDirectory() !== info.isDirectory()) throw directoryChanged("STOP_FAILED");
+        if (info && child.isDirectory() !== info.isDirectory()) {
+          if (info.isDirectory() && info.dev === expected.dev && info.uid === expected.uid) throw new RunFnError("STOP_FAILED");
+          throw directoryChanged("STOP_FAILED");
+        }
         if (info?.isDirectory()) return confirmCleanupDirectory(entry, info);
         await unlink(entry);
       });

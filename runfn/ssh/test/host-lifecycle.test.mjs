@@ -371,6 +371,34 @@ test("SSH stop removes a deep tree under a low file descriptor limit", { skip: p
   await assert.rejects(stat(source), { code: "ENOENT" });
 });
 
+test("SSH stop retries cleanup of a replacement folder inside the allocation", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, fakeSystemctl, fixture, request } = await hostFixture(t);
+  await fakeSystemctl("exit 0");
+  const { id, source } = await activeAllocation("test-replacement-folder", { unitStopped: true });
+  const entry = join(source, "test-entry");
+  const saved = join(fixture, "saved");
+  await writeFile(entry, "test saved file");
+  const hook = `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const readdir = fs.readdir;
+    fs.readdir = async (...args) => {
+      const entries = await readdir(...args);
+      if (entries.some(entry => entry.name?.toString() === "test-entry")) {
+        await fs.rename(${JSON.stringify(entry)}, ${JSON.stringify(saved)});
+        await fs.mkdir(${JSON.stringify(entry)});
+      }
+      return entries;
+    };
+    syncBuiltinESMExports();`;
+  const first = await request("stop", { id }, [], { NODE_OPTIONS: "--import data:text/javascript," + encodeURIComponent(hook) });
+  assert.deepEqual(first, { ok: false, code: "STOP_FAILED", mayHaveRun: false });
+  assert.ok((await stat(entry)).isDirectory());
+  assert.deepEqual(await request("stop", { id }), { ok: true });
+  await assert.rejects(stat(source), { code: "ENOENT" });
+  assert.equal(await readFile(saved, "utf8"), "test saved file");
+});
+
 test("SSH generates an allocation supervisor with uncapped restart attempts like the expiry unit", async (t) => {
   const { activeAllocation, fixture, request } = await hostFixture(t);
   await activeAllocation("test-existing-unit");
