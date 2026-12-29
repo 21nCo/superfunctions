@@ -36,7 +36,7 @@ await registry.validateScopes({
 console.log(github.authorizationUrl); // https://github.com/login/oauth/authorize
 ```
 
-Call this check before asking the provider for scopes. With the provider, callback URI and subject prepared as in the [OAuth flow example](/docs/packages/auth/oauth-flow), call `await flow.start({ ...startInput, scopes })` with the same scope list you validated. Passing the list explicitly prevents the provider descriptor's defaults from adding unchecked scopes. The provider and user still determine the scopes that are granted.
+Call this check before asking the provider for scopes. With the provider, callback URI and subject prepared as in the [OAuth flow example](/docs/packages/auth/oauth-flow), call `await flow.start({ ...startInput, scopes })` with the same nonempty scope list you validated. An empty or omitted scope list falls back to the provider descriptor's defaults. If your policy selects no scopes, stop before starting the connection. To request the defaults, validate them explicitly first and pass the same nonempty list. The provider and user still determine the scopes that are granted.
 
 ## Main API
 
