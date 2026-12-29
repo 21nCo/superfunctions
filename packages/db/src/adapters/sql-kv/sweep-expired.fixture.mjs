@@ -46,9 +46,15 @@ export function registerSqliteSweepTests(test, open, {
       try {
         if (encoding) db.exec(`PRAGMA encoding = '${encoding}'`);
         db.exec(SQL_ATOMIC_KV_DDL.sqlite);
-        const all = (sql, params) => db.prepare(sql).all(
-          Object.fromEntries(params.map((value, index) => [index + 1, value])),
-        );
+        const all = (sql, params) => {
+          const statement = db.prepare(sql);
+          const bindings = Object.fromEntries(params.map((value, index) => [index + 1, value]));
+          if (statement.reader === false) {
+            statement.run(bindings);
+            return [];
+          }
+          return statement.all(bindings);
+        };
         const query = async (sql, params) => all(sql, params);
         await run({ db, all, query, store: createSqlAtomicKVStore({ dialect: 'sqlite', query }) });
       } finally {
@@ -102,7 +108,8 @@ export function registerSqliteSweepTests(test, open, {
         if (params.length === 0) return all(sql, params);
         const plan = all('EXPLAIN QUERY PLAN ' + sql, params).map((row) => row.detail).join('\n');
         console.log(plan);
-        assert.match(plan, /SEARCH sf_kv USING COVERING INDEX sf_kv_sweep_idx \(key>\? AND key<\?\)/);
+        assert.match(plan, /SEARCH sf_kv USING (?:COVERING )?INDEX \S+ \(key>\? AND key<\?\)/);
+        assert.match(plan, /SEARCH sf_kv USING COVERING INDEX sf_kv_sweep_idx \(key=\? AND expires_at<\?\)/);
         return all(sql, params);
       },
     });
