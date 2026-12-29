@@ -686,23 +686,27 @@ export async function completeResetPassword(
 
   const savePassword = updatePassword;
   if (user.emailVerifiedAt && supportsTransactions(config)) {
+    const { configurableIsolation, isolation } = config.database.capabilities.transactions;
+    // Each statement has to see what others committed before it, whatever the database's default is.
+    const options = configurableIsolation && isolation?.includes('read_committed') ? { isolationLevel: 'read_committed' as const } : undefined;
     let started = false;
     try {
       await config.database.transaction(async (trx) => {
         started = true;
         const step = { ...config, database: trx as unknown as AuthFnRuntimeConfig['database'] };
         credentialConfig.database = step.database;
-        // The first statement is a write, to the row of the code just used. The row keeps every value.
+        // The first statement is a write, to the row of the code just used. The row keeps every value,
+        // and the code stays used even when a lagging replica answered the read of its row.
         await step.database.updateMany({
           model: 'otp_challenges',
           where: [{ field: 'id', operator: 'eq', value: challenge.challenge.id }],
-          data: { id: challenge.challenge.id },
+          data: { consumedAt: challenge.challenge.consumedAt ?? resolveNow(runtimeOptions) },
           namespace: namespace(config)
         });
         await savePassword();
         await removePendingTwoFactorChallenges(step, user.id);
         await endSessionsForUser(step, user.id);
-      });
+      }, options);
       return { passwordUpdated: true };
     } catch (error) {
       // Some drivers refuse transactions that their adapter says it supports.

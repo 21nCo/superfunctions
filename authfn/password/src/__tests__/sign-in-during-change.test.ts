@@ -14,7 +14,7 @@ import {
 /**
  * Runs on real databases, because the order depends on their row locks:
  *
- *   AUTHFN_TEST_POSTGRES_URL  an empty PostgreSQL database
+ *   AUTHFN_TEST_POSTGRES_URL  an empty PostgreSQL database, with a user that may create roles
  *   AUTHFN_TEST_MYSQL_URL     an empty MySQL database, with a user that may read performance_schema.data_lock_waits
  *   AUTHFN_TEST_MYSQL_MODULE  the absolute path of an installed `mysql2` package
  *
@@ -40,8 +40,11 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
     let db: any;
     let sql: any;
     const tables: string[] = [];
+    let schemas: ReturnType<ReturnType<typeof authfn>['getSchema']>['schemas'];
     const hooks: DatabaseHooks = {};
     let database: TestDatabase;
+    /** PostgreSQL only: runs on connections with these settings, such as `-c role=name`. */
+    let withSettings: (options: string, run: (database: TestDatabase) => Promise<void>) => Promise<void>;
 
     const execute = (text: string) => sql.raw(text).execute(db);
     const quote = (name: string) => dialect === 'mysql' ? `\`${name}\`` : `"${name}"`;
@@ -54,17 +57,27 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
       sql = kysely.sql;
       if (dialect === 'postgres') {
         const { default: pg } = await import('pg');
-        db = new kysely.Kysely({ dialect: new kysely.PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 6 }) }) });
+        const connect = (options?: string) =>
+          new kysely.Kysely<any>({ dialect: new kysely.PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 6, options }) }) });
+        db = connect();
+        withSettings = async (options, run) => {
+          const connection = connect(options);
+          try {
+            await run(adapterFor(connection));
+          } finally {
+            await connection.destroy();
+          }
+        };
       } else {
         const mysql = await import(/* @vite-ignore */ `${process.env.AUTHFN_TEST_MYSQL_MODULE}/index.js`);
         const pool = (mysql.default ?? mysql).createPool({ uri: url, connectionLimit: 6, timezone: 'Z' });
         db = new kysely.Kysely({ dialect: new kysely.MysqlDialect({ pool }) });
       }
-      const { schemas } = authfn({
+      ({ schemas } = authfn({
         namespace: 'authfn',
         // The email codes of a password reset have a table of their own.
         plugins: authFnPlugins(authFnPasswordPlugin(), await loadTwoFactorPlugin(), await loadEmailOtpPlugin())
-      }).getSchema();
+      }).getSchema());
       for (const { modelName, fields, indexes = [] } of schemas) {
         const indexed = new Set(['id', ...indexes.flatMap((index) => index.fields)]);
         const columns = Object.entries(fields).map(([name, { type }]) =>
@@ -75,8 +88,8 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
           await execute(`create ${unique ? 'unique ' : ''}index ${modelName}_${position} on ${quote(modelName)} (${on.map(quote).join(', ')})`);
         }
       }
-      database = hookDatabase(kyselyAdapter({
-        db,
+      const adapterFor = (connection: typeof db) => hookDatabase(kyselyAdapter({
+        db: connection,
         dialect,
         schema: Object.fromEntries(tables.map((name) => [name, name])),
         // Kysely sends values to the driver as they are, so JSON is stored as text.
@@ -85,7 +98,8 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
           fields: Object.fromEntries(Object.entries(table.fields).map(([name, field]) =>
             [name, field.type === 'json' ? { ...field, jsonStorageType: 'json-text' as const } : field]))
         }))
-      }), hooks) as never;
+      }), hooks) as unknown as TestDatabase;
+      database = adapterFor(db);
     });
     beforeEach(async () => {
       delete hooks.before;
@@ -279,6 +293,27 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
         hooks.before = refuseTransactions;
         expect((await account.reset()).status).toBe(200);
         await expectResetDone(account);
+      });
+
+      it.runIf(dialect === 'postgres')('works for a database user who may not change the id of a code', async () => {
+        const role = 'authfn_test_limited';
+        await execute(`create role ${role}`);
+        try {
+          await execute(`grant usage on schema public to ${role}`);
+          await execute(`grant select, insert, update, delete on all tables in schema public to ${role}`);
+          await execute(`revoke update on otp_challenges from ${role}`);
+          const { fields } = schemas.find(({ modelName }) => modelName === 'otp_challenges')!;
+          await execute(`grant update (${Object.keys(fields).filter((name) => name !== 'id').map(quote).join(', ')}) on otp_challenges to ${role}`);
+          await withSettings(`-c role=${role}`, async (limited) => {
+            const account = await createVerifiedAccount(limited, { secondFactor: true });
+            await account.signIn();
+            expect((await account.reset()).status).toBe(200);
+            await expectResetDone(account);
+          });
+        } finally {
+          await execute(`drop owned by ${role}`);
+          await execute(`drop role ${role}`);
+        }
       });
 
       /** Resolves once the sign-in waits for the reset, or has its answer. */
