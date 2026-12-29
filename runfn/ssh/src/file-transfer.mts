@@ -151,7 +151,7 @@ async function transferBelowParent(destination: string, verb: FileOperation, opt
       if (error.code !== "ENOENT") throw error;
     });
     if (previous && (!previous.isFile() || previous.nlink !== 1)) throw new RunFnError("PATH_OUTSIDE");
-    await pipeline(process.stdin, decodeFile, createWriteStream(temp, { flags: "wx", mode: 0o600 }),
+    await pipeline(process.stdin, input => decodeFile(input, maxFileBytes), createWriteStream(temp, { flags: "wx", mode: 0o600 }),
       { signal: options.signal });
     await rename(temp, destination);
   } finally {

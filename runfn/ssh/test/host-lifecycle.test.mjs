@@ -641,6 +641,26 @@ test("SSH enforces the file byte limit during a read of a growing file", { skip:
   }
 });
 
+test("SSH refuses a file upload above the host limit without replacing the file", {
+  skip: process.platform !== "linux", timeout: 12_000,
+}, async (t) => {
+  const { start, activeAllocation } = await hostFixture(t);
+  const { source, id } = await activeAllocation("test-large-upload");
+  const destination = join(source, "upload.bin");
+  await writeFile(destination, "existing file");
+  const upload = start("transfer", [id, "write", "upload.bin"]);
+  const frameSize = 64 * 1024;
+  const frame = Buffer.alloc(frameSize + 4);
+  frame.writeUInt32BE(frameSize);
+  const oversized = Buffer.from([0, 0, 0, 1, 65]);
+  const finished = once(upload, "close");
+  const sent = pipeline(Readable.from([...Array(1024).fill(frame), oversized, Buffer.alloc(4)]), upload.stdin);
+  const [[code]] = await Promise.all([finished, sent.catch(() => undefined)]);
+  assert.equal(code, 1);
+  assert.equal(await readFile(destination, "utf8"), "existing file");
+  assert.deepEqual(await readdir(source), ["upload.bin"]);
+});
+
 test("SSH transfers keep using the opened parent when a workspace folder is replaced", {
   skip: process.platform !== "linux",
 }, async (t) => {
