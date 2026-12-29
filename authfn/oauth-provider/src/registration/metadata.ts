@@ -192,8 +192,14 @@ function invalidMetadata(description: string): OAuthError {
   return new OAuthError('invalid_client_metadata', description);
 }
 
-function isStringArray(value: unknown): value is string[] {
+export function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+export function isPublicClientName(value: unknown): value is string {
+  // Count code points so a character outside the BMP counts once.
+  return typeof value === 'string' && value.trim().length > 0 &&
+    [...value].length <= MAX_CLIENT_NAME_LENGTH && !/\p{Cc}/u.test(value);
 }
 
 function describeRegistrableForms(policy: OAuthDynamicRedirectPolicy | undefined): string {
@@ -259,9 +265,7 @@ export function readPublicClientMetadata(
   }
 
   const name = body.client_name;
-  if (name !== undefined && (typeof name !== 'string' || name.trim().length === 0 ||
-    // Counted in code points, so a character outside the BMP counts once.
-    [...name].length > MAX_CLIENT_NAME_LENGTH || /\p{Cc}/u.test(name))) {
+  if (name !== undefined && !isPublicClientName(name)) {
     throw invalidMetadata(`client_name must be 1 to ${MAX_CLIENT_NAME_LENGTH} characters without control characters`);
   }
 

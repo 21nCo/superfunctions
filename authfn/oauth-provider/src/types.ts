@@ -153,6 +153,22 @@ export interface OAuthDocumentRedirectPolicy {
   allowLocalhostLoopback?: boolean;
 }
 
+/** A dynamically registered public client. */
+export interface OAuthRegisteredClient {
+  clientId: string;
+  name?: string;
+  redirectUris: string[];
+  createdAt: Date;
+}
+
+/** A shared store whose reads see completed writes immediately. */
+export interface OAuthRegisteredClientStore {
+  /** Creates the client and throws if its ID is already taken. */
+  create(client: OAuthRegisteredClient): Promise<void>;
+  /** Returns null when the client is absent. Throws if the store is unavailable. */
+  find(clientId: string): Promise<OAuthRegisteredClient | null>;
+}
+
 /**
  * Self-registration for public clients such as MCP hosts. Every client
  * registered this way is public (`token_endpoint_auth_method: none`), never
@@ -163,6 +179,8 @@ export interface OAuthDocumentRedirectPolicy {
 export interface OAuthClientRegistrationConfig {
   /** Accept RFC 7591 dynamic client registration at `{basePath}/oauth/register`. */
   dynamic?: boolean;
+  /** Share dynamic registrations across regions. Defaults to the local database. */
+  clientStore?: OAuthRegisteredClientStore;
   /**
    * Accept an `https` URL as `client_id` that serves the client's metadata
    * (a Client ID Metadata Document). It is fetched with a 5-second timeout

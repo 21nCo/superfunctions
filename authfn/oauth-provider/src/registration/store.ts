@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import type { AuthFnRuntimeConfig, AuthFnSchemaDefinition } from 'authfn';
+import { awaitAuthFnPlacementDeadline } from 'authfn/core/credential-placement-lifecycle';
 import { hashSecret } from 'authfn/core/sessions';
+import { OAuthError } from '../http.js';
+import type { OAuthRegisteredClientStore } from '../types.js';
 
 interface RegistrationStore {
   database: AuthFnRuntimeConfig['database'];
@@ -15,9 +18,10 @@ const MODELS = {
 
 /** The `client_id` prefix of dynamically registered clients. */
 export const REGISTERED_CLIENT_ID_PREFIX = 'ocd';
+export const MAX_REGISTERED_CLIENT_ID_LENGTH = 255;
 
 export function createRegistrationSchema(): AuthFnSchemaDefinition['schemas'] {
-  const id = { type: 'string', required: true, fieldName: 'id', maxLength: 255 } as const;
+  const id = { type: 'string', required: true, fieldName: 'id', maxLength: MAX_REGISTERED_CLIENT_ID_LENGTH } as const;
   const createdAt = { type: 'date', required: true, fieldName: 'created_at' } as const;
   return [
     {
@@ -76,9 +80,19 @@ export interface RegisteredClientRecord {
   createdAt: Date;
 }
 
+/** A failed or unconfirmed operation must never look like a missing client. */
+export async function awaitRegisteredClientStore<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await awaitAuthFnPlacementDeadline(Promise.resolve().then(operation));
+  } catch {
+    throw new OAuthError('temporarily_unavailable', 'The client registration store is temporarily unavailable; try again later', 503);
+  }
+}
+
 export async function insertRegisteredClient(
   store: RegistrationStore,
-  input: { name?: string; redirectUris: string[]; now: Date }
+  input: { name?: string; redirectUris: string[]; now: Date },
+  clientStore?: OAuthRegisteredClientStore
 ): Promise<RegisteredClientRecord> {
   const record: RegisteredClientRecord = {
     id: createIdentifier(REGISTERED_CLIENT_ID_PREFIX),
@@ -86,7 +100,16 @@ export async function insertRegisteredClient(
     redirectUris: input.redirectUris,
     createdAt: input.now
   };
-  await store.database.create({ model: MODELS.clients, data: { ...record }, namespace: namespace(store) });
+  if (clientStore) {
+    await awaitRegisteredClientStore(() => clientStore.create({
+      clientId: record.id,
+      ...(input.name === undefined ? {} : { name: input.name }),
+      redirectUris: record.redirectUris,
+      createdAt: record.createdAt
+    }));
+  } else {
+    await store.database.create({ model: MODELS.clients, data: { ...record }, namespace: namespace(store) });
+  }
   return record;
 }
 

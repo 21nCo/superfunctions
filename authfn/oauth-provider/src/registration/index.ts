@@ -20,9 +20,11 @@ import {
   redirectPolicyOf,
   SUPPORTED_GRANT_TYPES
 } from './metadata.js';
+import { isStoredRegisteredClient } from './shared-client-store.js';
 import {
   admitRegistrationEvent,
   applyDocumentRefetch,
+  awaitRegisteredClientStore,
   claimDocumentRefetch,
   createDocumentClient,
   documentClaimId,
@@ -30,6 +32,7 @@ import {
   findDocumentClient,
   findRegisteredClient,
   insertRegisteredClient,
+  MAX_REGISTERED_CLIENT_ID_LENGTH,
   REGISTERED_CLIENT_ID_PREFIX,
   type DocumentClientRecord,
   type RegistrationEventKind,
@@ -60,11 +63,15 @@ export function validateRegistrationConfig(registration: unknown): void {
   if (!isPlainObject(registration)) {
     throw invalid('must be an object');
   }
-  const { rateLimit, resolveClientIp, fetch: fetchImpl } = registration as OAuthClientRegistrationConfig;
+  const { clientStore, rateLimit, resolveClientIp, fetch: fetchImpl } = registration as OAuthClientRegistrationConfig;
   for (const name of ['dynamic', 'metadataDocuments'] as const) {
     if (registration[name] !== undefined && typeof registration[name] !== 'boolean') {
       throw invalid(`${name} must be a boolean`);
     }
+  }
+  if (clientStore !== undefined && (typeof clientStore !== 'object' || clientStore === null ||
+    typeof clientStore.create !== 'function' || typeof clientStore.find !== 'function')) {
+    throw invalid('clientStore must provide create and find methods');
   }
   if ((resolveClientIp !== undefined && typeof resolveClientIp !== 'function') ||
     (fetchImpl !== undefined && typeof fetchImpl !== 'function')) {
@@ -282,6 +289,15 @@ export function withClientRegistration(runtime: OAuthProviderRuntime): OAuthProv
         return configured;
       }
       if (clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`)) {
+        const clientStore = runtime.config.registration?.clientStore;
+        if (clientStore && clientId.length <= MAX_REGISTERED_CLIENT_ID_LENGTH) {
+          const shared = await awaitRegisteredClientStore(() => clientStore.find(clientId));
+          if (shared !== null) {
+            return isStoredRegisteredClient(shared, clientId)
+              ? withAllowedRedirects(publicClient(clientId, shared.name, shared.redirectUris))
+              : undefined;
+          }
+        }
         const record = await findRegisteredClient(runtime.store, clientId);
         return record ? withAllowedRedirects(publicClient(record.id, record.name, record.redirectUris)) : undefined;
       }
@@ -345,7 +361,7 @@ export function createRegistrationRoutes(runtime: OAuthProviderRuntime): Route[]
       );
       await admit(runtime, request, 'register');
       const now = runtime.now();
-      const record = await insertRegisteredClient(runtime.store, { ...metadata, now });
+      const record = await insertRegisteredClient(runtime.store, { ...metadata, now }, runtime.config.registration?.clientStore);
       return oauthJson({
         client_id: record.id,
         client_id_issued_at: Math.floor(now.getTime() / 1000),
