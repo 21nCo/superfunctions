@@ -165,6 +165,22 @@ it.each(["grow", "reorder"] as const)("refuses a %s interrupted by a shortening 
   expect(uninterrupted).toStrictEqual(first.worker);
 });
 
+it.each(["grow", "reorder", "shorten"] as const)("replays a framed %s without an explicit pending map", (operation) => {
+  const live = Array.from({ length: 6000 }, (_, index) => index + 1);
+  const worker = [...live];
+  const collect = snapshotGraph([worker]);
+  if (operation === "grow") worker.unshift(0);
+  if (operation === "reorder") worker.reverse();
+  if (operation === "shorten") worker.shift();
+
+  const frames = [...chunkOps(collect().edits)];
+  expect(frames.length).toBeGreaterThan(1);
+  const objects = [live];
+  const texts: string[][] = [];
+  for (const frame of frames) expect(applyTransportOps(objects, frame, texts)).toBe(0);
+  expect(live).toStrictEqual(worker);
+});
+
 it.each(["write", "delete", "resize"] as const)("refuses a stale indexed %s after shortening relocates an append", async (edit) => {
   const live = [1, 2, 3, 4];
   const first = await captureArray(live);

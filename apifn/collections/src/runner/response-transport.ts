@@ -839,8 +839,11 @@ const isIndexedArrayEdit = (op: TransportOp) =>
   op[0] === "S" || op[0] === "P" || op[0] === "D" || op[0] === "g"
   || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
 
+const defaultPendingArrayEdits = new WeakMap<object[], PendingArrayEdits>();
+
 /**
- * Builds or updates `objects` in place. Pass the same `objects`, `texts` and `pendingArrays` across edit frames.
+ * Builds or updates `objects` in place. Pass the same `objects` and `texts` across edit frames.
+ * Staged edits follow `objects` unless you pass your own `pendingArrays` across frames.
  * Pass the input graph's `arrayShrinkRevisions` to refuse stale indexed edits after a shortening.
  * Indexed edits apply together at the closing operation, even when they span frames.
  * An operation that a target refuses is counted and passed to `onRefused`, and the rest still
@@ -849,8 +852,9 @@ const isIndexedArrayEdit = (op: TransportOp) =>
  */
 export function applyTransportOps(
   objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
-  pendingArrays: PendingArrayEdits = new Map(), arrayShrinkRevisions?: ArrayShrinkRevisions,
+  pendingArrays?: PendingArrayEdits, arrayShrinkRevisions?: ArrayShrinkRevisions,
 ): number {
+  pendingArrays ??= defaultPendingArrayEdits.get(objects);
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
   const fixedEnds: FixedEnds = new Map();
   let refused = 0;
@@ -893,14 +897,18 @@ export function applyTransportOps(
     const target = readSlot(objects, op[1]);
     if (op[0] === "P" || op[0] === "D") {
       if (!Array.isArray(target)) throw notValid();
+      if (!pendingArrays) {
+        pendingArrays = new Map();
+        defaultPendingArrayEdits.set(objects, pendingArrays);
+      }
       const pending = pendingArrays.get(op[1]);
       if (pending) pending.push(op);
       else pendingArrays.set(op[1], [op]);
       continue;
     }
     if (Array.isArray(target) && isIndexedArrayEdit(op)) {
-      const edits = pendingArrays.get(op[1]);
-      pendingArrays.delete(op[1]);
+      const edits = pendingArrays?.get(op[1]);
+      pendingArrays?.delete(op[1]);
       if (op[0] === "S") {
         if (!shrinkArray(target, op[2], op[3], edits ?? [], resolve, fixedEnds, arrayShrinkRevisions)) {
           refuse(target, op);
