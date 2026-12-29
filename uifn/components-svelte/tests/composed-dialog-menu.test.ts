@@ -17,7 +17,8 @@ const item = (name: string) => screen.getByRole('menuitem', { name });
 
 it.each(['opens in the late target', 'cleans up while waiting'])('mounts a closed dialog with an unset target and %s', async (outcome) => {
   const lease = acquireUIFnDomPlatformForAdapter({ root: document });
-  const resources = lease.platform.scope.resources();
+  const { scope } = lease.platform;
+  const resources = scope.resources();
   let target: HTMLElement | null = null;
   const container = vi.fn(() => target);
   const { unmount, container: origin } = render(DialogHarness, { container });
@@ -27,6 +28,7 @@ it.each(['opens in the late target', 'cleans up while waiting'])('mounts a close
     expect(container).toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.querySelector('[data-uifn-portal-id]')).toBeNull();
+    expect(scope.resources().portal).toBe(resources.portal + 1);
     if (outcome === 'opens in the late target') {
       target = host;
       await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
@@ -40,7 +42,10 @@ it.each(['opens in the late target', 'cleans up while waiting'])('mounts a close
     expect(container).toHaveBeenCalledTimes(resolutions);
     expect(host.childNodes).toHaveLength(0);
     expect(origin.childNodes).toHaveLength(0);
-    expect(lease.platform.scope.resources()).toEqual(resources);
+    expect(scope.resources().portal).toBe(resources.portal);
+    lease.release();
+    expect(scope.destroyed).toBe(true);
+    expect(scope.resources()).toEqual(resources);
   } finally {
     cleanup();
     host.remove();

@@ -41,6 +41,7 @@ export interface UIFnAdapterDomBindingContext<TBridge extends UIFnAdapterDomBrid
   readonly root: HTMLElement;
   /** True when the adapter, or a registered portal part, owns where the floating content is mounted. */
   readonly portalManagedExternally: boolean;
+  readonly portalReady?: () => boolean;
   /** The environment the primitive's root was given; it holds the default portal container. */
   readonly portalEnvironment?: UIFnPortalEnvironment;
   /** True when the adapter can register compound children after the controller became active (Svelte). */
@@ -96,6 +97,7 @@ function overlayBinding(trigger: OverlayTrigger): UIFnAdapterDomBinding {
       positioner: () => bridge.getElement('positioner'),
       arrow: () => bridge.getElement('arrow'),
       portalNode: bridge.getElement('portal') ?? bridge.getElement('positioner') ?? content,
+      portalReady: context.portalReady,
       ...portalPlacement(context),
       validateAccessibleName: true,
     }));

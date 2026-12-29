@@ -7,6 +7,7 @@ import type {
   UIFnAdapterDomBindingContext,
   UIFnAdapterDomBindingHandle,
   UIFnDomResourceSnapshot,
+  UIFnPortalHandle,
   UIFnPortalTarget,
 } from '@uifn/dom';
 import type { svelteDomMount } from './dom-mount.js';
@@ -875,9 +876,10 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (this.destroyed || (this.definition.kind === 'interactive-controller' && !this.live)) return;
     const root = this.getElement(this.definition.rootPart);
     if (!root || !this.domMount) return;
-    const { acquireUIFnDomPlatform, createUIFnNativeFormResetBinding, createUIFnPortalForAdapter } = this.domMount;
+    const { acquireUIFnDomPlatform, createUIFnNativeFormResetBinding, createUIFnPortal } = this.domMount;
     const lease = acquireUIFnDomPlatform({ root: root.ownerDocument });
     const bindings: SvelteDomBinding[] = [];
+    const portals: UIFnPortalHandle[] = [];
     const controller = this.current;
     try {
       const reset = controller?.actions.reset;
@@ -889,13 +891,14 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       }
       for (const [key, record] of this.elements) {
         if (!key.startsWith('portal:')) continue;
-        const portal = createUIFnPortalForAdapter(lease.platform.scope, {
+        const portal = createUIFnPortal(lease.platform.scope, {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
           environment: this.environment,
           restoreOnDestroy: true,
         });
+        portals.push(portal);
         bindings.push({
           update() { if (!portal.mounted) portal.update({}); },
           destroy: portal.destroy,
@@ -909,6 +912,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           platform: lease.platform,
           root,
           portalManagedExternally,
+          portalReady: portals.length ? () => portals.every((portal) => portal.mounted) : undefined,
           portalEnvironment: this.environment,
           lateChildRegistration: true,
           add: (binding) => bindings.push(binding),

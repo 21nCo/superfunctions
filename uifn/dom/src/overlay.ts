@@ -35,6 +35,7 @@ export interface UIFnOverlayDomBindingOptions<TState extends UIFnOverlayBaseStat
   readonly portalDisabled?: boolean;
   /** The framework renderer owns DOM placement; DOM services still own layers, focus, presence, and positioning. */
   readonly portalManagedExternally?: boolean;
+  readonly portalReady?: () => boolean;
   readonly parent?: UIFnOverlayDomBinding | null;
   readonly branches?: readonly Element[];
   readonly initialFocus?: HTMLElement | (() => HTMLElement | null) | null;
@@ -333,7 +334,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
   };
 
   const sync = () => {
-    if (destroyed) return;
+    if (destroyed || options.portalReady?.() === false) return;
     if (portal && !portal.mounted && !options.portalDisabled && typeof options.portalTarget === 'function') {
       try {
         portal.update({});
