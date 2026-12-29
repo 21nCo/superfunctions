@@ -33,7 +33,7 @@
   "publishConfig": { "access": "public" },
   "superfunctions": {
     "initFunction": "createFileFn",
-    "schemaVersion": 4,
+    "schemaVersion": 3,
     "libraryNames": [
       "filefn"
     ]

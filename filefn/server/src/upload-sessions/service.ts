@@ -1334,10 +1334,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     // recheck the policy unless this completion wrote to the checked target.
     const policy = policies.get(session.policy);
     const target = session.uploadtarget ?? (policy ? resolveStorageTarget(policy) : undefined);
-    if (check.target === undefined || (check.target !== target && (session.uploadtarget != null || !wroteThere))) return false;
-    if (!isConfirmed(check)) return false;
+    const matchesTarget = check.target !== undefined && check.target === target;
+    if (!matchesTarget && (session.uploadtarget != null || !wroteThere)) return false;
     const use = objectUse(check, session.storageKey);
     if (use !== 'unused') return use === 'referenced';
+    if (!isConfirmed(check)) return false;
     try {
       await storage.deleteObject({ key: session.storageKey, target: check.target });
       return true;

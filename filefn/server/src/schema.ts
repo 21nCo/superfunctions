@@ -218,10 +218,10 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     // 2: uploadSessions.admission, the bounded unique idempotencyKey (FILE-92),
     // and the files list indexes (FILE-99).
     // 3: uploadSessions.scopedIdempotencyKey and its unique index (FILE-44),
-    // completionStitchBuckets (FILE-173), and the nullable generationId on
-    // files, fileVersions and fileArtifacts (FILE-197), and fileVersions.storageTarget (FILE-217).
-    // 4: uploadSessions.uploadtarget (FILE-174).
-    version: 4,
+    // completionStitchBuckets (FILE-173), the nullable generationId on
+    // files, fileVersions and fileArtifacts (FILE-197), fileVersions.storageTarget (FILE-217),
+    // and uploadSessions.uploadtarget (FILE-174).
+    version: 3,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };
 }

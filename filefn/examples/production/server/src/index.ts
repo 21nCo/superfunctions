@@ -288,6 +288,7 @@ async function bootstrap() {
   `);
 
   // Schema version 3 also applies when the example starts on an existing database.
+  await db.execute(sql`ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS uploadtarget TEXT`);
   await db.execute(sql`ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS generation_id TEXT`);
   await db.execute(sql`ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS generation_id TEXT`);
   await db.execute(sql`ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS storage_target TEXT`);
