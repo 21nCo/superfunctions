@@ -5,7 +5,7 @@ import { AuthFnConfigError, hasScopes, type AuthFnRuntimeConfig } from 'authfn';
 import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
 import { createApiKeyQuotaAdmission } from 'authfn/core/api-key-quota-admission';
 import {
-  createApiKey, getApiKey, verifyApiKey, type ApiKeyAdmission, type ApiKeyPolicy, type ApiKeyPolicyDecision
+  createApiKey, getApiKey, updateApiKey, verifyApiKey, type ApiKeyAdmission, type ApiKeyPolicy, type ApiKeyPolicyDecision
 } from 'authfn/core/api-keys';
 import { createUser } from 'authfn/core/users';
 import { createMemoryAtomicKVStore } from '../../../../packages/db/src/adapters/memory/stores.js';
@@ -207,6 +207,24 @@ describe.each([['off', false], ['on', true]])('gateway admission by policy and q
     expect(asked).toHaveLength(10);
   });
 
+  it.each<[string, (env: Awaited<ReturnType<typeof setup>>) => Promise<unknown>]>([
+    ['the scopes', ({ config, ada }) => updateApiKey(config, { operator: true }, ada.keyId, { scopes: ['docs:write'] })],
+    ['the IP rules', ({ ipPolicies }) => ipPolicies.set({ owner: INSTALLATION, scope: 'api', id: 'api_docs' }, { deny: [CLIENT] })]
+  ])('serves a request being checked when %s change, and holds the change from the next check on', async (_what, change) => {
+    const env = await setup({ cache });
+    const { open, evaluate } = env;
+    // The first check fills the cache, if there is one.
+    expect((await open()(READ)).status).toBe(200);
+    const policy = async (input: AuthFnGatewayKeyPolicyInput) => {
+      const decision = await evaluate(input, input.action!);
+      await change(env);
+      return decision;
+    };
+    expect((await open({ policy })(READ)).status).toBe(200);
+    expect(await open()(READ)).toMatchObject({ status: 403, error: FORBIDDEN });
+    expect(received).toHaveLength(2);
+  });
+
   it('applies the IP policy of the key on every route, also one without a permission', async () => {
     const { open, ipPolicies, ada, addTenant, state } = await setup({ cache });
     const bob = await addTenant('bob');
@@ -386,7 +404,7 @@ describe('the policy of the gateway', () => {
   it('refuses a late answer, and counts nothing afterwards', async () => {
     const { open, state, steps } = await setup();
     const before = await state();
-    let late: (decision: ApiKeyPolicyDecision) => void = () => undefined;
+    let late!: (decision: ApiKeyPolicyDecision) => void;
     const answer = await open({ policy: () => new Promise((resolve) => { late = resolve; }) })(READ);
     expect([answer.status, answer.error]).toEqual([500, FAILED]);
     late({ allowed: true });
@@ -430,9 +448,16 @@ describe('the policy of the gateway', () => {
 
   it('answers expired for a key that expires while the policy runs', async () => {
     const { config, open, ada, steps } = await setup();
-    const { secret } = await createApiKey(config, { userId: ada.userId, name: 'test-key', expiresAt: new Date(Date.now() + 300) });
-    const policy = async () => { await new Promise((resolve) => { setTimeout(resolve, 350); }); return { allowed: true } as const; };
-    expect(await open({ policy })(OPEN, CLIENT, {}, secret)).toMatchObject({ status: 401, error: { code: 'AUTHFN_API_KEY_EXPIRED' } });
+    const expiresAt = new Date(Date.now() + 60_000);
+    const { secret } = await createApiKey(config, { userId: ada.userId, name: 'test-key', expiresAt });
+    const policy = vi.fn(() => { vi.setSystemTime(expiresAt.getTime() + 1); return { allowed: true } as const; });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      expect(await open({ policy })(OPEN, CLIENT, {}, secret)).toMatchObject({ status: 401, error: { code: 'AUTHFN_API_KEY_EXPIRED' } });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(policy).toHaveBeenCalledOnce();
     expect(steps).toEqual([]);
   });
 

@@ -214,7 +214,7 @@ const evaluate = createKeyPolicyEvaluator<{ request: IncomingMessage; verificati
 const root = await authenticateRootApiKey(authConfig, rootSecret);
 if (!root) throw new Error("The root key may not act");
 let decision: KeyPolicyDecision | undefined;
-// Throws, and so allows nothing, when a source of the evaluator failed.
+// Throws, and so allows nothing, when a check could not be made (`_unavailable`). An address that cannot be read is a denial.
 const result = await verifyApiKey(authConfig, root, readKey(request), {
   policy: async (verification) =>
     (decision = await evaluate({ request, verification }, { permission: "orders:read", apiId: "api_orders" })),
@@ -230,7 +230,7 @@ AuthFn's `verifyApiKey` asks the evaluator as its `policy`: after it has found t
 
 You can also call `verifyApiKey` inside `verify`, without a `policy`, and `evaluate` first. AuthFn's `apiKeyAdmission` step then runs first, so a request that several rules refuse can get another reason. **A request that the permission or IP stage refuses has already been counted against the key's request limit and holds quota until the hold expires**, unless you cancel it, so it can also use up what a later, permitted request needs. Use that only for keys without such a step.
 
-The first refusal ends the evaluation. As a `policy`, the evaluator is asked only about keys that may act, so the refusals of AuthFn itself (`invalid_key` to `revoked_key`, `rate_limited`, `quota_exceeded` and `operation_repeated`) are codes of `verifyApiKey` instead and never reach it:
+The first refusal ends the evaluation. As a `policy`, the evaluator is asked only about keys that may act, so the refusals of AuthFn itself never reach it: `verifyApiKey` returns them as `invalid`, `disabled`, `expired`, `revoked`, `rate_limited`, `usage_exceeded` or `operation_repeated`. The table has the evaluator's own names:
 
 | Stage | Category | Meaning |
 | --- | --- | --- |

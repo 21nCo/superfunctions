@@ -777,7 +777,7 @@ if (result.code === 'policy_denied') return respond(403);
 
 - **It gets** `{ code: 'allowed', key, scopes }`, copies of what AuthFn read. `createKeyPolicyEvaluator` of `@secfn/server` takes that as its `verify` answer and gives an answer that fits; its README has the wiring. Behind the gateway, use the [`policy` of the key admission](../recipes/canonical-gateway-multi-region#permissions-and-addresses).
 - **It answers** `{ allowed: true }` or `{ allowed: false }`. When it throws, returns anything else, takes longer than 3 seconds or refuses with a `category` that ends with `_unavailable`, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500). `policy: undefined` is refused with `AuthFnConfigError`.
-- **It is asked for every request**, also with the [verification cache](#verification-cache), and its answer is never kept. A change of the key's scopes during the call can count only from the next one on.
+- **It is asked for every request**, also with the [verification cache](#verification-cache), and its answer is never kept. A change to the key's scopes or to IP rules holds for every request whose check starts after the change, with or without that cache, as long as reads return the latest write; a request that is already being checked can still be served by the scopes and rules from before it.
 - **It belongs to the call.** `POST /auth/api-keys/verify` has none: it does not know the action or the client of the caller's request. Compare the `scopes` of its answer yourself; the request is counted by then.
 
 #### Verification cache
