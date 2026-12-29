@@ -62,6 +62,10 @@ For example `Repository: 21nCo/superfunctions, base branch dev` or `Repository: 
 - Scoped packages stay canonical for granular imports. Names npm refused as "too similar" use their scopes only. No placeholder bare packages: each released one is the CLI and/or the core.
 - The bare package's README is the product's full README (what it is; `npx <name>` when it has a CLI and `npm install <name>` when it has a core; CLI usage with the main commands; SDK usage importing from `"<name>"`; configuration; docs links); scoped packages are listed only as secondary metadata in a short `## Packages` section near the end, never as the main redirect. Keep it in step with the product's READMEs (CLI usage from the CLI's README, SDK usage from the core's) by generating it from `front-door.template.md` with `npm run readmes:bare` (README, "Bare packages"); CI checks it. README updates for a feature ship in that feature's release; a README-only change ships as a patch of the bare package with whichever of its core and CLI it has.
 
+## Shared package documentation
+
+A change to a shared package's public API must update its reference page under `docs/content/docs/packages/` in the same pull request. Each page identifies its package in frontmatter. Run `npm run check:package-coverage --workspace @superfunctions/docs` to check coverage. The docs test task reports missing pages and function entries while the package pages are being added.
+
 ## Function server setup
 
 An app describes a function first and starts it second. Tools such as the Superfunctions CLI read the description, so it must load without a database, a network or secrets. Details and an example: `scripts/architecture/function-server-setup.md`.

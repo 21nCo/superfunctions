@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs scripts/check-package-coverage.test.mjs && npm run check:package-coverage -- --report",
+    "check:package-coverage": "node scripts/check-package-coverage.mjs"
   },
   "dependencies": {
     "@21n/fonts": "^1.0.1",
