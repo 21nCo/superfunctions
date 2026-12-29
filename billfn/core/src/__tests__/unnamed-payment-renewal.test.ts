@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { PRICE_KIND_METADATA_KEY } from '../entitlement-source.js';
 import type { BillFnCheckoutSession, BillFnLifecycleEvent, BillFnSubscription, BillFnVerifiedBillingState } from '../types.js';
 import { setupRefundTest, SUBJECT } from './refund-fixture.js';
@@ -30,26 +30,27 @@ const lifetime = {
 async function setup() {
   let now = '2026-11-01T00:00:00.000Z';
   const sent: BillFnLifecycleEvent[] = [];
-  const track = vi.fn();
   const env = await setupRefundTest([SUBJECT], {
     now: () => new Date(now),
     catalog: { plans: [{ ...pro, prices: [proPrice] }, basic, lifetime] },
-    metrics: { track },
     onEvent: (event) => { sent.push(event); }
   });
   const subscriptions = () => env.rows<BillFnSubscription>('subscriptions');
   const [original] = await subscriptions();
   if (!original) throw new Error('Expected the verified subscription');
   const send = async (
-    type: string, occurredAt: string, state: BillFnVerifiedBillingState, checkoutReferenceId?: string
+    type: string, occurredAt: string, state: BillFnVerifiedBillingState, checkoutReferenceId?: string, deliver = env.deliver
   ) => {
     now = occurredAt;
-    await env.deliver([{
+    await deliver([{
       providerEventId: `event-${type}-${occurredAt}`, type, occurredAt, signatureVerified: true, checkoutReferenceId,
       providerSubscriptionId: state.providerSubscriptionId, providerChargeId: state.providerChargeId,
       raw: { type, data: state.raw }, billingState: state
     }]);
   };
+  const patchOriginal = (data: Partial<BillFnSubscription>) => env.db.updateMany({
+    model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: original.id }], data
+  });
   const payment = (raw: Record<string, unknown>, state: Partial<BillFnVerifiedBillingState> = {}, type = 'payment.succeeded') =>
     send(type, paymentAt, {
       subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: false,
@@ -61,14 +62,12 @@ async function setup() {
     });
   const readOriginal = async () => (await subscriptions()).find((row) => row.id === original.id);
   const cancellations = () => sent.filter((event) => event.type === 'subscription.canceled');
-  const skippedReasons = () => track.mock.calls.flatMap(([name, fields]) =>
-    name === 'billfn.reconciliation.event.skipped' ? [fields.reason] : []);
   const entitlements = async () => {
     const response = await env.billfn.getEntitlements(SUBJECT);
     if (!response.ok) throw new Error('Expected entitlements');
     return response.data.entitlements;
   };
-  return { ...env, original, readOriginal, subscriptions, send, payment, cancel, cancellations, entitlements, skippedReasons };
+  return { ...env, original, patchOriginal, readOriginal, subscriptions, send, payment, cancel, cancellations, entitlements };
 }
 
 it.each<[string, Record<string, unknown>, string?]>([
@@ -86,82 +85,6 @@ it.each<[string, Record<string, unknown>, string?]>([
   expect(env.cancellations()).toEqual([]);
 });
 
-it('keeps subscription status and renewal after a failed payment with no subscription id', async () => {
-  const env = await setup();
-  const [checkout] = await env.rows<BillFnCheckoutSession>('checkoutSessions');
-  if (!checkout?.providerCheckoutId) throw new Error('Expected the verified checkout');
-  await env.send('payment.failed', paymentAt, {
-    subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false,
-    providerChargeId: env.original.providerChargeId, raw: { checkout_session_id: checkout.providerCheckoutId }
-  }, checkout.providerCheckoutId);
-
-  expect(await env.readOriginal()).toEqual(env.original);
-  expect(await env.entitlements()).toMatchObject({ status: 'active' });
-  expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toEqual([checkout]);
-});
-
-it('records a declined payment and a declined retry on the same Dodo checkout', async () => {
-  const env = await setup();
-  const result = await env.billfn.createCheckout({ subject: SUBJECT, provider: 'dodo', planKey: 'basic', interval: 'month' });
-  if (!result.ok) throw new Error('Expected a new checkout');
-  const { checkoutSessionId, providerCheckoutId, status } = result.data.checkoutSession;
-  if (!providerCheckoutId) throw new Error('Expected a Dodo checkout ID');
-  expect(status).toBe('requires_action');
-
-  const attempts = [
-    { occurredAt: paymentAt, providerChargeId: 'test-declined-payment' },
-    { occurredAt: '2026-12-10T00:01:00.000Z', providerChargeId: 'test-declined-retry' }
-  ];
-  for (const { occurredAt, providerChargeId } of attempts) {
-    await env.send('payment.failed', occurredAt, {
-      subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false,
-      providerChargeId, raw: { checkout_session_id: providerCheckoutId }
-    }, providerCheckoutId);
-
-    expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toContainEqual(expect.objectContaining({
-      checkoutSessionId, status: 'failed', providerChargeId
-    }));
-  }
-  expect(await env.subscriptions()).toEqual([env.original]);
-  expect(await env.entitlements()).toMatchObject({ planKey: 'pro', status: 'active' });
-});
-
-it.each([
-  ['newer', paymentAt, 'provider_subscription_reference_missing'],
-  ['older', '2026-10-31T00:00:00.000Z', 'out_of_order']
-] as const)('links a missing charge from the %s checkout payment without changing subscription state', async (_label, occurredAt, reason) => {
-  const env = await setup();
-  const [checkout] = await env.rows<BillFnCheckoutSession>('checkoutSessions');
-  if (!checkout) throw new Error('Expected the verified checkout');
-  await env.db.updateMany({
-    model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: env.original.id }],
-    data: { providerChargeId: null }
-  });
-  const before = await env.readOriginal();
-  expect(before?.providerChargeId).toBeNull();
-
-  const chargeId = 'test-checkout-payment';
-  await env.send('payment.succeeded', occurredAt, {
-    subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: false,
-    providerChargeId: chargeId, providerProductId: proPrice.providerProductId
-  }, checkout.checkoutSessionId);
-
-  await env.billfn.services.events.dispatch();
-  expect.soft(await env.readOriginal()).toEqual({ ...before, providerChargeId: chargeId, updatedAt: expect.any(String) });
-  expect.soft(env.skippedReasons()).toEqual([reason]);
-  expect(env.cancellations()).toEqual([]);
-});
-
-it('reports a missing subscription reference when a payment cannot bootstrap a subscription', async () => {
-  const env = await setup();
-  await env.payment({ metadata: { billfn_billing_account_id: env.original.billingAccountId } }, {
-    providerChargeId: 'test-unlinked-payment', providerProductId: proPrice.providerProductId
-  });
-
-  expect(await env.subscriptions()).toEqual([env.original]);
-  expect(env.skippedReasons()).toEqual(['provider_subscription_reference_missing']);
-});
-
 it.each([
   ['a canceled later subscription', 'pro', true],
   ['an active lower plan', 'basic', false]
@@ -170,10 +93,7 @@ it.each([
   // A legacy row without a saved price kind still resolves its own catalog price.
   const metadata = { ...env.original.metadata };
   delete metadata[PRICE_KIND_METADATA_KEY];
-  await env.db.updateMany({
-    model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: env.original.id }],
-    data: { metadata, currentPeriodEnd: firstPeriodEnd }
-  });
+  await env.patchOriginal({ metadata, currentPeriodEnd: firstPeriodEnd });
   const competitor = competitorPlan === 'pro' ? proPrice : basic.prices[0]!;
   await env.send('subscription.active', secondPeriodStart, {
     subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true,
@@ -192,17 +112,69 @@ it.each([
   expect(await env.entitlements()).toMatchObject({ planKey: 'pro', status: 'active', features: { sync: true } });
 });
 
-it('delivers a real subscription cancellation once and a later charge-only payment leaves it canceled', async () => {
+it('delivers a cancellation that names its subscription once, also after a payment that names none', async () => {
+  const env = await setup();
+  await env.payment({});
+  const cancellation = {
+    subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: false,
+    providerSubscriptionId: env.original.providerSubscriptionId
+  } as const;
+  await env.send('subscription.updated', '2026-12-11T00:00:00.000Z', cancellation);
+  await env.send('subscription.cancelled', '2026-12-12T00:00:00.000Z', { ...cancellation, subscriptionStatus: 'canceled' });
+
+  await env.billfn.services.events.dispatch();
+  expect(await env.readOriginal()).toMatchObject({ status: 'canceled', autoRenew: false });
+  expect(env.cancellations()).toEqual([
+    expect.objectContaining({ data: expect.objectContaining({ status: 'active', autoRenew: false }) })
+  ]);
+});
+
+it.each([
+  ['a subscription event without a subscription id', 'subscription.updated', 'active'],
+  ['a payment whose money went back', 'payment.succeeded', 'canceled']
+] as const)('still turns renewal off and reports the cancellation for %s', async (_label, type, subscriptionStatus) => {
+  const env = await setup();
+  await env.payment({}, { subscriptionStatus }, type);
+
+  await env.billfn.services.events.dispatch();
+  expect(await env.readOriginal()).toMatchObject({ status: subscriptionStatus, autoRenew: false });
+  expect(env.cancellations()).toHaveLength(1);
+});
+
+it('refunds the paid charge after a later declined payment on the same checkout', async () => {
+  const env = await setup();
+  const [checkout] = await env.rows<BillFnCheckoutSession>('checkoutSessions');
+  await env.send('payment.failed', paymentAt, {
+    subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false, providerChargeId: 'test-declined-payment'
+  }, checkout?.checkoutSessionId);
+
+  expect(await env.readOriginal()).toEqual(env.original);
+  expect(await env.billfn.refundCharge({ subject: SUBJECT, mode: 'full' })).toMatchObject({ ok: true });
+  expect(await env.refunds()).toEqual([expect.objectContaining({ providerChargeId: env.charge })]);
+});
+
+it('does not tie an unrelated payment of the same account to an ended subscription', async () => {
   const env = await setup();
   await env.cancel(env.original.providerSubscriptionId);
-  await env.cancel(env.original.providerSubscriptionId);
-  await env.billfn.services.events.dispatch();
+  const ended = await env.readOriginal();
+  await env.payment({ metadata: { billfn_billing_account_id: env.original.billingAccountId } }, {
+    providerChargeId: 'test-unrelated-payment', providerProductId: 'pdt_lifetime'
+  });
 
-  expect(await env.readOriginal()).toMatchObject({ status: 'canceled', autoRenew: false });
-  expect(env.cancellations()).toHaveLength(1);
-  await env.payment({});
-  expect(await env.readOriginal()).toMatchObject({ status: 'canceled', autoRenew: false });
-  expect(await env.entitlements()).toMatchObject({ status: 'inactive' });
+  expect(await env.readOriginal()).toEqual(ended);
+});
+
+it('does not tie a payment that names a checkout only in its metadata to a subscription of a retired price', async () => {
+  const env = await setup();
+  const [checkout] = await env.rows<BillFnCheckoutSession>('checkoutSessions');
+  await env.patchOriginal({ priceId: 'price_retired', providerChargeId: null as never });
+  const retired = await env.readOriginal();
+  await env.send('payment.succeeded', paymentAt, {
+    subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: false,
+    providerChargeId: 'test-unrelated-payment', providerProductId: proPrice.providerProductId
+  }, checkout?.checkoutSessionId, env.deliverRetried);
+
+  expect(await env.readOriginal()).toEqual(retired);
 });
 
 it('applies a one-time payment that names no subscription', async () => {

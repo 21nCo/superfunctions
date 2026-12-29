@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- A Dodo payment webhook that names no single subscription keeps
-  renewal and access intact for a subscription price and emits no cancellation.
-  One-time purchases still accept these payments.
+- A payment event that names no single subscription no longer turns off the
+  renewal of the subscription it belongs to, and the app no longer receives
+  `subscription.canceled` for it. One-time purchases work as before.
 - Billing account IDs are compared exactly, also when the database ignores case,
   accents or trailing spaces. An account stored under another spelling counts as
   not found, so its plan, usage and quota no longer reach a caller who asked for
