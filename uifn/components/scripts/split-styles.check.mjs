@@ -21,7 +21,6 @@ const layers = postcss.list.comma(order.params);
 const trio = ['button', 'input', 'badge'];
 const dozen = [...trio, 'textarea', 'select', 'checkbox', 'dialog', 'menu', 'tooltip', 'switch', 'segment-group', 'file-upload'];
 const sheets = new Map();
-const origin = new WeakMap();
 const missing = new Set();
 before(() => {
   execFileSync(process.execPath, ['scripts/split-styles.mjs'], { cwd, timeout: 10000 });
@@ -78,18 +77,19 @@ test('shared overrides follow competing properties on the same part only', () =>
   for (const [earlier, later] of pairs) {
     const result = splitStyles(`${order};@layer uifn.components {
       :where(${subject}) { ${earlier}: initial }
-      ${shared} { ${later}: inherit }
+      ${shared} { ${later}: inherit; --unrelated: initial }
       :where([data-uifn-part="icon"]) { ${later}: unset }
     }`);
     assert.ok(result.get('button').includes(`${later}:inherit`), earlier);
     assert.ok(!result.get('button').includes(`${later}:unset`), earlier);
     assert.ok(!result.get('badge').includes(`${later}:inherit`), earlier);
+    assert.ok(!result.get('button').includes('--unrelated'), earlier);
   }
 });
 
 test('prune nested positive subjects and preserve relations, negative tests and important order', () => {
-  const button = '[data-uifn-component="button"]';
-  const input = '[data-uifn-component="input"]';
+  const button = '[data-uifn-component=button]';
+  const input = '[data-uifn-component=input]';
   const result = splitStyles(`${order};@layer uifn.components {
     :where([data-uifn-part]) { color: inherit !important }
     :where(${input} > :is(:where(${button},${input}),[data-shared]):has(${input}):not(${input})) {
@@ -102,8 +102,8 @@ test('prune nested positive subjects and preserve relations, negative tests and 
   assert.ok(local.includes(`${input}>:is(:where(${button}),[data-shared]):has(${input}):not(${input})`));
   assert.ok(result.get('base').includes(`${input}>:is([data-shared]):has(${input}):not(${input})`));
   assert.ok(!local.includes('--sample-other'));
-  assert.ok(local.indexOf('color:inherit') >= 0 && local.indexOf('color:inherit') < local.indexOf('color:currentColor'));
-  assert.ok(result.get('base').includes(`:not(${button},${input})`));
+  assert.match(result.get('base'), /color:inherit\s*!important/);
+  assert.match(local, /color:currentColor\s*!important/);
 });
 
 test('keyframes stay whole and follow exclusive or shared animation users', () => {
@@ -141,36 +141,45 @@ function expand(nodes) {
 
 function indexDeclarations() {
   const sources = new Map();
-  let next = 0;
   function visit(sheet, id) {
     sheet.walkRules((rule) => {
       if (rule.parent.name === 'keyframes' || rule.selector.startsWith('&')) return;
       const declarations = [];
       rule.walkDecls((decl) => { declarations.push(decl); });
-      const body = JSON.stringify(declarations.map(({ prop, value, important }) => [prop, value, !!important]));
-      const indices = id ? [] : declarations.map(() => next++);
-      for (const selector of selectorParser().astSync(rule.selector, { lossless: false }).nodes) {
+      const body = declarations.map(({ prop, value, important }) => [prop, value, !!important]);
+      const signature = JSON.stringify(body);
+      const properties = new Set(body.map(([prop, , important]) => JSON.stringify([prop, important])));
+      const context = [];
+      for (let parent = rule.parent; parent.type !== 'root'; parent = parent.parent) {
+        context.push([parent.name, parent.params]);
+      }
+      const parsed = selectorParser().astSync(rule.selector, { lossless: false });
+      parsed.walkAttributes((node) => {
+        if (node.operator) node.setValue(node.value, { quoteMark: '"' });
+      });
+      for (const selector of parsed.nodes) {
         assert.equal(selector.first.value, ':where');
         const nodes = [...selector.nodes];
         const end = nodes.length - (nodes.at(-1).value.startsWith('::') ? 2 : 1);
         const guard = nodes[end].toString();
-        if (id && end > 0 && (guard === `:where([data-uifn-component="${id}"])` ||
-          (id === 'base' && /^:where\(:not\(\[data-uifn-component="/.test(guard)))) nodes.splice(end, 1);
+        if (id && end > 0 && guard === `:where([data-uifn-component="${id}"])`) nodes.splice(end, 1);
         for (const term of expand(nodes)) {
-          const key = term + body;
+          const key = term + JSON.stringify(context);
           if (!id) {
-            assert.ok(!sources.has(key), term);
-            sources.set(key, indices);
-            missing.add(key);
+            if (!sources.has(key)) sources.set(key, new Map());
+            assert.ok(!sources.get(key).has(signature), term);
+            sources.get(key).set(signature, body);
+            missing.add(key + signature);
           } else {
-            assert.ok(sources.has(key), term);
-            if (!indices.length) indices.push(...sources.get(key));
-            assert.deepEqual(indices, sources.get(key));
-            missing.delete(key);
+            const originals = sources.get(key);
+            // Shared rules can repeat just the declarations that compete with earlier component rules.
+            const exact = originals?.has(signature);
+            assert.ok(exact || [...(originals?.values() ?? [])].some((entry) =>
+              JSON.stringify(entry.filter(([prop, , important]) => properties.has(JSON.stringify([prop, important])))) === signature), term);
+            if (exact) missing.delete(key + signature);
           }
         }
       }
-      declarations.forEach((decl, i) => origin.set(decl, indices[i]));
     });
   }
   visit(original);
@@ -338,10 +347,10 @@ function compute(blocks, active, selection) {
         const trace = inputs[rank] ??= new Map();
         for (const decl of entries) {
           const { prop, value } = decl;
-          // Count each original declaration once at its strongest position.
-          const index = origin.get(decl);
-          trace.delete(index);
-          trace.set(index, prop);
+          // Repeating an identical declaration changes its position but adds no other cascade effect.
+          const declaration = JSON.stringify([prop, value]);
+          trace.delete(declaration);
+          trace.set(declaration, prop);
           if (value === 'revert-layer' && prop !== 'all') delete values[prop];
           else if (prop === 'all' && value === 'revert-layer') {
             for (const key in values) {
@@ -375,8 +384,6 @@ test('normal rules, important rules and layer resets use the correct sublayer or
       }
     }
   `);
-  let index = 0;
-  sheet.walkDecls((decl) => { origin.set(decl, index++); });
   const blocks = collect(sheet, matcher(document));
   for (const order of [blocks, [...blocks].reverse()]) {
     const styles = compute(order, []).get(document.querySelector('button')).get('');
@@ -384,25 +391,42 @@ test('normal rules, important rules and layer resets use the correct sublayer or
   }
 });
 
+test('an earlier rule in the component layer preserves the Switch focus ring', () => {
+  const { document } = new JSDOM(
+    '<button data-uifn-component="switch" data-uifn-part="control" data-test-focus-visible></button>',
+  ).window;
+  const match = matcher(document);
+  const app = collect(postcss.parse(`
+    @layer uifn.components {
+      :where([data-uifn-component="switch"][data-uifn-part="control"]:focus-visible) { outline-offset: 0 }
+    }
+  `), match);
+  const offset = (blocks) => compute([...app, ...blocks], []).get(document.querySelector('button')).get('').values['outline-offset'];
+  const expected = offset(collect(original, match));
+  assert.equal(expected, 'max(2px, .125rem)');
+  assert.equal(offset(['base', 'switch'].flatMap((id) => collect(sheets.get(id), match))), expected);
+});
+
 test('the full cascade survives three import orders and both component subsets', () => {
   const { document, native, hidden, input, probe, progress, dialog, unstyled } = page();
   const match = matcher(document);
   const baseline = collect(original, match);
   const files = new Map(ids.map((id) => [id, collect(sheets.get(id), match)]));
-  // Shared and local rules must never tie at the same depth.
+  // Every declaration competes in its original layer, including with the app's own rules.
   for (const [id, blocks] of files) {
     for (const { layer, depth, targets } of blocks) {
       if (layers[layer] === 'uifn.reset') {
         assert.equal(id, 'base');
         continue;
       }
-      assert.equal(depth % 2, id === 'base' ? 1 : 0);
+      assert.equal(depth, 0);
       if (id !== 'base') for (const nodes of targets.values()) for (const node of nodes) {
         assert.equal(id, node.dataset.uifnComponent);
       }
     }
   }
-  const shuffled = [...ids];
+  const components = ids.slice(1);
+  const shuffled = [...components];
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = (i * 37 + 11) % (i + 1);
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
@@ -429,7 +453,7 @@ test('the full cascade survives three import orders and both component subsets',
       assert.equal(values(progress).animation, 'none');
       assert.match(values(progress).background, /CanvasText/);
     }
-    for (const order of [ids, [...ids].reverse(), shuffled, ['base', ...trio], ['base', ...dozen]]) {
+    for (const order of [ids, ['base', ...[...components].reverse()], ['base', ...shuffled], ['base', ...trio], ['base', ...dozen]]) {
       const subset = order.length < ids.length ? order.slice(1) : null;
       const actual = compute(order.flatMap((id) => files.get(id)), active, subset);
       for (const [element, styles] of expected) {
