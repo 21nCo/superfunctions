@@ -681,18 +681,30 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       const verifier = record.verifier;
       const secrets = [code, verifier];
 
-      let envelope: Awaited<ReturnType<AuthFnBrowserHandoffExchange>>;
+      let envelope: Awaited<ReturnType<AuthFnBrowserHandoffExchange>> | undefined;
+      let onAbort: (() => void) | undefined;
       try {
-        envelope = await options.exchange(
+        // The record is already retired, so cancellation need not wait for
+        // an exchange that cannot abort its own request.
+        const cancelled = signal && new Promise<undefined>((resolve) => {
+          onAbort = () => resolve(undefined);
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        const exchange = options.exchange(
           { code, verifier },
           { handoffId, ...(record.regionId ? { regionId: record.regionId } : {}), ...(signal ? { signal } : {}) }
         );
+        envelope = cancelled ? await Promise.race([exchange, cancelled]) : await exchange;
       } catch {
-        return fail('exchange-canceled', {
-          handoffId,
-          cleanUrl,
-          error: { code: NETWORK_ERROR_CODE, message: EXCHANGE_FAILURE_MESSAGES['exchange-canceled']! }
-        });
+        if (!signal?.aborted) {
+          return fail('exchange-canceled', {
+            handoffId,
+            cleanUrl,
+            error: { code: NETWORK_ERROR_CODE, message: EXCHANGE_FAILURE_MESSAGES['exchange-canceled']! }
+          });
+        }
+      } finally {
+        if (onAbort) signal?.removeEventListener('abort', onAbort);
       }
       if (signal?.aborted) {
         return fail('exchange-canceled', { handoffId, cleanUrl });

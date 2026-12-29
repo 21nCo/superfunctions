@@ -338,6 +338,7 @@ describe('AuthFn sign-up and social store', () => {
     const cancelled = get(store);
     const retry = await startSocial();
     finishExchange.resolve();
+    await exchange.mock.results[0]!.value;
     await complete;
 
     expect(cancelled).toMatchObject({ step: 'handoff-cancelled', pending: false });
@@ -354,10 +355,11 @@ describe('AuthFn sign-up and social store', () => {
     const resolveBaseUrl = (region: string) => `https://${region}.example.test/auth`;
     const regionalClient = createAuthFnRegionalClient({ defaultRegionId: 'us', resolveBaseUrl, clientOptions });
     const socialClient = createAuthFnClient({ ...clientOptions, baseUrl: resolveBaseUrl('eu') });
+    const exchange = vi.fn(createRegionalHandoffExchange({ regionalClient, resolveBaseUrl, clientOptions }));
     const handoff = createBrowserHandoff({
       allowedOrigins: [appOrigin],
       store: createMemoryHandoffStore(),
-      exchange: createRegionalHandoffExchange({ regionalClient, resolveBaseUrl, clientOptions })
+      exchange
     });
     const onOnboarding = vi.fn();
     const onHandoff = vi.fn();
@@ -398,6 +400,7 @@ describe('AuthFn sign-up and social store', () => {
         }
       }
     }));
+    await exchange.mock.results[0]!.value;
     await complete;
 
     fetch.mockResolvedValueOnce(Response.json({ ok: true, requestId, data: { session } }));
@@ -433,6 +436,32 @@ describe('AuthFn sign-up and social store', () => {
     expect(await handoff.complete(callback)).toMatchObject({ status: 'failed', reason: 'already-used' });
     expect(onHandoff).not.toHaveBeenCalled();
     expect(onOnboarding).not.toHaveBeenCalled();
+  });
+
+  it('allows a password retry after cancelling a stalled exchange in a fresh store', async () => {
+    const { exchange, fetch, handoff, newStore, onHandoff, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const exchanging = deferred<void>();
+    const stalled = deferred<Awaited<ReturnType<AuthFnBrowserHandoffExchange>>>();
+    exchange.mockImplementationOnce(() => {
+      exchanging.resolve();
+      return stalled.promise;
+    });
+
+    const returnedStore = newStore();
+    const complete = returnedStore.completeSocialHandoff(callback);
+    await exchanging.promise;
+    await returnedStore.cancelSocialHandoff();
+    await vi.waitFor(() => expect(get(returnedStore)).toMatchObject({ step: 'handoff-cancelled', pending: false }));
+    await complete;
+
+    expect(await handoff.complete(callback)).toMatchObject({ status: 'failed', reason: 'already-used' });
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, requestId, data: { session } }));
+    returnedStore.selectProvider(null);
+    await returnedStore.submitPassword(credentials);
+    expect(get(returnedStore)).toMatchObject({ step: 'signed-up', pending: false });
+    expect(onOnboarding).toHaveBeenCalledExactlyOnceWith(session);
+    expect(onHandoff).not.toHaveBeenCalled();
   });
 
   it('skips onboarding when the app is already handling a return at cancellation', async () => {
