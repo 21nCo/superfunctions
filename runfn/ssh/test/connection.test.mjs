@@ -121,13 +121,15 @@ test("accepts only the supplied host key and checks it again on reconnect", { ti
   assert.equal(firstChannel.code, 0, firstChannel.stderr);
   assert.equal(nextChannel.stdout, firstChannel.stdout);
   assert.notEqual((await command(correct, ["printenv", "SSH_CONNECTION"])).stdout, firstChannel.stdout);
-  await t.test("forwards both half-closes over the shared SSH connection", { timeout: 7_000 }, async () => {
+  await t.test("forwards both half-closes over the shared SSH connection", { timeout: 7_000 }, async (subtest) => {
     const endpoint = join(dir, "service.sock");
     const reply = Buffer.alloc(256 * 1024, "a");
     const service = createServer({ allowHalfOpen: true });
     const deadline = AbortSignal.timeout(4_000);
     const accepted = once(service, "connection", { signal: deadline });
+    void accepted.catch(() => {});
     service.listen(endpoint);
+    subtest.after(() => new Promise((resolve) => service.close(resolve)));
     await once(service, "listening");
     const forward = await openSshForward(pooled, endpoint);
     const client = connect({ port: forward.port, host: forward.host, allowHalfOpen: true, signal: deadline });
@@ -153,7 +155,6 @@ test("accepts only the supplied host key and checks it again on reconnect", { ti
     } finally {
       client.destroy();
       await forward.close();
-      await new Promise((resolve) => service.close(resolve));
     }
   });
   await pooled.close();
