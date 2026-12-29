@@ -131,27 +131,58 @@ describe('selection locale', () => {
   });
 });
 
-it.each([
-  ['Control', { ctrlKey: true }],
-  ['Alt', { altKey: true }],
-  ['Meta', { metaKey: true }],
-  ['no modifier', {}],
-] as const)('Space with %s only continues the Listbox prefix when unmodified', (name, modifier) => {
-  const listbox = createListboxController({
+describe('Space during typeahead', () => {
+  const items = ['Apple', 'New York', 'New Jersey'];
+  const env = { scopeId: 'cities', now: () => 1_000 };
+  const shortcuts = [
+    ['Alt', { altKey: true }],
+    ['Meta', { metaKey: true }],
+    ['Control+AltGraph', { ctrlKey: true, altKey: true, altGraph: true }],
+  ] as const;
+  const createListbox = () => createListboxController({
     multiple: true,
     defaultValue: ['Apple'],
-    items: ['Apple', 'New York', 'New Jersey'],
-  }, { scopeId: 'cities', now: () => 1_000 });
-  const item = () => listbox.parts.item.getProps(listbox.state.focusedItem ?? undefined);
-  for (const key of 'new') press(item(), key);
-  expect(listbox.state.highlightedItem).toBe('New York');
-  press(item(), ' ', modifier);
-  if (name === 'no modifier') {
-    expect(listbox.state.value).toEqual(['Apple']);
-    press(item(), 'j');
-    expect(listbox.state.highlightedItem).toBe('New Jersey');
-  } else {
-    expect(listbox.state.value).toEqual(['Apple', 'New York']);
-  }
-  listbox.destroy();
+    items,
+  }, env);
+  const typeNew = (part: () => UIFnPartProps) => {
+    for (const key of 'new') press(part(), key);
+  };
+
+  it.each([
+    ['Control', { ctrlKey: true }, ['Apple', 'New York']],
+    ...shortcuts.map(([name, modifier]) => [name, modifier, ['Apple']] as const),
+    ['no modifier', {}, ['Apple']],
+  ] as const)('Space with %s toggles a Listbox item only with Control alone', (name, modifier, selected) => {
+    const listbox = createListbox();
+    const item = () => listbox.parts.item.getProps(listbox.state.focusedItem ?? undefined);
+    typeNew(item);
+    expect(listbox.state.highlightedItem).toBe('New York');
+    const prevented = press(item(), ' ', modifier);
+    expect(listbox.state.value).toEqual(selected);
+    if (name === 'no modifier') {
+      expect(prevented).toHaveBeenCalledOnce();
+      press(item(), 'j');
+      expect(listbox.state.highlightedItem).toBe('New Jersey');
+    } else {
+      expect(prevented).not.toHaveBeenCalled();
+    }
+    listbox.destroy();
+  });
+
+  it.each([
+    ['Control', { ctrlKey: true }],
+    ...shortcuts,
+  ] as const)('leaves %s+Space available as a shortcut in an open Select', (_name, modifier) => {
+    const select = createSelectController({ items, defaultOpen: true, defaultValue: 'Apple' }, env);
+    const trigger = () => select.parts.trigger.getProps();
+    typeNew(trigger);
+    expect(select.state.highlightedItem).toBe('New York');
+    expect(press(trigger(), ' ', modifier)).not.toHaveBeenCalled();
+    expect(select.state.open).toBe(true);
+    expect(select.state.value).toBe('Apple');
+    expect(press(trigger(), ' ')).toHaveBeenCalledOnce();
+    press(trigger(), 'j');
+    expect(select.state.highlightedItem).toBe('New Jersey');
+    select.destroy();
+  });
 });

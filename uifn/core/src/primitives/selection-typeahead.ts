@@ -26,9 +26,12 @@ interface SelectionTypeaheadOptions {
   focusMatch(event: UIFnPartEvent | undefined, part: string, key: string): void;
 }
 
-export type SelectionTypeaheadFactory = typeof createSelectionTypeahead;
+export type SelectionTypeaheadFactory = (options: SelectionTypeaheadOptions) => ReturnType<typeof createSelectionTypeahead>;
 
-function createSelectionTypeahead({ searchOptions, isDisabled, imeKey, applyMatch, focusMatch }: SelectionTypeaheadOptions) {
+function createSelectionTypeahead(
+  { searchOptions, isDisabled, imeKey, applyMatch, focusMatch }: SelectionTypeaheadOptions,
+  controlSpaceToggles: boolean,
+) {
   // Choosing, closing or moving with another key starts the search afresh.
   let typeahead = EMPTY_UIFN_TYPEAHEAD;
   // The item that typing this character moves to, or null when no enabled item starts with what was typed.
@@ -54,8 +57,10 @@ function createSelectionTypeahead({ searchOptions, isDisabled, imeKey, applyMatc
     const { query } = advanceTypeahead(typeahead, ' ', options);
     return query !== ' ' && findTypeaheadMatch({ ...options, query, currentKey: null }) !== null;
   };
-  const typesAhead = (key: string, event?: UIFnPartEvent): boolean => !isDisabled()
-    && (key === ' ' ? !(event?.ctrlKey || event?.altKey || event?.metaKey) && continuesSearch() : isUIFnPrintableKey(key));
+  const typesAhead = (key: string): boolean => !isDisabled()
+    && (key === ' ' ? continuesSearch() : isUIFnPrintableKey(key));
+  const modifiedSpace = (key: string, event?: UIFnPartEvent): boolean =>
+    key === ' ' && Boolean(event?.ctrlKey || event?.altKey || event?.metaKey);
   const moveByTyping = (key: string, currentKey: string | null): string | null => {
     const match = typeaheadMatch(key, currentKey);
     if (match === null) return currentKey;
@@ -69,15 +74,20 @@ function createSelectionTypeahead({ searchOptions, isDisabled, imeKey, applyMatc
     reset() { typeahead = EMPTY_UIFN_TYPEAHEAD; },
     clearAlt,
     handleKeyDown(key: string, currentKey: string | null, event?: UIFnPartEvent) {
-      if (typesAhead(key, event)) return moveByTyping(key, currentKey);
+      if (!modifiedSpace(key, event) && typesAhead(key)) return moveByTyping(key, currentKey);
     },
     // Cancel a typed key so page shortcuts do not run. At an item, focus moves to the match at once.
     handleEvent(event: UIFnPartEvent | undefined, currentKey: string | null, itemPart?: string): boolean {
       const key = event?.key ?? '';
       if (key === 'Alt') altHeld = true;
       else if (key === 'AltGraph' || !event?.altKey) clearAlt();
-      if (!typesAhead(key, event)) return false;
-      if (imeKey(event) || modifiedKey(event, altHeld)) return true;
+      if (!typesAhead(key)) return false;
+      if (imeKey(event)) return true;
+      // Leave the shortcut uncancelled and keep the prefix. Control+Space on a multi-select Listbox item toggles it.
+      if (modifiedSpace(key, event)) {
+        return !(controlSpaceToggles && itemPart && event?.ctrlKey && !event.altKey && !event.metaKey);
+      }
+      if (modifiedKey(event, altHeld)) return true;
       event?.preventDefault?.();
       const next = moveByTyping(key, currentKey);
       if (itemPart && next && next !== currentKey) focusMatch(event, itemPart, next);
@@ -91,5 +101,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   inputs: UIFnSelectionInputs<TItem> & { readonly filter?: UIFnSelectionFilter } = {},
   env: UIFnEnvironment = {},
 ): UIFnSelectionController<TItem> {
-  return createSelectionController(config, inputs, env, config.typeahead ? createSelectionTypeahead : undefined);
+  const multiple = config.mode ? config.mode === 'multiple' : inputs.multiple;
+  const controlSpaceToggles = config.primitive === 'Listbox' && multiple === true;
+  return createSelectionController(config, inputs, env, config.typeahead
+    ? (options) => createSelectionTypeahead(options, controlSpaceToggles)
+    : undefined);
 }
