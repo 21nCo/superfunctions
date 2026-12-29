@@ -2,6 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { createSwitchController } from './controllers';
 
 describe('Switch button activation', () => {
+  it('uses the latest readOnly setting for user input', () => {
+    const onCheckedChange = vi.fn();
+    const controller = createSwitchController({ onCheckedChange }, { scopeId: 'test-switch' });
+    controller.update({ readOnly: true });
+    controller.parts.control.getProps().on?.click?.({ type: 'click' });
+    expect(controller.getState().checked).toBe(false);
+    controller.update({ readOnly: false });
+    controller.parts.control.getProps().on?.click?.({ type: 'click' });
+    expect(onCheckedChange.mock.calls).toEqual([[true]]);
+    controller.destroy();
+  });
+
   it.each([' ', 'Enter'])('changes once for %j including the native click', (key) => {
     const onCheckedChange = vi.fn();
     const controller = createSwitchController({ onCheckedChange }, { scopeId: 'test-switch' });

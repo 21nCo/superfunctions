@@ -28,6 +28,8 @@ export interface UIFnPortalOptions {
    */
   readonly environment?: UIFnPortalEnvironment;
   readonly disabled?: boolean;
+  /** Leave a portal in place while an explicit container callback is waiting for its ref. */
+  readonly deferTarget?: boolean;
   readonly restoreOnDestroy?: boolean;
   readonly registerBranch?: (element: Element) => () => void;
 }
@@ -309,6 +311,7 @@ export function createUIFnPortal(
     }
     const target = resolveUIFnPortalTarget(scope, nextOptions.target, nextOptions.environment);
     if (!target) {
+      if (nextOptions.deferTarget && typeof nextOptions.target === 'function' && !mountedTarget) return;
       throw createUIFnError({
         code: 'UIFN_DOM_SCOPE_INVALID',
         package: '@uifn/dom',

@@ -58,7 +58,35 @@
   }
 
   $effect(() => {
-    if (anchor && content) return describeAnchor(anchor, content.id);
+    if (!anchor || !bubble || !content || !tip) return;
+    const trigger = anchor;
+    const positioner = bubble;
+    const tooltip = content;
+    const description = trigger.ownerDocument.createElement('span');
+    description.id = `${tooltip.id}-description`;
+    description.hidden = true;
+    description.textContent = tip.keys ? `${tip.text} ${tip.keys}` : tip.text;
+    let clear = () => {};
+    let describedBy = '';
+    const sync = () => {
+      observer.disconnect();
+      if (positioner.parentNode) observer.observe(positioner.parentNode, { childList: true });
+      const separate = trigger.getRootNode() !== tooltip.getRootNode();
+      const id = separate ? description.id : tooltip.id;
+      if (id === describedBy) return;
+      clear();
+      if (separate) trigger.ownerDocument.body.append(description);
+      else description.remove();
+      describedBy = id;
+      clear = describeAnchor(trigger, id);
+    };
+    const observer = new MutationObserver(sync);
+    sync();
+    return () => {
+      observer.disconnect();
+      clear();
+      description.remove();
+    };
   });
 
   $effect(() => {

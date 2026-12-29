@@ -144,39 +144,47 @@ export function createUIFnPopupDomBinding(
     dismissOnEscape: options.closeOnEscape ?? true,
     onDismiss: () => options.setOpen(false),
   });
-  const portalNode = options.portalNode ?? floatingElement;
-  if (!options.portalDisabled && !options.portalManagedExternally) {
-    portal = createUIFnPortal(scope, {
-      id: `${options.id}-portal`,
-      node: portalNode,
-      target: options.portalTarget,
-      environment: options.portalEnvironment,
-      registerBranch(element) {
-        return layer.addBranch(element);
-      },
-    });
-  }
+  try {
+    const portalNode = options.portalNode ?? floatingElement;
+    if (!options.portalDisabled && !options.portalManagedExternally) {
+      portal = createUIFnPortal(scope, {
+        id: `${options.id}-portal`,
+        node: portalNode,
+        target: options.portalTarget,
+        deferTarget: true,
+        environment: options.portalEnvironment,
+        registerBranch(element) {
+          return layer.addBranch(element);
+        },
+      });
+    }
 
-  if (reference() && floating()) {
-    positioner = createUIFnPositioner(scope, {
-      reference,
-      floating,
-      placement: options.placement ?? 'bottom-start',
-      strategy: options.strategy ?? 'fixed',
-      sideOffset: options.sideOffset ?? 6,
-      collisionPadding: options.collisionPadding ?? 8,
-      autoUpdate: true,
-      onUpdate(result) {
-        const node = floating();
-        if (!node) return;
-        node.dataset.side = result.placement.split('-')[0] ?? 'bottom';
-        node.dataset.align = result.placement.split('-')[1] ?? 'center';
-        if (options.matchReferenceWidth) {
-          const referenceWidth = reference()?.getBoundingClientRect().width ?? 0;
-          if (referenceWidth > 0) node.style.minInlineSize = stableWidth(referenceWidth);
-        }
-      },
-    });
+    if (reference() && floating()) {
+      positioner = createUIFnPositioner(scope, {
+        reference,
+        floating,
+        placement: options.placement ?? 'bottom-start',
+        strategy: options.strategy ?? 'fixed',
+        sideOffset: options.sideOffset ?? 6,
+        collisionPadding: options.collisionPadding ?? 8,
+        autoUpdate: true,
+        onUpdate(result) {
+          const node = floating();
+          if (!node) return;
+          node.dataset.side = result.placement.split('-')[0] ?? 'bottom';
+          node.dataset.align = result.placement.split('-')[1] ?? 'center';
+          if (options.matchReferenceWidth) {
+            const referenceWidth = reference()?.getBoundingClientRect().width ?? 0;
+            if (referenceWidth > 0) node.style.minInlineSize = stableWidth(referenceWidth);
+          }
+        },
+      });
+    }
+  } catch (error) {
+    positioner?.destroy();
+    portal?.destroy();
+    layer.destroy();
+    throw error;
   }
 
   const openResources = () => {
@@ -240,6 +248,15 @@ export function createUIFnPopupDomBinding(
 
   const sync = () => {
     if (destroyed) return;
+    if (portal && !portal.mounted && !options.portalDisabled && typeof options.portalTarget === 'function') {
+      try {
+        portal.update({});
+      } catch (error) {
+        destroy();
+        throw error;
+      }
+      if (!portal.mounted) return;
+    }
     const nextOpen = options.getOpen(controller.getState());
     layer.update({
       enabled: nextOpen,
@@ -282,12 +299,7 @@ export function createUIFnPopupDomBinding(
   try {
     sync();
   } catch (error) {
-    unsubscribe();
-    releasePopup();
-    releaseKeyDown();
-    positioner?.destroy();
-    portal?.destroy();
-    layer.destroy();
+    destroy();
     throw error;
   }
 
@@ -299,16 +311,18 @@ export function createUIFnPopupDomBinding(
       return destroyed;
     },
     update: sync,
-    destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      cancelDeferredStart();
-      unsubscribe();
-      releaseKeyDown();
-      closeResources();
-      positioner?.destroy();
-      portal?.destroy();
-      layer.destroy();
-    },
+    destroy,
   };
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    cancelDeferredStart();
+    unsubscribe();
+    releaseKeyDown();
+    closeResources();
+    positioner?.destroy();
+    portal?.destroy();
+    layer.destroy();
+  }
 }

@@ -153,15 +153,25 @@ describe('composed Combobox', () => {
 });
 
 describe('composed Menu', () => {
-  it.each([false, true])('names a menu portaled into a shadow root (custom trigger: %s)', async (custom) => {
+  it.each([
+    { custom: false },
+    { custom: true },
+    { custom: true, labelMode: 'image' },
+    { custom: true, labelMode: 'reference' },
+  ] as const)('names a menu portaled into a shadow root (%j)', async (props) => {
     const host = document.body.appendChild(document.createElement('div'));
     const container = host.attachShadow({ mode: 'open' });
-    const { unmount } = render(MenuHarness, { container, custom });
+    const { unmount } = render(MenuHarness, { container, ...props });
     try {
       await settle();
       await fireEvent.click(screen.getByRole('button', { name: 'Actions' }));
       await settle();
       expect(within(container as unknown as HTMLElement).getByRole('menu', { name: 'Actions' })).toBeTruthy();
+      if ('labelMode' in props && props.labelMode === 'reference') {
+        screen.getByText('Actions').textContent = 'More actions';
+        await settle();
+        expect(within(container as unknown as HTMLElement).getByRole('menu', { name: 'More actions' })).toBeTruthy();
+      }
     } finally {
       unmount();
       host.remove();

@@ -26,6 +26,19 @@ const hover = (node: Element) => fireEvent.pointerOver(node, { pointerType: 'mou
 const escape = () => fireEvent.keyDown(document, { key: 'Escape' });
 
 describe('composed TooltipLayer', () => {
+  it('describes the light DOM trigger when the tooltip is in a shadow root', async () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const container = host.attachShadow({ mode: 'open' });
+    const { unmount } = render(TooltipLayer, { openDelay: 0, container });
+    const control = button('Copy this link');
+    await hover(control);
+    await settle();
+    expect(container.querySelector('[role="tooltip"]')?.textContent).toContain('Copy this link');
+    expect(screen.getByRole('button', { description: 'Copy this link' })).toBe(control);
+    unmount();
+    expect(control.hasAttribute('aria-describedby')).toBe(false);
+  });
+
   it('delays hover, allows crossing onto the bubble and skips the delay only for nearby visits', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     render(TooltipLayer);

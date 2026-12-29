@@ -560,7 +560,8 @@ export function createSwitchController(
   props: SwitchProps = {},
   env: UIFnEnvironment = {}
 ): SwitchController {
-  const machine = createSwitchRuntime(props);
+  const runtimeProps = { ...props };
+  const machine = createSwitchRuntime(runtimeProps);
   const { ids } = createControllerIds('Switch', 'switch', ['root', 'control', 'thumb', 'label', 'hidden-input'] as const, env);
   const parts: SwitchControllerParts = {
     root: staticPart(
@@ -661,6 +662,7 @@ export function createSwitchController(
 
   return createControllerFromRuntime(machine, parts, (inputs) => {
     const checked = inputs.checked as SwitchProps['checked'];
+    if ('readOnly' in inputs) runtimeProps.readOnly = inputs.readOnly as SwitchProps['readOnly'];
     if (checked !== undefined) machine.actions.syncChecked(checked);
   });
 }

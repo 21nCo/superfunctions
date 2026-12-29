@@ -66,31 +66,47 @@
     disabled: entry.disabled ?? false,
   }))));
 
+  function triggerText(node: Node, referenced = false): string {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (!(node instanceof Element) || (!referenced && node.matches('[hidden], [aria-hidden="true"]'))) return '';
+    const label = node.getAttribute('aria-label')?.trim();
+    if (label) return label;
+    if (node.localName === 'img') return node.getAttribute('alt') ?? '';
+    if (node.localName === 'svg') return node.querySelector('title')?.textContent ?? '';
+    return Array.from(node.childNodes, (child) => triggerText(child)).join('');
+  }
+
   $effect(() => {
     const origin = root;
     const source = labelSource;
     const content = popup;
     if (!origin || !source || !content) return;
+    const labelChanges: MutationObserverInit = {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['aria-label', 'aria-labelledby', 'aria-hidden', 'alt', 'hidden', 'id'],
+    };
     const syncLabel = () => {
+      observer.disconnect();
+      observer.observe(origin, { childList: true });
+      observer.observe(source, labelChanges);
       const sourceRoot = source.getRootNode() as Document | ShadowRoot;
       if (sourceRoot === content.getRootNode()) {
         crossRootLabel = null;
         return;
       }
       const control = source.querySelector<HTMLElement>('[data-uifn-trigger-control]') ?? source;
-      const referenceText = control.getAttribute('aria-labelledby')?.trim().split(/\s+/)
-        .map((id) => sourceRoot.getElementById(id)?.textContent?.trim())
-        .filter(Boolean).join(' ');
-      crossRootLabel = referenceText || control.getAttribute('aria-label')?.trim()
-        || (control.innerText ?? control.textContent ?? '').trim();
+      const references = control.getAttribute('aria-labelledby')?.trim().split(/\s+/) ?? [];
+      const referenceText = references.flatMap((id) => {
+        const label = sourceRoot.getElementById(id);
+        if (!label) return [];
+        observer.observe(label, labelChanges);
+        if (label.parentNode && !source.contains(label)) observer.observe(label.parentNode, { childList: true });
+        return triggerText(label, true).trim();
+      }).filter(Boolean).join(' ');
+      crossRootLabel = (referenceText || triggerText(control)).replace(/\s+/g, ' ').trim();
     };
     // Portals move the existing nodes after render. Observe their departure and changes to the trigger text.
     const observer = new MutationObserver(syncLabel);
-    observer.observe(origin, { childList: true });
-    observer.observe(source, {
-      childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ['aria-label', 'aria-labelledby'],
-    });
     syncLabel();
     return () => observer.disconnect();
   });
