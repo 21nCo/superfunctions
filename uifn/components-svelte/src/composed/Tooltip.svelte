@@ -51,6 +51,28 @@
   const recipe = $derived({ size, variant, density });
   let root = $state<HTMLElement | SVGElement | null>();
 
+  let bubble = $state<HTMLElement | SVGElement | null>();
+  let description = $state<string | null>(null);
+  let descriptionId = $state<string>();
+
+  $effect(() => {
+    const origin = root;
+    const tooltip = bubble;
+    if (!origin || !tooltip || !open) {
+      description = null;
+      return;
+    }
+    const sync = () => {
+      descriptionId = tooltip.id;
+      description = origin.getRootNode() === tooltip.getRootNode() ? null : tooltip.textContent;
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(origin, { childList: true, subtree: true });
+    observer.observe(tooltip, { childList: true, subtree: true, characterData: true, attributeFilter: ['id'] });
+    sync();
+    return () => observer.disconnect();
+  });
+
   function handleOpenChange(next: boolean): void {
     open = next;
     onOpenChange?.(next);
@@ -77,7 +99,7 @@
     {/snippet}
   </Tooltip.Trigger>
   <Tooltip.Positioner {...recipe} {container}>
-    <Tooltip.Content {...recipe} class={className}>
+    <Tooltip.Content {...recipe} bind:ref={bubble} class={className}>
       {#if typeof content === 'function'}
         {@render content()}
       {:else}
@@ -88,4 +110,5 @@
       {/if}
     </Tooltip.Content>
   </Tooltip.Positioner>
+  {#if description !== null}<span hidden id={descriptionId}>{description}</span>{/if}
 </Tooltip.Root>

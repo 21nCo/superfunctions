@@ -6,7 +6,7 @@
     onSelect?: (value: string) => void;
     container?: ShadowRoot;
     custom?: boolean;
-    labelMode?: 'image' | 'reference';
+    labelMode?: 'image' | 'reference' | 'css-hidden';
   } = $props();
 
   const items = [
@@ -22,6 +22,9 @@
     aria-label={labelMode ? undefined : 'Actions'}
     aria-labelledby={labelMode === 'reference' ? 'test-menu-label' : undefined}>
     <span aria-hidden="true">⋯</span>
+    {#if labelMode === 'css-hidden'}
+      Actions<span style="display: none">Hidden</span><span style="visibility: hidden">Invisible</span>
+    {/if}
     {#if labelMode === 'image'}<img src="/test-actions.png" alt="Actions" />{/if}
   </button>
 {/snippet}

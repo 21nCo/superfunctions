@@ -157,6 +157,7 @@ describe('composed Menu', () => {
     { custom: false },
     { custom: true },
     { custom: true, labelMode: 'image' },
+    { custom: true, labelMode: 'css-hidden' },
     { custom: true, labelMode: 'reference' },
   ] as const)('names a menu portaled into a shadow root (%j)', async (props) => {
     const host = document.body.appendChild(document.createElement('div'));
@@ -317,6 +318,22 @@ describe('composed Tabs', () => {
 });
 
 describe('composed Tooltip', () => {
+  it('describes the trigger in its own root after portalling', async () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const container = host.attachShadow({ mode: 'open' });
+    const { unmount } = render(TooltipHarness, { open: true, container });
+    try {
+      await settle();
+      const trigger = screen.getByRole('button', { name: 'Copy link' });
+      const id = trigger.getAttribute('aria-describedby') ?? '';
+      expect(container.querySelector('[role="tooltip"]')?.id).toBe(id);
+      expect(document.getElementById(id)?.textContent).toBe('Copy project link');
+    } finally {
+      unmount();
+      host.remove();
+    }
+  });
+
   it('describes its trigger with the tooltip content when open', async () => {
     render(TooltipHarness, { open: true });
     await settle();

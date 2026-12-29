@@ -67,23 +67,27 @@
   }))));
 
   function triggerText(node: Node, referenced = false): string {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-    if (!(node instanceof Element) || (!referenced && node.matches('[hidden], [aria-hidden="true"]'))) return '';
+    if (!(node instanceof Element)) return '';
+    const style = getComputedStyle(node);
+    if (!referenced && (style.display === 'none' || node.matches('[hidden], [aria-hidden="true"]'))) return '';
+    const visible = referenced || (style.visibility !== 'hidden' && style.visibility !== 'collapse');
     const label = node.getAttribute('aria-label')?.trim();
-    if (label) return label;
-    if (node.localName === 'img') return node.getAttribute('alt') ?? '';
-    if (node.localName === 'svg') return node.querySelector('title')?.textContent ?? '';
-    return Array.from(node.childNodes, (child) => triggerText(child)).join('');
+    if (visible && label) return label;
+    if (node.localName === 'img') return visible ? node.getAttribute('alt') ?? '' : '';
+    if (node.localName === 'svg') return visible ? node.querySelector('title')?.textContent ?? '' : '';
+    return Array.from(node.childNodes, (child) =>
+      child.nodeType === Node.TEXT_NODE ? (visible ? child.textContent ?? '' : '') : triggerText(child),
+    ).join('');
   }
 
   $effect(() => {
     const origin = root;
     const source = labelSource;
     const content = popup;
-    if (!origin || !source || !content) return;
+    if (!open || !origin || !source || !content) return;
     const labelChanges: MutationObserverInit = {
       childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ['aria-label', 'aria-labelledby', 'aria-hidden', 'alt', 'hidden', 'id'],
+      attributes: true, attributeFilter: ['aria-label', 'aria-labelledby', 'aria-hidden', 'alt', 'hidden', 'id', 'class', 'style'],
     };
     const syncLabel = () => {
       observer.disconnect();
