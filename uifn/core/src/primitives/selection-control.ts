@@ -171,7 +171,7 @@ export interface UIFnSelectionActions<TItem = UIFnSelectionItemInput> {
   clear(modality?: UIFnInputModality): void;
   focusItem(key: string | null): void;
   highlightItem(key: string | null): void;
-  handleKeyDown(key: string, currentKey?: string | null, event?: UIFnPartEvent): string | null;
+  handleKeyDown(key: string, currentKey?: string | null): string | null;
   setItems(items: readonly TItem[]): void;
   setOptions(items: readonly TItem[]): void;
   registerItem(item: TItem): () => void;
@@ -818,6 +818,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     // Typing searches the whole list, even when the arrow keys cannot wrap.
     searchOptions: () => ({ collection: visibleCollection(), locale: getState().locale, now: runtime.now() }),
     isDisabled: () => getState().disabled,
+    isOpen: () => getState().open,
     imeKey,
     applyMatch(key) {
       // Focus can be on another item than the highlight when it receives the key.
@@ -921,7 +922,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     highlightItem(key) {
       this.focusItem(key);
     },
-    handleKeyDown,
+    handleKeyDown(key, currentKey) {
+      return handleKeyDown(key, currentKey);
+    },
     setItems(nextItems) {
       replaceItems(nextItems);
     },

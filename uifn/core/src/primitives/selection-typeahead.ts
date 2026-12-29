@@ -21,6 +21,7 @@ function modifiedKey(key: string, event: UIFnPartEvent | undefined, altHeld: boo
 interface SelectionTypeaheadOptions {
   searchOptions(): { collection: ListCollection<unknown, string>; locale: string; now: number };
   isDisabled(): boolean;
+  isOpen(): boolean;
   imeKey(event?: UIFnPartEvent): boolean;
   applyMatch(key: string): void;
   focusMatch(event: UIFnPartEvent | undefined, part: string, key: string): void;
@@ -29,7 +30,7 @@ interface SelectionTypeaheadOptions {
 export type SelectionTypeaheadFactory = (options: SelectionTypeaheadOptions) => ReturnType<typeof createSelectionTypeahead>;
 
 function createSelectionTypeahead(
-  { searchOptions, isDisabled, imeKey, applyMatch, focusMatch }: SelectionTypeaheadOptions,
+  { searchOptions, isDisabled, isOpen, imeKey, applyMatch, focusMatch }: SelectionTypeaheadOptions,
   controlSpaceToggles: boolean,
 ) {
   // Choosing, closing or moving with another key starts the search afresh.
@@ -90,7 +91,6 @@ function createSelectionTypeahead(
       return true;
     },
     handleKeyDown(key: string, currentKey: string | null, event?: UIFnPartEvent, itemPart?: string) {
-      if (event) rememberAlt(key, event);
       if (modifiedSpace(key, event)) return ignoresModifiedSpace(event, itemPart) ? currentKey : undefined;
       if (typesAhead(key)) return blocksTyping(key, event) ? currentKey : moveByTyping(key, currentKey);
     },
@@ -102,8 +102,10 @@ function createSelectionTypeahead(
       if (modifiedSpace(key, event)) {
         // Native buttons click on Space release even with modifiers. The click may arrive without those modifiers.
         const target = event?.currentTarget as { tagName?: string; type?: string } | undefined;
-        if (target?.tagName === 'BUTTON'
-          || (target?.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(target.type ?? ''))) {
+        const nativeButton = target?.tagName === 'BUTTON'
+          || (target?.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(target.type ?? ''));
+        // A closed trigger still opens through the browser's click.
+        if (nativeButton && (itemPart || isOpen())) {
           nativeSpaceTarget = target;
         }
         return ignoresModifiedSpace(event, itemPart);

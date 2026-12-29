@@ -101,24 +101,6 @@ describe('Control, Alt and punctuation reported as AltGr', () => {
     expect(select.state.highlightedItem).toBe('slash');
     select.destroy();
   });
-
-  it.each([
-    [null, 'home'],
-    ['Tab', 'slash'],
-    ['AltGraph', 'slash'],
-  ] as const)('remembers plain Alt in the public keydown action until %s', (boundary, expected) => {
-    const select = createSelectController({ items }, { scopeId: 'action-altgr' });
-    const preventDefault = vi.fn();
-    select.actions.handleKeyDown('Alt', undefined, { type: 'keydown', altKey: true });
-    if (boundary) {
-      select.actions.handleKeyDown(boundary, undefined, { type: 'keydown', ...(boundary === 'AltGraph' ? held : {}) });
-    }
-    expect(select.actions.handleKeyDown('/', undefined, { type: 'keydown', preventDefault, ...held })).toBe(expected);
-    expect(preventDefault).not.toHaveBeenCalled();
-    expect(select.state.highlightedItem).toBe(expected);
-    expect(select.state.value).toBe('home');
-    select.destroy();
-  });
 });
 
 const cities = [{ id: 'ankara', textValue: 'Ankara' }, { id: 'isparta', textValue: 'Isparta' }];
@@ -269,9 +251,6 @@ describe.each([
       expect(select.state.value).toBe('Apple');
       expect(select.state.open).toBe(true);
     }
-    expect(select.actions.handleKeyDown(' ', 'Banana', { type: 'keydown', ...modifier })).toBe('Banana');
-    expect(select.state.value).toBe('Apple');
-    expect(select.state.open).toBe(true);
     select.destroy();
   });
 
@@ -281,8 +260,6 @@ describe.each([
       const listbox = createListboxController({ items, multiple, defaultValue: initialValue }, env);
       listbox.actions.highlightItem('Banana');
       if (prefix) press(listbox.parts.item.getProps('Banana'), prefix);
-      expect(listbox.actions.handleKeyDown(' ', 'Banana', { type: 'keydown', ...modifier })).toBe('Banana');
-      expect(listbox.state.value).toEqual(initialValue);
       expect(press(listbox.parts.item.getProps('Banana'), ' ', modifier)).not.toHaveBeenCalled();
       expect(listbox.state.value).toEqual(multiple && name === 'Control' ? ['Apple', 'Banana'] : initialValue);
       listbox.destroy();
