@@ -434,6 +434,9 @@ async function issueApiKey(
     }
   } catch (error) {
     try {
+      // Retire under the captured identity. Keep any inserted row for backfill
+      // if the index does not confirm retirement within the deadline.
+      if (retire) await awaitAuthFnPlacementDeadline(retire());
       if (inserted) {
         await keepRowOutOfErrors(() => config.database.deleteMany({
           model: 'api_keys',
@@ -445,10 +448,7 @@ async function issueApiKey(
         }), 'The API key could not be deleted');
       }
     } catch {
-      // Preserve the issuance error if deleting the row fails too.
-    } finally {
-      // Use the identity from the indexed write, even when its owner is gone.
-      if (retire) await awaitAuthFnPlacementDeadline(retire()).catch(() => undefined);
+      // Preserve the issuance error if compensation fails too.
     }
     throw error;
   }

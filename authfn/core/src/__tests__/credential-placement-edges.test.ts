@@ -11,6 +11,7 @@ import {
   AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS,
   AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY,
   AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
+  backfillAuthFnCredentialPlacements,
   indexAuthFnCredentialPlacement,
   readAuthFnUserOAuthTokenCredentials,
   retireAuthFnDeletedUserCredentials,
@@ -69,7 +70,7 @@ async function addOAuthTokens({ database, index }: ReturnType<typeof cell>, item
 afterEach(() => vi.useRealTimers());
 
 describe('credential placement edges', () => {
-  it.each([false, true])('refuses a key whose owner is gone with a cleanup failure of %s', async (cleanupFails) => {
+  it.each(['none', 'delete', 'retire', 'timeout'])('refuses a key whose owner is gone (cleanup failure: %s)', async (failure) => {
     const { config, database, index } = cell();
     const user = await createUser(config, { primaryEmail: 'owner@example.com' });
     const put = vi.spyOn(index, 'put');
@@ -80,17 +81,32 @@ describe('credential placement edges', () => {
     });
     const deleteMany = database.deleteMany.bind(database);
     vi.spyOn(database, 'deleteMany').mockImplementation((input) => {
-      if (cleanupFails && input.model === 'api_keys' && input.where?.some(({ field }) => field === 'secretHash')) {
+      if (failure === 'delete' && input.model === 'api_keys' && input.where?.some(({ field }) => field === 'secretHash')) {
         return Promise.reject(new Error('test delete failed'));
       }
       return deleteMany(input);
     });
 
-    await expect(createApiKey(config, { userId: user.id, name: 'test-key' }, { now }))
+    if (failure === 'retire') vi.spyOn(index, 'retire').mockRejectedValueOnce(new Error('test retire failed'));
+    if (failure === 'timeout') {
+      vi.useFakeTimers();
+      vi.spyOn(index, 'retire').mockImplementationOnce(() => new Promise(() => undefined));
+    }
+
+    const refusal = expect(createApiKey(config, { userId: user.id, name: 'test-key' }, { now }))
       .rejects.toMatchObject({ code: 'AUTHFN_NOT_FOUND' });
-    expect(await database.findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toHaveLength(cleanupFails ? 1 : 0);
+    if (failure === 'timeout') await vi.advanceTimersByTimeAsync(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS);
+    await refusal;
     expect(put).toHaveBeenCalledTimes(1);
-    expect(await index.resolve(put.mock.calls[0][0].credentialHash)).toBeNull();
+    const { credentialHash } = put.mock.calls[0][0];
+    const readRows = () => database.findMany({ model: 'api_keys', where: [], namespace: 'authfn' });
+    expect(await readRows()).toHaveLength(failure === 'none' ? 0 : 1);
+    if (failure === 'retire' || failure === 'timeout') {
+      expect(await index.resolve(credentialHash)).not.toBeNull();
+      await expect(backfillAuthFnCredentialPlacements(config, { now })).resolves.toMatchObject({ retired: 1, removed: 1 });
+      expect(await readRows()).toHaveLength(0);
+    }
+    expect(await index.resolve(credentialHash)).toBeNull();
   });
 
   it('refuses a past expiry as a validation error before starting an index write', async () => {
