@@ -11,6 +11,7 @@ Use this adapter when your service already uses Fastify plugins, prefixes, or `i
 
 ```sh
 npm install @superfunctions/http @superfunctions/http-fastify fastify
+npm install --save-dev @types/node
 ```
 
 ## Register the plugin
@@ -35,6 +36,6 @@ await app.close();
 
 ## Main exports
 
-- `toFastify(router)` returns an async plugin for `fastify.register()`. The plugin delegates requests from its catch-all route and strips the configured plugin prefix before matching them in the shared router. Use a prefix without a trailing slash, such as `"/api"`, so the remaining path starts with `/`.
+- `toFastify(router)` returns an async plugin for `fastify.register()`. The plugin delegates requests from its catch-all route and strips only its own registration prefix before matching them in the shared router. Register it at the top level with the full mount prefix, such as `"/parent/api"`. Omit the trailing slash so the remaining path starts with `/`.
 
 See the [HTTP router](/docs/packages/http), [adapter comparison](/docs/packages/http/overview), and [Fastify adapter README](https://github.com/21nCo/superfunctions/tree/dev/packages/http-fastify#readme).
