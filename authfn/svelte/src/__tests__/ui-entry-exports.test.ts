@@ -1,23 +1,33 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const workspace = new URL('../../', import.meta.url);
-const manifest = JSON.parse(readFileSync(new URL('package.json', workspace), 'utf8'));
+const manifestPath = new URL('package.json', workspace);
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
 describe('@authfn/svelte package entries', () => {
   let buildRoot: URL | undefined;
 
   beforeAll(() => {
-    const scratch = mkdtempSync(join(tmpdir(), 'authfn-svelte-exports-'));
+    const scratchParent = fileURLToPath(new URL('.svelte-kit/', workspace));
+    mkdirSync(scratchParent, { recursive: true });
+    const scratch = mkdtempSync(join(scratchParent, 'authfn-exports-'));
     buildRoot = pathToFileURL(`${scratch}/`);
-    const npm = process.env.npm_execpath;
-    const args = ['exec', '--', 'svelte-package', '-i', 'src', '-o', join(scratch, 'dist'), '--tsconfig', './tsconfig.json'];
-    execFileSync(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, {
-      cwd: fileURLToPath(workspace),
+    const packagerManifest = createRequire(manifestPath).resolve('@sveltejs/package/package.json');
+    const { bin } = JSON.parse(readFileSync(packagerManifest, 'utf8'));
+    const packager = join(dirname(packagerManifest), bin['svelte-package']);
+
+    // Keep the fixture in the workspace for dependency resolution and give it its own packaging cwd.
+    copyFileSync(manifestPath, join(scratch, 'package.json'));
+    copyFileSync(new URL('tsconfig.json', workspace), join(scratch, 'tsconfig.json'));
+    cpSync(new URL('src', workspace), join(scratch, 'src'), { recursive: true });
+    const args = ['-i', 'src', '-o', 'dist', '--tsconfig', './tsconfig.json'];
+    execFileSync(process.execPath, [packager, ...args], {
+      cwd: scratch,
       stdio: 'inherit',
       timeout: 60_000,
     });
