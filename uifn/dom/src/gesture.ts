@@ -176,7 +176,7 @@ function scrollThumbFreeSpace(element: HTMLElement, axis: 'horizontal' | 'vertic
 const scrollThumbGrabs = new WeakMap<HTMLElement, ScrollThumbGrab>();
 
 /** Drags relative to the grab, because the thumb's own rectangle moves with every position change. */
-export const uifnScrollAreaGestureDriver = {
+export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
   handle({ actions, element, getState, value, centerOnPointer }: UIFnRangeGestureContext & {
     readonly centerOnPointer?: boolean;
   }, event: PointerEvent, phase: UIFnRangeGesturePhase) {
@@ -220,7 +220,7 @@ export const uifnScrollAreaGestureDriver = {
     scrollThumbGrabs.delete(element);
     actions.endInteraction?.();
   },
-} satisfies UIFnRangeGestureDriver;
+};
 
 const NO_GESTURE: UIFnRangeGestureDriver = { handle() {} };
 
