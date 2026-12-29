@@ -77,6 +77,7 @@
     },
     "probefn": { "outside": "No product server; the CLI keeps only private local files." },
     "reviewfn": { "outside": "No server and no tables: a CLI." },
+    "runfn": { "outside": "No server and no tables: a library for managing machines through adapters." },
     "searchfn": { "outside": "Its tables are search indexes shaped by the app's resources and belong to its adapters." },
     "secfn": {
       "declaration": { "module": "@secfn/server", "export": "secfn" },
