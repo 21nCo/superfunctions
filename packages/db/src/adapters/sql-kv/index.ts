@@ -175,14 +175,14 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
 
       const end = prefixEnd(prefix);
       const upperBound = end === undefined ? '' : ` AND key < ${param(3)}`;
-      // PostgreSQL rechecks the outer expiry predicate after waiting for a
-      // concurrent writer. A key selected from an older snapshot can be live now.
-      const rows = await query(`DELETE FROM sf_kv
-        WHERE ${expired} AND key IN (
+      // Materialize the bounded key list separately so PostgreSQL can plan it as
+      // an index-only read. The delete rechecks expiry after a concurrent writer.
+      const rows = await query(`WITH candidates AS MATERIALIZED (
           SELECT key FROM sf_kv
           WHERE key >= ${param(1)}${upperBound} AND ${expired}
           ORDER BY key LIMIT ${param(2)}
         )
+        DELETE FROM sf_kv WHERE ${expired} AND key IN (SELECT key FROM candidates)
         RETURNING '1' AS value`, end === undefined ? [prefix, limit] : [prefix, limit, end]);
       return rows.length;
     },
