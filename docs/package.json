@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "test": "node --test tests/*.test.mjs scripts/check-package-coverage.test.mjs && npm run check:package-coverage -- --report",
+    "test": "node scripts/run-tests.mjs",
     "check:package-coverage": "node scripts/check-package-coverage.mjs"
   },
   "dependencies": {
