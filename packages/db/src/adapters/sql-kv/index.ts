@@ -180,15 +180,26 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
 
       // The Unicode range assumes UTF-8 byte order. Other encodings use their
       // engine's literal prefix function without binding a synthetic upper key.
+      // PostgreSQL compares UTF-8 bytes as hex there, because it rejects a bound
+      // prefix that its encoding cannot represent. SQL_ASCII bytes stay as stored.
       usesUtf8 ??= (await query(encodingSql, []))[0]?.value === utf8Encoding;
       const end = usesUtf8 ? prefixEnd(prefix) : undefined;
       const keyMatches = usesUtf8
         ? `key >= ${param(1)}${end === undefined ? '' : ` AND key < ${param(3)}`}`
-        : dialect === 'postgres' ? `starts_with(key, ${param(1)})` : `instr(key, ${param(1)}) = 1`;
-      // Pin the bounded keys in key order so overlapping sweeps acquire their
+        : dialect === 'postgres'
+          ? `starts_with(encode(convert_to(key, CASE current_setting('server_encoding')
+              WHEN 'SQL_ASCII' THEN 'SQL_ASCII'::name ELSE 'UTF8'::name END), 'hex'), ${param(1)})`
+          : `instr(key, ${param(1)}) = 1`;
+      const boundPrefix = usesUtf8 || dialect === 'sqlite' ? prefix
+        : Array.from(new TextEncoder().encode(prefix), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      // Only the candidate read uses the prefix. An array makes PostgreSQL look
+      // up each candidate key instead of joining against the whole prefix.
+      const keyIn = (batch: string) => dialect === 'postgres'
+        ? `key = ANY(ARRAY(SELECT key FROM ${batch}))` : `key IN (SELECT key FROM ${batch})`;
+      // Lock the candidates in key order so overlapping sweeps acquire their
       // locks in the same order. SQLite serializes the writes itself.
       const lockKeys = dialect === 'postgres' ? `, locked AS MATERIALIZED (
-          SELECT key FROM sf_kv WHERE ${keyMatches} AND key IN (SELECT key FROM candidates)
+          SELECT key FROM sf_kv WHERE ${expired} AND ${keyIn('candidates')}
           ORDER BY key FOR UPDATE
         )` : '';
       const batch = dialect === 'postgres' ? 'locked' : 'candidates';
@@ -199,8 +210,8 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
           WHERE ${keyMatches} AND ${expired}
           ORDER BY key, expires_at LIMIT ${param(2)}
         )${lockKeys}
-        DELETE FROM sf_kv WHERE ${keyMatches} AND ${expired} AND key IN (SELECT key FROM ${batch})
-        RETURNING '1' AS value`, end === undefined ? [prefix, limit] : [prefix, limit, end]);
+        DELETE FROM sf_kv WHERE ${expired} AND ${keyIn(batch)}
+        RETURNING '1' AS value`, end === undefined ? [boundPrefix, limit] : [boundPrefix, limit, end]);
       return rows.length;
     },
     async setIfAbsent({ key, value, ttlSeconds }) {

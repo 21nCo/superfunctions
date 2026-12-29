@@ -47,7 +47,7 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
     }
   });
 
-  async function commitWhenSweepWaits(prefix: string, change: () => Promise<void>) {
+  async function commitWhenSweepWaits(prefix: string, change: () => Promise<void>, whileWaiting?: () => Promise<void>) {
     await writer.query('BEGIN');
     let pending: Promise<number> | undefined;
     try {
@@ -60,6 +60,7 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
           'SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked', [sweeperPid],
         );
         if (rows[0].blocked) {
+          await whileWaiting?.();
           await writer.query('COMMIT');
           return await pending;
         }
@@ -104,6 +105,24 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
     expect(await sweepStore.sweepExpired({ prefix: 'race:', limit: 10 })).toBe(0);
   });
 
+  it('locks candidates in key order, so a later one stays free while the first is held', async () => {
+    // Store the later key first and rule out ordered index reads, so only the
+    // statement's own ordering can put the first key first.
+    await writer.query("INSERT INTO sf_kv (key, value, expires_at) VALUES ('order:b', 'stale', 0), ('order:a', 'stale', 0)");
+    await sweeper.query('SET enable_indexscan = off');
+    try {
+      const deleted = await commitWhenSweepWaits('order:', async () => {
+        await writer.query("SELECT key FROM sf_kv WHERE key = 'order:a' FOR UPDATE");
+      }, async () => {
+        const { rows } = await writer.query("SELECT key FROM sf_kv WHERE key = 'order:b' FOR UPDATE SKIP LOCKED");
+        expect(rows).toEqual([{ key: 'order:b' }]);
+      });
+      expect(deleted).toBe(2);
+    } finally {
+      await sweeper.query('RESET enable_indexscan');
+    }
+  });
+
   it('drains overlapping multi-row batches without counting rows twice', async () => {
     for (let i = 0; i < 4; i++) {
       await writer.query(`INSERT INTO sf_kv (key, value, expires_at)
@@ -117,28 +136,33 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
     }
   });
 
-  it('matches a Latin-1 prefix whose Unicode successor is not representable', async () => {
-    const database = `sf_kv_latin1_${randomUUID().replaceAll('-', '')}`;
-    await writer.query(`CREATE DATABASE ${database} TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'`);
-    const latinPool = createPool(database);
+  it.each(['LATIN1', 'SQL_ASCII'])('matches a literal prefix in %s, and nothing for one it cannot store', async (encoding) => {
+    const database = `sf_kv_encoding_${randomUUID().replaceAll('-', '')}`;
+    await writer.query(`CREATE DATABASE ${database} TEMPLATE template0 ENCODING '${encoding}' LC_COLLATE 'C' LC_CTYPE 'C'`);
+    const encodedPool = createPool(database);
     try {
-      await latinPool.query(SQL_ATOMIC_KV_DDL.postgres);
-      await latinPool.query("INSERT INTO sf_kv (key, value, expires_at) VALUES ('ÿ:match', 'test', 0), ('y:other', 'test', 0)");
+      await encodedPool.query(SQL_ATOMIC_KV_DDL.postgres);
+      // The last key is a lone byte that is not valid UTF-8 in SQL_ASCII.
+      await encodedPool.query(`INSERT INTO sf_kv (key, value, expires_at) VALUES
+        ('ÿ:match', 'test', 0), ('y:other', 'test', 0), (convert_from('\\xe9', '${encoding}'), 'test', 0)`);
       const store = createSqlAtomicKVStore({
-        dialect: 'postgres', query: async (sql, params) => (await latinPool.query(sql, params)).rows,
+        dialect: 'postgres', query: async (sql, params) => (await encodedPool.query(sql, params)).rows,
       });
+      expect(await store.sweepExpired({ prefix: '😀', limit: 10 })).toBe(0);
       expect(await store.sweepExpired({ prefix: 'ÿ', limit: 10 })).toBe(1);
-      expect((await latinPool.query('SELECT key FROM sf_kv')).rows).toEqual([{ key: 'y:other' }]);
+      const { rows } = await encodedPool.query("SELECT count(*)::int AS kept, bool_or(key = 'ÿ:match') AS matched FROM sf_kv");
+      expect(rows).toEqual([{ kept: 2, matched: false }]);
     } finally {
-      await latinPool.end();
+      await encodedPool.end();
       await writer.query(`DROP DATABASE ${database}`);
     }
   });
 
-  it('bounds the indexed candidate selection on a mixed table', async () => {
+  it('visits only the batch when it locks and deletes on a mixed table', async () => {
     await writer.query(`INSERT INTO sf_kv (key, value, expires_at)
       SELECT 'rl:other:' || i, 'expired', 0 FROM generate_series(1, 25000) i
       UNION ALL SELECT 'rl:live:' || i, 'live', 4102444800000 FROM generate_series(1, 25000) i
+      UNION ALL SELECT 'rl:live:expired', 'expired', 0
       UNION ALL SELECT 'rl:target:expired:' || i, 'expired', 0 FROM generate_series(1, 5000) i
       UNION ALL SELECT 'rl:target:live:' || i, 'live', 4102444800000 FROM generate_series(1, 1000) i`);
     for (let i = 0; i < 2; i++) {
@@ -146,23 +170,37 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
       await writer.query(SQL_ATOMIC_KV_SWEEP_INDEX_DDL);
     }
     await writer.query('ANALYZE sf_kv');
-    const explainStore = createSqlAtomicKVStore({
-      dialect: 'postgres',
-      async query(sql, params) {
-        if (params.length === 0) return sweepQuery(sql, params);
-        const { rows } = await sweeper.query('EXPLAIN (ANALYZE, BUFFERS) ' + sql, params);
-        const plan = rows.map((row) => row['QUERY PLAN']).join('\n');
-        console.log(plan);
-        expect(plan).toMatch(/Index Only Scan using sf_kv_sweep_idx/);
-        expect(plan).toMatch(/Index Cond: .*key >= .*key < .*expires_at <= /);
-        expect(plan).toMatch(/LockRows/);
-        expect(plan).not.toMatch(/Seq Scan on sf_kv/);
-        return [];
-      },
-    });
-    await explainStore.sweepExpired({ prefix: 'rl:target:', limit: 1000 });
+    type PlanNode = Record<string, string | number | undefined> & { Plans?: PlanNode[] };
+    const flatten = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(flatten)];
+    const isTableScan = (node: PlanNode) => /Scan$/.test(String(node['Node Type']))
+      && (node['Relation Name'] === 'sf_kv' || node['Index Name'] !== undefined);
+    const visited = (node: PlanNode) => Number(node['Actual Loops']) * (Number(node['Actual Rows'])
+      + Number(node['Rows Removed by Filter'] ?? 0) + Number(node['Rows Removed by Index Recheck'] ?? 0));
+
+    for (const { prefix, batch } of [{ prefix: 'rl:target:', batch: 1000 }, { prefix: 'rl:live:', batch: 1 }]) {
+      const explainStore = createSqlAtomicKVStore({
+        dialect: 'postgres',
+        async query(sql, params) {
+          if (params.length === 0) return sweepQuery(sql, params);
+          const { rows } = await sweeper.query('EXPLAIN (ANALYZE, FORMAT JSON) ' + sql, params);
+          const nodes = flatten(rows[0]['QUERY PLAN'][0].Plan);
+          const candidates = flatten(nodes.find((node) => node['Subplan Name'] === 'CTE candidates')!);
+          const [read, ...otherReads] = candidates.filter(isTableScan);
+          expect(otherReads).toEqual([]);
+          expect(read).toMatchObject({ 'Node Type': 'Index Only Scan', 'Index Name': 'sf_kv_sweep_idx' });
+          expect(read['Index Cond']).toMatch(/key >= .*key < .*expires_at <= /);
+          expect(visited(read)).toBe(batch);
+          expect(nodes.some((node) => node['Node Type'] === 'LockRows')).toBe(true);
+          const lookups = nodes.filter((node) => isTableScan(node) && !candidates.includes(node));
+          expect(lookups.length).toBeGreaterThanOrEqual(2);
+          for (const lookup of lookups) expect(visited(lookup), JSON.stringify(lookup)).toBe(batch);
+          return [];
+        },
+      });
+      await explainStore.sweepExpired({ prefix, limit: 1000 });
+    }
     const { rows } = await writer.query(`SELECT count(*)::int AS count FROM sf_kv
-      WHERE key LIKE 'rl:target:expired:%' OR key LIKE 'rl:other:%'`);
-    expect(rows[0].count).toBe(29000);
+      WHERE key LIKE 'rl:target:expired:%' OR key LIKE 'rl:other:%' OR key LIKE 'rl:live:%'`);
+    expect(rows[0].count).toBe(54000);
   });
 });
