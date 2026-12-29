@@ -696,7 +696,25 @@ describe("commandsFromMcpRegistry: results", () => {
     expect(json.document()).toEqual({ ok: false, error: { code: "REGISTRY_DOWN", message } });
   });
 
-  it("reports a thrown error whose message cannot be read", async () => {
+  it.each([
+    [`down\n${String.fromCharCode(27)}[31mnow`, "down\n\\x1b[31mnow"],
+    ["CLIFN_CREDENTIAL_STORE_BUSY", "The credential store is locked by another writer; try again when it has finished."],
+  ])("uses the runner's classified message for a thrown object (%j)", async (message, shown) => {
+    let reads = 0;
+    const failure = {
+      get message() {
+        reads += 1;
+        return message;
+      },
+      exitCode: 7,
+    };
+    const h = harness({ respond: () => { throw failure; } });
+    expect(await h.run("delete-item", "--id", "item-1")).toBe(7);
+    expect(reads).toBe(1);
+    expect(h.stderr.join("")).toBe(`[x] ${shown}\n`);
+  });
+
+  it("uses the error name when its message cannot be read", async () => {
     const respond = (): never => {
       throw Object.defineProperty(Object.assign(new Error(), { code: "REGISTRY_DOWN", exitCode: 7 }), "message", {
         get: () => {
@@ -706,7 +724,7 @@ describe("commandsFromMcpRegistry: results", () => {
     };
     const text = harness({ respond });
     expect(await text.run("delete-item", "--id", "item-1")).toBe(7);
-    expect(text.stderr.join("")).toBe("[x] Unknown runner failure\n");
+    expect(text.stderr.join("")).toBe("[x] Error\n");
 
     const json = harness({ respond });
     expect(await json.run("delete-item", "--id", "item-1", "--json")).toBe(7);

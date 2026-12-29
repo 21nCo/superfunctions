@@ -145,16 +145,6 @@ function printable(text: string): string {
     .join("");
 }
 
-/** The message the runner's text mode prints for a thrown value; it prints `undefined` as an unknown failure. */
-function printableFailure(error: unknown): string | undefined {
-  try {
-    const message: unknown = error instanceof Error ? error.message || error.name : error;
-    return typeof message === "string" ? printable(message) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function inputError(message: string): McpCommandError {
   return new McpCommandError("CLIFN_MCP_INVALID_INPUT", message);
 }
@@ -310,7 +300,7 @@ async function runTool(
     given.flags = { ...defaults.flags, ...given.flags };
   }
 
-  const failure: { thrown: boolean; error: unknown } = { thrown: false, error: undefined };
+  let failureExitCode: number | undefined;
   const exitCode = await runAction(
     async (_input: undefined, ctx) => {
       try {
@@ -324,16 +314,17 @@ async function runTool(
           writeImage: options.writeImage,
         });
       } catch (error) {
-        failure.thrown = true;
-        failure.error = error;
-        throw json ? error : printableFailure(error);
+        if (json) throw error;
+        const failure = classifyRunnerError(error);
+        failureExitCode = failure.exitCode;
+        throw printable(failure.error.message);
       }
     },
     undefined,
     runnerOptions
   );
   // The runner's text mode exits 1 on any throw; the error's own exit code (2 for a usage error) applies, as in JSON mode.
-  process.exitCode = failure.thrown && !json ? classifyRunnerError(failure.error).exitCode : exitCode;
+  process.exitCode = failureExitCode ?? exitCode;
 }
 
 function addCommand(parent: McpProgram, plan: ToolPlan, options: CommandsFromMcpRegistryOptions): McpProgram {
