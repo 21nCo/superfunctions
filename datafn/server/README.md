@@ -285,7 +285,16 @@ Execute DFQL queries with full filtering, sorting, pagination, and relation expa
 
 ### POST /datafn/search
 
-Execute cross-resource search through the configured server `searchProvider`.
+Search several resources at once. The database answers this search; a configured
+`searchProvider` is not called for it. The provider still answers `search` in a
+query of one resource and `server.search()`.
+
+The DB adapter must report native text search
+(`capabilities.operations.fulltext`). Of the adapters in `@superfunctions/db`,
+the Drizzle adapter does; the Kysely, Prisma and memory adapters do not. Without
+it, every request is refused with status 400 and code `DFQL_UNSUPPORTED`, never
+answered with an empty list. A server with a search provider can search one
+resource at a time instead, with `search` in a query.
 
 **Request:**
 
@@ -307,19 +316,29 @@ Execute cross-resource search through the configured server `searchProvider`.
   "ok": true,
   "result": {
     "results": [
-      { "resource": "tasks", "id": "task:1", "score": 12.34, "data": {} }
+      { "resource": "tasks", "id": "task:1", "score": 1, "data": {} }
     ]
   }
 }
 ```
 
-Search option parity with client paths:
+The results are the records and fields that a query of each resource returns to
+the same caller:
 
-- `prefix` enables prefix matching.
-- `fuzzy` enables fuzzy matching.
-- `fieldBoosts` applies field-level weighting.
-
-These options are validated at route/query boundaries and forwarded to provider execution.
+- A record is found when one of its readable text fields that are searched
+  contains the whole `query` as one piece of text. The score is 1 when a field
+  begins with it, and lower the later it stands in the field.
+- Upper and lower case may count, depending on the database; on PostgreSQL they
+  count at present.
+- `fields` names the fields to search. A resource that has none of them is left
+  out.
+- Trashed records, archived records and records with an inactive ancestor are
+  left out. Set `metadata.includeTrashed`, `metadata.includeArchived` or
+  `metadata.includeAncestorInactive` to `true` to include them.
+- `limit` and `limitPerResource` count the records the caller may read.
+- `prefix`, `fuzzy` and `fieldBoosts` are validated and accepted, but they may
+  have no effect here.
+- An aborted request ends with `DFQL_ABORTED`.
 
 **Aggregation queries:**
 
