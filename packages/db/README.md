@@ -648,8 +648,9 @@ your cache directly. Without a configured cache, the options are optional.
 
 Among raw statements, only `postgresTransaction(tx).query` with declared
 tables clears Drizzle cache entries. `tx.rawSql` and raw statements through
-`pg.drizzle.execute()` do not. If you use a cache, send raw writes through
-`postgresTransaction(tx).query`.
+`pg.drizzle.execute()` do not. If you use a cache with a node-postgres pool,
+send raw writes through `postgresTransaction(tx).query`. With other drivers,
+clear the affected entries through your cache directly.
 
 `commitDeadlineMs` is absolute Unix time in milliseconds. It bounds the wait
 for COMMIT. Pool acquisition, callback work and individual statements need
