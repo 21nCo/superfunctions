@@ -66,8 +66,9 @@ export interface AuthFnGatewayKeyAdmissionOptions {
  * and runs `config.apiKeyAdmission` (such as the step `createApiKeyRateLimitAdmission` makes) as
  * part of that one verification. Without that step no limit is enforced. A failure or a late
  * answer refuses the request. Usage that the step of `createApiKeyQuotaAdmission` reserved is
- * counted when the backend answers with 2xx or 3xx, and given back when it answers otherwise or
- * fails; when the client leaves after its body has arrived and before that, the hold expires.
+ * counted when the backend answers with 2xx or 3xx, and when the client leaves after the gateway
+ * has called the backend and before that answers or fails. It is given back when the backend
+ * answers otherwise or fails, and when the backend was not called.
  */
 export function createAuthFnGatewayKeyAdmission(
   config: VerifierConfig & Pick<AuthFnRuntimeConfig, 'apiKeyRateLimit'>,
@@ -147,17 +148,16 @@ export function createAuthFnGatewayKeyAdmission(
     return {
       ...admitted,
       onOutcome: async (outcome, deadline) => {
-        // Nobody knows whether the work was done: the hold stays until it expires, so that hanging up frees no units.
-        if (outcome.type === 'abandoned') return;
-        const succeeded = outcome.type === 'answered' && outcome.status >= 200 && outcome.status < 400;
+        // A client that hangs up is charged: otherwise it could have work done for nothing whenever it needs no answer.
+        const counts = outcome.type === 'abandoned' || (outcome.type === 'answered' && outcome.status >= 200 && outcome.status < 400);
         const inTime: ApiKeyAdmission['settle'] = settle && ((action, key, id, until) =>
           // The gateway's own, when reading the key took most of the time. Without it this is no number, and the quota step fails.
           settle.call(apiKeyAdmission, action, key, id, Math.min(until, deadline)));
         const step = apiKeyAdmission && Object.assign(apiKeyAdmission.bind(null), { settle: inTime });
-        const { code } = await (succeeded ? commitApiKeyUsage : cancelApiKeyUsage)(
+        const { code } = await (counts ? commitApiKeyUsage : cancelApiKeyUsage)(
           { ...stored, apiKeyAdmission: step }, verifier, { keyId, reservationId: reservation.id }
         );
-        if (code !== (succeeded ? 'committed' : 'ended')) {
+        if (code !== (counts ? 'committed' : 'ended')) {
           throw Object.assign(new Error('The usage was not settled'), { code: `AUTHFN_USAGE_${code.toUpperCase()}` });
         }
       }
