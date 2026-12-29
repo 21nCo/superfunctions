@@ -28,7 +28,12 @@ export default {
     if (!storage.openDownloadStream) throw new Error("Download streams are unavailable");
 
     const body = await storage.openDownloadStream({ key: "hello.txt" });
-    return new Response(body);
+    return new Response(body, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   },
 };
 ```
