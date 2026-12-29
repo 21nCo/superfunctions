@@ -1529,7 +1529,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           id: `trial_offer_${checkoutSessionId}`,
           billingAccountId: billingAccount.id,
           type: 'checkout.trial_offered',
-          payload: { family },
+          payload: { family, providerProductId: price.providerProductId },
           createdAt: timestamp
         });
       }
@@ -2072,12 +2072,15 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           (state.providerSubscriptionId && candidate.providerSubscriptionId === state.providerSubscriptionId) ||
           (state.providerChargeId && candidate.providerChargeId === state.providerChargeId)
         );
-        const verifiedOneTimeCheckout = candidate && projection?.price?.kind === 'one_time' &&
+        const verifiedOpenCheckout = candidate && projection?.price &&
           projection.planKey === candidate.planKey && projection.priceId === candidate.priceId &&
-          state.providerChargeId && !state.providerSubscriptionId && !candidate.providerSubscriptionId && !candidate.providerChargeId &&
+          !candidate.providerSubscriptionId && !candidate.providerChargeId &&
+          (projection.price.kind === 'one_time'
+            ? state.providerChargeId && !state.providerSubscriptionId
+            : input.provider !== 'apple' && input.provider !== 'dodo' && state.providerSubscriptionId) &&
           trialStorage.checkoutMatchesVerifiedState(deps, input.provider, state, candidate);
         if (candidate && (!trialCheckoutMatchesBinding(candidate, billingAccount.id, input.provider, state.providerSubscriptionId) ||
-          (!verifiedTrialCheckout && !holdsProviderReference && !verifiedOneTimeCheckout))) {
+          (!verifiedTrialCheckout && !holdsProviderReference && !verifiedOpenCheckout))) {
           // A caller's hint must not create the checkout binding that a later observation would trust.
           projection = await resolveProjectionContextForProviderState(deps, { provider: input.provider, state });
           if (projection?.checkoutSession?.checkoutSessionId === candidate.checkoutSessionId) {
