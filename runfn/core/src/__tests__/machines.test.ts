@@ -78,19 +78,25 @@ describe("machine lifecycle", () => {
     }
   });
 
-  it("reports an externally renewed lease when reattaching to a machine that is paused again", async () => {
+  it.each(["longer", "shorter"] as const)("reports a %s external lease when attaching to a machine that is paused again", async (direction) => {
     const memory = createInMemoryAdapter({ optionalFeatures: true });
     const { machines } = setup(memory);
     const machine = await machines.create({ ...options, leaseMs: 6_000 });
     try {
       await machine.pause!();
-      const prior = machine.leaseExpiresAt!;
       await memory.resume!(machine.id, machine.expiresAt);
-      const renewed = await memory.renew!(machine.id, prior + 5_000);
+      const longer = await memory.renew!(machine.id, machine.leaseExpiresAt! + 5_000);
       await memory.pause!(machine.id, machine.expiresAt);
+      if (direction === "shorter") {
+        await machines.attach(machine);
+        const running = await memory.resume!(machine.id, machine.expiresAt);
+        expect(running.leaseExpiresAt).toBeLessThan(longer);
+        await memory.pause!(machine.id, machine.expiresAt);
+      }
+      const confirmed = await memory.get(machine.id);
       const attached = await machines.attach(machine);
       expect(attached.state).toBe("paused");
-      expect(attached.leaseExpiresAt).toBe(renewed);
+      expect(attached.leaseExpiresAt).toBe(confirmed!.leaseExpiresAt);
     } finally {
       await machine.stop();
     }
