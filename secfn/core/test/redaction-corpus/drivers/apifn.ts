@@ -79,7 +79,7 @@ interface ApiFnOptions {
   collected?: string;
   /** Report whether each output holds this text as often as its input (`details.sameCount`). */
   sameCount?: string;
-  /** Upstream truncation limit for `danglingPrefix` trimming on a clipped response body. */
+  /** Frozen report boundary's UTF-8 byte cap on a redacted response body. */
   bodyLimit?: number;
   /** Caller-reported lost provenance for report-level withholding. */
   provenanceIncomplete?: boolean;
@@ -355,7 +355,7 @@ function safeCollectNode(node: unknown, registry: CredentialRegistry, onFault: (
   }
 }
 
-/** Applies upstream truncation trimming via dev's `danglingPrefix` when the body was clipped or exceeds `limit`. */
+/** Caps redacted output and trims dangling prefixes after upstream clipping or the report's own cut. */
 function trimClipped(text: string, limit: number, upstreamClipped: boolean, registry: CredentialRegistry): string {
   const bytes = Buffer.byteLength(text, "utf8");
   const exceedsLimit = Number.isFinite(limit) && bytes > limit;

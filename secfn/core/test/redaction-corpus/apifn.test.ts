@@ -281,6 +281,25 @@ describe("ApiFn corpus cases", () => {
     ]);
   });
 
+  it("caps marker expansion separately from upstream clipping at a finite report body limit", async () => {
+    const testCase = apifnReportCases.find((c) => c.id === "apifn/report/0295-clipped-body-no-limit")!;
+    const short = "test7";
+    const longer = fake("test-", "second");
+    const intact = `sent successfully: ${short}`;
+    const clipped = `${short} ${longer.slice(0, -2)}`;
+    // The frozen reporter applies capBody to the redacted text, with upstream clipping read from the raw size.
+    const run = await apifnDriver.run({
+      ...testCase, context: { knownSecrets: [short, longer], options: { bodyLimit: 24 } },
+    }, [
+      { response: { headers: {}, body: intact, size: Buffer.byteLength(intact) } },
+      { response: { headers: {}, body: clipped, size: Buffer.byteLength(clipped) + 1 } },
+    ]);
+    expect(run.value).toMatchObject([
+      { response: { body: "sent successfully: [REDA" } },
+      { response: { body: "[REDACTED] " } },
+    ]);
+  });
+
   it("exercises real LogFn lifecycle transitions and event assertions for blocks 63, 79, 91, 127, 199, 232 and 257", async () => {
     const c63 = apifnReportCases.find((c) => c.id === "apifn/logfn-boundary/0063-failed-errored-diagnostics")!;
     const run63 = await apifnDriver.run(c63, c63.input);
