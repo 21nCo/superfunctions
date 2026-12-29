@@ -1,9 +1,9 @@
 ---
 title: TypeScript SDK reference
-description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.1.0.
+description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.1.1.
 ---
 
-Reference for `sendfn` 0.1.0, the TypeScript SDK. It sends email, WhatsApp and push through
+Reference for `sendfn` 0.1.1, the TypeScript SDK. It sends email, WhatsApp and push through
 providers you configure, stores records through a `@superfunctions/db` adapter, and can expose
 an HTTP router. SMS has only a console adapter for development.
 
