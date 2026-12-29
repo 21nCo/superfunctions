@@ -38,6 +38,8 @@ type Listener = NonNullable<Config['onApiKeyDecision']>;
 type Context = Awaited<ReturnType<typeof open>>;
 
 const REQUEST_ID = 'req_0000000000000001';
+/** What an event holds for a request ID. */
+const hashOf = (id: string) => `req_${createHash('sha256').update(`authfn:request-id:${id}`).digest('hex').slice(0, 32)}`;
 const TENANT = 'test-tenant@example.com';
 const ERROR_TEXT = 'test failure';
 
@@ -106,7 +108,7 @@ const eventOf = (
   stage: string, category: string, keyId?: string, requestId = REQUEST_ID
 ) => ({
   version: '1', eventType: 'logfn.key_decision', stage, decision: category === 'allowed' ? 'allow' : 'deny', category,
-  timestamp: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/), correlation: { requestId }, identity: keyId === undefined ? {} : { keyId }
+  timestamp: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/), correlation: { requestId: hashOf(requestId) }, identity: keyId === undefined ? {} : { keyId }
 });
 
 function expectValid(events: unknown[]) {
@@ -196,14 +198,12 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
   it('gives an event that LogFn accepts whatever ID the client chose', async () => {
     const context = await open();
     const ask = callers[caller]!(context);
-    const kept = [REQUEST_ID, '00000000-0000-4000-8000-000000000001', '0'.repeat(32)];
-    const replaced = [
-      'a', 'client:chosen/id', '{"a":1}', `sk_${'test'.repeat(4)}`, `ak_${'Test'.repeat(8)}`, 'f'.repeat(40), 'req_%0a', 'x'.repeat(128)
+    const ids = [
+      REQUEST_ID, '00000000-0000-4000-8000-000000000001', '0'.repeat(32), 'a', '--------', 'client:chosen/id', '{"a":1}',
+      `sk_${'test'.repeat(4)}`, `ak_${'Test'.repeat(8)}`, 'req_%0a', 'x'.repeat(128)
     ];
-    for (const id of [...kept, ...replaced]) await ask('test-unknown-key', undefined, undefined, id);
-    expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual([
-      ...kept, ...replaced.map((id) => `req_${createHash('sha256').update(`authfn:request-id:${id}`).digest('hex').slice(0, 32)}`)
-    ]);
+    for (const id of ids) await ask('test-unknown-key', ':::', undefined, id);
+    expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual(ids.map(hashOf));
     expectValid(context.events);
   });
 
@@ -229,34 +229,18 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
   });
 
   it.each([
-    ['starts with the operation key', '0123456789abcdef', '0123456789abcdef-1'],
-    ['ends with it', '0123456789abcdef', 'req_1-0123456789abcdef'],
-    ['holds it in the middle', '0123456789abcdef', '1-0123-4567-89ab-cdef-2'],
-    ['holds it in another letter case', '01234567-89ABCDEF', '0123456789abcdef-1'],
-    ['holds a short one', 'c0de', '1111-c0de-1111'],
-    ['is a part of it', '00000000-0000-4000-8000-000000000003', '00000000-0000-4000'],
-    ['shares a part with it', 'order-0123456789abcdef', '0123456789abcdef-1'],
-    ['shares a part that is written with other separators', 'order:0123_4567.89ab', '1-0123456789ab'],
-    ['shares a part with the key', undefined, 'abcdef0123456789-1'],
-    // Never decoded, and no such ID is passed on.
-    ['is the operation key in base64', '0123456789abcdef', btoa('0123456789abcdef')],
-    ['is the operation key, URL-encoded', 'test:operation', encodeURIComponent('test:operation')],
-    ['is a sealed reservation', undefined, `authfn_usage_v1.${'test'.repeat(8)}`]
-  ])('hashes a request ID that %s', async (_name, operationKey, id) => {
+    ['with more after it', '0123456789abcdef', '0123456789abcdef-1'],
+    ['in the middle and in another letter case', '01234567-89ABCDEF', '1-0123-4567-89ab-cdef-2'],
+    ['in part', 'order-0123456789abcdef', '0123456789abcdef-1'],
+    ['written in hexadecimal', 'order-1001', Buffer.from('order-1001').toString('hex')],
+    ['as its hash', 'test-operation', hashSecret('test-operation').slice(0, 32)]
+  ])('holds nothing of a request ID that has the operation key %s', async (_name, operationKey, id) => {
     const context = await open();
-    const secret = operationKey === undefined ? 'ak_test_abcdef0123456789_test' : context.key.secret;
-    await callers[caller]!(context)(secret, operationKey, undefined, id);
-    const hash = createHash('sha256').update(`authfn:request-id:${id}`).digest('hex').slice(0, 32);
-    expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual([`req_${hash}`]);
-    expectValid(context.events);
-  });
-
-  it('passes on a request ID that holds the ID of the key, or too little of the operation key to tell', async () => {
-    const context = await open();
-    const ask = callers[caller]!(context);
-    const ids = [`${context.key.keyId.replace('key_', '')}-1`, '0123456-ffffffff'];
-    for (const id of ids) await ask(context.key.secret, 'test-0123456z', undefined, id);
-    expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual(ids);
+    await callers[caller]!(context)(context.key.secret, operationKey, undefined, id);
+    await callers[caller]!(context)(context.key.secret, undefined, undefined, hashSecret(context.key.secret).slice(0, 32));
+    expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual([
+      hashOf(id), hashOf(hashSecret(context.key.secret).slice(0, 32))
+    ]);
     expectValid(context.events);
   });
 
@@ -421,28 +405,6 @@ it('hands the event over after the last write and outside the time of the gatewa
   const request = new Request('https://account.example.com/work', { headers: { authorization: `Bearer ${key.secret}` } });
   expect(await admit({ request } as never)).toMatchObject({ admitted: true });
   expect(slow).toHaveBeenCalledTimes(1);
-});
-
-it('does not compare an ID that is too long to be passed on', async () => {
-  const { config, root, events } = await open();
-  const secret = '0000000f'.repeat(200);
-  const searched = vi.fn();
-  const { includes } = String.prototype;
-  const spy = vi.spyOn(String.prototype, 'includes').mockImplementation(function (this: string, ...args) {
-    if (this.length === secret.length) searched();
-    return includes.apply(this, args);
-  });
-  try {
-    for (const requestId of ['0'.repeat(36), '0'.repeat(37)]) {
-      await verifyApiKey(config, root, secret, { now, requestId });
-      // Once for each part of the ID that is short enough.
-      expect(searched).toHaveBeenCalledTimes(29);
-    }
-  } finally {
-    spy.mockRestore();
-  }
-  expectValid(events);
-  expect(events).toHaveLength(2);
 });
 
 it('reports a key that is no text', async () => {
