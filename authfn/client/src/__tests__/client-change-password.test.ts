@@ -291,6 +291,7 @@ describe('changePassword answers that repeat a password', () => {
   it.each([
     ['another letter case', 'TEST-NEW-1', 'test-new-1'],
     ['letters that upper case spells differently', 'TESTPASS-1', 'te\u017ftpa\u00df-1'],
+    ['a capital sharp s', 'TESTPASS-1', 'TESTPA\u1e9e-1'],
     ['a coded host name', new URL('https://b\u00fccher').hostname, 'b\u00fccher']
   ])('reports no text of the answer that repeats a password in %s', async (_label, text, newPassword) => {
     const metrics: AuthFnClientRequestMetric[] = [];
