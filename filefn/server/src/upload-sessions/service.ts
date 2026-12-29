@@ -2220,13 +2220,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     try {
       if (cleanUp) {
         unused = unusedStitches(session, publication).filter(({ key }) => key !== storageKey);
-        // An object older than this call may have been imported before
-        // importObject refused such keys. Only a proxy upload's first attempt
-        // that finishes its own publication has none: it wrote its one object.
-        const firstAttempt = completionCleanup !== undefined && session.uploadMode === 'proxy' &&
+        // A first proxy attempt with a preallocated version wrote only its
+        // own object. A legacy custom path could reuse a referenced key even
+        // on the first attempt, so look up references before cleaning it up.
+        const wroteOwnObject = completionCleanup !== undefined && session.uploadMode === 'proxy' &&
+          !!session.completionVersionId &&
           !!session.completionClaim && stitchClaim(session).kind !== 'retake';
         const fallback = completionCleanup ?? legacyStitchTarget(session);
-        const check = await checkReferences(firstAttempt ? [] : unused.filter(({ key }) => typeof key === 'string'), fallback);
+        const check = await checkReferences(wroteOwnObject ? [] : unused.filter(({ key }) => typeof key === 'string'), fallback);
         objectsCleaned = await deleteCompletedUploadObjects(session, unused, check, { publishedVersionId: versionId });
         if (objectsCleaned) await deleteCompletedPartRows(uploadSessionId);
       }

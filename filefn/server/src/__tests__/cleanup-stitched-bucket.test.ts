@@ -1148,6 +1148,33 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not confirmed as this upload'), expect.anything());
   });
 
+  it('keeps a legacy proxy key still referenced by a live version after deduplication', async () => {
+    const { start, database, storage, key, complete, put, objects } = fixture;
+    const live = await complete();
+    const app = start(firstBucket, storage, true);
+    const source = await app.completeUploadSession({ uploadSessionId: await stage(app) }, owner);
+    const sourceVersion = await app.services.files.getVersion(source.fileId, source.versionId, owner);
+    const uploadSessionId = await stage(app);
+    // An old custom path could reuse a live key without recording a version ID.
+    await database.update({
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { storageKey: key, completionVersionId: null },
+    });
+    await put(firstBucket, `${key}.part1`);
+    const deleted = vi.spyOn(storage, 'deleteObject');
+
+    const completed = await app.completeUploadSession({ uploadSessionId }, owner);
+    const published = await app.services.files.getVersion(completed.fileId, completed.versionId, owner);
+    const liveVersion = await app.services.files.getVersion(live.fileId, live.versionId, owner);
+
+    expect(sourceVersion.storageKey).not.toBe(key);
+    expect(published.storageKey).toBe(sourceVersion.storageKey);
+    expect(liveVersion.storageKey).toBe(key);
+    expect(await objects(firstBucket)).toContain(key);
+    expect(deleted).not.toHaveBeenCalledWith({ key, target: firstBucket });
+  });
+
   it('cleans up valid stitches when a resumed publication also lists a non-string key', async () => {
     const { database, uploadSessionId, key, complete, put, readSession, updateSession, objects } = fixture;
     const unused = stitchKey(key, 'test-unused');
