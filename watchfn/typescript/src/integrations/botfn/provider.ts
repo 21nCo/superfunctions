@@ -30,7 +30,11 @@ export function issueBody(target: BotFnIssueRoute["target"], { report }: BugRepo
   return `${target === "github" && MENTION.test(text) ? codeBlock(text) : text}\n\n${issueMarker(id)}`;
 }
 
-/** GitHub owner and repository names are case-insensitive; the issues segment and number stay exact. */
+/** GitHub owner and repository names are case-insensitive; Linear team IDs are exact. */
+export const sameProject = (target: BotFnIssueRoute["target"], a: string, b: string): boolean =>
+  target === "github" ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+/** The issues segment and number stay exact. */
 export function githubIssuePathMatches(project: string, pathname: string, issueId: string): boolean {
   const expected = project.split("/");
   const actual = pathname.split("/");
@@ -40,8 +44,7 @@ export function githubIssuePathMatches(project: string, pathname: string, issueI
     actual[0] === "" &&
     actual[3] === "issues" &&
     actual[4] === issueId &&
-    actual[1].toLowerCase() === expected[0].toLowerCase() &&
-    actual[2].toLowerCase() === expected[1].toLowerCase()
+    sameProject("github", `${actual[1]}/${actual[2]}`, project)
   );
 }
 

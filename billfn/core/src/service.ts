@@ -337,6 +337,8 @@ type ApplyVerificationStateInput = {
   committedAt?: string;
   /** The applied provider event, which keys its lifecycle billing event so a redelivery or replay records it once. */
   providerEventId?: string;
+  /** The type of the applied provider event, unset for a live read. */
+  providerEventType?: string;
   /** Keeps an open mutation window; the caller closes it once this write's effects are recorded. */
   keepMutationWindow?: boolean;
   /**
@@ -4743,6 +4745,8 @@ async function applyVerificationState(
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
     const providerChargeId = (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId;
     const priceKind = previousKind ?? input.price?.kind;
+    const keepsRenewal = priceKind === 'subscription' && baseSubscription?.provider === 'dodo' &&
+      knownPriceKind(deps, baseSubscription) === 'subscription' && isUnnamedPayment(input.providerEventType, input.state);
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
     const storedChargePrice = baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY];
     // A charge kept through a price change that cannot be recorded has no known price, unless one is stored for it.
@@ -4800,7 +4804,7 @@ async function applyVerificationState(
       status: input.state.subscriptionStatus,
       currentPeriodStart: input.state.currentPeriodStart ?? baseSubscription?.currentPeriodStart,
       currentPeriodEnd: input.state.currentPeriodEnd ?? baseSubscription?.currentPeriodEnd,
-      autoRenew: input.state.autoRenew ?? baseSubscription?.autoRenew ?? false,
+      autoRenew: (keepsRenewal ? undefined : input.state.autoRenew) ?? baseSubscription?.autoRenew ?? false,
       metadata,
       createdAt: baseSubscription?.createdAt ?? timestamp,
       updatedAt: timestamp,
@@ -5014,6 +5018,15 @@ function awaitsPayment(status: SubscriptionStatus) {
 /** The kind the purchase was sold as; from the catalog while the row does not say. */
 function knownPriceKind(deps: ServiceDeps, subscription: BillFnSubscription) {
   return storedPriceKind(subscription) ?? findSubscriptionPrice(deps.catalog, subscription)?.kind;
+}
+
+/**
+ * Whether an event is a payment that names no single subscription. It says nothing about a renewal, although its state
+ * reports `autoRenew: false` like a one-time purchase. A payment whose money went back (`canceled`) is not one.
+ */
+function isUnnamedPayment(eventType: string | undefined, state: VerifiedBillingState) {
+  return eventType !== undefined && !eventType.startsWith('subscription.') &&
+    !state.providerSubscriptionId && state.subscriptionStatus !== 'canceled';
 }
 
 /** The price a charge paid. Without `priceId` BillFn does not know it; `reported` is then the first price the provider named for it. */
@@ -7637,6 +7650,7 @@ async function applyParsedWebhookEvent(
     occurredAt: event.occurredAt,
     // The provider event keys its lifecycle entry, so a delivery and a replay of it record it once.
     providerEventId: event.providerEventId,
+    providerEventType: event.type,
     partialRevocation
   });
   if (!applied) {
@@ -7820,7 +7834,8 @@ async function bootstrapSubscriptionFromWebhookEvent(
     price: input.price,
     state: input.state,
     occurredAt: event.occurredAt,
-    providerEventId: event.providerEventId
+    providerEventId: event.providerEventId,
+    providerEventType: event.type
   });
   deps.metrics.track('webhook.subscription.bootstrapped', {
     provider: providerName,
