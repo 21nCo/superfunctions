@@ -63,6 +63,10 @@ export type TransportValue = string | number | boolean | bigint | null | undefin
 type PropKey = string | number;
 type ShrinkIndexOp = ["P", number, number, TransportValue] | ["D", number, number];
 export type PendingArrayShrinks = Map<number, ShrinkIndexOp[]>;
+type ArrayShrinkRevisions = ReadonlyMap<unknown[], symbol>;
+
+// Replaying a shortening can move a concurrent append into the original index range.
+const lastArrayShrink = new WeakMap<unknown[], symbol>();
 
 /** One step that builds or changes the object numbered by its second item, or the text for `t`. */
 export type TransportOp =
@@ -601,7 +605,9 @@ function createGraphEncoder(live: object[], meter: Meter, collectingEdits = fals
  * The operations that rebuild everything under `roots`, and undefined for a step that sends nothing.
  * Collects the live objects by number in `live`, and returns the encoded roots.
  */
-function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generator<TransportOp | undefined, TransportValue[]> {
+function* describeGraph(
+  roots: unknown[], live: object[], meter: Meter, arrayShrinkRevisions: Map<unknown[], symbol>,
+): Generator<TransportOp | undefined, TransportValue[]> {
   const { encode, encodeText, describe, pending } = createGraphEncoder(live, meter);
   // The roots travel together in one message of the caller's, so their texts are always sent ahead.
   const encoded = Array.from({ length: roots.length }, (_, index) => {
@@ -611,6 +617,11 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
   if (MESSAGE_OVERHEAD_BYTES + partsBytes(encoded) > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
   yield* pending.splice(0);
   for (let id = 0; id < live.length; id++) {
+    const node = live[id];
+    if (Array.isArray(node)) {
+      const revision = lastArrayShrink.get(node);
+      if (revision !== undefined) arrayShrinkRevisions.set(node, revision);
+    }
     for (const op of describe(id)) {
       if (pending.length) yield* pending.splice(0);
       yield op;
@@ -622,7 +633,7 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
 /**
  * Sends the live values in `roots` and everything they hold as messages for `applyTransportOps`, without
  * copying them first. Returns the roots for `resolveTransportValue`, which fit one message, and the live
- * objects by number. An object that is reached more than once arrives once.
+ * objects by number and their array shortening revisions for replay. An object that is reached more than once arrives once.
  *
  * Waits for `turn` after every message, and after much work with nothing to send, so that the caller can
  * stop at a deadline by throwing there. Rejects with a RangeError once the values, or the messages as they are
@@ -639,9 +650,10 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
  */
 export async function encodeGraph(
   roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,
-): Promise<{ roots: TransportValue[]; live: object[] }> {
+): Promise<{ roots: TransportValue[]; live: object[]; arrayShrinkRevisions: ArrayShrinkRevisions }> {
   const live: object[] = [];
-  const steps = describeGraph(roots, live, createMeter("Script input"));
+  const arrayShrinkRevisions = new Map<unknown[], symbol>();
+  const steps = describeGraph(roots, live, createMeter("Script input"), arrayShrinkRevisions);
   const sent = createMeter("Script input");
   const chargeMessage = (content: unknown) => sent.spend(serialize(content).byteLength + MESSAGE_OVERHEAD_BYTES);
   let step = steps.next();
@@ -660,7 +672,7 @@ export async function encodeGraph(
     await turn();
   }
   chargeMessage(step.value);
-  return { roots: step.value, live };
+  return { roots: step.value, live, arrayShrinkRevisions };
 }
 
 const notValid = () => new TypeError("Script transport operation is not valid");
@@ -722,15 +734,16 @@ function setLength(target: unknown[], length: unknown, fixedEnds: FixedEnds): bo
 /** Plans the entire shortening before touching the live array. Own descriptors preserve holes and avoid getters. */
 function shrinkArray(
   target: unknown[], to: number, from: number, edits: ShrinkIndexOp[],
-  resolve: (value: TransportValue) => unknown, fixedEnds: FixedEnds,
+  resolve: (value: TransportValue) => unknown, fixedEnds: FixedEnds, sourceRevision: symbol | undefined,
 ): boolean {
   if (to >= from) throw notValid();
   const removed = from - to;
   const liveLength = target.length;
-  let length = liveLength > from ? liveLength - removed : Math.min(liveLength, to);
+  const length = liveLength - removed;
   const extensible = Object.isExtensible(target);
   const changes = new Map<number, PropertyDescriptor | undefined>();
-  let allowed = canShrink(target, to, fixedEnds);
+  // A prior shortening may already have shifted the append into the range this edit would remove.
+  let allowed = liveLength >= from && lastArrayShrink.get(target) === sourceRevision && canShrink(target, to, fixedEnds);
   for (const edit of edits) {
     const index = edit[2];
     if (index >= to) throw notValid();
@@ -739,13 +752,12 @@ function shrinkArray(
       const value = resolve(edit[3]);
       if (current ? current.writable !== true : !extensible) allowed = false;
       changes.set(index, current ? { value } : { value, enumerable: true, writable: true, configurable: true });
-      length = Math.max(length, index + 1);
     } else {
       if (current?.configurable === false) allowed = false;
       changes.set(index, undefined);
     }
   }
-  if (!allowed || (length !== liveLength && readOwn(target, "length")?.writable === false)) return false;
+  if (!allowed || readOwn(target, "length")?.writable === false) return false;
 
   if (liveLength > from) {
     const names = Object.getOwnPropertyNames(target);
@@ -765,7 +777,8 @@ function shrinkArray(
     if (descriptor) Reflect.defineProperty(target, index, descriptor);
     else Reflect.deleteProperty(target, index);
   }
-  if (length !== liveLength) Reflect.set(target, "length", length);
+  Reflect.set(target, "length", length);
+  lastArrayShrink.set(target, Symbol());
   return true;
 }
 
@@ -821,14 +834,15 @@ function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: Tran
 
 /**
  * Builds or updates `objects` in place. Pass the same `objects`, `texts` and `shrinks` across edit frames.
+ * Pass the input graph's `arrayShrinkRevisions` to refuse shortenings from a stale snapshot.
  * A shortening and its indexed edits apply together at the closing operation.
- * An operation that a read-only target refuses is counted and passed to `onRefused`, and the rest still
+ * An operation that a target refuses is counted and passed to `onRefused`, and the rest still
  * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
  * target, refers to something that never arrived, creates an object twice or adds to a text already used, throws.
  */
 export function applyTransportOps(
   objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
-  shrinks: PendingArrayShrinks = new Map(),
+  shrinks: PendingArrayShrinks = new Map(), arrayShrinkRevisions?: ArrayShrinkRevisions,
 ): number {
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
   const fixedEnds: FixedEnds = new Map();
@@ -859,7 +873,7 @@ export function applyTransportOps(
     if (op[0] === "S" && Array.isArray(target)) {
       const edits = shrinks.get(op[1]) ?? [];
       shrinks.delete(op[1]);
-      applied = shrinkArray(target, op[2], op[3], edits, resolve, fixedEnds);
+      applied = shrinkArray(target, op[2], op[3], edits, resolve, fixedEnds, arrayShrinkRevisions?.get(target));
     } else if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
     else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
     else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
@@ -975,7 +989,9 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
       if (newlyHidden || !base.has(key) || !Object.is(base.get(key), value)) {
         emit((encode) => {
           if (!fitsPropertyName(key)) return undefined;
-          const part = encode(newlyHidden ? UNREADABLE : value);
+          // An existing value hidden by a descriptor edit can stay without losing any part of a resize.
+          if (newlyHidden || (value === UNREADABLE && base.has(key))) return undefined;
+          const part = encode(value);
           return shrinking && typeof key === "number" ? ["P", id, key, part] : ["p", id, key, part];
         });
       }

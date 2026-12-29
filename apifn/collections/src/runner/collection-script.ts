@@ -341,14 +341,13 @@ export async function executeCollectionTestScript(
     const { decodeAssertionFrame, decodeCookieFrame, encodeCookieFrame } = await import("./assertion-transport.js");
     const entry = new URL(await getScriptWorkerUrl());
     const input = { code: workerCode, tests: { status, responseTime }, timeoutMs, deadline: performance.now() + timeoutMs };
-    let live: object[] = [];
+    let graph: Awaited<ReturnType<typeof encodeGraph>> | undefined;
     const feed: ScriptFeed = async (send, turn) => {
-      const graph = await encodeGraph(
+      graph = await encodeGraph(
         [res.headers, res.body, req, env],
         (ops) => send({ kind: "ops", ops } satisfies TestWorkerFeedMessage),
         turn,
       );
-      live = graph.live;
       send({ kind: "end", roots: graph.roots } satisfies TestWorkerFeedMessage);
     };
     const assertionChunks: AssertionResult[][] = [];
@@ -380,6 +379,8 @@ export async function executeCollectionTestScript(
       },
     });
     // Only apply edits and publish assertions after a clean exit within the deadline.
+    if (!graph) throw new TypeError("Missing collection test script input graph");
+    const { live, arrayShrinkRevisions } = graph;
     let envRefused = 0;
     let responseRefused = 0;
     for (const chunks of [envChunks, editChunks]) {
@@ -389,7 +390,7 @@ export async function executeCollectionTestScript(
         applyTransportOps(live, ops, texts, (target) => {
           if (target === env) envRefused++;
           else responseRefused++;
-        }, shrinks);
+        }, shrinks, arrayShrinkRevisions);
         await new Promise<void>((next) => { setImmediate(next); });
       }
       if (shrinks.size) throw new TypeError("Incomplete array shortening in script edits");
@@ -398,7 +399,7 @@ export async function executeCollectionTestScript(
     for (const [target, refused] of [["environment", envRefused], ["response", responseRefused]] as const) {
       if (refused) assertionResults.push({
         name: `script ${target} edits`, passed: false,
-        error: `${refused} edit(s) to the ${target} could not be applied because the target is read-only`,
+      error: `${refused} edit(s) to the ${target} could not be applied because the target is read-only or changed during the script`,
       });
     }
     return result.error ? { error: result.error } : {};

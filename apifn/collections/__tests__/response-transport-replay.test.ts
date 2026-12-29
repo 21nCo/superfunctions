@@ -1,4 +1,4 @@
-import { applyTransportOps, snapshotGraph, type PendingArrayShrinks } from "../src/runner/response-transport.js";
+import { applyTransportOps, encodeGraph, snapshotGraph, type PendingArrayShrinks } from "../src/runner/response-transport.js";
 
 it.each([
   ["without an append", [], [1, 2]],
@@ -49,6 +49,66 @@ it.each(["property", "index"] as const)("skips a %s made hidden or replaced with
   expect(applyTransportOps([live], edits)).toBe(0);
   expect(Object.getOwnPropertyDescriptors(live)).toEqual(Object.getOwnPropertyDescriptors(make()));
   expect(get).not.toHaveBeenCalled();
+});
+
+it.each(["shortening", "growth"] as const)("skips descriptor edits and still replays array %s", (resize) => {
+  const worker = [1, 2, 3, 4];
+  const live = [10, 20, 3, 4];
+  const collect = snapshotGraph([worker]);
+  const get = vi.fn(() => 200);
+  Object.defineProperty(worker, 0, { enumerable: false });
+  Object.defineProperty(worker, 1, { get });
+  if (resize === "shortening") {
+    worker.length = 2;
+    live.push(6);
+  } else worker.push(5);
+
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(2);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(live).toStrictEqual(resize === "shortening" ? [10, 20, 6] : [10, 20, 3, 4, 5]);
+  expect(get).not.toHaveBeenCalled();
+});
+
+async function captureArray(live: number[]) {
+  const copies: object[] = [];
+  const graph = await encodeGraph([live], (ops) => { applyTransportOps(copies, ops); }, async () => {});
+  return { graph, worker: copies[0] as number[], collect: snapshotGraph(copies) };
+}
+
+it.each([
+  { operation: "truncate", append: [5], expected: [1, 2, 5] },
+  { operation: "shift", append: [5, 6], expected: [2, 3, 4, 5, 6] },
+] as const)("keeps appended entries when two scripts $operation the same snapshot", async ({ operation, append, expected }) => {
+  const live = [1, 2, 3, 4];
+  const first = await captureArray(live);
+  const second = await captureArray(live);
+  live.push(...append);
+
+  for (const { worker } of [first, second]) {
+    if (operation === "shift") worker.shift();
+    else worker.length = 2;
+  }
+  expect(applyTransportOps(first.graph.live, first.collect().edits, [], undefined, undefined,
+    first.graph.arrayShrinkRevisions)).toBe(0);
+  expect(live).toStrictEqual(expected);
+
+  const refused = vi.fn();
+  const shrinks: PendingArrayShrinks = new Map();
+  let count = 0;
+  for (const op of second.collect().edits) {
+    count += applyTransportOps(second.graph.live, [op], [], refused, shrinks, second.graph.arrayShrinkRevisions);
+  }
+  expect(count).toBe(1);
+  expect(shrinks.size).toBe(0);
+  expect(refused).toHaveBeenCalledExactlyOnceWith(live, expect.any(Array));
+  expect(live).toStrictEqual(expected);
+
+  const fresh = await captureArray(live);
+  fresh.worker.length = 2;
+  expect(applyTransportOps(fresh.graph.live, fresh.collect().edits, [], undefined, undefined,
+    fresh.graph.arrayShrinkRevisions)).toBe(0);
+  expect(live).toStrictEqual(expected.slice(0, 2));
 });
 
 it("replays growth, a property deletion, and edits to distinct indices", () => {
