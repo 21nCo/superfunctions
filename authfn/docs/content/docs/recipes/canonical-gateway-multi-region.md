@@ -231,7 +231,7 @@ With `protectedRoutes` set, a path outside AuthFn's own routes is always refused
 
 - removes the [reserved headers](#reserved-headers), hop-by-hop headers and those named in `Connection`, `Sec-Fetch-Mode`, `X-Forwarded-Port`, `X-Forwarded-Prefix`, the headers some frameworks route by instead of the URL (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override` and its variants), and those with which an edge offers to [assemble pages](#protected-routes);
 - sets `X-Forwarded-Host` and `X-Forwarded-Proto` from `publicAuthority`, `x-request-id`, and `Accept-Encoding: identity`, plus `Cache-Control: max-age=0` on a conditional request that has no `Cache-Control`;
-- removes the headers that `admit` names in `dropHeaders`, which for [`createAuthFnGatewayKeyAdmission`](#api-keys-and-rate-limits) are the ones that can hold the API key and the one with the [operation key](#usage-of-a-quota);
+- removes the headers that `admit` names in `dropHeaders`, which for [`createAuthFnGatewayKeyAdmission`](#api-keys-and-rate-limits) are the ones that can hold the API key;
 - passes every other header, other credentials and cookies included. Normalize `Forwarded` and `X-Forwarded-For` at the ingress, as described above;
 - sends no routing assertion and no `x-authfn-caller-*` header, so a backend cannot yet tell the gateway from another sender. Make it reachable only through the gateway.
 
@@ -360,7 +360,7 @@ So a backend says with its status whether a request counts: one that finds out h
 - **The operation belongs to the key as it is.** When the key's owner, `externalIdentity`, payer or resource has changed between two requests, the second is a new operation and is charged. When your `units` function returns another number for an operation that is held or counted, the request fails with `AUTHFN_INTERNAL_ERROR` (500).
 - **A repeat does not get the first answer again.** The gateway stores no answers, and the backend does not get the request.
 - **It is compared for equality only.** It chooses no amount, payer, resource or tenant, and the gateway does not look at the rest of the request: the same operation key on another path or with another body is the same operation. Clients need a new one for each operation.
-- **The backend does not get the header.** If your backend uses `Idempotency-Key` itself, choose another name with `operationKeyHeader: 'x-operation-key'`, or turn it off with `operationKeyHeader: false`; the gateway then passes `Idempotency-Key` on. A header that can hold the API key, or that the gateway sets or removes, cannot be chosen.
+- **The backend gets the header as it came**, and can use it for its own retries. `operationKeyHeader: 'x-operation-key'` reads the operation key from another header, and `operationKeyHeader: false` from none; neither removes anything from the request. A header that can hold the API key, or that the gateway sets or removes, cannot be chosen.
 - **It is checked for every key**, also one without a quota, for which it changes nothing else.
 
 ## Request binding

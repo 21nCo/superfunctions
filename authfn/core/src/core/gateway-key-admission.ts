@@ -54,8 +54,8 @@ export interface AuthFnGatewayKeyAdmissionOptions {
   rootScope?: RootApiKeyScope;
   /**
    * The header a client may name its operation in, so that a retry is not charged twice; `idempotency-key` by
-   * default. It holds an operation key as `verifyApiKey` takes it, without a comma, and does not reach the backend. `false`: none is
-   * read, and the backend gets every such header.
+   * default. It holds an operation key as `verifyApiKey` takes it, without a comma. It is only read: the backend gets
+   * the header as it came. `false`: none is read.
    */
   operationKeyHeader?: string | false;
 }
@@ -97,7 +97,6 @@ export function createAuthFnGatewayKeyAdmission(
   if (operationHeader !== null && (!HEADER_NAME.test(operationHeader) || names.includes(operationHeader) || isGatewayRequestHeader(operationHeader))) {
     throw invalid('needs operationKeyHeader to be false or a header that holds no key and that the gateway neither sets nor removes');
   }
-  const dropHeaders = operationHeader === null ? names : [...names, operationHeader];
   // A tenant that was looked up and not found must not open the whole installation.
   if (given === undefined && hasScope) throw invalid('needs rootScope to be left out or set');
   let rootScope: RootApiKeyScope = { type: 'installation' };
@@ -143,7 +142,7 @@ export function createAuthFnGatewayKeyAdmission(
     }, 'The API key could not be verified', AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
     if (verification.code !== 'allowed') throw refusalOf(verification);
     const { key: { keyId }, reservation } = verification;
-    const admitted: AuthFnGatewayAdmissionResult = { admitted: true, dropHeaders: [...dropHeaders] };
+    const admitted: AuthFnGatewayAdmissionResult = { admitted: true, dropHeaders: [...names] };
     if (!reservation) return admitted;
     return {
       ...admitted,

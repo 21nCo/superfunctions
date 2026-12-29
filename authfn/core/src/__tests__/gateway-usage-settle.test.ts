@@ -231,11 +231,11 @@ describe('the operation key of a request', () => {
     expect([read1.mock.calls, env.reserves.mock.calls, received]).toEqual([[], [], []]);
   });
 
-  it('does not reach the backend, an event or BillFn', async () => {
+  it('reaches the backend as it came, and neither an event nor BillFn', async () => {
     const { send, env } = await start();
     await send('/work/200', [OPERATION, ['idempotency_key', 'test-operation-1'], ['x-kept', 'kept']]);
-    expect(received[0]!.headers).toMatchObject({ 'x-kept': 'kept' });
-    expect(JSON.stringify([received[0]!.rawHeaders, events, env.reserves.mock.calls])).not.toContain('test-operation-1');
+    expect(received[0]!.headers).toMatchObject({ 'x-kept': 'kept', 'idempotency-key': 'test-operation-1', 'idempotency_key': 'test-operation-1' });
+    expect(JSON.stringify([events, env.reserves.mock.calls])).not.toContain('test-operation-1');
   });
 
   it('changes nothing but which operation it is', async () => {
@@ -278,8 +278,7 @@ describe('the operation key of a request', () => {
     const renamed = await start({ options: { operationKeyHeader: 'X-Operation' } });
     expect(await read(await renamed.send('/work/200', [['x-operation', 'test-1'], OPERATION]))).toEqual([200]);
     expect(await read(await renamed.send('/work/200', [['x-operation', 'test-1']]))).toEqual([409, 'AUTHFN_CONFLICT', 'committed']);
-    expect(received[0]!.headers).toMatchObject({ 'idempotency-key': 'test-operation-1' });
-    expect(received[0]!.headers).not.toHaveProperty('x-operation');
+    expect(received[0]!.headers).toMatchObject({ 'idempotency-key': 'test-operation-1', 'x-operation': 'test-1' });
 
     const off = await start({ options: { operationKeyHeader: false } });
     for (const value of ['test-operation-1', 'test-operation-1', 'two words']) {
