@@ -280,7 +280,7 @@ async function removeDirectory(path: string | Buffer, parents: { path: string | 
     const { mode } = expected;
     // The open directory follows a rename, so files moved out of the allocation must be left alone.
     parents.push({ path, info: expected });
-    const inPlace = async <T>(visit: (entry: string | Buffer, directory: string) => Promise<T>) => {
+    const inPlace = async <T,>(visit: (entry: string | Buffer, directory: string) => Promise<T>) => {
       const handles: number[] = [];
       try {
         checkRoot();
