@@ -228,6 +228,8 @@ export function buildDownloadHeaders(input: DownloadHeadersInput): Record<string
   };
 }
 
+export { buildDownloadRangeHeaders } from './range.js';
+
 /**
  * Extra `signDownloadUrl` input for a stored object: a safe type is signed with
  * its own essence, any other with `application/octet-stream`, so a storage
