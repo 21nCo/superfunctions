@@ -12,7 +12,7 @@ import type { UIFnDismissableLayerHandle } from './layers';
 import { createUIFnModalManager, type UIFnModalHandle } from './modal';
 import { mountPopup, watchOwnedPopups } from './popup-ownership';
 import type { UIFnDomPlatform } from './platform';
-import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
+import { createUIFnDeferredPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import { createUIFnPresence, type UIFnPresence, type UIFnPresenceState } from './presence';
 
@@ -206,11 +206,10 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     const portalNode = options.portalNode ?? floating();
     const parent = options.parent;
     if (portalNode && policy.portal && !options.portalManagedExternally) {
-      portal = createUIFnPortal(scope, {
+      portal = createUIFnDeferredPortal(scope, {
         id: state().ids.portalId,
         node: portalNode,
         target: options.portalTarget,
-        deferTarget: true,
         environment: options.portalEnvironment,
         disabled: options.portalDisabled,
         registerBranch: parent ? (element) => parent.addBranch(element) : undefined,
@@ -342,7 +341,10 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
         destroy();
         throw error;
       }
-      if (!portal.mounted) return;
+      if (!portal.mounted) {
+        schedulePending();
+        return;
+      }
     }
     const current = state();
     layer.update({

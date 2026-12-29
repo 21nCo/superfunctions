@@ -1,7 +1,7 @@
 import type { UIFnController } from '@uifn/core';
 import { mountPopup } from './popup-ownership';
 import type { UIFnDomPlatform } from './platform';
-import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
+import { createUIFnDeferredPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import {
   createUIFnPositioner,
   type UIFnPlacement,
@@ -147,11 +147,10 @@ export function createUIFnPopupDomBinding(
   try {
     const portalNode = options.portalNode ?? floatingElement;
     if (!options.portalDisabled && !options.portalManagedExternally) {
-      portal = createUIFnPortal(scope, {
+      portal = createUIFnDeferredPortal(scope, {
         id: `${options.id}-portal`,
         node: portalNode,
         target: options.portalTarget,
-        deferTarget: true,
         environment: options.portalEnvironment,
         registerBranch(element) {
           return layer.addBranch(element);
@@ -317,7 +316,6 @@ export function createUIFnPopupDomBinding(
   function destroy() {
     if (destroyed) return;
     destroyed = true;
-    cancelDeferredStart();
     unsubscribe();
     releaseKeyDown();
     closeResources();

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { createDialogController } from '@uifn/core/primitives/dialog';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   acquireUIFnDomPlatform,
   acquireUIFnDomPlatformForAdapter,
   createUIFnDomPlatform,
   createUIFnOverlayDomBinding,
 } from './index';
+import { createUIFnPopupDomBinding } from './popup';
+import type { UIFnPortalTarget } from './portal';
 import { mountPopup } from './popup-ownership';
 
 const cleanup: Array<() => void> = [];
@@ -79,5 +81,85 @@ describe('platform modal ownership', () => {
     binding.destroy();
     expect(modals.size).toBe(0);
     expect(popup.inert).toBe(false);
+  });
+});
+
+describe.each(['popup', 'overlay'] as const)('%s binding portal target', (kind) => {
+  function setup() {
+    const { platform } = lease(acquireUIFnDomPlatform);
+    const origin = element();
+    const content = element(origin);
+    const sibling = element(origin);
+    content.setAttribute('aria-label', 'Test content');
+    const controller = createDialogController({ defaultOpen: true }, { scopeId: 'test-dialog' });
+    cleanup.push(() => controller.destroy());
+    const subscribe = vi.spyOn(controller, 'subscribe');
+    const resources = platform.scope.resources();
+    const layers = platform.layers.size;
+
+    function bind(portalTarget: UIFnPortalTarget) {
+      const options = { platform, content, portalTarget };
+      const binding = kind === 'overlay'
+        ? createUIFnOverlayDomBinding({ ...options, controller })
+        : createUIFnPopupDomBinding({
+          ...options,
+          id: 'test-popup',
+          controller: controller as never,
+          trigger: null,
+          getOpen: (state) => state.open === true,
+          setOpen: (open) => controller.actions.setOpen(open),
+        });
+      cleanup.push(binding.destroy);
+      return binding;
+    }
+
+    function expectReleased() {
+      expect([...origin.childNodes]).toEqual([content, sibling]);
+      expect(content.hasAttribute('data-uifn-portal-id')).toBe(false);
+      expect(platform.layers.size).toBe(layers);
+      expect(platform.scope.resources()).toEqual(resources);
+    }
+
+    return { bind, content, controller, expectReleased, origin, subscribe };
+  }
+
+  it('moves into a late target on update and restores the original placement on destroy', () => {
+    const { bind, content, expectReleased, origin } = setup();
+    let target: HTMLElement | null = null;
+    const binding = bind(() => target);
+    expect(content.parentNode).toBe(origin);
+    expect(binding.open).toBe(false);
+
+    target = element();
+    binding.update();
+
+    expect(content.parentNode).toBe(target);
+    expect(binding.open).toBe(true);
+    binding.destroy();
+    expectReleased();
+  });
+
+  it.each(['during construction', 'on retry'])('releases resources after a target error %s', (stage) => {
+    const { bind, controller, expectReleased, subscribe } = setup();
+    let throws = stage === 'during construction';
+    const target = vi.fn(() => {
+      if (throws) throw new Error('test target failed');
+      return null;
+    });
+
+    if (throws) {
+      expect(() => bind(target)).toThrow('test target failed');
+      expect(subscribe).not.toHaveBeenCalled();
+    } else {
+      const binding = bind(target);
+      throws = true;
+      expect(() => binding.update()).toThrow('test target failed');
+      expect(binding.destroyed).toBe(true);
+      const calls = target.mock.calls.length;
+      controller.actions.setOpen(false);
+      binding.update();
+      expect(target).toHaveBeenCalledTimes(calls);
+    }
+    expectReleased();
   });
 });
