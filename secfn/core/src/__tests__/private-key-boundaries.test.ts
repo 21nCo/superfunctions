@@ -62,12 +62,10 @@ describe.each([
       {
         order: "two nested footers share dashes",
         armor: [header("RSA"), "test-nested-body", footer("RSA").slice(0, -5) + footer("RSA")],
-        sharedEscapedSpans: 1,
       },
       {
         order: "a different-label header shares dashes with the first matching footer",
         armor: [header("EC").slice(0, -5) + footer("RSA"), header("OPENSSH"), "test-inner-body", footer("RSA")],
-        sharedEscapedSpans: 2,
       },
       {
         order: "a same-label header shares dashes with an inner footer",
@@ -75,14 +73,13 @@ describe.each([
           header("RSA"), footer("RSA").slice(0, -5) + header("RSA"), footer("RSA"),
           header("OPENSSH"), "test-inner-body", footer("RSA"),
         ],
-        sharedEscapedSpans: 2,
       },
-    ])("preserves truncation coverage when $order", ({ armor, sharedEscapedSpans }) => {
+    ])("preserves truncation coverage when $order", ({ armor }) => {
       const block = [header("RSA"), ...armor];
       const tail = "test-truncated-body-tail";
-      const shared = Array<string>(separator === "\n" ? block.length + 1 : sharedEscapedSpans)
-        .fill(marker).join(separator);
-      const expected = keepTextAfterCoveringFooter ? masked(block.length, separator) + separator + tail : shared;
+      const expected = keepTextAfterCoveringFooter
+        ? masked(block.length, separator) + separator + tail
+        : masked(block.length + 1, separator);
       expect(redact([...block, tail].join(separator))).toBe(expected);
     });
 
@@ -111,15 +108,21 @@ describe.each([
       expect(redact(lines.join(separator))).toBe(expected);
     });
 
-    it("keeps an earlier open header active when a newer one is covered", () => {
+    it("masks a truncated key after a block whose repeated header shares a completed footer's dashes", () => {
+      const lines = [
+        header("RSA"), "test-first-body", footer("RSA").slice(0, -5) + header("EC").slice(0, -5) + header("EC"),
+        header("OPENSSH"), "test-inner-body", footer("EC"),
+        header("DSA"), "test-truncated-body", footer("OPENSSH"), "test-truncated-body-tail",
+      ];
+      expect(redact(lines.join(separator))).toBe(masked(lines.length, separator));
+    });
+
+    it("masks through end of input when an earlier header stays open and a newer one is covered", () => {
       const lines = [
         header("RSA"), header("EC"), header("RSA"), header("RSA"), footer("EC"),
         footer("RSA").slice(0, -5) + header("RSA"), footer("RSA"), footer("RSA"),
       ];
-      const expected = keepTextAfterCoveringFooter
-        ? masked(lines.length + 1, separator)
-        : masked(lines.length, separator) + separator + safeSuffix;
-      expect(redact([...lines, safeSuffix].join(separator))).toBe(expected);
+      expect(redact([...lines, "test-open-body-tail"].join(separator))).toBe(masked(lines.length + 1, separator));
     });
 
     it.each([
