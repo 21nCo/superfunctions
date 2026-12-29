@@ -102,7 +102,8 @@ function correlationId(requestId: string, presented: readonly unknown[]): string
   const id = digits(requestId);
   const others = presented.flatMap((text) => typeof text === 'string' ? [digits(text)] : []);
   if (others.includes(id)) return createRequestId();
-  return !others.some((other) => shareDigits(id, other)) && /^(?:req_)?[0-9a-f-]{8,36}$/.test(requestId)
+  // The form comes first: nothing limits the length of an ID that a host passes on from its own endpoint.
+  return /^(?:req_)?[0-9a-f-]{8,36}$/.test(requestId) && !others.some((other) => shareDigits(id, other))
     ? requestId
     : `req_${createHash('sha256').update(`authfn:request-id:${requestId}`).digest('hex').slice(0, 32)}`;
 }
