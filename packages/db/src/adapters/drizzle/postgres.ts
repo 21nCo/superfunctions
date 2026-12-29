@@ -9,6 +9,7 @@ export interface BoundPostgres {
   /**
    * On a cached connection, declare every table the statement may change using
    * Drizzle cache names (schema-qualified for tables declared with a schema).
+   * For pgTableCreator, use the name before the creator transforms it.
    * Pass an empty list for statements without writes.
    */
   query<R = Record<string, unknown>>(
@@ -126,11 +127,13 @@ export async function withNodePgTransaction<R>(
         async query<T>(sql: string, params?: readonly unknown[], options?: { tables: readonly string[] }) {
           assertActive();
           if (cache) {
-            const tables = options?.tables;
-            if (!Array.isArray(tables) || tables.some((table) => typeof table !== 'string' || !table.trim())) {
-              throw new TransactionError('Declare the tables affected by raw SQL when Drizzle caching is enabled');
+            const tables = Array.isArray(options?.tables) ? [...options.tables] : undefined;
+            if (!tables || tables.some((table) => typeof table !== 'string' || table.length === 0)) {
+              throw new TransactionError('Declare the tables affected by raw SQL when Drizzle caching is enabled', {
+                retryable: false,
+              });
             }
-            if (tables.length) invalidations.push({ tables: [...tables] });
+            if (tables.length) invalidations.push({ tables });
           }
           const { rows, rowCount } = await scoped.query(sql, params);
           return { rows: rows as T[], rowCount };

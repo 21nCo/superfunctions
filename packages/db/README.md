@@ -627,8 +627,10 @@ Even a saved Drizzle query loses access when the callback settles.
 With a Drizzle cache configured, each raw query must declare every table it
 may change in `{ tables: [...] }`, including writes made by triggers or
 functions. Use Drizzle's cache names, such as `orders` for a default-schema
-table or `sales.orders` for a table declared with `pgSchema('sales')`. Pass
-`{ tables: [] }` for statements that make no writes. The adapter rejects
+table or `sales.orders` for a table declared with `pgSchema('sales')`. With
+`pgTableCreator`, use the name passed to the creator before it applies a
+prefix or other transformation. Pass `{ tables: [] }` for statements that
+make no writes. The adapter rejects
 omitted declarations before sending SQL because the cache hook needs a
 table or tag to identify its entries. The table list clears entries
 configured for automatic invalidation. Clear entries that opt out through

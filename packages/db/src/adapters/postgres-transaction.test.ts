@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
-import { is, sql } from 'drizzle-orm';
+import { getTableName, is, sql } from 'drizzle-orm';
 import { drizzle, NodePgTransaction } from 'drizzle-orm/node-postgres';
-import { PgTransaction } from 'drizzle-orm/pg-core';
+import { PgTransaction, pgTableCreator, text } from 'drizzle-orm/pg-core';
 import type { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
 import { ConstraintViolationError, SerializationFailureError, TransactionError } from '../adapter/errors.js';
@@ -99,7 +99,11 @@ it('runs a Pool transaction from a bundle without installed dependencies', async
   }
 }, 15_000);
 
-function fixture(onStatement?: (text: string) => void, cache?: { onMutate: (entry: { tables: string[] }) => void }) {
+function fixture(
+  onStatement?: (text: string) => void,
+  cache?: { onMutate: (entry: { tables: string[] }) => void },
+  writeStatement = insert,
+) {
   const statements: string[] = [];
   const pending: unknown[] = [];
   const committed: unknown[] = [];
@@ -111,7 +115,7 @@ function fixture(onStatement?: (text: string) => void, cache?: { onMutate: (entr
     statements.push(text);
     onStatement?.(text);
     let command = text.split(' ')[0];
-    if (text === insert) pending.push(values![0]);
+    if (text === writeStatement) pending.push(values![0]);
     if (text === 'COMMIT') {
       command = await commit();
       if (command === 'COMMIT') committed.push(...pending);
@@ -185,6 +189,35 @@ it('refuses to send raw SQL without declared tables when a cache is configured',
   await expect(adapter.transaction(async (tx) => postgresTransaction(tx).query(insert, ['first'])))
     .rejects.toThrow('Declare the tables affected by raw SQL');
   expect(statements).toEqual(['BEGIN', 'ROLLBACK']);
+});
+
+it.each([
+  ['missing', undefined],
+  ['sparse', { tables: new Array<string>(1) }],
+] as const)('reports a non-retryable error for a %s table declaration', async (_label, options) => {
+  const { adapter, statements } = fixture(undefined, { onMutate: vi.fn() });
+  const result = adapter.transaction(async (tx) => postgresTransaction(tx).query(insert, ['first'], options));
+  await expect(result).rejects.toMatchObject({ options: { retryable: false } });
+  expect(statements).toEqual(['BEGIN', 'ROLLBACK']);
+});
+
+it.each(['records', ' '])('clears the cache key %j for a prefixed Drizzle table', async (name) => {
+  const table = pgTableCreator((tableName) => `test_${tableName}`)(name, { id: text('id') });
+  const cacheKey = Reflect.get(table, Symbol.for('drizzle:BaseName')) as string;
+  const write = `INSERT INTO "${getTableName(table)}" (id) VALUES ($1) RETURNING id`;
+  const cached = new Map([[cacheKey, 'old']]);
+  const { adapter, committed } = fixture(undefined, {
+    onMutate({ tables }) {
+      for (const table of tables) cached.delete(table);
+    },
+  }, write);
+  const read = () => cached.get(cacheKey) ?? committed.at(-1);
+  expect(read()).toBe('old');
+  await adapter.transaction(async (tx) => {
+    await postgresTransaction(tx).query(write, ['new'], { tables: [name] });
+    expect(read()).toBe('old');
+  });
+  expect(read()).toBe('new');
 });
 
 it('revokes access before COMMIT and guards even captured Drizzle queries on a reused client', async () => {

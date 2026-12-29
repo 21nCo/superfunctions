@@ -159,6 +159,7 @@ export function runTransactionConformance(
             `UPDATE ${models.records} SET revision = revision + 1
              WHERE id = ANY($1::text[]) AND $2::text IS NULL AND cardinality($1) = 1 RETURNING id, revision`,
             [[id], null],
+            { tables: [models.records] },
           );
           expect(updated).toEqual({ rows: [{ id, revision: 2 }], rowCount: 1 });
           expect(await advance(trx, 2)).toBe(1);
@@ -173,7 +174,7 @@ export function runTransactionConformance(
         const reason = new Error('cancel write');
         await expect(adapter!.transaction(async (trx) => {
           await postgresTransaction(trx).query(
-            `INSERT INTO ${models.records} (id, revision) VALUES ($1, 1)`, [id],
+            `INSERT INTO ${models.records} (id, revision) VALUES ($1, 1)`, [id], { tables: [models.records] },
           );
           expect(await readRevision(trx)).toEqual({ id, revision: 1 });
           controller.abort(reason);
