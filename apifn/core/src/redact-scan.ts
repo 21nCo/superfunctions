@@ -6,6 +6,7 @@
 
 import { isWordCode } from "./redact-automaton.js";
 import { REDACTED } from "./redact-keys.js";
+import { MARKERS } from "./redact-syntax.js";
 
 /** How far back an opener or a multipart boundary is looked for. */
 export const SCAN_BACK_LIMIT = 16_384;
@@ -385,7 +386,7 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
     if (boundary === undefined || boundary < 0) {
       open = (boundary === undefined ? text.length : ~boundary) - 1;
       const maskedValue = text.startsWith(REDACTED, at) && (!embedded || (at + REDACTED.length === text.length
-        && values.every(([from, to]) => text.slice(from, to) === REDACTED)));
+        && values.every(([from, to]) => MARKERS.includes(text.slice(from, to)))));
       const unfinished = cutAt < 0 && (values.length > 0 || (dangling && (!embedded || at < text.length))) && !maskedValue;
       if (unparsedCut || (unfinished && (embedded || !confirmCut))) ranges.push([nameEnd, open + 1]);
       else if (confirmCut) {

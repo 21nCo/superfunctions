@@ -387,6 +387,13 @@ it("withholds an unfinished XML element with a plain value before a marker insid
   expect(redactText(element(REDACTED))).toBe(element(REDACTED));
 });
 
+it("keeps an unfinished XML element that holds only markers inside a quoted value", () => {
+  const body = xml("item", `example='${xml("password", `b="${WITHHELD}" a="${REDACTED}`, "")}'`);
+  expect(redactText(body)).toBe(body);
+  expect(redactJsonValue({ data: body })).toEqual({ data: body });
+  expect(JSON.parse(redactBody(JSON.stringify({ data: body }))!)).toEqual({ data: body });
+});
+
 it("withholds an XML element whose end repeats an attribute value", () => {
   const body = xml("password", `a='" />'`) + xml("item", `example='${xml("password", `a="${fake("attribute")}"`, " />")}'`);
   expect(redactText(body)).toBe(WITHHELD);

@@ -32,10 +32,8 @@ import {
   normalize,
   percentDecode,
 } from "./redact-keys.js";
-import { KNOWN_AUTH_SCHEMES, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD } from "./redact-syntax.js";
-export { REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD };
-/** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
-export const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
+import { KNOWN_AUTH_SCHEMES, MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD } from "./redact-syntax.js";
+export { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD };
 
 /** Sorted ranges with every report marker in text cut out of them, so scrubbing a sanitized text changes nothing. */
 export function withoutMarkers(text: string, ranges: Array<[number, number]>): Array<[number, number]> {
