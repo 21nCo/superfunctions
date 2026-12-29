@@ -449,18 +449,27 @@ describe('the option', () => {
     expect(response.status).toBe(200);
   });
 
-  it.each([false, true])('asks an answer of the host for the stage outside its time, and only for an event: %s', async (on) => {
+  it.each(['the function', 'the gateway'])('runs no code of the host to find the stage: %s', async (caller) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const asked = vi.fn();
-    const { config, root, key } = await open(false, () => new Proxy({ code: 'admitted' }, {
-      has: (_target, name) => {
-        if (name === WITHIN_LIMIT) { asked(); vi.advanceTimersByTime(4_000); }
-        return false;
-      }
+    const { config, root, key, events } = await open(false, () => new Proxy({ code: 'admitted' }, {
+      // Longer than the time of the step, and of the gateway's whole check.
+      has: (_target, name) => { if (name === WITHIN_LIMIT) { asked(); vi.advanceTimersByTime(6_000); } return false; }
     }));
-    const { onApiKeyDecision, ...off } = config;
-    expect((await verifyApiKey(on ? { ...off, onApiKeyDecision } : off, root, key.secret, { now })).code).toBe('allowed');
-    expect(asked).toHaveBeenCalledTimes(on ? 1 : 0);
+    const request = new Request('https://account.example.com/work', { headers: { authorization: `Bearer ${key.secret}` } });
+    await (caller === 'the function'
+      ? verifyApiKey(config, root, key.secret, { now })
+      : createAuthFnGatewayKeyAdmission(config)({ request } as never));
+    expect(events).toEqual([expect.objectContaining({ stage: 'verify', category: 'allowed' })]);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stage of an answer that the host clears later', async () => {
+    const answer: Record<PropertyKey, unknown> = { code: 'admitted', [WITHIN_LIMIT]: true };
+    const { config, root, key, events } = await open(false, () => answer as never);
+    const observability = { events: { emit: async () => { delete answer[WITHIN_LIMIT]; } } } as never;
+    await verifyApiKey({ ...config, observability }, root, key.secret, { now });
+    expect(events).toEqual([expect.objectContaining({ stage: 'request_limit', category: 'allowed' })]);
   });
 
   it('handles each rejection of a thenable that is returned again', async () => {

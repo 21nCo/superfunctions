@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 import { createRequestId } from '../http/envelopes.js';
 import type { AuthFnRuntimeConfig } from '../types.js';
 import type { ApiKeyVerification } from './api-keys.js';
@@ -58,17 +59,14 @@ export function readApiKeyDecisionListener({ onApiKeyDecision }: Pick<AuthFnRunt
 
 /**
  * The last stage that an answer of the admission step is known to have passed. It holds usage, or says that the key has
- * no quota, only when the quota was asked.
+ * no quota, only when the quota was asked. The answer can be the host's own, so nothing here runs its code: a proxy is
+ * not asked, and of any other object only an own property.
  * @internal
  */
 export function readPassedStage(answer: object, askedQuota: boolean): ApiKeyDecisionStage {
   if (askedQuota) return 'quota';
-  try {
-    return WITHIN_LIMIT in answer ? 'request_limit' : 'verify';
-  } catch {
-    // The answer of a host's own step may refuse the question, which must not refuse the key.
-    return 'verify';
-  }
+  const marked = !types.isProxy(answer) && Object.prototype.hasOwnProperty.call(answer, WITHIN_LIMIT);
+  return marked ? 'request_limit' : 'verify';
 }
 
 /** @internal */
