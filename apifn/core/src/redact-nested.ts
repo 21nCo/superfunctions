@@ -8,7 +8,7 @@ import { Registry, type Capture } from "./redact.js";
 import { REDACTED, isTextKeyword } from "./redact-keys.js";
 import { emptyElementAttributes, urlTokens } from "./redact-scan.js";
 import { memberName, safe, setMember } from "./redact-syntax.js";
-import { MARKERS, View, applyEdits, mergeSpans, partsOf } from "./redact-text.js";
+import { MARKERS, View, WITHHELD, applyEdits, mergeSpans, partsOf } from "./redact-text.js";
 
 /** How a text is read: one reference, a parameter list, or free text that holds addresses. */
 export type Reading = "url" | "list" | "text";
@@ -87,8 +87,8 @@ export function maskNested(text: string, signs: number, reading: Reading = "text
   return applyEdits(text, mergeSpans(spans).filter(([start, end]) => !/^(?:\[REDACTED\][\\/]*)+$/.test(text.slice(start, end))).map(([start, end]) => [start, end, REDACTED]));
 }
 
-const xmlRanges = (text: string, names: ReadonlySet<string>) =>
-  text.includes("<") ? emptyElementAttributes(text, (name) => isTextKeyword(name, names)) : [];
+const xmlRanges = (text: string, names: ReadonlySet<string>, confirmCut?: Parameters<typeof emptyElementAttributes>[2]) =>
+  text.includes("<") ? emptyElementAttributes(text, (name) => isTextKeyword(name, names), confirmCut) : [];
 
 export function captureXml(text: string, names: ReadonlySet<string>, capture: Capture, ranges = xmlRanges(text, names)): void {
   for (const [start, end, name] of ranges) {
@@ -97,16 +97,30 @@ export function captureXml(text: string, names: ReadonlySet<string>, capture: Ca
   }
 }
 
+/** Short values are kept as evidence for marking attributes whose tag boundary moved. */
+export function xmlEvidence(texts: readonly string[], names: ReadonlySet<string>) {
+  if (!texts.some((text) => text.includes("<"))) return undefined;
+  const keys = new Set<string>();
+  const registry = new Registry([...names]);
+  const { capture } = registry.collecting();
+  for (const text of texts) for (const [start, end, name] of xmlRanges(text, names)) {
+    if (name === undefined) capture.unparsed();
+    else {
+      keys.add(`${name}\0${text.slice(start, end)}`);
+      captureXml(text, names, capture, [[start, end, name]]);
+    }
+  }
+  return { keys, registry };
+}
+
 /** Add attribute and echo marks after the text and address passes have finished. */
-export function maskRendered(text: string, signs: number, names: ReadonlySet<string>, reading: Reading = "text", source?: string): string {
+export function maskRendered(text: string, signs: number, names: ReadonlySet<string>, reading: Reading = "text", xml?: ReturnType<typeof xmlEvidence>): string {
   const out = maskNested(text, signs, reading);
-  const ranges = xmlRanges(out, names);
-  const original = source === undefined ? ranges : xmlRanges(source, names);
-  if (ranges.length === 0 && original.length === 0) return out;
-  const echoes = new Registry([...names]);
-  captureXml(source ?? out, names, echoes.collecting().capture, original);
-  return echoes.scrub(applyEdits(out, ranges.filter(([start, end]) => !MARKERS.includes(out.slice(start, end)))
-    .map(([start, end]) => [start, end, REDACTED])));
+  if (xml?.registry.incomplete) return WITHHELD;
+  const ranges = xmlRanges(out, names, (name, start, end) => xml?.keys.has(`${name}\0${out.slice(start, end)}`) ?? false);
+  const masked = applyEdits(out, ranges.filter(([start, end]) => !MARKERS.includes(out.slice(start, end)))
+    .map(([start, end]) => [start, end, REDACTED]));
+  return xml?.registry.scrub(masked) ?? masked;
 }
 
 function maskAddressKeys(holder: Record<string, unknown>): void {
@@ -143,15 +157,14 @@ function* leavesOf(root: unknown, objects?: Array<Record<string, unknown>>): Gen
   }
 }
 
-export const signsInValue = (value: unknown): number => [...leavesOf([value])].reduce((n, [text]) => n + signsIn(text), 0);
-
 /** Add marks to each string value and address key in the engine's own copy of a JSON value. */
-export function maskNestedValue(value: unknown, signs: number, names: ReadonlySet<string>): unknown {
+export function maskNestedValue(value: unknown, texts: string[], names: ReadonlySet<string>): unknown {
   const root = [value];
   const objects: Array<Record<string, unknown>> = [];
   const leaves = [...leavesOf(root, objects)];
-  const lost = signs > leaves.reduce((n, [text]) => n + signsIn(text), 0);
-  for (const [text, replace] of leaves) replace(maskRendered(text, lost ? Infinity : 0, names));
+  const lost = texts.reduce((n, text) => n + signsIn(text), 0) > leaves.reduce((n, [text]) => n + signsIn(text), 0);
+  const xml = xmlEvidence(texts, names);
+  for (const [text, replace] of leaves) replace(maskRendered(text, lost ? Infinity : 0, names, "text", xml));
   for (const holder of objects) maskAddressKeys(holder);
   return root[0];
 }
@@ -159,8 +172,7 @@ export function maskNestedValue(value: unknown, signs: number, names: ReadonlySe
 /** Add marks to a body the engine gave back, as JSON when the body was. */
 export function maskNestedBody(body: string, out: string, form: boolean, names: ReadonlySet<string>): string {
   const [input, output] = [body, out].map((text) => safe(() => ({ value: JSON.parse(text) as unknown }), undefined));
-  const signs = input ? signsInValue(input.value) : 0;
   // Written again only when the step may mask something.
-  if (input) return output && (signs > 0 || /[<@%]|\[REDACTED\]/.test(out)) ? JSON.stringify(maskNestedValue(output.value, signs, names), undefined, 2) : out;
-  return maskRendered(out, signsIn(body, form ? "list" : "text"), names, form ? "list" : "text", body);
+  if (input) return output && /[<@%]|\[REDACTED\]/.test(body + out) ? JSON.stringify(maskNestedValue(output.value, [...leavesOf([input.value])].map(([text]) => text), names), undefined, 2) : out;
+  return maskRendered(out, signsIn(body, form ? "list" : "text"), names, form ? "list" : "text", xmlEvidence([body], names));
 }

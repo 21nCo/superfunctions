@@ -313,7 +313,8 @@ const LITERALS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /** Quoted attribute values in self-closing or empty elements with a credential local name. */
-export function emptyElementAttributes(text: string, credential: (name: string) => boolean): Array<[number, number, string?]> {
+export function emptyElementAttributes(text: string, credential: (name: string) => boolean,
+  confirmCut?: (name: string, start: number, end: number) => boolean): Array<[number, number, string?]> {
   const attribute = /[\t\r\n ]+[^\s<>=/'"]+[\t\r\n ]*=[\t\r\n ]*/y;
   const value = /"([^"]*)"|'([^']*)'|((?:[^\s<>=/'"]|\/(?!>))+)/y;
   const close = /[\t\r\n ]*(\/?>)/y;
@@ -334,7 +335,7 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
     const local = name.slice(name.lastIndexOf(":") + 1);
     const values: Array<[number, number, string]> = [];
     let uncertain = false;
-    let cutByMarker = false;
+    let marked = false;
     for (attribute.lastIndex = at; attribute.test(text); attribute.lastIndex = at) {
       value.lastIndex = attribute.lastIndex;
       const match = value.exec(text);
@@ -344,15 +345,19 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
       }
       at = value.lastIndex;
       const end = at - (match[3] === undefined ? 1 : 0);
-      cutByMarker ||= match[3] === REDACTED;
       values.push([end - (match[1] ?? match[2] ?? match[3]).length, end, local]);
+      marked ||= match[0].includes(REDACTED);
     }
     close.lastIndex = at;
     const end = close.exec(text);
     if (!end) {
-      if ((uncertain || (values.length > 0 && !cutByMarker)) && credential(local)) {
-        ranges.push([open + name.length + 1, text.length]);
-        break;
+      if ((uncertain || values.length > 0) && credential(local)) {
+        if (confirmCut) {
+          for (const range of values) if (confirmCut(local, range[0], range[1])) ranges.push(range);
+        } else if (uncertain || !(marked || text.startsWith(REDACTED, at))) {
+          ranges.push([open + name.length + 1, text.length]);
+          break;
+        }
       }
       open = Math.max(open, at - 1);
       continue;

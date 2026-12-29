@@ -54,6 +54,27 @@ describe("empty XML elements", () => {
     expect(redactText(body)).not.toContain(value);
     expect(() => createCredentialRegistry().collectResponse({ body })).toThrow(/could not be read completely/);
   });
+
+  it("masks an unfinished tag even after an earlier marker", () => {
+    const unfinished = xml("password", `a="${fake("unfinished")}`, "");
+    const input = `other ${REDACTED} then ${unfinished}`;
+    const out = redactText(input);
+    expect(out).toBe(redactText(unfinished));
+    expect(redactText(out)).toBe(out);
+    expect(() => createCredentialRegistry().collectResponse({ body: input })).toThrow(/could not be read completely/);
+  });
+
+  it("masks a short attribute inside a tag whose boundary was masked", () => {
+    const input = `${xml("password", `note="x" token="${fake("xml")}"`)} echo x`;
+    for (const emit of Object.values(emitters)) {
+      const out = emit(input);
+      expect(out).toBe(`<password note="${REDACTED}" token=${REDACTED} echo x`);
+      expect(emit(out as string)).toBe(out);
+    }
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ body: input });
+    expect(registry.scrub("echo x")).toBe("echo x");
+  });
 });
 
 const outer = "https://outer.example.test/go/https://";
@@ -76,19 +97,31 @@ it("masks sign-in data through a literal question mark before an encoded @", () 
   expect(redactText(`see ${input}`)).toBe(`see ${expected}`);
 });
 
-it("masks a long sequence of empty elements in linear work", () => {
+it("masks empty elements in linear work across text, headers and JSON leaves", () => {
   const sample = xml("password", `a="${fake("scale")}>" b='test-note'`);
   const expected = xml("password", `a="${REDACTED}" b='${REDACTED}'`);
-  const time = (n: number) => {
-    const input = sample.repeat(n);
+  const headers = (n: number, text: string) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`x-note-${i}`, text]));
+  const json = (n: number, text: string) => Array<string>(n).fill(text);
+  const families = [
+    [redactText, (n: number, text: string) => text.repeat(n)],
+    [redactHeaders, headers],
+    [redactJsonValue, json],
+  ] as const;
+  const time = (run: () => unknown, wanted: unknown) => {
     return Math.min(...[1, 2, 3].map(() => {
       const start = performance.now();
-      const out = redactText(input);
+      const out = run();
       const elapsed = performance.now() - start;
-      expect(out).toBe(expected.repeat(n));
+      expect(out).toEqual(wanted);
       return elapsed;
     }));
   };
-  time(128);
-  expect(time(4_096)).toBeLessThan(Math.max(time(512), 2) * 28);
+  for (const [emit, make] of families) {
+    const measure = (n: number) => {
+      const input = make(n, sample);
+      return time(() => (emit as (value: unknown) => unknown)(input), make(n, expected));
+    };
+    measure(128);
+    expect(measure(4_096)).toBeLessThan(Math.max(measure(512), 2) * 28);
+  }
 }, 30_000);
