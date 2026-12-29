@@ -436,6 +436,10 @@ describe('verified checkout trial history', () => {
     expect((await env.restore(oneTime, 'basic', checkoutSession.checkoutSessionId)).ok).toBe(true);
     expect(await env.checkouts()).toMatchObject([{ status: 'succeeded', providerChargeId: charge }]);
     expect(await env.lifecycleEvents()).toContainEqual(expect.objectContaining({ type: 'checkout.completed' }));
+
+    env.setRestore({ ...observation('active'), providerSubscriptionId: undefined, providerChargeId: 'test-other-one-time-charge' });
+    expect((await env.restore(oneTime, 'basic', checkoutSession.checkoutSessionId)).ok).toBe(true);
+    expect(await env.checkouts()).toMatchObject([{ status: 'succeeded', providerChargeId: charge }]);
     expect(await env.consumed()).toEqual([]);
   });
 

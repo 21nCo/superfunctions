@@ -2073,6 +2073,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           (state.providerChargeId && candidate.providerChargeId === state.providerChargeId)
         );
         const verifiedOneTimeCheckout = candidate && projection?.price?.kind === 'one_time' &&
+          projection.planKey === candidate.planKey && projection.priceId === candidate.priceId &&
+          state.providerChargeId && !state.providerSubscriptionId && !candidate.providerSubscriptionId && !candidate.providerChargeId &&
           trialStorage.checkoutMatchesVerifiedState(deps, input.provider, state, candidate);
         if (candidate && (!trialCheckoutMatchesBinding(candidate, billingAccount.id, input.provider, state.providerSubscriptionId) ||
           (!verifiedTrialCheckout && !holdsProviderReference && !verifiedOneTimeCheckout))) {
