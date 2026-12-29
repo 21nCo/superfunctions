@@ -1,7 +1,14 @@
-import type { RulePack, ScanTarget, SecurityFinding } from "../types.js";
+import type { RulePack, ScanTarget, SecurityFinding, SecurityRuleMatch } from "../types.js";
 import { defaultSecretRulePack } from "./rules.js";
-import { contextForLine, redactSecrets } from "./utils.js";
+import { contextForLine, MIN_CAPTURE_LENGTH, redactSecrets } from "./utils.js";
 
+function lineStartsIn(content: string): number[] {
+  const starts = [0];
+  for (let newline = content.indexOf("\n"); newline !== -1; newline = content.indexOf("\n", newline + 1)) {
+    starts.push(newline + 1);
+  }
+  return starts;
+}
 
 export interface SecurityScannerOptions {
   rulePacks?: RulePack[];
@@ -31,8 +38,7 @@ export class SecurityScanner {
       "node_modules/**",
       "dist/**",
       "build/**",
-      ".git/**",
-      ".next/**",
+      "**/.next/**",
       "coverage/**",
     ];
     this.maxFileSize = options.maxFileSize ?? 1024 * 1024;
@@ -42,16 +48,41 @@ export class SecurityScanner {
   }
 
   scanContent(content: string, target: ScanTarget): SecurityFinding[] {
-    const findings = this.rulePacks.flatMap((pack) =>
-      pack.rules.flatMap((rule) => rule.evaluate({ content, target })),
-    );
-    // A context snippet spans neighboring lines, so it can hold other
-    // findings' secrets or a private key's body. Rebuild every snippet from
-    // content with all of this run's matches and PEM blocks redacted, before
-    // any caller filters findings (baselines, severity), so no output format
-    // can disclose a credential through context.
+    const evaluated = this.rulePacks.flatMap((pack) => pack.rules.map((rule) => ({
+      rule, findings: rule.evaluate({ content, target }),
+    })));
+    const findings = evaluated.flatMap((result) => result.findings);
     if (!findings.some((finding) => finding.context !== undefined)) return findings;
-    const redacted = redactSecrets(content, findings);
+
+    const rawMatches: SecurityRuleMatch[] = [];
+    const reportedValues = new Set<string>();
+    let lineStarts: number[] | undefined;
+    for (const { rule, findings: ruleFindings } of evaluated) {
+      const shortCaptures = new Set<string>();
+      for (const raw of rule.redactionMatches?.({ content, target }) ?? []) {
+        rawMatches.push(raw);
+        const [start, end] = raw.span;
+        for (const value of raw.values) {
+          if (value.length >= MIN_CAPTURE_LENGTH) continue;
+          const covered = content.slice(start, end).includes(value) || raw.outsideCaptureSpans?.some(
+            ([captureStart, captureEnd]) => content.slice(captureStart, captureEnd) === value,
+          );
+          if (covered) shortCaptures.add(`${start}:${value}`);
+        }
+      }
+      for (const { match, line, column } of ruleFindings) {
+        if (!match) continue;
+        // Short raw captures are masked by their spans. Other reported values
+        // still need masking, including findings added by custom overrides.
+        if (match.length < MIN_CAPTURE_LENGTH && shortCaptures.size > 0) {
+          lineStarts ??= lineStartsIn(content);
+          const offset = lineStarts[line - 1] + column - 1;
+          if (shortCaptures.has(`${offset}:${match}`)) continue;
+        }
+        reportedValues.add(match);
+      }
+    }
+    const redacted = redactSecrets(content, reportedValues, rawMatches);
     return findings.map((finding) =>
       finding.context === undefined ? finding : { ...finding, context: contextForLine(redacted, finding.line) },
     );
@@ -88,8 +119,9 @@ export class SecurityScanner {
       cwd: dir,
       absolute: true,
       onlyFiles: true,
+      dot: true,
       followSymbolicLinks: false,
-      ignore: this.excludePaths,
+      ignore: [...this.excludePaths, "**/.git/**"],
     });
     const findings: SecurityFinding[] = [];
     for (const file of files) {

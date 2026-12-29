@@ -2,7 +2,7 @@ import { McpFnError } from "./errors.js";
 import type { McpFnRequestExtra } from "./types.js";
 
 export interface McpFnLocalRequestExtraOptions {
-  /** Cancels the call; default: a signal that never aborts. */
+  /** Handed to the handler, which must observe it to stop; default: a signal that never aborts. */
   signal?: AbortSignal;
   /** Passed through as `extra.sessionId` for handlers that key state on it. */
   sessionId?: string;

@@ -30,7 +30,7 @@ export const GRANT = { reservationId: 'usr_test', state: 'active', repeated: fal
 /** Something in place of BillFn; what a test does not give is never called there. */
 export const source = (reserveUsage: Billing['reserveUsage'], settle: Partial<Billing> = {}): Billing => {
   const unused = async () => { throw new Error('Not expected in this test'); };
-  return { commitUsage: unused, releaseUsage: unused, ...settle, reserveUsage };
+  return { commitUsage: unused, releaseUsage: unused, getUsageQuota: unused, ...settle, reserveUsage };
 };
 
 /** BillFn's own tables on SQLite. */

@@ -490,7 +490,9 @@ const { registry } = fromOpenAPI<{ apiToken: string }>(document, {
 
 The same registry can serve callers that are not MCP clients, such as a
 command-line tool or a test. `registry.callTool` validates the arguments, runs
-the handler and validates the output exactly as the server does. It needs the
+the handler and validates the output exactly as the server does. It does not
+fill in arguments from client profiles, which the server does before this step,
+so pass every required argument yourself. It needs the
 `extra` value the SDK normally builds for each request;
 `createLocalRequestExtra()` makes one:
 
@@ -506,7 +508,8 @@ const result = await registry.callTool(
 );
 ```
 
-- `signal`: the signal you pass, or one that never aborts.
+- `signal`: the signal you pass, or one that never aborts. `callTool` hands it
+  to the handler, which must observe it to stop its work.
 - `sessionId`: the one you pass, or absent.
 - `requestId`: a new value for every call.
 - `sendNotification` and `sendRequest`: reject with an `McpFnError` whose code
