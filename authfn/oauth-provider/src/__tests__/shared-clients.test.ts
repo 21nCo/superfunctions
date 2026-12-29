@@ -1,14 +1,26 @@
 import { createMemoryAtomicKVStore } from '@superfunctions/db/adapters';
+import { authfn } from 'authfn';
 import { describe, expect, it, vi } from 'vitest';
-import { createKVOAuthRegisteredClientStore, type OAuthProviderClient, type OAuthRegisteredClientStore } from '../index.js';
-import { setupProvider } from './harness.js';
+import {
+  authFnOAuthProviderPlugin,
+  createKVOAuthRegisteredClientStore,
+  type OAuthConsentInput,
+  type OAuthProviderClient,
+  type OAuthRegisteredClientStore
+} from '../index.js';
+import { ORIGIN, RFC7636_VERIFIER, setupProvider } from './harness.js';
 
 type Provider = Awaited<ReturnType<typeof setupProvider>>;
 
 const REDIRECT = 'https://client.example.com/callback';
 const CLIENT_NAME = 'Example OAuth Client';
-const CLIENT_ID = 'ocd_test-client';
-const KEY = `authfn:oauth-provider:registered-client:${CLIENT_ID}`;
+const CLIENT_ID = `ocd_${'0'.repeat(24)}`;
+const RESOURCE = 'https://api.example.com/mcp';
+const SCOPE = 'example:read';
+
+function clientKey(clientId: string): string {
+  return `authfn:oauth-provider:registered-client:${clientId}`;
+}
 
 function clientFor(clientId: string, redirectUri = REDIRECT): OAuthProviderClient {
   return { clientId, name: CLIENT_NAME, redirectUris: [redirectUri] };
@@ -42,14 +54,49 @@ describe('shared dynamic client registration', () => {
       await expectUnknown(await second.getAuthorize(second.authorizeQuery({}, client)));
       return;
     }
-    const callback = await second.authorize({}, client);
-    expect(second.consents[0].client).toEqual({ clientId: client.clientId, name: CLIENT_NAME, trusted: false });
-    const exchanged = await second.exchange(callback.searchParams.get('code')!, {
-      client_id: client.clientId,
-      redirect_uri: REDIRECT
-    }, {});
+    const consents: OAuthConsentInput[] = [];
+    const receiver = authfn({ scopes: { example: ['read'] }, plugins: [authFnOAuthProviderPlugin()] }).createServer({
+      database: second.database,
+      pluginRuntime: {
+        oauthProvider: {
+          clients: [],
+          resources: [{ resource: RESOURCE, scopes: [SCOPE] }],
+          registration,
+          now: second.now,
+          loginRequired: () => new Response('sign in', { status: 401 }),
+          consent: (input) => {
+            consents.push(input);
+            return new Response('consent page');
+          }
+        }
+      }
+    });
+    const authorizeUrl = `${ORIGIN}/auth/oauth/authorize`;
+    const query = second.authorizeQuery({ resource: RESOURCE, scope: SCOPE }, client);
+    const consent = await receiver.router.handle(new Request(`${authorizeUrl}?${query}`, { headers: { cookie: second.cookie } }));
+    expect(consent.status).toBe(200);
+    expect(consents[0].client).toEqual({ clientId: client.clientId, name: CLIENT_NAME, trusted: false });
+    const approved = await receiver.router.handle(new Request(authorizeUrl, {
+      method: 'POST',
+      headers: { cookie: second.cookie, 'content-type': 'application/json', 'x-authfn-csrf': second.session.csrfToken },
+      body: JSON.stringify({ ...consents[0].params, decision: 'approve' })
+    }));
+    expect(approved.status).toBe(200);
+    const { data } = await approved.json() as { data: { redirectTo: string } };
+    const code = new URL(data.redirectTo).searchParams.get('code');
+    expect(code).toBeTruthy();
+    const exchanged = await receiver.router.handle(new Request(`${ORIGIN}/auth/oauth/token`, {
+      method: 'POST',
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: code!,
+        client_id: client.clientId,
+        redirect_uri: REDIRECT,
+        code_verifier: RFC7636_VERIFIER
+      })
+    }));
     expect(exchanged.status).toBe(200);
-    expect(await exchanged.json()).toMatchObject({ token_type: 'Bearer' });
+    expect(await exchanged.json()).toMatchObject({ token_type: 'Bearer', scope: SCOPE });
     expect((await second.register({ redirect_uris: [REDIRECT] })).status).toBe(201);
     expect((await first.register({ redirect_uris: [REDIRECT] })).status).toBe(429);
   });
@@ -110,33 +157,50 @@ describe('shared dynamic client registration', () => {
     const store = createKVOAuthRegisteredClientStore(kv);
     const client = { ...clientFor(CLIENT_ID), createdAt: new Date('2026-01-01T00:00:00Z') };
     await store.create(client);
-    expect(setIfAbsent).toHaveBeenCalledWith({ key: KEY, value: JSON.stringify(client) });
+    expect(setIfAbsent).toHaveBeenCalledWith({ key: clientKey(CLIENT_ID), value: JSON.stringify(client) });
     await expect(store.create({ ...client, name: 'Another Client' })).rejects.toThrow('already registered');
     expect(await store.find(CLIENT_ID)).toEqual(client);
   });
 
   it.each([
-    ['invalid JSON', '{'],
-    ['a different client ID', JSON.stringify({ ...clientFor('ocd_other-client'), createdAt: '2026-01-01T00:00:00.000Z' })],
-    ['an invalid date', JSON.stringify({ ...clientFor(CLIENT_ID), createdAt: 'bad date' })],
-    ['a forbidden redirect URI', JSON.stringify({ ...clientFor(CLIENT_ID, 'http://client.example.com/callback'), createdAt: '2026-01-01T00:00:00.000Z' })]
-  ])('treats a shared entry with %s as unknown', async (_description, value) => {
+    { description: 'invalid JSON' },
+    { description: 'a different client ID', overrides: { clientId: CLIENT_ID } },
+    { description: 'an invalid date', overrides: { createdAt: 'bad date' } },
+    { description: 'a forbidden redirect URI', overrides: { redirectUris: ['http://client.example.com/callback'] } }
+  ])('rejects a shared entry with $description even when a legacy record exists', async ({ overrides }) => {
+    const region = await setupProvider({ registration: { dynamic: true } });
+    const client = await register(region);
     const kv = createMemoryAtomicKVStore();
-    await kv.set({ key: KEY, value });
-    const clientStore = createKVOAuthRegisteredClientStore(kv);
-    const provider = await setupProvider({ registration: { clientStore } });
-    await expectUnknown(await provider.getAuthorize(provider.authorizeQuery({}, clientFor(CLIENT_ID))));
+    const value = overrides ? JSON.stringify({ ...client, createdAt: region.now(), ...overrides }) : '{';
+    await kv.set({ key: clientKey(client.clientId), value });
+    const withSharedStore = region.instance({ clientStore: createKVOAuthRegisteredClientStore(kv) });
+    await expectUnknown(await withSharedStore(`/auth/oauth/authorize?${region.authorizeQuery({}, client)}`, {
+      headers: { cookie: region.cookie }
+    }));
+    expect(region.consents).toHaveLength(0);
   });
 
-  it('checks the ID returned by a custom shared store', async () => {
+  it.each([
+    { description: 'a mismatched ID', client: clientFor(`ocd_${'1'.repeat(24)}`) },
+    { description: 'a missing redirect URI entry', client: { ...clientFor(CLIENT_ID), redirectUris: Array<string>(1) } }
+  ])('rejects a custom store record with $description', async ({ client }) => {
     const clientStore: OAuthRegisteredClientStore = {
       async create() {},
       async find() {
-        return { ...clientFor('ocd_other-client'), createdAt: new Date() };
+        return { ...client, createdAt: new Date() };
       }
     };
     const provider = await setupProvider({ registration: { clientStore } });
     await expectUnknown(await provider.getAuthorize(provider.authorizeQuery({}, clientFor(CLIENT_ID))));
+  });
+
+  it('rejects a malformed client ID without querying shared storage', async () => {
+    const kv = createMemoryAtomicKVStore();
+    const get = vi.spyOn(kv, 'get');
+    const provider = await setupProvider({ registration: { clientStore: createKVOAuthRegisteredClientStore(kv) } });
+    const client = clientFor('ocd_not-a-generated-id');
+    await expectUnknown(await provider.getAuthorize(provider.authorizeQuery({}, client)));
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('uses the receiving region’s redirect policy for an existing shared registration', async () => {

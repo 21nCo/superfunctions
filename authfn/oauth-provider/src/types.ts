@@ -165,7 +165,7 @@ export interface OAuthRegisteredClient {
 export interface OAuthRegisteredClientStore {
   /** Creates the client and throws if its ID is already taken. */
   create(client: OAuthRegisteredClient): Promise<void>;
-  /** Returns null when the client is absent. Throws if the store is unavailable. */
+  /** Returns null only when the client is absent. Throws if the store is unavailable. */
   find(clientId: string): Promise<OAuthRegisteredClient | null>;
 }
 

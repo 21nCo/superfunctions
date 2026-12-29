@@ -20,7 +20,7 @@ import {
   redirectPolicyOf,
   SUPPORTED_GRANT_TYPES
 } from './metadata.js';
-import { isStoredRegisteredClient } from './shared-client-store.js';
+import { InvalidRegisteredClientError, isStoredRegisteredClient } from './shared-client-store.js';
 import {
   admitRegistrationEvent,
   applyDocumentRefetch,
@@ -32,7 +32,7 @@ import {
   findDocumentClient,
   findRegisteredClient,
   insertRegisteredClient,
-  MAX_REGISTERED_CLIENT_ID_LENGTH,
+  REGISTERED_CLIENT_ID_PATTERN,
   REGISTERED_CLIENT_ID_PREFIX,
   type DocumentClientRecord,
   type RegistrationEventKind,
@@ -290,8 +290,17 @@ export function withClientRegistration(runtime: OAuthProviderRuntime): OAuthProv
       }
       if (clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`)) {
         const clientStore = runtime.config.registration?.clientStore;
-        if (clientStore && clientId.length <= MAX_REGISTERED_CLIENT_ID_LENGTH) {
-          const shared = await awaitRegisteredClientStore(() => clientStore.find(clientId));
+        if (clientStore) {
+          if (!REGISTERED_CLIENT_ID_PATTERN.test(clientId)) return undefined;
+          const shared = await awaitRegisteredClientStore(async () => {
+            try {
+              return await clientStore.find(clientId);
+            } catch (error) {
+              if (error instanceof InvalidRegisteredClientError) return undefined;
+              throw error;
+            }
+          });
+          // Only confirmed absence permits a lookup in the legacy table.
           if (shared !== null) {
             return isStoredRegisteredClient(shared, clientId)
               ? withAllowedRedirects(publicClient(clientId, shared.name, shared.redirectUris))

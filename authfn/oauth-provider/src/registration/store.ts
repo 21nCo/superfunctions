@@ -18,7 +18,9 @@ const MODELS = {
 
 /** The `client_id` prefix of dynamically registered clients. */
 export const REGISTERED_CLIENT_ID_PREFIX = 'ocd';
-export const MAX_REGISTERED_CLIENT_ID_LENGTH = 255;
+const IDENTIFIER_BYTES = 12;
+export const REGISTERED_CLIENT_ID_PATTERN = new RegExp(`^${REGISTERED_CLIENT_ID_PREFIX}_[0-9a-f]{${IDENTIFIER_BYTES * 2}}$`);
+const MAX_REGISTERED_CLIENT_ID_LENGTH = 255;
 
 export function createRegistrationSchema(): AuthFnSchemaDefinition['schemas'] {
   const id = { type: 'string', required: true, fieldName: 'id', maxLength: MAX_REGISTERED_CLIENT_ID_LENGTH } as const;
@@ -68,7 +70,7 @@ function namespace(store: RegistrationStore): string {
 }
 
 function createIdentifier(prefix: string): string {
-  return `${prefix}_${randomBytes(12).toString('hex')}`;
+  return `${prefix}_${randomBytes(IDENTIFIER_BYTES).toString('hex')}`;
 }
 
 const eq = (field: string, value: string) => ({ field, operator: 'eq' as const, value });

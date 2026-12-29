@@ -4,25 +4,29 @@ import {
   isPlainObject,
   isPublicClientName,
   isRegistrableRedirectUri,
-  isStringArray,
   MAX_REGISTERED_REDIRECT_URIS
 } from './metadata.js';
 
 const KEY_PREFIX = 'authfn:oauth-provider:registered-client:';
 
+export class InvalidRegisteredClientError extends Error {}
+
 /** Checks stored metadata independently of the receiving region's redirect policy. */
 export function isStoredRegisteredClient(value: unknown, clientId: string): value is OAuthRegisteredClient {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Partial<OAuthRegisteredClient>;
-  return record.clientId === clientId &&
-    record.createdAt instanceof Date && Number.isFinite(record.createdAt.getTime()) &&
-    (record.name === undefined || isPublicClientName(record.name)) &&
-    isStringArray(record.redirectUris) && record.redirectUris.length > 0 &&
-    record.redirectUris.length <= MAX_REGISTERED_REDIRECT_URIS &&
-    record.redirectUris.every((uri) => isRegistrableRedirectUri(uri, {
+  if (record.clientId !== clientId || !(record.createdAt instanceof Date) || !Number.isFinite(record.createdAt.getTime()) ||
+    (record.name !== undefined && !isPublicClientName(record.name)) ||
+    !Array.isArray(record.redirectUris) || record.redirectUris.length === 0 ||
+    record.redirectUris.length > MAX_REGISTERED_REDIRECT_URIS) return false;
+
+  for (const uri of record.redirectUris) {
+    if (typeof uri !== 'string' || !isRegistrableRedirectUri(uri, {
       allowLocalhostLoopback: true,
       allowedNativeSchemes: [uri.slice(0, uri.indexOf(':'))]
-    }));
+    })) return false;
+  }
+  return true;
 }
 
 function parseClient(value: string, clientId: string): OAuthRegisteredClient | null {
@@ -51,7 +55,10 @@ export function createKVOAuthRegisteredClientStore(
     },
     async find(clientId) {
       const value = await store.get(KEY_PREFIX + clientId);
-      return value === null ? null : parseClient(value, clientId);
+      if (value === null) return null;
+      const record = parseClient(value, clientId);
+      if (!record) throw new InvalidRegisteredClientError('Stored OAuth client registration is invalid');
+      return record;
     }
   };
 }
