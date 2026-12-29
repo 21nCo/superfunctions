@@ -658,6 +658,8 @@ export function createSwitchController(
           state: checkedState(machine.getState().checked),
         },
         on: {
+          // Cancelling the click of a read-only switch makes the browser put the earlier choice back.
+          click: (event) => { if (runtimeProps.readOnly) event?.preventDefault?.(); },
           change: () => machine.actions.toggle(),
         },
       }),
