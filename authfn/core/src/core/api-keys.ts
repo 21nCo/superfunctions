@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import { openUsageHandle, QUOTA_HOLD, sealUsageHandle } from './api-key-usage-handle.js';
 import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
+import { describeApiKeyQuota, readApiKeyQuota, type ApiKeyQuotaStatus } from './api-key-quotas.js';
 import {
   assertValidApiKeyRateLimit,
   assertValidApiKeyRateLimitConfig,
@@ -57,6 +58,7 @@ import { hashSecret } from './sessions.js';
 import { findUserById, isAuthFnUserDisabled } from './users.js';
 
 export { readApiKeyRole, type ApiKeyRole, type RootApiKeyScope } from './root-keys.js';
+export type { ApiKeyQuotaStatus } from './api-key-quotas.js';
 export {
   resolveApiKeyRateLimit,
   type ApiKeyRateLimit,
@@ -248,6 +250,12 @@ export interface ApiKeyAdmission {
   settle?: (
     action: 'commit' | 'cancel', key: VerifiedApiKey, reservationId: string, deadline: number
   ) => Promise<ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>;
+  /**
+   * Reads the quota of `key` without reserving anything, for `getApiKeyQuota`: the resource and what BillFn's
+   * `getUsageQuota` answered for it, which AuthFn checks afterwards; null for a key without a quota.
+   * The step that `createApiKeyQuotaAdmission` makes has it; copy it to a step of your own that calls that one.
+   */
+  readQuota?: (key: VerifiedApiKey) => Promise<{ resource: string; quota: unknown } | null>;
 }
 
 /** `cancelled`: the hold was given back before. `not_found`: this key has no such reservation. */
@@ -265,10 +273,10 @@ export interface ApiKeyAdmissionResult extends ApiKeyRateLimitRefusal {
   state?: ApiKeyOperationState;
 }
 
-/** Longest a pending answer of `apiKeyAdmission` or its `readStatus` is awaited; past it the call fails, and a late answer is ignored. */
+/** Longest a pending answer of `apiKeyAdmission` or one of its functions is awaited; past it the call fails, and a late answer is ignored. */
 export const AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS = 3_000;
 
-/** Who reads or sets a key's rate limit: an owner, an operator, or what `authenticateRootApiKey` returned for the caller. */
+/** Who reads a key's quota, or reads or sets its rate limit: an owner, an operator, or what `authenticateRootApiKey` returned for the caller. */
 export type ApiKeyRateLimitAccess = ApiKeyReadScope | Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>;
 
 export interface ApiKeyRateLimitDetail {
@@ -325,8 +333,9 @@ export async function createApiKey(
 
 /**
  * Issues a root key bound to one tenant or to the installation. It can verify
- * customer keys there, settle the usage that was reserved for them and set
- * their rate limits, and nothing else: it authenticates no customer request. An owner can issue one for their own tenants, an operator
+ * customer keys there, settle the usage that was reserved for them, read their
+ * quota, which is that of who pays, and read and set their rate limits, and
+ * nothing else: it authenticates no customer request. An owner can issue one for their own tenants, an operator
  * for the owners in `issuer`, and only an operator of the whole namespace for
  * the installation; any other scope fails like a missing key. The binding
  * never changes, and `rotateApiKey` carries it over.
@@ -666,6 +675,39 @@ export async function getApiKeyRateLimitStatus(
 }
 
 /**
+ * Where one customer key stands with its quota, as BillFn says it at this moment. It reserves and counts nothing, and
+ * does not mark the key as used; a disabled, expired or revoked key can be read too. Refusals are those of
+ * `getApiKeyRateLimit`, before BillFn is asked. A quota that cannot be read, or is malformed, fails and is never made up.
+ */
+export async function getApiKeyQuota(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'apiKeyAdmission'>,
+  access: ApiKeyRateLimitAccess,
+  keyId: string
+): Promise<ApiKeyQuotaStatus> {
+  const byRootKey = isRootAccess(access);
+  if (!byRootKey) assertValidReadScope(access);
+  const record = byRootKey
+    ? await findCustomerKeyInRootScope(config, access.rootScope, keyId)
+    : await findCoveredApiKey(config, keyId, (key) => isInReadScope(key, access),
+        access.userId === undefined ? [] : [{ field: 'userId', operator: 'eq', value: access.userId }]);
+  if (!record) throw new AuthFnNotFoundError('API key not found', { keyId });
+  if (readApiKeyRole(record) === 'root') throw new AuthFnValidationError('A root key has no quota', { field: 'keyId' });
+  const failed = 'The API key quota could not be read';
+  const { apiKeyAdmission } = config;
+  // It can be a getter of the host. Wrapped, so that a function with a `then` is not awaited.
+  const { readQuota } = await askInTime(async () => ({ readQuota: apiKeyAdmission?.readQuota }), failed);
+  if (typeof readQuota !== 'function') {
+    throw new AuthFnConfigError('The quota of an API key needs an apiKeyAdmission with readQuota', { option: 'apiKeyAdmission' });
+  }
+  return askInTime(async () => {
+    const answer = await readQuota.call(apiKeyAdmission, describeVerifiedKey(record));
+    if (answer === null) return { state: 'not_configured' };
+    const { resource, quota } = answer;
+    return describeApiKeyQuota(readApiKeyQuota(quota, resource));
+  }, failed);
+}
+
+/**
  * Sets the rate limit of one customer key, or with null removes it. One outside
  * the bounds is refused, never adjusted. The owner and an operator change the
  * same setting, and the last write wins. Emits `authfn.api_key.rate_limit_updated`.
@@ -751,7 +793,7 @@ function readApiKeyColumns(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
   select: string[],
-  within: ReturnType<typeof filterOfRootScope> = []
+  within: WhereClause[] = []
 ): Promise<AuthFnApiKeyRecord | null> {
   return keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
@@ -759,6 +801,40 @@ function readApiKeyColumns(
     select,
     namespace: namespace(config)
   }), 'The API key could not be read');
+}
+
+/**
+ * What a step of the host needs of a key that `covers` accepts, and null for any other; `within` leaves other rows out
+ * of the query. `covers` is asked for each read, the first time without the key's hash.
+ */
+async function findCoveredApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  keyId: string,
+  covers: (key: AuthFnApiKeyRecord) => boolean,
+  within: WhereClause[]
+): Promise<AuthFnApiKeyRecord | null> {
+  if (!isStorableText(keyId)) return null;
+  const read = async (...more: string[]) => {
+    const key = await readApiKeyColumns(config, keyId, [...SCOPE_COLUMNS, ...more], within);
+    return key?.id === keyId && covers(key) ? key : null;
+  };
+  // First only what decides the scope: decoding the rest of a foreign row could fail, and show that it exists.
+  return await read() && read('secretHash', 'expiresAt').catch(async (error: unknown) => {
+    // The hash can say that `covers` refuses the key, so that an expiry that cannot be decoded shows nothing either.
+    if (!await read('secretHash')) return null;
+    throw error;
+  });
+}
+
+/** For the holder of a root key, every root key looks like one that does not exist. */
+function findCustomerKeyInRootScope(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  scope: RootApiKeyScope | undefined,
+  keyId: string
+): Promise<AuthFnApiKeyRecord | null> {
+  return findCoveredApiKey(
+    config, keyId, (key) => coversApiKey(scope, key) && readApiKeyRole(key) !== 'root', filterOfRootScope(scope)
+  );
 }
 
 async function findRateLimitedApiKey(
@@ -1123,13 +1199,8 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
   codes: readonly Code[],
   ...[config, { rootScope }, { keyId, reservationId }]: SettleInput
 ): Promise<Code | 'not_found'> {
-  if (!isStorableText(keyId)) return 'not_found';
-  const isCovered = (key: AuthFnApiKeyRecord | null): key is AuthFnApiKeyRecord =>
-    key !== null && key.id === keyId && coversApiKey(rootScope, key);
-  // Only what decides the scope: decoding the rest of a foreign row could fail, and show that it exists.
-  if (!isCovered(await readApiKeyColumns(config, keyId, SCOPE_COLUMNS))) return 'not_found';
-  const record = await readApiKeyColumns(config, keyId, [...SCOPE_COLUMNS, 'secretHash', 'expiresAt'], filterOfRootScope(rootScope));
-  if (!isCovered(record) || readApiKeyRole(record) === 'root') return 'not_found';
+  const record = await findCustomerKeyInRootScope(config, rootScope, keyId);
+  if (!record) return 'not_found';
   const failed = 'The API key usage could not be settled';
   const held = await askInTime(() => openUsageHandle(record, reservationId), failed);
   if (held === null) return 'not_found';
