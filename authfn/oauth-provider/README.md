@@ -83,6 +83,23 @@ registration: {
 - **Rate limit.** Registrations and first fetches of unknown metadata document clients are limited separately, per client IP and overall, in fixed windows stored in the database, so every instance shares them. Over the limit the answer is `429` `temporarily_unavailable` with `Retry-After`. Without `resolveClientIp` (or AuthFn's `rateLimit.resolveClientIp`) only the overall limit applies. Concurrent requests never exceed a limit; at its edge they may all be refused, and refused requests do not use it up. A registration body must arrive complete within 5 seconds and be at most 64 KB, so a slow upload cannot hold a request open before it is counted.
 - **Storage.** Registration uses the tables `oauth_provider_clients`, `oauth_provider_document_clients` and `oauth_provider_registration_events`. A custom plugin `schema` that leaves them out gets them added (one it defines itself is kept), so migrate them even while registration is off.
 
+### Share dynamic registrations across regions
+
+Configure every region of the app with the same shared client store so a client can register in one region and start authorization in another. This shares client registration records. Authorization codes and tokens still belong to the region that issued them.
+
+```ts
+import { createKVOAuthRegisteredClientStore } from '@authfn/oauth-provider';
+
+const registration = {
+  dynamic: true,
+  clientStore: createKVOAuthRegisteredClientStore(sharedKvStore)
+};
+```
+
+Pass `registration` in `pluginRuntime.oauthProvider`. The helper accepts a `ConditionalKVStoreAdapter` from `@superfunctions/db`, writes with `setIfAbsent` and keeps registrations without expiry in a dedicated key range. Use an adapter scoped to this app whose reads see completed writes immediately. You can also supply your own `OAuthRegisteredClientStore` with the same consistency and create-if-absent guarantees.
+
+New dynamic registrations use the shared store. If a client is absent there, the region looks in its own `oauth_provider_clients` table so earlier registrations keep working where they were created. A shared read or write that fails or takes more than three seconds returns HTTP 503 `temporarily_unavailable`. Redirect policy still applies in each region. Registration limits count per region because they use the region's database.
+
 ## Device authorization (CLI login)
 
 A CLI or other device without a browser signs in with the device authorization grant (RFC 8628). It is off until `pluginRuntime.oauthProvider.deviceAuthorization` turns it on:
