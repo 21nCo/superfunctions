@@ -957,7 +957,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     for (const member of scan.dropped) for (const captureEmittedTextOnly of [true, undefined] as const) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly });
     const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => wholeKey(text) ? mask(ctx, undefined, [text]) : ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
-      typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
+      typeof value === "string" ? scrubDerived(local.scrub(value), derived, ctx.names) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
     let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true }, redactLeaf);
     if (value !== undefined) {
       // Compare numbers on the wire after capture. Parsing can round an integer or discard trailing decimal zeros.
@@ -999,11 +999,11 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       unparsed: () => { refused = true; ctx.capture?.unparsed(); },
     } });
     spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)),
-      ...whole.spans(body), ...local.derivedSpans(body), ...knownSpans(ctx.registry, body)];
+      ...whole.spans(body), ...local.derivedSpans(body, ctx.names), ...knownSpans(ctx.registry, body)];
   }
   const out = form ? emit(body, readTop(body, { ...ctx, capture: forward }, (view, l) => redactParams(view, l)),
     mergeSpans(spans).map(([start, end]): Edit => [start, end, quiet(ctx), true])) : undefined;
-  if (out !== undefined && !refused && !local.incomplete) return scrubDerived(scrubDerived(ctx.registry.scrub(out), whole), local);
+  if (out !== undefined && !refused && !local.incomplete) return scrubDerived(scrubDerived(ctx.registry.scrub(out), whole, ctx.names), local, ctx.names);
   ctx.capture?.unparsed();
   return mask(ctx, undefined, [body]);
 }
@@ -1032,12 +1032,12 @@ function redactTextLocally(text: string, ctx: Context): string {
   if (ctx.capture) return redactTextIn(text, ctx);
   const local = new Registry([...ctx.names]);
   const out = redactTextIn(text, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true });
-  return local.incomplete ? WITHHELD : scrubDerived(out, local);
+  return local.incomplete ? WITHHELD : scrubDerived(out, local, ctx.names);
 }
 
-function scrubDerived(text: string, registry: Registry): string {
+function scrubDerived(text: string, registry: Registry, names: ReadonlySet<string>): string {
   if (registry.has(text)) return registry.scrub(text);
-  return applySpans(text, registry.derivedSpans(text));
+  return applySpans(text, registry.derivedSpans(text, names));
 }
 
 /**

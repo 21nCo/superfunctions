@@ -124,7 +124,7 @@ export function maskRendered(text: string, signs: number, names: ReadonlySet<str
     .map(([start, end]) => [start, end, REDACTED]));
   const echoes = xml?.registry.spans(masked);
   if (!echoes?.length) return masked;
-  const shown = applySpans(masked, outsideTagLabels(masked, echoes, true));
+  const shown = applySpans(masked, outsideTagLabels(masked, echoes, names, true));
   // An echo can cover the end of an element.
   return xmlRanges(shown, names).some(([, , name]) => name === undefined) ? WITHHELD : shown;
 }
@@ -155,7 +155,7 @@ function maskJsonKeys(holder: Record<string, unknown>, names: ReadonlySet<string
     const stable = [scrubbed, member].some((text) => named(text) || named(`${text} (2)`)) ? REDACTED : member;
     const name = memberName(key, (text) => text === key ? stable : named(text) ? REDACTED : text, reserved, used);
     // A masked name can be a credential name on the next pass: its value is masked now.
-    const credential = name === key ? name === REDACTED && names.has(REDACTED.toLowerCase()) : isParamName(name, names, true);
+    const credential = name === key ? /^\[REDACTED\](?: \(\d+\))?$/.test(name) && names.has(name.toLowerCase()) : isParamName(name, names, true);
     return [name, credential ? REDACTED : holder[key]] as const;
   });
   if (entries.every(([name, value], i) => name === keys[i] && value === holder[name])) return;

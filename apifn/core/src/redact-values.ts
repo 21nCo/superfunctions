@@ -132,12 +132,13 @@ export class KnownValues {
     return withoutMarkers(text, mergeSpans(found));
   }
 
-  derivedSpans(text: string): UrlRange[] {
+  /** names: the configured credential names. */
+  derivedSpans(text: string, names: ReadonlySet<string>): UrlRange[] {
     const spans = this.spans(text);
     if (!spans.length || !this.incidentalLabels.size || !text.includes("<")) return spans;
     // Only incidental captures give way to markup. Restore independent matches even when they overlap a label.
     this.independentMatches ??= buildAutomaton(new Map([...this.values].filter(([value]) => !this.incidentalLabels.has(value))));
-    return mergeSpans([...outsideTagLabels(text, spans), ...this.spans(text, this.independentMatches)]);
+    return mergeSpans([...outsideTagLabels(text, spans, names), ...this.spans(text, this.independentMatches)]);
   }
 
   /** Whether a known value holds a space (its form-encoded echo spells it +). */

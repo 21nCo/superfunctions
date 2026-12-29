@@ -322,7 +322,7 @@ it("masks JSON keys that repeat an XML attribute and keeps colliding members", (
 
 const addressKeyEmitters = [
   ["JSON value", redactJsonValue],
-  ["JSON body", (value: unknown) => JSON.parse(redactBody(JSON.stringify(value))!)],
+  ["JSON body", (value: unknown, options: object = {}) => JSON.parse(redactBody(JSON.stringify(value), options)!)],
 ] as const;
 
 it.each(addressKeyEmitters)("keeps an address key stable after masking an XML echo in a %s", (_name, emit) => {
@@ -411,10 +411,47 @@ describe("names inside comments, CDATA sections and processing instructions", ()
     const text = `<password>${fake("own")}${open}</password>${close}${fake("own")}</password> safe text`;
     expect(redactText(text)).toBe(`<password>${REDACTED}</password> safe text`);
   });
+
+  it("masks an attribute of a credential element in a CDATA section after a value that runs into the element's name", () => {
+    const once = redactText(`https://inner.example.test/?token=item<password>${fake("own")}</password><![CDATA[${xml("password", `a="${fake("attribute")}"`)}]]>`);
+    expect(once).toContain(xml("password", `a="${REDACTED}"`));
+    expect(once).not.toContain(fake("attribute"));
+    expect(redactText(once)).toBe(once);
+  });
+
+  it.each(literals)("keeps the tags of a credential element in %s when a later value names it", (open, close) => {
+    const text = (first: string, second: string) => `${open} <password>${first}</password>${close} <password>${second}`;
+    const once = redactText(text(fake("one"), `<password>${fake("two")}</password> safe text`));
+    expect(once).toBe(text(REDACTED, REDACTED));
+    expect(redactText(once)).toBe(once);
+  });
+
+  it.each(literals)("keeps the tags of a configured element in %s", (open, close) => {
+    const options = { redactHeaders: ["x-custom"] };
+    const text = (first: string, second: string) => `${open} <x-custom>${first}</x-custom>${close} <x-custom>${second}`;
+    const once = redactText(text(fake("one"), `<x-custom>${fake("two")}</x-custom> safe text`), options);
+    expect(once).toBe(text(REDACTED, REDACTED));
+    expect(redactText(once, options)).toBe(once);
+  });
+
+  it.each(literals.flatMap(([open, close]) => [[open, ""], [open, `${open}x${close}`]]))("keeps the names of elements after a quoted %s, then %j", (open, end) => {
+    const rest = ` <div title="${open}"><${fake("name")} id="2">hello</${fake("name")}></div>${end}`;
+    const once = redactText(`<password>note <${fake("name")}></${fake("name")}></password>${rest}`);
+    expect(once).toBe(`<password>${REDACTED}</password>${rest}`);
+    expect(redactText(once)).toBe(once);
+  });
 });
 
 describe("a masked name that is configured as a credential name", () => {
   const options = { redactHeaders: [REDACTED] };
+
+  it.each(addressKeyEmitters)("masks the value under a numbered masked name in a %s", (_name, emit) => {
+    const names = { redactHeaders: [`${REDACTED} (2)`] };
+    const key = address("first");
+    const once = emit({ data: xml("password", `a="${key}"`), [key]: "plain note", [REDACTED]: "other" }, names);
+    expect(once).toMatchObject({ [`${REDACTED} (2)`]: REDACTED, [REDACTED]: "other" });
+    expect(emit(once, names)).toEqual(once);
+  });
 
   it("masks the value with the name of a JSON member or header", () => {
     const registry = createCredentialRegistry();
