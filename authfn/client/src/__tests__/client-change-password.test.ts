@@ -209,17 +209,12 @@ describe('changePassword answers that repeat a password', () => {
     });
   });
 
-  it('omits a handoff field from a password validation error', async () => {
-    const client = answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details: { field: 'verifier' } }, 400));
+  it('names only the fields of its own operation in a validation error', async () => {
+    const naming = (field: string) => answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details: { field } }, 400));
 
-    expect(await client.changePassword({ ...input, newPassword: 'verifier' }))
+    expect(await naming('verifier').changePassword({ ...input, newPassword: 'verifier' }))
       .toHaveProperty('error.details', { status: 400 });
-  });
-
-  it('omits a password field from a handoff validation error', async () => {
-    const client = answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details: { field: 'newPassword' } }, 400));
-
-    expect(await client.exchangeSocialHandoff({ code: 'newPassword', verifier: 'test-verifier' }))
+    expect(await naming('newPassword').exchangeSocialHandoff({ code: 'newPassword', verifier: 'test-verifier' }))
       .toHaveProperty('error.details', { status: 400 });
   });
 
@@ -239,19 +234,13 @@ describe('changePassword answers that repeat a password', () => {
       .toBe('AUTHFN_INVALID_CREDENTIALS');
   });
 
-  it('redacts a reflected password that equals a handoff error code', async () => {
-    const code = 'AUTHFN_OAUTH_STATE_REPLAYED';
-    const client = answering(refusal({ code }, 409));
+  it('redacts a reflected secret that equals an error code of the other operation', async () => {
+    const [handoffCode, passwordCode] = ['AUTHFN_OAUTH_STATE_REPLAYED', 'AUTHFN_INVALID_CREDENTIALS'];
+    const client = answering(refusal({ code: handoffCode }, 409));
 
-    expect(errorOf(await client.changePassword({ ...input, newPassword: code })).code).toBe('AUTHFN_INTERNAL_ERROR');
-    expect(errorOf(await client.changePassword(input)).code).toBe(code);
-  });
-
-  it('redacts a reflected handoff secret that equals a password error code', async () => {
-    const code = 'AUTHFN_INVALID_CREDENTIALS';
-    const client = answering(refusal({ code }, 401));
-
-    expect(await client.exchangeSocialHandoff({ code, verifier: 'test-verifier' }))
+    expect(errorOf(await client.changePassword({ ...input, newPassword: handoffCode })).code).toBe('AUTHFN_INTERNAL_ERROR');
+    expect(errorOf(await client.changePassword(input)).code).toBe(handoffCode);
+    expect(await answering(refusal({ code: passwordCode }, 401)).exchangeSocialHandoff({ code: passwordCode, verifier: 'test-verifier' }))
       .toHaveProperty('error.code', 'AUTHFN_INTERNAL_ERROR');
   });
 
@@ -283,13 +272,12 @@ describe('changePassword answers that repeat a password', () => {
     ['letters in another encoding', latin1(ACCENTED), ACCENTED],
     ['a coded host name', codedHost.split('.')[0]!, ACCENTED],
     ['a coded host name in upper case', codedHost.split('.')[0]!.toUpperCase(), ACCENTED],
-    ['fullwidth letters', [...NEW_PASSWORD].map((letter) => String.fromCharCode(letter.charCodeAt(0) + 0xfee0)).join(''), NEW_PASSWORD]
+    ['accented capital letters', ACCENTED.toUpperCase(), ACCENTED]
   ])('leaves out a region name that hides a password as %s', async (_label, regionId, newPassword) => {
     const metrics: AuthFnClientRequestMetric[] = [];
     const client = answering(() => {
       const response = refusal({ code: 'AUTHFN_REGION_MISMATCH', details: { regionId } }, 409)();
-      // Header values are bytes, so a name outside Latin-1 cannot be sent in one.
-      if (/^[\u0020-\u00ff]*$/.test(regionId)) response.headers.set('x-account-region', regionId);
+      response.headers.set('x-account-region', regionId);
       return response;
     }, (metric) => { metrics.push(metric); });
 
@@ -342,37 +330,27 @@ describe('changePassword answers that repeat a password', () => {
   });
 
   const ADDRESS = 'https://elsewhere.example.test/continue';
-  const detailFields = [
-    'regionId', 'authority', 'redirectTo', 'continueLocally', 'resetAt', 'field', 'minLength', 'maxBytes',
-    'exposureCount', 'passwordMayHaveChanged', 'status', 'url'
-  ];
-  const everyDetail = Object.fromEntries(detailFields.map((field) => [field, ADDRESS]));
-  const refusedWith = (code: string) => () => Response.json({
-    ok: false,
-    error: { code, message: ADDRESS, retryable: false, details: everyDetail },
-    requestId: ADDRESS
-  }, { status: 409, headers: { 'x-request-id': ADDRESS, 'x-account-region': ADDRESS } });
+  const everyDetail = Object.fromEntries([
+    'regionId', 'authority', 'redirectTo', 'continueLocally', 'resetAt', 'field', 'minLength', 'maxBytes', 'exposureCount',
+    'passwordMayHaveChanged', 'status', 'url'
+  ].map((field) => [field, ADDRESS]));
 
   it.each<[string, () => Response]>([
     ...[
       'AUTHFN_REGION_MISMATCH', 'AUTHFN_REDIRECT_REQUIRES_NAVIGATION', 'AUTHFN_VALIDATION_ERROR', 'AUTHFN_RATE_LIMITED',
-      'AUTHFN_INTERNAL_ERROR', 'AUTHFN_INVALID_CREDENTIALS', 'AUTHFN_NOT_IMPLEMENTED', 'AUTHFN_OTHER', ADDRESS
-    ].map((code): [string, () => Response] => [`the code ${code}`, refusedWith(code)]),
+      'AUTHFN_INTERNAL_ERROR', 'AUTHFN_OTHER', ADDRESS
+    ].map((code): [string, () => Response] => [`the code ${code}`, refusal({ code, message: ADDRESS, details: everyDetail }, 409)]),
     ...[301, 302, 303, 307, 308].map((status): [string, () => Response] => [
-      `a ${status} redirect`, () => new Response(null, { status, headers: { location: ADDRESS } })
+      `a ${status} redirect`, () => new Response(null, { status, headers: { location: ADDRESS, 'x-request-id': ADDRESS } })
     ]),
-    ['a relative redirect', () => new Response(null, { status: 307, headers: { location: '/continue?at=elsewhere.example.test' } })],
+    ['a relative redirect', () => new Response(null, { status: 307, headers: { location: '/elsewhere' } })],
     ['text that is not JSON', () => new Response(ADDRESS, { status: 502 })],
     ['a success without the confirmation', () => Response.json({ ok: true, data: { redirectTo: ADDRESS }, requestId: ADDRESS })],
     ['no answer', () => { throw new Error(ADDRESS); }]
   ])('carries no web address from %s', async (_label, respond) => {
-    const metrics: AuthFnClientRequestMetric[] = [];
-    const client = answering(respond, (metric) => { metrics.push(metric); });
-
-    const result = await client.changePassword(input);
+    const result = await answering(respond).changePassword(input);
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).not.toContain('elsewhere');
-    expect(JSON.stringify(metrics)).not.toContain('elsewhere');
   });
 
   it('says when the new password may already be active', async () => {

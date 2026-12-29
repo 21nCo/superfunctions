@@ -60,18 +60,9 @@ const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, TextCh
 const PASSWORD_CHANGE = {
   /** The client's and the route's own codes, kept even when a password is part of their text. */
   errorCodes: [
-    'AUTHFN_NETWORK_ERROR',
-    'AUTHFN_INTERNAL_ERROR',
-    'AUTHFN_REDIRECT_REQUIRES_NAVIGATION',
-    'AUTHFN_REGION_MISMATCH',
-    'AUTHFN_RATE_LIMITED',
-    'AUTHFN_VALIDATION_ERROR',
-    'AUTHFN_INVALID_CREDENTIALS',
-    'AUTHFN_UNAUTHENTICATED',
-    'AUTHFN_SESSION_EXPIRED',
-    'AUTHFN_SESSION_REVOKED',
-    'AUTHFN_CSRF_INVALID',
-    'AUTHFN_NOT_IMPLEMENTED'
+    'AUTHFN_NETWORK_ERROR', 'AUTHFN_INTERNAL_ERROR', 'AUTHFN_REDIRECT_REQUIRES_NAVIGATION', 'AUTHFN_REGION_MISMATCH',
+    'AUTHFN_RATE_LIMITED', 'AUTHFN_VALIDATION_ERROR', 'AUTHFN_INVALID_CREDENTIALS', 'AUTHFN_UNAUTHENTICATED',
+    'AUTHFN_SESSION_EXPIRED', 'AUTHFN_SESSION_REVOKED', 'AUTHFN_CSRF_INVALID', 'AUTHFN_NOT_IMPLEMENTED'
   ] as readonly unknown[],
   /** The details kept per code: checked text, a boolean, a whole number or one of the fixed names listed. */
   details: {
