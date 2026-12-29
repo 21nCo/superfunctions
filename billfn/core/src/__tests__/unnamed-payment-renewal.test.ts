@@ -100,7 +100,7 @@ it('keeps subscription status and renewal after a failed payment with no subscri
   expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toEqual([checkout]);
 });
 
-it('records a declined first payment on its Dodo checkout without creating a subscription', async () => {
+it('records a declined payment and a declined retry on the same Dodo checkout', async () => {
   const env = await setup();
   const result = await env.billfn.createCheckout({ subject: SUBJECT, provider: 'dodo', planKey: 'basic', interval: 'month' });
   if (!result.ok) throw new Error('Expected a new checkout');
@@ -108,15 +108,20 @@ it('records a declined first payment on its Dodo checkout without creating a sub
   if (!providerCheckoutId) throw new Error('Expected a Dodo checkout ID');
   expect(status).toBe('requires_action');
 
-  const providerChargeId = 'test-declined-payment';
-  await env.send('payment.failed', paymentAt, {
-    subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false,
-    providerChargeId, raw: { checkout_session_id: providerCheckoutId }
-  }, providerCheckoutId);
+  const attempts = [
+    { occurredAt: paymentAt, providerChargeId: 'test-declined-payment' },
+    { occurredAt: '2026-12-10T00:01:00.000Z', providerChargeId: 'test-declined-retry' }
+  ];
+  for (const { occurredAt, providerChargeId } of attempts) {
+    await env.send('payment.failed', occurredAt, {
+      subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false,
+      providerChargeId, raw: { checkout_session_id: providerCheckoutId }
+    }, providerCheckoutId);
 
-  expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toContainEqual(expect.objectContaining({
-    checkoutSessionId, status: 'failed', providerChargeId
-  }));
+    expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toContainEqual(expect.objectContaining({
+      checkoutSessionId, status: 'failed', providerChargeId
+    }));
+  }
   expect(await env.subscriptions()).toEqual([env.original]);
   expect(await env.entitlements()).toMatchObject({ planKey: 'pro', status: 'active' });
 });

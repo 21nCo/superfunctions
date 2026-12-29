@@ -4685,14 +4685,14 @@ async function applyVerificationState(
     ) {
       const checkout = input.checkoutSession;
       if (checkout && input.state.checkoutStatus === 'failed') {
-        // Record the decline only while the verified checkout still awaits payment.
+        // Dodo can retry a failed payment on the same checkout. Keep completed and expired checkouts intact.
         await deps.db.updateMany({
           model: TABLES.checkoutSessions,
           where: [
             { field: 'checkoutSessionId', operator: 'eq', value: checkout.checkoutSessionId },
             { field: 'billingAccountId', operator: 'eq', value: input.billingAccount.id },
             { field: 'provider', operator: 'eq', value: 'dodo' },
-            { field: 'status', operator: 'in', value: ['pending', 'requires_action'] }
+            { field: 'status', operator: 'in', value: ['pending', 'requires_action', 'failed'] }
           ],
           data: {
             status: 'failed',
