@@ -1,0 +1,61 @@
+---
+title: LogFn
+description: Emit structured logs in browsers and servers with secret redaction, sampling, and bounded HTTP delivery.
+---
+
+LogFn is a zero-dependency structured logger for browsers and Node.js servers. Events flow through composable pipeline stages—context enrichment, secret redaction, sampling, and request IDs—into console or batched HTTP sinks with bounded queues, retries, and optional browser IndexedDB buffering. Check the [function directory](/docs/functions) for its release status.
+
+## When to use it
+
+- You want one structured logging API across browser (`@logfn/core/browser`) and server (`@logfn/core/server`) code.
+- You need built-in credential redaction (`redactSecFn()` and mandatory redaction inside `sinkHttp`), trusted context separation, and bounded event sizes.
+- You want validated key-decision audit events (`createKeyDecisionEvent`) for API key checks.
+
+## When not to use it
+
+- You need to capture ambient browser breadcrumbs, DOM errors, or WebSocket frames automatically. Use [CatchFn](/docs/functions/catchfn).
+- You need a log storage backend or query UI. LogFn emits and ships logs to the collector you supply.
+
+## Server pattern
+
+LogFn does not follow [the common pattern](/docs/common-pattern). It is a standalone logging library with no server and no database tables.
+
+## Install
+
+Use the scoped package name because the unscoped `logfn` package on npm belongs to another project:
+
+```sh
+npm install @logfn/core
+```
+
+A Python `logfn` package is also published on PyPI.
+
+## Smallest example
+
+Enrich and redact a structured log event before flushing:
+
+```js
+import { createLogger, enrichContext, redactSecFn } from "@logfn/core";
+
+const logger = createLogger({
+  name: "billing-api",
+  level: "info",
+  pipeline: [enrichContext({ service: "billing" }), redactSecFn()],
+});
+
+logger.info("request handled", {
+  apiKey: "example-api-key",
+  status: 200,
+});
+await logger.flush();
+```
+
+## What it works with
+
+- Browsers and Node.js runtimes with zero runtime dependencies.
+- [AuthFn](https://authfn.com/docs) for structured API key-decision events and [ApiFn](/docs/functions/apifn) for sanitized run reporting.
+- Any HTTP collector endpoint via `sinkHttp`, plus [WatchFn](/docs/functions/watchfn) for development telemetry storage.
+
+## Full documentation
+
+Read the [LogFn documentation](https://logfn.com/docs) for sinks, redaction rules, offline browser buffering, and key-decision events, or return to [Functions](/docs/functions).

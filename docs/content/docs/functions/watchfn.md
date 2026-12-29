@@ -1,0 +1,62 @@
+---
+title: WatchFn
+description: Ingest, store, and query development telemetry events in memory, SQLite, or behind an HTTP router.
+---
+
+WatchFn is a lightweight event runtime for development telemetry. Your code ingests structured events explicitly, WatchFn writes them to an in-memory or SQLite storage adapter, and you query them back by time range, event type, and typed attributes. Nothing starts until you call `start()`. Check the [function directory](/docs/functions) for its release status.
+
+## When to use it
+
+- You want explicit ingestion and typed attribute queries for development telemetry, SDK failures, or bug reports.
+- You want a zero-dependency in-memory store for tests or durable SQLite storage via `@watchfn/core/sqlite`.
+- You want an authorized HTTP ingestion and query router (`@watchfn/core/http`) you can mount in your existing server.
+
+## When not to use it
+
+- You need a full production monitoring platform with dashboards, APM, RUM, or alerting.
+- You only need structured log formatting and HTTP log shipping. Use [LogFn](/docs/functions/logfn).
+
+## Server pattern
+
+WatchFn does not follow the two-step app-declaration `createServer({ database })` form of [the common pattern](/docs/common-pattern). You create a runtime with `createWatch({ storage })` and manage its lifecycle explicitly with `start()` and `stop()`. Its optional SQLite entry (`@watchfn/core/sqlite`) exports `getSchema()` so tools can inspect the `watchfn_events` table without opening a database.
+
+## Install
+
+Install the scoped core package (no unscoped `watchfn` package is published yet):
+
+```sh
+npm install @watchfn/core
+```
+
+Add `@watchfn/browser` for browser capture, or `@superfunctions/db` from the [package map](/docs/packages) for SQLite storage and bug-report issue delivery.
+
+## Smallest example
+
+Start an in-memory telemetry store, ingest one event, query it back, and stop cleanly:
+
+```js
+import { createMemoryStorage, createWatch } from "@watchfn/core";
+
+const watch = createWatch({ storage: createMemoryStorage() });
+await watch.start();
+
+const receipt = await watch.ingest({
+  type: "sdk.failure",
+  attributes: { operation: "tasks.get", status: 503 },
+  data: { message: "upstream unavailable" },
+});
+
+const { events } = await watch.query({ type: "sdk.failure" });
+console.log(receipt.ok, events.length);
+await watch.stop();
+```
+
+## What it works with
+
+- [`@superfunctions/http`](/docs/packages/http) through `@watchfn/core/http` and framework adapters (Express, Fastify, Hono, Next.js, SvelteKit).
+- `@superfunctions/db` from the [package map](/docs/packages) for SQLite storage (`@watchfn/core/sqlite`) and bug-report delivery (`@watchfn/core/bug-reports`).
+- [CatchFn](/docs/functions/catchfn) for browser diagnostic evidence and [ApiFn](/docs/functions/apifn) for per-endpoint telemetry.
+
+## Full documentation
+
+Read the [WatchFn documentation](https://watchfn.com/docs) for SQLite storage, query filters, HTTP routes, and bug-report delivery, or return to [Functions](/docs/functions).
