@@ -298,6 +298,27 @@ describe('@superfunctions/storage-r2', () => {
       expect(binding.head).not.toHaveBeenCalled();
     });
 
+    it('reports the verified bytes when the input changes during multipart completion', async () => {
+      const { binding, multipart } = recordingBinding();
+      const storage = createR2StorageAdapter({ binding });
+      const bytes = 5 * 1024 * 1024 + 1;
+      const input = { key: 'test-object', body: new Response(new Uint8Array(bytes)).body!, bytes };
+      let finish!: (result: unknown) => void;
+      const completion = new Promise<unknown>((resolve) => { finish = resolve; });
+      const started = new Promise<void>((resolve) => {
+        multipart.complete.mockImplementationOnce(() => {
+          resolve();
+          return completion;
+        });
+      });
+
+      const result = storage.putObject!(input);
+      await started;
+      input.bytes = 0;
+      finish({ size: undefined });
+      await expect(result).resolves.toMatchObject({ size: bytes });
+    });
+
     it('waits for multipart abort when the source fails during a part upload', async () => {
       const { binding, multipart } = recordingBinding();
       const storage = createR2StorageAdapter({ binding });

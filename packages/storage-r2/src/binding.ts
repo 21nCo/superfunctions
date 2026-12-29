@@ -174,13 +174,13 @@ async function sendStream<T>(
 export async function putBindingObject(
   binding: R2BucketBinding, input: R2PutObjectInput, checkedWrites: boolean,
 ): Promise<R2ObjectStat> {
-  const { key, contentType, sha256, ifAbsent } = input;
+  const { key, body, bytes, contentType, sha256, ifAbsent } = input;
   if (!checkedWrites) {
     let stored: unknown;
     let write: Promise<void> | undefined;
     const sink = createBindingUploadStream(binding, key, contentType, (object) => { stored = object; });
     try {
-      await sendStream(input.body, input.bytes, (stream) => {
+      await sendStream(body, bytes, (stream) => {
         write = stream.pipeTo(sink);
         return write;
       });
@@ -198,7 +198,7 @@ export async function putBindingObject(
     const storedContentType = httpMetadata?.contentType;
     return {
       key,
-      size: typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 ? size : input.bytes,
+      size: typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 ? size : bytes,
       contentType: typeof storedContentType === 'string' ? storedContentType : contentType,
       etag: typeof httpEtag === 'string' ? httpEtag : undefined,
       lastModifiedAt: uploaded instanceof Date && Number.isFinite(uploaded.getTime()) ? uploaded.toISOString() : undefined,
@@ -209,7 +209,7 @@ export async function putBindingObject(
     throw createStorageError('Expected a hex SHA-256 digest', 'STORAGE_CHECKSUM_INVALID');
   }
   const bucket = binding as R2CheckedWriteBinding;
-  return sendStream(input.body, input.bytes, async (stream) => {
+  return sendStream(body, bytes, async (stream) => {
     const object = await bucket.put(key, stream as WriteStream, {
       ...(contentType !== undefined && { httpMetadata: { contentType } }),
       ...(sha256 !== undefined && { sha256 }),
