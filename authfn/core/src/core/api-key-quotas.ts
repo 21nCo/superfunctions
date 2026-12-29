@@ -49,11 +49,20 @@ export function describeApiKeyQuota(quota: ApiKeyQuota | null): ApiKeyQuotaStatu
   if (!quota) return { state: 'not_entitled' };
   const { limit, used, reserved, period } = quota;
   const use = { used, reserved, ...(period?.end ? { refillsAt: period.end } : {}) };
-  if (limit < 0) return { state: 'unlimited', ...use };
-  // BillFn adds before it compares, and with fractions a subtraction can round the last unit away.
-  const left = Math.max(0, Math.floor(limit - (used + reserved)));
-  const remaining = used + reserved + left + 1 <= limit ? left + 1 : left;
-  return { state: 'limited', limit, remaining, ...use };
+  return limit < 0
+    ? { state: 'unlimited', ...use }
+    : { state: 'limited', limit, remaining: remainingUnits(limit, used, reserved), ...use };
+}
+
+/**
+ * The most whole units that fit, by the comparison with which BillFn grants a reservation: its answer has no such field.
+ * With fractions a subtraction alone can be one unit off, in both directions.
+ */
+function remainingUnits(limit: number, used: number, reserved: number): number {
+  const fits = (units: number) => used + reserved + units <= limit;
+  const near = Math.max(0, Math.floor(limit - (used + reserved)));
+  if (fits(near + 1)) return near + 1;
+  return near === 0 || fits(near) ? near : near - 1;
 }
 
 /**

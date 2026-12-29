@@ -202,12 +202,30 @@ describe('the quota', () => {
   it.each<[string, Partial<ApiKeyQuota>, object]>([
     ['no refill time when BillFn does not know it', { period: { start: DECEMBER, end: null } }, { state: 'limited', limit: 10, used: 3, reserved: 1, remaining: 6 }],
     ['whole units when usage has a fraction', { used: 3.5 }, { state: 'limited', limit: 10, used: 3.5, reserved: 1, remaining: 5, refillsAt: DECEMBER }],
-    ['the last unit that BillFn grants of a limit with a fraction', { limit: 1.4, used: 0.4, reserved: 0 }, { state: 'limited', limit: 1.4, used: 0.4, reserved: 0, remaining: 1, refillsAt: DECEMBER }],
     ['nothing left of a limit of 0', { limit: 0 }, { state: 'limited', limit: 0, used: 3, reserved: 1, remaining: 0, refillsAt: DECEMBER }],
     ['no field that it does not know', { note: 'test-private-detail' } as never, { state: 'limited', limit: 10, used: 3, reserved: 1, remaining: 6, refillsAt: DECEMBER }]
   ])('has %s', async (_name, change, expected) => {
     const { read } = await answering({ ...answer, ...change });
     expect(await read()).toEqual(expected);
+  });
+
+  it.each([
+    [10, 0, 10], [10, 3, 7], [10, 9, 1], [10, 10, 0], [10, 12, 0], [0, 0, 0],
+    // A subtraction gives 0, 90 and 3 for these.
+    [1.4, 0.4, 1], [126.8, 36.800000000000004, 89], [3.28, 0.28, 2]
+  ])('has as remaining what BillFn grants of a limit of %d with %d used: %d', async (limit, used, remaining) => {
+    const plan = { productKey: 'test-product', planKey: 'test-plan', displayName: 'Test', features: {}, prices: [], limits: { [resource]: limit } };
+    const env = billing(NOVEMBER, { catalog: { plans: [plan] } });
+    const { read, ada } = await quotaServer({ env, planKey: 'test-plan' });
+    await env.use(ada.id, 1);
+    // BillFn counts whole units, but its table can hold a fraction that an earlier version counted.
+    await env.db.update({ model: 'usageMeters', where: [{ field: 'resource', operator: 'eq', value: resource }], data: { current: used }, namespace: 'billfn' });
+    expect(await read()).toMatchObject({ limit, used, reserved: 0, remaining });
+    const reserve = (amount: number) => env.billfn.reserveUsage({ subject: { principalId: ada.id }, resource, amount, idempotencyKey: `test-${amount}` });
+    expect(await reserve(remaining + 1)).toMatchObject({ granted: false });
+    if (!remaining) return;
+    expect(await reserve(remaining)).toMatchObject({ granted: true });
+    expect(await read()).toMatchObject({ used, reserved: remaining, remaining: 0 });
   });
 
   it.each<[string, unknown]>([
