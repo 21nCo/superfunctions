@@ -64,9 +64,11 @@ from ..types import (
     OAuthStateReplayedError,
     PluginAbortedError,
     RedirectUriDisallowedError,
+    SessionRevokedError,
     TableSchema,
     ValidationError,
 )
+from .api_keys import is_authfn_user_disabled
 
 SOCIAL_PROVIDER_IDS = ("google", "apple", "github")
 DEFAULT_STATE_TTL_SECONDS = 600
@@ -789,6 +791,8 @@ class SocialOAuthService:
                 request=request,
                 runtime=resolved_runtime,
             )
+            if is_authfn_user_disabled(identity["user"]):
+                raise SessionRevokedError("User is disabled")
             connection_id = identity.get("connectionId") or _create_connection_id(
                 provider_id, identity["user"]["id"]
             )
@@ -1030,6 +1034,8 @@ class SocialOAuthService:
             },
         }
         user = await self._run_before_user_create(request, runtime, user)
+        if is_authfn_user_disabled(user):
+            raise SessionRevokedError("User is disabled")
         user_id = user.get("id")
         if not isinstance(user_id, str) or not user_id:
             raise PluginAbortedError(
@@ -1662,6 +1668,8 @@ def _map_oauth_error(error: Exception) -> Exception:
         return PluginAbortedError(str(error), details)
     if code == OAuthCallbackInvalidError.code:
         return OAuthCallbackInvalidError(str(error), details)
+    if code == SessionRevokedError.code:
+        return SessionRevokedError(str(error), details)
     if code == RedirectUriDisallowedError.code:
         return RedirectUriDisallowedError(str(error), details)
     if code == OAuthProviderUnsupportedError.code:
