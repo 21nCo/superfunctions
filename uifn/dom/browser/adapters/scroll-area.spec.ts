@@ -177,8 +177,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       };
       if (direction === 'rtl') await expect.poll(center).toBeGreaterThan(x);
 
-      await page.mouse.click(x, y, { button: 'right' });
-      expect(await position(viewport)).toEqual({ top: 0, left: 0 });
+      await page.mouse.move(x, y);
       await page.mouse.down();
       await viewportState(viewport, 'dragging');
       await expect(track).toBeFocused();
@@ -196,9 +195,45 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       await page.mouse.move(x, y);
       await expect(track).toHaveAttribute('aria-valuenow', '100');
       expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+      if (vertical) {
+        await page.mouse.move(x, rail.y + 1);
+        await page.mouse.down();
+        await expect(track).toHaveAttribute('aria-valuenow', '0');
+        await page.mouse.move(x, rail.y + 3);
+        await expect(track).toHaveAttribute('aria-valuenow', '0');
+        await page.mouse.move(x, y);
+        await expect(track).toHaveAttribute('aria-valuenow', '50');
+        await page.mouse.up();
+      }
+      const beforeSecondary = await position(viewport);
+      await page.mouse.click(x, vertical ? rail.y + 1 : y, { button: 'right' });
+      expect(await position(viewport)).toEqual(beforeSecondary);
       await unmountAdapterScenario(page);
     });
   }
+
+  test(`${framework} continues a single-finger drag that starts on the track`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Uses Chromium touch input through CDP');
+    const { viewport, bar } = await mountStyled(page, framework);
+    await addComponentStyles(page);
+    await page.addStyleTag({ content: 'body { min-height: 300vh; }' });
+    const rail = (await bar('vertical').boundingBox())!;
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    const x = rail.x + rail.width / 2;
+    const y = rail.y + rail.height / 2;
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await viewportState(viewport, 'dragging');
+    const before = await position(viewport);
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - 65 }] });
+    await expect.poll(async () => (await position(viewport)).top).toBeLessThan(before.top);
+    await viewportState(viewport, 'dragging');
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await viewportState(viewport, 'idle');
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await session.detach();
+    await unmountAdapterScenario(page);
+  });
 
   test(`${framework} pressing the thumb preserves its position and canceling capture ends a track drag`, async ({ page }) => {
     const { viewport, bar, thumb } = await mountStyled(page, framework);

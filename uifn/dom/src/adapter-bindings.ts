@@ -545,7 +545,13 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         centerOnPointer: true,
       };
       const { handle } = uifnScrollAreaGestureDriver;
+      // Keep a single finger's drag on the track from becoming a native pan.
+      const preventTouchPan = (moveEvent: TouchEvent) => {
+        if (moveEvent.cancelable && moveEvent.touches.length === 1 && customBarsActive()) moveEvent.preventDefault();
+      };
+      if (event.pointerType === 'touch') bar.element.addEventListener('touchmove', preventTouchPan, { passive: false });
       const finish = (endEvent: PointerEvent, phase: 'end' | 'cancel') => {
+        bar.element.removeEventListener('touchmove', preventTouchPan);
         cancelTrackDrag = undefined;
         handle(context, endEvent, phase);
       };
@@ -586,11 +592,10 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       }
       const { scrollTop: top, scrollLeft: left } = viewport;
       const metrics = state().viewport;
-      viewport.scrollBy({
-        left: metrics.scrollWidth > metrics.clientWidth ? deltaX : 0,
-        top: metrics.scrollHeight > metrics.clientHeight ? deltaY : 0,
-        behavior: 'instant',
-      });
+      if (metrics.scrollWidth <= metrics.clientWidth) deltaX = 0;
+      if (metrics.scrollHeight <= metrics.clientHeight) deltaY = 0;
+      if (deltaX === 0 && deltaY === 0) return;
+      viewport.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
       if (viewport.scrollLeft !== left || viewport.scrollTop !== top) event.preventDefault();
     };
     let lastGutterFit: string | undefined;

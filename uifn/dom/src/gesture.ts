@@ -196,8 +196,8 @@ export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
       if (centerOnPointer && space > 0) {
         const rect = element.getBoundingClientRect();
         const center = axis === 'horizontal' ? rect.left + rect.width / 2 : rect.top + rect.height / 2;
-        offset = Math.max(0, Math.min(space, offset + coordinate - center));
-        const percent = offset / space * 100;
+        offset += coordinate - center;
+        const percent = Math.max(0, Math.min(100, offset / space * 100));
         position = mirrored ? 100 - percent : percent;
       }
       scrollThumbGrabs.set(element, { pointerId: event.pointerId, coordinate, offset });
