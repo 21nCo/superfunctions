@@ -735,7 +735,7 @@ function setLength(target: unknown[], length: unknown, fixedEnds: FixedEnds): bo
 /** Plans the entire shortening before touching the live array. Own descriptors preserve holes and avoid getters. */
 function shrinkArray(
   target: unknown[], to: number, from: number, edits: StagedIndexOp[],
-  resolve: (value: TransportValue) => unknown, fixedEnds: FixedEnds, sourceRevision: symbol | undefined,
+  resolve: (value: TransportValue) => unknown, fixedEnds: FixedEnds, revisions?: ArrayShrinkRevisions,
 ): boolean {
   if (to >= from) throw notValid();
   const removed = from - to;
@@ -744,7 +744,9 @@ function shrinkArray(
   const extensible = Object.isExtensible(target);
   const changes = new Map<number, PropertyDescriptor | undefined>();
   // A prior shortening may already have shifted the append into the range this edit would remove.
-  let allowed = liveLength >= from && lastArrayShrink.get(target) === sourceRevision && canShrink(target, to, fixedEnds);
+  let allowed = liveLength >= from
+    && (!revisions || lastArrayShrink.get(target) === revisions.get(target))
+    && canShrink(target, to, fixedEnds);
   for (const edit of edits) {
     const index = edit[2];
     if (index >= to) throw notValid();
@@ -900,7 +902,7 @@ export function applyTransportOps(
       const edits = pendingArrays.get(op[1]);
       pendingArrays.delete(op[1]);
       if (op[0] === "S") {
-        if (!shrinkArray(target, op[2], op[3], edits ?? [], resolve, fixedEnds, arrayShrinkRevisions?.get(target))) {
+        if (!shrinkArray(target, op[2], op[3], edits ?? [], resolve, fixedEnds, arrayShrinkRevisions)) {
           refuse(target, op);
         }
         continue;

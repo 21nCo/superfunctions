@@ -17,6 +17,18 @@ it.each([
   expect(live).toStrictEqual(expected);
 });
 
+it("replays successive fresh shortenings without a revision map", () => {
+  const live = [1, 2, 3, 4];
+  for (const expected of [[1, 2, 3], [1, 2]]) {
+    const worker = [...live];
+    const collect = snapshotGraph([worker]);
+    worker.pop();
+
+    expect(applyTransportOps([live], collect().edits)).toBe(0);
+    expect(live).toStrictEqual(expected);
+  }
+});
+
 it("preserves a hole and an own accessor in the appended suffix without invoking the accessor", () => {
   const worker = [1, 2, 3, 4];
   const live = [...worker];
