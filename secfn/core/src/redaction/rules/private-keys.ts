@@ -7,8 +7,14 @@ const STANDARD_PREFIX_LIMIT = 64;
 // Leave the closing dashes unconsumed so they can also open the next marker.
 const ARMOR = /-----(BEGIN|END) (([A-Z0-9 ]*)PRIVATE KEY(?: BLOCK)?)(?=-----)/g;
 
-type Header = { start: number; standard: boolean; end?: number };
-type LabelState = { pending: Header[]; markerEnd: number };
+type Header = {
+  start: number;
+  standard: boolean;
+  end?: number;
+  covered?: boolean;
+  sharesCoveringFooter?: boolean;
+};
+type LabelState = { pending: Header[]; markerEnd: number; uncoveredCount: number };
 
 /** Pair PEM and PGP armor by label, closing the most recent header of each label first. */
 export function privateKeySpans(
@@ -20,7 +26,9 @@ export function privateKeySpans(
   work.step(text.length);
   const headers: Header[] = [];
   const labels = new Map<string, LabelState>();
+  const coverageStack: { header: Header; state: LabelState }[] = [];
   let lastHeaderEnd = 0;
+  let lastCoveringFooterEnd = 0;
   for (const { 0: marker, 1: kind, 2: label, 3: prefix, index } of text.matchAll(ARMOR)) {
     work.step();
     const end = index + marker.length + DASHES;
@@ -31,12 +39,17 @@ export function privateKeySpans(
       lastHeaderEnd = end;
       // Inside an open standard block, an accepted marker consumes its own closing dashes.
       // Once the block closes, a new header can start on those dashes.
-      if (useLabelBoundary && state?.pending.length && index < state.markerEnd) continue;
+      if (useLabelBoundary && state && state.uncoveredCount > 0 && index < state.markerEnd) continue;
       if (!state) {
-        state = { pending: [], markerEnd: 0 };
+        state = { pending: [], markerEnd: 0, uncoveredCount: 0 };
         labels.set(label, state);
       }
-      const header = { start: index, standard };
+      const header: Header = { start: index, standard };
+      if (useLabelBoundary) {
+        header.sharesCoveringFooter = index < lastCoveringFooterEnd;
+        coverageStack.push({ header, state });
+        state.uncoveredCount++;
+      }
       headers.push(header);
       state.pending.push(header);
       state.markerEnd = end;
@@ -46,6 +59,23 @@ export function privateKeySpans(
       if (header) {
         header.end = end;
         state.markerEnd = end;
+        if (!useLabelBoundary || header.covered) continue;
+        state.uncoveredCount--;
+        // A pair starting on a covering footer's dashes cannot extend that footer's coverage.
+        if (header.sharesCoveringFooter) continue;
+        lastCoveringFooterEnd = end;
+        // Keep covered headers available for pairing, but stop counting them as open for shared dashes.
+        // Each standard header leaves this stack at most once.
+        while (coverageStack.length > 0) {
+          const nested = coverageStack[coverageStack.length - 1];
+          if (nested.header.start < header.start) break;
+          work.step();
+          coverageStack.pop();
+          if (nested.header.end === undefined) {
+            nested.header.covered = true;
+            nested.state.uncoveredCount--;
+          }
+        }
       }
     }
   }

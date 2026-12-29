@@ -94,6 +94,35 @@ describe.each([
     });
 
     it.each([
+      { order: "nested EC headers inside a completed RSA block", enclosing: "RSA", nested: "EC", crosses: true },
+      { order: "nested RSA headers inside a completed EC block", enclosing: "EC", nested: "RSA", crosses: true },
+      { order: "a complete RSA block after a covered RSA header", enclosing: "EC", nested: "RSA", crosses: false },
+    ])("masks a shared-dash truncated header after $order", ({ enclosing, nested, crosses }) => {
+      const boundaries = crosses
+        ? [header(nested), footer(enclosing)]
+        : [footer(enclosing), header(nested)];
+      const lines = [
+        header(enclosing), header(nested), ...boundaries, "test-nested-body",
+        footer(nested).slice(0, -5) + header(nested), "test-truncated-body-tail",
+      ];
+      const expected = !crosses && separator === "\\n"
+        ? [marker, marker].join(separator)
+        : masked(lines.length, separator);
+      expect(redact(lines.join(separator))).toBe(expected);
+    });
+
+    it("keeps an earlier open header active when a newer one is covered", () => {
+      const lines = [
+        header("RSA"), header("EC"), header("RSA"), header("RSA"), footer("EC"),
+        footer("RSA").slice(0, -5) + header("RSA"), footer("RSA"), footer("RSA"),
+      ];
+      const expected = keepTextAfterCoveringFooter
+        ? masked(lines.length + 1, separator)
+        : masked(lines.length, separator) + separator + safeSuffix;
+      expect(redact([...lines, safeSuffix].join(separator))).toBe(expected);
+    });
+
+    it.each([
       { order: "long then standard", names: [longName, "RSA"] },
       { order: "standard then long", names: ["RSA", longName] },
       { order: "RSA then EC", names: ["RSA", "EC"] },
