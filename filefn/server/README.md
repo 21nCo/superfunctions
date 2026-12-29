@@ -86,13 +86,17 @@ A trigger that a service wrapped around FileFn's passes on during the process ro
 
 The proxy GET routes for a file's current or named version advertise `Accept-Ranges: bytes`. A single
 `Range: bytes=0-499`, `bytes=500-`, or `bytes=-500` reads just that slice from storage and returns `206`.
+A suffix range such as `bytes=-500` on an empty file returns the empty file with `200`.
 An unsatisfiable range returns an empty `416` with `Content-Range: bytes */<size>`. Malformed ranges,
 other units, and requests for several ranges get a whole-file `200`.
 The `X-FileFn-File-Id` and `X-FileFn-Version-Id` headers identify the file and version served by a `200` or `206`.
 
-FileFn sends an `ETag` when the version has a recorded SHA-256 checksum. Send that tag in `If-Range`
+FileFn sends an `ETag` when the version has a recorded SHA-256 checksum and a recorded storage target. A version
+stored before schema version 3 has no recorded target unless you filled it in, so it gets no `ETag`. Send the tag in `If-Range`
 to resume the same representation. When `If-Range` is present, FileFn sends the whole file unless the
 header matches the current strong ETag. A plain `Range` request works without a validator.
+When `If-Match` is present and neither `*` nor a list with the current strong ETag, FileFn returns an empty `412`
+without opening storage. A version without an `ETag` matches only `*`.
 
 Custom GET handlers can use the same range rules without a FileFn database or service. The `@filefn/server/range` entry holds
 only these two functions and imports nothing, so a Worker that serves its own bytes can bundle it alone. After authorizing

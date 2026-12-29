@@ -26,6 +26,13 @@ function getRequestId(request: Request): string | undefined {
   return request.headers.get('x-request-id') || undefined;
 }
 
+/** Strong comparison: a weak tag never matches, and without an ETag only `*` does. */
+function ifMatchFails(ifMatch: string | null, etag: string): boolean {
+  if (ifMatch === null || ifMatch.trim() === '*') return false;
+  // The ETag holds no comma, so splitting cannot cut it apart.
+  return !etag || !ifMatch.split(',').some((tag) => tag.trim() === etag);
+}
+
 function successResponse(data: unknown, requestId?: string): Response {
   return Response.json({ ok: true, data, warnings: [], requestId }, { status: 200 });
 }
@@ -251,6 +258,9 @@ export function createFileRoutes(ctx: FileRouteContext) {
           requestId,
         });
         const { etag, size } = download;
+        if (ifMatchFails(request.headers.get('if-match'), etag)) {
+          return new Response(null, { status: 412, headers: etag ? { ETag: etag } : {} });
+        }
         const plan = resolveDownloadRange({
           range: request.headers.get('range'),
           ifRange: request.headers.get('if-range'),

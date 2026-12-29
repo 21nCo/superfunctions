@@ -1180,7 +1180,9 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
     const { file, version } = await readVersionForDownload(fileId, versionId, ctx);
     const storageTarget = requireVersionStorageTarget(storage, version, policies?.get(file.policy), logger);
 
-    const checksum = version.checksumSha256Base64;
+    // Without a recorded target, a policy change can point this version at another object, so its checksum
+    // cannot validate the bytes.
+    const checksum = version.storageTarget ? version.checksumSha256Base64 : null;
     return {
       fileId: file.fileId,
       versionId: version.versionId,
