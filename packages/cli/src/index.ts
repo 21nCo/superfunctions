@@ -38,10 +38,9 @@ export interface SuperfunctionsConfig {
   };
 }
 
-export interface LintOnlyConfig {
-  adapter?: never;
+export type LintOnlyConfig = {
   lint: LintConfig;
-}
+} & Partial<Record<Exclude<keyof SuperfunctionsConfig, 'lint'>, undefined>>;
 
 export interface AdapterConfig {
   type: 'drizzle' | 'prisma' | 'kysely';  // TODO: Add 'mongodb' when MongoDBConfig is implemented
@@ -87,9 +86,10 @@ export interface KyselyConfig {
   schemaVersionsTable?: string;
 }
 
-// Keep the schema return type for untyped inputs, which match both overloads.
+// Untyped calls select the first overload. Parameters and ReturnType use the last.
 export function defineConfig(config: SuperfunctionsConfig): SuperfunctionsConfig;
 export function defineConfig(config: LintOnlyConfig): LintOnlyConfig;
+export function defineConfig(config: SuperfunctionsConfig): SuperfunctionsConfig;
 export function defineConfig(config: SuperfunctionsConfig | LintOnlyConfig): SuperfunctionsConfig | LintOnlyConfig {
   return config;
 }
