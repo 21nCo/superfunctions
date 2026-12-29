@@ -3,6 +3,7 @@
 ## 0.1.1
 
 - The optional `@superfunctions/db` peer also accepts `^0.6.0`. The supported ranges are `^0.3.4`, `^0.4.3`, `^0.5.0` and `^0.6.0`.
+- `@sendfn/admin` 0.1.5 needs `sendfn` 0.1.0. Beside another version it reports every SendFn error as `internal`.
 
 ## 0.1.0
 

@@ -22,3 +22,5 @@ package doesn't run a server or check permissions: your console supplies authent
 authorization and audit logging. Don't expose an action just because the manifest lists it. The
 [admin source](https://github.com/21nCo/superfunctions/tree/dev/sendfn/admin/src) has the exact
 resource IDs and action schemas.
+
+Install it with `sendfn` 0.1.0: beside another version, 0.1.5 reports every SendFn error as `internal`.
