@@ -12502,7 +12502,7 @@ do {
 
 ## Changing the password
 
-`changePassword` needs `@authfn/client` 0.6.3 or later, and on the server the [Password plugin](../plugins/password) of `@authfn/password` 0.3.5 or later. It replaces the password of the signed-in account, which must already have one: without a password the answer is `AUTHFN_INVALID_CREDENTIALS`. The account's other sessions end, this one stays. The regional client sends it to its current region.
+`changePassword` needs `@authfn/client` 0.6.3 or later, and on the server the [Password plugin](../plugins/password) of `@authfn/password` 0.3.5 or later with a database adapter that supports transactions. It replaces the password of the signed-in account, which must already have one: without a password the answer is `AUTHFN_INVALID_CREDENTIALS`. The account's other sessions end, this one stays. The regional client sends it to its current region.
 
 ```ts
 const result = await client.changePassword({ currentPassword, newPassword });
@@ -12513,7 +12513,7 @@ if (result.ok) {
   showWrongCurrentPassword();
 } else if (result.error.code === 'AUTHFN_VALIDATION_ERROR') {
   if (result.error.details?.field === 'currentPassword') showCurrentPasswordMissing();
-  else showNewPasswordRefused(result.error.details); // field, minLength, maxBytes, exposureCount
+  else showPasswordRefused(result.error.details); // field, minLength, maxBytes, exposureCount
 } else if (result.error.code === 'AUTHFN_NETWORK_ERROR' || result.error.code === 'AUTHFN_INTERNAL_ERROR') {
   askToSignInWithTheNewPassword();
 }
@@ -12526,7 +12526,7 @@ A success holds only `{ passwordUpdated: true }`. Tell errors apart by `code`:
 | `AUTHFN_INVALID_CREDENTIALS` | The current password is wrong, it was changed meanwhile, or the account has none. | |
 | `AUTHFN_UNAUTHENTICATED`, `AUTHFN_SESSION_EXPIRED`, `AUTHFN_SESSION_REVOKED` | There is no usable session. Sign in again. | |
 | `AUTHFN_CSRF_INVALID` | The CSRF token is missing or wrong. | |
-| `AUTHFN_VALIDATION_ERROR` | The new password or the input was refused. | `field`, `minLength`, `maxBytes`, `exposureCount` |
+| `AUTHFN_VALIDATION_ERROR` | The new password or the input was refused. With `field: 'password'` and `maxBytes`, either password may be the one that is too long. | `field`, `minLength`, `maxBytes`, `exposureCount` |
 | `AUTHFN_RATE_LIMITED` | Too many attempts. | `resetAt` |
 | `AUTHFN_REGION_MISMATCH` | The account belongs to another region. | `regionId`, `continueLocally` |
 | `AUTHFN_NOT_IMPLEMENTED` | The server's database can't do it. See [Password plugin](../plugins/password). | |
