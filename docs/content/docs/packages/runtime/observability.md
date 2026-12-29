@@ -15,6 +15,8 @@ npm install @superfunctions/observability
 
 ## Measure an operation within a request
 
+The example uses Web Crypto to generate a request ID. Run it on Node.js 20 or later, or enable Web Crypto on Node.js 18 with `--experimental-global-webcrypto`. If your application already has an ID, pass it as `requestId` to `startRequest`.
+
 ```ts
 import { createObservability, readObservationGroup } from "@superfunctions/observability";
 

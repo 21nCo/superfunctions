@@ -36,12 +36,14 @@ if (job) {
 | --- | --- | --- |
 | `MemoryQueueAdapter` | Tests and single-process workloads where restart loss is acceptable. | Lease, acknowledge, or retry. Dead-lettering discards the job. |
 | `DatabaseQueueAdapter` | Durable work shared across processes on SQLite, Cloudflare D1, or Postgres. | Lease, acknowledge, retry, or retain a dead-letter row. |
-| Hosted queue HTTP adapter | Import the [adapter class and configuration type](https://github.com/21nCo/superfunctions/blob/0260141d7988873f354b7249be776a95ad568543/packages/queue/src/index.ts#L34-L35) from `@superfunctions/queue`. Pass the service `baseUrl` and `apiKey` to the constructor. | `enqueue(queue, payload)` and destructive `dequeue(queue)`. This adapter has no claim leases. |
+| Hosted queue HTTP adapter | Producers and consumers using the hosted queue service. | Enqueue and destructive dequeue. This adapter has no claim leases. |
 
 - `QueueAdapter<T>` is the lease contract implemented by the memory and database adapters. `QueueJob<T>` describes stored jobs and `ClaimedJob<T>` describes an active claim.
 - `createSqliteQueueClient`, `createD1QueueClient`, and `createPostgresQueueClient` connect a driver directly. A custom driver can implement `QueueSqlClient`.
 - `queueJobsMigrationSql` and `queueJobsMigrationStatements` produce initial schema SQL. `queueDeliveryIdMigrationSql` produces the delivery-ID upgrade SQL for a custom table name.
 - `QueueError` exposes queue error codes, including invalid options and lost leases.
+
+For the hosted HTTP adapter, import the [adapter class and configuration type](https://github.com/21nCo/superfunctions/blob/0260141d7988873f354b7249be776a95ad568543/packages/queue/src/index.ts#L34-L35) from `@superfunctions/queue`. Pass the service `baseUrl` and `apiKey` to the constructor. Call `enqueue(queue, payload)` to add a job and `dequeue(queue)` to remove and return one.
 
 ## Process leased jobs
 
@@ -58,10 +60,10 @@ Pass the claimed `attempt` to `ack`, `fail`, and `extendLease` so a stale worker
 
 ## Set up a durable queue
 
-Give `DatabaseQueueAdapter` a `client` from one of the driver helpers or a `db` adapter exposing `rawSql`. Supported Drizzle and Kysely adapters can supply that executor. The SQL queue uses its own table and bypasses the database adapter's namespace mapping. Use a distinct `tableName` when applications sharing a database need separate queues. Use synchronized clocks across workers because lease times come from the adapter clock.
+Give `DatabaseQueueAdapter` a `client` from one of the driver helpers or a `db` adapter exposing `rawSql` from `@superfunctions/db@^0.3.1`. Supported Drizzle and Kysely adapters can supply that executor. The SQL queue uses its own table and bypasses the database adapter's namespace mapping. Use a distinct `tableName` when applications sharing a database need separate queues. Use synchronized clocks across workers because lease times come from the adapter clock.
 
-Run `migrate()` on the configured adapter at deploy time. The shipped SQL under `@superfunctions/queue/migrations/*` targets the default table, `queue_jobs`. To manage that table with a migration tool, apply the files for SQLite (also used by D1) or Postgres in order. For a custom table, use `migrate()` or generate the SQL with `queueJobsMigrationSql(dialect, tableName)`, using the adapter's `tableName`.
+Choose one way to manage the schema: run `migrate()` on the configured adapter at deploy time, or manage the SQL with your migration tool. For the default table, `queue_jobs`, the tool can apply the shipped files under `@superfunctions/queue/migrations/*` in order for SQLite (also used by D1) or Postgres. For a new custom table managed by the tool, generate the SQL with `queueJobsMigrationSql(dialect, tableName)` using the adapter's `tableName`.
 
-For a table created by the 0.2 adapter, add the delivery-ID column before starting a worker on the adapter that requires it. Use `migrate()` or apply the upgrade SQL once through your migration tool. For a custom table, generate the upgrade SQL with `queueDeliveryIdMigrationSql(dialect, tableName)`. The [queue README](https://github.com/21nCo/superfunctions/tree/dev/packages/queue#readme) has driver setup, custom table migrations, and upgrade details.
+For a table created by the 0.2 adapter, the delivery-ID column must exist before you start workers on the newer adapter. `migrate()` adds it when needed. If you manage SQL yourself, use the shipped upgrade for the default table or generate it with `queueDeliveryIdMigrationSql(dialect, tableName)` for a custom table. On SQLite and D1, run the upgrade SQL only when `delivery_id` is absent. The [queue README](https://github.com/21nCo/superfunctions/tree/dev/packages/queue#readme) has driver setup, custom table migrations, and upgrade details.
 
 For background notifications, pair the queue with [Delivery](/docs/packages/runtime/delivery) or [Webhooks](/docs/packages/runtime/webhooks). Use [Config](/docs/packages/runtime/config) to validate lease durations and worker settings at startup.

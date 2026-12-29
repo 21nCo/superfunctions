@@ -10,10 +10,10 @@ Create a rate limiter when repeated callers share a resource, such as a public A
 ## Install
 
 ```sh
-npm install @superfunctions/middleware @superfunctions/db@^0.6.0
+npm install @superfunctions/middleware @superfunctions/db@^0.3.4
 ```
 
-Install the database peer even when you use the default in-memory counter store.
+Install the database peer even when you use the default in-memory counter store. The version range above also works with [Queue](/docs/packages/runtime/queue).
 
 ## Check an account's limit
 
