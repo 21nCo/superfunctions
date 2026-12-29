@@ -132,8 +132,8 @@ export function bindingStat(key: string, object: Partial<R2BindingObject>): R2Ob
   };
 }
 
-// Workers requires a length-bearing stream. Outside Workers enforce the same
-// contract with a counting transform, without buffering a part in memory.
+// Workers requires a length-bearing stream. Verify the byte count before R2
+// can commit the last byte, without buffering a part in memory.
 async function sendStream<T>(
   body: ReadableStream<Uint8Array>,
   bytes: number,
@@ -144,29 +144,48 @@ async function sendStream<T>(
   }
   const Fixed = (globalThis as { FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array> })
     .FixedLengthStream;
+  const fixed = Fixed && bytes > 0 ? new Fixed(bytes) : undefined;
   let remaining = bytes;
-  const stream = Fixed ? new Fixed(bytes) : new TransformStream<Uint8Array, Uint8Array>({
+  let lastByte: number | undefined;
+  const verified = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       if (!(chunk instanceof Uint8Array) || chunk.byteLength > remaining) {
         throw createStorageError('Invalid upload chunk or length', 'STORAGE_UPLOAD_INVALID');
       }
+      if (chunk.byteLength === 0) return;
       remaining -= chunk.byteLength;
-      controller.enqueue(chunk);
+      if (remaining > 0) {
+        controller.enqueue(chunk);
+        return;
+      }
+      const lastIndex = chunk.byteLength - 1;
+      lastByte = chunk[lastIndex];
+      if (lastIndex > 0) controller.enqueue(chunk.subarray(0, lastIndex));
     },
-    flush() {
+    flush(controller) {
       if (remaining) throw createStorageError('Incomplete upload body', 'STORAGE_UPLOAD_INVALID');
+      if (lastByte !== undefined) controller.enqueue(Uint8Array.of(lastByte));
     },
   });
   const controller = new AbortController();
-  const pipe = body.pipeTo(stream.writable, { signal: controller.signal });
+  const options = { signal: controller.signal };
+  const pipe = body.pipeTo(verified.writable, options);
+  const fixedPipe = fixed && verified.readable.pipeTo(fixed.writable, options);
+  const readable = fixed?.readable ?? verified.readable;
   try {
-    const [result] = await Promise.all([send(stream.readable), pipe]);
+    if (bytes === 0) {
+      // A zero-byte R2 write can commit without reading the body at all.
+      await Promise.all([pipe, readable.pipeTo(new WritableStream(), options)]);
+      return await send(new Response('').body!);
+    }
+    const [result] = await Promise.all([send(readable), pipe, fixedPipe]);
     return result;
   } catch (error) {
     controller.abort(error);
     // A binding may fail before reading. Release a pending backpressured write.
-    if (!stream.readable.locked) void stream.readable.cancel(error).catch(() => {});
+    if (!readable.locked) void readable.cancel(error).catch(() => {});
     void pipe.catch(() => {});
+    void fixedPipe?.catch(() => {});
     throw error;
   }
 }

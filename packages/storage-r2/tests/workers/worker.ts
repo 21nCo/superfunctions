@@ -96,6 +96,39 @@ async function bindingRoundtrip(binding: R2CheckedWriteBinding): Promise<Respons
   });
 }
 
+async function checkedWriteLength(binding: R2CheckedWriteBinding): Promise<Response> {
+  const storage = createR2StorageAdapter({ binding, checkedWrites: true });
+  const encoder = new TextEncoder();
+  const put = (key: string, bytes: number, chunks: string[], ifAbsent = false) => {
+    let index = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (index === chunks.length) {
+          controller.close();
+          return;
+        }
+        // Let workerd process the declared bytes before the later chunk arrives.
+        if (index > 0) await new Promise((resolve) => setTimeout(resolve, 50));
+        controller.enqueue(encoder.encode(chunks[index++]));
+      },
+    });
+    return storage.putObject!({ key, body, bytes, ifAbsent });
+  };
+  const existing = 'write-length/existing';
+  const missing = 'write-length/missing';
+  const errorCode = (error: { code?: string }) => error.code ?? 'unknown';
+  await put(existing, 8, ['original']);
+  const overlong = await put(existing, 5, ['abcde', 'fg']).catch(errorCode);
+  const short = await put(existing, 5, ['abc']).catch(errorCode);
+  const original = await new Response(await storage.openDownloadStream!({ key: existing })).text();
+  const zeroOverlong = await put(missing, 0, ['extra'], true).catch(errorCode);
+  const missingKey = await storage.statObject({ key: missing }).then(
+    () => 'present', (error: { Key?: string }) => error.Key,
+  );
+  const empty = await put('write-length/empty', 0, ['', ''], true);
+  return Response.json({ overlong, short, original, zeroOverlong, missingKey, emptySize: empty.size });
+}
+
 async function vector(): Promise<Response> {
   const url = await presignUrl(
     { accessKeyId: 'AKIA' + 'IOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUt' + 'nFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' },
@@ -196,6 +229,7 @@ export default {
       if (request.method === 'GET' && pathname === '/vector') return await vector();
       if (request.method === 'POST' && pathname === '/roundtrip') return await roundtrip(env);
       if (request.method === 'POST' && pathname === '/binding') return await bindingRoundtrip(env.BUCKET);
+      if (request.method === 'POST' && pathname === '/checked-write-length') return await checkedWriteLength(env.BUCKET);
       return new Response('not found', { status: 404 });
     } catch (error) {
       return new Response(error instanceof Error ? `${error.name}: ${error.message}` : String(error), { status: 500 });

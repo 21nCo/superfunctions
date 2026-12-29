@@ -133,6 +133,20 @@ describe('storage-r2 on workerd', () => {
     });
   });
 
+  it('rejects mismatched checked writes without overwriting or creating objects', async () => {
+    const response = await mf.dispatchFetch('https://storage-r2.test/checked-write-length', { method: 'POST' });
+    const result = await response.text();
+    expect(response.status, result).toBe(200);
+    expect(JSON.parse(result)).toEqual({
+      overlong: 'STORAGE_UPLOAD_INVALID',
+      short: 'STORAGE_UPLOAD_INVALID',
+      original: 'original',
+      zeroOverlong: 'STORAGE_UPLOAD_INVALID',
+      missingKey: 'write-length/missing',
+      emptySize: 0,
+    });
+  });
+
   it.skipIf(!endpoint)('drives uploads, downloads and multipart against an S3-compatible server', async () => {
     const response = await mf.dispatchFetch('https://storage-r2.test/roundtrip', { method: 'POST' });
     const text = await response.text();
