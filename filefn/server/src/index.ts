@@ -10,7 +10,8 @@ import { createPolicyRegistry, type Policy, type PolicyRegistryWithDefine } from
 import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEvent } from './events.js';
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
 import { createUploadSessionRoutes } from './upload-sessions/routes.js';
-import { createFileService, type Authorizer, type FileService } from './files/service.js';
+import { createFileDownloads, type DownloadMountFiles } from './download-headers.js';
+import { createFileServiceWithDownloadReader, type Authorizer, type FileService } from './files/service.js';
 import type { ListCursorKey } from './files/list-cursor.js';
 import { createFileRoutes } from './files/routes.js';
 import { createDeduplicationService } from './dedup/service.js';
@@ -139,6 +140,8 @@ export interface FileFnConfig {
 /** Public domain services bound to the same schema, adapters, policies, and event emitter as FileFn's router. */
 export interface FileFnServices {
   files: FileService;
+  /** Version-aware downloads using the same storage, policies and access checks. */
+  downloads: DownloadMountFiles<FileProviderContext>;
   uploads: UploadSessionService;
   grants: GrantsService;
   shares: SharesService;
@@ -312,7 +315,7 @@ function startFileFn(
   const legacyGlobalRateLimit = Boolean(rateLimiter && !rateLimit);
 
   // Create file service first so we can use it for authorization checks
-  const fileService = createFileService({
+  const { files: fileService, readFileForDownload, readVersionForDownload } = createFileServiceWithDownloadReader({
     db: observedDb,
     storage: observedStorage,
     policies: policyRegistry,
@@ -533,6 +536,14 @@ function startFileFn(
     events,
     services: {
       files: fileService,
+      downloads: createFileDownloads({
+        readFileForDownload,
+        readVersionForDownload,
+        storage: observedStorage,
+        policies: policyRegistry,
+        logger,
+        signedUrlTtlSeconds,
+      }),
       uploads: uploadService,
       grants: grantsService,
       shares: sharesService,
@@ -783,4 +794,11 @@ export {
   contentDisposition,
   isInlineSafeContentType,
   signedDownloadConstraints,
+} from './download-headers.js';
+export type {
+  DownloadDescriptor,
+  DownloadMountDescriptor,
+  DownloadMountFileRecord,
+  DownloadMountFiles,
+  DownloadMountVersionRecord,
 } from './download-headers.js';
