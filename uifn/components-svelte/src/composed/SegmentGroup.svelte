@@ -48,7 +48,6 @@
   const fallback = $derived(nullable ? null : enabled[0] ?? null);
   const initial = $derived(defaultValue != null && enabled.includes(defaultValue) ? defaultValue : fallback);
   const selected = $derived(value === null && nullable ? null : value ?? initial);
-  let field = $state<HTMLElement | SVGElement | null>();
 
   $effect.pre(() => {
     if (value == null && selected !== null) value = selected;
@@ -60,19 +59,6 @@
     value = key;
     onValueChange?.(key);
   }
-
-  // The root already listens to the surrounding form. An explicit form can live elsewhere.
-  $effect(() => {
-    const input = field;
-    if (!form || !(input instanceof HTMLInputElement)) return;
-    const owner = input.form;
-    if (!owner || owner === input.closest('form')) return;
-    const reset = (event: Event) => {
-      if (!event.defaultPrevented) change(initial);
-    };
-    owner.addEventListener('reset', reset);
-    return () => owner.removeEventListener('reset', reset);
-  });
 </script>
 
 <SegmentGroup.Root
@@ -98,7 +84,7 @@
           {/if}
         </SegmentGroup.Item>
       {/each}
-      <SegmentGroup.HiddenInput {...recipe} bind:ref={field} disabled={disabled || selected === null} />
+      <SegmentGroup.HiddenInput {...recipe} disabled={disabled || selected === null} />
     </div>
   {/snippet}
 </SegmentGroup.Root>

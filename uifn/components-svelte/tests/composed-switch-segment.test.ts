@@ -40,6 +40,27 @@ describe('composed Switch and SegmentGroup', () => {
     expect(radio('Month').tabIndex).toBe(0);
   });
 
+  it('resets a nested SegmentGroup only when its explicitly associated form completes reset', async () => {
+    const onChoice = vi.fn();
+    render(Harness, { external: 'nested', onChoice });
+    await settle();
+    await fireEvent.click(radio('Day'));
+
+    screen.getByTestId<HTMLFormElement>('enclosing').reset();
+    await settle();
+    expect(app()[1]).toBe('day');
+
+    form().addEventListener('reset', (event) => event.preventDefault(), { once: true });
+    form().reset();
+    await settle();
+    expect(app()[1]).toBe('day');
+
+    form().reset();
+    await settle();
+    expect(sent()).toContainEqual(['period', 'month']);
+    expect(onChoice.mock.calls).toEqual([['day'], ['month']]);
+  });
+
   it('names the rich switch, hidden group label and icon buttons and skips disabled choices', async () => {
     render(Harness, { rich: true });
     await settle();

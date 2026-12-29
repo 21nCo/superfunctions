@@ -881,7 +881,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       // A file input can belong to another form than the one around the root; its own binding follows that form.
       const fileInput = this.definition.name === 'FileUpload' && this.getElement('input');
       if (typeof reset === 'function' && !fileInput) {
-        bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, root, () => reset()));
+        const segmentInput = this.definition.name === 'SegmentGroup' ? this.getElement('hiddenInput') : null;
+        bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, segmentInput ?? root, () => reset()));
       }
       for (const [key, record] of this.elements) {
         if (!key.startsWith('portal:')) continue;

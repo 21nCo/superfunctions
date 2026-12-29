@@ -3,7 +3,7 @@
   import SegmentGroup from '../../src/composed/SegmentGroup.svelte';
 
   let { external, rich, readOnly, disabled, onChecked, onChoice }: {
-    external?: boolean;
+    external?: boolean | 'nested';
     rich?: boolean;
     readOnly?: boolean;
     disabled?: boolean;
@@ -33,6 +33,10 @@
 <form id="settings" data-testid="form">
   {#if !external}{@render controls()}{/if}
 </form>
-{#if external}{@render controls('settings')}{/if}
+{#if external === 'nested'}
+  <form data-testid="enclosing">{@render controls('settings')}</form>
+{:else if external}
+  {@render controls('settings')}
+{/if}
 <button type="button" onclick={() => { checked = false; value = 'day'; }}>Set</button>
 <output data-testid="app">{JSON.stringify([checked, value])}</output>
