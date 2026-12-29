@@ -92,6 +92,7 @@ export const uploadSessions = pgTable(
     totalParts: integer("total_parts").notNull(),
     storageKey: text("storage_key").notNull(),
     storageUploadId: text("storage_upload_id"),
+    uploadtarget: text("uploadtarget"),
     ownerId: text("owner_id").notNull(),
     tenantId: text("tenant_id"),
     idempotencyKey: text("idempotency_key"),

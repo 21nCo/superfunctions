@@ -445,7 +445,7 @@ describe('the hold time', () => {
       .toThrow(expect.objectContaining({ code: 'AUTHFN_CONFIG_INVALID', details: expect.objectContaining({ option: 'holdSeconds' }) }));
   });
 
-  it.each(['reserveUsage', 'commitUsage', 'releaseUsage'])('and the step need BillFn with %s', (name) => {
+  it.each(['reserveUsage', 'commitUsage', 'releaseUsage', 'getUsageQuota'])('and the step need BillFn with %s', (name) => {
     expect(() => createApiKeyQuotaAdmission({ billing: { ...source(async () => GRANT), [name]: undefined }, resource }))
       .toThrow(expect.objectContaining({ code: 'AUTHFN_CONFIG_INVALID', details: expect.objectContaining({ option: 'billing' }) }));
   });

@@ -1,8 +1,12 @@
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
   askInTime,
+  assertOperationKey,
   assertRootApiKeyScope,
+  cancelApiKeyUsage,
+  commitApiKeyUsage,
   verifyApiKey,
+  type ApiKeyAdmission,
   type ApiKeyVerification,
   type RootApiKeyScope
 } from './api-keys.js';
@@ -12,14 +16,22 @@ import {
   AuthFnConflictError,
   AuthFnError,
   AuthFnRateLimitedError,
-  AuthFnUnauthenticatedError
+  AuthFnUnauthenticatedError,
+  AuthFnValidationError
 } from './errors.js';
-import { isGatewayRequestHeader, type AuthFnGatewayAdmission } from './gateway-protected-routes.js';
+import {
+  isGatewayRequestHeader,
+  type AuthFnGatewayAdmission,
+  type AuthFnGatewayAdmissionResult
+} from './gateway-protected-routes.js';
 import { eventRequestId } from './observability.js';
 import type { AuthFnRuntimeConfig } from '../types.js';
 
 /** Longest the whole evaluation of a request is awaited; past it the request is refused, and a late answer is ignored. */
 export const AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS = 5_000;
+
+/** The header with the client's name for its operation, without `operationKeyHeader`. */
+export const AUTHFN_GATEWAY_OPERATION_KEY_HEADER = 'idempotency-key';
 
 /** Stands where a root key's ID would, in events and for `apiKeyAdmission`. An ID that AuthFn makes starts with `key_`. */
 export const AUTHFN_GATEWAY_VERIFIER_ID = 'gateway';
@@ -40,6 +52,12 @@ export interface AuthFnGatewayKeyAdmissionOptions {
   headers?: readonly string[];
   /** The keys the gateway accepts: the whole installation (the default), or one tenant's. */
   rootScope?: RootApiKeyScope;
+  /**
+   * The header a client may name its operation in, so that a retry is not charged twice; `idempotency-key` by
+   * default. It holds an operation key as `verifyApiKey` takes it, without a comma. It is only read: the backend gets
+   * the header as it came. `false`: none is read.
+   */
+  operationKeyHeader?: string | false;
 }
 
 /**
@@ -47,21 +65,26 @@ export interface AuthFnGatewayKeyAdmissionOptions {
  * key allowed. It verifies in this process, with the `config` of the server that issued the keys,
  * and runs `config.apiKeyAdmission` (such as the step `createApiKeyRateLimitAdmission` makes) as
  * part of that one verification. Without that step no limit is enforced. A failure or a late
- * answer refuses the request.
+ * answer refuses the request. Usage that the step of `createApiKeyQuotaAdmission` reserved is
+ * counted when the backend answers with 2xx or 3xx, and when the client leaves after the gateway
+ * has called the backend and before that answers or fails. It is given back when the backend
+ * answers otherwise or fails, and when the backend was not called.
  */
 export function createAuthFnGatewayKeyAdmission(
   config: VerifierConfig & Pick<AuthFnRuntimeConfig, 'apiKeyRateLimit'>,
   options: AuthFnGatewayKeyAdmissionOptions = {}
 ): AuthFnGatewayAdmission {
   const hasScope = 'rootScope' in options;
-  const { headers = ['authorization'], rootScope: given, ...unknown } = options;
-  if (Object.keys(unknown).length > 0) throw invalid('takes only headers and rootScope');
+  const { headers = ['authorization'], rootScope: given, operationKeyHeader = AUTHFN_GATEWAY_OPERATION_KEY_HEADER, ...unknown } = options;
+  if (Object.keys(unknown).length > 0) throw invalid('takes only headers, rootScope and operationKeyHeader');
   if (typeof config?.database?.findOne !== 'function') throw invalid('needs the database that holds the keys');
   // Kept from here on, so that limits cannot stop applying while the gateway runs.
   const { apiKeyAdmission } = config;
   if (apiKeyAdmission !== undefined && typeof apiKeyAdmission !== 'function') {
     throw invalid('needs apiKeyAdmission to be a function');
   }
+  const settle = apiKeyAdmission?.settle;
+  if (settle !== undefined && typeof settle !== 'function') throw invalid('needs the settle of apiKeyAdmission to be a function');
   if (config.apiKeyRateLimit && !apiKeyAdmission) {
     throw invalid('needs the apiKeyAdmission step that enforces apiKeyRateLimit');
   }
@@ -71,6 +94,10 @@ export function createAuthFnGatewayKeyAdmission(
   }
   // `x-request-id`, for one, is logged and sent back.
   if (names.some(isGatewayRequestHeader)) throw invalid('cannot read a key from a header the gateway sets or removes');
+  const operationHeader = operationKeyHeader === false ? null : typeof operationKeyHeader === 'string' ? operationKeyHeader.toLowerCase() : '';
+  if (operationHeader !== null && (!HEADER_NAME.test(operationHeader) || names.includes(operationHeader) || isGatewayRequestHeader(operationHeader))) {
+    throw invalid('needs operationKeyHeader to be false or a header that holds no key and that the gateway neither sets nor removes');
+  }
   // A tenant that was looked up and not found must not open the whole installation.
   if (given === undefined && hasScope) throw invalid('needs rootScope to be left out or set');
   let rootScope: RootApiKeyScope = { type: 'installation' };
@@ -90,10 +117,19 @@ export function createAuthFnGatewayKeyAdmission(
     const key = readKey(request.headers, names);
     // The same answer as for an unknown key.
     if (key === null) throw new AuthFnUnauthenticatedError();
+    const operationKey = operationHeader === null ? undefined : request.headers.get(operationHeader) ?? undefined;
+    // Here, because `askInTime` hides what it was.
+    assertOperationKey(operationKey);
+    // Headers sent twice arrive joined with a comma, and the space after it is lost when the second one is empty.
+    if (operationKey?.includes(',')) {
+      throw new AuthFnValidationError('The header with the operation key must be sent once, without a comma', { field: 'operationKey' });
+    }
     const start = performance.now();
+    let stored: Pick<VerifierConfig, 'database' | 'namespace'>;
     const verification = await askInTime(() => {
       // Read by name: a spread would lose a namespace that the config inherits.
       const { database, namespace, scopes, observability, apiKeyVerificationCache } = config;
+      stored = { database, namespace };
       const timed = {
         database, namespace, scopes, observability, apiKeyVerificationCache,
         // The step starts only while all of its own time still fits, so that it does not go on counting for a refused request.
@@ -103,10 +139,29 @@ export function createAuthFnGatewayKeyAdmission(
           return apiKeyAdmission(check);
         })
       } satisfies Record<keyof VerifierConfig, unknown>;
-      return verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request) });
+      return verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request), operationKey });
     }, 'The API key could not be verified', AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
     if (verification.code !== 'allowed') throw refusalOf(verification);
-    return { admitted: true, dropHeaders: [...names] };
+    const { key: { keyId }, reservation } = verification;
+    const admitted: AuthFnGatewayAdmissionResult = { admitted: true, dropHeaders: [...names] };
+    if (!reservation) return admitted;
+    return {
+      ...admitted,
+      onOutcome: async (outcome, deadline) => {
+        // A client that hangs up is charged: otherwise it could have work done for nothing whenever it needs no answer.
+        const counts = outcome.type === 'abandoned' || (outcome.type === 'answered' && outcome.status >= 200 && outcome.status < 400);
+        const inTime: ApiKeyAdmission['settle'] = settle && ((action, key, id, until) =>
+          // The gateway's own, when reading the key took most of the time. Without it this is no number, and the quota step fails.
+          settle.call(apiKeyAdmission, action, key, id, Math.min(until, deadline)));
+        const step = apiKeyAdmission && Object.assign(apiKeyAdmission.bind(null), { settle: inTime });
+        const { code } = await (counts ? commitApiKeyUsage : cancelApiKeyUsage)(
+          { ...stored, apiKeyAdmission: step }, verifier, { keyId, reservationId: reservation.id }
+        );
+        if (code !== (counts ? 'committed' : 'ended')) {
+          throw Object.assign(new Error('The usage was not settled'), { code: `AUTHFN_USAGE_${code.toUpperCase()}` });
+        }
+      }
+    };
   };
 }
 
@@ -136,9 +191,8 @@ function refusalOf(verification: Exclude<ApiKeyVerification, { code: 'allowed' }
     }
     case 'usage_exceeded':
       return new AuthFnError('AUTHFN_USAGE_EXCEEDED', 'The usage allowed for this API key is used up', { status: 429 });
-    // Only from a step of the host: the gateway passes no operation key.
     case 'operation_repeated':
-      return new AuthFnConflictError('This operation was admitted before');
+      return new AuthFnConflictError('This operation was admitted before', { state: verification.state });
   }
 }
 

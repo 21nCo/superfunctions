@@ -304,6 +304,12 @@ Discovered test IDs use the collection-relative request path. Rediscover saved t
 
 ---
 
+## Redaction
+
+`redactUrl`, `redactText`, `redactHeaders`, `redactBody` and `redactJsonValue` replace credentials with `[REDACTED]`. In an address, that includes the user name and password, also when the address stands inside another address's path. Such an inner address is masked where it stands; its user name and password are not looked for elsewhere.
+
+In such an inner address, everything between its `//` and the last `@` is masked, so an ordinary one with an `@` in its path loses its host too: `https://docs.example.test/go/https://pages.example.test/@scope/name` becomes `https://docs.example.test/go/https://[REDACTED]@scope/name`.
+
 ## Exports
 
 ```typescript

@@ -3,6 +3,8 @@ import {
   assertValidSignedUrlExpiry,
   createNotFoundError,
   createStorageError,
+  decodeXml,
+  isMissingObjectResponse,
 } from '@superfunctions/storage/internal/errors';
 import type {
   SignedUrlConstraints,
@@ -137,19 +139,6 @@ const CAPABILITIES: R2StorageAdapter['capabilities'] = {
   proxyStreamingUpload: false,
   proxyStreamingDownload: true,
 };
-
-const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-
-function decodeXml(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, entity: string) => {
-    if (entity.startsWith('#')) {
-      const hex = entity[1] === 'x' || entity[1] === 'X';
-      const codePoint = hex ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
-      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
-    }
-    return XML_ENTITIES[entity.toLowerCase()] ?? match;
-  });
-}
 
 const XML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
 
@@ -324,7 +313,7 @@ export function createR2StorageAdapter(
     async statObject({ key }) {
       assertValidKey(key);
       const object = await binding.head(key);
-      if (!object) throw createNotFoundError();
+      if (!object) throw createNotFoundError(undefined, key);
       return bindingStat(key, object);
     },
 
@@ -498,22 +487,44 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
     return headers;
   }
 
+  async function probeMissingObject(url: string, key: string): Promise<void> {
+    let confirmed = false;
+    try {
+      const method = 'GET';
+      const headers = await signRequest(credentials, scope, { method, url, headers: { range: 'bytes=0-0' } });
+      const response = await doFetch(url, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      if (response.status === 404 && response.body) {
+        confirmed = await isMissingObjectResponse(response.body, bucket, key, true);
+      } else {
+        void response.body?.cancel().catch(() => undefined);
+        if (response.ok || response.status === 416) return;
+      }
+    } catch {
+      // A failed probe leaves the original miss unnamed.
+    }
+    throw createNotFoundError(undefined, confirmed ? key : undefined);
+  }
+
   return {
     name: 'r2',
     capabilities: { ...CAPABILITIES },
 
-    async statObject(input: { key: string }): Promise<R2ObjectStat> {
-      const { response, text } = await send('HEAD', objectUrl(input.key));
-      if (response.status === 404) {
-        throw createNotFoundError();
+    async statObject({ key }): Promise<R2ObjectStat> {
+      const url = objectUrl(key);
+      let head = await send('HEAD', url);
+      if (head.response.status === 404) {
+        await probeMissingObject(url, key);
+        head = await send('HEAD', url);
       }
+      const { response, text } = head;
+      if (response.status === 404) throw createNotFoundError();
       if (!response.ok) {
         throw toError('HeadObject', response, text ?? '');
       }
       const lastModified = response.headers.get('last-modified');
       const lastModifiedDate = lastModified ? new Date(lastModified) : undefined;
       return {
-        key: input.key,
+        key,
         size: Number(response.headers.get('content-length') ?? 0),
         contentType: response.headers.get('content-type') ?? undefined,
         etag: response.headers.get('etag') ?? undefined,

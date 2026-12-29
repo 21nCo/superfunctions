@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { kyselyAdapter } from './index.js';
 
 describe('kyselyAdapter', () => {
+  it.each([
+    { signal: new AbortController().signal },
+    { commitDeadlineMs: 100 },
+  ])('rejects unsupported PostgreSQL commit control %j before opening a transaction', async (options) => {
+    const transaction = vi.fn();
+    const adapter = kyselyAdapter({ db: { transaction }, dialect: 'postgres', schema: {} });
+    await expect(adapter.transaction(async () => {}, { isolationLevel: 'read_committed', ...options }))
+      .rejects.toThrow('commit control');
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('uses IS NULL and IS NOT NULL for public adapter null predicates', async () => {
     const predicates: unknown[][] = [];
     const expressionBuilder = Object.assign(

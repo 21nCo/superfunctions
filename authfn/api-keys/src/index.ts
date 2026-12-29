@@ -17,6 +17,7 @@ import {
   createApiKey,
   createApiKeyCredentialPlacementSource,
   getApiKey,
+  getApiKeyQuota,
   getApiKeyRateLimit,
   getApiKeyRateLimitStatus,
   issueRootApiKey,
@@ -255,6 +256,22 @@ function createApiKeyRoutes(
     }
   });
 
+  /** Where a key stands with its quota, for the same callers as its rate limit. */
+  const quotaRoute = (managed: boolean): Route => ({
+    method: 'GET',
+    path: `/api-keys/${managed ? 'managed/' : ''}:keyId/quota`,
+    meta: createAuthFnRouteMeta(
+      `get${managed ? 'Managed' : ''}ApiKeyQuota`,
+      `Get the quota of an API key ${managed ? 'with a root key' : 'of the current user'}`,
+      { mode: managed ? 'bearer' : 'cookie-session' }
+    ),
+    handler: async (request, context) => {
+      const access = managed ? await requireRootKey(request) : { userId: (await requireCookieSession(ctx.config, request)).user.id };
+      const quota = await getApiKeyQuota(ctx.config, access, context.params.keyId);
+      return jsonSuccess(request, { quota }, { headers: { 'cache-control': 'no-store' } });
+    }
+  });
+
   return [
     {
       method: 'POST',
@@ -443,6 +460,8 @@ function createApiKeyRoutes(
     rateLimitRoute('PUT', true),
     rateLimitRoute('GET', false, true),
     rateLimitRoute('GET', true, true),
+    quotaRoute(false),
+    quotaRoute(true),
     {
       method: 'POST',
       path: '/api-keys/:keyId/rotate',

@@ -230,6 +230,30 @@
         }
       }
     },
+    "/auth/api-keys/{keyId}/quota": {
+      "get": {
+        "operationId": "getApiKeyQuota",
+        "summary": "Get the quota of an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/auth/api-keys/{keyId}/rate-limit": {
       "get": {
         "operationId": "getApiKeyRateLimit",
@@ -304,6 +328,30 @@
       "post": {
         "operationId": "rotateApiKey",
         "summary": "Issue a replacement for an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/managed/{keyId}/quota": {
+      "get": {
+        "operationId": "getManagedApiKeyQuota",
+        "summary": "Get the quota of an API key with a root key",
         "tags": [
           "authfn"
         ],

@@ -4,7 +4,7 @@
  * Requirements: NS-007, NS-008, NS-010, NS-011, NS-012, NS-020, NS-022
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatafnClient } from "../src/client.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 import { defineSchema } from "@datafn/core";
@@ -13,6 +13,101 @@ const schema = defineSchema({
   resources: [
     { name: "task", version: 1, fields: [{ name: "title", type: "string" as const, required: true }] },
   ],
+});
+
+describe("KV calls across a namespace switch", () => {
+  const key = "settings";
+  const id = "kv:settings";
+  const closed = { code: "DFQL_INVALID", message: "Client has been destroyed" };
+  let storage: MemoryStorageAdapter;
+  let nextStorage: MemoryStorageAdapter;
+  let client: ReturnType<typeof createDatafnClient<typeof schema>>;
+
+  beforeEach(() => {
+    storage = new MemoryStorageAdapter(["task"]);
+    nextStorage = new MemoryStorageAdapter(["task"]);
+    client = createDatafnClient({
+      schema,
+      clientId: "test-client",
+      namespace: "first-account",
+      storage,
+      sync: { mode: "local-only", offlinability: true },
+    });
+  });
+
+  afterEach(async () => {
+    await client.destroy();
+  });
+
+  function pauseNextRead() {
+    let started!: () => void;
+    let release!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    const resume = new Promise<void>((resolve) => { release = resolve; });
+    const getRecord = storage.getRecord.bind(storage);
+    const reads = vi.spyOn(storage, "getRecord").mockImplementationOnce(async (resource, id) => {
+      started();
+      await resume;
+      return getRecord(resource, id);
+    });
+    return { reading, release, reads };
+  }
+
+  function switchAccount() {
+    return client.switchContext({ namespace: "next-account", storage: nextStorage });
+  }
+
+  it.each([null, { id, value: { theme: "saved" } }])(
+    "does not seed into the next namespace with record %j",
+    async (nextRecord) => {
+      if (nextRecord) await nextStorage.upsertRecord("kv", nextRecord);
+      const read = pauseNextRead();
+      const seed = client.kv.getOrSeed(key, { theme: "default" })
+        .then((value) => ({ value }), (error: unknown) => ({ error }));
+      await read.reading;
+      try {
+        await switchAccount();
+      } finally {
+        read.release();
+      }
+
+      expect.soft(await seed).toMatchObject({ error: closed });
+      expect(await nextStorage.getRecord("kv", id)).toEqual(nextRecord);
+    },
+  );
+
+  it("validates a queued direct merge in the namespace that started it", async () => {
+    await storage.upsertRecord("kv", { id, value: { theme: "old" } });
+    await nextStorage.upsertRecord("kv", { id, value: "next" });
+    const nextReads = vi.spyOn(nextStorage, "getRecord");
+    const read = pauseNextRead();
+    const first = client.kv.merge(key, { size: 12 });
+    await read.reading;
+    const queued = client.kv.merge(key, { size: 16 });
+    try {
+      await switchAccount();
+    } finally {
+      read.release();
+    }
+
+    await expect(first).resolves.toMatchObject({ ok: false, error: closed });
+    await expect.soft(queued).resolves.toMatchObject({ ok: false, error: closed });
+    expect(read.reads).toHaveBeenCalledTimes(2);
+    expect(nextReads).not.toHaveBeenCalledWith("kv", id);
+  });
+
+  it("validates a pending debounced merge in the namespace that started it", async () => {
+    await storage.upsertRecord("kv", { id, value: { theme: "old" } });
+    await nextStorage.upsertRecord("kv", { id, value: "next" });
+    const oldReads = vi.spyOn(storage, "getRecord");
+    const nextReads = vi.spyOn(nextStorage, "getRecord");
+    const pending = client.kv.merge(key, { size: 16 }, { debounceMs: 60_000 });
+    await switchAccount();
+
+    await expect.soft(pending).resolves.toMatchObject({ ok: false, error: closed });
+    expect(oldReads).toHaveBeenCalledWith("kv", id);
+    expect(nextReads).not.toHaveBeenCalledWith("kv", id);
+  });
 });
 
 // ---------------------------------------------------------------------------
