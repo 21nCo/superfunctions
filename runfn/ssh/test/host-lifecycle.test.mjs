@@ -486,6 +486,11 @@ test("SSH expiry disarms after refused cleanup and stop can settle an absent all
   const { id, source } = await activeAllocation("test-refused-cleanup", {
     state: "stopping", unitStopped: true, cleanupRefused: true,
   });
+  const stateFile = join(fixture, ".runfn", "records", id + ".json");
+  const { cleanupRefused, ...state } = JSON.parse(await readFile(stateFile, "utf8"));
+  state.request = { metadata: { note: "" } };
+  state.request.metadata.note = "a".repeat(8 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(state)));
+  await writeFile(stateFile, JSON.stringify({ ...state, cleanupRefused }));
   const timer = join(units, `runfn-expire-${id}.timer`);
   await writeFile(timer, "test timer");
   await writeFile(join(source, "file"), "test retained content");

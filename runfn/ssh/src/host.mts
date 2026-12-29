@@ -27,6 +27,7 @@ const unitDirectory = join(home, ".config", "systemd", "user");
 const idPattern = /^[a-f0-9]{32}$/;
 const maxLifeMs = 14 * 24 * 60 * 60 * 1000;
 const maxRecordBytes = 8 * 1024 * 1024;
+const maxLegacyAllocationBytes = maxRecordBytes + ',"cleanupRefused":true'.length;
 const commandPath = "/usr/local/bin:/usr/bin:/bin";
 const unitName = (id: string) => `runfn-${id}.service`;
 const expiryName = (id: string) => `runfn-expire-${id}`;
@@ -71,7 +72,7 @@ async function readJson<T>(file: string): Promise<T | undefined> {
   if (!handle) return;
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > maxRecordBytes) {
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > (dirname(file) === records ? maxLegacyAllocationBytes : maxRecordBytes)) {
       throw new RunFnError("PROVIDER_UNAVAILABLE");
     }
     return JSON.parse(await handle.readFile("utf8")) as T;
@@ -438,7 +439,7 @@ async function create(request: Json, lockHost = false) {
     (state.leaseExpiresAt ?? state.expiresAt) <= createdAt) throw new RunFnError("NOT_FOUND");
   if (!existing) {
     // Leave room for the allocated port and the largest later stop record.
-    const largest = { ...state, port: 65535, state: "stopping", keepFiles: true, unitStopped: true };
+    const largest = { ...state, port: 65535, state: "stopping", keepFiles: true, unitStopped: true, cleanupRefused: true };
     if (Buffer.byteLength(JSON.stringify(largest)) > maxRecordBytes) throw new RunFnError("INVALID_INPUT");
   }
   try {
