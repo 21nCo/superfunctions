@@ -6,6 +6,7 @@
       "cache": false
     },
     "test": {
+      "cache": false,
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/README.md",
