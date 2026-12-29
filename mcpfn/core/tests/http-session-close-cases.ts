@@ -239,6 +239,7 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     jsonrpc: "2.0", id: 1, method: "initialize",
     params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "client", version: "1.0.0" } },
   });
+  const ping = (index: number) => send("POST", `session-${index}`, { jsonrpc: "2.0", id: 3, method: "ping" });
 
   const work: Array<[string, Promise<unknown>]> = [];
   const calls: Array<[string, Promise<unknown>]> = [];
@@ -302,7 +303,13 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
       const before = dispatched[index];
       const started = parentClosesStarted;
       const parentRuns = parentClosesRunning > 0;
-      const response = await send("POST", `session-${index}`, { jsonrpc: "2.0", id: 3, method: "ping" });
+      let response: Response;
+      try {
+        response = await ping(index);
+      } catch (error) {
+        problems.add(`session ${index} probe after ${name} rejects: ${String(error)}`);
+        return;
+      }
       const overlapsParent = parentRuns || parentClosesStarted > started;
       if (staysOpen(index) && parentClosesStarted === 0) {
         if (response.status !== 200) problems.add(`session ${index} answers ${response.status} though nothing closed it`);
@@ -355,10 +362,22 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     await sleep(3);
   };
   await hooksFinish(cleaned);
-  for (const index of cleaned()) {
+  const targets = cleaned();
+  for (const index of targets) {
     if (hookRuns[index] !== 1 || !hookDone[index]) problems.add(`hook ${index} ran ${hookRuns[index]} times, finished ${hookDone[index]}, before the last parent close`);
     const { status } = await initialize();
     if (status !== 200) problems.add(`the place of session ${index} is not free before the last parent close: ${status}`);
+  }
+  const untargeted = everySession.filter((index) => !targets.includes(index));
+  await Promise.all(untargeted.map(async (index) => {
+    const probe = ping(index).then(({ status }) => {
+      if (status !== 200) problems.add(`untargeted session ${index} answers ${status} before the last parent close`);
+    }, (error) => { problems.add(`untargeted session ${index} probe rejects: ${String(error)}`); });
+    await settle([`untargeted session ${index} probe`, probe]);
+  }));
+  // Only now: one session could still close while the probe of another one waits.
+  for (const index of untargeted) {
+    if (hookRuns[index] !== 0) problems.add(`untargeted session ${index} hook ran ${hookRuns[index]} times before the last parent close`);
   }
 
   await settle(["last parent close", server.close()]);
