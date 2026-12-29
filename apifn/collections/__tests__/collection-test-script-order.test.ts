@@ -1,0 +1,188 @@
+import { executeCollectionPreRequestScript, executeCollectionTestScript } from "../src/runner/collection-script.js";
+import { createCookieJar } from "../src/runner/http-client.js";
+import * as workerUrl from "../src/runner/script-worker-url.js";
+import type { AssertionResult } from "../src/types.js";
+
+function run(code: string, body: unknown, onCookieRead?: () => void) {
+  const cookies = createCookieJar();
+  if (onCookieRead) cookies.get = () => { onCookieRead(); return undefined; };
+  const assertionResults: AssertionResult[] = [];
+  const result = executeCollectionTestScript({
+    code, assertionResults, cookies, env: {},
+    req: { method: "GET", url: "https://example.test/", headers: {} },
+    res: { status: 200, headers: {}, body, responseTime: 0 },
+  });
+  return { result, assertionResults };
+}
+
+function collections() {
+  return {
+    map: new Map([["first", 1], ["middle", 2], ["last", 3]]),
+    set: new Set(["first", "middle", "last"]),
+  };
+}
+
+it.each([
+  { name: "the last entry", remove: `map.delete("last"); set.delete("last");`, reinsert: ["last"] },
+  {
+    name: "the last entry through the VM prototypes",
+    remove: `Map.prototype.delete.call(map, "last"); Set.prototype.delete.call(set, "last");`,
+    reinsert: ["last"],
+  },
+  {
+    name: "an earlier entry through the VM prototypes",
+    remove: `Map.prototype.delete.call(map, "first"); Set.prototype.delete.call(set, "first");`,
+    reinsert: ["first"],
+  },
+  { name: "all entries after clear", remove: "map.clear(); set.clear();", reinsert: ["first", "middle", "last"] },
+  {
+    name: "all entries after clear through the VM prototypes",
+    remove: "Map.prototype.clear.call(map); Set.prototype.clear.call(set);",
+    reinsert: ["last", "middle", "first"],
+  },
+])("replays the order when the worker reinserts $name", async ({ remove, reinsert }) => {
+  const body = collections();
+  const original = [...body.map.keys()];
+  const { result, assertionResults } = run(`
+    const { map, set } = res.json();
+    const entries = new Map(map);
+    ${remove}
+    for (const key of ${JSON.stringify(reinsert)}) {
+      map.set(key, entries.get(key));
+      set.add(key);
+    }
+    cookies.get("test-caller-change");
+  `, body, () => {
+    // The worker has its copy by the time it calls the host's cookie jar.
+    body.map.set("live", 4);
+    body.map.set("middle", 20);
+    body.set.add("live");
+  });
+
+  await expect(result).resolves.toEqual({});
+  expect(assertionResults).toEqual([]);
+  const order = [...original.filter((key) => !reinsert.includes(key)), "live", ...reinsert];
+  expect([...body.map.keys()]).toEqual(order);
+  expect([...body.set]).toEqual(order);
+  expect(body.map.get("first")).toBe(1);
+  expect(body.map.get("middle")).toBe(20);
+  expect(body.map.get("last")).toBe(3);
+});
+
+it("leaves the order and live identities of object keys, values and members intact on a read", async () => {
+  const keys = [{ label: "first" }, { label: "second" }];
+  const values = [{ count: 1 }, { count: 2 }];
+  const map = new Map(keys.map((key, index) => [key, values[index]] as const));
+  const set = new Set(values);
+  const { result, assertionResults } = run(`
+    const { map, set, keys, values } = res.json();
+    expect(map.get(keys[1]) === values[1] && set.has(values[0])).to.equal(true);
+  `, { map, set, keys, values });
+
+  await expect(result).resolves.toEqual({});
+  expect(assertionResults).toEqual([{ name: "assertion 1", passed: true }]);
+  expect(map.size).toBe(2);
+  expect(set.size).toBe(2);
+  const entries = [...map];
+  const members = [...set];
+  for (const [index, [key, value]] of entries.entries()) {
+    expect(key).toBe(keys[index]);
+    expect(value).toBe(values[index]);
+    expect(members[index]).toBe(value);
+  }
+});
+
+it("replays shared edits once and respects live removals before replay", async () => {
+  const shared = { count: 0 };
+  const gone = { count: 10 };
+  const map = new Map([["gone", gone], ["replaced", gone], ["kept", gone], ["shared", shared]]);
+  const set = new Set([gone, shared]);
+  const write = vi.spyOn(Reflect, "set");
+  try {
+    const { result, assertionResults } = run(`
+      const { map, set, shared, gone } = res.json();
+      const entry = map.get("shared");
+      entry.count++;
+      for (const [key, value] of [["shared", entry], ["gone", gone], ["replaced", { count: 20 }], ["kept", { count: 30 }]]) {
+        map.delete(key);
+        map.set(key, value);
+      }
+      set.delete(shared); set.add(shared);
+      set.delete(gone); set.add(gone);
+      cookies.get("test-caller-change");
+    `, { map, set, shared, gone }, () => {
+      map.delete("gone");
+      map.delete("replaced");
+      set.delete(gone);
+    });
+
+    await expect(result).resolves.toEqual({});
+    expect(assertionResults).toEqual([]);
+    expect([...map.keys()]).toEqual(["shared", "kept"]);
+    expect(map.get("shared")).toBe(shared);
+    expect(map.get("kept")).toEqual({ count: 30 });
+    expect(set.size).toBe(1);
+    expect([...set][0]).toBe(shared);
+    expect(shared.count).toBe(1);
+    expect(write.mock.calls.filter(([target, key]) => target === shared && key === "count")).toHaveLength(1);
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it("restores collection prototype methods in both worker realms when the script throws", async () => {
+  const entry = await workerUrl.getScriptWorkerUrl();
+  const wrapper = `
+    import assert from "node:assert/strict";
+    import vm from "node:vm";
+    const prototypes = [];
+    const remember = (prototype) => prototypes.push([prototype, prototype.delete, prototype.clear]);
+    remember(Map.prototype);
+    remember(Set.prototype);
+    const createContext = vm.createContext;
+    vm.createContext = (...args) => {
+      const context = createContext(...args);
+      vm.runInContext("[Map.prototype, Set.prototype]", context).forEach(remember);
+      return context;
+    };
+    process.once("beforeExit", () => {
+      assert.equal(prototypes.length, 4);
+      for (const [prototype, deleteEntry, clear] of prototypes) {
+        assert.equal(prototype.delete, deleteEntry);
+        assert.equal(prototype.clear, clear);
+      }
+    });
+    await import(${JSON.stringify(entry)});
+  `;
+  const url = vi.spyOn(workerUrl, "getScriptWorkerUrl").mockResolvedValueOnce(
+    `data:text/javascript;base64,${Buffer.from(wrapper).toString("base64")}`,
+  );
+  try {
+    const { result, assertionResults } = run(`
+      const { map, set } = res.json();
+      map.delete("last");
+      Set.prototype.clear.call(set);
+      throw new Error("test script failure");
+    `, collections());
+    await expect(result).resolves.toEqual({ error: { message: "Test script failed: Error: test script failure" } });
+    expect(assertionResults).toHaveLength(1);
+    expect(url).toHaveBeenCalledOnce();
+  } finally {
+    url.mockRestore();
+  }
+});
+
+it("runs a pre-request script with the original collection methods", async () => {
+  const req = { method: "GET", url: "https://example.test/", headers: {} };
+  await expect(executeCollectionPreRequestScript({
+    req, env: {}, code: `
+      const map = new Map([["test", 1]]);
+      const set = new Set(["test"]);
+      for (const fn of [map.clear, map.delete, set.clear, set.delete]) {
+        if (!String(fn).includes("[native code]")) throw new Error("unexpected prototype method");
+      }
+      req.headers["x-test"] = String(map.delete("test") && set.delete("test"));
+    `,
+  })).resolves.toEqual({});
+  expect(req.headers).toEqual({ "x-test": "true" });
+});

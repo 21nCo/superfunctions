@@ -2,7 +2,10 @@ import { types } from "node:util";
 import { serialize } from "node:v8";
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 import type { AssertionResult, CookieJar } from "../types.js";
-import { executePreRequestScript, executeTestScript, type ScriptRequestContext, type ScriptResponseContext } from "./script-sandbox.js";
+import {
+  executePreRequestScript, executeTestScriptInline,
+  type CollectionPrototype, type ConfigureCollections, type ScriptRequestContext, type ScriptResponseContext,
+} from "./script-sandbox.js";
 import {
   COOKIE_REPLIES_EXHAUSTED,
   LATE_COOKIE_CALL,
@@ -19,7 +22,7 @@ import {
   type TestWorkerFeedMessage,
   type TestWorkerInput,
 } from "./script-worker-protocol.js";
-import type { CollectedEdits } from "./response-transport.js";
+import type { CollectedEdits, CollectionRemovals } from "./response-transport.js";
 
 if (!parentPort) throw new Error("Collection script workers require a parent port");
 const port = parentPort;
@@ -111,6 +114,44 @@ async function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> 
   });
 }
 
+/** Records successful removals of original entries, including those reinserted at the same position. */
+async function trackCollectionRemovals<T>(
+  removals: WeakMap<object, CollectionRemovals>,
+  runScript: (configure: ConfigureCollections) => Promise<T>,
+): Promise<T> {
+  const instrument = (prototype: CollectionPrototype) => {
+    const { delete: deleteEntry, clear } = prototype;
+    prototype.delete = function (this: object, key: unknown) {
+      const deleted = deleteEntry.call(this, key);
+      const removed = deleted ? removals.get(this) : undefined;
+      if (removed && !removed.cleared && removed.original.has(key)) (removed.keys ??= new Set()).add(key);
+      return deleted;
+    };
+    prototype.clear = function (this: object) {
+      clear.call(this);
+      const removed = removals.get(this);
+      if (removed) {
+        removed.cleared = true;
+        removed.keys = undefined;
+      }
+    };
+    return () => {
+      prototype.delete = deleteEntry;
+      prototype.clear = clear;
+    };
+  };
+
+  const restore = [instrument(Map.prototype), instrument(Set.prototype)];
+  try {
+    return await runScript((map, set) => {
+      // Explicit prototype calls in the script use the VM's own intrinsics.
+      restore.push(instrument(map), instrument(set));
+    });
+  } finally {
+    for (const restorePrototype of restore.reverse()) restorePrototype();
+  }
+}
+
 async function runTests({ code, timeoutMs, tests, cookieSignal, deadline }: TestWorkerInput & Pick<ScriptWorkerInput, "cookieSignal">): Promise<void> {
   const { assertionFrames, encodeCookieFrame, decodeCookieFrame } = await import("./assertion-transport.js");
   const { chunkOps, createMeter, snapshotGraph, TRANSPORT_CHUNK_BYTES } = await import("./response-transport.js");
@@ -120,9 +161,10 @@ async function runTests({ code, timeoutMs, tests, cookieSignal, deadline }: Test
     encode: (call) => encodeCookieFrame(call, traffic),
     decode: decodeCookieFrame<CookieReply>,
   });
+  const removals = new WeakMap<object, CollectionRemovals>();
   const captureEdits = (only?: object): (() => CollectedEdits) => {
     try {
-      return snapshotGraph(objects, only);
+      return snapshotGraph(objects, only, removals);
     } catch (error) {
       // A refused snapshot still lets the script run and return its assertions.
       return () => { throw error; };
@@ -133,9 +175,11 @@ async function runTests({ code, timeoutMs, tests, cookieSignal, deadline }: Test
   const collectEdits = captureEdits();
   const assertionResults: AssertionResult[] = [];
   const res: ScriptResponseContext = { ...tests, headers: headers as ScriptResponseContext["headers"], body };
-  const { error } = await executeTestScript({
-    code, timeoutMs, res, req: req as ScriptRequestContext, env: environment, cookies, assertionResults,
-  });
+  const { error } = await trackCollectionRemovals(removals, (configure) =>
+    executeTestScriptInline({
+      code, timeoutMs, res, req: req as ScriptRequestContext, env: environment, cookies, assertionResults,
+    }, configure),
+  );
   if (testFailed) return;
   const replayBudget = createMeter("Replay traffic");
   const stageEdits = (collect: () => CollectedEdits, target?: "env"): TestEditFrame[] => {

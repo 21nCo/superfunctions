@@ -109,10 +109,14 @@ function sanitizeError(error: unknown): ScriptExecutionError {
   return { message: String(error) };
 }
 
+export type CollectionPrototype = Pick<Map<unknown, unknown>, "delete" | "clear">;
+export type ConfigureCollections = (map: CollectionPrototype, set: CollectionPrototype) => void;
+
 async function runInSandbox(
   code: string,
   contextValues: Record<string, unknown>,
-  timeoutMs: number
+  timeoutMs: number,
+  configureCollections?: ConfigureCollections,
 ): Promise<void> {
   const context = vm.createContext(
     {
@@ -162,6 +166,10 @@ async function runInSandbox(
   const script = new vm.Script(wrappedCode, {
     filename: "collection-script.js",
   });
+  if (configureCollections) {
+    const [map, set] = vm.runInContext("[Map.prototype, Set.prototype]", context) as [CollectionPrototype, CollectionPrototype];
+    configureCollections(map, set);
+  }
   let timeout: NodeJS.Timeout | undefined;
   try {
     await Promise.race([
@@ -212,7 +220,14 @@ export async function executePreRequestScript(
 }
 
 export async function executeTestScript(
-  options: ExecuteTestScriptOptions
+  options: ExecuteTestScriptOptions,
+): Promise<{ error?: ScriptExecutionError }> {
+  return executeTestScriptInline(options);
+}
+
+export async function executeTestScriptInline(
+  options: ExecuteTestScriptOptions,
+  configureCollections?: ConfigureCollections,
 ): Promise<{ error?: ScriptExecutionError }> {
   const env = createEnvProxy(options.env);
   const assertionRuntime = createAssertionRuntime();
@@ -234,7 +249,8 @@ export async function executeTestScript(
         expect: assertionRuntime.expect,
         test: assertionRuntime.test,
       },
-      options.timeoutMs ?? SCRIPT_TIMEOUT_MS
+      options.timeoutMs ?? SCRIPT_TIMEOUT_MS,
+      configureCollections,
     );
   } catch (error) {
     options.assertionResults.push({
