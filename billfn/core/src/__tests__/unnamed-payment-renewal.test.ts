@@ -80,6 +80,17 @@ it.each<[string, Record<string, unknown>]>([
   expect(env.cancellations()).toEqual([]);
 });
 
+it('keeps subscription status and renewal after a failed payment with no subscription id', async () => {
+  const env = await setup();
+  await env.send('payment.failed', paymentAt, {
+    subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false,
+    providerChargeId: env.original.providerChargeId
+  });
+
+  expect(await env.readOriginal()).toMatchObject({ status: 'active', autoRenew: true });
+  expect(await env.entitlements()).toMatchObject({ status: 'active' });
+});
+
 it.each([
   ['a canceled later subscription', 'pro', true],
   ['an active lower plan', 'basic', false]

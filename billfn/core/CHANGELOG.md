@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A Dodo `payment.succeeded` webhook that names no single subscription keeps
+- A Dodo payment webhook that names no single subscription keeps
   renewal and access intact for a subscription price and emits no cancellation.
   One-time purchases still accept these payments.
 - Billing account IDs are compared exactly, also when the database ignores case,

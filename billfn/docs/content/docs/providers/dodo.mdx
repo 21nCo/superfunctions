@@ -76,7 +76,7 @@ Dodo webhooks fail closed:
 
 Webhook receipts are then deduped in core by provider plus provider event id.
 
-A `payment.succeeded` webhook for a subscription price leaves subscription renewal and access intact when it does not name a single subscription. BillFn uses the purchase's recorded price kind first and falls back to the catalog. The payment emits no subscription cancellation. With a one-time price, the payment can still confirm the purchase.
+A payment webhook for a subscription price leaves subscription renewal and access intact when it does not name a single subscription. BillFn uses the purchase's recorded price kind first and falls back to the catalog. The payment emits no subscription cancellation. With a one-time price, a successful payment can still confirm the purchase.
 
 ## Status Mapping
 

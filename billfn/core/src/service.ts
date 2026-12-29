@@ -4659,7 +4659,7 @@ async function applyVerificationState(
     // It supplies no subscription state. Check the current row again after a lost write.
     if (
       (baseSubscription?.provider ?? input.price?.provider) === 'dodo' &&
-      input.providerEventType === 'payment.succeeded' &&
+      input.providerEventType?.startsWith('payment.') &&
       !input.state.providerSubscriptionId &&
       ((baseSubscription && knownPriceKind(deps, baseSubscription)) ?? input.price?.kind) === 'subscription'
     ) {
