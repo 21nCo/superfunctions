@@ -5,6 +5,12 @@ export type AuthFnSignUpClient = Pick<AuthFnClient, 'signUpWithPassword'>;
 type PasswordInput = Omit<Parameters<AuthFnSignUpClient['signUpWithPassword']>[0], 'sessionMode'>;
 type HandoffResult = Exclude<AuthFnBrowserHandoffResult, { status: 'not-callback' }>;
 
+interface HandoffCompletion {
+  controller: AbortController;
+  returning: Promise<AuthFnBrowserHandoffResult>;
+  handling?: Promise<void>;
+}
+
 export type AuthFnSignUpError = 'invalid-email' | 'missing-password' | 'invalid-sign-up-details'
   | 'account-conflict' | 'email-not-verified' | 'rate-limited' | 'provider-unavailable' | 'request-failed'
   | 'redirect-failed' | 'handoff-failed' | 'handoff-callback-failed' | 'onboarding-failed';
@@ -47,7 +53,7 @@ export interface AuthFnSignUpModel {
   startSocialSignIn(): Promise<void>;
   /**
    * Retires the model's handoff and ignores late return results when the user cancels.
-   * App callbacks that have already started can finish their own work.
+   * An app handoff callback already in progress can finish before a retry is enabled.
    */
   cancelSocialHandoff(): Promise<void>;
   /** Can also run in a fresh model after navigation, using the app's persisted handoff store. */
@@ -62,7 +68,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
   const notifications: AuthFnSignUpState[] = [];
   let handoffId: string | undefined;
   let starting: Promise<AuthFnBrowserHandoffBeginResult> | undefined;
-  let completing: symbol | undefined;
+  let completing: HandoffCompletion | undefined;
   let navigation: { id: string; failed: boolean } | undefined;
   let state: AuthFnSignUpState = Object.freeze({ step: 'password', provider: null, pending: false, error: null });
 
@@ -83,13 +89,20 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
     notifications.length = 0;
   }
 
-  async function run(action: () => Promise<Partial<AuthFnSignUpState>>): Promise<void> {
+  async function run(action: () => Promise<Partial<AuthFnSignUpState>>, settleAfter?: Promise<unknown>): Promise<void> {
     publish({ pending: true, error: null });
+    let update: Partial<AuthFnSignUpState>;
     try {
-      const update = await action();
-      publish({ ...update, pending: false });
+      update = await action();
     } catch {
-      publish({ pending: false, error: 'request-failed' });
+      update = { error: 'request-failed' };
+    }
+    if (settleAfter) {
+      publish(update);
+      const unlock = () => publish({ pending: false });
+      void settleAfter.then(unlock, unlock);
+    } else {
+      publish({ ...update, pending: false });
     }
   }
 
@@ -191,28 +204,37 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
     },
     async cancelSocialHandoff() {
       const attempt = starting;
-      if (!attempt && !completing && (state.pending || !handoffId)) return;
+      const completion = completing;
+      if (!attempt && !completion && (state.pending || !handoffId)) return;
       starting = undefined;
       completing = undefined;
       navigation = undefined;
+      completion?.controller.abort();
+      // A fresh model needs the return itself to retire the origin-bound record.
+      // A running app handler must finish its session work before another attempt starts.
+      const settleAfter = completion?.handling ?? (handoffId ? undefined : completion?.returning);
       await run(async () => {
         if (!handoffId && attempt) {
           const begun = await attempt.catch(() => undefined);
           handoffId = begun?.handoffId;
         }
         return handoffId ? retireHandoff(null) : { step: 'handoff-cancelled' };
-      });
+      }, settleAfter);
     },
     async completeSocialHandoff(callbackUrl) {
       const { pending, step, error } = state;
       if (!social || pending || step === 'signed-up' || step === 'two-factor-required' || step === 'handoff-cancelled') return;
-      const attempt = Symbol();
+      const controller = new AbortController();
+      const expectedHandoffId = handoffId;
+      const attempt: HandoffCompletion = {
+        controller,
+        returning: Promise.resolve().then(() => social.handoff.complete(callbackUrl, expectedHandoffId, controller.signal))
+      };
       completing = attempt;
       publish({ pending: true, error: null });
       let update: Partial<AuthFnSignUpState> = { error };
       try {
-        if (completing !== attempt) return;
-        const result = await social.handoff.complete(callbackUrl, handoffId);
+        const result = await attempt.returning;
         if (completing !== attempt || result.status === 'not-callback') return;
 
         // Origin mismatches and failures before accessing the record leave
@@ -226,10 +248,15 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
         }
 
         try {
-          await social.onHandoff(result);
+          attempt.handling = Promise.resolve().then(() => {
+            if (!controller.signal.aborted) return social.onHandoff(result);
+          });
+          await attempt.handling;
         } catch {
           update = { ...update, error: 'handoff-callback-failed' };
           return;
+        } finally {
+          attempt.handling = undefined;
         }
         if (completing !== attempt) return;
         if (result.status === 'completed') {

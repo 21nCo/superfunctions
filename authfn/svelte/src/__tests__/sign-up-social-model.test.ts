@@ -34,7 +34,8 @@ function setup() {
       handoff: { type: 'session-token', token: 'test-session-token', sessionId: session.id, regionId: null, expiresAt: null }
     }
   });
-  const handoff = createBrowserHandoff({ allowedOrigins: [appOrigin], store: createMemoryHandoffStore(), exchange });
+  const handoffStore = createMemoryHandoffStore();
+  const handoff = createBrowserHandoff({ allowedOrigins: [appOrigin], store: handoffStore, exchange });
   const onHandoff = vi.fn<AuthFnSignUpSocialOptions['onHandoff']>();
   const onRedirect = vi.fn<AuthFnSignUpSocialOptions['onRedirect']>();
   const social = { providers: ['google'], handoff, returnTo, startSocialSignIn: client.startSocialSignIn, onRedirect, onHandoff } as const;
@@ -53,7 +54,7 @@ function setup() {
     return requestedCallback();
   }
 
-  return { store, fetch, exchange, handoff, onRedirect, onHandoff, onOnboarding, newStore, startSocial, requestedCallback };
+  return { store, fetch, exchange, handoff, handoffStore, onRedirect, onHandoff, onOnboarding, newStore, startSocial, requestedCallback };
 }
 
 function addHandoffCode(url: URL) {
@@ -345,6 +346,32 @@ describe('AuthFn sign-up and social store', () => {
     expect(onOnboarding).toHaveBeenCalledTimes(1);
   });
 
+  it('retires a cancelled fresh return without exchanging its code', async () => {
+    const { exchange, handoff, handoffStore, newStore, onHandoff, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const readStarted = deferred<void>();
+    const finishRead = deferred<void>();
+    const read = handoffStore.get;
+    vi.spyOn(handoffStore, 'get').mockImplementationOnce(async (key) => {
+      readStarted.resolve();
+      await finishRead.promise;
+      return read(key);
+    });
+
+    const returnedStore = newStore();
+    const complete = returnedStore.completeSocialHandoff(callback);
+    await readStarted.promise;
+    await returnedStore.cancelSocialHandoff();
+    finishRead.resolve();
+    await complete;
+
+    expect(get(returnedStore)).toMatchObject({ step: 'handoff-cancelled', pending: false });
+    expect(exchange).not.toHaveBeenCalled();
+    expect(await handoff.complete(callback)).toMatchObject({ status: 'failed', reason: 'already-used' });
+    expect(onHandoff).not.toHaveBeenCalled();
+    expect(onOnboarding).not.toHaveBeenCalled();
+  });
+
   it('skips onboarding when the app is already handling a return at cancellation', async () => {
     const { store, onHandoff, onOnboarding, startSocial } = setup();
     const callback = addHandoffCode(await startSocial());
@@ -363,6 +390,38 @@ describe('AuthFn sign-up and social store', () => {
 
     expect(get(store)).toMatchObject({ step: 'handoff-cancelled', pending: false });
     expect(onOnboarding).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolves', 'rejects'] as const)('blocks retry until the cancelled app handler %s', async (outcome) => {
+    const { store, fetch, onHandoff, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const handling = deferred<void>();
+    const finishHandling = deferred<void>();
+    onHandoff.mockImplementationOnce(async () => {
+      await store.cancelSocialHandoff();
+      handling.resolve();
+      return finishHandling.promise;
+    });
+
+    const complete = store.completeSocialHandoff(callback);
+    await handling.promise;
+    const cancelled = get(store);
+    fetch.mockResolvedValue(socialStartResponse());
+    await store.startSocialSignIn();
+    store.selectProvider(null);
+    await store.submitPassword(credentials);
+    const requestsWhileHandling = fetch.mock.calls.length;
+
+    if (outcome === 'rejects') finishHandling.reject(new Error('test-handler-error'));
+    else finishHandling.resolve();
+    await complete;
+
+    expect(cancelled).toMatchObject({ step: 'handoff-cancelled', pending: true });
+    expect(requestsWhileHandling).toBe(1);
+    expect(get(store)).toMatchObject({ step: 'handoff-cancelled', pending: false, error: null });
+    expect(onOnboarding).not.toHaveBeenCalled();
+    await store.completeSocialHandoff(addHandoffCode(await startSocial()));
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
   });
 
   it('allows a new attempt when the app rejects a completed handoff', async () => {

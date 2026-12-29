@@ -200,8 +200,9 @@ export interface AuthFnBrowserHandoff {
   begin(input: AuthFnBrowserHandoffBeginInput): Promise<AuthFnBrowserHandoffBeginResult>;
   /** Completes the handoff named by a callback URL (usually `location.href`). Never throws for callback or store content.
    * When an expected ID is supplied, a return naming another handoff is treated as `not-callback` before reading the store.
+   * An aborted signal still allows the validated record to be retired, but prevents an exchange that has yet to start.
    */
-  complete(callbackUrl: string | URL, expectedHandoffId?: string): Promise<AuthFnBrowserHandoffResult>;
+  complete(callbackUrl: string | URL, expectedHandoffId?: string, signal?: AbortSignal): Promise<AuthFnBrowserHandoffResult>;
   /**
    * Retires a pending handoff, for example when the user closes the sign-in.
    * Throws `AuthFnBrowserHandoffStorageError` only if the store could neither
@@ -521,7 +522,7 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       };
     },
 
-    async complete(callbackUrl, expectedHandoffId) {
+    async complete(callbackUrl, expectedHandoffId, signal) {
       let url: URL;
       try {
         url = new URL(String(callbackUrl));
@@ -622,6 +623,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       // again before anything is exchanged. The tombstone stays.
       if (record.expiresAt <= now()) {
         return fail('expired', { handoffId, cleanUrl });
+      }
+      if (signal?.aborted) {
+        return fail('exchange-canceled', { handoffId, cleanUrl });
       }
 
       if (url.pathname + stripServerParams(url.search) !== record.path) {
