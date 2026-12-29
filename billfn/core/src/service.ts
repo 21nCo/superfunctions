@@ -4608,6 +4608,16 @@ async function applyVerificationState(
   // The provider change this call applies, which keys its cancellation: the same across the write's retries.
   const providerChangeKey =
     input.providerEventId ?? input.committedAt ?? input.liveStateObservedAt ?? input.occurredAt ?? timestamp;
+  const skipWebhookState = (reason: 'out_of_order' | 'provider_subscription_reference_missing') => {
+    if (input.providerEventType && input.providerEventId) {
+      deps.metrics.track('reconciliation.event.skipped', {
+        provider: input.price?.provider ?? input.subscription?.provider,
+        providerEventId: input.providerEventId,
+        reason
+      });
+    }
+    return null;
+  };
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
     if (
@@ -4655,30 +4665,33 @@ async function applyVerificationState(
         message: 'The provider record names a reference another subscription holds'
       });
     }
-    // Dodo maps a payment without a single subscription id as a standalone purchase.
-    // It supplies no subscription state. Check the current row again after a lost write.
-    if (
-      (baseSubscription?.provider ?? input.price?.provider) === 'dodo' &&
-      input.providerEventType?.startsWith('payment.') &&
-      !input.state.providerSubscriptionId &&
-      ((baseSubscription && knownPriceKind(deps, baseSubscription)) ?? input.price?.kind) === 'subscription'
-    ) {
-      return null;
-    }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
         await linkSkippedEventReferences(deps, baseSubscription, input.state);
-      } else {
-        await linkRetiredPriceCharge(deps, baseSubscription, input.state);
+        return skipWebhookState('out_of_order');
       }
+      await linkRetiredPriceCharge(deps, baseSubscription, input.state);
       return null;
+    }
+    // A Dodo payment without a single subscription id supplies no subscription state.
+    // Classify it against the current row, including after a lost write.
+    if (
+      (baseSubscription?.provider ?? input.price?.provider) === 'dodo' &&
+      !input.state.providerSubscriptionId &&
+      isDodoPaymentWebhook(input.providerEventType, input.state.raw) &&
+      ((baseSubscription && knownPriceKind(deps, baseSubscription)) ?? input.price?.kind) === 'subscription'
+    ) {
+      if (baseSubscription && input.price && input.state.subscriptionStatus === 'active' && input.state.checkoutStatus === 'succeeded') {
+        await linkSkippedEventReferences(deps, baseSubscription, input.state);
+      }
+      return skipWebhookState('provider_subscription_reference_missing');
     }
     if (baseSubscription && order === 'reconcile') {
       // Never applied over the committed mutation; without a queue a failed read fails this call, so it is retried.
       await reconcileMutationWindowEvent(deps, baseSubscription, input);
-      return null;
+      return input.price ? skipWebhookState('out_of_order') : null;
     }
     if (observing && !input.liveStateObservedAt) {
       return null;
@@ -4985,6 +4998,18 @@ function knownPriceKind(deps: ServiceDeps, subscription: BillFnSubscription) {
   return storedPriceKind(subscription) ?? findSubscriptionPrice(deps.catalog, subscription)?.kind;
 }
 
+/** Identifies standalone payment state using the Dodo adapter's webhook record rules. */
+function isDodoPaymentWebhook(eventType: string | undefined, payload: unknown) {
+  if (!eventType) return false;
+  const raw = asRecord(payload) ?? {};
+  const payloadType = readString(raw, 'payload_type');
+  if (payloadType) return payloadType === 'Payment';
+  const [family] = eventType.split('.', 1);
+  if (family === 'payment') return true;
+  if (family === 'subscription' || family === 'refund' || family === 'dispute' || family === 'license_key') return false;
+  return !readString(raw, 'subscription_id');
+}
+
 /** The price a charge paid. Without `priceId` BillFn does not know it; `reported` is then the first price the provider named for it. */
 type ChargePrice = { providerChargeId: string; planKey?: string; priceId?: string; priceKind?: BillingPriceKind; reported?: { planKey: string; priceId: string } };
 
@@ -5133,9 +5158,8 @@ async function linkRetiredPriceCharge(
 }
 
 /**
- * Links the provider references of an event skipped as older than the
- * subscription's provider state (the last applied event or a live provider
- * read). The state, entitlements and provider-state time are kept; only a
+ * Links the provider references of an event whose state is skipped. The
+ * subscription state, entitlements and provider-state time are kept. Only a
  * missing provider subscription or charge id is filled, never replaced, and a
  * reference another subscription already holds is left alone. The write is
  * ordered against the row it was computed from. Returns the subscription after
@@ -7587,7 +7611,7 @@ async function applyParsedWebhookEvent(
   if (retained && !projection.price && !accessReduced) return null;
   const selection = requireProjectionSelection(deps, projection);
   const eventPrice = await resolveProviderEventPriceReference(deps, providerName, event, projection.subscription);
-  const applied = await applyVerificationState(deps, {
+  return applyVerificationState(deps, {
     billingAccount: projection.billingAccount,
     ...(eventPrice ?? selection),
     checkoutSession: projection.checkoutSession ?? undefined,
@@ -7600,14 +7624,6 @@ async function applyParsedWebhookEvent(
     providerEventType: event.type,
     partialRevocation
   });
-  if (!applied) {
-    deps.metrics.track('reconciliation.event.skipped', {
-      provider: providerName,
-      providerEventId: event.providerEventId,
-      reason: 'out_of_order'
-    });
-  }
-  return applied;
 }
 
 function requireProjectionSelection(deps: ServiceDeps, projection: ProviderProjectionContext): CatalogSelection {
@@ -7788,13 +7804,6 @@ async function bootstrapSubscriptionFromWebhookEvent(
     provider: providerName,
     applied: Boolean(applied)
   });
-  if (!applied) {
-    deps.metrics.track('reconciliation.event.skipped', {
-      provider: providerName,
-      providerEventId: event.providerEventId,
-      reason: 'out_of_order'
-    });
-  }
   const subscription =
     applied?.subscription ??
     (await findSubscriptionByProviderRef(

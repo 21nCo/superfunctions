@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { PRICE_KIND_METADATA_KEY } from '../entitlement-source.js';
-import type { BillFnLifecycleEvent, BillFnSubscription, BillFnVerifiedBillingState } from '../types.js';
+import type { BillFnCheckoutSession, BillFnLifecycleEvent, BillFnSubscription, BillFnVerifiedBillingState } from '../types.js';
 import { setupRefundTest, SUBJECT } from './refund-fixture.js';
 
 const firstPeriodEnd = '2026-11-03T00:00:00.000Z';
@@ -30,26 +30,28 @@ const lifetime = {
 async function setup() {
   let now = '2026-11-01T00:00:00.000Z';
   const sent: BillFnLifecycleEvent[] = [];
+  const track = vi.fn();
   const env = await setupRefundTest([SUBJECT], {
     now: () => new Date(now),
     catalog: { plans: [{ ...pro, prices: [proPrice] }, basic, lifetime] },
+    metrics: { track },
     onEvent: (event) => { sent.push(event); }
   });
   const subscriptions = () => env.rows<BillFnSubscription>('subscriptions');
   const [original] = await subscriptions();
   if (!original) throw new Error('Expected the verified subscription');
   const send = async (
-    type: string, occurredAt: string, state: BillFnVerifiedBillingState, providerEventId = `event-${type}-${occurredAt}`
+    type: string, occurredAt: string, state: BillFnVerifiedBillingState, checkoutReferenceId?: string
   ) => {
     now = occurredAt;
     await env.deliver([{
-      providerEventId, type, occurredAt, signatureVerified: true,
+      providerEventId: `event-${type}-${occurredAt}`, type, occurredAt, signatureVerified: true, checkoutReferenceId,
       providerSubscriptionId: state.providerSubscriptionId, providerChargeId: state.providerChargeId,
       raw: { type, data: state.raw }, billingState: state
     }]);
   };
-  const payment = (raw: Record<string, unknown>, state: Partial<BillFnVerifiedBillingState> = {}) =>
-    send('payment.succeeded', paymentAt, {
+  const payment = (raw: Record<string, unknown>, state: Partial<BillFnVerifiedBillingState> = {}, type = 'payment.succeeded') =>
+    send(type, paymentAt, {
       subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: false,
       providerChargeId: original.providerChargeId, raw, ...state
     });
@@ -59,21 +61,25 @@ async function setup() {
     });
   const readOriginal = async () => (await subscriptions()).find((row) => row.id === original.id);
   const cancellations = () => sent.filter((event) => event.type === 'subscription.canceled');
+  const skippedReasons = () => track.mock.calls.flatMap(([name, fields]) =>
+    name === 'billfn.reconciliation.event.skipped' ? [fields.reason] : []);
   const entitlements = async () => {
     const response = await env.billfn.getEntitlements(SUBJECT);
     if (!response.ok) throw new Error('Expected entitlements');
     return response.data.entitlements;
   };
-  return { ...env, original, readOriginal, subscriptions, send, payment, cancel, cancellations, entitlements };
+  return { ...env, original, readOriginal, subscriptions, send, payment, cancel, cancellations, entitlements, skippedReasons };
 }
 
-it.each<[string, Record<string, unknown>]>([
+it.each<[string, Record<string, unknown>, string?]>([
   ['no subscription field', {}],
   ['an empty subscription', { subscription_id: '', subscription_ids: [] }],
-  ['several subscriptions', { subscription_ids: ['provider-sub-one', 'provider-sub-two'] }]
-])('keeps renewal and sends no cancellation for a payment with %s', async (_label, raw) => {
+  ['several subscriptions', { subscription_ids: ['provider-sub-one', 'provider-sub-two'] }],
+  ['a Payment payload and an unfamiliar event type', { payload_type: 'Payment' }, 'checkout.completed'],
+  ['a legacy payload and no event type', {}, 'unknown']
+])('keeps renewal and sends no cancellation for a payment with %s', async (_label, raw, type) => {
   const env = await setup();
-  await env.payment(raw);
+  await env.payment(raw, {}, type);
 
   await env.billfn.services.events.dispatch();
   expect.soft(await env.readOriginal()).toMatchObject({ status: 'active', autoRenew: true });
@@ -89,6 +95,42 @@ it('keeps subscription status and renewal after a failed payment with no subscri
 
   expect(await env.readOriginal()).toMatchObject({ status: 'active', autoRenew: true });
   expect(await env.entitlements()).toMatchObject({ status: 'active' });
+});
+
+it.each([
+  ['newer', paymentAt, 'provider_subscription_reference_missing'],
+  ['older', '2026-10-31T00:00:00.000Z', 'out_of_order']
+] as const)('links a missing charge from the %s checkout payment without changing subscription state', async (_label, occurredAt, reason) => {
+  const env = await setup();
+  const [checkout] = await env.rows<BillFnCheckoutSession>('checkoutSessions');
+  if (!checkout) throw new Error('Expected the verified checkout');
+  await env.db.updateMany({
+    model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: env.original.id }],
+    data: { providerChargeId: null }
+  });
+  const before = await env.readOriginal();
+  expect(before?.providerChargeId).toBeNull();
+
+  const chargeId = 'test-checkout-payment';
+  await env.send('payment.succeeded', occurredAt, {
+    subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: false,
+    providerChargeId: chargeId, providerProductId: proPrice.providerProductId
+  }, checkout.checkoutSessionId);
+
+  await env.billfn.services.events.dispatch();
+  expect.soft(await env.readOriginal()).toEqual({ ...before, providerChargeId: chargeId, updatedAt: expect.any(String) });
+  expect.soft(env.skippedReasons()).toEqual([reason]);
+  expect(env.cancellations()).toEqual([]);
+});
+
+it('reports a missing subscription reference when a payment cannot bootstrap a subscription', async () => {
+  const env = await setup();
+  await env.payment({ metadata: { billfn_billing_account_id: env.original.billingAccountId } }, {
+    providerChargeId: 'test-unlinked-payment', providerProductId: proPrice.providerProductId
+  });
+
+  expect(await env.subscriptions()).toEqual([env.original]);
+  expect(env.skippedReasons()).toEqual(['provider_subscription_reference_missing']);
 });
 
 it.each([
