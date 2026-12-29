@@ -1078,9 +1078,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  // Whether the object is in the target. A look that fails answers no.
-  async function isStored(key: string, target: StorageTargetName): Promise<boolean> {
+  // A legacy match needs proof of its content because the target came from
+  // today's policy. The stream also proves existence, so skip the stat.
+  async function isStored(key: string, target: StorageTargetName, expectedHash?: string): Promise<boolean> {
     try {
+      if (expectedHash !== undefined) {
+        return (await dedup?.verifyHash(key, expectedHash, storage, target)) ?? false;
+      }
       return Boolean(await storage.statObject?.({ key, target }));
     } catch {
       return false;
@@ -3592,8 +3596,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           // Reuses equal content only when the object is in the upload's store.
           // Otherwise, also when the look fails or the policy (and so the
           // store) is unknown, the upload keeps its own object.
+          const expectedHash = dedupResult.requiresContentCheck ? checksumSha256Base64 : undefined;
           if (storageTarget !== undefined && dedupResult.isDuplicate && dedupResult.existingStorageKey
-            && await isStored(dedupResult.existingStorageKey, storageTarget)) {
+            && await isStored(dedupResult.existingStorageKey, storageTarget, expectedHash)) {
             // Reuse existing storage key (reference to existing object). This
             // call's own object is deleted once the session is completed (it
             // is in the publication's unusedKeys), so a call that takes the

@@ -26,6 +26,7 @@ export interface DeduplicationResult {
   isDuplicate: boolean;
   existingVersionId?: string;
   existingStorageKey?: string;
+  requiresContentCheck?: boolean;
   checksumSha256Base64: string;
 }
 
@@ -133,6 +134,7 @@ export function createDeduplicationService(config: DeduplicationServiceConfig) {
         isDuplicate: true,
         existingVersionId: existingVersion.versionId,
         existingStorageKey: existingVersion.storageKey,
+        requiresContentCheck: !existingVersion.storageTarget,
         checksumSha256Base64,
       };
     }
