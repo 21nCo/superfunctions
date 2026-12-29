@@ -53,6 +53,7 @@ export {
 export { OAUTH_INTROSPECTION_PATH } from './introspection/index.js';
 export { OAUTH_METADATA_PATH } from './metadata/index.js';
 export { OAUTH_REGISTRATION_PATH } from './registration/index.js';
+export { createKVOAuthRegisteredClientStore, InvalidRegisteredClientError } from './registration/shared-client-store.js';
 export { OAUTH_REVOCATION_PATH } from './revocation/index.js';
 export { OAUTH_TOKEN_PATH } from './token/index.js';
 export {
