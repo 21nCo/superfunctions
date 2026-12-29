@@ -82,7 +82,11 @@ export class BotFnBugIssues {
     }
     const project = route.target === "github" ? /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/ : /^[A-Za-z0-9_-]{1,128}$/;
     if (!project.test(route.project)) throw new TypeError("Invalid BotFn issue project");
-    const key = this.routeKey({ ...route, project: route.target === "github" ? route.project.toLowerCase() : route.project });
+    const key = this.routeKey({
+      app: route.app,
+      target: route.target,
+      project: route.target === "github" ? route.project.toLowerCase() : route.project,
+    });
     if (this.routes.has(key)) throw new TypeError("Duplicate BotFn issue route");
     // Copy only trusted routing fields; the client stays in memory, never in database state.
     this.routes.set(key, { app: route.app, target: route.target, project: route.project, client: route.client } as BotFnIssueRoute);

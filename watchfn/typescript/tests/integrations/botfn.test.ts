@@ -430,6 +430,23 @@ describe("a repository name in other case", () => {
     expect(() => createBugReports({ delivery })).toThrow("Duplicate BotFn issue route");
   });
 
+  it("distinguishes apps that share a repository when routes use inherited getters", () => {
+    class GitHubRoute {
+      readonly project = "Acme/Bugs";
+      readonly client = { request: vi.fn() };
+
+      constructor(private readonly appName: string) {}
+
+      get app() { return this.appName; }
+      get target() { return "github" as const; }
+    }
+    const delivery = { database: memoryAdapter(), namespace: "tenant-1" };
+    const web = new GitHubRoute("web");
+    expect(() => createBugReports({ delivery: { ...delivery, routes: [web, new GitHubRoute("mobile")] } })).not.toThrow();
+    expect(() => createBugReports({ delivery: { ...delivery, routes: [web, githubRoute(vi.fn())] } }))
+      .toThrow("Duplicate BotFn issue route");
+  });
+
   it("keeps Linear team IDs exact", async () => {
     const linear = (project: string): BotFnIssueRoute[] => [{ app: "web", target: "linear", project, client: { request: vi.fn() } }];
     const before = await setupDelivery({ routes: linear("Team-A") });
