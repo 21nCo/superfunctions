@@ -707,6 +707,11 @@ export async function completeResetPassword(
         await removePendingTwoFactorChallenges(step, user.id);
         await endSessionsForUser(step, user.id);
       }, options);
+      // Once more, now that the new password is visible to everyone: where the transaction kept reading
+      // from one snapshot, it missed a sign-in that was saved while it ran. Without a transaction the
+      // same two steps below already run after the password is saved.
+      await removePendingTwoFactorChallenges(config, user.id);
+      await endSessionsForUser(config, user.id);
       return { passwordUpdated: true };
     } catch (error) {
       // Some drivers refuse transactions that their adapter says it supports.

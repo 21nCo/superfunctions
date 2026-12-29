@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
-import { hookDatabase, workspaceInstalled, type DatabaseCall, type TestDatabase } from './helpers.js';
+import { hookDatabase, once, workspaceInstalled, type DatabaseCall, type DatabaseHooks, type TestDatabase } from './helpers.js';
 import {
-  createVerifiedAccount, expectFailedResetChangesNothing, expectResetDone, refuseTransactions, RESET_STEPS
+  createVerifiedAccount, expectFailedResetChangesNothing, expectResetDone, expectSignInRefused, loadEmailOtpPlugin,
+  refuseTransactions, RESET_STEPS
 } from './password-reset-cases.js';
 
 // Password hashing takes longer than the default 5 seconds on a busy machine.
@@ -25,9 +26,24 @@ describe.runIf(workspaceInstalled)('password reset of a verified email', { timeo
     expect((await account.reset()).status).toBe(200);
     const start = calls.findIndex(({ method }) => method === 'transaction');
     const steps = calls.slice(start + 1);
-    expect(steps).toHaveLength(RESET_STEPS.length);
+    // After the commit the last two run once more, outside the transaction.
+    expect(steps.slice(RESET_STEPS.length)).toEqual([{ method: 'deleteMany', model: 'two_factor_challenges' }, { method: 'updateMany', model: 'sessions' }]);
     for (const [position, { matches }] of RESET_STEPS.entries()) expect(matches(steps[position]!)).toBe(true);
   });
+
+  it.each([{ secondFactor: false }, { secondFactor: true }])(
+    'ends an email code sign-in that is stored as the reset commits (second factor: $secondFactor)',
+    async ({ secondFactor }) => {
+      const hooks: DatabaseHooks = {};
+      const account = await createVerifiedAccount(hookDatabase(memory(), hooks), { secondFactor, emailOtpPlugin: await loadEmailOtpPlugin() });
+      expect((await account.requestSignInCode()).status).toBe(200);
+      expect(await account.isSignedIn()).toBe(true);
+      let signedIn: Awaited<ReturnType<typeof account.signIn>> | undefined;
+      hooks.after = once(({ method }) => method === 'transaction', async () => { signedIn = await account.signInWithCode(); });
+      expect((await account.reset()).status).toBe(200);
+      await expectSignInRefused(account, signedIn!, secondFactor);
+    }
+  );
 
   it('still resets the password when the database refuses to start a transaction', async () => {
     const account = await createVerifiedAccount(hookDatabase(memory(), { before: refuseTransactions }), { secondFactor: true });

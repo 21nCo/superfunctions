@@ -8,7 +8,7 @@ import {
 } from './helpers.js';
 import {
   BEFORE_RESET_CASES, createVerifiedAccount, DURING_RESET_CASES, expectBothFinishBeforeReset, expectBothFinishDuringReset,
-  expectFailedResetChangesNothing, expectOldPasswordEnds, expectOneOfTwoResets, expectResetDone, loadEmailOtpPlugin,
+  expectFailedResetChangesNothing, expectOldPasswordEnds, expectOneOfTwoResets, expectResetDone, expectSignInRefused, loadEmailOtpPlugin,
   OLD_PASSWORD_CASES, OTHER_USER, refuseTransactions, RESET_STEPS
 } from './password-reset-cases.js';
 
@@ -385,6 +385,38 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
         it.each(BEFORE_RESET_CASES)('resets the password when it starts as $other $point', async (options) => {
           await besideReset((beside) => expectBothFinishBeforeReset({ ...options, ...beside }));
         });
+
+        describe.each([{ secondFactor: false }, { secondFactor: true }])(
+          'with an adapter that cannot ask for another level (second factor: $secondFactor)',
+          ({ secondFactor }) => {
+            const codeSignIns = <T extends { other: string }>(cases: T[]) => cases.filter(({ other }) => other === 'an email code sign-in');
+            const besideCodeSignIn = (
+              { start }: Pick<(typeof DURING_RESET_CASES)[number], 'start'>,
+              run: (options: { account: Awaited<ReturnType<typeof createVerifiedAccount>>; hooks: DatabaseHooks; settled: typeof settled; start: typeof start }) => Promise<void>
+            ) => withSettings({ default_transaction_isolation: 'repeatable read' }, async (repeatable) => {
+              const fixed = new Proxy(repeatable, {
+                get(target, property) {
+                  const value: any = Reflect.get(target, property);
+                  if (property !== 'capabilities') return value;
+                  return { ...value, transactions: { ...value.transactions, configurableIsolation: false, isolation: undefined } };
+                }
+              });
+              const account = await createVerifiedAccount(fixed, { secondFactor, emailOtpPlugin: await loadEmailOtpPlugin() });
+              expect((await account.requestSignInCode()).status).toBe(200);
+              let signedIn: Awaited<ReturnType<typeof start>> | undefined;
+              await run({ account, hooks, settled, start: async (holder) => signedIn = await start(holder) });
+              await expectSignInRefused(account, signedIn!, secondFactor);
+            });
+
+            it.each(codeSignIns(DURING_RESET_CASES))('ends $other that $does right before the reset $step', async (options) => {
+              await besideCodeSignIn(options, (beside) => expectBothFinishDuringReset({ ...options, ...beside, answers: [secondFactor ? 401 : 200] }));
+            });
+
+            it.each(codeSignIns(BEFORE_RESET_CASES))('ends $other that $point as the reset starts', async (options) => {
+              await besideCodeSignIn(options, (beside) => expectBothFinishBeforeReset({ ...options, ...beside, answers: [secondFactor ? 401 : 200] }));
+            });
+          }
+        );
       });
 
       it.each(OLD_PASSWORD_CASES)(

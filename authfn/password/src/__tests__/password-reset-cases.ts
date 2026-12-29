@@ -264,6 +264,13 @@ export async function expectBothFinishBeforeReset({ account, hooks, settled, sta
   expect((await account.signIn()).status).toBe(401);
 }
 
+/** After a reset neither an earlier session nor this sign-in is accepted, also when it still waits for its second factor. */
+export async function expectSignInRefused(account: Verified, { body }: Awaited<ReturnType<Verified['signIn']>>, secondFactor: boolean) {
+  expect(await account.isSignedIn()).toBe(false);
+  if (secondFactor) expect((await account.complete(body.error.details.challengeId)).status).toBe(404);
+  else expect(await account.isSignedIn(body.data.token)).toBe(false);
+}
+
 /** The user the sessions of others belong to. */
 export const OTHER_USER = 'test-other-user';
 
