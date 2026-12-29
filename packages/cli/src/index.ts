@@ -6,6 +6,7 @@
 
 // Re-export types from @superfunctions/db
 import type { RuntimeStores } from '@superfunctions/db';
+import type { LintConfig } from '@superfunctions/project';
 
 export type {
   TableSchema,
@@ -15,11 +16,14 @@ export type {
   RuntimeStores,
 } from '@superfunctions/db';
 
+export type { LintAdoption, LintConfig, LintConfigError, LintDecline, LintException, LintSeverity } from '@superfunctions/project';
+
 // Config types
 export interface SuperfunctionsConfig {
   adapter: AdapterConfig;
   migrationsDir?: string;
   stores?: RuntimeStores;
+  lint?: LintConfig;
 
   // Array of file paths that contain library initializations
   // Example: ['./src/conduct.ts', './src/auth.ts']
@@ -32,6 +36,11 @@ export interface SuperfunctionsConfig {
     patterns: string[];
     exclude?: string[];
   };
+}
+
+export interface LintOnlyConfig {
+  adapter?: never;
+  lint: LintConfig;
 }
 
 export interface AdapterConfig {
@@ -78,7 +87,9 @@ export interface KyselyConfig {
   schemaVersionsTable?: string;
 }
 
-export function defineConfig(config: SuperfunctionsConfig): SuperfunctionsConfig {
+export function defineConfig(config: LintOnlyConfig): LintOnlyConfig;
+export function defineConfig(config: SuperfunctionsConfig): SuperfunctionsConfig;
+export function defineConfig(config: SuperfunctionsConfig | LintOnlyConfig): SuperfunctionsConfig | LintOnlyConfig {
   return config;
 }
 
