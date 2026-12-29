@@ -17,8 +17,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitBinary } from "./git-binary.mjs";
 import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST, REPO_ROOT, REPOS, canonicalPythonName, escapeControlCharacters, isNextWorkflow, loadOwners } from "./owners.mjs";
-import { gitBinary } from "./verify-package-lockfiles.mjs";
 
 export const RELEASE_FILES = Object.freeze({ public: "release-packages.json", next: "release-packages.next.json" });
 
@@ -50,7 +50,7 @@ export function readReleaseEntries(root, repo) {
         throw new OwnersError("malformed-manifest", `${file}: entry ${index} needs a non-empty slug, path and name`, { file, index });
       }
       const release = { slug: entry.slug, path: entry.path, name: entry.name, source: file };
-      // A bare (front-door) entry names the release slugs of the product's core and CLI (resolve-release-tag.mjs).
+      // A bare (front-door) entry names the release slugs of the product's core and CLI.
       if (entry.kind === "bare") release.bare = { core: entry.core ?? null, cli: entry.cli ?? null };
       entries.push(release);
     }
@@ -778,7 +778,7 @@ function duplicateSources(first, source) {
 
 /**
  * Records the entry's slug and npm name, or returns the error when another entry already has either: one
- * published package has exactly one release entry (scripts/resolve-release-tag.mjs also requires unique names).
+ * published package has exactly one release entry and the release resolver enforces the same uniqueness rule.
  */
 function duplicateEntryError(entry, bySlug, byName) {
   const slug = JSON.stringify(entry.slug);

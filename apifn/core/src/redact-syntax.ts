@@ -11,6 +11,8 @@ export const WITHHELD = "[REDACTED: withheld because it could not be sanitized]"
 export const TOO_DEEP = "[REDACTED: nesting too deep]";
 export const REPEATED = "[REDACTED: repeated reference]";
 export const TOO_LARGE = "[REDACTED: too many values]";
+/** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
+export const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);

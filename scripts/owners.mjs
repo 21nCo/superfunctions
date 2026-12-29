@@ -112,7 +112,7 @@ function nameList(file, where, value) {
  * Absent means null.
  *
  * A workflow section may add `depot` (temporary, owner decision on Orca item 1099): the release CI gate then also
- * accepts a Depot CI run that it reads from Depot's API (see releaseDepotCi and scripts/assert-release-ci.mjs).
+ * accepts a Depot CI run that it reads from Depot's API (see releaseDepotCi).
  */
 function releaseCi(file, value) {
   if (value === undefined) return null;
@@ -564,7 +564,7 @@ function realPathOr(file) {
 // Run the command only when this file is the entry module, never as a side effect of an import. Node 22.18+ and
 // 24.2+ set import.meta.main. Older Node: this instance is the entry when no code string is being evaluated (`-e`,
 // `-p`), its URL has no query or fragment, and argv[1] resolves to this file's real path, so a symlinked checkout
-// (macOS's /var -> /private/var, --preserve-symlinks[-main]) still runs the command, as in assert-release-owner.mjs.
+// (macOS's /var -> /private/var, --preserve-symlinks[-main]) still runs the command.
 // Preloading this file (--import, --require, a loader) or evaluating it under a second URL is not supported.
 function isEntry() {
   if (typeof import.meta.main === "boolean") return import.meta.main;
