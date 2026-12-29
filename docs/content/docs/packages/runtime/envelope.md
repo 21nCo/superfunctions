@@ -32,6 +32,6 @@ console.log(await response.json());
 | `normalizeLegacyEnvelope` | Read older `data`, `result`, and error payloads as canonical envelopes. Supply defaults for legacy errors that lack status or retryability. |
 | `toLegacyDataEnvelope`, `toLegacyResultEnvelope` | Keep older clients working while callers move to the canonical shape. |
 
-Set the HTTP response status from the error's `status` when returning an error response. The envelope is a data object. When constructing an error directly, pass both `status` and `retryable`. Missing or invalid fields yield an `INVALID_ENVELOPE_ERROR_SHAPE` envelope. Include only details safe for the client.
+When returning an HTTP error response, use the error's `status` if it is an integer from 400 through 599. Otherwise, use HTTP 500. The envelope is a data object. When constructing an error directly, pass a finite numeric `status` and a boolean `retryable`. Missing or invalid fields yield an `INVALID_ENVELOPE_ERROR_SHAPE` envelope. Include only details safe for the client.
 
 Use [Errors](/docs/packages/runtime/errors) when several routes share status and retry rules. See the [package source](https://github.com/21nCo/superfunctions/tree/dev/packages/envelope) for all response types.

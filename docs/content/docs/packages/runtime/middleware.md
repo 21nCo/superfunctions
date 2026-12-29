@@ -44,6 +44,6 @@ console.log(result.allowed, result.remaining, result.resetAt);
 | Sliding window | Reduce the effect of a burst straddling a fixed boundary. |
 | Token bucket | Allow short bursts while limiting the sustained rate. |
 
-The default memory store is scoped to one limiter instance. For a quota shared by several processes, use a supported atomic store. A persistence adapter that does separate reads and writes can undercount concurrent checks across processes. Pass `namespace` to keep identical keys in different tenants' buckets. For a charge above one unit, use `check` with a fixed window. A shared atomic store must support `incrIfAtMost` for that check.
+The default memory store is scoped to one limiter instance. For a quota shared by several processes, use a supported atomic store. A persistence adapter that does separate reads and writes can undercount concurrent checks across processes. Pass `namespace` to keep identical keys in different tenants' buckets. For a charge above one unit, use `check` with a fixed window. A shared atomic store must support `incrIfAtMost` for that check. With the default first-hit alignment, an atomic store also needs `compareAndSet` for the limiter to initialize.
 
 The [package README](https://github.com/21nCo/superfunctions/tree/dev/packages/middleware#readme) describes store setup, epoch alignment, and weighted checks. See [HTTP](/docs/packages/http) for request handlers and [Metrics](/docs/packages/runtime/metrics) for tracking throttles.

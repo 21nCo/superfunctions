@@ -56,7 +56,7 @@ For the hosted HTTP adapter, import the [adapter class and configuration type](h
 | `fail` | Uses `retryAt` to make the job available later, or `deadLetter: true` to stop delivery. |
 | `peek`, `size` | Inspect pending and leased work. |
 
-Pass the claimed `attempt` to `ack`, `fail`, and `extendLease` so a stale worker cannot change a newer lease. A crash between completing the work and acknowledging it can cause redelivery. Make handlers idempotent and use the stable `deliveryId` to recognize work already completed. An expired lease has the same delivery ID on the next claim and a new attempt number.
+When passing `deadLetter: true` to `fail`, include a non-empty `reason` string. Pass the claimed `attempt` to `ack`, `fail`, and `extendLease` so a stale worker cannot change a newer lease. A crash between completing the work and acknowledging it can cause redelivery. Make handlers idempotent and use the stable `deliveryId` to recognize work already completed. An expired lease has the same delivery ID on the next claim and a new attempt number.
 
 ## Set up a durable queue
 
