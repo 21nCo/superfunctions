@@ -11,7 +11,8 @@ export interface ConformanceResult {
 }
 
 export async function runConformanceTests(
-  adapter: StorageAdapter
+  adapter: StorageAdapter,
+  options?: { missingObjectKey?: string },
 ): Promise<ConformanceResult> {
   const passed: string[] = [];
   const failed: string[] = [];
@@ -133,6 +134,22 @@ export async function runConformanceTests(
       };
     }
     passed.push('proxyStreamingDownload-openDownloadStream');
+  }
+
+  // A caller with a fixture bucket can supply a key known to be absent.
+  if (options?.missingObjectKey !== undefined) {
+    const key = options.missingObjectKey;
+    const answer = await adapter.statObject({ key }).then(() => undefined, (error: unknown) => error);
+    if (!(answer instanceof Error && 'code' in answer && answer.code === 'STORAGE_NOT_FOUND' &&
+        'Key' in answer && answer.Key === key)) {
+      return {
+        ok: false,
+        error: { code: 'ADAPTER_CONFORMANCE_FAILED', message: 'statObject must name the known missing key' },
+        passed,
+        failed: ['statObject-missing-key'],
+      };
+    }
+    passed.push('statObject-missing-key');
   }
 
   return { ok: true, passed, failed };

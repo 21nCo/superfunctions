@@ -21,9 +21,10 @@ import {
   createNotFoundError,
   isNotFoundError,
 } from './errors.js';
+import { isMissingObjectResponse, type ProbeBody } from './s3-probe-body.js';
 
 interface S3LikeClient {
-  send(command: unknown): Promise<any>;
+  send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<any>;
 }
 
 export interface S3CompatibleAdapterConfig {
@@ -53,21 +54,55 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
     downloadNotFoundErrorNames = ['NoSuchKey'],
   } = config;
 
+  async function probeMissingObject(key: string): Promise<void> {
+    const command = new GetObjectCommand({ Bucket: bucket, Key: key, Range: 'bytes=0-0' });
+    // This probe is a single read, even when the SDK would normally retry a failure.
+    command.middlewareStack.add((next) => next, {
+      name: 'retryMiddleware', step: 'finalizeRequest', priority: 'high', override: true,
+    });
+    let status: number | undefined;
+    let confirmed = false;
+    command.middlewareStack.add((next) => async (args) => {
+      const result = await next(args);
+      const { statusCode, body } = result.response as {
+        statusCode: number;
+        body?: ProbeBody;
+      };
+      if (statusCode === 404 && body) {
+        confirmed = await isMissingObjectResponse(body, bucket, key);
+      } else if (body && 'cancel' in body) {
+        void body.cancel().catch(() => undefined);
+      } else if (body && 'destroy' in body && typeof body.destroy === 'function') {
+        body.destroy();
+      }
+      status = statusCode;
+      // The original response is sufficient. Skip SDK error deserialization.
+      if (statusCode >= 300) throw createNotFoundError();
+      return result;
+    }, { name: 'inspectObjectProbeResponse', step: 'deserialize', priority: 'low' });
+    try {
+      await client.send(command, { abortSignal: AbortSignal.timeout(5000) });
+    } catch {
+      // If the read failed before classification, there is no evidence to name the miss.
+    }
+    if (status === 416 || (status !== undefined && status >= 200 && status < 300)) return;
+    throw createNotFoundError(undefined, confirmed ? key : undefined);
+  }
+
   return {
     name,
     capabilities,
 
-    async statObject(input: { key: string }): Promise<StorageObjectStat> {
+    async statObject({ key }): Promise<StorageObjectStat> {
+      const head = () => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
       try {
-        const response = await client.send(
-          new HeadObjectCommand({
-            Bucket: bucket,
-            Key: input.key,
-          })
-        );
-
+        const response = await head().catch(async (error: unknown) => {
+          if (!isNotFoundError(error, { statusCode: 404 })) throw error;
+          await probeMissingObject(key);
+          return head();
+        });
         return {
-          key: input.key,
+          key,
           size: response.ContentLength ?? 0,
           contentType: response.ContentType,
           etag: response.ETag,
