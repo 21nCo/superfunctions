@@ -33,6 +33,8 @@ const DIRECTIVE = `${WORD}(?:=(?:${WORD}|"[\\t !#-[\\]-~]*"))?`;
 const CACHE_CONTROL = new RegExp(`^${DIRECTIVE}(?:[\\t ]*,[\\t ]*${DIRECTIVE})*$`, 'i');
 /** Known directives with a missing, wrong or needless value. */
 const MISUSED_DIRECTIVE = /^(?:(?:max-age|stale-while-revalidate|stale-if-error)(?!="?\d+"?$)|(?:no-store|no-transform|must-revalidate|must-understand|immutable)=)/;
+/** What a call to the backend ends with when the gateway stops waiting for it. */
+const CLIENT_LEFT = Symbol('client left');
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
 /** Longest an answer waits for `onOutcome`. */
@@ -84,8 +86,8 @@ export type AuthFnGatewayOutcome =
   /**
    * `refused`: the gateway refused the request, for its body for one, and the backend got nothing.
    * `failed`: no usable answer came, or none in time. The backend may have done the work.
-   * `abandoned`: the client left after its body had arrived and before the backend answered, which may have done the
-   * work. One that leaves earlier is `refused`.
+   * `abandoned`: the client left after the gateway had called the backend and before that answered or failed. The
+   * backend may have done the work. A client that leaves earlier is `refused`.
    */
   | { type: 'refused' | 'failed' | 'abandoned' };
 
@@ -106,6 +108,47 @@ interface CompiledRoute {
   /** The segments before a final `**`, which makes the route `open`. */
   fixed: string[];
   open: boolean;
+}
+
+/** How many calls to backends the gateway has ended because a client left. */
+let endedCalls = 0;
+
+/**
+ * Tells whether the client left while its backend call was under way. What the gateway saw first decides: the end of
+ * the call, or the client's signal. The error of the call and the reason of the abort say nothing certain: a runtime
+ * copies them, a host chooses them, and a host's `fetch` can share one call between requests, so that it ends for all.
+ */
+function watchClient(client: AbortSignal) {
+  const call = new AbortController();
+  let stopWaiting: (left: typeof CLIENT_LEFT) => void;
+  const left = new Promise<typeof CLIENT_LEFT>((resolve) => { stopWaiting = resolve; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let endedBefore = 0;
+  const onAbort = () => {
+    endedBefore = endedCalls;
+    // One turn later, so that a call which ended by itself at the same moment keeps its own outcome.
+    timer = setTimeout(() => {
+      stopWaiting(CLIENT_LEFT);
+      endedCalls += 1;
+      call.abort();
+    }, 0);
+  };
+  client.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: call.signal,
+    async wait(answer: Promise<Response>): Promise<Response | typeof CLIENT_LEFT> {
+      return Promise.race([left, answer.catch((error: unknown) => {
+        // The client left too, and the gateway has just ended a call that this one may share: no failure of its own.
+        if (timer !== undefined && endedCalls !== endedBefore) return CLIENT_LEFT;
+        throw error;
+      })]);
+    },
+    /** For the end of the request: a host can keep the client's signal for longer. */
+    stop() {
+      client.removeEventListener('abort', onAbort);
+      clearTimeout(timer);
+    }
+  };
 }
 
 /** Returns the handler for declared routes. It answers null for a path no declaration owns. */
@@ -175,6 +218,7 @@ export function createProtectedRouteHandler(
       if (!clientLeft) await gateway.emit(request, 'authfn.routing.backend_unavailable', metadata);
       return new AuthFnError('AUTHFN_BACKEND_UNAVAILABLE', 'The backend did not return a usable response', { status: 502 });
     };
+    let watch: ReturnType<typeof watchClient> | undefined;
     try {
       let headers = withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS);
       headers.set('accept-encoding', 'identity');
@@ -190,6 +234,7 @@ export function createProtectedRouteHandler(
       let outcome: AuthFnGatewayOutcome = { type: 'refused' };
       let response: Response | undefined;
       let failure: unknown;
+      let clientLeft = false;
       try {
         const { dropHeaders: named = [] } = decision;
         // One copy, checked and used: it has no holes, which `every` would skip, and cannot change in between.
@@ -201,24 +246,34 @@ export function createProtectedRouteHandler(
         headers = withoutHeaders(headers, dropHeaders.map(plainHeader));
         await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
         const body = request.body ? await request.arrayBuffer() : undefined;
-        try {
-          // The origin is configured and a pathname starts with `/`: the request cannot change where this goes.
-          const answer = await fetch(`${origin}${pathname}${search}`, { method, headers, body, signal, redirect: 'manual' });
-          response = passOn(answer, unavailable);
-          outcome = { type: 'answered', status: answer.status };
-        } catch (error) {
-          outcome = { type: signal.aborted ? 'abandoned' : 'failed' };
-          // Reported below: a slow event must not hold up `onOutcome`.
-          failure = error;
+        // Without a call the backend gets nothing, and the outcome stays `refused`.
+        if (!signal.aborted) {
+          watch = watchClient(signal);
+          try {
+            // The origin is configured and a pathname starts with `/`: the request cannot change where this goes.
+            const answer = await watch.wait(fetch(`${origin}${pathname}${search}`, { method, headers, body, signal: watch.signal, redirect: 'manual' }));
+            if (answer === CLIENT_LEFT) {
+              outcome = { type: 'abandoned' };
+            } else {
+              response = passOn(answer, unavailable, watch.stop);
+              outcome = { type: 'answered', status: answer.status };
+            }
+          } catch (error) {
+            outcome = { type: 'failed' };
+            // Reported below: a slow event must not hold up `onOutcome`.
+            failure = error;
+          }
         }
+        clientLeft = signal.aborted;
       } finally {
         // Decided here once: what becomes of the body afterwards changes nothing, so a client cannot put it off by reading slowly.
         if (onOutcome) await report(request, route.backend, outcome, decision, onOutcome);
       }
-      if (!response) throw await unavailable(failure, outcome.type === 'abandoned');
+      if (!response) throw await unavailable(failure, clientLeft);
       await gateway.emit(request, 'authfn.routing.forwarded', { outcome: 'success', backendId: route.backend });
       return response;
     } catch (error) {
+      watch?.stop();
       return refuse(request, error);
     }
   }
@@ -427,8 +482,8 @@ function forThisClientOnly(headers: Headers): Headers {
   return headers;
 }
 
-/** Streams the response on, or throws. A body the backend breaks off fails with the gateway's own error. */
-function passOn(response: Response, unavailable: (error: unknown) => Promise<AuthFnError>): Response {
+/** Streams the response on, or throws. A body the backend breaks off fails with the gateway's own error. `ended`: no more comes. */
+function passOn(response: Response, unavailable: (error: unknown) => Promise<AuthFnError>, ended: () => void): Response {
   const { status, statusText } = response;
   const headers = forThisClientOnly(withoutHeaders(response.headers, HOP_BY_HOP_HEADERS));
   const encoding = response.headers.get('content-encoding');
@@ -439,13 +494,15 @@ function passOn(response: Response, unavailable: (error: unknown) => Promise<Aut
       try {
         const { done, value } = await reader.read();
         if (canceled) return;
-        if (done) controller.close();
-        else controller.enqueue(value);
+        if (!done) return controller.enqueue(value);
+        ended();
+        controller.close();
       } catch (error) {
+        ended();
         if (!canceled) controller.error(await unavailable(error));
       }
     },
-    cancel: (reason) => { canceled = true; return reader.cancel(reason); }
+    cancel: (reason) => { canceled = true; ended(); return reader.cancel(reason); }
   }, { highWaterMark: 0 });
   try {
     if (encoding !== null) {
@@ -454,6 +511,7 @@ function passOn(response: Response, unavailable: (error: unknown) => Promise<Aut
       headers.delete('content-encoding');
       headers.delete('content-length');
     }
+    if (!body) ended();
     return new Response(body, { status, statusText, headers });
   } catch (error) {
     void reader?.cancel().catch(() => undefined);
