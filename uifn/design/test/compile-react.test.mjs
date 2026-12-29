@@ -137,14 +137,14 @@ export default function Design() {
 });
 
 /** Install a package and its dependencies from this checkout, with workspace packages as their packed files. */
-async function install(consumer, name, from = designRoot, installed = new Map()) {
+async function install(consumer, name, from = designRoot, installed = new Map(), workspaceRoot) {
   if (installed.has(name)) return;
   let directory = from;
-  while (!existsSync(join(directory, 'node_modules', name))) {
+  while (!workspaceRoot && !existsSync(join(directory, 'node_modules', name))) {
     assert.notEqual(directory, dirname(directory), `${name} is not installed`);
     directory = dirname(directory);
   }
-  const root = realpathSync(join(directory, 'node_modules', name));
+  const root = workspaceRoot ?? realpathSync(join(directory, 'node_modules', name));
   const target = join(consumer, 'node_modules', name);
   installed.set(name, root);
   mkdirSync(target, { recursive: true });
@@ -557,7 +557,7 @@ test('the packed package compiles source that runs in an isolated consumer', { t
   const installed = new Map();
   await Promise.all(['@uifn/tokens', '@uifn/components-react', '@iterbar/react', 'react', 'react-dom']
     .map((name) => install(consumer, name, designRoot, installed)));
-  await install(consumer, '@uifn/design', designRoot, installed);
+  await install(consumer, '@uifn/design', designRoot, installed, designRoot);
   writeFileSync(join(consumer, 'input.json'), JSON.stringify([example, canvasMetadata]));
   const read = "const input = JSON.parse(require('node:fs').readFileSync('input.json', 'utf8'));";
   const print = 'process.stdout.write(compileReact(...input).code);';
