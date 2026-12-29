@@ -39,7 +39,7 @@ export function guardTransferStream(
           const chunk = await reader.read();
           if (finished) return;
           if (chunk.done) {
-            if (pending.length) controller.enqueue(pending);
+            if (pending.length) controller.enqueue(Uint8Array.from(pending));
             await finish();
             controller.close();
             return;
@@ -52,7 +52,7 @@ export function guardTransferStream(
             continue;
           }
           pending = bytes.subarray(safeLength);
-          controller.enqueue(bytes.subarray(0, safeLength));
+          controller.enqueue(Uint8Array.from(bytes.subarray(0, safeLength)));
           return;
         }
       } catch (error) {

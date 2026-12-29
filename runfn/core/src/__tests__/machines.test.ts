@@ -866,6 +866,18 @@ describe("provider boundary", () => {
     expect(error).not.toHaveProperty("requestId");
   });
 
+  it("reports only routing fields when stop fails after metadata becomes sensitive", async () => {
+    const secrets: string[] = [];
+    const base = createInMemoryAdapter({ secrets });
+    const { machines } = setup({ ...base, stop: async () => { throw new Error("test stop failure"); } });
+    const machine = await machines.create(options);
+    secrets.push(options.metadata.owner);
+    const error = await machine.stop().catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ code: "STOP_FAILED" });
+    expect(error).toMatchObject({ machine: { provider, id: machine.id } });
+    expect((error as RunFnError).machine).toEqual({ provider, id: machine.id });
+  });
+
   it("does not replay metadata that became sensitive while the original create ran", async () => {
     const secrets: string[] = [];
     const create = vi.fn(() => {

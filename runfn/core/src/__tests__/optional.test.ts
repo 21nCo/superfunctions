@@ -277,25 +277,28 @@ describe("access headers of a private port URL", () => {
   });
 });
 
-it("screens a forward's rejected close settlement with the opening and current credentials", async () => {
+it.each(["closed", "close"] as const)("screens a forward's rejected %s with the opening and current credentials", async (method) => {
   const memory = createInMemoryAdapter();
   const closed = deferred<void>();
   const oldKey = "test-key-at-forward-open";
   const newKey = "test-key-at-forward-close";
   let key = oldKey;
+  const failure = () => Object.assign(new Error(oldKey, { cause: newKey }), { providerCode: oldKey, requestId: newKey });
   const adapter: RunFnAdapter = {
     ...memory, capabilities: { ...memory.capabilities, privateForward: true },
     get secrets() { return [key]; },
     async forward() {
-      return { host: "127.0.0.1", port: 3000, close: async () => {}, closed: closed.promise };
+      return { host: "127.0.0.1", port: 3000, close: async () => {
+        if (method === "close") throw failure();
+      }, closed: closed.promise };
     },
   };
   const machine = await runfn({ providers: [adapter] }).machines.create(lifetime);
   try {
     const forward = await machine.ports.forward({ port: 3000 });
     key = newKey;
-    closed.reject(Object.assign(new Error(oldKey, { cause: newKey }), { providerCode: oldKey, requestId: newKey }));
-    const error = await forward.closed.catch((cause: unknown) => cause);
+    if (method === "closed") closed.reject(failure());
+    const error = await (method === "close" ? forward.close() : forward.closed).catch((cause: unknown) => cause);
     expect(error).toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
     expect(inspect(error)).not.toContain(oldKey);
     expect(inspect(error)).not.toContain(newKey);
@@ -575,6 +578,7 @@ it.each([
   ['test-"café-🙂"', 'test-\\"caf\\u00E9-\\uD83D\\uDE42\\"'],
   ['test-"café-🙂"', 'test-\\u0022caf\\u00E9-\\uD83D\\uDE42\\u0022'],
   ["test-\x7f-fixture", "test-\\u007F-fixture"],
+  ["test-json-fixture", "\\u0074est-j\\u0073on-fixtur\\u0065"],
 ])("redacts the JSON spelling %s as %s in a complete log record", async (credential, spelling) => {
   const service = serviceAdapter(async function* () { yield log('{"field":"' + spelling + '"}\n'); });
   const run = runfn({ providers: [{ ...service, secrets: [credential] }] });

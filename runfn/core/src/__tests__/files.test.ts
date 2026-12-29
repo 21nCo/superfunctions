@@ -176,6 +176,22 @@ describe("workspace apply preflight", () => {
 });
 
 describe("guarded uploads", () => {
+  it("only exposes backing storage for the bytes released by the transfer guard", async () => {
+    const credential = Buffer.from("test-value");
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from("safe test-"));
+        controller.enqueue(Buffer.from("value"));
+        controller.close();
+      },
+    });
+    const reader = guardTransferStream(source, credential).getReader();
+    const { value } = await reader.read();
+    expect(value?.byteOffset).toBe(0);
+    expect(value?.buffer.byteLength).toBe(value?.byteLength);
+    await expect(reader.read()).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+  });
+
   it("releases a stalled source and reports cancellation while its next read is pending", async () => {
     const abort = new AbortController();
     const cancel = vi.fn(() => new Promise<void>(() => {}));

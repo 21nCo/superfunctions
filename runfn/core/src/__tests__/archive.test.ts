@@ -234,6 +234,25 @@ describe("folder archives", () => {
     expect(await readdir(target)).toEqual(["fixture.bin"]);
   });
 
+  it("uses the fixed copy-in path error for a rejected source entry", async () => {
+    const credential = "test-copy-in-credential";
+    await symlink("missing", join(source, credential));
+    const memory = createInMemoryAdapter({ secrets: [credential] });
+    const archiveUpload = vi.fn(async () => {});
+    const { machines } = runfn({ providers: [{
+      ...memory, capabilities: { ...memory.capabilities, archiveUpload: true }, archiveUpload,
+    }] });
+    const machine = await machines.create({ provider: "memory", maxLifeMs: 20_000 });
+    try {
+      await expect(machine.files.copyIn(source, "target")).rejects.toMatchObject({
+        code: "PATH_OUTSIDE", message: "The RunFn path is outside the allowed directory.",
+      });
+      expect(archiveUpload).not.toHaveBeenCalled();
+    } finally {
+      await machine.stop();
+    }
+  });
+
   it.each(["symlink", "link", "block-device", "character-device", "fifo", "contiguous-file"] as const)(
     "names a refused %s entry and removes staging", async type => {
       const bytes = await fixtureArchive([

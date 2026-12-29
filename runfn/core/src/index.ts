@@ -221,7 +221,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
       const containsSecret = refreshedSecrets(before);
       const diagnostics = providerError(error, containsSecret, "STOP_FAILED");
       throw new RunFnError("STOP_FAILED", { providerCode: diagnostics.providerCode, requestId: diagnostics.requestId,
-        ...(containsSecret(ref.provider) || containsSecret(ref.id) ? {} : { machine: ref }),
+        ...(containsSecret(ref.provider) || containsSecret(ref.id) ? {} : { machine: { provider: ref.provider, id: ref.id } }),
         ...(expiresAt > 0 && { expiresAt }) });
     }
   }
@@ -426,11 +426,13 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
           checkLive();
           const { filter: _filter, ...limits } = options;
           const { packFolder } = await import("./archive.js");
-          const stream = await packFolder(localFolder, options);
+          let stream: ReadableStream<Uint8Array> | undefined;
           try {
-            await onLive(() => adapter.archiveUpload!(info.id, destination, stream, limits));
+            const archive = stream = await packFolder(localFolder, options);
+            await onLive(() => adapter.archiveUpload!(info.id, destination, archive, limits));
           } catch (error) {
-            if (!stream.locked) await stream.cancel().catch(() => {});
+            if (stream && !stream.locked) await stream.cancel().catch(() => {});
+            if (error instanceof RunFnError && error.code === "PATH_OUTSIDE") throw new RunFnError("PATH_OUTSIDE");
             throw error;
           }
         },
@@ -468,10 +470,6 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
       ...previewHandles({
         adapter, id: info.id, invoke: onLive, currentSecrets, refreshedSecrets,
         cleanup: (call, before) => invoke(call, refreshedSecrets(before)),
-        async closeForward(handle) {
-          try { await handle.close(); }
-          catch (error) { throw providerError(error, refreshedSecrets(() => false)); }
-        },
         rememberForward(handle) {
           try {
             checkLive();

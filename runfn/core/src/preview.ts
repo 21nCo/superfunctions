@@ -32,14 +32,13 @@ interface PreviewContext {
   id: string;
   invoke<T>(call: () => Promise<T>, before?: SecretCheck): Promise<T>;
   cleanup<T>(call: () => Promise<T>, before: SecretCheck): Promise<T>;
-  closeForward(handle: PortForward): Promise<void>;
   rememberForward(handle: PortForward): void;
   currentSecrets(logLines?: boolean): SecretCheck;
   refreshedSecrets(before: SecretCheck, logLines?: boolean): SecretCheck;
 }
 
 export function previewHandles(context: PreviewContext) {
-  const { adapter, id, invoke, cleanup, closeForward, rememberForward, currentSecrets, refreshedSecrets } = context;
+  const { adapter, id, invoke, cleanup, rememberForward, currentSecrets, refreshedSecrets } = context;
   const checkedReply = async <T>(call: () => Promise<T>, before = currentSecrets()) => {
     const value = await invoke(call, before);
     return { value, containsSecret: refreshedSecrets(before) };
@@ -164,16 +163,17 @@ export function previewHandles(context: PreviewContext) {
       if (options.signal?.aborted) throw new RunFnError("ABORTED");
       const before = currentSecrets();
       const handle = await invoke(() => adapter.forward!(id, options), before);
+      const close = () => cleanup(() => handle.close(), before);
       if (handle.host !== "127.0.0.1" || !validPort(handle.port) || !(handle.closed instanceof Promise) ||
         typeof handle.close !== "function") {
-        if (typeof handle.close === "function") await closeForward(handle);
+        if (typeof handle.close === "function") await close();
         throw new RunFnError("PROVIDER_UNAVAILABLE");
       }
       let closing: Promise<void> | undefined;
       const forward = Object.freeze<PortForward>({
         host: "127.0.0.1", port: handle.port,
         closed: handle.closed.catch((error: unknown) => { throw providerError(error, refreshedSecrets(before)); }),
-        close: () => closing ??= closeForward(handle).catch((error: unknown) => {
+        close: () => closing ??= close().catch((error: unknown) => {
           closing = undefined;
           throw error;
         }),

@@ -5,6 +5,10 @@ function decodeEscapes(value: string): string {
   return value.replace(/(?:%[\da-f]{2})+/gi, (bytes) => Buffer.from(bytes.replaceAll("%", ""), "hex").toString());
 }
 
+function decodeJsonEscapes(value: string): string {
+  return value.replace(/\\(?:u[\da-fA-F]{4}|["\\/bfnrt])/g, token => JSON.parse('"' + token + '"') as string);
+}
+
 export type SecretCheck = ((value: string, streaming?: boolean) => boolean) & {
   readonly pendingOutput?: (value: string) => number;
 };
@@ -59,6 +63,14 @@ function outputPrefixes(patterns: readonly { symbols: readonly string[]; leading
         if (index >= leading) {
           for (let length = 1; length < encoded.length; length++) add(partial, encoded.slice(0, length));
         }
+        const unicode = char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+        const short = char === "/" ? "\\/" : JSON.stringify(char).slice(1, -1);
+        for (const spelling of short.startsWith("\\") ? [unicode, short] : [unicode]) {
+          add(escaped, spelling);
+          if (index >= leading) {
+            for (let length = 1; length < spelling.length; length++) add(partial, spelling.slice(0, length));
+          }
+        }
       }
       state <<= 1n;
       if (index >= leading) ends |= state;
@@ -82,6 +94,15 @@ function outputPrefixes(patterns: readonly { symbols: readonly string[]; leading
         if (remaining < maxEscapedSymbolLength) matches |= partial.get(text.slice(start).toLowerCase()) ?? 0n;
         for (let width = 3; width <= Math.min(remaining, maxEscapedSymbolLength); width += 3) {
           const token = escaped.get(text.slice(start, start + width).toLowerCase());
+          if (token !== undefined) matches |= token & next(start + width);
+        }
+      } else if (char === "\\") {
+        const normalize = (token: string) => token.replace(/(\\u)[\da-fA-F]{0,4}/g, part => part.toLowerCase());
+        const remaining = text.length - start;
+        if (remaining < maxEscapedSymbolLength) matches |= partial.get(normalize(text.slice(start))) ?? 0n;
+        for (const width of [2, 6, 12]) {
+          if (width > remaining) break;
+          const token = escaped.get(normalize(text.slice(start, start + width)));
           if (token !== undefined) matches |= token & next(start + width);
         }
       }
@@ -124,7 +145,7 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
         : Array.from(token)));
       outputWindow = Math.max(outputWindow, spelling.length * 3);
     }
-    outputWindow = Math.max(outputWindow, base64.length * 3 + 12, ascii.length * 3);
+    outputWindow = Math.max(outputWindow, base64.length * 3 + 12, ascii.length * 3, secret.length * 6);
     literals.add(secret);
     // UTF-8 URL encoders replace lone surrogates, just as Buffer does.
     literals.add(bytes.toString("utf8"));
@@ -140,8 +161,12 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
   const check: SecretCheck = (value, streaming = false) => {
     const decoded = decodeEscapes(value);
     const formDecoded = decodeEscapes(value.replaceAll("+", " "));
+    const jsonDecoded = decodeJsonEscapes(value);
     for (const form of forms) {
       if (value.includes(form) || decoded.includes(form) || formDecoded.includes(form)) return true;
+    }
+    for (const literal of literals) {
+      if (jsonDecoded.includes(literal)) return true;
     }
     if (jsonEscapes.size) {
       for (const candidate of new Set([value, decoded, formDecoded])) {
