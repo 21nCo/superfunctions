@@ -528,6 +528,50 @@ describe('AuthFn sign-up and social store', () => {
     expect(onOnboarding).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['resolves', 'rejects'] as const)('keeps sign-up locked when social onboarding %s after cancellation', async (outcome) => {
+    const { store, fetch, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const entered = deferred<void>();
+    const finish = deferred<void>();
+    onOnboarding.mockImplementationOnce(async () => {
+      await store.cancelSocialHandoff();
+      entered.resolve();
+      return finish.promise;
+    });
+
+    const complete = store.completeSocialHandoff(callback);
+    await entered.promise;
+    const duringOnboarding = get(store);
+    const requestsBeforeRetry = fetch.mock.calls.length;
+    store.selectProvider(null);
+    await store.submitPassword(credentials);
+    if (outcome === 'resolves') finish.resolve();
+    else finish.reject(new Error('test-onboarding-error'));
+    await complete;
+
+    expect(duringOnboarding).toMatchObject({ step: 'awaiting-handoff', pending: true });
+    expect(fetch).toHaveBeenCalledTimes(requestsBeforeRetry);
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
+    expect(get(store)).toMatchObject({
+      step: 'signed-up', pending: false, error: outcome === 'rejects' ? 'onboarding-failed' : null
+    });
+  });
+
+  it('uses the original callback URL when a pending subscriber clears its fragment', async () => {
+    const { store, onHandoff, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    const unsubscribe = store.subscribe(({ pending }) => {
+      if (pending) callback.hash = '';
+    });
+
+    await store.completeSocialHandoff(callback);
+    unsubscribe();
+
+    expect(onHandoff).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed', cleanUrl: returnTo }));
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
+    expect(get(store)).toMatchObject({ step: 'signed-up', pending: false });
+  });
+
   it('returns to password sign-up when a fresh store cannot hand off a second factor', async () => {
     const { onHandoff, onOnboarding, newStore, startSocial } = setup();
     const callback = await startSocial();

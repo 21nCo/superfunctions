@@ -150,7 +150,7 @@ export type AuthFnBrowserHandoffFailureReason =
   | 'provider-error'
   /** The server refused the code. Start the sign-in again. */
   | 'exchange-rejected'
-  /** The exchange did not complete (network failure or abort). Start the sign-in again. */
+  /** The caller aborted or the exchange failed to finish. Start the sign-in again. */
   | 'exchange-canceled'
   /** The store cannot claim atomically across windows (`atomic: false`); nothing was exchanged. */
   | 'store-not-atomic';
@@ -201,7 +201,8 @@ export interface AuthFnBrowserHandoff {
   begin(input: AuthFnBrowserHandoffBeginInput): Promise<AuthFnBrowserHandoffBeginResult>;
   /** Completes the handoff named by a callback URL (usually `location.href`). Never throws for callback or store content.
    * When an expected ID is supplied, a return naming another handoff is treated as `not-callback` before reading the store.
-   * An aborted signal allows the validated record to be retired and cancels completion.
+   * For a validated handoff, a caller abort retires the record and returns `exchange-canceled`
+   * without a transport error, including when the signal is already aborted before exchange.
    */
   complete(callbackUrl: string | URL, expectedHandoffId?: string, signal?: AbortSignal): Promise<AuthFnBrowserHandoffResult>;
   /**
@@ -638,6 +639,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       }
       if (twoFactor) {
         emit({ type: 'two-factor-required', handoffId });
+        if (signal?.aborted) {
+          return fail('exchange-canceled', { handoffId, cleanUrl });
+        }
         return {
           status: 'two-factor-required',
           handoffId,
@@ -733,6 +737,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
         return fail('exchange-rejected', { handoffId, cleanUrl });
       }
       emit({ type: 'completed', handoffId });
+      if (signal?.aborted) {
+        return fail('exchange-canceled', { handoffId, cleanUrl });
+      }
       return {
         status: 'completed',
         handoffId,

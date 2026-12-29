@@ -9,6 +9,7 @@ interface HandoffCompletion {
   controller: AbortController;
   returning: Promise<AuthFnBrowserHandoffResult>;
   handling?: Promise<void>;
+  onboarding?: boolean;
 }
 
 export type AuthFnSignUpError = 'invalid-email' | 'missing-password' | 'invalid-sign-up-details'
@@ -54,6 +55,7 @@ export interface AuthFnSignUpModel {
   /**
    * Retires the model's handoff and ignores late return results when the user cancels.
    * An app handoff callback already in progress can finish before a retry is enabled.
+   * Once onboarding begins, it owns the completed sign-up and cancellation has no effect.
    */
   cancelSocialHandoff(): Promise<void>;
   /** Can also run in a fresh model after navigation, using the app's persisted handoff store. */
@@ -205,6 +207,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
     async cancelSocialHandoff() {
       const attempt = starting;
       const completion = completing;
+      if (completion?.onboarding) return;
       if (!attempt && !completion && (state.pending || !handoffId)) return;
       starting = undefined;
       completing = undefined;
@@ -226,9 +229,10 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
       if (!social || pending || step === 'signed-up' || step === 'two-factor-required' || step === 'handoff-cancelled') return;
       const controller = new AbortController();
       const expectedHandoffId = handoffId;
+      const callback = typeof callbackUrl === 'string' ? callbackUrl : callbackUrl.href;
       const attempt: HandoffCompletion = {
         controller,
-        returning: Promise.resolve().then(() => social.handoff.complete(callbackUrl, expectedHandoffId, controller.signal))
+        returning: Promise.resolve().then(() => social.handoff.complete(callback, expectedHandoffId, controller.signal))
       };
       completing = attempt;
       publish({ pending: true, error: null });
@@ -260,6 +264,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
         }
         if (completing !== attempt) return;
         if (result.status === 'completed') {
+          attempt.onboarding = true;
           update = await onboard(result.session);
         } else if (result.status === 'two-factor-required') {
           update = { step: 'two-factor-required', provider: null };
