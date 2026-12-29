@@ -228,7 +228,7 @@ function releaseLabel({ url, version, tag, prerelease, noLatest, placeholder }) 
   return version === null ? "Not published" : `[${version}](${url})`;
 }
 
-export function resolvePackageSource(name, registry, { releases, publicPython, sharedManifests = [] }) {
+function findPackageSource(name, registry, { releases, publicPython, sharedManifests }) {
   if (registry === "npm") {
     const release = releases.find((entry) => entry.name === name);
     if (release) return { path: release.path, registered: true };
@@ -243,16 +243,27 @@ export function resolvePackageSource(name, registry, { releases, publicPython, s
   throw new Error(`Unknown package ${name} on ${registry}`);
 }
 
-function packageRenderer({ readManifest, fetchRegistry, ...sources }) {
+export async function readNpmManifest(path, root = repoRoot) {
+  return JSON.parse(await readFile(join(root, path, "package.json"), "utf8"));
+}
+
+export async function resolvePackageSource(name, registry, { readManifest, ...sources }) {
+  const source = findPackageSource(name, registry, sources);
+  if (registry !== "npm") return source;
+
+  const manifest = await readManifest(source.path);
+  if (manifest?.name !== name) throw new Error(`Package manifest does not match ${name}`);
+  return { ...source, manifest };
+}
+
+function packageRenderer({ fetchRegistry, ...sources }) {
   const lookups = new Map();
   return function facts(name, registry) {
     const key = packageKey(name, registry);
     if (!lookups.has(key)) lookups.set(key, (async () => {
-      const { path, registered } = resolvePackageSource(name, registry, sources);
+      const { manifest, registered } = await resolvePackageSource(name, registry, sources);
       let exports = [];
-      if (registry === "npm") {
-        const manifest = await readManifest(path);
-        if (manifest.name !== name) throw new Error(`Package manifest does not match ${name}`);
+      if (manifest) {
         exports = Object.entries(exportEntries(manifest.exports ?? manifest.main))
           .filter(([, target]) => literalTargets(target).length > 0)
           .map(([entry]) => entry === "." ? name : `${name}/${entry.slice(2)}`);
@@ -289,9 +300,14 @@ export function readPackagePage(path, text) {
   return { name, registry, frontmatter, body: page.content };
 }
 
-export async function renderDocsContent(content, { functions, sharedPackages = [], ...packages }) {
+export async function renderDocsContent(content, {
+  functions, sharedPackages = [], sharedManifests, root = repoRoot,
+  readManifest = (path) => readNpmManifest(path, root), ...packages
+}) {
   const visible = new Set(functions.map(({ slug }) => slug));
-  const publishedFacts = packageRenderer(packages);
+  const publishedFacts = packageRenderer({
+    ...packages, readManifest, sharedManifests: sharedManifests ?? await readSharedManifests(root),
+  });
   const rendered = await Promise.all(Object.entries(content).map(async ([path, text]) => {
     // A function's page, or everything in its folder.
     const primer = /^functions\/([^/]+)(?:\.mdx?$|\/)/.exec(path);
@@ -350,7 +366,7 @@ export async function buildDocsContent(directory, watchFile = () => {}) {
     readManifest: async (path) => {
       const manifest = join(path, "package.json");
       watchFile(join(repoRoot, manifest));
-      return JSON.parse(await read(manifest));
+      return readNpmManifest(path);
     },
   });
 }

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { checkPackageCoverage } from "./check-package-coverage.mjs";
-import { readSharedManifests, renderDocsContent } from "./content.mjs";
+import { renderDocsContent } from "./content.mjs";
 
 const packagePage = (name, registry) =>
-  `---\npackage: ${name}\nregistry: ${registry}\n---\n\n<!-- package-facts -->\n`;
+  `---\npackage: ${JSON.stringify(name)}\nregistry: ${registry}\n---\n\n<!-- package-facts -->\n`;
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "docs-package-coverage-"));
@@ -104,6 +104,41 @@ test("reports invalid pages without losing missing package pages or function row
   assert.deepEqual(result.missingFunctions, ["examplefn"]);
 });
 
+test("reports a malformed README status row alongside missing package pages", async (t) => {
+  const { root, write } = await fixture(t);
+  await Promise.all([
+    write("packages/no-page/package.json", '{"name":"test-no-page"}'),
+    write("README.md", "## Examples\n\n| Function | Status | Description |\n| --- | --- | --- |\n| ExampleFn | | An example function. |\n"),
+  ]);
+
+  const result = await checkPackageCoverage(root, { examplefn: { hosts: { live: "examplefn.example.com" } } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.invalidPages, [{ path: "README.md", message: "Invalid or duplicate README status row for ExampleFn" }]);
+  assert.deepEqual(result.missingPackages.map(({ name }) => name), ["test-no-page"]);
+  assert.deepEqual(result.missingFunctions, []);
+});
+
+test("does not credit a registered npm page with a missing or mismatched release manifest", async (t) => {
+  const { root, write } = await fixture(t);
+  const path = "packages/example.md";
+  await Promise.all([
+    write("packages/moved/package.json", '{"name":"@example/package"}'),
+    write(`docs/content/docs/${path}`, packagePage("@example/package", "npm")),
+  ]);
+
+  const missing = await checkPackageCoverage(root, {});
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.missingPackages.map(({ name }) => name), ["@example/package"]);
+  assert.equal(missing.invalidPages[0].path, path);
+  assert.match(missing.invalidPages[0].message, /ENOENT/);
+
+  await write("packages/example/package.json", '{"name":"test-other-package"}');
+  const mismatched = await checkPackageCoverage(root, {});
+  assert.equal(mismatched.ok, false);
+  assert.deepEqual(mismatched.missingPackages.map(({ name }) => name), ["test-other-package", "@example/package"]);
+  assert.deepEqual(mismatched.invalidPages, [{ path, message: "Package manifest does not match @example/package" }]);
+});
+
 test("counts and renders pages for shared manifests before public registration", async (t) => {
   const { root, write } = await fixture(t);
   await Promise.all([
@@ -125,8 +160,7 @@ test("counts and renders pages for shared manifests before public registration",
   assert.deepEqual(after, { ok: true, missingPackages: [], missingFunctions: [], invalidPages: [] });
 
   const rendered = await renderDocsContent(content, {
-    functions: [], releases: [], publicPython: new Set(), sharedManifests: await readSharedManifests(root),
-    readManifest: async (path) => JSON.parse(await readFile(join(root, path, "package.json"), "utf8")),
+    root, functions: [], releases: [], publicPython: new Set(),
     fetchRegistry: () => assert.fail("A package without public registration must not query a registry"),
   });
   assert.match(rendered["packages/npm.md"], /Status: Not published\n\n## Package exports\n\n- `test-unregistered-npm`/);
@@ -146,7 +180,7 @@ test("coverage and rendering reject package names without a registration or shar
     assert.equal(result.ok, false);
     assert.deepEqual(result.invalidPages, [{ path, message }]);
     await assert.rejects(renderDocsContent({ [path]: page }, {
-      functions: [], releases: [], publicPython: new Set(),
+      root, functions: [], releases: [], publicPython: new Set(),
     }), { message });
   }
 });
