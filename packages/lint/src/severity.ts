@@ -25,8 +25,10 @@ export function contains(directory: string, file: string): boolean {
   return !isAbsolute(path) && path !== '..' && !path.startsWith('../');
 }
 
-function directoryGlob(path: string): string {
-  return /[*?\[\]{}()!]/.test(path) ? path : `${path.replace(/\/+$/, '')}/**`;
+function directoryGlobs(path: string): string[] {
+  const directory = path.replace(/\/+$/, '');
+  if (directory.endsWith('/**') || directory === '**') return [directory];
+  return [path, `${directory}/**`];
 }
 
 function readConfig({ config, configPath, cwd }: ProjectScope): LintConfig {
@@ -90,7 +92,7 @@ export function createPolicy(project: LintProject, today: string) {
           if (scopePaths && !(await paths(scope.cwd, scopePaths)).has(file)) inScope = false;
         }
         const allow = config.allow && Object.hasOwn(config.allow, rule) ? config.allow[rule] : undefined;
-        const adapterPaths = fn === 'db' || fn === 'filefn' ? config.adapterDirs?.map(directoryGlob) : undefined;
+        const adapterPaths = fn === 'db' || fn === 'filefn' ? config.adapterDirs?.flatMap(directoryGlobs) : undefined;
         for (const patterns of [allow, adapterPaths]) {
           if (patterns && (await paths(scope.cwd, patterns)).has(file)) return 'off';
         }

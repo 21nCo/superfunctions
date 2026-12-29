@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
 import { satisfies, type LintProject } from './pack.js';
-import { contains } from './severity.js';
+import { contains, type createPolicy } from './severity.js';
 
 const PACKAGE = /^(?:@[\w~-][\w.~\-]*\/)?[\w~-][\w.~\-]*$/;
 const VERSION = /^v?(\d+\.\d+\.\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?$/;
@@ -15,6 +15,25 @@ export interface SupplyFinding {
   message: string;
   severity: LintSeverity;
   fn?: string;
+  severityResolved?: boolean;
+}
+
+type VersionFiles = Map<string, Set<string>>;
+const SEVERITY_ORDER: LintSeverity[] = ['off', 'info', 'warn', 'error'];
+
+function order(left: LintSeverity, right: LintSeverity) {
+  return SEVERITY_ORDER.indexOf(left) - SEVERITY_ORDER.indexOf(right);
+}
+
+async function strongestMismatch(versions: VersionFiles, severityAt: (file: string) => Promise<LintSeverity>) {
+  if (versions.size < 2) return undefined;
+  const representatives = [];
+  for (const files of versions.values()) {
+    const candidates = await Promise.all([...files].map(async file => ({ file, severity: await severityAt(file) })));
+    representatives.push(candidates.sort((a, b) => order(b.severity, a.severity))[0]);
+  }
+  // A mismatch is only as severe as the weaker of the two participating versions.
+  return representatives.sort((a, b) => order(b.severity, a.severity))[1];
 }
 
 interface Installed {
@@ -99,10 +118,10 @@ function comparePrerelease(left?: string, right?: string): number {
 }
 
 export async function checkSupply(project: LintProject, includeAdoptionNotes: boolean,
-  hasAdoptionDecision: (cwd: string, fn: string) => boolean): Promise<SupplyFinding[]> {
+  policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>): Promise<SupplyFinding[]> {
   const findings: SupplyFinding[] = [];
   const versions = new Map<string, {
-    fn: string; file: string; declared: Set<string>; installed: Set<string>;
+    fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
   if (project.localWorktreeLock) {
     findings.push({ rule: 'superfunctions/no-local-source', file: join(project.cwd, 'superfunctions.lock.json'),
@@ -111,6 +130,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   const installedByScope = new Map<string, Set<string>>();
   const lookups = new Map<string, ReturnType<typeof installedManifest>>();
   const searchPaths = new Map<string, string[]>();
+  const transitiveIdentities = new Map<string, Promise<string | undefined>>();
   function lookup(cwd: string, name: string) {
     const key = JSON.stringify([cwd, name]);
     let result = lookups.get(key);
@@ -123,23 +143,30 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     return result;
   }
 
-  function recordVersion(name: string, fn: string, file: string, declared?: string, installed?: string) {
+  function recordVersion(name: string, fn: string, file: string, kind: 'declared' | 'installed', version?: string) {
+    if (!version) return;
     let record = versions.get(name);
     if (!record) {
-      record = { fn, file, declared: new Set(), installed: new Set() };
+      record = { fn, declared: new Map(), installed: new Map() };
       versions.set(name, record);
     }
-    if (declared) record.declared.add(declared);
-    if (installed) record.installed.add(installed);
+    const files = record[kind].get(version) ?? new Set<string>();
+    files.add(file);
+    record[kind].set(version, files);
   }
 
-  const visited = new Set<string>();
-  const pending: { root: string; manifest: Installed; file: string }[] = [];
-  function visit(installed: NonNullable<Awaited<ReturnType<typeof lookup>>>, file: string) {
-    if (visited.has(installed.root)) return;
-    visited.add(installed.root);
-    pending.push({ ...installed, file });
+  const visited = new Map<string, Set<string>>();
+  const pending: { root: string; manifest: Installed; name: string; cwd: string }[] = [];
+  function visit(installed: NonNullable<Awaited<ReturnType<typeof lookup>>>, name: string, cwd: string) {
+    const scopes = visited.get(installed.root) ?? new Set<string>();
+    if (scopes.has(cwd)) return;
+    scopes.add(cwd);
+    visited.set(installed.root, scopes);
+    const installedName = installed.manifest.name;
+    pending.push({ ...installed, name: typeof installedName === 'string' ? installedName : name, cwd });
   }
+  const mixedRule = 'superfunctions/mixed-versions';
+  const scopes = [...project.scopes].sort((a, b) => b.cwd.length - a.cwd.length);
   for (const scope of project.scopes) {
     const { cwd, dependencies } = scope;
     const file = join(cwd, 'package.json');
@@ -152,7 +179,8 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       const source = resolvedSource(dependency);
       const { name, section } = dependency;
       const installed = await lookup(cwd, name);
-      if (installed) visit(installed, file);
+      const target = source.kind === 'alias' ? source.packageName : name;
+      if (installed) visit(installed, target, cwd);
       const { adoption: identities } = await inferAdoption({ cwd, dependencies: [{ ...dependency, source }] });
       const fn = Object.keys(identities)[0];
       if (!fn) continue;
@@ -163,46 +191,50 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
           match: `${section}: ${name}@${spec}`, message: `Use an npm release for ${name} instead of ${spec}.` });
       }
 
-      const target = source.kind === 'alias' ? source.packageName : name;
       const declaredVersion = 'range' in source ? exactVersion(source.range) : undefined;
-      recordVersion(target, fn, file, declaredVersion, exactVersion(installed?.manifest.version));
-
-      if (installed && target.startsWith('@authfn/')) {
-        const range = installed.manifest.peerDependencies?.authfn ?? installed.manifest.dependencies?.authfn;
-        if (typeof range !== 'string') continue;
-        const declaredCore = project.scopes.filter(parent => contains(parent.cwd, cwd))
-          .sort((a, b) => b.cwd.length - a.cwd.length)
-          .flatMap(parent => parent.dependencies).find(dependency => dependency.name === 'authfn');
-        const coreSource = declaredCore && resolvedSource(declaredCore);
-        const core = exactVersion((await lookup(installed.root, 'authfn'))?.manifest.version)
-          ?? (coreSource && 'range' in coreSource ? exactVersion(coreSource.range) : undefined);
-        if (core && incompatible(core, range)) {
-          findings.push({ rule: 'superfunctions/mixed-versions', file, fn, severity: 'error', match: `${target}@${range} vs authfn@${core}`,
-            message: `${target} requires authfn ${range}, but this scope resolves authfn ${core}.` });
-        }
-      }
+      recordVersion(target, fn, file, 'declared', declaredVersion);
+      recordVersion(target, fn, file, 'installed', exactVersion(installed?.manifest.version));
     }
   }
 
   for (let index = 0; index < pending.length; index++) {
-    const { root, manifest, file } = pending[index];
+    const { root, manifest, name: packageName, cwd } = pending[index];
+    const file = join(cwd, 'package.json');
+    const range = manifest.peerDependencies?.authfn ?? manifest.dependencies?.authfn;
+    if (packageName.startsWith('@authfn/') && typeof range === 'string') {
+      const declaredCore = scopes.filter(parent => contains(parent.cwd, cwd))
+        .flatMap(parent => parent.dependencies).find(dependency => dependency.name === 'authfn');
+      const coreSource = declaredCore && resolvedSource(declaredCore);
+      const core = exactVersion((await lookup(root, 'authfn'))?.manifest.version)
+        ?? (coreSource && 'range' in coreSource ? exactVersion(coreSource.range) : undefined);
+      if (core && incompatible(core, range)) {
+        findings.push({ rule: mixedRule, file, fn: 'authfn', severity: 'error', match: `${packageName}@${range} vs authfn@${core}`,
+          message: `${packageName} requires authfn ${range}, but this scope resolves authfn ${core}.` });
+      }
+    }
     const edges = { ...manifest.peerDependencies, ...manifest.dependencies, ...manifest.optionalDependencies };
     for (const [name, spec] of Object.entries(edges)) {
       if (typeof spec !== 'string') continue;
       const installed = await lookup(root, name);
       if (!installed) continue;
-      visit(installed, file);
       const source = classifySpec(spec);
-      const target = installed.manifest.name ?? (source.kind === 'alias' ? source.packageName : name);
+      const target = source.kind === 'alias' ? source.packageName : name;
+      visit(installed, target, cwd);
       const version = exactVersion(installed.manifest.version);
-      if (!version || typeof target !== 'string') continue;
-      const { adoption } = await inferAdoption({ cwd: root, dependencies: [{ name, section: 'dependencies', source }] });
-      const fn = Object.keys(adoption)[0];
-      if (fn) recordVersion(target, fn, file, undefined, version);
+      if (!version) continue;
+      const key = JSON.stringify([root, name]);
+      let identity = transitiveIdentities.get(key);
+      if (!identity) {
+        identity = inferAdoption({ cwd: root, dependencies: [{ name, section: 'dependencies', source }] })
+          .then(({ adoption }) => Object.keys(adoption)[0]);
+        transitiveIdentities.set(key, identity);
+      }
+      const fn = await identity;
+      const installedName = installed.manifest.name;
+      if (fn) recordVersion(typeof installedName === 'string' ? installedName : target, fn, file, 'installed', version);
     }
   }
 
-  const scopes = [...project.scopes].sort((a, b) => b.cwd.length - a.cwd.length);
   const ownerOf = (path: string) => scopes.find(({ cwd }) => contains(cwd, path));
   for (const { cwd, configPath, adoption, config } of project.scopes) {
     const file = join(cwd, 'package.json');
@@ -219,7 +251,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       }
     }
     for (const [fn, { sources }] of Object.entries(adoption)) {
-      if (includeAdoptionNotes && sources.length === 1 && sources[0] === 'dependency' && !hasAdoptionDecision(cwd, fn)) {
+      if (includeAdoptionNotes && sources.length === 1 && sources[0] === 'dependency' && !policy.hasAdoptionDecision(cwd, fn)) {
         findings.push({ rule: 'superfunctions/adopted-by-dependency-only', file, match: fn, fn, severity: 'info',
           message: `Confirm ${fn} in lint.adopt or lint.decline. Adoption currently comes only from a dependency field or package name.` });
       }
@@ -236,13 +268,16 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     }
   }
 
-  for (const [name, { fn, file, declared, installed }] of versions) {
+  for (const [name, { fn, declared, installed }] of versions) {
     // A stale installation of a single declared version is a different
     // problem from a repository using two versions of the same package.
-    const mixed = new Set([...(declared.size > 1 ? declared : []), ...(installed.size > 1 ? installed : [])]);
-    if (!mixed.size) continue;
+    const severityAt = async (file: string) => (await policy.forFile(file)(mixedRule, fn, 'error')) ?? 'error';
+    const contributors = await Promise.all([strongestMismatch(declared, severityAt), strongestMismatch(installed, severityAt)]);
+    const match = contributors.filter(candidate => candidate !== undefined).sort((a, b) => order(b.severity, a.severity))[0];
+    if (!match) continue;
+    const mixed = new Set([...(declared.size > 1 ? declared.keys() : []), ...(installed.size > 1 ? installed.keys() : [])]);
     const list = [...mixed].sort().join(', ');
-    findings.push({ rule: 'superfunctions/mixed-versions', file, fn, severity: 'error', match: `${name}: ${list}`,
+    findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
   return findings;

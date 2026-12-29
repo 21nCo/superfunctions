@@ -89,9 +89,9 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
   const root = await realpath(project.cwd);
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
-  for (const { rule, file, fn, severity, message, match } of await checkSupply(project, notes, policy.hasAdoptionDecision)) {
+  for (const { rule, file, fn, severity, message, match, severityResolved } of await checkSupply(project, notes, policy)) {
     const path = relativePath(project.cwd, file);
-    const configured = await policy.forFile(file)(rule, fn, severity);
+    const configured = severityResolved ? severity : await policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
     findings.set(key, { rule, pack: 'superfunctions', file: path, line: 1, column: 1, match, message,
       fingerprint: fingerprint(rule, path, match), severity: configured, ...(fn && { fn }),

@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject, type LintConfig } from '@superfunctions/project';
+import { loadSource } from '@superfunctions/project/source';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { readDirectives } from '../directives.js';
+import { readFile } from '../facets.js';
 import { formatJson, formatText, LintConfigurationError, runLint, type Pack } from '../index.js';
 import { createPolicy } from '../severity.js';
 
@@ -106,23 +109,27 @@ it('applies paths and severity overrides in nested configs relative to their own
 it('honours adapter directories and active exceptions while expired exceptions warn and leave the rule active', async () => {
   await write({
     'superfunctions.config.json': { adapter: { type: 'drizzle' }, lint: {
-      adapterDirs: ['src/adapters', 'src/other-adapters/**'],
+      adapterDirs: ['src/adapters', 'src/other-adapters/**', 'src/(internal)/adapters', 'src/*/database'],
       exceptions: [
         { rule: 'db/old-call', paths: ['src/expired.ts'], issue: 'SFNS-101', expires: '2000-01-01' },
         { rule: 'db/old-call', paths: ['src/active.ts'], issue: 'SFNS-102', expires: '2999-01-01' },
       ],
     } },
+    'src/(internal)/adapters/query.ts': 'oldCall();',
     'src/adapters/query.ts': 'oldCall();',
     'src/other-adapters/query.ts': 'oldCall();',
     'src/expired.ts': 'oldCall();',
     'src/active.ts': 'oldCall();',
+    'src/team/database/query.ts': 'oldCall();',
   });
   const findings = await lint(pack('db'), pack('mcpfn'));
   expect(findings.filter(({ pack }) => pack !== 'mcpfn').map(({ file, rule, severity }) => [file, rule, severity])).toEqual([
+    ['src/(internal)/adapters/query.ts', 'db/old-call', 'off'],
     ['src/active.ts', 'db/old-call', 'off'],
     ['src/adapters/query.ts', 'db/old-call', 'off'],
     ['src/expired.ts', 'db/old-call', 'error'],
     ['src/other-adapters/query.ts', 'db/old-call', 'off'],
+    ['src/team/database/query.ts', 'db/old-call', 'off'],
     ['superfunctions.config.json', 'superfunctions/stale-exception', 'warn'],
   ]);
   expect(findings.find(({ pack, file }) => pack === 'mcpfn' && file === 'src/adapters/query.ts')?.severity).toBe('info');
@@ -209,6 +216,21 @@ it('finds distinct installed workspace copies even when the declared ranges are 
   expect(findings).toEqual([expect.objectContaining({ fn: 'mcpfn', match: '@mcpfn/core: 0.0.5, 0.0.7' })]);
 });
 
+it('keeps a mixed-version error when an earlier contributor declines the function', async () => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'apps/first/superfunctions.config.json': { lint: { decline: { mcpfn: { reason: 'Local experiment' } } } },
+    ...Object.fromEntries(['first', 'second', 'third'].flatMap(app => [
+      [`apps/${app}/package.json`, { dependencies: { '@mcpfn/core': '^0.0' } }],
+      [`apps/${app}/node_modules/@mcpfn/core/package.json`, { version: app === 'third' ? '0.0.7' : '0.0.5' }],
+    ])),
+  });
+  const mixed = async () => (await lint()).filter(({ rule }) => rule === 'superfunctions/mixed-versions');
+  expect(await mixed()).toEqual([expect.objectContaining({ fn: 'mcpfn', severity: 'error' })]);
+  await rm(join(cwd, 'apps/second/node_modules/@mcpfn/core/package.json'));
+  expect(await mixed()).toEqual([expect.objectContaining({ fn: 'mcpfn', severity: 'off' })]);
+});
+
 it('recognizes an implicit function pack ID and keeps informational notes optional for generic packs', async () => {
   await write({
     'package.json': { dependencies: { authfn: '^0.13.0' } },
@@ -248,6 +270,18 @@ it('walks installed dependency edges to find a nested copy behind a generic depe
     'node_modules/test-wrapper/node_modules/@mcpfn/core/package.json': { version: '0.0.5' },
   });
   expect(await lint()).toContainEqual(expect.objectContaining({ rule: 'superfunctions/mixed-versions', match: '@mcpfn/core: 0.0.5, 0.0.7' }));
+});
+
+it('checks the core version resolved by a transitive AuthFn plugin', async () => {
+  await write({
+    'package.json': { dependencies: { authfn: '*', 'test-wrapper': '*' } },
+    'node_modules/authfn/package.json': { version: '0.13.2' },
+    'node_modules/test-wrapper/package.json': { dependencies: { '@authfn/password': '*' } },
+    'node_modules/test-wrapper/node_modules/@authfn/password/package.json': { peerDependencies: { authfn: '^0.12.0' } },
+  });
+  expect(await lint()).toContainEqual(expect.objectContaining({
+    rule: 'superfunctions/mixed-versions', match: '@authfn/password@^0.12.0 vs authfn@0.13.2', severity: 'error',
+  }));
 });
 
 it('applies adoption scope and decline to function supply findings', async () => {
@@ -319,6 +353,17 @@ it('ignores directive text rendered as JSX and accepts a JSX expression comment'
   const directive = 'sfs-lint-disable-next-line authfn/old-call -- SFNS-101';
   await write({ 'src/index.tsx': `const element = <div>\n// ${directive}\n{oldCall()}\n{/* ${directive} */}\n{oldCall()}\n</div>;` });
   expect((await lint(pack('authfn'))).map(({ line, severity }) => [line, severity])).toEqual([[3, 'info'], [5, 'off']]);
+});
+
+it('keeps ambiguous JSX directives inactive without TypeScript and tolerates parser depth limits', async () => {
+  const source = '// sfs-lint-disable-next-line authfn/old-call -- SFNS-101\noldCall();';
+  const jsx = readFile('index.tsx', `const x = <div>\n${source}\n</div>;`, {});
+  expect(readDirectives(jsx).disabled.size).toBe(0);
+  const loaded = await loadSource();
+  if (loaded.status !== 'loaded') throw new Error('TypeScript is required for the parser fallback test');
+  const parser = { ...loaded.source, parseSourceFile() { throw new RangeError('test parser depth'); } };
+  const script = readFile('index.js', source, {});
+  expect(readDirectives(script, parser).disabled.get(2)?.has('authfn/old-call')).toBe(true);
 });
 
 it('can format zero severity counts while retaining the generic empty output by default', () => {

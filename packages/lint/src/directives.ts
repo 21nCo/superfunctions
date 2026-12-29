@@ -1,7 +1,7 @@
 import type { SourceModule } from '@superfunctions/project/source';
 import type { Node } from 'typescript';
 import type { LintFile } from './facets.js';
-import type { Range } from './lexer.js';
+import { lex, type Range } from './lexer.js';
 
 const DISABLE = /^sfs-lint-disable-next-line(?=\s|$)/;
 const WITH_ISSUE = /^\s+(\S+)\s+--\s+[A-Z][A-Z0-9]+-\d+$/;
@@ -17,6 +17,16 @@ function jsxText(source: string, typescript: SourceModule): Range[] {
   return ranges;
 }
 
+function directiveTextRanges(source: string, typescript?: SourceModule): Range[] {
+  if (typescript) try {
+    return jsxText(source, typescript);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
+  // In lexer-only mode, err on the side of reporting findings if the source could contain JSX.
+  return /<\s*(?:[\p{ID_Start}$_]|>)/u.test(lex(source, 'script').code) ? [[0, source.length]] : [];
+}
+
 export function readDirectives({ path, source, comments }: LintFile & { comments: Range[] }, typescript?: SourceModule) {
   const disabled = new Map<number, Set<string>>();
   const invalid: { index: number; match: string }[] = [];
@@ -30,8 +40,8 @@ export function readDirectives({ path, source, comments }: LintFile & { comments
     const end = length === 4 ? 3 : raw.startsWith('/*') ? 2 : 0;
     const body = raw.slice(length, raw.length - end).trim().replace(/^(?:\*\s+)*/, '');
     if (!DISABLE.test(body)) continue;
-    if (typescript && /\.(?:[cm]?js|[jt]sx)$/.test(path)) {
-      jsx ??= jsxText(source, typescript);
+    if (/\.(?:[cm]?js|[jt]sx)$/.test(path)) {
+      jsx ??= directiveTextRanges(source, typescript);
       if (jsx.some(([begin, end]) => from >= begin && from < end)) continue;
     }
     const key = WITH_ISSUE.exec(body.slice('sfs-lint-disable-next-line'.length))?.[1];
