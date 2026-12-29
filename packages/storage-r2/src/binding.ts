@@ -147,29 +147,35 @@ async function sendStream<T>(
   const stream = bytes === 0 ? undefined : Fixed ? new Fixed(bytes) : new TransformStream<Uint8Array, Uint8Array>();
   const writer = stream?.writable.getWriter();
   const reader = body.getReader();
+  let transferFailed = false;
 
   async function transfer(): Promise<void> {
     let remaining = bytes;
     let lastByte: number | undefined;
-    for (;;) {
-      const { done, value: chunk } = await reader.read();
-      if (done) break;
-      if (!(chunk instanceof Uint8Array) || chunk.byteLength > remaining) {
-        throw createStorageError('Invalid upload chunk or length', 'STORAGE_UPLOAD_INVALID');
+    try {
+      for (;;) {
+        const { done, value: chunk } = await reader.read();
+        if (done) break;
+        if (!(chunk instanceof Uint8Array) || chunk.byteLength > remaining) {
+          throw createStorageError('Invalid upload chunk or length', 'STORAGE_UPLOAD_INVALID');
+        }
+        if (chunk.byteLength === 0) continue;
+        remaining -= chunk.byteLength;
+        if (remaining > 0) {
+          await writer?.write(chunk);
+        } else {
+          const lastIndex = chunk.byteLength - 1;
+          lastByte = chunk[lastIndex];
+          if (lastIndex > 0) await writer?.write(chunk.subarray(0, lastIndex));
+        }
       }
-      if (chunk.byteLength === 0) continue;
-      remaining -= chunk.byteLength;
-      if (remaining > 0) {
-        await writer?.write(chunk);
-      } else {
-        const lastIndex = chunk.byteLength - 1;
-        lastByte = chunk[lastIndex];
-        if (lastIndex > 0) await writer?.write(chunk.subarray(0, lastIndex));
-      }
+      if (remaining) throw createStorageError('Incomplete upload body', 'STORAGE_UPLOAD_INVALID');
+      if (lastByte !== undefined) await writer?.write(Uint8Array.of(lastByte));
+      await writer?.close();
+    } catch (error) {
+      transferFailed = true;
+      throw error;
     }
-    if (remaining) throw createStorageError('Incomplete upload body', 'STORAGE_UPLOAD_INVALID');
-    if (lastByte !== undefined) await writer?.write(Uint8Array.of(lastByte));
-    await writer?.close();
   }
 
   try {
@@ -183,9 +189,10 @@ async function sendStream<T>(
   } catch (error) {
     // Choose the caller's error before waking the other side of the transfer.
     void reader.cancel(error).catch(() => {});
-    if (stream && !stream.readable.locked) {
+    if (!transferFailed && stream && !stream.readable.locked) {
       void stream.readable.cancel(error).catch(() => {});
     } else {
+      // A late reader must see a transfer error instead of a clean end of stream.
       void writer?.abort(error).catch(() => {});
     }
     throw error;

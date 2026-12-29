@@ -206,6 +206,38 @@ describe('Workers R2 bucket', () => {
     });
   });
 
+  it('errors the upload body when the binding starts reading after the source fails', async () => {
+    const sourceError = new Error('test source failed before the binding read');
+    let beginReading!: () => void;
+    const ready = new Promise<void>((resolve) => { beginReading = resolve; });
+    let reading: Promise<unknown> | undefined;
+    const storage = createR2StorageAdapter({
+      checkedWrites: true,
+      binding: {
+        ...binding,
+        put(_key, body) {
+          reading = ready.then(async () => {
+            if (body instanceof Uint8Array) throw new Error('expected streaming write');
+            const reader = body.getReader();
+            try {
+              return await reader.read();
+            } finally {
+              reader.releaseLock();
+            }
+          });
+          return reading.then(() => null);
+        },
+      },
+    });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(sourceError); },
+    });
+    await expect(storage.putObject!({ key, body, bytes: 5 })).rejects.toBe(sourceError);
+    const downstream = expect(reading).rejects.toBe(sourceError);
+    beginReading();
+    await downstream;
+  });
+
   it.each([0, 1.5, 10_001])('refuses part number %s', async (number) => {
     await expect(multipart().putPart(key, 'test-upload', number, stream('a'), 1))
       .rejects.toMatchObject({ code: 'STORAGE_MULTIPART_INVALID' });
