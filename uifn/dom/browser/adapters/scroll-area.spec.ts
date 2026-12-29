@@ -193,6 +193,27 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect(vertical).toHaveCSS('pointer-events', 'none');
     await unmountAdapterScenario(page);
   });
+
+  test(`${framework} ScrollArea restores the native bar when a track or thumb is transparent`, async ({ page, browserName, headless }) => {
+    const { viewport, bar } = await mountStyled(page, framework);
+    const root = page.locator('[data-part="root"]');
+    const width = browserName === 'firefox' && headless ? '--test-scrollbar-width' : 'scrollbar-width';
+    await addComponentStyles(page, width);
+    await page.addStyleTag({ content: '[data-part="content"] { width: 100%; }' });
+    await expect(bar('horizontal')).toHaveCount(0);
+    await expect(viewport).toHaveCSS(width, 'none');
+
+    const vertical = root.locator('[data-part="scrollbar"][data-orientation="vertical"]');
+    for (const part of [vertical, vertical.locator('[data-part="thumb"]')]) {
+      await part.evaluate((node) => { node.style.opacity = '0'; });
+      await expect(root).toHaveAttribute(FALLBACK, '');
+      await expect(viewport).toHaveCSS(width, 'thin');
+      await part.evaluate((node) => { node.style.opacity = '0.5'; });
+      await expect(root).not.toHaveAttribute(FALLBACK, '');
+      await expect(viewport).toHaveCSS(width, 'none');
+    }
+    await unmountAdapterScenario(page);
+  });
 }
 
 test.describe('ScrollArea with space-taking native scrollbars', () => {

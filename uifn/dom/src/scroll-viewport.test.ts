@@ -220,6 +220,21 @@ describe('scroll viewport binding', () => {
     expect(controller.getState().horizontal.thumbPositionPercent).toBe(100);
   });
 
+  it.each([
+    { dir: 'ltr', direction: 'rtl', sign: -1 },
+    { dir: 'rtl', direction: 'ltr', sign: 1 },
+  ] as const)('follows and moves a $direction viewport with explicit $dir controls', ({ dir, direction, sign }) => {
+    const { controller, viewport, scroll } = mount({ dir }, { overflowX: 'auto', overflowY: 'auto', direction });
+
+    scroll({ scrollLeft: sign * 150 });
+    expect(controller.getState()).toMatchObject({
+      dir, status: 'scrolling', horizontal: { thumbPositionPercent: 25 },
+    });
+    controller.actions.dragHorizontalThumb(50);
+    expect(viewport.scrollLeft).toBe(sign * 300);
+    expect(controller.getState().horizontal.thumbPositionPercent).toBe(50);
+  });
+
   it('reads the position again after the direction changes', () => {
     const { controller, viewport, scroll, paint } = mount({ dir: 'ltr' });
     scroll({ scrollLeft: 300 });

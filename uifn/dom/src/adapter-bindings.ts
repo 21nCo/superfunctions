@@ -465,7 +465,11 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       try { update(); } finally { reading = false; }
     };
 
-    const measure = (initial = false): void => {
+    // The controller owns thumb direction. Only the viewport's CSS direction determines the sign of scrollLeft.
+    const readScrollLeft = (direction: string): number =>
+      Math.max(0, direction === 'rtl' ? -viewport.scrollLeft : viewport.scrollLeft);
+    let viewportDirection: string | undefined;
+    const measure = (): string => {
       const { direction, overflowX, overflowY } = window.getComputedStyle(viewport);
       const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
       const { clientHeight, clientWidth } = viewport;
@@ -476,9 +480,12 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         scrollHeight: scrolls(overflowY) ? viewport.scrollHeight : clientHeight,
         scrollWidth: scrolls(overflowX) ? viewport.scrollWidth : clientWidth,
       };
-      const known = state();
-      if (!initial && direction === known.dir && (Object.keys(metrics) as Array<keyof typeof metrics>).every((key) => metrics[key] === known.viewport[key])) return;
-      report(() => actions.setViewportMetrics({ ...metrics, direction, scrollTop: viewport.scrollTop, scrollLeft: viewport.scrollLeft }));
+      const known = state().viewport;
+      if (direction !== viewportDirection || (Object.keys(metrics) as Array<keyof typeof metrics>).some((key) => metrics[key] !== known[key])) {
+        viewportDirection = direction;
+        report(() => actions.setViewportMetrics({ ...metrics, direction, scrollTop: viewport.scrollTop, scrollLeft: readScrollLeft(direction) }));
+      }
+      return direction;
     };
 
     let cancelIdle = (): void => undefined;
@@ -490,12 +497,11 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       }, state().scrollHideDelay);
     };
     const follow = (): void => {
-      measure();
-      const { dir, viewport: known } = state();
-      const left = dir === 'rtl' ? Math.abs(viewport.scrollLeft) : viewport.scrollLeft;
+      const left = readScrollLeft(measure());
+      const known = state().viewport;
       // The browser rounds a position the controller set, so its echo can be off by less than a pixel.
       if (Math.abs(viewport.scrollTop - known.scrollTop) >= 1 || Math.abs(left - known.scrollLeft) >= 1) {
-        report(() => actions.onViewportScroll({ top: viewport.scrollTop, left: viewport.scrollLeft }));
+        report(() => actions.onViewportScroll({ top: viewport.scrollTop, left }));
       }
       settle();
     };
@@ -503,8 +509,8 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     const rendered = (element: Element): boolean => {
       if (element.matches('[hidden], [data-uifn-unstyled="true"]')) return false;
       const { width, height } = element.getBoundingClientRect();
-      const { visibility, pointerEvents } = window.getComputedStyle(element);
-      return width > 0 && height > 0 && visibility === 'visible' && pointerEvents !== 'none';
+      const { opacity, visibility, pointerEvents } = window.getComputedStyle(element);
+      return width > 0 && height > 0 && opacity !== '0' && visibility === 'visible' && pointerEvents !== 'none';
     };
     let lastGutterFit: string | undefined;
     const syncFallback = (allowGutterFit = false): void => {
@@ -547,7 +553,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
               clientHeight: vertical ? metrics.clientHeight : clientHeight,
               direction: css.direction,
               scrollTop: viewport.scrollTop,
-              scrollLeft: viewport.scrollLeft,
+              scrollLeft: readScrollLeft(css.direction),
             }));
             root.toggleAttribute(NATIVE_SCROLLBARS, false);
             return;
@@ -576,7 +582,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     };
 
     // A replacement viewport owns its initial offset, even when its dimensions match the old viewport.
-    measure(true);
+    measure();
     resizeTree(root, 'observe');
     measureSoon();
     let { dir, viewport: { scrollTop, scrollLeft } } = state();
@@ -584,10 +590,13 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       const next = state();
       const target: ScrollToOptions = { behavior: 'instant' };
       if (next.viewport.scrollTop !== scrollTop) target.top = next.viewport.scrollTop;
-      if (next.viewport.scrollLeft !== scrollLeft) target.left = next.dir === 'rtl' ? -next.viewport.scrollLeft : next.viewport.scrollLeft;
+      const movedHorizontally = next.viewport.scrollLeft !== scrollLeft;
       if (next.dir !== dir) measureSoon();
       ({ dir, viewport: { scrollTop, scrollLeft } } = next);
       if (reading) return;
+      if (movedHorizontally) {
+        target.left = window.getComputedStyle(viewport).direction === 'rtl' ? -scrollLeft : scrollLeft;
+      }
       if (target.top !== undefined || target.left !== undefined) viewport.scrollTo(target);
       settle();
     }, { emitInitial: false });
