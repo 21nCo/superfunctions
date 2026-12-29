@@ -157,6 +157,10 @@ test.describe('ScrollArea with space-taking native scrollbars', () => {
       expect(await viewport.evaluate((node) => node.offsetWidth - node.clientWidth)).toBeGreaterThan(0);
 
       await page.addStyleTag({ content: '[data-part="content"] { width: 220px; }' });
+      // The themed padding really does make 220px of content too wide for the border-box viewport.
+      expect(await viewport.evaluate((node) => node.scrollWidth)).toBeGreaterThan(220);
+      await expect(viewport).toHaveCSS('scrollbar-width', 'thin');
+      await page.addStyleTag({ content: '[data-part="viewport"] { padding: 0; }' });
       await expect(viewport).toHaveCSS('scrollbar-width', 'none');
       await expect(thumb('vertical')).toBeVisible();
       expect(await viewport.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
