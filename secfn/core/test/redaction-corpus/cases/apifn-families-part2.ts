@@ -442,10 +442,10 @@ function rounds18To20(): RedactionCase[] {
   const snapNormal = snapCombos.filter((c) => c.pert !== "throws");
   const snapThrows = snapCombos.filter((c) => c.pert === "throws");
   const makeSnapExchanges = (list: typeof snapCombos, withEcho: boolean): Exchange[] => list.map(({ shape, pert, carrier }) => {
-    const build = () => carrier === "list"
+    const body = carrier === "list"
       ? { list: [buildSnap(shape, pert, snapV)], note: "safe sibling" }
       : { item: buildSnap(shape, pert, snapV), note: "safe sibling" };
-    const body = build();
+    const build = () => ({ item: buildSnap(shape, pert, snapV), note: "safe sibling" });
     const side = carrier === "request" ? "request" : "response";
     return {
       ...(carrier === "request" ? { request: { url: `${H}/t`, headers: JSON_TYPE, body } } : { response: { headers: JSON_TYPE, body } }),
@@ -696,10 +696,8 @@ function api71AndRound23(): RedactionCase[] {
     ...(r.reg ? { maskedSegment: r.reg } : {}),
     ...extra,
   });
-  const rowAbsent = (r: (typeof refs71)[number], i: (typeof infos)[number], exemptWritten = false): string[] => {
-    const exempt = exemptWritten ? new Set(i.info.split(":").filter(Boolean)) : new Set<string>();
-    return [...i.parts.filter((part) => !exempt.has(part)), "x1", ...(r.reg ? [r.reg] : [])];
-  };
+  const rowAbsent = (r: (typeof refs71)[number], i: (typeof infos)[number]): string[] =>
+    [...i.parts, "x1", ...(r.reg ? [r.reg] : [])];
 
   return [
     row(2865, "api71-userinfo-url", "API-71 inherited userinfo: absolute and scheme-relative redactUrl rows", "apifn.redactUrl",
@@ -714,9 +712,9 @@ function api71AndRound23(): RedactionCase[] {
         scrubUrl: { ref: r.ref, base: baseOf(i.info) },
       })), [{ text: "x1", exact: true }, echoed71],
       { register: [echoed71], safe: ["ok=1"], options: { shown: all(uinfoPassCollect, "scrubbedUrl"), targetCheck: uinfoPassCollect.map(({ r, i }) => targetOf(r, { absent: rowAbsent(r, i) })), absent: ["test-user", "test-base-pass", echoed71] } }),
-    row(2868, "api71-userinfo-todo-url", "API-71 inherited userinfo: relative redactUrl rows (API-71 known gap: dev emits written base userinfo; decoded userinfo and target checks hold)", "apifn.redactUrl",
+    row(2868, "api71-userinfo-todo-url", "API-71 inherited userinfo: dev redactUrl masks written and decoded base userinfo in the pinned relative URL todo rows", "apifn.redactUrl",
       uinfoTodoUrl.map(({ r }) => r.ref), [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoTodoUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoTodoUrl.map(({ r, i }) => targetOf(r, { absent: rowAbsent(r, i, true) })) } }),
+      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoTodoUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoTodoUrl.map(({ r, i }) => targetOf(r, { absent: rowAbsent(r, i) })), absent: infos.flatMap((i) => i.parts) } }),
     row(2868, "api71-userinfo-todo-collect", "API-71 inherited userinfo: percent-encoded collectResponse (API-71 known gap: dev drops host after scrub; userinfo and path checks hold)", "apifn.collectThenScrub",
       uinfoTodoCollect.map(({ r, i }): Exchange => ({
         response: { url: baseOf(i.info), headers: { location: r.ref } },

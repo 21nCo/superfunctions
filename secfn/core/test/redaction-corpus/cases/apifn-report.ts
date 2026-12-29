@@ -226,11 +226,14 @@ function splitReportCases(): RedactionCase[] {
     return losses.flatMap((mk) => metas.map((meta): Exchange => ({ ...mk(), reportMeta: meta, siblingError: echoOf(r7V) })));
   };
 
+  const resultList = (v: string, field: "warnings" | "attempts" | "assertions", list: unknown): Exchange => ({
+    results: [{ ...request(GET), [field]: list }, { ...request(GET), error: echoOf(v) }],
+  });
   const untrustedLenPositions = (v: string, list: unknown): Exchange[] => [
     { reportMeta: { collection: `c ${v}` }, results: list },
-    { ...request(GET), diagnostics: [list], siblingError: echoOf(v) },
-    { ...request(GET), diagnostics: [list], siblingError: echoOf(v) },
-    { ...request(GET), diagnostics: [list], siblingError: echoOf(v) },
+    resultList(v, "warnings", list),
+    resultList(v, "attempts", list),
+    resultList(v, "assertions", list),
     { ...request(GET), response: { headers: {}, body: "", redirects: list }, siblingError: echoOf(v) },
     { request: { url: GET, headers: list }, siblingError: echoOf(v) },
   ];
@@ -243,9 +246,9 @@ function splitReportCases(): RedactionCase[] {
   const badLengths: unknown[] = [-1, 0.5, 1.5, "1", "0", Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32];
   const buildInvalidRangeLengths = (): Exchange[] => badLengths.flatMap((len): Exchange[] => [
     { reportMeta: { collection: echoOf(r8V) }, results: sized([request(GET), withAuth(r8V)], len) },
-    { ...request(GET), diagnostics: [sized(["w", echoOf(r8V)], len)], siblingError: echoOf(r8V) },
-    { ...request(GET), diagnostics: [sized([{ attempt: 1 }, { attempt: 2, error: echoOf(r8V) }], len)], siblingError: echoOf(r8V) },
-    { ...request(GET), diagnostics: [sized([{ passed: true }, { passed: false, expected: { [ACCESS]: r8V } }], len)], siblingError: echoOf(r8V) },
+    resultList(r8V, "warnings", sized(["w", echoOf(r8V)], len)),
+    resultList(r8V, "attempts", sized([{ attempt: 1 }, { attempt: 2, error: echoOf(r8V) }], len)),
+    resultList(r8V, "assertions", sized([{ passed: true }, { passed: false, expected: { [ACCESS]: r8V } }], len)),
     { ...request(GET), response: { headers: {}, body: "", redirects: sized([{ status: 302, url: GET, location: "/a" }, { status: 302, url: `${H}/a`, location: `/cb?${ACCESS}=${r8V}` }], len) }, siblingError: echoOf(r8V) },
     { request: { url: GET, headers: sized([["x-a", "1"], [AUTH, `Bearer ${r8V}`]], len) }, siblingError: echoOf(r8V) },
   ]);
@@ -281,7 +284,22 @@ function splitReportCases(): RedactionCase[] {
     payloadMatch: { method, request_name: WITHHELD },
   }));
   const absentCaller = [r8V, "echo ", "p/"];
-  const rejectedListShapes = (groups: number) => Array.from({ length: groups * 6 }, (_, i) => i % 6 === 0 ? { resultsLength: 0 } : {});
+  const rejectedListShapes = (lengths: unknown[]) => lengths.flatMap((length) => {
+    const hasFirstSlot = length === 1.5;
+    const overBudget = length === Number.POSITIVE_INFINITY || length === 2 ** 32;
+    const resultShape = (field: string, first: unknown) => ({
+      resultsLength: 2,
+      fields: { [`results.0.${field}`]: overBudget ? WITHHELD : hasFirstSlot ? [first] : [], "results.1.error": WITHHELD },
+    });
+    return [
+      hasFirstSlot ? { resultsLength: 1, fields: { "results.0.request.url": WITHHELD } } : { resultsLength: 0 },
+      resultShape("warnings", WITHHELD),
+      resultShape("attempts", { attempt: 1 }),
+      resultShape("assertions", { passed: true }),
+      {},
+      {},
+    ];
+  });
 
   // Five frozen blocks whose titles match SEC-31 but whose frozen expectations differ from dev (pre-round 14/15).
   const ui = (v: string) => `${["u", v].join(":")}@`;
@@ -464,9 +482,9 @@ function splitReportCases(): RedactionCase[] {
         },
       }),
     reportRow(1068, "untrusted-length-no-throw", "a list with length 2**32 or throwing valueOf returns a report with nothing echoed", "apifn.collectThenScrub",
-      { build: buildUntrustedLengths }, [r7V], { options: { report: true, complete: false, absent: [r7V], reportShape: rejectedListShapes(2) } }),
+      { build: buildUntrustedLengths }, [r7V], { options: { report: true, complete: false, absent: [r7V], reportShape: rejectedListShapes([2 ** 32, undefined]) } }),
     reportRow(1135, "non-integer-lengths-no-throw", "a list with non-integer or out-of-range length returns a report with nothing echoed", "apifn.collectThenScrub",
-      { build: buildInvalidRangeLengths }, [r8V], { options: { report: true, complete: false, absent: [r8V], reportShape: rejectedListShapes(badLengths.length) } }),
+      { build: buildInvalidRangeLengths }, [r8V], { options: { report: true, complete: false, absent: [r8V], reportShape: rejectedListShapes(badLengths) } }),
     reportRow(1140, "integer-length-guard", "guard: an integer length in range is complete and every slot is read", "apifn.collectThenScrub",
       { build: buildValidRangeGuard }, [r8V],
       { safe: ["a"], options: { report: true, complete: true, reportShape: { resultsLength: 2, fields: { "results.0.name": "a", "results.1.error": echoOf(MARK) } } } }),

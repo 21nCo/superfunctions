@@ -7,7 +7,7 @@ import { listLength, READ_CAP } from "../../../../../apifn/core/src/header-map.j
 import { formDecode, percentDecode } from "../../../../../apifn/core/src/redact-keys.js";
 import { View } from "../../../../../apifn/core/src/redact-text.js";
 import {
-  REDACTED, WITHHELD, contextOf, createCredentialRegistry, danglingPrefix, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactText, redactTextIn, readHeaderMap, urlIn, walkJson,
+  REDACTED, WITHHELD, contextOf, createCredentialRegistry, danglingPrefix, finalUrl, headerValue, redactBody, redactBodyIn, redactHeaderMap, redactHeaders, redactJsonValue, redactText, redactTextIn, redactUrl, readHeaderMap, urlIn, walkJson,
   type Context, type CredentialRegistry,
 } from "../../../../../apifn/core/src/redact.js";
 import { workInputs, type Work } from "../cases/apifn-families.js";
@@ -176,7 +176,9 @@ interface Exchange {
   status?: unknown;
   duration?: unknown;
   error?: string;
-  assertions?: unknown[];
+  warnings?: unknown;
+  attempts?: unknown;
+  assertions?: unknown;
   request?: { url?: string; headers?: unknown; body?: unknown; details?: unknown };
   response?: { url?: string; headers?: unknown; body?: unknown; size?: number; incomplete?: boolean; redirects?: unknown; details?: unknown };
   /** A body emitted with the registry and never collected. */
@@ -375,7 +377,7 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
  * Snapshots a node once (respecting the budget cap and preserving own `__proto__` members) so report-mode collection
  * and emission share one read of every getter and stop before past-cap entries.
  */
-function safeSnapshot(node: unknown, onFault: () => void, budget: { left: number }, copies: Map<object, unknown>): unknown {
+function safeSnapshot(node: unknown, onFault: () => void, budget: { left: number }, copies: Map<object, unknown>, boundedList = false): unknown {
   if (node === null || node === undefined || typeof node !== "object") {
     return typeof node === "function" || typeof node === "symbol" ? undefined : node;
   }
@@ -390,7 +392,8 @@ function safeSnapshot(node: unknown, onFault: () => void, budget: { left: number
   }
   if (isArr) {
     const len = listLength(node);
-    if (!len.complete || len.count > Math.min(budget.left, READ_CAP)) { onFault(); return undefined; }
+    if ((!len.complete && !boundedList) || len.count > Math.min(budget.left, READ_CAP)) { onFault(); return undefined; }
+    if (!len.complete) onFault();
     budget.left -= len.count;
     const copy: unknown[] = [];
     copies.set(node, copy);
@@ -441,6 +444,8 @@ function safeSnapshot(node: unknown, onFault: () => void, budget: { left: number
   return copy;
 }
 
+const REPORT_RESULT_LISTS = ["warnings", "attempts", "assertions"] as const;
+
 interface ExchangeSnapshots {
   resolvedRequestUrl?: string;
   requestDetails?: unknown;
@@ -448,6 +453,7 @@ interface ExchangeSnapshots {
   responseDetails?: unknown;
   hasResponseDetails?: boolean;
   diagnostics?: unknown[];
+  resultLists?: Partial<Record<(typeof REPORT_RESULT_LISTS)[number], unknown>>;
   summary?: unknown;
   hasSummary?: boolean;
   metadata?: unknown;
@@ -472,7 +478,7 @@ function collectExchange(
   rawExchange: Exchange, registry: CredentialRegistry, budget: { left: number }, report = false, snapshots?: ExchangeSnapshots,
 ): boolean {
   const exchange = rawExchange.prepare ? { ...rawExchange, ...rawExchange.prepare(registry) } : rawExchange;
-  const { url, request, response, diagnostics = [], named = [], reportMeta, siblingError, assertions, name: resName, path: resPath, error: resError } = exchange;
+  const { url, request, response, diagnostics = [], named = [], reportMeta, siblingError, name: resName, path: resPath, error: resError } = exchange;
   let complete = true;
   const fault = () => { complete = false; };
   const attempt = (work: () => void): void => {
@@ -616,9 +622,16 @@ function collectExchange(
       }
     }
   }
-  if (assertions !== undefined) {
-    const snap = report ? safeSnapshot(assertions, fault, budget, copies) : assertions;
-    collectSnap(snap);
+  if (report) {
+    for (const field of REPORT_RESULT_LISTS) {
+      const value = exchange[field];
+      if (value === undefined) continue;
+      const snap = safeSnapshot(value, fault, budget, copies, true);
+      if (snapshots) (snapshots.resultLists ??= {})[field] = snap;
+      collectSnap(snap);
+    }
+  } else {
+    collectSnap(exchange.assertions);
   }
   if (resName !== undefined) attempt(() => registry.collectResponse({ body: [resName] }));
   if (resPath !== undefined) attempt(() => registry.collectResponse({ body: [resPath] }));
@@ -934,9 +947,8 @@ function collectThenScrub(
       let isArr = false;
       try { isArr = Array.isArray(exchange.results); } catch { complete = false; }
       const len = isArr ? listLength(exchange.results) : { count: 0, complete: false };
-      if (!len.complete || len.count > 100_000) {
-        complete = false;
-      } else {
+      if (!len.complete || len.count > 100_000) complete = false;
+      if (len.count <= 100_000 && (len.complete || report)) {
         for (let i = 0; i < len.count; i += 1) {
           let item: unknown;
           try {
@@ -1102,8 +1114,20 @@ function emitExchange(
     ...(exchange.path === undefined ? {} : { path: diagnostic(exchange.path) }),
     ...(exchange.error === undefined ? {} : { error: diagnostic(exchange.error) }),
     ...(exchange.status === undefined ? {} : { status: exchange.status }),
-    ...(exchange.scrubUrl === undefined ? {} : { scrubbedUrl: registry.scrub(urlIn(exchange.scrubUrl.ref, ctx, exchange.scrubUrl.base)) }),
+    ...(exchange.scrubUrl === undefined ? {} : { scrubbedUrl: registry.scrub(redactUrl(exchange.scrubUrl.ref, { base: exchange.scrubUrl.base, registry })) }),
   };
+  for (const field of REPORT_RESULT_LISTS) {
+    const lists = snapshots?.resultLists;
+    if (!lists || !Object.hasOwn(lists, field)) continue;
+    const list = lists[field];
+    out[field] = Array.isArray(list) ? list.map((item: unknown) => {
+      if (withheld && isPlainRecord(item)) {
+        if (field === "attempts" && typeof item.attempt === "number") return { attempt: item.attempt };
+        if (field === "assertions" && typeof item.passed === "boolean") return { passed: item.passed };
+      }
+      return diagnostic(item);
+    }) : diagnostic(list);
+  }
   if (reportMeta) {
     const hasSummary = snapshots?.hasSummary ?? Reflect.has(reportMeta, "summary");
     const summarySnap = snapshots?.hasSummary ? snapshots.summary : (hasSummary ? reportMeta.summary : undefined);
@@ -1412,7 +1436,7 @@ async function runReport(input: RunnerInput, options: ApiFnOptions): Promise<Dri
 /** One input, or a batch of inputs each redacted on its own. */
 const each = <T>(input: unknown): T[] => (Array.isArray(input) ? input as T[] : [input as T]);
 
-/** The emitter of a direct entry over one input, in the context it is given (the public function's own, or a recording one). */
+/** Internal emitters for the capture suite and work checks that instrument the redactor. */
 function emitter(entry: string, options: ApiFnOptions): (one: unknown, ctx: Context) => unknown {
   switch (entry) {
     case "apifn.redactText": return (text, ctx) => redactTextIn(text as string, ctx);
@@ -1421,6 +1445,18 @@ function emitter(entry: string, options: ApiFnOptions): (one: unknown, ctx: Cont
     case "apifn.redactHeaders": return (headers, ctx) => redactHeaderMap(headers, ctx, options.base);
     // The public function builds its own context from options, so a configured name reaches it only there.
     case "apifn.redactJsonValue": return (value, ctx) => redactJsonValue(value, { redactHeaders: [...(options.redactHeaders ?? [])], registry: ctx.registry });
+    default: throw new Error(`apifn driver: ${entry} is not a direct entry`);
+  }
+}
+
+function redactDirect(entry: string, one: unknown, options: ApiFnOptions, registry: CredentialRegistry | undefined): unknown {
+  const config = { redactHeaders: options.redactHeaders, registry };
+  switch (entry) {
+    case "apifn.redactText": return redactText(one as string, config);
+    case "apifn.redactUrl": return redactUrl(one as string, { ...config, base: options.base });
+    case "apifn.redactBody": return redactBody(one as string, { ...config, contentType: options.contentType });
+    case "apifn.redactHeaders": return redactHeaders(one as Record<string, string>, { ...config, base: options.base });
+    case "apifn.redactJsonValue": return redactJsonValue(one, config);
     default: throw new Error(`apifn driver: ${entry} is not a direct entry`);
   }
 }
@@ -1498,7 +1534,8 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     if (options.levels) details.levels = levelsOk;
     return { output: flatten(allOutputs), value: allOutputs, details };
   }
-  // Standalone text uses the public entry, which also masks copies of values captured in the same text.
+  // The capture suite calls the internal emitters with a recording context. Other direct entries use the public API.
+  const captureOnly = testCase.origin.file === "apifn/core/__tests__/redact-capture.test.ts";
   const emit = emitter(testCase.entry, options);
   const shared = known.length || options.collected !== undefined ? registryOf(names, known) : undefined;
   if (options.collected !== undefined) shared!.collectResponse({ headers: { "content-type": "application/json" }, body: options.collected });
@@ -1507,11 +1544,11 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
       ? registryFromBatches(names, options.registerBatches[index])
       : options.registers ? registryOf(names, options.registers[index]) : shared
   );
-  const rowEmitter = (index: number) => (options.bases ? emitter(testCase.entry, { ...options, base: options.bases[index] }) : emit);
-  const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => {
-    if (testCase.entry === "apifn.redactText") return redactText(one as string, { redactHeaders: names, registry });
-    return rowEmitter(index)(one, contextOf({ redactHeaders: names, registry }));
-  };
+  const rowOptions = (index: number) => options.bases ? { ...options, base: options.bases[index] } : options;
+  const rowEmitter = (index: number) => options.bases ? emitter(testCase.entry, rowOptions(index)) : emit;
+  const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => captureOnly
+    ? rowEmitter(index)(one, contextOf({ redactHeaders: names, registry }))
+    : redactDirect(testCase.entry, one, rowOptions(index), registry);
   const redact = (one: unknown, index: number): unknown => redactWith(one, index, rowRegistry(index));
   const isCapped = (one: unknown, index: number, registry: CredentialRegistry | undefined): boolean => {
     let unparsed = false;
@@ -1688,7 +1725,7 @@ export const apifnDriver: Driver = {
     "apifn.redactText", "apifn.redactUrl", "apifn.redactBody", "apifn.redactHeaders", "apifn.redactJsonValue",
     "apifn.collect", "apifn.collectThenScrub", "apifn.registry", "apifn.runCollection", "apifn.sourceCheck",
   ],
-  implementation: "@apifn/core 0.4.1 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b with API-80, unreleased) and @apifn/collections 0.0.8 (runner)",
+  implementation: "@apifn/core 0.4.3 (apifn/core/src/redact.ts on dev with API-80 and API-71) and @apifn/collections 0.0.9 (runner source on dev)",
   available: async () => true,
   run: async (testCase, input) => {
     // Every run is synchronous; yield so a long floor run still answers the test runner between cases.

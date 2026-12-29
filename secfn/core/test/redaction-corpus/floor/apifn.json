@@ -1,6 +1,6 @@
 {
   "product": "apifn",
-  "implementation": "@apifn/core 0.4.1 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b with API-80, unreleased) and @apifn/collections 0.0.8 (runner)",
+  "implementation": "@apifn/core 0.4.3 (apifn/core/src/redact.ts on dev with API-80 and API-71) and @apifn/collections 0.0.9 (runner source on dev)",
   "cases": {
     "apifn/vectors/shape-000": {"hidden":["15-32"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/vectors/shape-001": {"hidden":["10-27"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
@@ -570,7 +570,7 @@
     "apifn/families/2865-api71-userinfo-url": {"hidden":["exact:x1"],"missed":[],"kept":["45-49"],"lost":[],"details":{"absent":true,"targetCheck":true}},
     "apifn/families/2865-api71-userinfo-headers": {"hidden":["exact:x1","1432-1455"],"missed":[],"kept":["33-37"],"lost":[],"details":{"absent":true,"targetCheck":true}},
     "apifn/families/2865-api71-userinfo-collect": {"hidden":["exact:x1","2585-2608"],"missed":[],"kept":["114-118"],"lost":[],"details":{"absent":true,"targetCheck":true}},
-    "apifn/families/2868-api71-userinfo-todo-url": {"hidden":["exact:x1","469-492"],"missed":[],"kept":["22-26"],"lost":[],"details":{"targetCheck":true}},
+    "apifn/families/2868-api71-userinfo-todo-url": {"hidden":["exact:x1","469-492"],"missed":[],"kept":["22-26"],"lost":[],"details":{"absent":true,"targetCheck":true}},
     "apifn/families/2868-api71-userinfo-todo-collect": {"hidden":["exact:x1","999-1022"],"missed":[],"kept":["115-119"],"lost":[],"details":{"absent":true,"targetCheck":true}},
     "apifn/families/2920-api71-xml-quoted-text": {"hidden":["35-56"],"missed":[],"kept":["76-87","87-92"],"lost":[],"details":{"keeps":true,"matches":true,"stable":true}},
     "apifn/families/2920-api71-xml-quoted-plain": {"hidden":["35-56"],"missed":[],"kept":["76-87","87-92"],"lost":[],"details":{"keeps":true,"matches":true}},

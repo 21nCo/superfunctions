@@ -267,13 +267,28 @@ describe("ApiFn corpus cases", () => {
 
   const replayCase = (id: string) => apifnCases.find((testCase) => testCase.id === `apifn/${id}`)!;
 
-  it("replays malformed result lists and checks the exact result slots of the integer-length guard", async () => {
-    for (const id of ["report/1068-untrusted-length-no-throw", "report/1135-non-integer-lengths-no-throw"]) {
-      const testCase = replayCase(id);
-      const out = await apifnDriver.run(testCase, buildInput(testCase));
-      expect(out.details).toMatchObject({ complete: true, reportShape: true });
-      expect((out.value as unknown[])[0]).toMatchObject({ results: [] });
+  it("preserves bounded malformed result slots and distinguishes warnings, attempts, and assertions", async () => {
+    const untrusted = replayCase("report/1068-untrusted-length-no-throw");
+    const out = await apifnDriver.run(untrusted, buildInput(untrusted));
+    expect(out.details).toMatchObject({ complete: true, reportShape: true });
+    const positions = out.value as Array<{ results?: Array<Record<string, unknown>> }>;
+    for (const [i, field] of ["warnings", "attempts", "assertions"].entries()) {
+      expect(positions[7 + i]?.results?.[0]).toMatchObject({ [field]: [] });
     }
+
+    const fractional = replayCase("report/1135-non-integer-lengths-no-throw");
+    const run = await apifnDriver.run(fractional, buildInput(fractional));
+    const rows = run.value as unknown[];
+    expect(run.details).toMatchObject({ complete: true, absent: true, reportShape: true });
+    expect(rows.slice(12, 16)).toMatchObject([
+      { results: [{ request: { url: WITHHELD } }] },
+      { results: [{ warnings: [WITHHELD] }, { error: WITHHELD }] },
+      { results: [{ attempts: [{ attempt: 1 }] }, { error: WITHHELD }] },
+      { results: [{ assertions: [{ passed: true }] }, { error: WITHHELD }] },
+    ]);
+  });
+
+  it("checks the exact two result slots of the integer-length guard", async () => {
     const guard = replayCase("report/1140-integer-length-guard");
     const input = buildInput(guard) as { results: Array<{ name?: string; error?: string }> };
     expect((await apifnDriver.run(guard, input)).details?.reportShape).toBe(true);
@@ -338,6 +353,14 @@ describe("ApiFn corpus cases", () => {
     for (const row of out.value as Array<Record<string, unknown>>) {
       expect(row.request ?? row.response).toBeUndefined();
     }
+    const nestedGetters = (buildInput(testCase) as Array<{ response?: { body?: { list?: unknown[] } } }>)
+      .filter((row) => Object.values(Object.getOwnPropertyDescriptors(row.response?.body?.list?.[0] ?? {})).some((slot) => slot.get));
+    expect(nestedGetters).toHaveLength(3);
+    const nested = await apifnDriver.run(testCase, nestedGetters);
+    for (const row of nested.value as Array<{ emitted: Record<string, unknown> }>) {
+      expect(Object.keys(row.emitted).sort()).toEqual(["item", "note"]);
+      expect(row.emitted.note).toBe("safe sibling");
+    }
     const build = () => ({ note: "safe sibling" });
     const run = (body: object) => apifnDriver.run(testCase, { response: { body }, jsonBodyReplay: { side: "response", build } });
     expect((await run({ note: "wrong sibling" })).value).toMatchObject([{ emitted: { note: "wrong sibling" } }]);
@@ -355,15 +378,23 @@ describe("ApiFn corpus cases", () => {
     }
   });
 
+  it("uses the public URL redactor for the inherited base userinfo floor", async () => {
+    const testCase = replayCase("families/2868-api71-userinfo-todo-url");
+    const out = await apifnDriver.run(testCase, buildInput(testCase));
+    expect(out.details).toMatchObject({ absent: true, targetCheck: true });
+    const outputs = out.value as string[];
+    expect(outputs).toHaveLength(20);
+    expect(outputs.join("\n")).not.toMatch(/test-user|test-base-pass|test(?:%3a|:)base/i);
+    if (!RECORD) expect(readFloor("apifn")?.implementation).toBe(apifnDriver.implementation);
+  });
+
   it("checks API-71 per-row userinfo parts, XML tail/idempotence, shared JSON read-count/sibling, and exact kept counts", async () => {
     const hdrCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2865-api71-userinfo-headers")!;
     const colCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2865-api71-userinfo-collect")!;
-    const todoUrlCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2868-api71-userinfo-todo-url")!;
     expect((await apifnDriver.run(hdrCase, hdrCase.input)).details?.targetCheck).toBe(true);
     const colRun = await apifnDriver.run(colCase, colCase.input);
     expect(colRun.details?.targetCheck).toBe(true);
     expect((colRun.value as Array<{ scrubbedUrl?: string }>)[0]?.scrubbedUrl).toBeDefined();
-    expect((await apifnDriver.run(todoUrlCase, todoUrlCase.input)).details?.targetCheck).toBe(true);
     // An absolutized output for a relative Location must fail targetCheck.
     const badRel = await apifnDriver.run(
       {
