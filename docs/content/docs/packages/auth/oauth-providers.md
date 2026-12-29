@@ -23,10 +23,11 @@ import {
 
 const github = getOAuthProviderDescriptor("github");
 const registry = createDefaultProviderPolicyRegistry();
+const scopes = ["read:user"];
 await registry.validateScopes({
   providerId: github.id,
   feature: "profile.basic",
-  requestedScopes: ["read:user"],
+  requestedScopes: scopes,
   tenantId: "test-tenant",
   userId: "test-user",
   purpose: "Read a connected GitHub profile",
@@ -35,7 +36,7 @@ await registry.validateScopes({
 console.log(github.authorizationUrl); // https://github.com/login/oauth/authorize
 ```
 
-Call this check before asking the provider for scopes. A successful local policy check means your app allows the request. The provider and user still determine the scopes that are granted.
+Call this check before asking the provider for scopes. With the provider, callback URI and subject prepared as in the [OAuth flow example](/docs/packages/auth/oauth-flow), call `await flow.start({ ...startInput, scopes })` with the same scope list you validated. Passing the list explicitly prevents the provider descriptor's defaults from adding unchecked scopes. The provider and user still determine the scopes that are granted.
 
 ## Main API
 

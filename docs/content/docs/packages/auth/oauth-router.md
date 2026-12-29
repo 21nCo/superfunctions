@@ -15,18 +15,25 @@ npm install @superfunctions/oauth-router @superfunctions/http
 
 ## Mount browser routes
 
-Pass your configured flow service and the app's start resolver. The resolver should validate the request, create a browser intent and supply the configured callback URI.
+Pass your configured flow service and the app's start and callback resolvers. For sign-in and account linking, the start resolver should validate the request, bind the new intent to the initiating browser's session or short-lived cookie, and supply the configured callback URI.
+
+In `resolveCallbackInput`, look up the intent using the returned state and reject the request if the browser binding is missing or does not match. This hook runs before the code exchange and any session creation. After verifying the binding, return `{}` to use the callback URL's code and state.
 
 ```js
 import { createRouter } from "@superfunctions/http";
 import { createOAuthBrowserRoutes } from "@superfunctions/oauth-router";
 
-export function createBrowserOAuthRouter(flowService, resolveStartInput) {
+export function createBrowserOAuthRouter(
+  flowService,
+  resolveStartInput,
+  resolveCallbackInput,
+) {
   return createRouter({
     routes: createOAuthBrowserRoutes({
       basePath: "/auth/social",
       flowService,
       resolveStartInput,
+      resolveCallbackInput,
       callbackMode: "redirect",
       getRedirectLocation: () => "https://app.example/account",
     }),
@@ -43,6 +50,6 @@ Mount the returned router with one of the [HTTP adapters](/docs/packages/http). 
 | `createOAuthBrowserRoutes` | `POST <basePath>/start`, `none` | `GET <basePath>/callback/:provider`, `none` | `POST <basePath>/disconnect/:provider`, `hybrid` |
 | `createOAuthConnectionRoutes` | `POST <basePath>/start`, `hybrid` | `GET <basePath>/callback/:provider`, `none` | `POST <basePath>/disconnect/:provider`, `hybrid` |
 
-The modes above are default route metadata. Configure your HTTP stack to enforce authentication and verify that the caller owns the connection before allowing connection actions. Callbacks can arrive without an application session, so rely on the flow's validated state to bind them to the original intent. Override the metadata per route through `routeMeta` when integrating with your app.
+The modes above are default route metadata. Configure your HTTP stack to enforce authentication and verify that the caller owns the connection before allowing connection actions. Flow state identifies the stored intent. The app must also verify that the callback came from the browser that started it. Override the metadata per route through `routeMeta` when integrating with your app.
 
 See the [package README and source](https://github.com/21nCo/superfunctions/tree/dev/packages/oauth-router).

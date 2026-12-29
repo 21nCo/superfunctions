@@ -34,7 +34,12 @@ assert.equal(fixture.startInput.subject.kind, "browser-auth");
 assert.equal(await stateStore.get(fixture.callbackInput.state), null);
 ```
 
-The state store starts empty. Pass it and the descriptor to your flow service, then call the service's start method to create state before testing the callback. Inject a fake token client to keep the test offline.
+The state store starts empty. Configure your flow service with this store, the descriptor and a fake token client. Use the state ID returned by `start` in place of the fixture's placeholder when testing the callback.
+
+```js
+const { stateId } = await flow.start(fixture.startInput);
+await flow.handleCallback({ ...fixture.callbackInput, state: stateId });
+```
 
 ## Main API
 
