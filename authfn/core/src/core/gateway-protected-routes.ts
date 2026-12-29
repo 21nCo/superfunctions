@@ -124,7 +124,8 @@ function watchClient(client: AbortSignal) {
   const left = new Promise<typeof CLIENT_LEFT>((resolve) => { stopWaiting = resolve; });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let endedBefore = 0;
-  let answered = false;
+  /** The call was answered or has failed, whatever ended it: it can no longer be ended here. */
+  let over = false;
   const onAbort = () => {
     // Host code can dispatch the event too.
     if (!client.aborted) return;
@@ -135,14 +136,15 @@ function watchClient(client: AbortSignal) {
       stopWaiting(CLIENT_LEFT);
       call.abort();
       // After it, as this can make another client leave. The calls that it ended fail only when this has run.
-      if (!answered) endedCalls += 1;
+      if (!over) endedCalls += 1;
     }, 0);
   };
   client.addEventListener('abort', onAbort);
   return {
     signal: call.signal,
     wait(answer: Promise<Response>): Promise<Response | typeof CLIENT_LEFT> {
-      return Promise.race([left, answer.then((response) => { answered = true; return response; }, (error: unknown): typeof CLIENT_LEFT => {
+      return Promise.race([left, answer.then((response) => { over = true; return response; }, (error: unknown): typeof CLIENT_LEFT => {
+        over = true;
         // The client left too, and the gateway has just ended a call that this one may share: no failure of its own.
         if (timer !== undefined && endedCalls !== endedBefore) return CLIENT_LEFT;
         throw error;
@@ -265,8 +267,6 @@ export function createProtectedRouteHandler(
             }
           } catch (error) {
             outcome = { type: 'failed' };
-            // Before the settling, which takes time: this call can no longer be ended.
-            watch.stop();
             // Reported below: a slow event must not hold up `onOutcome`.
             failure = error;
           }

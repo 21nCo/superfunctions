@@ -421,6 +421,18 @@ describe('an outcome that is not known at once', () => {
     expect(seen).toEqual([[how === 'has failed' ? { type: 'failed' } : { type: 'answered', status: 200 }], [{ type: 'failed' }]]);
   });
 
+  it('counts a shared call that it ended once, not again for each client that left', async () => {
+    const { seen, calls, clients, sent } = await pending(3);
+    calls[0]!.signal.addEventListener('abort', () => { for (const { reject } of calls.slice(0, 2)) reject(new Error('ended')); });
+    // The timers run in this order: the third client leaves after the shared call has ended, and before the timer of the second.
+    clients[0]!.abort();
+    setTimeout(() => clients[2]!.abort(), 0);
+    clients[1]!.abort();
+    setTimeout(() => calls[2]!.reject(new Error('own')), 0);
+    await Promise.all(sent);
+    expect(seen).toEqual([[{ type: 'abandoned' }], [{ type: 'abandoned' }], [{ type: 'failed' }]]);
+  });
+
   it('charges a client that leaves because the gateway ends the call it shares', async () => {
     const { seen, calls, clients, sent } = await pending(2);
     calls[0]!.signal.addEventListener('abort', () => {
