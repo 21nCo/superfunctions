@@ -338,7 +338,7 @@ With the [quota step](../plugins/api-keys#quota-from-billfn) as `apiKeyAdmission
 
 So a backend says with its status whether a request counts: one that finds out halfway through a streamed answer that the work failed can no longer take the charge back.
 
-**A client that leaves while the gateway waits for the backend is charged**, whatever becomes of the work. The gateway knows that it started the call, not that the request arrived, so this also holds while it is still connecting. When the call fails or is answered in the same instant as the client leaves, the failure or the answer decides, except when clients that share one call leave together and the gateway ends that call: they are all charged. A client that is still connected is never charged because another one left, also when your own `fetch` shares one call between requests.
+**A client that leaves while the gateway waits for the backend is charged**, whatever becomes of the work. The gateway knows that it started the call, not that the request arrived, so this also holds while it is still connecting. When the call fails or is answered in the same instant as the client leaves, the failure or the answer decides, except when clients that share one call leave together and the gateway ends that call: they are all charged. The gateway cannot see which requests share a call, so when two clients of the same backend leave in the same instant and the second one's call fails by itself, the second is charged too. A client that is still connected is never charged because another one left, also when your own `fetch` shares one call between requests.
 
 The gateway learns that the client left from the abort signal of the `Request` you give it:
 
