@@ -77,6 +77,52 @@ async function captureArray(live: number[]) {
 }
 
 it.each([
+  ["shift", "hidden", 4],
+  ["shift", "accessor", 4],
+  ["unshift", "hidden", 6],
+  ["unshift", "accessor", 6],
+] as const)("skips the whole resize when %s moves an entry before a %s descriptor edit", (operation, descriptor, count) => {
+  const live = [1, 2, 3, 4];
+  const worker = [...live];
+  const collect = snapshotGraph([worker]);
+  const get = vi.fn(() => 100);
+  if (operation === "shift") worker.shift();
+  else worker.unshift(0);
+  Object.defineProperty(worker, 0, descriptor === "hidden" ? { enumerable: false } : { get });
+
+  const { edits, skipped } = collect();
+  expect(edits).toEqual([]);
+  expect(skipped).toBe(count);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(live).toStrictEqual([1, 2, 3, 4]);
+  expect(get).not.toHaveBeenCalled();
+});
+
+it.each(["write", "delete", "resize"] as const)("refuses a stale indexed %s after shortening relocates an append", async (edit) => {
+  const live = [1, 2, 3, 4];
+  const first = await captureArray(live);
+  const second = await captureArray(live);
+  first.worker.length = 2;
+  if (edit === "delete") delete second.worker[2];
+  else if (edit === "resize") second.worker.push(6);
+  else second.worker[2] = 30;
+  live.push(5);
+
+  expect(applyTransportOps(first.graph.live, first.collect().edits, [], undefined, undefined,
+    first.graph.arrayShrinkRevisions)).toBe(0);
+  expect(live).toStrictEqual([1, 2, 5]);
+
+  const { edits, skipped } = second.collect();
+  expect(skipped).toBe(0);
+  expect(edits).toHaveLength(edit === "resize" ? 2 : 1);
+  const refused = vi.fn();
+  expect(applyTransportOps(second.graph.live, edits, [], refused, undefined,
+    second.graph.arrayShrinkRevisions)).toBe(edits.length);
+  expect(refused).toHaveBeenCalledTimes(edits.length);
+  expect(live).toStrictEqual([1, 2, 5]);
+});
+
+it.each([
   { operation: "truncate", append: [5], expected: [1, 2, 5] },
   { operation: "shift", append: [5, 6], expected: [2, 3, 4, 5, 6] },
 ] as const)("keeps appended entries when two scripts $operation the same snapshot", async ({ operation, append, expected }) => {

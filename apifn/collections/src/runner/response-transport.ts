@@ -832,9 +832,13 @@ function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: Tran
   if (op[0] === "a" || op[0] === "A" || (op[0] === "K" && present)) add.call(target, value);
 }
 
+const isIndexedArrayEdit = (op: TransportOp) =>
+  op[0] === "S" || op[0] === "P" || op[0] === "D" || op[0] === "g"
+  || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
+
 /**
  * Builds or updates `objects` in place. Pass the same `objects`, `texts` and `shrinks` across edit frames.
- * Pass the input graph's `arrayShrinkRevisions` to refuse shortenings from a stale snapshot.
+ * Pass the input graph's `arrayShrinkRevisions` to refuse stale indexed edits after a shortening.
  * A shortening and its indexed edits apply together at the closing operation.
  * An operation that a target refuses is counted and passed to `onRefused`, and the rest still
  * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
@@ -874,6 +878,11 @@ export function applyTransportOps(
       const edits = shrinks.get(op[1]) ?? [];
       shrinks.delete(op[1]);
       applied = shrinkArray(target, op[2], op[3], edits, resolve, fixedEnds, arrayShrinkRevisions?.get(target));
+    } else if (arrayShrinkRevisions && Array.isArray(target) && isIndexedArrayEdit(op)
+      && lastArrayShrink.get(target) !== arrayShrinkRevisions.get(target)) {
+      // An indexed write or delete could now address an append moved by the earlier shortening.
+      if (op[0] === "p") resolve(op[3]);
+      applied = false;
     } else if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
     else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
     else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
@@ -971,26 +980,32 @@ function appended(now: SnapshotCollection, before: SnapshotCollection): unknown[
 
 type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp | undefined) => void;
 
-const isIndexedArrayEdit = (op: TransportOp) =>
-  op[0] === "S" || op[0] === "P" || op[0] === "D" || op[0] === "g"
-  || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
-
 /** Compares snapshots so that unchanged entries keep their live values and order. */
-function collectChanges(id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit): void {
+function collectChanges(id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit): boolean {
   if (before.props && now.props) {
     const base = before.props;
     const next = now.props;
     const oldLength = before.length;
     const length = now.length;
     const shrinking = oldLength !== undefined && length !== undefined && length < oldLength;
+    let hiddenValueChanged = false;
+    let replacedIndexWithAccessor = false;
+    let survivingIndexChanged = false;
     eachMapEntry.call(next, (value, key: PropKey) => {
-      const newlyHidden = typeof key === "number" && now.hiddenItems?.has(key)
-        && base.has(key) && !before.hiddenItems?.has(key);
-      if (newlyHidden || !base.has(key) || !Object.is(base.get(key), value)) {
+      const existed = base.has(key);
+      const valueChanged = !existed || !Object.is(base.get(key), value);
+      const newlyHidden = typeof key === "number" && existed && now.hiddenItems?.has(key)
+        && !before.hiddenItems?.has(key);
+      if (newlyHidden || valueChanged) {
+        const replacedWithAccessor = value === UNREADABLE && existed;
+        if (typeof key === "number" && valueChanged) {
+          if (replacedWithAccessor) replacedIndexWithAccessor = true;
+          else if (newlyHidden) hiddenValueChanged = true;
+          else if (oldLength !== undefined && key < oldLength) survivingIndexChanged = true;
+        }
         emit((encode) => {
           if (!fitsPropertyName(key)) return undefined;
-          // An existing value hidden by a descriptor edit can stay without losing any part of a resize.
-          if (newlyHidden || (value === UNREADABLE && base.has(key))) return undefined;
+          if (newlyHidden || replacedWithAccessor) return undefined;
           const part = encode(value);
           return shrinking && typeof key === "number" ? ["P", id, key, part] : ["p", id, key, part];
         });
@@ -998,6 +1013,7 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     });
     eachMapEntry.call(base, (_, key: PropKey) => {
       if (next.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) return;
+      if (typeof key === "number") survivingIndexChanged = true;
       emit((encode) => {
         if (!fitsPropertyName(key)) return undefined;
         if (readOwn(node, key)) return ["p", id, key, encode(UNREADABLE)];
@@ -1006,6 +1022,9 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     });
     if (oldLength !== undefined && length !== undefined && oldLength !== length) {
       emit(() => shrinking ? ["S", id, length, oldLength] : ["g", id, length]);
+      // An accessor conceals the slot's value. Other changes within the surviving prefix can be
+      // moves that depend on this slot too. Appends and tail removals alone can still replay.
+      return hiddenValueChanged || (replacedIndexWithAccessor && survivingIndexChanged);
     }
   } else if (before.entries && now.entries) {
     const base = before.entries;
@@ -1035,6 +1054,7 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     if (kind === "date") emit(() => ["d", id, value]);
     else emit((encode) => ["u", id, encode(value)]);
   }
+  return false;
 }
 
 export interface CollectedEdits {
@@ -1105,7 +1125,7 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
         const node = live[id];
         const now = snapshot(node, kinds[id], scan);
         if (now.length !== before[id].length) resizedArrays.add(id);
-        collectChanges(id, node, before[id], now, emit);
+        if (collectChanges(id, node, before[id], now, emit)) incompleteResizes.add(id);
       }
     }
 
