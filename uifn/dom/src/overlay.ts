@@ -136,6 +136,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
   let focusScope: UIFnFocusScopeHandle | null = null;
   let modal: UIFnModalHandle | null = null;
   let portal: UIFnPortalHandle | null = null;
+  let portalNode: Node | null = null;
   let positioner: UIFnPositioner | null = null;
   let presence: UIFnPresence | null = null;
   let cancelDelay: () => void = () => undefined;
@@ -203,7 +204,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     const triggerElement = trigger();
     if (triggerElement) layer.addBranch(triggerElement);
 
-    const portalNode = options.portalNode ?? floating();
+    portalNode = options.portalNode ?? floating();
     const parent = options.parent;
     if (portalNode && policy.portal && !options.portalManagedExternally) {
       portal = createUIFnDeferredPortal(scope, {
