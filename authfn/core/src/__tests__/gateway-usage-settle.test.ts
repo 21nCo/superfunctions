@@ -1,5 +1,8 @@
+import { getEventListeners } from 'node:events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiKeyQuotaAdmission, type ApiKeyQuotaAdmissionOptions } from '../core/api-key-quota-admission.js';
 import { commitApiKeyUsage, verifyApiKey, type ApiKeyAdmission } from '../core/api-keys.js';
@@ -189,33 +192,334 @@ describe('an outcome that is not known at once', () => {
     expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([1, 0]);
   });
 
-  it('leaves the hold to expire when the client leaves before the backend answers', async () => {
-    const { send, usage, env, commits, releases } = await start();
+  /** Sends a request whose client leaves when the backend has it, and waits until the gateway is done. */
+  async function hangUp(send: Awaited<ReturnType<typeof start>>['send'], headers: [string, string][] = [], reason?: unknown) {
     const client = new AbortController();
-    const first = new Promise<void>((resolve) => { work = () => resolve(); });
-    const sent = send('/work/200', [OPERATION], { signal: client.signal });
-    await first;
-    expect(await read(await send('/work/200', [OPERATION]))).toEqual([409, 'AUTHFN_CONFLICT', 'active']);
-    client.abort();
+    const reached = new Promise<void>((resolve) => { work = () => resolve(); });
+    const sent = send('/work/200', headers, { signal: client.signal });
+    await reached;
+    client.abort(reason);
     await sent;
-    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([0, 0]);
-    expect(await usage()).toEqual({ used: 0, reserved: 1 });
-    expect(await read(await send('/work/200', [OPERATION]))).toEqual([409, 'AUTHFN_CONFLICT', 'active']);
-    env.to(new Date(START + 60_000).toISOString());
-    work = (_request, response) => { response.end(); };
-    expect(await read(await send('/work/200', [OPERATION]))).toEqual([200]);
+  }
+
+  it('is counted once when the client leaves after the backend was called, and a retry is a repeat', async () => {
+    const { send, usage, env, commits, releases } = await start();
+    await hangUp(send, [OPERATION]);
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([1, 0]);
     expect(await usage()).toEqual({ used: 1, reserved: 0 });
+    expect(await env.holds()).toEqual(['committed']);
+    expect(await read(await send('/work/200', [OPERATION]))).toEqual([409, 'AUTHFN_CONFLICT', 'committed']);
+    expect(received).toHaveLength(1);
+    expect(events.map(({ type }) => type)).not.toContain('authfn.routing.backend_unavailable');
     expect(failures()).toEqual([]);
   });
 
+  it.each([
+    ['null', null],
+    ['an object without a text', Object.create(null)],
+    ['a named error', Object.assign(new Error(), { name: 'ResponseAborted' })],
+    ['the text of a failed call', new TypeError('fetch failed')]
+  ])('is counted whatever reason the host gives for the abort: %s', async (_name, reason) => {
+    const { send, usage } = await start();
+    await hangUp(send, [], reason);
+    expect(await usage()).toEqual({ used: 1, reserved: 0 });
+  });
+
+  it('lets a client that hangs up again and again have no more work than its quota', async () => {
+    const { send, usage, commits } = await start();
+    for (let count = 1; count <= 10; count += 1) {
+      await hangUp(send);
+      expect(await usage()).toEqual({ used: count, reserved: 0 });
+    }
+    expect(await read(await send())).toEqual([429, 'AUTHFN_USAGE_EXCEEDED']);
+    expect(received).toHaveLength(10);
+    expect(commits).toHaveBeenCalledTimes(10);
+  });
+
+  it.each([[200, 1], [500, 0]])('keeps the outcome %i of a backend that answered before the client left', async (status, used) => {
+    const client = new AbortController();
+    // The client leaves while the gateway settles.
+    const { send, usage, commits, releases } = await start({ wrap: (step) => Object.assign((check: Parameters<ApiKeyAdmission>[0]) => step(check), {
+      settle: ((...input) => { client.abort(); return step.settle!(...input); }) as Settle
+    }) });
+    await send(`/work/${status}`, [], { signal: client.signal });
+    expect(client.signal.aborted).toBe(true);
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([used, 1 - used]);
+    expect(await usage()).toEqual({ used, reserved: 0 });
+  });
+
+  it.each(['while the answer is streamed', 'after the whole answer'])('is counted once when the client leaves %s', async (when) => {
+    const { send, usage, commits, releases } = await start();
+    const client = new AbortController();
+    let closed = false;
+    work = (_request, response) => {
+      response.on('close', () => { closed = true; });
+      response.writeHead(200).write('first');
+      if (when === 'after the whole answer') response.end();
+    };
+    const reader = (await send('/work/200', [], { signal: client.signal })).body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+    if (when === 'after the whole answer') expect((await reader.read()).done).toBe(true);
+    client.abort();
+    if (when === 'while the answer is streamed') await expect(reader.read()).rejects.toThrow();
+    // The backend is not left working for nobody.
+    await vi.waitFor(() => { expect(closed).toBe(true); });
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([1, 0]);
+    expect(await usage()).toEqual({ used: 1, reserved: 0 });
+    expect(events.map(({ type }) => type)).not.toContain('authfn.routing.backend_unavailable');
+    expect(failures()).toEqual([]);
+  });
+
+  it.each<[string, (send: (init?: RequestInit) => Promise<Response>) => Promise<unknown>]>([
+    ['whose answer was read', async (send) => (await send()).text()],
+    ['answered without a body', (send) => { work = (_request, response) => { response.writeHead(204).end(); }; return send(); }],
+    ['whose answer was cancelled', async (send) => (await send()).body!.cancel()],
+    ['whose answer broke off', async (send) => {
+      work = (_request, response) => { response.writeHead(200).write('first', () => response.destroy()); };
+      // Not `rejects`, which keeps the error, and with it the call.
+      expect(await (await send()).text().then(() => 'whole', () => 'broken')).toBe('broken');
+    }],
+    ['that failed', (send) => { BROKEN['closes the connection']!(); return send(); }],
+    ['whose client left', (send) => {
+      const client = new AbortController();
+      work = () => client.abort();
+      return send({ signal: client.signal });
+    }]
+  ])('leaves nothing attached to a request %s, also when the host keeps it', async (_name, finish) => {
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc') as () => void;
+    // The signal of the backend call, which the listener on the client's signal holds.
+    const calls: WeakRef<AbortSignal>[] = [];
+    let first: AbortSignal | undefined;
+    const call = fetch;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      first ??= init.signal!;
+      calls.push(new WeakRef(init.signal!));
+      return call(url, init);
+    });
+    const kept: Request[] = [];
+    vi.stubGlobal('Request', class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) { super(input, init); if (String(input).endsWith('/kept/200')) kept.push(this); }
+    });
+    const { send } = gatewayOf(() => ({ admitted: true }));
+    for (let count = 0; count < 20; count += 1) await finish((init) => send('/work/kept/200', [], init));
+    // The one that the test holds shows that the others are gone.
+    await vi.waitFor(() => { collect(); expect(calls.filter((ref) => ref.deref())).toHaveLength(1); }, 4_000);
+    expect(calls[0]!.deref()).toBe(first);
+    expect(calls).toHaveLength(20);
+    expect(kept.length).toBeGreaterThanOrEqual(20);
+    expect(kept.flatMap(({ signal }) => getEventListeners(signal, 'abort'))).toEqual([]);
+  });
+
+  describe.each<[string, (leave: () => void, fail: () => void) => void]>([
+    ['the client leaves and the call fails', (leave, fail) => { leave(); fail(); }],
+    ['the call fails and the client leaves', (leave, fail) => { fail(); leave(); }]
+  ])('when in one instant %s', (_order, together) => {
+    it.each<[string, unknown, unknown]>([
+      ['as on Node', new TypeError('fetch failed'), undefined],
+      ['as on Workers', new Error('Network connection lost.'), undefined],
+      ['with the text of the abort', new TypeError('fetch failed'), new Error('fetch failed')],
+      ['with the abort reason itself', null, null],
+      ['with an abort error', new DOMException('This operation was aborted', 'AbortError'), undefined]
+    ])('is given back, %s', async (_name, error, reason) => {
+      const { send, usage, commits, releases } = await start();
+      const client = new AbortController();
+      vi.stubGlobal('fetch', () => new Promise((_resolve, reject) => { together(() => client.abort(reason), () => reject(error)); }));
+      await send('/work/200', [], { signal: client.signal });
+      expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([0, 1]);
+      expect(await usage()).toEqual({ used: 0, reserved: 0 });
+    });
+
+    it.each([[200, 1], [500, 0]])('keeps the outcome of an answer %i that comes instead', async (status, used) => {
+      const { send, usage, commits, releases } = await start();
+      const client = new AbortController();
+      vi.stubGlobal('fetch', () => new Promise((resolve) => { together(() => client.abort(), () => resolve(new Response('x', { status }))); }));
+      await send('/work/200', [], { signal: client.signal });
+      expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([used, 1 - used]);
+      expect(await usage()).toEqual({ used, reserved: 0 });
+    });
+  });
+
+  it('is given back when the answer cannot be passed on, also when the client leaves with it', async () => {
+    const { send, usage } = await start();
+    const client = new AbortController();
+    vi.stubGlobal('fetch', async () => { client.abort(); return new Response('x', { headers: { 'content-encoding': 'br' } }); });
+    await send('/work/200', [], { signal: client.signal });
+    expect(await usage()).toEqual({ used: 0, reserved: 0 });
+  });
+
+  it('is counted once when the call ignores that the client left, and answers or fails later', async () => {
+    const { send, usage, commits, releases } = await start();
+    for (const late of ['answer', 'failure']) {
+      let end = () => {};
+      const client = new AbortController();
+      vi.stubGlobal('fetch', () => {
+        setTimeout(() => client.abort(), 5);
+        return new Promise((resolve, reject) => {
+          end = () => (late === 'answer' ? resolve(new Response('late', { status: 500 })) : reject(new Error('late')));
+        });
+      });
+      await send('/work/200', [], { signal: client.signal });
+      end();
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+    }
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([2, 0]);
+    expect(await usage()).toEqual({ used: 2, reserved: 0 });
+  });
+
+  it.each([
+    ['the client whose signal ends the call', [0], 1], ['the client whose signal the call does not have', [1], 1], ['both at once', [0, 1], 2]
+  ])('with one call for two requests, charges only a client that left: %s', async (_name, leaving, used) => {
+    const { send, usage, commits, releases } = await start();
+    const call = fetch;
+    let shared: Promise<Response> | undefined;
+    const reached = new Promise<void>((resolve) => { work = () => resolve(); });
+    let calls = 0;
+    const both = new Promise<void>((resolve) => {
+      vi.stubGlobal('fetch', (url: string, init: RequestInit) => { if (++calls === 2) resolve(); return shared ??= call(url, init); });
+    });
+    const clients = [new AbortController(), new AbortController()];
+    const sent = [send('/work/200', [], { signal: clients[0]!.signal })];
+    await reached;
+    sent.push(send('/work/200', [], { signal: clients[1]!.signal }));
+    await both;
+    for (const index of leaving) clients[index]!.abort();
+    // The first to leave does not wait for the other one.
+    await sent[leaving[0]!];
+    if (leaving[0] === 1) server.closeAllConnections();
+    expect(await read(await sent[1 - leaving[0]!]!)).toEqual([502, UNAVAILABLE]);
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([used, 2 - used]);
+    expect(await usage()).toEqual({ used, reserved: 0 });
+  });
+
+  /** Sends requests whose backend calls the test ends itself; `calls` has them in order. */
+  async function pending(count: number) {
+    const seen: AuthFnGatewayOutcome[][] = [];
+    const calls: { resolve(response: Response): void; reject(error: Error): void; signal: AbortSignal }[] = [];
+    vi.stubGlobal('fetch', (_url: string, { signal }: RequestInit) => new Promise((resolve, reject) => { calls.push({ resolve, reject, signal: signal! }); }));
+    const clients = Array.from({ length: count }, () => new AbortController());
+    const requests: Request[] = [];
+    vi.stubGlobal('Request', class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) { super(input, init); if (init?.signal) requests.push(this); }
+    });
+    const sent = clients.map(({ signal }, index) => gatewayOf(() => ({
+      admitted: true, onOutcome: (outcome) => { (seen[index] ??= []).push(outcome); return new Promise((resolve) => { setTimeout(resolve, 20); }); }
+    })).send('/work/200', [], { signal }));
+    await vi.waitFor(() => { expect(calls).toHaveLength(count); });
+    return { seen, calls, clients, requests, sent };
+  }
+
+  it.each(['has failed', 'was answered'])('does not take a call that %s for one that the gateway ended', async (how) => {
+    const { seen, calls, clients, sent } = await pending(2);
+    if (how === 'has failed') calls[0]!.reject(new Error('own'));
+    else calls[0]!.resolve(new Response(new ReadableStream()));
+    // The other call fails by itself between the two timers of the gateway.
+    clients[0]!.abort();
+    setTimeout(() => calls[1]!.reject(new Error('own')), 0);
+    clients[1]!.abort();
+    await Promise.all(sent);
+    expect(seen).toEqual([[how === 'has failed' ? { type: 'failed' } : { type: 'answered', status: 200 }], [{ type: 'failed' }]]);
+  });
+
+  it('does not count a call that a fetch of the host never started', async () => {
+    const { seen, calls, clients, sent } = await pending(1);
+    vi.stubGlobal('fetch', () => { throw new Error('no call'); });
+    const client = new AbortController();
+    const thrown: AuthFnGatewayOutcome[] = [];
+    let settling = () => {};
+    const reached = new Promise<void>((resolve) => { settling = resolve; });
+    sent.push(gatewayOf(() => ({
+      admitted: true, onOutcome: (outcome) => { thrown.push(outcome); settling(); return new Promise((resolve) => { setTimeout(resolve, 20); }); }
+    })).send('/work/200', [], { signal: client.signal }));
+    await reached;
+    expect(thrown).toEqual([{ type: 'failed' }]);
+    client.abort();
+    setTimeout(() => calls[0]!.reject(new Error('own')), 0);
+    clients[0]!.abort();
+    await Promise.all(sent);
+    expect(seen).toEqual([[{ type: 'failed' }]]);
+  });
+
+  it('does not take the failure of one backend for a call to another that it ended', async () => {
+    const own = origin;
+    const first = await pending(1);
+    origin = 'http://127.0.0.1:9';
+    const second = await pending(1);
+    origin = own;
+    first.clients[0]!.abort();
+    setTimeout(() => second.calls[0]!.reject(new Error('own')), 0);
+    second.clients[0]!.abort();
+    await Promise.all([...first.sent, ...second.sent]);
+    expect([first.seen, second.seen]).toEqual([[[{ type: 'abandoned' }]], [[{ type: 'failed' }]]]);
+  });
+
+  it('counts a shared call that it ended once, not again for each client that left', async () => {
+    const { seen, calls, clients, sent } = await pending(3);
+    calls[0]!.signal.addEventListener('abort', () => { for (const { reject } of calls.slice(0, 2)) reject(new Error('ended')); });
+    // The timers run in this order: the third client leaves after the shared call has ended, and before the timer of the second.
+    clients[0]!.abort();
+    setTimeout(() => clients[2]!.abort(), 0);
+    clients[1]!.abort();
+    setTimeout(() => calls[2]!.reject(new Error('own')), 0);
+    await Promise.all(sent);
+    expect(seen).toEqual([[{ type: 'abandoned' }], [{ type: 'abandoned' }], [{ type: 'failed' }]]);
+  });
+
+  it('charges a client that leaves because the gateway ends the call it shares', async () => {
+    const { seen, calls, clients, sent } = await pending(2);
+    calls[0]!.signal.addEventListener('abort', () => {
+      clients[1]!.abort();
+      for (const { reject } of calls) reject(new Error('ended'));
+    });
+    clients[0]!.abort();
+    await Promise.all(sent);
+    expect(seen).toEqual([[{ type: 'abandoned' }], [{ type: 'abandoned' }]]);
+  });
+
+  it('hears only a client that did leave, not an event that the host dispatches', async () => {
+    const { seen, calls, clients, requests, sent } = await pending(2);
+    for (const { signal } of requests) signal.dispatchEvent(new Event('abort'));
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    expect(seen).toEqual([]);
+    calls[0]!.resolve(new Response('x'));
+    clients[1]!.abort();
+    expect((await Promise.all(sent)).map(({ status }) => status)).toEqual([200, 502]);
+    expect(seen).toEqual([[{ type: 'answered', status: 200 }], [{ type: 'abandoned' }]]);
+  });
+
+  it('counts every request of one signal when it ends, a time limit of the host too', async () => {
+    const { send, usage, commits, releases } = await start();
+    work = () => undefined;
+    const signal = AbortSignal.timeout(300);
+    await Promise.all([1, 2, 3].map(() => send('/work/200', [], { signal })));
+    expect(received).toHaveLength(3);
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([3, 0]);
+    expect(await usage()).toEqual({ used: 3, reserved: 0 });
+  });
+
+  it('is given back when the client has left just before the backend would be called', async () => {
+    const { send, usage, commits, releases } = await start();
+    const client = new AbortController();
+    const body = new ReadableStream({
+      start: (controller) => { controller.enqueue(new TextEncoder().encode('x')); controller.close(); }
+    });
+    const arrayBuffer = vi.spyOn(Request.prototype, 'arrayBuffer').mockImplementation(async () => { client.abort(); return new ArrayBuffer(1); });
+    await send('/work/200', [], { method: 'POST', body, signal: client.signal, duplex: 'half' } as RequestInit);
+    arrayBuffer.mockRestore();
+    expect(received).toEqual([]);
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([0, 1]);
+    expect(await usage()).toEqual({ used: 0, reserved: 0 });
+  });
+
   it('gives the hold back when the client leaves before its body has arrived', async () => {
-    const { send, usage, env } = await start();
+    const { send, usage, env, commits, releases } = await start();
     const client = new AbortController();
     const body = new ReadableStream({ pull: () => { client.abort(); } }, { highWaterMark: 0 });
     expect((await send('/work/200', [], { method: 'POST', body, signal: client.signal, duplex: 'half' } as RequestInit)).status).toBe(408);
     expect(received).toEqual([]);
     expect(await usage()).toEqual({ used: 0, reserved: 0 });
     expect(await env.holds()).toEqual(['released']);
+    expect([commits.mock.calls.length, releases.mock.calls.length]).toEqual([0, 1]);
   });
 });
 
