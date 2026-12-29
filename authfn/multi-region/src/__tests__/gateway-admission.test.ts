@@ -347,7 +347,8 @@ describe('AuthFn gateway key admission', () => {
       const response = await send('/v1/notes/1', bearer(secret)).finally(() => timer.mockRestore());
       expect(findOne).toHaveBeenCalled();
       expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
-      const late = performance.now() + AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS;
+      // Past the deadline the check would end before it reaches the step. With this little time left, the step must not start.
+      const late = performance.now() + AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS - 1_000;
       const clock = vi.spyOn(performance, 'now').mockImplementation(() => late);
       answer();
       // The key's scope, the key and its owner: the step comes next.
