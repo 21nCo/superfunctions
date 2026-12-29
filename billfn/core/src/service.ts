@@ -12,7 +12,9 @@ import {
 } from './entitlement-source.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
-import { hasUsedTrial, preserveStoredTrial, recordVerifiedTrial, trialCheckoutMatchesBinding } from './trial-history.js';
+import {
+  hasUsedTrial, pendingTrialOrigin, PENDING_TRIAL_ORIGIN, preserveStoredTrial, recordVerifiedTrial, trialCheckoutMatchesBinding
+} from './trial-history.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
 import { assertLegacyQuotaResource, assertLimitRefills, catalogRefills, countInPeriod, limitRefill, samePeriod } from './usage-period.js';
@@ -2070,8 +2072,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           (state.providerSubscriptionId && candidate.providerSubscriptionId === state.providerSubscriptionId) ||
           (state.providerChargeId && candidate.providerChargeId === state.providerChargeId)
         );
+        const verifiedOneTimeCheckout = candidate && projection?.price?.kind === 'one_time' &&
+          trialStorage.checkoutMatchesVerifiedState(deps, input.provider, state, candidate);
         if (candidate && (!trialCheckoutMatchesBinding(candidate, billingAccount.id, input.provider, state.providerSubscriptionId) ||
-          (!verifiedTrialCheckout && !holdsProviderReference))) {
+          (!verifiedTrialCheckout && !holdsProviderReference && !verifiedOneTimeCheckout))) {
           // A caller's hint must not create the checkout binding that a later observation would trust.
           projection = await resolveProjectionContextForProviderState(deps, { provider: input.provider, state });
           if (projection?.checkoutSession?.checkoutSessionId === candidate.checkoutSessionId) {
@@ -4645,15 +4649,17 @@ async function applyVerificationState(
       });
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
+    let deferredTrial = pendingTrialOrigin(baseSubscription);
     if (baseSubscription && !isImportPending(baseSubscription)) {
       const previous = baseSubscription;
-      await unlessStateMustLand(input, async () => {
-        if (order === 'apply' && (input.state.subscriptionStatus !== previous.status ||
-            (input.plan && input.plan.planKey !== previous.planKey))) {
-          await preserveStoredTrial(deps, trialStorage, previous);
-        }
-        await observeTrial(deps, input, previous);
-      });
+      if (order === 'apply' && (deferredTrial || input.state.subscriptionStatus !== previous.status ||
+          (input.plan && input.plan.planKey !== previous.planKey))) {
+        await unlessStateMustLand(input, async () => {
+          await preserveStoredTrial(deps, trialStorage, previous, (origin) => { deferredTrial = origin; });
+          deferredTrial = undefined;
+        });
+      }
+      await unlessStateMustLand(input, () => observeTrial(deps, input, previous));
     }
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
@@ -4758,7 +4764,7 @@ async function applyVerificationState(
         [CHARGE_PRICE_METADATA_KEY]: chargePrice
       };
     });
-    const metadata = {
+    const metadata: BillFnSubscription['metadata'] = {
       ...mergedMetadata,
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
       [PRICE_KIND_METADATA_KEY]: priceKind,
@@ -4772,6 +4778,10 @@ async function applyVerificationState(
       // A row an import creates stays pending until `settleImportBinding` accepts it.
       ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {})
     };
+    // Keep verified evidence in the ordered write when a required transition outlives an event-store failure.
+    // A later observation drains it to the billing-event store. Incoming provider data cannot set it.
+    delete metadata[PENDING_TRIAL_ORIGIN];
+    if (deferredTrial) metadata[PENDING_TRIAL_ORIGIN] = deferredTrial;
 
     const nextState: BillFnSubscription = {
       id: subscriptionId,
