@@ -15,7 +15,7 @@ npm install @superfunctions/oauth-router @superfunctions/http
 
 ## Mount browser routes
 
-Pass your configured flow service and the app's start and callback resolvers. For sign-in and account linking, the start resolver should validate the request, bind the new intent to the initiating browser's session or short-lived cookie, and supply the configured callback URI.
+Pass your configured flow service and the app's start and callback resolvers. For sign-in and account linking, the start resolver should validate the request, bind the new intent to the initiating browser's session or short-lived cookie, and supply the configured callback URI and a `browser-auth` subject with the intent ID. Wrap the flow service's `start` method so that after it returns, you save its `stateId` against that intent on the server before returning the result to the router.
 
 In `resolveCallbackInput`, look up the intent using the returned state and reject the request if the browser binding is missing or does not match. This hook runs before the code exchange and any session creation. After verifying the binding, return `{ redirectUri }` using the exact configured callback URI saved for that intent at start. The router still reads `code` and `state` from the callback URL. Use this approach for browser and connection routes so proxy rewrites and extra provider query parameters cannot change the URI used for the exchange.
 
