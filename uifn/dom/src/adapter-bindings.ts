@@ -441,16 +441,18 @@ interface ScrollViewportState {
 }
 
 const SCROLLBAR_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+const NATIVE_SCROLLBARS = 'data-uifn-native-scrollbars';
 
 /**
  * Keeps custom scrollbars and the viewport they stand for in step: the viewport's sizes and scroll position go to
  * the controller, and a position the controller sets itself (a thumb drag, a scrollbar key) scrolls the viewport.
  */
 export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollViewportParts): UIFnAdapterDomBinding {
-  return ({ bridge, controller, platform, add }) => {
+  return ({ bridge, controller, platform, root, add }) => {
     const viewport = bridge.getElement(parts.viewport);
     if (!controller || !viewport) return;
     const { scope } = platform;
+    const { window } = scope;
     const actions = controller.actions as Record<
       'setViewportMetrics' | 'onViewportScroll' | 'endInteraction',
       (value?: unknown) => void
@@ -463,7 +465,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     };
 
     const measure = (initial = false): void => {
-      const { overflowX, overflowY } = scope.window.getComputedStyle(viewport);
+      const { direction, overflowX, overflowY } = window.getComputedStyle(viewport);
       const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
       const { clientHeight, clientWidth } = viewport;
       const metrics = {
@@ -473,9 +475,9 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         scrollHeight: scrolls(overflowY) ? viewport.scrollHeight : clientHeight,
         scrollWidth: scrolls(overflowX) ? viewport.scrollWidth : clientWidth,
       };
-      const known = state().viewport;
-      if (!initial && (Object.keys(metrics) as Array<keyof typeof metrics>).every((key) => metrics[key] === known[key])) return;
-      report(() => actions.setViewportMetrics({ ...metrics, scrollTop: viewport.scrollTop, scrollLeft: viewport.scrollLeft }));
+      const known = state();
+      if (!initial && direction === known.dir && (Object.keys(metrics) as Array<keyof typeof metrics>).every((key) => metrics[key] === known.viewport[key])) return;
+      report(() => actions.setViewportMetrics({ ...metrics, direction, scrollTop: viewport.scrollTop, scrollLeft: viewport.scrollLeft }));
     };
 
     let cancelIdle = (): void => undefined;
@@ -497,22 +499,46 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       settle();
     };
 
+    const rendered = (element: Element): boolean => {
+      if (element.matches('[hidden], [data-uifn-unstyled="true"]')) return false;
+      const { width, height } = element.getBoundingClientRect();
+      const { visibility, pointerEvents } = window.getComputedStyle(element);
+      return width > 0 && height > 0 && visibility === 'visible' && pointerEvents !== 'none';
+    };
+    const syncFallback = (): void => {
+      const { viewport: metrics } = state();
+      // Inspect the app's styles without the fallback rule masking the overlays we're testing.
+      root.removeAttribute(NATIVE_SCROLLBARS);
+      const bars = bridge.getElementEntries(parts.scrollbar);
+      const usable = (axis: string) => bars.some(({ value, element }) => value === axis && element.parentElement === root
+        && rendered(element) && Array.from(element.children).some((thumb) =>
+          thumb.matches(`[data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="${axis}"]`) && rendered(thumb)));
+      root.toggleAttribute(NATIVE_SCROLLBARS, (metrics.scrollHeight > metrics.clientHeight && !usable('vertical'))
+        || (metrics.scrollWidth > metrics.clientWidth && !usable('horizontal')));
+    };
+
     let cancelMeasure = (): void => undefined;
     const measureSoon = (): void => {
       cancelMeasure();
-      cancelMeasure = scope.requestAnimationFrame(follow);
+      cancelMeasure = scope.requestAnimationFrame(() => {
+        follow();
+        syncFallback();
+      });
     };
-    // Content can grow without the viewport or its child list changing, so each child is watched as well.
-    const onResize = (): void => measure();
-    let releaseChildren: Array<() => void> = [];
-    const watchChildren = (): void => {
-      releaseChildren.forEach((release) => release());
-      releaseChildren = Array.from(viewport.children, (child) => scope.observeResize(child, onResize, true));
+    // One observer catches intrinsic descendant growth even inside a fixed-size Content box.
+    const Resize = (window as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    const resizeObserver = Resize ? new Resize(measureSoon) : null;
+    const resizeTree = (node: Node, operation: 'observe' | 'unobserve'): void => {
+      if (!resizeObserver || node.nodeType !== 1) return;
+      const element = node as Element;
+      resizeObserver[operation](element);
+      element.querySelectorAll('*').forEach((child) => resizeObserver[operation](child));
     };
 
     // A replacement viewport owns its initial offset, even when its dimensions match the old viewport.
     measure(true);
-    watchChildren();
+    resizeTree(root, 'observe');
+    measureSoon();
     let { dir, viewport: { scrollTop, scrollLeft } } = state();
     const unsubscribe = controller.subscribe(() => {
       const next = state();
@@ -527,27 +553,32 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     }, { emitInitial: false });
 
     viewport.addEventListener('scroll', follow, { passive: true });
+    window.addEventListener('resize', measureSoon);
     const releases = [
       unsubscribe,
       scope.track('listener', () => viewport.removeEventListener('scroll', follow), 'scroll-viewport'),
+      scope.track('listener', () => window.removeEventListener('resize', measureSoon), 'scroll-area-resize'),
+      scope.track('observer', () => resizeObserver?.disconnect(), 'scroll-area-layout'),
       // The bar's own key handler ran before the event got here; without this the page scrolls along with it.
       scope.on('keydown', (event) => {
         const { altKey, ctrlKey, key, metaKey } = event as KeyboardEvent;
         if (altKey || ctrlKey || metaKey || !SCROLLBAR_KEYS.has(key)) return;
         if (bridge.getElementEntries(parts.scrollbar).some(({ element }) => element === event.target)) event.preventDefault();
       }),
-      scope.observeResize(viewport, onResize, true),
-      scope.observeMutation(viewport, (records) => {
-        if (records.some(({ target, type }) => target === viewport && type === 'childList')) watchChildren();
-        // Descendant attributes can affect overflow without resizing the viewport or any direct child.
-        measureSoon();
+      scope.observeMutation(root, (records) => {
+        for (const { removedNodes, addedNodes, type } of records) {
+          if (type !== 'childList') continue;
+          removedNodes.forEach((node) => resizeTree(node, 'unobserve'));
+          addedNodes.forEach((node) => resizeTree(node, 'observe'));
+        }
+        if (records.some(({ attributeName }) => attributeName !== NATIVE_SCROLLBARS)) measureSoon();
       }, { childList: true, characterData: true, attributes: true, subtree: true }, true),
     ];
     add({
       destroy() {
         cancelIdle();
         cancelMeasure();
-        releaseChildren.forEach((release) => release());
+        root.removeAttribute(NATIVE_SCROLLBARS);
         releases.forEach((release) => release());
       },
     });

@@ -2,14 +2,31 @@ import { createScrollAreaController, type ScrollAreaProps } from '@uifn/core/pri
 import { describe, expect, it, vi } from 'vitest';
 import { createUIFnScrollViewportAdapterBinding } from './adapter-bindings';
 
+interface TestElement {
+  nodeType: number;
+  children: TestElement[];
+  querySelectorAll(): TestElement[];
+}
+
+function element(): TestElement {
+  return {
+    nodeType: 1,
+    children: [],
+    querySelectorAll() {
+      return this.children.flatMap((child) => [child, ...child.querySelectorAll()]);
+    },
+  };
+}
+
 function mount(
   props: ScrollAreaProps = {},
-  overflow = { overflowX: 'auto', overflowY: 'auto' },
+  overflow: { overflowX: string; overflowY: string; direction?: string } = { overflowX: 'auto', overflowY: 'auto' },
   controller = createScrollAreaController(props, { scopeId: 'scroll-viewport' }),
 ) {
   const listeners = new Map<string, () => void>();
-  const child = {};
+  const child = element();
   const viewport = {
+    ...element(),
     clientHeight: 100, clientWidth: 200, scrollHeight: 400, scrollWidth: 800, scrollTop: 0, scrollLeft: 0,
     children: [child],
     addEventListener: (type: string, listener: () => void) => void listeners.set(type, listener),
@@ -21,11 +38,12 @@ function mount(
       listeners.get('scroll')?.();
     }),
   };
+  const root = { ...element(), children: [viewport], removeAttribute: vi.fn(), toggleAttribute: vi.fn() };
   const bar = {};
   const resize = new Map<unknown, () => void>();
   const frames = new Set<() => void>();
   const timers = new Set<() => void>();
-  let mutate = (_records: Array<{ target: unknown; type: 'childList' | 'attributes' }>): void => undefined;
+  let mutate = (_records: Array<Partial<MutationRecord>>): void => undefined;
   let mutationOptions: MutationObserverInit;
   let keydown: ((event: unknown) => void) | undefined;
   const queue = (set: Set<() => void>) => (callback: () => void) => {
@@ -42,12 +60,20 @@ function mount(
     controller,
     platform: {
       scope: {
-        window: { getComputedStyle: () => overflow },
+        window: {
+          getComputedStyle: () => ({ direction: props.dir ?? 'ltr', ...overflow }),
+          addEventListener: vi.fn(), removeEventListener: vi.fn(),
+          ResizeObserver: class {
+            constructor(private readonly callback: () => void) {}
+            observe(target: unknown) { resize.set(target, this.callback); }
+            unobserve(target: unknown) { resize.delete(target); }
+            disconnect() { resize.clear(); }
+          },
+        },
         requestAnimationFrame: queue(frames),
         setTimeout: queue(timers),
         track: (_kind: string, cleanup: () => void) => cleanup,
         on: (_type: string, listener: (event: unknown) => void) => { keydown = listener; return () => { keydown = undefined; }; },
-        observeResize: (target: unknown, callback: () => void) => { resize.set(target, callback); return () => void resize.delete(target); },
         observeMutation: (_target: unknown, callback: typeof mutate, options: MutationObserverInit) => {
           mutate = callback;
           mutationOptions = options;
@@ -55,14 +81,15 @@ function mount(
         },
       },
     },
+    root,
     add: (binding: { destroy(): void }) => bindings.push(binding),
   } as never);
   return {
     controller, viewport, child, bar, resize, listeners, frames, timers, bindings,
     paint: () => flush(frames),
     wait: () => flush(timers),
-    mutate: (target: unknown, type: 'childList' | 'attributes' = 'childList') => {
-      if (mutationOptions[type]) mutate([{ target, type }]);
+    mutate: (type: 'childList' | 'attributes', addedNodes: unknown[] = [], removedNodes: unknown[] = []) => {
+      if (mutationOptions[type]) mutate([{ type, addedNodes, removedNodes } as unknown as MutationRecord]);
     },
     scroll(position: Partial<Record<'scrollTop' | 'scrollLeft', number>>) {
       Object.assign(viewport, position);
@@ -78,7 +105,7 @@ function mount(
 
 describe('scroll viewport binding', () => {
   it('sizes both bars from the viewport and follows its own and its content\'s size', () => {
-    const { controller, viewport, child, resize } = mount();
+    const { controller, viewport, child, resize, paint } = mount();
     expect(controller.getState()).toMatchObject({
       vertical: { visible: true, thumbSizePercent: 25 },
       horizontal: { visible: true, thumbSizePercent: 25 },
@@ -86,18 +113,20 @@ describe('scroll viewport binding', () => {
     });
     viewport.clientHeight = 200;
     resize.get(viewport)!();
+    paint();
     expect(controller.getState().vertical.thumbSizePercent).toBe(50);
     viewport.scrollHeight = 200;
     resize.get(child)!();
+    paint();
     expect(controller.getState().vertical.visible).toBe(false);
   });
 
   it('measures content that is added or rewritten, and watches a new child', () => {
     const { controller, viewport, child, resize, mutate, paint } = mount();
-    const added = {};
+    const added = element();
     viewport.children = [added];
     viewport.scrollHeight = 1000;
-    mutate(viewport);
+    mutate('childList', [added], [child]);
     paint();
     expect(controller.getState().vertical.thumbSizePercent).toBe(10);
     expect(resize.has(added)).toBe(true);
@@ -108,12 +137,27 @@ describe('scroll viewport binding', () => {
     const { controller, viewport, child, resize, mutate, paint } = mount();
     viewport.scrollWidth = viewport.clientWidth;
     resize.get(viewport)!();
+    paint();
     expect(controller.getState().horizontal.visible).toBe(false);
     viewport.scrollWidth = 800;
-    mutate({}, 'attributes');
+    mutate('attributes');
     paint();
     expect(controller.getState().horizontal).toMatchObject({ visible: true, thumbSizePercent: 25 });
     expect(resize.has(child)).toBe(true);
+  });
+
+  it('measures a nested element that grows without resizing the content wrapper', () => {
+    const { controller, viewport, child, resize, mutate, paint } = mount();
+    const image = element();
+    child.children.push(image);
+    mutate('childList', [image]);
+    viewport.scrollWidth = viewport.clientWidth;
+    paint();
+    expect(controller.getState().horizontal.visible).toBe(false);
+    viewport.scrollWidth = 800;
+    resize.get(image)!();
+    paint();
+    expect(controller.getState().horizontal.thumbSizePercent).toBe(25);
   });
 
   it('reads the offset of an equally sized replacement viewport before its first scroll', () => {
@@ -163,8 +207,8 @@ describe('scroll viewport binding', () => {
     expect(controller.getState().status).toBe('idle');
   });
 
-  it('signs the horizontal position the way a right-to-left viewport does', () => {
-    const { controller, viewport, scroll } = mount({ dir: 'rtl' });
+  it.each([{ dir: 'rtl' as const }, {}])('signs the horizontal position for an RTL viewport with inputs %j', (props) => {
+    const { controller, viewport, scroll } = mount(props, { overflowX: 'auto', overflowY: 'auto', direction: 'rtl' });
     controller.actions.dragHorizontalThumb(50);
     expect(viewport.scrollLeft).toBe(-300);
     scroll({ scrollLeft: -600 });
@@ -191,7 +235,7 @@ describe('scroll viewport binding', () => {
   it('releases everything on destroy', () => {
     const { controller, viewport, bindings, resize, listeners, frames, timers, scroll, mutate, press } = mount();
     scroll({ scrollTop: 50 });
-    mutate(viewport);
+    mutate('attributes');
     bindings[0]!.destroy();
     expect([resize.size, listeners.size, frames.size, timers.size]).toEqual([0, 0, 0, 0]);
     controller.actions.dragVerticalThumb(100);

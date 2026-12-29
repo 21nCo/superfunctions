@@ -2023,8 +2023,14 @@
     transition: var(--uifn-data-transition);
   }
 
-  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]) {
+  /* The binding verifies the rendered boxes, including styles a consumer adds to a track or thumb. */
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-uifn-native-scrollbars] > [data-uifn-part="viewport"]) {
+    scrollbar-width: thin;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-uifn-native-scrollbars] > :is([data-uifn-part="scrollbar"], [data-uifn-part="corner"])) {
     visibility: hidden;
+    pointer-events: none;
   }
 
   :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]) {

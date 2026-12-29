@@ -415,7 +415,7 @@ export function createScrollAreaController(
 ): ScrollAreaController {
   const resolvedEnv = createUIFnEnvironment(env);
   let dir = props.dir;
-  const machine = createScrollAreaRuntime(props, () => dir ?? resolvedEnv.getDirection());
+  const machine = createScrollAreaRuntime(props, () => dir ?? (resolvedEnv.direction === undefined ? undefined : resolvedEnv.getDirection()));
   // With neither a dir input nor an environment direction, the root has no dir attribute and follows the page.
   const rootDir = () => (dir ?? resolvedEnv.direction) === undefined ? undefined : machine.getState().dir;
   const { ids } = createControllerIds('ScrollArea', 'scroll-area', ['root', 'viewport', 'content', 'corner'] as const, env);

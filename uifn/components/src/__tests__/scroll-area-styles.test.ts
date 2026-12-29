@@ -30,7 +30,7 @@ const value = (rules: typeof rest, selector: string, property: string) => {
 
 describe('styled custom scrollbar', () => {
   it('paints the bar, thumb and corner with UIfn tokens only', () => {
-    const paints = rest.flatMap(({ body }) => [...body.matchAll(/(?:^|[;\s])(?:background|border-radius|transition): ([^;]+);/g)].map(([, paint]) => paint));
+    const paints = rest.flatMap(({ body }) => [...body.matchAll(/(?:^|[;\s])(?:background(?:-[\w-]+)?|border-radius|transition)\s*:\s*([^;}]+)/g)].map(([, paint]) => paint.trim()));
     expect(paints.length).toBeGreaterThan(0);
     for (const paint of paints) expect(paint).toMatch(/^(?:0|transparent|var\(--uifn-[\w-]+(?:, 999px)?\))$/);
     for (const { selector } of rest) expect(selector).toMatch(/^:where\(.*\)$/);
@@ -59,7 +59,11 @@ describe('styled custom scrollbar', () => {
     const all = rulesIn(styles);
     const native = `:where(${oneBar} > ${part('viewport')})`;
     expect(value(all, native, 'scrollbar-width')).toBe('thin');
-    expect(value(rest, `:where(${oneBar} > ${part('scrollbar')})`, 'visibility')).toBe('hidden');
+    const fallback = `${part('root')}[data-uifn-native-scrollbars]`;
+    expect(value(all, `:where(${fallback} > [data-uifn-part="viewport"])`, 'scrollbar-width')).toBe('thin');
+    const overlays = `:where(${fallback} > :is([data-uifn-part="scrollbar"], [data-uifn-part="corner"]))`;
+    expect(value(all, overlays, 'visibility')).toBe('hidden');
+    expect(value(all, overlays, 'pointer-events')).toBe('none');
     // Equal specificity, so the later rule wins.
     const index = (selector: string) => all.findIndex((rule) => rule.selector === selector);
     expect(index(native)).toBeGreaterThan(index(replaced));

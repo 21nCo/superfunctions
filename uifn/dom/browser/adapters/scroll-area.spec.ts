@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ADAPTER_FRAMEWORKS, mountAdapterScenario, unmountAdapterScenario } from './scenario';
 
@@ -32,6 +34,7 @@ async function dragBy(page: Page, thumb: Locator, x: number, y: number): Promise
 }
 
 const position = (viewport: Locator) => viewport.evaluate((node) => ({ top: Math.round(node.scrollTop), left: Math.round(node.scrollLeft) }));
+const COMPONENT_STYLES = readFileSync(join(__dirname, '../../../components/styles.css'), 'utf8');
 
 for (const framework of ADAPTER_FRAMEWORKS) {
   test(`${framework} ScrollArea bars take their size from the viewport and follow its scrolling`, async ({ page }) => {
@@ -68,6 +71,44 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await page.keyboard.press('ArrowDown');
     await expect.poll(async () => (await position(viewport)).top).toBe(40);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await unmountAdapterScenario(page);
+  });
+
+  test(`${framework} ScrollArea follows and drags a horizontal thumb in inherited RTL`, async ({ page }) => {
+    // Set the document direction before dimensions become available to the controller.
+    await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.dir = 'rtl'; }));
+    const { viewport, bar, thumb } = await mountStyled(page, framework);
+    await viewport.evaluate((node) => { node.scrollLeft = -100; });
+    await expect.poll(async () => (await position(viewport)).left).toBe(-100);
+    await expect(bar('horizontal')).not.toHaveAttribute('aria-valuenow', '0');
+    await dragBy(page, thumb('horizontal'), -400, 0);
+    await expect(bar('horizontal')).toHaveAttribute('aria-valuenow', '100');
+    expect(await viewport.evaluate((node) => Math.round(node.scrollWidth - node.clientWidth + node.scrollLeft))).toBe(0);
+    await unmountAdapterScenario(page);
+  });
+
+  test(`${framework} ScrollArea keeps a usable native bar with incomplete or CSS-hidden replacements`, async ({ page }) => {
+    const { viewport } = await mountStyled(page, framework);
+    // These headless fixtures use the same markers the styled wrappers supply in the workbench.
+    await page.locator('[data-part]').evaluateAll((parts) => {
+      for (const part of parts) {
+        part.setAttribute('data-uifn-component', 'scroll-area');
+        part.setAttribute('data-uifn-part', part.getAttribute('data-part')!);
+      }
+    });
+    await page.addStyleTag({ content: COMPONENT_STYLES });
+    await expect(viewport).toHaveCSS('scrollbar-width', 'none');
+
+    const css = await page.addStyleTag({ content: '[data-part="thumb"][data-orientation="horizontal"] { display: none; }' });
+    await expect(viewport).toHaveCSS('scrollbar-width', 'thin');
+    await expect(page.locator('[data-part="scrollbar"][data-orientation="vertical"]')).toHaveCSS('pointer-events', 'none');
+    await css.evaluate((node) => node.remove());
+    await expect(viewport).toHaveCSS('scrollbar-width', 'none');
+
+    await page.addStyleTag({ content: '[data-part="content"] { width: 100%; }' });
+    await page.locator('[data-part="thumb"][data-orientation="vertical"]').evaluate((node) => node.remove());
+    await expect(viewport).toHaveCSS('scrollbar-width', 'thin');
+    await expect(page.locator('[data-part="scrollbar"][data-orientation="vertical"]')).toHaveCSS('pointer-events', 'none');
     await unmountAdapterScenario(page);
   });
 }
