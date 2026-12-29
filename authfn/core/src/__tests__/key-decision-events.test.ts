@@ -16,6 +16,7 @@ import {
   type ApiKeyAdmission,
   type ApiKeyDecisionEvent
 } from '../core/api-keys.js';
+import { AuthFnValidationError } from '../core/errors.js';
 import { createAuthFnGatewayKeyAdmission, type AuthFnGatewayKeyAdmissionOptions } from '../core/gateway-key-admission.js';
 import { authfn, type AuthFnRuntimeConfig } from '../index.js';
 import { hashSecret } from '../core/sessions.js';
@@ -88,8 +89,8 @@ const callers: Record<string, (context: Context, options?: AuthFnGatewayKeyAdmis
         backends: { work: { baseUrl: 'http://127.0.0.1:9' } }, routes: [{ path: '/work/**', backend: 'work' }],
         admit: async (input) => {
           await createAuthFnGatewayKeyAdmission(through, options)(input);
-          // Admitted: the backend is not part of these tests.
-          throw new Error(ERROR_TEXT);
+          // Admitted: the backend is not part of these tests. No refusal or failure of the check has this code.
+          throw new AuthFnValidationError('Admitted');
         }
       }
     });
@@ -225,6 +226,20 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
     }
     expect(events).toHaveLength(10);
     expectValid(events);
+  });
+
+  it.each([
+    ['ends in more', '0123456789abcdef', '0123456789abcdef-1'],
+    ['starts with more', '01234567-89AB', 'req_1-0123456789ab'],
+    ['is a part', '00000000-0000-4000-8000-000000000003', '00000000-0000-4000'],
+    ['is a part of the key', undefined, 'abcdef0123456789']
+  ])('replaces a request ID that shares its digits with what the client presented: it %s', async (_name, operationKey, id) => {
+    const context = await open();
+    const secret = operationKey === undefined ? `ak_${id}test` : context.key.secret;
+    await callers[caller]!(context)(secret, operationKey, undefined, id);
+    const hash = createHash('sha256').update(`authfn:request-id:${id}`).digest('hex').slice(0, 32);
+    expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual([`req_${hash}`]);
+    expectValid(context.events);
   });
 
   it('holds nothing that belongs to the key, its owner or the request', async () => {

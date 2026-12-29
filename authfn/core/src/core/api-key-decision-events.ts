@@ -35,7 +35,7 @@ export interface ApiKeyDecisionEvent {
   timestamp: string;
   /**
    * The request's ID when it is hexadecimal or a UUID, with or without `req_` before it; otherwise `req_` and a hash of
-   * it, or a new ID for one that repeats the key or the operation key.
+   * it, also for one that contains the key or the operation key or is a part of it. A new ID for one that repeats it.
    */
   correlation: { requestId: string };
   /** `keyId` is left out for `invalid_key`. */
@@ -99,8 +99,11 @@ export function describeApiKeyDecision(
 function correlationId(requestId: string, presented: readonly unknown[]): string {
   // An ID that is passed on has only hexadecimal digits to tell, so no other spelling of the same ones gets through.
   const digits = (text: string) => text.toLowerCase().replace(/^req_/, '').replace(/-/g, '');
-  if (presented.some((text) => typeof text === 'string' && digits(text) === digits(requestId))) return createRequestId();
-  return /^(?:req_)?[0-9a-f-]{8,36}$/.test(requestId)
+  const id = digits(requestId);
+  const others = presented.flatMap((text) => typeof text === 'string' ? [digits(text)] : []);
+  if (others.includes(id)) return createRequestId();
+  const shared = others.some((other) => other !== '' && id !== '' && (id.includes(other) || other.includes(id)));
+  return !shared && /^(?:req_)?[0-9a-f-]{8,36}$/.test(requestId)
     ? requestId
     : `req_${createHash('sha256').update(`authfn:request-id:${requestId}`).digest('hex').slice(0, 32)}`;
 }
