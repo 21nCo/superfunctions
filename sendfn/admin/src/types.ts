@@ -145,9 +145,36 @@ export interface SendFnAdminService {
   cleanupDevices(input: SendFnCleanupDevicesInput, context: AdminOperationContext): Promise<SendFnCleanupDevicesOutput>;
 }
 
+/**
+ * The client methods the binding calls. Asking only for these lets a client of another `sendfn` version fit:
+ * the full type includes a webhook handler class, whose private members differ between versions.
+ */
+export type SendFnAdminClient = Pick<
+  SendfnClient,
+  | "addToSuppressionList"
+  | "bulkEmail"
+  | "bulkPush"
+  | "checkSuppressionList"
+  | "cleanupInactiveDevices"
+  | "deactivateDevice"
+  | "email"
+  | "exportSuppressionList"
+  | "getDevices"
+  | "getTemplate"
+  | "listTemplates"
+  | "push"
+  | "queryEvents"
+  | "refreshDeviceToken"
+  | "registerDevice"
+  | "registerTemplate"
+  | "removeFromSuppressionList"
+  | "sms"
+  | "whatsapp"
+>;
+
 export interface SendFnDomainAdminServiceOptions {
   /** A project-owned SendFn client. The binding never bypasses this public API. */
-  sendfn: SendfnClient;
+  sendfn: SendFnAdminClient;
   /** Project that owns the supplied SendFn client and database. */
   projectId: string;
 }

@@ -21,7 +21,7 @@ afterEach(async () => {
 it("declares an optional database peer with reliable Kysely affected-row counts", () => {
   const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   expect(manifest).toMatchObject({
-    peerDependencies: { "@superfunctions/db": "^0.3.3 || ^0.4.0 || ^0.5.0" },
+    peerDependencies: { "@superfunctions/db": "^0.3.3 || ^0.4.0 || ^0.5.0 || ^0.6.0" },
     peerDependenciesMeta: { "@superfunctions/db": { optional: true } },
   });
 });
@@ -117,14 +117,14 @@ function routeProviders(origins: Record<string, string>) {
     const url = new URL(input instanceof Request ? input.url : input);
     const local = origins[url.origin];
     if (!local) throw new Error("Unexpected external request");
-    return originalFetch(local + url.pathname, init);
+    return originalFetch(local + url.pathname + url.search, init);
   });
 }
 
 async function githubSigningIntake() {
   const provider = await serve(async (request, response) => {
     if (request.url === "/app/installations/456/access_tokens") return reply(response, { token: "test-installation-token" });
-    if (request.method === "GET" && request.url === "/repos/acme/bugs/issues") return reply(response, []);
+    if (request.method === "GET" && request.url === "/repos/acme/bugs/issues?per_page=1") return reply(response, []);
     return reply(response, {}, 404);
   });
   routeProviders({ "https://api.github.com": provider });
@@ -176,7 +176,8 @@ it("delivers through the real BotFn GitHub App and Linear clients and keeps the 
       expect(JSON.parse(Buffer.from(payload, "base64url").toString()).iss).toBe("123");
       return reply(response, { token: "test-installation-token" });
     }
-    if (request.url === "/github/repos/acme/bugs/issues") {
+    const githubIssuesPath = "/github/repos/acme/bugs/issues";
+    if (request.url === (request.method === "GET" ? `${githubIssuesPath}?per_page=1` : githubIssuesPath)) {
       expect(request.headers.authorization).toBe("token test-installation-token");
       if (request.method === "GET") return reply(response, []);
       calls.github += 1;
@@ -248,8 +249,12 @@ it("rolls back a failed intake, fences two workers and recovers an unknown outco
   let issueBody = "";
   let repository = "other/repo";
   const provider = await serve(async (request, response) => {
-    if (request.method === "GET" && request.url === "/repos/acme/bugs/issues") return reply(response, []);
-    if (request.method === "POST" && request.url === "/repos/acme/bugs/issues") {
+    const githubIssuesPath = "/repos/acme/bugs/issues";
+    if (request.method === "GET" && request.url?.split("?", 1)[0] === githubIssuesPath) {
+      if (request.url === `${githubIssuesPath}?per_page=1`) return reply(response, []);
+      return reply(response, {}, 404);
+    }
+    if (request.method === "POST" && request.url === githubIssuesPath) {
       creates += 1;
       issueBody = JSON.parse((await readBody(request)).toString()).body;
       // The provider commits, then its response is lost. This create must never be sent again.

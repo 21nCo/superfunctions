@@ -53,6 +53,7 @@ function comparableJsonValue(value: unknown, seen = new Set<object>()): string |
 const ID_PATTERN = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/;
 const MODULE_PATTERN = /^[a-z][a-z0-9-]*$/;
 const COMPILED_PATTERNS = new WeakMap<AdminJsonSchema, RegExp>();
+const SIMPLE_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const EXACT_OUTPUT_PATH_PATTERN = /^\$(?:\.[A-Za-z][A-Za-z0-9_-]*|\[\*\])+$/;
 
 function outputPathResolves(schema: AdminJsonSchema, path: string): boolean {
@@ -78,6 +79,41 @@ function outputPathResolves(schema: AdminJsonSchema, path: string): boolean {
     allowedTypes(current).length === 1 &&
     allowedTypes(current)[0] === "string",
   );
+}
+
+/**
+ * The schemas from the root to the object a path names. Fails closed: every step
+ * must be declared as exactly one array or object type, optionally nullable.
+ * Unions and compositions are refused even beside an explicit type, because a
+ * result with dropped fields may no longer satisfy one of their branches.
+ */
+function outputObjectSteps(schema: AdminJsonSchema, path: string): AdminJsonSchema[] | undefined {
+  if (path !== "$" && !EXACT_OUTPUT_PATH_PATTERN.test(path)) return undefined;
+  const isOnly = (candidate: AdminJsonSchema, type: "array" | "object") => {
+    const types = allowedTypes(candidate).filter((name) => name !== "null");
+    return types.length === 1 && types[0] === type &&
+      !candidate.anyOf?.length && !candidate.oneOf?.length && !candidate.allOf?.length;
+  };
+  let current: AdminJsonSchema = schema;
+  const steps = [schema];
+  for (const segment of path.match(/\.[A-Za-z][A-Za-z0-9_-]*|\[\*\]/g) ?? []) {
+    let next: AdminJsonSchema | undefined;
+    if (segment === "[*]") {
+      if (isOnly(current, "array")) next = current.items;
+    } else if (isOnly(current, "object") && Object.hasOwn(current.properties ?? {}, segment.slice(1))) {
+      next = current.properties?.[segment.slice(1)];
+    }
+    if (!next) return undefined;
+    current = next;
+    steps.push(current);
+  }
+  return isOnly(current, "object") ? steps : undefined;
+}
+
+/** Whether a valid result stays valid for the published schema once unlisted fields are dropped. */
+function outputStaysValid(steps: readonly AdminJsonSchema[], fields: readonly unknown[]): boolean {
+  return (steps.at(-1)?.required ?? []).every((field) => fields.includes(field)) &&
+    steps.every((step) => step.const === undefined && !step.enum && !step.uniqueItems);
 }
 
 function compiledPattern(schema: AdminJsonSchema): RegExp | undefined {
@@ -911,7 +947,7 @@ export function validateAdminCapabilityManifest(
           path: `$.operations[${index}].redaction.${kind}`,
           message: "must not contain blank field names",
         });
-      if ((fields ?? []).some((field) => !/^[A-Za-z][A-Za-z0-9_-]*$/.test(field)))
+      if ((fields ?? []).some((field) => !SIMPLE_FIELD_PATTERN.test(field)))
         issues.push({
           path: `$.operations[${index}].redaction.${kind}`,
           message: "must contain simple field names rather than paths",
@@ -954,11 +990,46 @@ export function validateAdminCapabilityManifest(
         issues.push({ path: `$.operations[${index}].redaction`, message: "cannot both redact and allow the same output field" });
       }
     }
+    const allowOutputFields = operation.redaction?.allowOutputFields;
+    if (allowOutputFields !== undefined) {
+      // Read by index, not through the list's iterator, which can skip a hole. A hole becomes
+      // undefined and is refused, also when an inherited index would fill it.
+      const lists = Object.entries(allowOutputFields ?? {}).map(
+        ([target, fields]) => [
+          target,
+          Array.isArray(fields)
+            ? Array.from({ length: fields.length }, (_, position): unknown => Object.hasOwn(fields, position) ? fields[position] : undefined)
+            : [],
+        ] as const,
+      );
+      const path = `$.operations[${index}].redaction.allowOutputFields`;
+      if (lists.length === 0 || lists.some(([, fields]) => fields.length === 0))
+        issues.push({ path, message: "must list at least one field for at least one path" });
+      if (lists.some(([, fields]) => fields.some((field) => typeof field !== "string" || !SIMPLE_FIELD_PATTERN.test(field))))
+        issues.push({ path, message: "must contain simple, nonblank field names rather than paths" });
+      if (lists.some(([, fields]) => new Set(fields).size !== fields.length))
+        issues.push({ path, message: "must contain unique field names for each path" });
+      const resolved = lists.map(([target, fields]) => ({
+        steps: operation.outputSchema && outputObjectSteps(operation.outputSchema, target),
+        fields,
+      }));
+      if (resolved.some(({ steps }) => !steps))
+        issues.push({
+          path,
+          message: "must use exact JSON paths that resolve through declared properties and array wildcards to an object, without unions, anyOf, oneOf, or allOf",
+        });
+      if (resolved.some(({ steps, fields }) => steps && !outputStaysValid(steps, fields)))
+        issues.push({
+          path,
+          message: "must list every field the output schema requires and must not cross const, enum, or uniqueItems",
+        });
+    }
     if (
       [
         ...(operation.redaction?.inputFields ?? []),
         ...(operation.redaction?.outputFields ?? []),
         ...(operation.redaction?.allowOutputPaths ?? []),
+        ...Object.keys(allowOutputFields ?? {}),
       ].length > 0 &&
       operation.safety.audit !== "required"
     ) {

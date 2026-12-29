@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WatchError, describeError as describe, errorInfo, observeResult } from "./errors.js";
-import { FIND_IDENTIFIED, INGEST_IDENTIFIED, type FindIdentified, type IngestIdentified } from "./identified-ingest.js";
+import { FIND_IDENTIFIED, INGEST_IDENTIFIED, STORAGE_ID_QUERY, type FindIdentified, type IngestIdentified } from "./identified-ingest.js";
 import type {
   BatchIngestReceipt,
   Collector,
@@ -9,6 +9,7 @@ import type {
   EventQuery,
   EventQueryResult,
   IngestReceipt,
+  StorageQuery,
   StoredEvent,
   Watch,
   WatchConfig,
@@ -351,9 +352,19 @@ export function createWatch(config: WatchConfig): Watch {
     [INGEST_IDENTIFIED]: ingestIdentified,
     async [FIND_IDENTIFIED](id, type, attribute) {
       if (!accepting) throw new WatchError("not_started", notStarted().message);
-      // The attribute narrows the storage query. Only the runtime-assigned ID establishes identity.
-      const matches = await track(() => storage.query({ types: [type], attributes: [attribute], limit: Number.MAX_SAFE_INTEGER, order: "desc" }));
-      return matches.find((event) => event.id === id);
+      const query: StorageQuery = { types: [type], attributes: [attribute], order: "desc", limit: Number.MAX_SAFE_INTEGER };
+      return track(async () => {
+        let matches: StoredEvent[] | undefined;
+        try {
+          matches = await storage.query({ ...query, id, limit: 1 });
+        } catch {
+          // Older adapters may validate query keys and reject the ID filter.
+        }
+        if (matches?.length === 0 && Reflect.get(storage, STORAGE_ID_QUERY) === storage.query) return undefined;
+        const found = matches?.find((event) => event.id === id);
+        // An older adapter may reject the ID filter, ignore it, or return no matches for it.
+        return found ?? (await storage.query(query)).find((event) => event.id === id);
+      });
     },
     query,
     subscribe(listener) {

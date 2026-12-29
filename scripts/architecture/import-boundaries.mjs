@@ -4,7 +4,7 @@ import {
   importSpecifiers, isSourceFile, loadParsers, packageNameOf,
   trackedEntries, workspaceDirectories, workspacePatterns,
 } from "../verify-public-boundary.mjs";
-import { exportEntries, matchExport, literalTargets } from "./package-exports.mjs";
+import { exportEntries, matchExport, literalTargets } from "../package-exports.mjs";
 
 const root = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, "../.."));
 const readJson = file => JSON.parse(readFileSync(path.join(root, file), "utf8"));

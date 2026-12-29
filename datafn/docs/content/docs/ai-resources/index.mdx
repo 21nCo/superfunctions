@@ -14,8 +14,9 @@ This documentation site is built to be consumed by AI assistants as well as peop
 - **`llms-full.txt`** — the full content of every documentation page, optimized for direct ingestion by language models.
 - **Per-page "Open in" buttons** — every page ships with a Popover that hands the current URL to ChatGPT, Claude, Cursor, or Scira.
 - **Raw markdown endpoint** — `GET /docs/api/docs/raw/<path>` serves the unrendered MDX behind any page.
-- **MCP server (experimental)** — expose `search_docs`, `fetch_page`, `get_route`, and `get_error` to MCP-compatible clients.
 - **Editor skills** — drop-in instruction files for Cursor, Claude Code, and Codex.
+
+A docs helper for coding tools is planned and not released. See [MCP](/docs/ai-resources/mcp).
 
 ## When to use which artifact
 
@@ -24,7 +25,7 @@ This documentation site is built to be consumed by AI assistants as well as peop
 | Ground a model on the public surface of DataFn in 20K tokens | [`llms.txt`](/docs/ai-resources/llms-txt) |
 | Train or fine-tune on the entire corpus | [`llms-full.txt`](/docs/ai-resources/llms-txt) |
 | Let your IDE answer "how do I use this" without copying anything | [Cursor rules](/docs/ai-resources/cursor) / [Claude skills](/docs/ai-resources/claude) / [Codex instructions](/docs/ai-resources/codex) |
-| Wire DataFn into an agentic tool with structured search | [MCP server](/docs/ai-resources/mcp) |
+| Let an agent work with your app's own data | [`@mcpfn/datafn`](/docs/ai-resources/mcp#what-works-today) |
 | Hand off the current page to ChatGPT/Claude/Cursor | Use the **Open** button at the top of any page |
 
 ## Quick sanity check

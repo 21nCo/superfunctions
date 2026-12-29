@@ -117,3 +117,17 @@ test("only the Superfunctions site can refer to Super Console", () => {
   const site = spawnSync(process.execPath, [fileURLToPath(new URL("./internal-terms.mjs", import.meta.url)), "--site", "superfunctions"], { encoding: "utf8" });
   assert.equal(site.status, 0, site.stderr);
 });
+
+test("only the Superfunctions site can use the lowercase superconsole package name", () => {
+  const matches = (text, site) => findInternalTerms(text, { site }).map(({ id, match }) => [id, match]);
+  for (const text of ["Run `npm install superconsole`.", "See the superconsole directory."]) {
+    assert.deepEqual(matches(text, "superfunctions"), [], text);
+    assert.deepEqual(matches(text, "iconfn"), [["super-console", "superconsole"]], text);
+    assert.deepEqual(matches(text), [["super-console", "superconsole"]], text);
+  }
+  for (const name of ["SuperConsole", "Superconsole", "SUPERCONSOLE"]) {
+    assert.deepEqual(matches(`Open ${name}.`, "superfunctions"), [["super-console", name]]);
+    // The allowed name earlier on the line does not hide a wrong one after it.
+    assert.deepEqual(matches(`Install superconsole, then open ${name}.`, "superfunctions"), [["super-console", name]]);
+  }
+});
