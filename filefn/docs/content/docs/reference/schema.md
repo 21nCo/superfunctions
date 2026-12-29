@@ -129,12 +129,11 @@ After the migration is applied, record schema version 3 for the namespace if the
 
   An earlier server cleans unused stitches only in the bucket the policy names at cleanup time. After a policy move it can delete an unused copy in that bucket and drop the cleanup record, leaving the original unused object in the first bucket. After a retake the earlier claim format lists only the suffixed stitches. If you return to 0.10.0, it can recover the first plain stitch from the saved bucket data only while the session row and the recorded nonce still connect it to the upload. If the earlier server removed the session or took it over and dropped the nonce, the unused object remains in storage.
 
-#### Moving a storage policy
+#### Using a different store for new uploads
 
-Move a policy to another store only after both checks pass.
+Do not point an existing policy at another store or bucket. To store new uploads elsewhere, add a policy with a new name and use it for those uploads. Keep the old policy and its storage and artifact targets configured as long as it has files, artifacts, or unfinished uploads.
 
-- Every file version that still follows the policy has its verified storage location recorded. For each affected `filefn_file_versions` row with a null `storageTarget`, verify which configured target holds the correct object at its `storageKey`. Record that target name in `storageTarget` for the row's `versionId`. FileFn follows the current policy when this field is null, so use your storage and deployment records to establish the original location.
-- Storage confirms that every multipart upload started before the move under that policy is closed in its original bucket, and any pending cleanup for those uploads has finished. Confirm closure with your storage provider. FileFn has no check that verifies all of these uploads are closed. An abort can end a session even if the storage abort failed. If cleanup is pending for an expired session, use `cleanupExpiredSessions()` while the original bucket remains configured. Completed sessions can keep their rows.
+Older file versions without a recorded target, staged proxy upload parts, and older artifacts without a recorded target follow the policy's current targets. FileFn has no tool to move a policy's existing files, artifacts, or unfinished uploads to another store.
 
 ### Upgrade to schema version 2
 
