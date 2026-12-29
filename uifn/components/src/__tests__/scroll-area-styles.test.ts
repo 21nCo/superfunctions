@@ -14,6 +14,7 @@ while (forcedStart >= 0 && depth > 0 && forcedBodyEnd < styles.length) {
 }
 const rulesIn = (css: string) =>
   [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)].map(([, selector, body]) => ({ selector: selector.trim().replace(/\s+/g, ' '), body }));
+const hidesNativeScrollbar = /(?:^|;)\s*scrollbar-width\s*:\s*none\s*(?:!\s*important\s*)?(?:;|$)/i;
 
 const part = (name: string) => `[data-uifn-component="scroll-area"][data-uifn-part="${name}"]`;
 const customPart = /\[data-uifn-component="scroll-area"\]\[data-uifn-part="(?:scrollbar|thumb|corner)"\]/;
@@ -45,7 +46,7 @@ describe('styled custom scrollbar', () => {
 
   it('hides the native bar only while a styled custom bar with its thumb is rendered', () => {
     const hiding = rulesIn(styles).filter(({ selector, body }) =>
-      /scrollbar-width: none;/.test(body) || selector.includes('::-webkit-scrollbar'));
+      body.includes('scrollbar-width: none;') || hidesNativeScrollbar.test(body) || selector.includes('::-webkit-scrollbar'));
     expect(hiding.map(({ selector }) => selector)).toEqual([replaced]);
     // Without the custom bar the viewport keeps its thin themed native one.
     expect(value(rulesIn(styles), `:where(${part('viewport')})`, 'scrollbar-width')).toBe('thin');
@@ -61,7 +62,7 @@ describe('styled custom scrollbar', () => {
     expect(value(all, native, 'scrollbar-width')).toBe('thin');
     const fallback = `${part('root')}[data-uifn-native-scrollbars]`;
     expect(value(all, `:where(${fallback} > [data-uifn-part="viewport"])`, 'scrollbar-width')).toBe('thin');
-    const overlays = `:where(${fallback} > :is([data-uifn-part="scrollbar"], [data-uifn-part="corner"]))`;
+    const overlays = `:where(${fallback}:not([data-uifn-checking-scrollbars]) > :is([data-uifn-part="scrollbar"], [data-uifn-part="corner"]))`;
     expect(value(all, overlays, 'visibility')).toBe('hidden');
     expect(value(all, overlays, 'pointer-events')).toBe('none');
     // Equal specificity, so the later rule wins.

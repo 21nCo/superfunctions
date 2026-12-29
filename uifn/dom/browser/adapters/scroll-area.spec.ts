@@ -35,6 +35,20 @@ async function dragBy(page: Page, thumb: Locator, x: number, y: number): Promise
 
 const position = (viewport: Locator) => viewport.evaluate((node) => ({ top: Math.round(node.scrollTop), left: Math.round(node.scrollLeft) }));
 const COMPONENT_STYLES = readFileSync(join(__dirname, '../../../components/styles.css'), 'utf8');
+const FALLBACK = 'data-uifn-native-scrollbars';
+
+async function addComponentStyles(page: Page, width = 'scrollbar-width') {
+  // These headless fixtures use the same markers the styled wrappers supply in the workbench.
+  await page.locator('[data-part]').evaluateAll((parts) => {
+    for (const part of parts) {
+      part.setAttribute('data-uifn-component', 'scroll-area');
+      part.setAttribute('data-uifn-part', part.getAttribute('data-part')!);
+    }
+  });
+  const styles = width === 'scrollbar-width' ? COMPONENT_STYLES
+    : COMPONENT_STYLES.replace(/\bscrollbar-width\s*:\s*([^;{}]+)/g, '$&; --test-scrollbar-width: $1');
+  await page.addStyleTag({ content: styles });
+}
 
 for (const framework of ADAPTER_FRAMEWORKS) {
   test(`${framework} ScrollArea bars take their size from the viewport and follow its scrolling`, async ({ page }) => {
@@ -89,38 +103,75 @@ for (const framework of ADAPTER_FRAMEWORKS) {
 
   test(`${framework} ScrollArea keeps a usable native bar with incomplete or CSS-hidden replacements`, async ({ page, browserName, headless }) => {
     const { viewport } = await mountStyled(page, framework);
-    // These headless fixtures use the same markers the styled wrappers supply in the workbench.
-    await page.locator('[data-part]').evaluateAll((parts) => {
-      for (const part of parts) {
-        part.setAttribute('data-uifn-component', 'scroll-area');
-        part.setAttribute('data-uifn-part', part.getAttribute('data-part')!);
-      }
-    });
     const root = page.locator('[data-part="root"]');
     const vertical = page.locator('[data-part="scrollbar"][data-orientation="vertical"]');
-    const fallback = 'data-uifn-native-scrollbars';
     // Playwright's headless Firefox forces scrollbar-width: none with an agent stylesheet.
     // Mirror the author declarations so the same selectors and cascade can still be checked.
     const width = browserName === 'firefox' && headless ? '--test-scrollbar-width' : 'scrollbar-width';
-    const styles = width === 'scrollbar-width' ? COMPONENT_STYLES
-      : COMPONENT_STYLES.replace(/\bscrollbar-width\s*:\s*([^;{}]+)/g, '$&; --test-scrollbar-width: $1');
-    await page.addStyleTag({ content: styles });
+    await addComponentStyles(page, width);
     await expect(viewport).toHaveCSS(width, 'none');
-    await expect(root).not.toHaveAttribute(fallback, '');
+    await expect(root).not.toHaveAttribute(FALLBACK, '');
 
     const css = await page.addStyleTag({ content: '[data-part="thumb"][data-orientation="horizontal"] { display: none; }' });
-    await expect(root).toHaveAttribute(fallback, '');
+    await expect(root).toHaveAttribute(FALLBACK, '');
     await expect(viewport).toHaveCSS(width, 'thin');
     await expect(vertical).toHaveCSS('pointer-events', 'none');
     await css.evaluate((node) => node.remove());
-    await expect(root).not.toHaveAttribute(fallback, '');
+    await expect(root).not.toHaveAttribute(FALLBACK, '');
+    await expect(viewport).toHaveCSS(width, 'none');
+
+    await page.addStyleTag({ content: '.compact [data-part="thumb"][data-orientation="horizontal"] { visibility: hidden; }' });
+    await page.locator('body').evaluate((body) => body.classList.add('compact'));
+    await expect(root).toHaveAttribute(FALLBACK, '');
+    await expect(viewport).toHaveCSS(width, 'thin');
+    await page.locator('body').evaluate((body) => body.classList.remove('compact'));
+    await expect(root).not.toHaveAttribute(FALLBACK, '');
     await expect(viewport).toHaveCSS(width, 'none');
 
     await page.addStyleTag({ content: '[data-part="content"] { width: 100%; }' });
     await page.locator('[data-part="thumb"][data-orientation="vertical"]').evaluate((node) => node.remove());
-    await expect(root).toHaveAttribute(fallback, '');
+    await expect(root).toHaveAttribute(FALLBACK, '');
     await expect(viewport).toHaveCSS(width, 'thin');
     await expect(vertical).toHaveCSS('pointer-events', 'none');
     await unmountAdapterScenario(page);
   });
 }
+
+test.describe('ScrollArea with space-taking native scrollbars', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'Use Chromium with the headless scrollbar flag disabled');
+  test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--disable-features=OverlayScrollbar'] } });
+
+  for (const framework of ADAPTER_FRAMEWORKS) {
+    test(`${framework} uses a vertical replacement when only the native gutter causes horizontal overflow`, async ({ page }) => {
+      const { viewport, thumb } = await mountStyled(page, framework);
+      await addComponentStyles(page);
+      await thumb('horizontal').evaluate((node) => node.remove());
+      await expect(viewport).toHaveCSS('scrollbar-width', 'thin');
+      expect(await viewport.evaluate((node) => node.offsetWidth - node.clientWidth)).toBeGreaterThan(0);
+
+      await page.addStyleTag({ content: '[data-part="content"] { width: 220px; }' });
+      await expect(viewport).toHaveCSS('scrollbar-width', 'none');
+      await expect(thumb('vertical')).toBeVisible();
+      expect(await viewport.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+      await unmountAdapterScenario(page);
+    });
+
+    test(`${framework} keeps the end position when rechecking a CSS-hidden replacement`, async ({ page }) => {
+      const { viewport } = await mountStyled(page, framework);
+      await addComponentStyles(page);
+      await expect(viewport).toHaveCSS('scrollbar-width', 'none');
+      await page.addStyleTag({ content: '[data-part="thumb"][data-orientation="horizontal"] { display: none; }' });
+      await expect(viewport).toHaveCSS('scrollbar-width', 'thin');
+      expect(await viewport.evaluate((node) => node.offsetHeight - node.clientHeight)).toBeGreaterThan(0);
+
+      const result = await viewport.evaluate(async (node) => {
+        node.scrollTo(node.scrollWidth, node.scrollHeight);
+        const end = { top: node.scrollHeight - node.clientHeight, left: node.scrollWidth - node.clientWidth };
+        for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
+        return { end, position: { top: node.scrollTop, left: node.scrollLeft } };
+      });
+      expect(result.position).toEqual(result.end);
+      await unmountAdapterScenario(page);
+    });
+  }
+});

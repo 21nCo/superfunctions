@@ -442,6 +442,7 @@ interface ScrollViewportState {
 
 const SCROLLBAR_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
 const NATIVE_SCROLLBARS = 'data-uifn-native-scrollbars';
+const CHECKING_SCROLLBARS = 'data-uifn-checking-scrollbars';
 
 /**
  * Keeps custom scrollbars and the viewport they stand for in step: the viewport's sizes and scroll position go to
@@ -505,16 +506,55 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       const { visibility, pointerEvents } = window.getComputedStyle(element);
       return width > 0 && height > 0 && visibility === 'visible' && pointerEvents !== 'none';
     };
-    const syncFallback = (): void => {
+    let lastGutterFit: string | undefined;
+    const syncFallback = (allowGutterFit = false): void => {
       const { viewport: metrics } = state();
-      // Inspect the app's styles without the fallback rule masking the overlays we're testing.
-      root.removeAttribute(NATIVE_SCROLLBARS);
+      // Unmask only the overlays for this read. Changing the viewport's gutters here can clamp its scroll offset.
+      const checking = root.hasAttribute(NATIVE_SCROLLBARS);
+      if (checking) root.setAttribute(CHECKING_SCROLLBARS, '');
       const bars = bridge.getElementEntries(parts.scrollbar);
       const usable = (axis: string) => bars.some(({ value, element }) => value === axis && element.parentElement === root
         && rendered(element) && Array.from(element.children).some((thumb) =>
           thumb.matches(`[data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="${axis}"]`) && rendered(thumb)));
-      root.toggleAttribute(NATIVE_SCROLLBARS, (metrics.scrollHeight > metrics.clientHeight && !usable('vertical'))
-        || (metrics.scrollWidth > metrics.clientWidth && !usable('horizontal')));
+      const overflowsY = metrics.scrollHeight > metrics.clientHeight;
+      const overflowsX = metrics.scrollWidth > metrics.clientWidth;
+      let vertical = false;
+      let horizontal = false;
+      try {
+        vertical = overflowsY && usable('vertical');
+        horizontal = overflowsX && usable('horizontal');
+      } finally {
+        if (checking) root.removeAttribute(CHECKING_SCROLLBARS);
+      }
+      const fallback = (overflowsY && !vertical) || (overflowsX && !horizontal);
+      if (!fallback) lastGutterFit = undefined;
+
+      if (allowGutterFit && fallback && (vertical || horizontal)) {
+        const css = window.getComputedStyle(viewport);
+        if (css.scrollbarWidth === 'thin') {
+          // Borders are outside the client box, while the native gutters would disappear with custom bars.
+          const clientWidth = viewport.offsetWidth - Math.round(parseFloat(css.borderLeftWidth) + parseFloat(css.borderRightWidth));
+          const clientHeight = viewport.offsetHeight - Math.round(parseFloat(css.borderTopWidth) + parseFloat(css.borderBottomWidth));
+          const fits = (vertical || metrics.scrollHeight <= clientHeight)
+            && (horizontal || metrics.scrollWidth <= clientWidth);
+          const nativeLayout = [metrics.clientWidth, metrics.clientHeight, metrics.scrollWidth, metrics.scrollHeight].join(':');
+          // If content still overflows after reflow, keep the native bar for this layout instead of retrying.
+          if (fits && nativeLayout !== lastGutterFit) {
+            lastGutterFit = nativeLayout;
+            report(() => actions.setViewportMetrics({
+              ...metrics,
+              clientWidth: horizontal ? metrics.clientWidth : clientWidth,
+              clientHeight: vertical ? metrics.clientHeight : clientHeight,
+              direction: css.direction,
+              scrollTop: viewport.scrollTop,
+              scrollLeft: viewport.scrollLeft,
+            }));
+            root.toggleAttribute(NATIVE_SCROLLBARS, false);
+            return;
+          }
+        }
+      }
+      root.toggleAttribute(NATIVE_SCROLLBARS, fallback);
     };
 
     let cancelMeasure = (): void => undefined;
@@ -522,7 +562,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       cancelMeasure();
       cancelMeasure = scope.requestAnimationFrame(() => {
         follow();
-        syncFallback();
+        syncFallback(true);
       });
     };
     // One observer catches intrinsic descendant growth even inside a fixed-size Content box.
@@ -576,11 +616,16 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         if (records.some(({ target, type, removedNodes }) => (
           target === root && type === 'childList' && removedNodes.length > 0
         ))) syncFallback();
-        if (records.some(({ attributeName }) => attributeName !== NATIVE_SCROLLBARS)) measureSoon();
+        if (records.some(({ attributeName }) => attributeName !== NATIVE_SCROLLBARS && attributeName !== CHECKING_SCROLLBARS)) measureSoon();
       }, { childList: true, characterData: true, attributes: true, subtree: true }, true),
       // A stylesheet may hide or reveal a thumb without a mutation inside the area or a resize notification.
       scope.observeMutation(scope.document.head, measureSoon, { childList: true, characterData: true, attributes: true, subtree: true }, true),
     ];
+    // A selector on an ancestor can change a thumb's visibility without changing its box.
+    for (let ancestor = root.parentElement ?? (root.getRootNode() as ShadowRoot).host; ancestor;
+      ancestor = ancestor.parentElement ?? (ancestor.getRootNode() as ShadowRoot).host) {
+      releases.push(scope.observeMutation(ancestor, measureSoon, { attributes: true }, true));
+    }
     add({
       destroy() {
         cancelIdle();

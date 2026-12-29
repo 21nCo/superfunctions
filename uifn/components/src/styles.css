@@ -2028,7 +2028,7 @@
     scrollbar-width: thin;
   }
 
-  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-uifn-native-scrollbars] > :is([data-uifn-part="scrollbar"], [data-uifn-part="corner"])) {
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-uifn-native-scrollbars]:not([data-uifn-checking-scrollbars]) > :is([data-uifn-part="scrollbar"], [data-uifn-part="corner"])) {
     visibility: hidden;
     pointer-events: none;
   }

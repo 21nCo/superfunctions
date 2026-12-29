@@ -205,10 +205,13 @@ describe('styled presentation contract', () => {
   it('hides the native scrollbar only while a styled custom one replaces it, with the viewport ring inside the clipped root', () => {
     // Exactly one rule hides the native bar, and only beside a shown, styled scrollbar that holds a shown, styled thumb.
     const shown = ':not([hidden], [data-uifn-unstyled="true"])';
-    const hiding = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, , body]) => body.includes('scrollbar-width: none;'));
+    const hidesNativeScrollbar = /(?:^|;)\s*scrollbar-width\s*:\s*none\s*(?:!\s*important\s*)?(?:;|$)/i;
+    const hiding = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, , body]) =>
+      body.includes('scrollbar-width: none;') || hidesNativeScrollbar.test(body.replace(/\/\*[\s\S]*?\*\//g, ' ')));
     expect(hiding.map(([, selector]) => selector.trim())).toEqual([
       `:where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]${shown} > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]${shown}) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"])`,
     ]);
+    expect(hiding[0]?.[2]).toContain('scrollbar-width: none;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]')).toContain('scrollbar-width: thin;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible'))
       .toContain('outline-offset: calc(max(2px, .125rem) * -1);');

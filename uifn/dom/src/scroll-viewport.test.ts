@@ -38,7 +38,10 @@ function mount(
       listeners.get('scroll')?.();
     }),
   };
-  const root = { ...element(), children: [viewport], removeAttribute: vi.fn(), toggleAttribute: vi.fn() };
+  const root = {
+    ...element(), children: [viewport], getRootNode: () => ({}),
+    hasAttribute: () => false, removeAttribute: vi.fn(), toggleAttribute: vi.fn(),
+  };
   const bar = {};
   const resize = new Map<unknown, () => void>();
   const frames = new Set<() => void>();
