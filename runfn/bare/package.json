@@ -1,0 +1,38 @@
+{
+  "name": "runfn",
+  "version": "0.0.1",
+  "description": "Run commands and copy files on machines you own or rent",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node --check index.js",
+    "test": "node --test test/front-door.test.mjs"
+  },
+  "dependencies": {
+    "@runfn/core": "0.0.1"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "runfn/bare"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  }
+}

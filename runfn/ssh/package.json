@@ -1,0 +1,40 @@
+{
+  "name": "@runfn/ssh",
+  "version": "0.0.1",
+  "description": "OpenSSH adapter for RunFn machines on a trusted Linux host",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/folder.d.mts",
+      "import": "./dist/folder.mjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/host.mts --bundle --platform=node --format=esm --target=node20 --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/host-agent.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --experimental-transform-types --test --test-timeout=45000 test/*.test.mjs"
+  },
+  "dependencies": {
+    "@runfn/core": "0.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "esbuild": "0.21.5",
+    "typescript": "^5.3.0"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "runfn/ssh"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
