@@ -92,7 +92,7 @@ function translateSendFnError(error: unknown): never {
       cause: error,
     });
   }
-  if (error.code.endsWith("_PROVIDER_ERROR") || error.code === "SENDFN_DATABASE_ERROR") {
+  if (/^SENDFN_.*_PROVIDER_ERROR$/.test(error.code) || error.code === "SENDFN_DATABASE_ERROR") {
     throw new AdminError("dependency_unavailable", error.message, {
       details: error.details,
       retryable: error.retryable,

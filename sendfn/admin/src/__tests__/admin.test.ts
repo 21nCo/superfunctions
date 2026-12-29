@@ -320,11 +320,12 @@ describe("@sendfn/admin", () => {
     }
   });
 
-  it("reports an error without a SendFn code as internal", async () => {
+  it.each([
+    { code: "ECONNRESET" },
+    { code: "OTHER_PROVIDER_ERROR", retryable: false },
+  ])("reports an error without a SendFn code as internal: $code", async (fields) => {
     const { client, dispatch } = dispatcher();
-    vi.spyOn(client, "listTemplates").mockRejectedValue(
-      Object.assign(new Error("private cause"), { code: "ECONNRESET" }),
-    );
+    vi.spyOn(client, "listTemplates").mockRejectedValue(Object.assign(new Error("private cause"), fields));
     const result = await dispatch.dispatch({ operationId: "sendfn.templates.list", input: {}, context: context() });
     expect(result).toMatchObject({ ok: false, error: { code: "internal", retryable: false } });
     expect(JSON.stringify(result)).not.toContain("private cause");

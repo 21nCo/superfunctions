@@ -2,7 +2,8 @@
 
 ## 0.1.6
 
-- SendFn errors keep their admin error code, message, details and `retryable` flag when your client comes from another copy of `sendfn`. Before, they were reported as `internal`.
+- SendFn errors from a client of another copy of `sendfn` get the same admin error as those of the package's own copy. Before, they were all reported as `internal`.
+- Of the codes that end in `_PROVIDER_ERROR`, only SendFn's own (`SENDFN_…`) are reported as `dependency_unavailable`. Others are `internal`, with the code in `details.domainCode`.
 - The package depends on `sendfn` 0.1.1.
 
 ## 0.1.5
