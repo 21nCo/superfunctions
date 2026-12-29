@@ -34,12 +34,12 @@ describe.each([
     });
 
     it.each([
-      { width: "standard", name: "X".repeat(63), keepTail: true },
-      { width: "long", name: "X".repeat(64), keepTail: keepTextAfterCoveringFooter },
-    ])("handles a truncated standard key inside a closed $width label", ({ name, keepTail }) => {
+      { width: "standard", name: "X".repeat(63) },
+      { width: "long", name: "X".repeat(64) },
+    ])("handles a truncated standard key inside a closed $width label", ({ name }) => {
       const block = [header(name), header("RSA"), "test-inner-body", footer(name)];
       const tail = "test-trailing-text";
-      const expected = keepTail
+      const expected = keepTextAfterCoveringFooter
         ? masked(block.length, separator) + separator + tail
         : masked(block.length + 1, separator);
       expect(redact([...block, tail].join(separator))).toBe(expected);
@@ -60,8 +60,42 @@ describe.each([
 
     it.each([
       {
+        layout: "a crossing standard block",
+        starts: [header("RSA"), header("EC")],
+        boundary: footer("RSA").slice(0, -5),
+        truncated: "OPENSSH",
+        laterFooter: footer("EC"),
+      },
+      {
+        layout: "an enclosing long-label block",
+        starts: [header(longName), header("RSA")],
+        boundary: footer("RSA").slice(0, -5),
+        truncated: "EC",
+        laterFooter: footer(longName),
+      },
+      {
+        layout: "a crossing standard block and a partial dash overlap",
+        starts: [header("RSA"), header("EC")],
+        boundary: footer("RSA").slice(0, -1),
+        truncated: "OPENSSH",
+        laterFooter: footer("EC"),
+      },
+    ])("masks a truncated header on a completed footer's dashes with $layout", ({ starts, boundary, truncated, laterFooter }) => {
+      const lines = [
+        ...starts, "test-first-body", boundary + header(truncated),
+        "test-truncated-body", laterFooter, "test-truncated-body-tail",
+      ];
+      expect(redact(lines.join(separator))).toBe(masked(lines.length, separator));
+    });
+
+    it.each([
+      {
         order: "two nested footers share dashes",
         armor: [header("RSA"), "test-nested-body", footer("RSA").slice(0, -5) + footer("RSA")],
+      },
+      {
+        order: "an unmatched footer shares dashes with the matching footer",
+        armor: ["test-first-body", footer("EC").slice(0, -5) + footer("RSA")],
       },
       {
         order: "a different-label header shares dashes with the first matching footer",
@@ -102,7 +136,7 @@ describe.each([
         header(enclosing), header(nested), ...boundaries, "test-nested-body",
         footer(nested).slice(0, -5) + header(nested), "test-truncated-body-tail",
       ];
-      const expected = !crosses && separator === "\\n"
+      const expected = !crosses && keepTextAfterCoveringFooter && separator === "\\n"
         ? [marker, marker].join(separator)
         : masked(lines.length, separator);
       expect(redact(lines.join(separator))).toBe(expected);
