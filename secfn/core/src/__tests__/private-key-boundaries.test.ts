@@ -9,9 +9,9 @@ const longName = "EXAMPLE ".repeat(9).trimEnd();
 const safeSuffix = "safe-after-keys";
 
 describe.each([
-  { surface: "shared redactor", redact: redactText, marker: DEFAULT_MARKER },
-  { surface: "scanner", redact: redactPrivateKeyBlocks, marker: "[redacted]" },
-])("$surface private-key boundaries", ({ redact, marker }) => {
+  { surface: "shared redactor", redact: redactText, marker: DEFAULT_MARKER, keepTextAfterLongFooter: false },
+  { surface: "scanner", redact: redactPrivateKeyBlocks, marker: "[redacted]", keepTextAfterLongFooter: true },
+])("$surface private-key boundaries", ({ redact, marker, keepTextAfterLongFooter }) => {
   const masked = (count: number, separator: string) => separator === "\n"
     ? Array<string>(count).fill(marker).join(separator)
     : marker;
@@ -31,6 +31,18 @@ describe.each([
 
     it("masks through end of input when the second footer is missing", () => {
       expect(redact([...adjacent, "test-second-body-tail"].join(separator))).toBe(masked(5, separator));
+    });
+
+    it.each([
+      { width: "standard", name: "X".repeat(63), keepTail: true },
+      { width: "long", name: "X".repeat(64), keepTail: keepTextAfterLongFooter },
+    ])("handles a truncated standard key inside a closed $width label", ({ name, keepTail }) => {
+      const block = [header(name), header("RSA"), "test-inner-body", footer(name)];
+      const tail = "test-trailing-text";
+      const expected = keepTail
+        ? masked(block.length, separator) + separator + tail
+        : masked(block.length + 1, separator);
+      expect(redact([...block, tail].join(separator))).toBe(expected);
     });
 
     it.each([

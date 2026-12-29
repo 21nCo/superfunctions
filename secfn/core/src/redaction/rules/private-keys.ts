@@ -3,24 +3,29 @@ import type { Work } from "../work.js";
 import type { Finding } from "./keys.js";
 
 const DASHES = 5;
+const STANDARD_PREFIX_LIMIT = 64;
 // Leave the closing dashes unconsumed so they can also open the next marker.
-const ARMOR = /-----(BEGIN|END) ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)(?=-----)/g;
+const ARMOR = /-----(BEGIN|END) (([A-Z0-9 ]*)PRIVATE KEY(?: BLOCK)?)(?=-----)/g;
 
-type Header = { start: number; end?: number };
+type Header = { start: number; standard: boolean; end?: number };
 
 /** Pair PEM and PGP armor by label, closing the most recent header of each label first. */
-export function privateKeySpans(text: string, work: Work): Span[] {
+export function privateKeySpans(
+  text: string,
+  work: Work,
+  { preserveStandardTruncation = false }: { preserveStandardTruncation?: boolean } = {},
+): Span[] {
   // Each label search stops at the first character outside the label alphabet, which excludes dashes.
   work.step(text.length);
   const headers: Header[] = [];
   const open = new Map<string, Header[]>();
   let headerEnd = 0;
-  for (const { 0: marker, 1: kind, 2: label, index } of text.matchAll(ARMOR)) {
+  for (const { 0: marker, 1: kind, 2: label, 3: prefix, index } of text.matchAll(ARMOR)) {
     work.step();
     const end = index + marker.length + DASHES;
     const pending = open.get(label);
     if (kind === "BEGIN") {
-      const header = { start: index };
+      const header = { start: index, standard: prefix.length <= STANDARD_PREFIX_LIMIT };
       headers.push(header);
       if (pending) pending.push(header);
       else open.set(label, [header]);
@@ -34,14 +39,21 @@ export function privateKeySpans(text: string, work: Work): Span[] {
 
   const spans: Span[] = [];
   let closedEnd = 0;
+  let standardClosedEnd = 0;
   // Headers are already in input order, even when their footers cross.
-  for (const { start, end } of headers) {
+  for (const { start, standard, end } of headers) {
     work.step();
     if (end !== undefined) {
       spans.push([start, end]);
       closedEnd = Math.max(closedEnd, end);
-    } else if (start >= closedEnd - DASHES) {
-      // Ignore an unpaired header inside a closed block. A header starting on its closing dashes opens a new block.
+      if (standard) standardClosedEnd = Math.max(standardClosedEnd, end);
+      continue;
+    }
+    // The shared redactor previously recognized only standard labels. A long block cannot
+    // shorten its masking of a truncated standard block. The scanner keeps its existing coverage.
+    const coveringEnd = preserveStandardTruncation && standard ? standardClosedEnd : closedEnd;
+    // A header starting on the closing dashes opens a new block.
+    if (start >= coveringEnd - DASHES) {
       spans.push([start, text.length]);
       break;
     }
@@ -51,5 +63,5 @@ export function privateKeySpans(text: string, work: Work): Span[] {
 
 export function privateKeyFindings(text: string, work: Work): Finding[] {
   // Block bodies are hidden in place. They are never values to remember for echoes.
-  return privateKeySpans(text, work).map((span) => ({ span, capture: false }));
+  return privateKeySpans(text, work, { preserveStandardTruncation: true }).map((span) => ({ span, capture: false }));
 }
