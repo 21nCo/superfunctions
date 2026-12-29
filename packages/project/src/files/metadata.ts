@@ -1,6 +1,15 @@
 import { realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { readMetadataFile } from './metadata-read.mjs';
 
-export { readMetadataFile } from './metadata-read.mjs';
+export { readMetadataFile };
+
+type RootDeclaration = 'package.json' | 'pnpm-workspace.yaml' | 'superfunctions.lock.json';
+
+/** Root declarations may use pre-open containment where descriptor verification is unavailable. */
+export function readRootDeclaration(cwd: string, physicalRoot: string, file: RootDeclaration): Promise<string | undefined> {
+  return readMetadataFile(join(cwd, file), { root: physicalRoot, allowRealpathFallback: true });
+}
 
 /** Resolve the boundary for readers that treat a missing project as empty. */
 export async function findMetadataRoot(cwd: string): Promise<string | undefined> {

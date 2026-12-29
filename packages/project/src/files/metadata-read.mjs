@@ -48,23 +48,22 @@ async function openedInsideRoot(handle, opened, root, file) {
  * Read a metadata file, or return undefined if it is missing or outside the optional canonical root.
  * A prefix probe uses the same checks and stops at the requested byte count.
  * @param {string} file
- * @param {{ root?: string, prefixBytes?: number }} [options]
+ * @param {{ root?: string, prefixBytes?: number, allowRealpathFallback?: boolean }} [options]
  * @returns {Promise<string | undefined>}
  */
-export async function readMetadataFile(file, { root, prefixBytes } = {}) {
+export async function readMetadataFile(file, { root, prefixBytes, allowRealpathFallback = false } = {}) {
   const flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  const verifyOpenedPath = root !== undefined && (process.platform === 'linux' || process.platform === 'darwin');
   let path;
   let handle;
   try {
     path = root === undefined ? file : await realpath(file);
     if (root !== undefined && !insideRoot(root, path)) return undefined;
-    // Missing paths and external links are still ignored. An in-root file needs a
-    // descriptor-path check or a symlink-safe open before it can be read.
-    if (root !== undefined && process.platform !== 'linux' && process.platform !== 'darwin') {
+    if (root !== undefined && !verifyOpenedPath && !allowRealpathFallback) {
       throw new UnverifiableMetadataError(file);
     }
     // Without O_NONBLOCK, opening a named pipe waits for a writer.
-    handle = await open(path, root === undefined ? flags : flags | noFollow);
+    handle = await open(path, verifyOpenedPath ? flags | noFollow : flags);
   } catch (error) {
     const missing = root === undefined
       ? /** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT'
@@ -75,7 +74,7 @@ export async function readMetadataFile(file, { root, prefixBytes } = {}) {
   try {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile()) throw new Error(`Not a regular file: ${file}`);
-    if (root !== undefined) {
+    if (verifyOpenedPath) {
       const contained = await openedInsideRoot(handle, opened, root, path).catch((error) => {
         if (!missingPath(error)) throw error;
         return false;

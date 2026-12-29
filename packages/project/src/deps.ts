@@ -1,5 +1,5 @@
-import { join, resolve } from 'node:path';
-import { findMetadataRoot, readMetadataFile } from './files/metadata.js';
+import { resolve } from 'node:path';
+import { findMetadataRoot, readRootDeclaration } from './files/metadata.js';
 import { resolveCatalogSpec, type Catalogs } from './workspaces.js';
 
 export type DependencySpec = { spec: string } & (
@@ -95,7 +95,7 @@ export async function readLocalWorktreeLock(cwd: string): Promise<LocalWorktreeL
 
 /** @internal Use the same canonical boundary as the rest of the project scan. */
 export async function readProjectWorktreeLock(root: string, physicalRoot: string): Promise<LocalWorktreeLock | undefined> {
-  const source = await readMetadataFile(join(root, 'superfunctions.lock.json'), { root: physicalRoot });
+  const source = await readRootDeclaration(root, physicalRoot, 'superfunctions.lock.json');
   if (source === undefined) return undefined;
   try {
     const lock = JSON.parse(source);

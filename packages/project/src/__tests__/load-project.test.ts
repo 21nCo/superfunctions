@@ -373,6 +373,36 @@ it.each([false, true])('confines the workspace YAML and worktree lock (targets i
   await expect(readLocalWorktreeLock(root)).resolves.toEqual(inside ? lock : undefined);
 });
 
+it.each([
+  ['npm', true], ['npm', false], ['pnpm', true], ['pnpm', false],
+] as const)('confines %s root declarations without descriptor verification (targets inside: %s)', async (manager, inside) => {
+  const source = inside ? 'project/declarations' : 'other';
+  const root = join(cwd, 'project');
+  const lock = { mode: 'local-worktree', branch: 'test-branch' };
+  await mkdir(root);
+  await write(`${source}/package.json`, { workspaces: ['apps/npm-*'], dependencies: { authfn: '^1.0.0' } });
+  await write(`${source}/superfunctions.lock.json`, lock);
+  await symlink(join(cwd, source, 'package.json'), join(root, 'package.json'));
+  await symlink(join(cwd, source, 'superfunctions.lock.json'), join(root, 'superfunctions.lock.json'));
+  if (manager === 'pnpm') {
+    await write(`${source}/pnpm-workspace.yaml`, 'packages: ["apps/pnpm-*"]\n');
+    await symlink(join(cwd, source, 'pnpm-workspace.yaml'), join(root, 'pnpm-workspace.yaml'));
+  }
+
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    const project = await loadProject({ cwd: root });
+    expect(project.workspaces.patterns).toEqual(inside ? [`apps/${manager}-*`] : []);
+    expect(project.dependencies.map(({ name }) => name)).toEqual(inside ? ['authfn'] : []);
+    expect(project.localWorktreeLock).toEqual(inside ? lock : undefined);
+    await expect(readWorkspaces(root)).resolves.toEqual(project.workspaces);
+    await expect(readLocalWorktreeLock(root)).resolves.toEqual(inside ? lock : undefined);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
 it('classifies member declarations using the workspace catalog and reads the local-worktree lock', async () => {
   await write('pnpm-workspace.yaml', 'packages: ["apps/*"]\ncatalog:\n  authfn: ^1.0.0\n');
   await write('apps/web/package.json', { dependencies: { authfn: 'catalog:' } });

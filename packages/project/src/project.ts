@@ -5,7 +5,7 @@ import { findConfig } from './config/find.js';
 import { unwrapProjectConfig } from './config/load.js';
 import { loadConfigModule } from './config/module.js';
 import { dependencySections, readDependencies, readProjectWorktreeLock, type Dependency, type LocalWorktreeLock } from './deps.js';
-import { readMetadataFile } from './files/metadata.js';
+import { readMetadataFile, readRootDeclaration } from './files/metadata.js';
 import { walkFiles, type WalkFilesOptions } from './files/walk.js';
 import { readWorkspacesWithDependencies, type Workspaces } from './workspaces.js';
 
@@ -71,7 +71,9 @@ export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project>
     let manifest: unknown = memberDependencies?.[directory];
     if (manifest === undefined) {
       const manifestPath = join(directory, 'package.json');
-      const text = await readMetadataFile(manifestPath, { root: physicalRoot });
+      const text = directory === root
+        ? await readRootDeclaration(directory, physicalRoot, 'package.json')
+        : await readMetadataFile(manifestPath, { root: physicalRoot });
       if (text !== undefined) manifest = parseJson(text, manifestPath, directory !== root);
     }
     const dependencies = readDependencies(manifest && typeof manifest === 'object' ? manifest : {}, workspaces.catalogs)
