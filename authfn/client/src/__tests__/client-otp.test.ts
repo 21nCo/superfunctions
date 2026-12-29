@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createCookieJar } from './cookie-jar.js';
+import { createCookieJar } from '../../../core/src/__tests__/cookie-jar.js';
 import { createTestServer } from './test-server.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import type { AuthFnRuntimeConfig, AuthFnDeliveryRequest } from 'authfn';

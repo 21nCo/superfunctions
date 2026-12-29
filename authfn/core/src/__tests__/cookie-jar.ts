@@ -8,6 +8,14 @@ export function createCookieJar() {
         .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
         .join('; ');
     },
+    csrf(): string {
+      for (const [name, value] of values.entries()) {
+        if (name.endsWith('.csrf')) {
+          return value;
+        }
+      }
+      return '';
+    },
     applySetCookies(cookies: string[]): void {
       for (const cookie of cookies) {
         const [pair] = cookie.split(';');

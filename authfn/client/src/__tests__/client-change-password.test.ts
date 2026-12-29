@@ -9,7 +9,7 @@ import {
   type AuthFnClientRequestMetric,
   type AuthFnErrorEnvelope
 } from '../index.js';
-import { createCookieJar } from './cookie-jar.js';
+import { createCookieJar } from '../../../core/src/__tests__/cookie-jar.js';
 import { createTestServer } from './test-server.js';
 
 const BASE_URL = 'https://account.example.test/auth';
