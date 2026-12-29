@@ -1,5 +1,13 @@
 export type * from './types.js';
 export { createAuthFnClient } from './client.js';
+export {
+  createAuthFnSignInModel,
+  type AuthFnSignInClient,
+  type AuthFnSignInError,
+  type AuthFnSignInModel,
+  type AuthFnSignInOptions,
+  type AuthFnSignInState
+} from './sign-in-model.js';
 export { createAuthFnRegionalClient } from './regional-client.js';
 export {
   createAuthFnTransportAuth,

@@ -353,7 +353,9 @@ class TwoFactorService:
         if expires_at.tzinfo is None and now.tzinfo is not None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
         if challenge.get("consumedAt") is not None or expires_at <= now:
-            raise TwoFactorInvalidCodeError("Two-factor challenge is invalid or expired")
+            raise TwoFactorInvalidCodeError(
+                "Two-factor challenge is invalid or expired", {"challengeId": challenge_id}
+            )
 
         enrollment = await self._require_enrollment(challenge["userId"])
         recovery_row = await self._find_unused_recovery_code(enrollment["id"], code)
@@ -391,7 +393,9 @@ class TwoFactorService:
                 database=database,
             )
             if not claimed:
-                raise TwoFactorInvalidCodeError("Two-factor challenge is invalid or expired")
+                raise TwoFactorInvalidCodeError(
+                    "Two-factor challenge is invalid or expired", {"challengeId": challenge_id}
+                )
             if recovery_row is not None:
                 spent = await self._spend_recovery_code(recovery_row["id"], database=database)
                 if not spent:
