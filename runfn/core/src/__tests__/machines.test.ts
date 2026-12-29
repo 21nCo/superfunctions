@@ -37,7 +37,7 @@ describe("machine lifecycle", () => {
     }
   });
 
-  it("uses the newer verified lease after reattaching a running machine", async () => {
+  it.each(["attach", "create"] as const)("uses the newer verified lease after %s for a running machine", async (method) => {
     vi.useFakeTimers();
     try {
       const memory = createInMemoryAdapter();
@@ -48,11 +48,13 @@ describe("machine lifecycle", () => {
         async renew() { throw new Error("test renewal unavailable"); },
       };
       const { machines } = setup(adapter);
-      const first = await machines.create({ provider, maxLifeMs: 15_000, leaseMs: 6_000 });
+      const request = { provider, maxLifeMs: 15_000, leaseMs: 6_000, operationId: "test-lease-refresh" };
+      const first = await machines.create(request);
       await vi.advanceTimersByTimeAsync(4_000);
       const newerEnd = await memory.renew!(first.id, Date.now() + 6_000);
-      const attached = await machines.attach(first);
+      const attached = method === "attach" ? await machines.attach(first) : await machines.create(request);
       expect(attached.leaseExpiresAt).toBe(newerEnd);
+      expect(first.leaseExpiresAt).toBe(newerEnd);
       await vi.advanceTimersByTimeAsync(2_500);
       await expect(attached.exec("test-command", { timeoutMs: 100 })).resolves.toMatchObject({ reason: "exited" });
       await first.stop();

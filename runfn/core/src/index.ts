@@ -250,6 +250,13 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
     else lease.lost.addEventListener("abort", forget, { once: true });
   }
 
+  function refreshLease(state: LocalMachine, confirmed: number | undefined) {
+    if (confirmed === undefined) return;
+    const deadline = Math.min(confirmed, state.expiresAt);
+    if (state.lease) state.lease.refresh(deadline);
+    else state.leaseExpiresAt = Math.max(state.leaseExpiresAt ?? 0, deadline);
+  }
+
   function handle(info: MachineInfo, adapter: RunFnAdapter, attach?: { state?: LocalMachine; revision: number; sequence: number },
     persistent = info.persistent === true): Machine {
     const refKey = key(info);
@@ -266,6 +273,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
       beginLease(state, info, adapter);
     } else if (!attach) {
       state.persistent = adapter.capabilities.persistent === true && persistent;
+      if (!state.closed && !state.transition && state.phase === observed) refreshLease(state, info.leaseExpiresAt);
     } else {
       if (state.persistent && info.leaseMs === undefined && info.expiresAt > state.expiresAt) {
         if (state.expiresAt <= Date.now()) closeForwards(state);
@@ -279,11 +287,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
           state.phase = observed;
           if (observed === "paused") closeForwards(state);
           beginLease(state, info, adapter);
-        } else if (info.leaseExpiresAt !== undefined) {
-          const confirmed = Math.min(info.leaseExpiresAt, state.expiresAt);
-          if (state.lease) state.lease.refresh(confirmed);
-          else state.leaseExpiresAt = confirmed;
-        }
+        } else refreshLease(state, info.leaseExpiresAt);
       }
     }
 
