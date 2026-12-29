@@ -2,6 +2,7 @@
 import type { UIFnEnvironmentMode, UIFnEnvironmentWarning } from '@uifn/core/environment';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createUIFnDeferredPortal,
   createUIFnPortal,
   resolveUIFnPortalTarget,
   UIFN_PORTAL_CONTAINER_CAPABILITY,
@@ -127,6 +128,23 @@ describe('portal container', () => {
 });
 
 describe('portal container that is not found', () => {
+  it('warns once per deferred portal in development and stays silent in production', () => {
+    const scope = scopeWith();
+    const options = { id: 'pending-portal', node, target: () => null };
+    const portal = createUIFnDeferredPortal(scope, options);
+    expect(portal.mounted).toBe(false);
+    portal.update({});
+    portal.destroy();
+    createUIFnDeferredPortal(scope, options).destroy();
+    createUIFnDeferredPortal(scope, { ...options, id: 'other-portal' }).destroy();
+    createUIFnDeferredPortal(scopeWith(undefined, { mode: 'production' }), options).destroy();
+
+    expect(warnings).toEqual(['pending-portal', 'other-portal'].map((portalId) => expect.objectContaining({
+      code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND',
+      details: { portalId },
+    })));
+  });
+
   it('falls back from an unmatched selector to the environment default with one development warning', () => {
     const scope = scopeWith(defaultContainer);
     const portal = mount(scope, { target: '#missing' });

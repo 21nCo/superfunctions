@@ -325,7 +325,17 @@ function createPortal(
     }
     const target = resolveUIFnPortalTarget(scope, nextOptions.target, nextOptions.environment);
     if (!target) {
-      if (deferTarget && typeof nextOptions.target === 'function' && !mountedTarget) return;
+      if (deferTarget && typeof nextOptions.target === 'function' && !mountedTarget) {
+        if (warningEnvironment(scope, nextOptions.environment)?.mode === 'development') {
+          warnPortalTarget(
+            scope,
+            nextOptions.environment,
+            `The container callback for Portal ${nextOptions.id} returned no target. The portal will retry on update.`,
+            { portalId: nextOptions.id },
+          );
+        }
+        return;
+      }
       throw createUIFnError({
         code: 'UIFN_DOM_SCOPE_INVALID',
         package: '@uifn/dom',
