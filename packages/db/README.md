@@ -986,6 +986,16 @@ try {
 }
 ```
 
+On MySQL, and with Prisma on every database, `update()` writes first and then
+reads the row back with the same `where`. When the write changes a field that
+`where` tests, such as `status` from `pending` to `done`, it can throw
+`NotFoundError` although the row was changed. To know whether a guarded write
+happened, call `updateMany()` with the row's unique key and the guard in `where`:
+a count above 0 means that this call wrote the row. A read by its key afterwards
+can already show a later write.
+Adapters with `capabilities.operations.returning === true` return the written row
+from `update()` itself.
+
 ## License
 
 Apache-2.0

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { NotFoundError } from '@superfunctions/db';
+import { NotFoundError, type WhereClause } from '@superfunctions/db';
 import type { Route } from '@superfunctions/http';
 import type {
   NativeHandoffPluginConfig,
@@ -13,6 +13,7 @@ import type {
   AuthFnSession,
   AuthFnSessionRecord
 } from 'authfn';
+import { updateRowOutcome } from 'authfn/core/conditional-update';
 import { resolveCookiePolicy } from 'authfn/core/cookies';
 import {
   assertValidCsrf,
@@ -470,12 +471,23 @@ async function consumeHandoffRecordAtomically(
   record: AuthFnNativeHandoffCodeRecord,
   consumedAt: Date
 ): Promise<AuthFnNativeHandoffCodeRecord> {
+  const model = 'native_handoff_codes';
+  const unused: WhereClause = { field: 'consumedAt', operator: 'eq', value: null };
+  const operations = ctx.config.database.capabilities?.operations;
   try {
+    // Without RETURNING, update() reads the row back with `where`, which this write no longer meets.
+    if (operations?.returning === false && operations.batch !== false) {
+      const outcome = await updateRowOutcome(
+        { database: ctx.config.database, namespace: ctx.namespace }, model, record.id, [unused], { consumedAt }
+      );
+      if (outcome !== 'applied') throw new NotFoundError(model, [unused]);
+      return { ...record, consumedAt };
+    }
     return await ctx.config.database.update<AuthFnNativeHandoffCodeRecord>({
-      model: 'native_handoff_codes',
+      model,
       where: [
         { field: 'id', operator: 'eq', value: record.id },
-        { field: 'consumedAt', operator: 'eq', value: null }
+        unused
       ],
       data: {
         consumedAt
