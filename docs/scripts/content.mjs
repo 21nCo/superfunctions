@@ -2,11 +2,11 @@ import { readFile, readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { buildRoute, stripSourceExtension } from "@docsfn/core";
 import matter from "gray-matter";
-import { exportEntries, literalTargets } from "../../scripts/architecture/package-exports.mjs";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
 import { assertYamlFrontMatter } from "../../scripts/docs-site/front-matter.mjs";
 import { findInternalTerms } from "../../scripts/docs-site/internal-terms.mjs";
 import { canonicalPythonName as pythonKey } from "../../scripts/owners.mjs";
+import { exportEntries, literalTargets } from "../../scripts/package-exports.mjs";
 import docsConfig from "../docsfn.config.mjs";
 
 const read = (path) => readFile(join(repoRoot, path), "utf8");
