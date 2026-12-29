@@ -11,7 +11,10 @@ Use this adapter in an existing Express application to keep routes portable whil
 
 ```sh
 npm install @superfunctions/http @superfunctions/http-express express
+npm install --save-dev @types/express@5
 ```
+
+For an existing Express 4 project, use `@types/express@4` instead.
 
 ## Mount the router
 

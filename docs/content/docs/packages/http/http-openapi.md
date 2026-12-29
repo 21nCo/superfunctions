@@ -36,6 +36,8 @@ const document = generateOpenApiDocument({
 console.log(JSON.stringify(document, null, 2));
 ```
 
+If all documented routes are served under `/api` through the router's `basePath` or a framework mount, serialize `{ ...document, servers: [{ url: "/api" }] }`. The generated path is still `/health`, so OpenAPI clients combine it with the server URL and call `/api/health`.
+
 ## Main exports
 
 - `generateOpenApiDocument(input)` takes a title, an API version, and objects with a `getRoutes()` method. It includes routes that supply `meta.openapi` unless `include` is false.
