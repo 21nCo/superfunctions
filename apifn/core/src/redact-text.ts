@@ -19,6 +19,7 @@ import {
   quoteMask,
   separatorEnd,
   tokenEnd,
+  XML_ATTRIBUTE,
 } from "./redact-scan.js";
 import {
   BARE_WORDS,
@@ -341,15 +342,26 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
 const TAG_LABEL = /<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
 export const firstTagStart = (text: string): number => text.search(TAG_LABEL);
 
-function* markupLabels(text: string, pairedClosers: boolean): Generator<[string, number, number]> {
+function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = false): Generator<[string, number, number]> {
   const open = new Set<string>();
-  for (const match of text.matchAll(TAG_LABEL)) {
+  const tags = fullAttributes ? /<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu : new RegExp(TAG_LABEL);
+  const attribute = fullAttributes && new RegExp(XML_ATTRIBUTE);
+  for (let match; (match = tags.exec(text)); ) {
     const [label, closing, name] = match;
     if (closing && pairedClosers && !open.has(name)) continue;
     const end = match.index! + label.length;
     yield [name, match.index!, end];
     if (closing) continue;
     if (pairedClosers) open.add(name);
+    if (attribute) {
+      attribute.lastIndex = end;
+      for (let part; (part = attribute.exec(text)); ) {
+        const start = part.index + part[0].search(/\S/);
+        if (part[0].includes("=")) yield [part[1], start, start + part[1].length];
+        tags.lastIndex = attribute.lastIndex;
+      }
+      continue;
+    }
     // Read quoted values whole, so a greater-than sign in an attribute does not end the markup.
     const attributes = text.slice(end, end + 640);
     for (const part of attributes.matchAll(/"(?:[^"]*)"|'(?:[^']*)'|\s+([\p{L}_][\p{L}\p{N}_.:-]*)(?=\s*=)|[<>"']/gu)) {
@@ -372,8 +384,8 @@ export function tagLabelNames(text: string): Set<string> {
 }
 
 /** The parts of a match that fall outside tag and attribute labels. */
-export function outsideTagLabels(text: string, spans: UrlRange[]): UrlRange[] {
-  const tags = Array.from(markupLabels(text, true), ([, start, end]): UrlRange => [start, end]);
+export function outsideTagLabels(text: string, spans: UrlRange[], fullAttributes = false): UrlRange[] {
+  const tags = Array.from(markupLabels(text, true, fullAttributes), ([, start, end]): UrlRange => [start, end]);
   return partitionSpans(spans, mergeSpans(tags))[0];
 }
 

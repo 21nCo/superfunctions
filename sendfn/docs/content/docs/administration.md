@@ -3,7 +3,7 @@ title: Administration
 description: Build an admin console for SendFn with @sendfn/admin.
 ---
 
-`@sendfn/admin` 0.1.5 describes SendFn's resources and the admin actions on them as a
+`@sendfn/admin` 0.1.6 describes SendFn's resources and the admin actions on them as a
 typed manifest, so an admin console can list and act on them:
 
 | Resource | Actions |
@@ -23,5 +23,5 @@ authorization and audit logging. Don't expose an action just because the manifes
 [admin source](https://github.com/21nCo/superfunctions/tree/dev/sendfn/admin/src) has the exact
 resource IDs and action schemas.
 
-Use the same `sendfn` 0.1.0 package instance for `@sendfn/admin` 0.1.5 and your client. It reports SendFn
-errors from a separate instance as `internal`, even when both are 0.1.0.
+`@sendfn/admin` 0.1.6 depends on `sendfn` 0.1.1. It also reports the errors of a client from another copy of
+`sendfn` with the right admin error code. Version 0.1.5 reports those as `internal`.
