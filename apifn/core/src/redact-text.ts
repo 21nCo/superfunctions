@@ -344,10 +344,17 @@ export const firstTagStart = (text: string): number => text.search(TAG_LABEL);
 
 function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = false): Generator<[string, number, number]> {
   const open = new Set<string>();
-  const tags = fullAttributes ? /<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu : new RegExp(TAG_LABEL);
+  const tags = fullAttributes ? /<!--|<!\[CDATA\[|<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu : new RegExp(TAG_LABEL);
   const attribute = fullAttributes && new RegExp(XML_ATTRIBUTE);
   for (let match; (match = tags.exec(text)); ) {
     const [label, closing, name] = match;
+    if (name === undefined) {
+      const closer = label === "<!--" ? "-->" : "]]>";
+      const end = text.indexOf(closer, tags.lastIndex);
+      if (end < 0) break;
+      tags.lastIndex = end + closer.length;
+      continue;
+    }
     if (closing && pairedClosers && !open.has(name)) continue;
     const end = match.index! + label.length;
     yield [name, match.index!, end];

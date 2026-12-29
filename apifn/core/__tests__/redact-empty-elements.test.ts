@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactJsonValue, redactText, redactUrl } from "../src/index.js";
 import { WITHHELD } from "../src/redact.js";
+import { emptyElementAttributes } from "../src/redact-scan.js";
 
 const fake = (...parts: string[]) => ["test", ...parts, "value"].join("-");
 const xml = (name: string, attributes: string, end = "/>") => `<${name} ${attributes}${end}`;
@@ -128,6 +129,26 @@ describe("empty XML elements", () => {
       .toBe(prefix + xml("password", `note="${REDACTED}"`));
   });
 
+  it.each(['<token a="', "<!--"])("finds the next empty element after %j in a quoted attribute", (start) => {
+    const prefix = xml("item", `example='${start}'`);
+    const value = fake("attribute");
+    const input = prefix + xml("password", `a='${value}'`);
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ body: input });
+    expect(registry.scrub(`echo ${value}`)).toBe(`echo ${REDACTED}`);
+    const out = redactText(input);
+    expect(out).not.toContain(value);
+    expect(redactText(out)).toBe(out);
+  });
+
+  it.each([["<!--", "-->"], ["<![CDATA[", "]]>"]])("masks text in %s that has the shape of a tag label", (open, close) => {
+    const value = fake("label");
+    const input = `${xml("password", `a="${value}"`)}${open}<item ${value}="1">${close}`;
+    const expected = `${xml("password", `a="${REDACTED}"`)}${open}<item ${REDACTED}="1">${close}`;
+    expect(redactText(input)).toBe(expected);
+    expect(redactText(expected)).toBe(expected);
+  });
+
   it("masks echoes while keeping attribute names after a long value", () => {
     const item = xml("item", `padding="${"x".repeat(700)}" note="plain"`);
     expect(redactText(`${xml("password", 'a="note"')}${item} echo note`))
@@ -246,4 +267,13 @@ it("masks empty elements in linear work across text, headers and JSON leaves", (
     measure(128);
     expect(measure(4_096)).toBeLessThan(Math.max(measure(512), 2) * 28);
   }
+  // Exercise cut in the attribute and close/endTag at the two padded boundaries.
+  const padding = " ".repeat(64);
+  const paired = xml("password", `a="test: ${padding}>${padding}value"${padding}`, `></password${padding}>`);
+  const scan = (n: number) => {
+    const input = paired.repeat(n);
+    return time(() => emptyElementAttributes(input, (name) => name === "password").length, n);
+  };
+  scan(128);
+  expect(scan(4_096)).toBeLessThan(Math.max(scan(512), 2) * 28);
 }, 30_000);

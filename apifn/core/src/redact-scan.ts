@@ -334,7 +334,11 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
     if (at === open + 1) continue;
     const name = text.slice(open + 1, at);
     const local = name.slice(name.lastIndexOf(":") + 1);
-    if (!credential(local)) { open = at - 1; continue; }
+    if (!credential(local)) {
+      const end = tagEnd(text, at);
+      open = end !== undefined && end >= 0 ? end : at - 1;
+      continue;
+    }
     const nameEnd = at;
     const values: Array<[number, number, string]> = [];
     let dangling = false;
