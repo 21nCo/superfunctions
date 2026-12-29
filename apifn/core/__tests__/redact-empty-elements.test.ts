@@ -40,6 +40,20 @@ describe("empty XML elements", () => {
     expect(out).not.toContain(suffix);
   });
 
+  it("masks XML attributes and their echoes under a scrubbed header name", () => {
+    const registry = createCredentialRegistry();
+    const label = fake("header");
+    registry.add(label);
+    const value = fake("attribute");
+    const key = `x-${label}`;
+    const emit = (text: string) => redactHeaders({ [key]: text }, { registry })[`x-${REDACTED}`];
+    const complete = `${xml("password", `a="${value}"`)} echo ${value}`;
+    expect(emit(complete)).toBe(`${xml("password", `a="${REDACTED}"`)} echo ${REDACTED}`);
+    expect(emit(xml("password", `a="${value}`, ""))).toBe(WITHHELD);
+    const address = `https://outer.example.test/go/https://${fake("user")}:${fake("pass")}@inner.example.test/path`;
+    expect(emit(address)).toBe(`https://outer.example.test/go/https://${REDACTED}`);
+  });
+
   it("masks later copies of attribute values in text", () => {
     const value = fake("echo");
     expect(redactText(`${xml("password", `a="${value}"`)} echo ${value}`)).toBe(`${xml("password", `a="${REDACTED}"`)} echo ${REDACTED}`);

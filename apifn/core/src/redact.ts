@@ -881,17 +881,21 @@ export function redactHeaderMap(headers: unknown, ctx: Context, base: string | u
 
 export function redactHeaders(headers: Record<string, string>, options: RedactionOptions & { base?: string } = {}): Record<string, string> {
   const [ctx, base, map, inputs] = [contextOf(options), options.base, readHeaderMap(headers), new Map<string, string[]>()];
+  const renamed = new Set<string>();
   const reading = (name: string) => (URL_HEADERS.has(name.toLowerCase()) ? "url" : "text");
   for (const [name, value] of map.headers) {
-    const previous = inputs.get(name);
+    const key = ctx.registry.scrub(name);
+    if (key !== name) renamed.add(key);
+    const previous = inputs.get(key);
     if (previous) previous.push(value);
-    else inputs.set(name, [value]);
+    else inputs.set(key, [value]);
   }
   const out = redactHeaderMap(headers, ctx, base, ctx.registry, map);
-  // A name the engine changed has no input to compare: its inner addresses are masked to their end.
+  // Keep masking inner addresses to their end when the engine changes the header name.
   for (const [name, value] of Object.entries(out)) {
-    const texts = inputs.get(name);
-    setMember(out, name, maskRendered(value, texts?.reduce((n, text) => n + signsIn(text, reading(name)), 0) ?? Infinity, ctx.names, reading(name), xmlEvidence(texts ?? [], ctx.names)));
+    const texts = inputs.get(name) ?? [];
+    const signs = renamed.has(name) || !texts.length ? Infinity : texts.reduce((n, text) => n + signsIn(text, reading(name)), 0);
+    setMember(out, name, maskRendered(value, signs, ctx.names, reading(name), xmlEvidence(texts, ctx.names)));
   }
   return out;
 }
