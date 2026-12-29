@@ -215,7 +215,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 
-  test(`${framework} ScrollArea restores the native bar after a replacement fades out`, async ({ page, browserName, headless }) => {
+  test(`${framework} ScrollArea restores the native bar after replacement motion ends`, async ({ page, browserName, headless }) => {
     const { viewport, bar } = await mountStyled(page, framework);
     const root = page.locator('[data-part="root"]');
     const width = browserName === 'firefox' && headless ? '--test-scrollbar-width' : 'scrollbar-width';
@@ -224,15 +224,21 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       [data-part="content"] { width: 100%; }
       .test-fade-thumb { transition: opacity 200ms linear 100ms; opacity: 0; }
       .test-fade-track { animation: test-fade-out 200ms linear 100ms both; }
+      .test-hide-thumb { transition: visibility 0s 200ms; visibility: hidden; }
       @keyframes test-fade-out { from { opacity: 1; } to { opacity: 0; } }
     ` });
     await expect(bar('horizontal')).toHaveCount(0);
     await expect(viewport).toHaveCSS(width, 'none');
 
     const track = root.locator('[data-part="scrollbar"][data-orientation="vertical"]');
-    for (const [part, className] of [[track.locator('[data-part="thumb"]'), 'test-fade-thumb'], [track, 'test-fade-track']] as const) {
+    const thumb = track.locator('[data-part="thumb"]');
+    for (const [part, className, property, value] of [
+      [thumb, 'test-fade-thumb', 'opacity', '0'],
+      [track, 'test-fade-track', 'opacity', '0'],
+      [thumb, 'test-hide-thumb', 'visibility', 'hidden'],
+    ] as const) {
       await part.evaluate((node, name) => node.classList.add(name), className);
-      await expect(part).toHaveCSS('opacity', '0');
+      await expect(part).toHaveCSS(property, value);
       await expect(root).toHaveAttribute(FALLBACK, '');
       await expect(viewport).toHaveCSS(width, 'thin');
       await part.evaluate((node, name) => node.classList.remove(name), className);

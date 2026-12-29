@@ -571,9 +571,10 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         syncFallback(true);
       });
     };
-    // An opacity fade can finish without resizing either part or mutating the DOM.
-    const recheckAfterFade = (event: Event): void => {
-      if ('propertyName' in event && event.propertyName !== 'opacity') return;
+    // A part can become unusable at the end of motion without changing its observed size.
+    const recheckAfterMotion = (event: Event): void => {
+      // Probing a native fallback can itself restart overlay transitions.
+      if (root.hasAttribute(NATIVE_SCROLLBARS) && (!('propertyName' in event) || event.propertyName !== 'opacity')) return;
       const target = event.target;
       if (bridge.getElementEntries(parts.scrollbar).some(({ element }) => element.parentElement === root && (
         element === target || Array.from(element.children).some((child) => child === target
@@ -612,13 +613,16 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
 
     viewport.addEventListener('scroll', follow, { passive: true });
     window.addEventListener('resize', measureSoon);
+    const motionEnds = ['transitionend', 'animationend'];
+    for (const type of motionEnds) root.addEventListener(type, recheckAfterMotion, true);
     const releases = [
       unsubscribe,
       scope.track('listener', () => viewport.removeEventListener('scroll', follow), 'scroll-viewport'),
       scope.track('listener', () => window.removeEventListener('resize', measureSoon), 'scroll-area-resize'),
       scope.track('observer', () => resizeObserver?.disconnect(), 'scroll-area-layout'),
-      ...['transitionend', 'transitioncancel', 'animationend', 'animationcancel']
-        .map((type) => scope.on(type, recheckAfterFade, true)),
+      scope.track('listener', () => {
+        for (const type of motionEnds) root.removeEventListener(type, recheckAfterMotion, true);
+      }, 'scroll-area-motion'),
       // The bar's own key handler ran before the event got here; without this the page scrolls along with it.
       scope.on('keydown', (event) => {
         const { altKey, ctrlKey, key, metaKey } = event as KeyboardEvent;
