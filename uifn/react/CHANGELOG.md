@@ -2,7 +2,7 @@
 
 ## 0.0.51
 
-- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb, press a track or wheel over the bars to scroll.
+- The scroll area's scrollbars appear when its content overflows and follow scrolling. With styled replacement bars, drag a thumb, press a track or wheel over the bars to scroll.
 - Update exact UIfn dependency pins for the scroll-area scrollbars.
 
 ## 0.0.50
