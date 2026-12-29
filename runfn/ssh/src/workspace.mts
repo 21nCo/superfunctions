@@ -205,13 +205,19 @@ async function withSource<T>(layout: Layout, path: string,
     if (index === segments.length - 1) {
       if (stat) checkNode(layout, stat, 'file');
       check();
-      return run({ path: target, stat }, check);
+      const value = await run({ path: target, stat }, check);
+      check();
+      return value;
     }
     const name = `${key}/${segments[index]}`;
     const expected = layout.dirs.get(name);
     if (expected && !sameDirectory(stat, expected)) throw directoryChanged();
     if (!stat) {
-      if (!beforeCreate) return run(undefined, check);
+      if (!beforeCreate) {
+        const value = await run(undefined, check);
+        check();
+        return value;
+      }
       check();
       beforeCreate();
       await mkdir(target, { mode: 0o700 });

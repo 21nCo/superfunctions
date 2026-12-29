@@ -255,6 +255,31 @@ test('refuses to apply through a workspace parent whose identity changes', async
   }
 });
 
+test('refuses to report a digest read through a parent moved during status', { skip: process.platform !== 'linux' }, async (t) => {
+  const { src, apply, status, read } = await fixture(t);
+  await apply(copy('initial', [], [file('dir/item', 'tracked file')]));
+  const parent = join(src, 'dir');
+  const saved = join(src, 'saved');
+  const original = fs.open;
+  const hook = t.mock.method(fs, 'open', async (path, ...options) => {
+    if (path.endsWith('/item')) {
+      await rename(parent, saved);
+      await mkdir(parent, { mode: 0o700 });
+      await writeFile(join(parent, 'item'), 'other file', { mode: 0o600 });
+    }
+    return original(path, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(status(), { code: 'PATH_OUTSIDE' });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await read('saved/item'), 'tracked file');
+  assert.equal(await read('dir/item'), 'other file');
+});
+
 test('refuses unsafe or unexpected source nodes before replacing any file', async (t) => {
   const cases = [
     ['symlink parent', ({ src, run }) => symlink(run, join(src, 'parent')), 'parent/file', 'PATH_OUTSIDE'],
