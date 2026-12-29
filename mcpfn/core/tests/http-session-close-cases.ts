@@ -369,12 +369,10 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     if (status !== 200) problems.add(`the place of session ${index} is not free before the last parent close: ${status}`);
   }
   await Promise.all(everySession.filter((index) => !targets.includes(index)).map(async (index) => {
-    try {
-      const { status } = await ping(index);
+    const probe = ping(index).then(({ status }) => {
       if (status !== 200) problems.add(`untargeted session ${index} answers ${status} before the last parent close`);
-    } catch (error) {
-      problems.add(`untargeted session ${index} probe rejects: ${String(error)}`);
-    }
+    }, (error) => { problems.add(`untargeted session ${index} probe rejects: ${String(error)}`); });
+    await settle([`untargeted session ${index} probe`, probe]);
     if (hookRuns[index] !== 0) problems.add(`untargeted session ${index} hook ran ${hookRuns[index]} times before the last parent close`);
   }));
 

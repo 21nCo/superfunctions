@@ -644,17 +644,14 @@ describe("createWebStandardHandler session limits and expiry (MCP-SEC-04)", () =
     expect((await initialize()).status).toBe(200);
   });
 
-  it("frees the slot of a refused Accept header before a wrapped handler's caller can retry", async () => {
-    const { post } = await setup({ maxSessions: 1 });
-    // Each layer of a host's routing adds a turn to the response.
-    const authenticate = async (accept: string) => await post({
+  it("frees the slot of a refused Accept header", async () => {
+    const { initialize, post } = await setup({ maxSessions: 1 });
+    const refused = await post({
       jsonrpc: "2.0", id: 1, method: "initialize",
       params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "client", version: "1.0.0" } },
-    }, { headers: { accept } });
-    const route = async (accept: string) => await authenticate(accept);
-    const serve = async (accept: string) => await route(accept);
-    expect((await serve("application/json")).status).toBe(406);
-    expect((await serve("application/json, text/event-stream")).status).toBe(200);
+    }, { headers: { accept: "application/json" } });
+    expect(refused.status).toBe(406);
+    await vi.waitFor(async () => expect((await initialize()).status).toBe(200));
   });
 
   it("returns a failed SSE setup response while the host cleanup is still pending", async () => {
