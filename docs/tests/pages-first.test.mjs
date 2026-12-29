@@ -50,7 +50,7 @@ test("the first six pages render and every internal page link resolves", async (
   const rows = content[mapPage].split("\n").filter((line) => line.startsWith("| `"));
   assert.deepEqual(rows.map((row) => row.split("`")[1]), directories);
   assert.match(content[mapPage], /\| `http` \| \[`@superfunctions\/http`\]\(\/docs\/packages\/http\) \| npm \| \[1\.2\.3\]/);
-  assert.match(content[mapPage], /\| `python-core` \| `superfunctions-core` \| PyPI \| \[1\.2\.3\]/);
+  assert.match(content[mapPage], /\| `python-core` \| \[`superfunctions-core`\]\(\/docs\/packages\/python\/superfunctions-core\) \| PyPI \| \[1\.2\.3\]/);
   assert.match(content[mapPage], /\| `examples` \| — \| — \| No registry package \|/);
 });
 
