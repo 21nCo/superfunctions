@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build",
-    "test": "node scripts/run-tests.mjs",
+    "build": "node scripts/run-validation.mjs build",
+    "test": "node scripts/run-validation.mjs test",
     "check:package-coverage": "node scripts/check-package-coverage.mjs"
   },
   "dependencies": {
