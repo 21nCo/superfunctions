@@ -102,6 +102,16 @@ describe("empty XML elements", () => {
     expect(JSON.parse(redactBody(JSON.stringify(input))!)).toEqual(expected);
   });
 
+  it.each(['', '"c="test-other"/>'])("withholds a broken XML leaf with a later credential attribute ending in %j", (end) => {
+    const data = xml("password", `a="${fake("first")}" b="token=${fake("second")}`, end);
+    const input = { keep: "status ok", nested: [{ data }], tail: "test-footer" };
+    const expected = { ...input, nested: [{ data: WITHHELD }] };
+    expect(redactJsonValue(input)).toEqual(expected);
+    expect(JSON.parse(redactBody(JSON.stringify(input))!)).toEqual(expected);
+    expect(redactJsonValue(expected)).toEqual(expected);
+    expect(JSON.parse(redactBody(JSON.stringify(expected))!)).toEqual(expected);
+  });
+
   it("keeps the result stable after a keyword cut inside a quoted attribute", () => {
     const out = redactText(xml("password", `title="token=${fake("inside")}"`));
     expect(out).toContain(REDACTED);

@@ -17,7 +17,7 @@ export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 import { redactCookie } from "./redact-cookie.js";
 import { KnownValues, MAX_VALUE_LENGTH, MIN_VALUE_LENGTH } from "./redact-values.js";
 import { urlTokens } from "./redact-scan.js";
-import { captureXml, maskNested, maskNestedBody, maskNestedValue, maskRendered, signsIn, xmlEvidence } from "./redact-nested.js";
+import { captureXml, maskNested, maskNestedBody, maskNestedValue, maskRendered, redactJsonLeaf, signsIn, xmlEvidence } from "./redact-nested.js";
 import { listLength, readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
   isFormBody, schemeStart, respelledNumbers, finalUrl, isRecord, headerValue, setMember, memberName, slotBudget, walkJsonSlots, MAX_JSON_MEMBERS, readOr, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
@@ -907,10 +907,10 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
  * walked (into a discarded copy, past the depth cap too) so each leaf in it is reported under that name.
  */
 /** @internal Shared with report-redaction.ts. */
-export function walkJson(root: unknown, ctx: Context, onText?: (text: string) => void): unknown {
+export function walkJson(root: unknown, ctx: Context, redactLeaf = redactTextIn): unknown {
   const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture !== undefined);
   const unreadable = new Set<object>();
-  const value = walkJsonSlots(root, ctx, budget, mask, onText ? (text, own) => (onText(text), redactTextIn(text, own)) : redactTextIn, { unreadable });
+  const value = walkJsonSlots(root, ctx, budget, mask, redactLeaf, { unreadable });
   if (!unreadable.size || value === null || typeof value !== "object") return value;
 
   // Recover credential echoes from withheld subtrees without running their getters a second time.
@@ -930,14 +930,14 @@ export function walkJson(root: unknown, ctx: Context, onText?: (text: string) =>
 export function redactJsonValue(value: unknown, options: RedactionOptions = {}): unknown {
   const texts: string[] = [];
   const ctx = contextOf(options);
-  const out = walkJson(value, ctx, (text) => texts.push(text));
+  const out = walkJson(value, ctx, (text, own) => (texts.push(text), redactJsonLeaf(text, own)));
   return maskNestedValue(out, texts, ctx.names);
 }
 
 /** A text-pass edit over a form body as the input it masks, field by field (split at &, its replacement too): a field written back unchanged but for letter case and percent-encoding, or as a URL with the same href (serialization: a host's case, a default port, an escaped query character), stays (so a URL edit never takes a safe field with it), a changed one is masked after a "name=" written the same, else whole; a different split is masked whole. Nothing is copied from the replacement. */ const fieldSpans = (body: string, [start, end, text]: [number, number, string]): Array<[number, number]> => { const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>]; if (input.length !== output.length) return [[start, end]]; for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (((norm: (t: string) => string) => norm(input[k]) !== norm(output[k]))((t) => safe(() => decodeURIComponent(t), t).toLowerCase()) && ((href) => href === undefined || href !== safe(() => new URL(output[k]).href, undefined))(safe(() => new URL(input[k]).href, undefined))) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]); return spans; };
 
 /** @internal Shared with report-redaction.ts. */
-export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
+export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined, redactLeaf = redactTextIn): string {
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
@@ -957,7 +957,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
       typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
-    let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true });
+    let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true }, redactLeaf);
     if (value !== undefined) {
       // Compare numbers on the wire after capture. Parsing can round an integer or discard trailing decimal zeros.
       for (const [key, written] of scan.numbers) capture.found(key, [JSON.parse(written) as unknown, written], "member");
@@ -965,7 +965,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       const numbers = body.replace(/"(?:[^"\\]|\\.)*"?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) =>
         !token.startsWith('"') && numberForms(token).some((form) => ctx.registry.has(form) || local.has(form) || derived.has(form))
           ? JSON.stringify(mask(ctx, undefined, [token])) : token);
-      if (numbers !== body) value = walkJson(JSON.parse(numbers), ctx);
+      if (numbers !== body) value = walkJson(JSON.parse(numbers), ctx, redactLeaf);
     }
     const out = JSON.stringify(value, value !== undefined && (!ctx.capture || scan.dropped.length > 0) ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
@@ -1010,7 +1010,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
 export function redactBody(body: string | undefined, options: RedactionOptions & { contentType?: string } = {}): string | undefined {
   if (body === undefined) return undefined;
   const [ctx, contentType] = [contextOf(options), options.contentType];
-  return maskNestedBody(body, redactBodyIn(body, ctx, contentType), isFormBody(body, contentType) === true, ctx.names);
+  return maskNestedBody(body, redactBodyIn(body, ctx, contentType, redactJsonLeaf), isFormBody(body, contentType) === true, ctx.names);
 }
 
 // ---------------------------------------------------------------------------
