@@ -53,6 +53,9 @@
 
   const recipe = $derived({ size, variant, density });
   let root = $state<HTMLElement | SVGElement | null>();
+  let labelSource = $state<HTMLSpanElement>();
+  let popup = $state<HTMLElement | SVGElement | null>();
+  let crossRootLabel = $state<string | null>(null);
   // The popup is named by the trigger's content, whatever the trigger renders.
   const instanceId = $props.id();
   const triggerLabelId = `${instanceId}-trigger-label`;
@@ -62,6 +65,35 @@
     textValue: entry.label,
     disabled: entry.disabled ?? false,
   }))));
+
+  $effect(() => {
+    const origin = root;
+    const source = labelSource;
+    const content = popup;
+    if (!origin || !source || !content) return;
+    const syncLabel = () => {
+      const sourceRoot = source.getRootNode() as Document | ShadowRoot;
+      if (sourceRoot === content.getRootNode()) {
+        crossRootLabel = null;
+        return;
+      }
+      const control = source.querySelector<HTMLElement>('[data-uifn-trigger-control]') ?? source;
+      const referenceText = control.getAttribute('aria-labelledby')?.trim().split(/\s+/)
+        .map((id) => sourceRoot.getElementById(id)?.textContent?.trim())
+        .filter(Boolean).join(' ');
+      crossRootLabel = referenceText || control.getAttribute('aria-label')?.trim()
+        || (control.innerText ?? control.textContent ?? '').trim();
+    };
+    // Portals move the existing nodes after render. Observe their departure and changes to the trigger text.
+    const observer = new MutationObserver(syncLabel);
+    observer.observe(origin, { childList: true });
+    observer.observe(source, {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['aria-label', 'aria-labelledby'],
+    });
+    syncLabel();
+    return () => observer.disconnect();
+  });
 
   // The menu reports each click, Enter or Space that activates an enabled item once.
   function handleItemSelect({ value }: { readonly value: string }): void {
@@ -88,14 +120,14 @@
   {#if triggerControl}
     <Menu.Trigger aria-label={ariaLabel}>
       {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
-        <span id={triggerLabelId} style="display: contents">
+        <span id={triggerLabelId} bind:this={labelSource} style="display: contents">
           <TooltipTrigger {payload} {root} {triggerControl} />
         </span>
       {/snippet}
     </Menu.Trigger>
   {:else}
     <Menu.Trigger {...recipe} type="button" aria-label={ariaLabel}>
-      <span id={triggerLabelId} style="display: contents">
+      <span id={triggerLabelId} bind:this={labelSource} style="display: contents">
         {#if typeof trigger === 'function'}
           {@render trigger()}
         {:else}
@@ -105,7 +137,10 @@
     </Menu.Trigger>
   {/if}
   <Menu.Positioner {...recipe} {container} dir={rest.dir}>
-    <Menu.Content {...recipe} data-uifn-menu-placement={placement} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : triggerLabelId} onkeydown={respectCancelled}>
+    <Menu.Content {...recipe} bind:ref={popup} data-uifn-menu-placement={placement}
+      aria-label={ariaLabel ?? (crossRootLabel || undefined)}
+      aria-labelledby={ariaLabel || crossRootLabel !== null ? undefined : triggerLabelId}
+      onkeydown={respectCancelled}>
       {#each sections as section, sectionIndex (section.group ?? null)}
         {#if sectionIndex > 0}
           <Menu.Separator {...recipe} value={`separator-${sectionIndex}`} />

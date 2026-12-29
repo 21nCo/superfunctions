@@ -1,7 +1,12 @@
 <script lang="ts">
   import { Menu } from '../../src/composed/index.js';
+  import type { ComposedTriggerProps } from '../../src/composed/items.js';
 
-  let { onSelect }: { onSelect?: (value: string) => void } = $props();
+  let { onSelect, container, custom }: {
+    onSelect?: (value: string) => void;
+    container?: ShadowRoot;
+    custom?: boolean;
+  } = $props();
 
   const items = [
     { value: 'rename', label: 'Rename', shortcut: 'F2' },
@@ -11,4 +16,7 @@
   ];
 </script>
 
-<Menu {items} trigger="Actions" onSelect={(value) => onSelect?.(value)} />
+{#snippet control(props: ComposedTriggerProps)}
+  <button {...props} aria-label="Actions"><span aria-hidden="true">⋯</span></button>
+{/snippet}
+<Menu {items} {container} trigger="Actions" triggerControl={custom ? control : undefined} onSelect={(value) => onSelect?.(value)} />

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import SelectHarness from './fixtures/SelectHarness.svelte';
 import ComboboxHarness from './fixtures/ComboboxHarness.svelte';
@@ -153,6 +153,21 @@ describe('composed Combobox', () => {
 });
 
 describe('composed Menu', () => {
+  it.each([false, true])('names a menu portaled into a shadow root (custom trigger: %s)', async (custom) => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const container = host.attachShadow({ mode: 'open' });
+    const { unmount } = render(MenuHarness, { container, custom });
+    try {
+      await settle();
+      await fireEvent.click(screen.getByRole('button', { name: 'Actions' }));
+      await settle();
+      expect(within(container as unknown as HTMLElement).getByRole('menu', { name: 'Actions' })).toBeTruthy();
+    } finally {
+      unmount();
+      host.remove();
+    }
+  });
+
   it('calls onSelect for a clicked item and closes', async () => {
     const onSelect = vi.fn();
     render(MenuHarness, { onSelect });
