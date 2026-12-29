@@ -12,8 +12,8 @@ Use this checklist when writing or reviewing reads, saves, or rate limiting in a
 - **A write per keystroke.** With local storage, `sync.offlinability: true`, and a hydrated, ready resource, give each debounced `merge`, `relate`, or `modifyRelation` a stable `debounceKey` for that edit target and a `debounceMs` window. Otherwise, debounce the input in the app or save on submit.
   Look for mutation calls in input handlers, missing storage or offlinability, keys that change with the input value, or one key shared by unrelated edits.
   [Debouncing](https://github.com/21nCo/superfunctions/blob/dev/datafn/docs/content/docs/documentation/advanced/debouncing.mdx)
-- **A failed save looks successful.** Await the mutation and handle thrown errors and returned `ok: false` results. For a batch, check each result before showing success or clearing its draft. Keep failed edits available for retry.
-  Look for unawaited save calls, empty catches, unchecked results or batch entries, and drafts cleared before a successful save. The sharing example reports `FORBIDDEN` when a reader tries to save.
+- **A failed save looks successful.** Await the mutation and handle thrown errors and returned `ok: false` results, checking each result in a batch. Treat `ok: true` from a locally queued write as pending until the server confirms that write. Subscribe to `sync_failed` events for the `push` phase and to `mutation_rejected` events. Keep pending and failed edits recoverable until the server confirms each save.
+  Look for unawaited save calls, empty catches, unchecked results or batch entries, missing sync error handlers, and drafts cleared before server confirmation. The sharing example reports `FORBIDDEN` when a reader tries to save.
   [Sharing example](https://github.com/21nCo/superfunctions/blob/dev/datafn/examples/sharing-app/README.md#walkthrough)
 - **A page asks for more rows than the server allows.** Set `limit` at or below the server's `limits.maxLimit` (default 100) and paginate larger reads.
   Compare query limits with server config, including calls made by background jobs.
