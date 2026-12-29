@@ -54,7 +54,13 @@ export async function runLint({ project, packs, includeTests = false }: LintOpti
 
   for (const absolute of (await project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : DEFAULT_EXCLUDE })).sort()) {
     const path = relative(project.cwd, absolute).split(sep).join('/');
-    const file = readFile(path, await read(absolute, 'utf8'), facets, typescript);
+    const source = await read(absolute, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      // The walker can return a symlink whose target is missing or is a directory.
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EISDIR') return undefined;
+      throw error;
+    });
+    if (source === undefined) continue;
+    const file = readFile(path, source, facets, typescript);
     const scopes = project.scopes.filter(({ cwd }) => cwd === project.cwd || absolute.startsWith(cwd + sep));
     for (const { pack, rule, test } of rules) {
       const { appliesWhen } = rule;

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject } from '@superfunctions/project';
@@ -77,6 +77,12 @@ it('skips test files unless they are included', async () => {
   await write({ 'a.test.ts': 'a();', '__tests__/b.ts': 'a();' });
   expect(await lint([pack({ call: 'a' })])).toEqual([]);
   expect(await lint([pack({ call: 'a' })], true)).toHaveLength(2);
+});
+
+it.each(['missing', 'directory'])('skips a source-named symlink to a %s target', async target => {
+  await write({ 'src/valid.ts': 'a();' });
+  await symlink(target === 'directory' ? 'src' : target, join(cwd, 'alias.ts'), target === 'directory' ? 'dir' : 'file');
+  expect((await lint([pack({ call: 'a' })])).map(finding => finding.file)).toEqual(['src/valid.ts']);
 });
 
 it('writes the same output for the same files', async () => {
