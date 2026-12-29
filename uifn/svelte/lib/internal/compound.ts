@@ -62,6 +62,8 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
 /** Only generated definitions choose a mount. Hand-built definitions use the public bridge. */
 export interface SvelteGeneratedDefinition<TInputs extends object> extends SveltePrimitiveDefinition<TInputs> {
   readonly domMount?: typeof svelteDomMount;
+  /** The part whose native form owner controls reset. Defaults to the root. */
+  readonly formResetPart?: string;
 }
 
 /** Svelte context through which a field's bridge reaches the controls rendered inside it. */
@@ -340,6 +342,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     inputs: TInputs,
     private readonly environment: UIFnEnvironment,
     private readonly domMount?: typeof svelteDomMount,
+    private readonly formResetPart?: string,
   ) {
     this.latestInputs = { current: inputs };
     this.proxiedInputs = inputProxy(this.latestInputs);
@@ -881,8 +884,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       // A file input can belong to another form than the one around the root; its own binding follows that form.
       const fileInput = this.definition.name === 'FileUpload' && this.getElement('input');
       if (typeof reset === 'function' && !fileInput) {
-        const segmentInput = this.definition.name === 'SegmentGroup' ? this.getElement('hiddenInput') : null;
-        bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, segmentInput ?? root, () => reset()));
+        const resetOwner = this.formResetPart ? this.getElement(this.formResetPart) ?? root : root;
+        bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, resetOwner, () => reset()));
       }
       for (const [key, record] of this.elements) {
         if (!key.startsWith('portal:')) continue;

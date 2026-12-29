@@ -96,6 +96,7 @@ function definitionModule(primitive) {
   const commitFocusField = commitFocus ? `\n  commitFocus: ${commitFocus.name},` : '';
   const fieldRole = SVELTE_FIELD_ROLES[name];
   const fieldRoleField = fieldRole ? `\n  fieldRole: '${fieldRole}',` : '';
+  const formResetField = name === 'SegmentGroup' ? "\n  formResetPart: 'hiddenInput'," : '';
   return `import { ${itemSelect.coreImport}${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
 import type { ${definitionType} } from '../../internal/compound.js';
 ${mountImport}${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
@@ -115,7 +116,7 @@ export const ${name}Definition: ${definitionType}<${input}> = {
     ...(primitive.name === 'Button' ? ['href', 'download'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
-  ${runtimeField}${itemSelect.field}${mountField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
+  ${runtimeField}${itemSelect.field}${mountField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}${formResetField}
 };
 `;
 }

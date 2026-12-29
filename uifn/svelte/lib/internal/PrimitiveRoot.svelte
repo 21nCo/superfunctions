@@ -76,7 +76,9 @@
     scopeId: initial.environment?.scopeId ?? `${initialDefinition.name}-${instanceId}`,
     hydrationSeed: initial.environment?.hydrationSeed ?? instanceId,
   };
-  const bridge = new SveltePrimitiveBridge(initialDefinition, initial.inputs, environment, initialDefinition.domMount);
+  const bridge = new SveltePrimitiveBridge(
+    initialDefinition, initial.inputs, environment, initialDefinition.domMount, initialDefinition.formResetPart,
+  );
   if (typeof globalThis.document !== 'undefined') bridge.connect();
   setContext(initialDefinition.contextKey, bridge);
   if (initialDefinition.fieldRole === 'field') setContext(SVELTE_FIELD_CONTEXT, bridge);

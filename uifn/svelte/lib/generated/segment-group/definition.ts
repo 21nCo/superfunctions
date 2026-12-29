@@ -13,4 +13,5 @@ export const SegmentGroupDefinition: SvelteGeneratedDefinition<SegmentGroupProps
   createController: createSegmentGroupController as never,
   domMount: svelteDomMount,
   domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["itemControl","item"]})],
+  formResetPart: 'hiddenInput',
 };
