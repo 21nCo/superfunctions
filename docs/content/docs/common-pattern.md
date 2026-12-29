@@ -1,9 +1,9 @@
 ---
 title: The common pattern
-description: Declare a server function first, then supply the services it needs at runtime.
+description: See how AuthFn separates the app declaration from server startup.
 ---
 
-Server functions such as AuthFn use two steps. A declaration tells tools what the app needs. Starting the server wires that declaration to your application's runtime services.
+Functions that support app declarations, such as AuthFn, use two steps. A declaration tells tools what the app needs. Starting the server wires that declaration to your application's runtime services. Other server functions have their own setup. Follow the setup guide for the function you choose.
 
 ## Declare the app
 
