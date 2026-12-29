@@ -39,6 +39,7 @@ const signedCatalogs = [
   // The list of UIF-195, not signed yet. An entry only keeps the bytes of a list; it does
   // not make the list valid, because the signature is checked separately.
   ['ecb51dd5f2bce7ba5facd81fcbd72aabd4ce8155190dd1eb2c8373315a72424d', '07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3'],
+  ['04fe47a3f81513585677e15a894de14f2cbb13744ec08e1865e393d07b77eb3e', '8cd0ce482f58e4650ab7aebbed7b15854e62b39e78b1a5c8a69adddd5a7dc79e'],
 ];
 
 // Our own packages in the catalog's dependencies. --unsigned-own-versions moves their
