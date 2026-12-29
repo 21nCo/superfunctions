@@ -104,7 +104,6 @@ overrides:
   "seroval-plugins": "1.9.1"
   "undici@6.21.3": "6.29.2"
   "ioredis": "6.0.0"
-  # Build and consume the docs theme through the same workspace link.
 
 # Next.js uses the React types without declaring them. Without this it finds the root's version 19,
 # also in an app that uses the React 18 types.
