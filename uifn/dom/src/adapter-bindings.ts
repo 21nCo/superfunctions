@@ -573,6 +573,8 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         }
         if (records.some(({ attributeName }) => attributeName !== NATIVE_SCROLLBARS)) measureSoon();
       }, { childList: true, characterData: true, attributes: true, subtree: true }, true),
+      // A stylesheet may hide or reveal a thumb without a mutation inside the area or a resize notification.
+      scope.observeMutation(scope.document.head, measureSoon, { childList: true, characterData: true, attributes: true, subtree: true }, true),
     ];
     add({
       destroy() {

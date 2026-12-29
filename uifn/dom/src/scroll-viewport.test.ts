@@ -60,6 +60,7 @@ function mount(
     controller,
     platform: {
       scope: {
+        document: { head: {} },
         window: {
           getComputedStyle: () => ({ direction: props.dir ?? 'ltr', ...overflow }),
           addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -74,7 +75,8 @@ function mount(
         setTimeout: queue(timers),
         track: (_kind: string, cleanup: () => void) => cleanup,
         on: (_type: string, listener: (event: unknown) => void) => { keydown = listener; return () => { keydown = undefined; }; },
-        observeMutation: (_target: unknown, callback: typeof mutate, options: MutationObserverInit) => {
+        observeMutation: (target: unknown, callback: typeof mutate, options: MutationObserverInit) => {
+          if (target !== root) return () => undefined;
           mutate = callback;
           mutationOptions = options;
           return () => { mutate = () => undefined; };
