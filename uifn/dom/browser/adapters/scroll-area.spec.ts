@@ -36,6 +36,7 @@ async function dragBy(page: Page, thumb: Locator, x: number, y: number): Promise
 const position = (viewport: Locator) => viewport.evaluate((node) => ({ top: Math.round(node.scrollTop), left: Math.round(node.scrollLeft) }));
 const COMPONENT_STYLES = readFileSync(join(__dirname, '../../../components/styles.css'), 'utf8');
 const FALLBACK = 'data-uifn-native-scrollbars';
+const viewportState = (viewport: Locator, state: string) => expect(viewport).toHaveAttribute('data-state', state);
 
 test.use({
   launchOptions: async ({ browserName }, use) => {
@@ -119,7 +120,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect.poll(async () => {
       const rail = (await track.boundingBox())!;
       const knob = (await handle.boundingBox())!;
-      return rail.x + rail.width - knob.x - knob.width;
+      return Math.abs(rail.x + rail.width - knob.x - knob.width);
     }).toBeLessThan(4);
     await viewport.evaluate((node) => { node.scrollLeft = -100; });
     await expect(track).not.toHaveAttribute('aria-valuenow', '0');
@@ -156,6 +157,150 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       await dragBy(page, handle, x, y);
       expect((await position(viewport))[axis === 'vertical' ? 'top' : 'left']).toBeGreaterThan(100);
     }
+    await unmountAdapterScenario(page);
+  });
+
+  for (const [axis, direction] of [['vertical', 'ltr'], ['horizontal', 'ltr'], ['horizontal', 'rtl']] as const) {
+    test(`${framework} centers the ${direction} ${axis} thumb on a track press and continues dragging`, async ({ page }) => {
+      const { viewport, bar, thumb } = await mountStyled(page, framework);
+      await addComponentStyles(page);
+      if (direction === 'rtl') await page.addStyleTag({ content: '[data-part="viewport"] { direction: rtl; }' });
+      const track = bar(axis);
+      const handle = thumb(axis);
+      const rail = (await track.boundingBox())!;
+      const vertical = axis === 'vertical';
+      const x = rail.x + rail.width / 2;
+      const y = rail.y + rail.height / 2;
+      const center = async () => {
+        const box = (await handle.boundingBox())!;
+        return vertical ? box.y + box.height / 2 : box.x + box.width / 2;
+      };
+      if (direction === 'rtl') await expect.poll(center).toBeGreaterThan(x);
+
+      await page.mouse.click(x, y, { button: 'right' });
+      expect(await position(viewport)).toEqual({ top: 0, left: 0 });
+      await page.mouse.down();
+      await viewportState(viewport, 'dragging');
+      await expect.poll(async () => Math.abs(await center() - (vertical ? y : x))).toBeLessThan(2);
+      const middle = await position(viewport);
+      expect(vertical ? middle.top : middle.left * (direction === 'rtl' ? -1 : 1)).toBeGreaterThan(0);
+      expect(vertical ? middle.left : middle.top).toBe(0);
+
+      // Move sideways off the bar while dragging toward the end of its axis.
+      await page.mouse.move(vertical ? x + 25 : direction === 'rtl' ? rail.x + 1 : rail.x + rail.width - 1,
+        vertical ? rail.y + rail.height - 1 : y + 25);
+      await expect(track).toHaveAttribute('aria-valuenow', '100');
+      await page.mouse.up();
+      await viewportState(viewport, 'idle');
+      await page.mouse.move(x, y);
+      await expect(track).toHaveAttribute('aria-valuenow', '100');
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+      await unmountAdapterScenario(page);
+    });
+  }
+
+  test(`${framework} pressing the thumb preserves its position and canceling capture ends a track drag`, async ({ page }) => {
+    const { viewport, bar, thumb } = await mountStyled(page, framework);
+    await addComponentStyles(page);
+    await viewport.evaluate((node) => { node.scrollTop = 120; });
+    const track = bar('vertical');
+    await expect(track).not.toHaveAttribute('aria-valuenow', '0');
+    const knob = (await thumb('vertical').boundingBox())!;
+    await page.mouse.move(knob.x + knob.width / 2, knob.y + knob.height / 4);
+    await page.mouse.down();
+    await viewportState(viewport, 'dragging');
+    expect(await position(viewport)).toEqual({ top: 120, left: 0 });
+    await page.mouse.up();
+    await viewportState(viewport, 'idle');
+
+    const rail = (await track.boundingBox())!;
+    await track.evaluate((node) => node.addEventListener('gotpointercapture', (event) => {
+      node.releasePointerCapture((event as PointerEvent).pointerId);
+    }, { once: true }));
+    await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2);
+    await page.mouse.down();
+    await viewportState(viewport, 'dragging');
+    await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2 + 1);
+    // The next move after gotpointercapture delivers lostpointercapture.
+    await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2 + 2);
+    await viewportState(viewport, 'idle');
+    const canceled = await position(viewport);
+    await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height - 1);
+    expect(await position(viewport)).toEqual(canceled);
+    await page.mouse.up();
+    await unmountAdapterScenario(page);
+  });
+
+  test(`${framework} wheels over the track, thumb and corner, then chains to the page at the end`, async ({ page }) => {
+    const { viewport, bar, thumb } = await mountStyled(page, framework);
+    await addComponentStyles(page);
+    await page.addStyleTag({ content: 'body { min-height: 300vh; }' });
+    const track = bar('vertical');
+    await track.hover({ position: { x: 5, y: 100 } });
+    await page.mouse.wheel(0, 80);
+    await expect.poll(() => position(viewport)).toEqual({ top: 80, left: 0 });
+    await thumb('vertical').hover();
+    await page.mouse.wheel(40, 0);
+    await expect.poll(() => position(viewport)).toEqual({ top: 80, left: 40 });
+    await page.locator('[data-part="corner"]').hover();
+    await page.mouse.wheel(30, 70);
+    await expect.poll(() => position(viewport)).toEqual({ top: 150, left: 70 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    await viewport.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(track).toHaveAttribute('aria-valuenow', '100');
+    await thumb('vertical').hover();
+    await page.mouse.wheel(0, 90);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await expect(track).toHaveAttribute('aria-valuenow', '100');
+    await unmountAdapterScenario(page);
+  });
+
+  test(`${framework} forwards line and page wheel units and leaves zoom, native fallback and blocked axes alone`, async ({ page }) => {
+    const { viewport, bar } = await mountStyled(page, framework);
+    await addComponentStyles(page);
+    await page.addStyleTag({ content: '[data-part="viewport"] { line-height: 20px; direction: rtl; }' });
+    const track = page.locator('[data-part="scrollbar"][data-orientation="vertical"]');
+    const wheel = (init: WheelEventInit) => track.evaluate((node, options) => !node.dispatchEvent(
+      new WheelEvent('wheel', { bubbles: true, cancelable: true, ...options }),
+    ), init);
+    expect(await wheel({ deltaY: -2, deltaMode: 1, shiftKey: true })).toBe(true);
+    expect(await position(viewport)).toEqual({ top: 0, left: -40 });
+    const { width, height } = await viewport.evaluate((node) => ({ width: node.clientWidth, height: node.clientHeight }));
+    expect(await wheel({ deltaX: -1, deltaY: 1, deltaMode: 2 })).toBe(true);
+    expect(await position(viewport)).toEqual({ top: height, left: -40 - width });
+    expect(await wheel({ deltaY: 50, ctrlKey: true })).toBe(false);
+    expect(await position(viewport)).toEqual({ top: height, left: -40 - width });
+
+    await viewport.evaluate((node) => { node.style.overflowX = 'hidden'; });
+    await expect(bar('horizontal')).toHaveCount(0);
+    const before = await position(viewport);
+    expect(await wheel({ deltaX: -50 })).toBe(false);
+    expect(await position(viewport)).toEqual(before);
+    const root = page.locator('[data-part="root"]');
+    // Dispatch on the overlay itself even though native fallback normally removes it from hit testing.
+    await root.evaluate((node, name) => node.setAttribute(name, ''), FALLBACK);
+    expect(await wheel({ deltaY: 50 })).toBe(false);
+    expect(await position(viewport)).toEqual(before);
+    await unmountAdapterScenario(page);
+  });
+
+  test(`${framework} refreshes scrollbar sizes after content changes while the area is hidden`, async ({ page }) => {
+    const { viewport, bar, thumb } = await mountStyled(page, framework);
+    const root = page.locator('[data-part="root"]');
+    const before = (await thumb('vertical').boundingBox())!.height;
+    await root.evaluate(async (node) => {
+      node.hidden = true;
+      const content = node.querySelector<HTMLElement>('[data-part="content"]')!;
+      content.style.width = '100px';
+      content.style.height = '440px';
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      node.hidden = false;
+    });
+    await expect(bar('horizontal')).toHaveCount(0);
+    await expect.poll(async () => (await thumb('vertical').boundingBox())!.height / before).toBeCloseTo(2, 1);
+    await viewport.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(bar('vertical')).toHaveAttribute('aria-valuenow', '100');
     await unmountAdapterScenario(page);
   });
 

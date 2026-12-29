@@ -176,8 +176,10 @@ function scrollThumbFreeSpace(element: HTMLElement, axis: 'horizontal' | 'vertic
 const scrollThumbGrabs = new WeakMap<HTMLElement, ScrollThumbGrab>();
 
 /** Drags relative to the grab, because the thumb's own rectangle moves with every position change. */
-export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
-  handle({ actions, element, getState, value }, event, phase) {
+export const uifnScrollAreaGestureDriver = {
+  handle({ actions, element, getState, value, centerOnPointer }: UIFnRangeGestureContext & {
+    readonly centerOnPointer?: boolean;
+  }, event: PointerEvent, phase: UIFnRangeGesturePhase) {
     const axis = value === 'horizontal' ? 'horizontal' : 'vertical';
     const action = axis === 'horizontal' ? 'dragHorizontalThumb' : 'dragVerticalThumb';
     const coordinate = axis === 'horizontal' ? event.clientX : event.clientY;
@@ -187,9 +189,19 @@ export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
     // Read on every event, so a track or thumb that changes size mid-drag keeps following the pointer.
     const free = () => scrollThumbFreeSpace(element, axis, thumbSizePercent);
     if (phase === 'start') {
+      const space = free();
       const fraction = (mirrored ? 100 - thumbPositionPercent : thumbPositionPercent) / 100;
-      scrollThumbGrabs.set(element, { pointerId: event.pointerId, coordinate, offset: fraction * free() });
-      actions[action]?.(thumbPositionPercent);
+      let offset = fraction * space;
+      let position = thumbPositionPercent;
+      if (centerOnPointer && space > 0) {
+        const rect = element.getBoundingClientRect();
+        const center = axis === 'horizontal' ? rect.left + rect.width / 2 : rect.top + rect.height / 2;
+        offset = Math.max(0, Math.min(space, offset + coordinate - center));
+        const percent = offset / space * 100;
+        position = mirrored ? 100 - percent : percent;
+      }
+      scrollThumbGrabs.set(element, { pointerId: event.pointerId, coordinate, offset });
+      actions[action]?.(position);
       return;
     }
     const grab = scrollThumbGrabs.get(element);
@@ -208,7 +220,7 @@ export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
     scrollThumbGrabs.delete(element);
     actions.endInteraction?.();
   },
-};
+} satisfies UIFnRangeGestureDriver;
 
 const NO_GESTURE: UIFnRangeGestureDriver = { handle() {} };
 

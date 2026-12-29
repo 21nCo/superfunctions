@@ -1,6 +1,6 @@
 import type { UIFnController } from '@uifn/core/controller';
 import { isUIFnFocusable } from './focusable';
-import { createUIFnRangeGestureDriverBinding, type UIFnRangeGestureDriver } from './gesture';
+import { createUIFnRangeGestureDriverBinding, uifnScrollAreaGestureDriver, type UIFnRangeGestureDriver } from './gesture';
 import {
   createUIFnMenuDomBinding,
   createUIFnNavigationMenuDomBinding,
@@ -8,6 +8,7 @@ import {
 } from './navigation';
 import { createUIFnOverlayDomBinding } from './overlay';
 import type { UIFnDomPlatform } from './platform';
+import { trackUIFnPointer } from './pointer';
 import { createUIFnPopupDomBinding } from './popup';
 import { queryUIFnSelector } from './selector';
 
@@ -520,6 +521,76 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       const { opacity, visibility, pointerEvents } = window.getComputedStyle(element);
       return width > 0 && height > 0 && opacity !== '0' && visibility === 'visible' && pointerEvents !== 'none';
     };
+    const customBarsActive = () => !root.hasAttribute(NATIVE_SCROLLBARS) && rendered(root) && rendered(viewport);
+    const barFromPath = (path: EventTarget[]) => bridge.getElementEntries(parts.scrollbar)
+      .find(({ element }) => path.includes(element));
+    let cancelTrackDrag: (() => void) | undefined;
+    const onTrackPress = (event: PointerEvent): void => {
+      if (event.defaultPrevented || event.button !== 0 || !customBarsActive()) return;
+      const path = event.composedPath();
+      const bar = barFromPath(path);
+      if (!bar || !rendered(bar.element)) return;
+      const thumb = bridge.getElement('thumb', bar.value);
+      if (!thumb || path.includes(thumb) || !rendered(thumb) || !follow()) return;
+
+      event.preventDefault();
+      cancelTrackDrag?.();
+      const context = {
+        actions,
+        element: thumb,
+        value: bar.value,
+        getState: () => controller.getState(),
+        now: () => scope.environment.now(),
+        centerOnPointer: true,
+      };
+      const { handle } = uifnScrollAreaGestureDriver;
+      const finish = (endEvent: PointerEvent, phase: 'end' | 'cancel') => {
+        cancelTrackDrag = undefined;
+        handle(context, endEvent, phase);
+      };
+      const tracker = trackUIFnPointer(scope, event, {
+        captureTarget: bar.element,
+        onMove(moveEvent) {
+          if (customBarsActive() && rendered(bar.element) && rendered(thumb)) handle(context, moveEvent, 'move');
+          else cancelTrackDrag?.();
+        },
+        onEnd: (endEvent) => finish(endEvent, 'end'),
+        onCancel: (cancelEvent) => finish(cancelEvent, 'cancel'),
+      });
+      cancelTrackDrag = () => {
+        tracker.destroy();
+        finish(event, 'cancel');
+      };
+      handle(context, event, 'start');
+    };
+    const onWheel = (event: WheelEvent): void => {
+      if (!event.cancelable || event.defaultPrevented || event.ctrlKey || !customBarsActive()) return;
+      const path = event.composedPath();
+      const surface = barFromPath(path)?.element ?? bridge.getElement('corner');
+      if (!surface || !path.includes(surface) || path.includes(viewport) || !rendered(surface) || !follow()) return;
+
+      // Read the unit first, because some browsers use it to decide which units to expose for the deltas.
+      const mode = event.deltaMode;
+      let { deltaX, deltaY } = event;
+      if (event.shiftKey && deltaX === 0) [deltaX, deltaY] = [deltaY, 0];
+      if (mode === 1) {
+        const { lineHeight, fontSize } = window.getComputedStyle(viewport);
+        const line = Number.parseFloat(lineHeight) || Number.parseFloat(fontSize);
+        deltaX *= line;
+        deltaY *= line;
+      } else if (mode === 2) {
+        deltaX *= viewport.clientWidth;
+        deltaY *= viewport.clientHeight;
+      }
+      const { scrollTop: top, scrollLeft: left } = viewport;
+      const metrics = state().viewport;
+      viewport.scrollBy({
+        left: metrics.scrollWidth > metrics.clientWidth ? deltaX : 0,
+        top: metrics.scrollHeight > metrics.clientHeight ? deltaY : 0,
+        behavior: 'instant',
+      });
+      if (viewport.scrollLeft !== left || viewport.scrollTop !== top) event.preventDefault();
+    };
     let lastGutterFit: string | undefined;
     const syncFallback = (allowGutterFit = false): void => {
       const { viewport: metrics } = state();
@@ -622,6 +693,8 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     window.addEventListener('resize', measureSoon);
     const motionEnds = ['transitionend', 'animationend'];
     for (const type of motionEnds) root.addEventListener(type, recheckAfterMotion, true);
+    root.addEventListener('pointerdown', onTrackPress);
+    root.addEventListener('wheel', onWheel, { passive: false });
     const releases = [
       unsubscribe,
       scope.track('listener', () => viewport.removeEventListener('scroll', follow), 'scroll-viewport'),
@@ -630,6 +703,10 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       scope.track('listener', () => {
         for (const type of motionEnds) root.removeEventListener(type, recheckAfterMotion, true);
       }, 'scroll-area-motion'),
+      scope.track('listener', () => {
+        root.removeEventListener('pointerdown', onTrackPress);
+        root.removeEventListener('wheel', onWheel);
+      }, 'scroll-area-input'),
       // The bar's own key handler ran before the event got here; without this the page scrolls along with it.
       scope.on('keydown', (event) => {
         const { altKey, ctrlKey, key, metaKey } = event as KeyboardEvent;
@@ -659,6 +736,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     }
     add({
       destroy() {
+        cancelTrackDrag?.();
         cancelIdle();
         cancelMeasure();
         root.removeAttribute(NATIVE_SCROLLBARS);

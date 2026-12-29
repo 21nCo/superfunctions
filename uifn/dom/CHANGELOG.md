@@ -2,7 +2,7 @@
 
 ## 0.0.49
 
-- Add `createUIFnScrollViewportAdapterBinding`: a scroll area's bars take their size from the viewport, their thumbs follow its scrolling, and dragging a thumb or pressing a scrollbar key scrolls it.
+- Add `createUIFnScrollViewportAdapterBinding`: a scroll area's bars take their size from the viewport and follow its scrolling. Scroll with the thumb, track, scrollbar keys, or wheel over the bars or corner.
 - Update exact UIfn dependency pins for the scroll-area scrollbars.
 
 ## 0.0.48

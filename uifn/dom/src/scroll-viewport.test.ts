@@ -259,8 +259,10 @@ describe('scroll viewport binding', () => {
     mutate('attributes');
     bindings[0]!.destroy();
     expect([resize.size, listeners.size, frames.size, timers.size]).toEqual([0, 0, 0, 0]);
-    expect(root.addEventListener.mock.calls.map(([type]) => type)).toEqual(['transitionend', 'animationend']);
-    expect(root.removeEventListener.mock.calls).toEqual(root.addEventListener.mock.calls);
+    expect(root.addEventListener.mock.calls.map(([type]) => type)).toEqual(['transitionend', 'animationend', 'pointerdown', 'wheel']);
+    expect(root.removeEventListener.mock.calls.map(([type, listener]) => [type, listener])).toEqual(
+      root.addEventListener.mock.calls.map(([type, listener]) => [type, listener]),
+    );
     controller.actions.dragVerticalThumb(100);
     expect(viewport.scrollTo).not.toHaveBeenCalled();
     expect(press('ArrowDown')).toBe(0);

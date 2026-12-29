@@ -1453,7 +1453,8 @@ async function assertScrollAreaBars(page) {
   const nativeBar = () => viewport.evaluate((node) => getComputedStyle(node).scrollbarWidth);
   const read = (axis) => part("scrollbar", axis).evaluate((bar) => {
     const [track, thumb] = [bar, bar.firstElementChild].map((node) => node.getBoundingClientRect());
-    return { value: Number(bar.getAttribute("aria-valuenow")), length: Math.max(track.width, track.height), x: thumb.x, y: thumb.y, width: thumb.width, height: thumb.height };
+    const value = bar.getAttribute("aria-valuenow");
+    return { value: value === null ? null : Number(value), length: Math.max(track.width, track.height), x: thumb.x, y: thumb.y, width: thumb.width, height: thumb.height };
   });
   const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const native = { both: await nativeBar() };
