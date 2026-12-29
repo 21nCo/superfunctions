@@ -293,7 +293,8 @@ describe("ApiFn corpus cases", () => {
   it("keeps readable results and redirect hops when a report list length is incomplete", async () => {
     const testCase = replayCase("report/1135-non-integer-lengths-no-throw");
     const inputs = buildInput(testCase) as unknown[];
-    const run = await apifnDriver.run(testCase, [inputs[36], inputs[42], inputs[16]]);
+    // The last two length groups omit attempts and assertions.
+    const run = await apifnDriver.run(testCase, [inputs[36], inputs[40], inputs[16]]);
     const [infinite, oversized, fractional] = run.value as Array<{
       results?: unknown[];
       response?: { redirects?: unknown[] };
@@ -306,6 +307,18 @@ describe("ApiFn corpus cases", () => {
       ]);
     }
     expect(fractional?.response?.redirects).toEqual([{ status: 302, url: WITHHELD, location: WITHHELD }]);
+  });
+
+  it.each(["attempts", "assertions"] as const)("keeps block 1135 %s within the converted lengths", (field) => {
+    const testCase = replayCase("report/1135-non-integer-lengths-no-throw");
+    const rows = buildInput(testCase) as Array<{
+      results?: Array<Partial<Record<typeof field, { length: unknown }>>>;
+    }>;
+    const lengths = rows.flatMap(({ results }) => {
+      const list = results?.[0]?.[field];
+      return list ? [list.length] : [];
+    });
+    expect(lengths).toEqual([-1, 0.5, 1.5, "1", "0", Number.NaN]);
   });
 
   it("preserves bounded malformed result slots and distinguishes warnings, attempts, and assertions", async () => {

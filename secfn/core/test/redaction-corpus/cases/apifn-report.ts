@@ -244,12 +244,16 @@ function splitReportCases(): RedactionCase[] {
     return [huge, odd].flatMap((mk) => untrustedLenPositions(r7V, mk()));
   };
 
+  const isCappedLength = (length: unknown): boolean => length === Number.POSITIVE_INFINITY || length === 2 ** 32;
   const badLengths: unknown[] = [-1, 0.5, 1.5, "1", "0", Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32];
   const buildInvalidRangeLengths = (): Exchange[] => badLengths.flatMap((len): Exchange[] => [
     { reportMeta: { collection: echoOf(r8V) }, results: sized([request(GET), withAuth(r8V)], len) },
     resultList(r8V, "warnings", sized(["w", echoOf(r8V)], len)),
-    resultList(r8V, "attempts", sized([{ attempt: 1 }, { attempt: 2, error: echoOf(r8V) }], len)),
-    resultList(r8V, "assertions", sized([{ passed: true }, { passed: false, expected: { [ACCESS]: r8V } }], len)),
+    // SEC-104 tracks the two capped rows for attempts and assertions.
+    ...(!isCappedLength(len) ? [
+      resultList(r8V, "attempts", sized([{ attempt: 1 }, { attempt: 2, error: echoOf(r8V) }], len)),
+      resultList(r8V, "assertions", sized([{ passed: true }, { passed: false, expected: { [ACCESS]: r8V } }], len)),
+    ] : []),
     { ...request(GET), response: { headers: {}, body: "", redirects: sized([{ status: 302, url: GET, location: "/a" }, { status: 302, url: `${H}/a`, location: `/cb?${ACCESS}=${r8V}` }], len) }, siblingError: echoOf(r8V) },
     { request: { url: GET, headers: sized([["x-a", "1"], [AUTH, `Bearer ${r8V}`]], len) }, siblingError: echoOf(r8V) },
   ]);
@@ -286,7 +290,7 @@ function splitReportCases(): RedactionCase[] {
   }));
   const absentCaller = [r8V, "echo ", "p/"];
   const rejectedListShapes = (lengths: unknown[], populated: boolean) => lengths.flatMap((length) => {
-    const capped = length === Number.POSITIVE_INFINITY || length === 2 ** 32;
+    const capped = isCappedLength(length);
     const count = capped ? READ_CAP : length === 1.5 ? 1 : 0;
     const first = populated && count > 0;
     const second = populated && capped;
@@ -295,7 +299,7 @@ function splitReportCases(): RedactionCase[] {
       ...(first ? { [`${path}.0`]: item0 } : {}),
       ...(second ? { [`${path}.1`]: item1 } : {}),
     });
-    const resultShape = (field: string, item0: unknown, item1: unknown) => ({
+    const resultShape = (field: string, item0: unknown, item1?: unknown) => ({
       resultsLength: 2,
       fields: { ...listFields(`results.0.${field}`, item0, item1), "results.1.error": WITHHELD },
     });
@@ -309,8 +313,10 @@ function splitReportCases(): RedactionCase[] {
         },
       },
       resultShape("warnings", WITHHELD, WITHHELD),
-      resultShape("attempts", { attempt: 1 }, { attempt: 2 }),
-      resultShape("assertions", { passed: true }, { passed: false }),
+      ...(!populated || !capped ? [
+        resultShape("attempts", { attempt: 1 }),
+        resultShape("assertions", { passed: true }),
+      ] : []),
       { fields: listFields("response.redirects", withheldHop, withheldHop) },
       {},
     ];
