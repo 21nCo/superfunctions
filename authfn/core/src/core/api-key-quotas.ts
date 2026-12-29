@@ -35,7 +35,7 @@ export type ApiKeyQuotaStatus =
   | ApiKeyQuotaUse & {
       state: 'limited';
       limit: number;
-      /** What is left of `limit` after both, in whole units and never below 0. */
+      /** How many whole units BillFn would still grant: what is left of `limit`, or of its own ceiling, after both. Never below 0. */
       remaining: number;
     }
   | ApiKeyQuotaUse & { state: 'unlimited' }
@@ -54,13 +54,17 @@ export function describeApiKeyQuota(quota: ApiKeyQuota | null): ApiKeyQuotaStatu
     : { state: 'limited', limit, remaining: remainingUnits(limit, used, reserved), ...use };
 }
 
+/** @internal The most units that BillFn takes at once, and lets usage and holds reach together, whatever the limit. */
+export const MAX_UNITS = 2 ** 31 - 1;
+
 /**
- * The most whole units that fit, by the comparison with which BillFn grants a reservation: its answer has no such field.
+ * The most whole units that fit, by the comparisons with which BillFn grants a reservation: its answer has no such field.
  * With fractions a subtraction alone can be one unit off, in both directions.
  */
 function remainingUnits(limit: number, used: number, reserved: number): number {
-  const fits = (units: number) => used + reserved + units <= limit;
-  const near = Math.max(0, Math.floor(limit - (used + reserved)));
+  const most = Math.min(limit, MAX_UNITS);
+  const fits = (units: number) => used + reserved + units <= most;
+  const near = Math.max(0, Math.floor(most - (used + reserved)));
   if (fits(near + 1)) return near + 1;
   return near === 0 || fits(near) ? near : near - 1;
 }

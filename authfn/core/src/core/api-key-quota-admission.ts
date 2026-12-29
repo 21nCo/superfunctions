@@ -3,7 +3,7 @@ import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, FOR_TENANT, isPlainObjectWith, isReservationId, type ApiKeyAdmission, type VerifiedApiKey
 } from './api-keys.js';
 import { QUOTA_HOLD } from './api-key-usage-handle.js';
-import { isName, readApiKeyQuota, type ApiKeyQuota } from './api-key-quotas.js';
+import { isName, MAX_UNITS, readApiKeyQuota, type ApiKeyQuota } from './api-key-quotas.js';
 import { AuthFnConfigError } from './errors.js';
 
 export type { ApiKeyQuota } from './api-key-quotas.js';
@@ -189,9 +189,6 @@ function readReply(value: unknown): { state: typeof STATES[number]; repeated: bo
   }
   throw new TypeError('Unknown reservation result');
 }
-
-/** The most units that BillFn takes at once. */
-const MAX_UNITS = 2 ** 31 - 1;
 
 type Rules = Pick<ApiKeyQuotaOptions, 'resource' | 'subject'>;
 

@@ -212,7 +212,9 @@ describe('the quota', () => {
   it.each([
     [10, 0, 10], [10, 3, 7], [10, 9, 1], [10, 10, 0], [10, 12, 0], [0, 0, 0],
     // A subtraction gives 0, 90 and 3 for these.
-    [1.4, 0.4, 1], [126.8, 36.800000000000004, 89], [3.28, 0.28, 2]
+    [1.4, 0.4, 1], [126.8, 36.800000000000004, 89], [3.28, 0.28, 2],
+    // BillFn has a ceiling of its own, also where numbers are too large to count one by one.
+    [2 ** 31 + 9, 7, 2 ** 31 - 8], [2 ** 53 + 6, 3, 2 ** 31 - 4], [1e300, 2 ** 31, 0]
   ])('has as remaining what BillFn grants of a limit of %d with %d used: %d', async (limit, used, remaining) => {
     const plan = { productKey: 'test-product', planKey: 'test-plan', displayName: 'Test', features: {}, prices: [], limits: { [resource]: limit } };
     const env = billing(NOVEMBER, { catalog: { plans: [plan] } });
@@ -221,7 +223,8 @@ describe('the quota', () => {
     // BillFn counts whole units, but its table can hold a fraction that an earlier version counted.
     await env.db.update({ model: 'usageMeters', where: [{ field: 'resource', operator: 'eq', value: resource }], data: { current: used }, namespace: 'billfn' });
     expect(await read()).toMatchObject({ limit, used, reserved: 0, remaining });
-    const reserve = (amount: number) => env.billfn.reserveUsage({ subject: { principalId: ada.id }, resource, amount, idempotencyKey: `test-${amount}` });
+    const reserve = (amount: number) => env.billfn.reserveUsage({ subject: { principalId: ada.id }, resource, amount, idempotencyKey: `test-${amount}` })
+      .catch((error: { code?: string }) => ({ granted: error.code === 'BILLFN_VALIDATION_ERROR' ? false : error }));
     expect(await reserve(remaining + 1)).toMatchObject({ granted: false });
     if (!remaining) return;
     expect(await reserve(remaining)).toMatchObject({ granted: true });
