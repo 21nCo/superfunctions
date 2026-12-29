@@ -13,6 +13,8 @@ Use a queue adapter to accept work during a request and process it later, or to 
 npm install @superfunctions/queue
 ```
 
+The example uses Web Crypto (`globalThis.crypto.randomUUID()`). Run it on Node.js 20 or later, or enable Web Crypto on Node.js 18 with `--experimental-global-webcrypto`.
+
 ## Claim and acknowledge a job
 
 ```ts
@@ -34,7 +36,7 @@ if (job) {
 | --- | --- | --- |
 | `MemoryQueueAdapter` | Tests and single-process workloads where restart loss is acceptable. | Lease, acknowledge, or retry. Dead-lettering discards the job. |
 | `DatabaseQueueAdapter` | Durable work shared across processes on SQLite, Cloudflare D1, or Postgres. | Lease, acknowledge, retry, or retain a dead-letter row. |
-| Hosted queue HTTP adapter | Producers and consumers using the hosted queue service. | Enqueue and destructive dequeue. This adapter has no claim leases. |
+| Hosted queue HTTP adapter | Import the [adapter class and configuration type](https://github.com/21nCo/superfunctions/blob/0260141d7988873f354b7249be776a95ad568543/packages/queue/src/index.ts#L34-L35) from `@superfunctions/queue`. Pass the service `baseUrl` and `apiKey` to the constructor. | `enqueue(queue, payload)` and destructive `dequeue(queue)`. This adapter has no claim leases. |
 
 - `QueueAdapter<T>` is the lease contract implemented by the memory and database adapters. `QueueJob<T>` describes stored jobs and `ClaimedJob<T>` describes an active claim.
 - `createSqliteQueueClient`, `createD1QueueClient`, and `createPostgresQueueClient` connect a driver directly. A custom driver can implement `QueueSqlClient`.
@@ -58,6 +60,8 @@ Pass the claimed `attempt` to `ack`, `fail`, and `extendLease` so a stale worker
 
 Give `DatabaseQueueAdapter` a `client` from one of the driver helpers or a `db` adapter exposing `rawSql`. Supported Drizzle and Kysely adapters can supply that executor. The SQL queue uses its own table and bypasses the database adapter's namespace mapping. Use a distinct `tableName` when applications sharing a database need separate queues. Use synchronized clocks across workers because lease times come from the adapter clock.
 
-Run `migrate()` at deploy time or apply the shipped migration files under `@superfunctions/queue/migrations/*` with your migration tool. Apply the files for SQLite (also used by D1) or Postgres in order. For a table created by the 0.2 adapter, add the delivery-ID column before starting a worker on the adapter that requires it. If you use the shipped SQL for the upgrade, apply it once through your migration tool. The [queue README](https://github.com/21nCo/superfunctions/tree/dev/packages/queue#readme) has driver setup, custom table migrations, and upgrade details.
+Run `migrate()` on the configured adapter at deploy time. The shipped SQL under `@superfunctions/queue/migrations/*` targets the default table, `queue_jobs`. To manage that table with a migration tool, apply the files for SQLite (also used by D1) or Postgres in order. For a custom table, use `migrate()` or generate the SQL with `queueJobsMigrationSql(dialect, tableName)`, using the adapter's `tableName`.
+
+For a table created by the 0.2 adapter, add the delivery-ID column before starting a worker on the adapter that requires it. Use `migrate()` or apply the upgrade SQL once through your migration tool. For a custom table, generate the upgrade SQL with `queueDeliveryIdMigrationSql(dialect, tableName)`. The [queue README](https://github.com/21nCo/superfunctions/tree/dev/packages/queue#readme) has driver setup, custom table migrations, and upgrade details.
 
 For background notifications, pair the queue with [Delivery](/docs/packages/runtime/delivery) or [Webhooks](/docs/packages/runtime/webhooks). Use [Config](/docs/packages/runtime/config) to validate lease durations and worker settings at startup.

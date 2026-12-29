@@ -13,6 +13,8 @@ Use these TypeScript contracts when one or more libraries need to request notifi
 npm install @superfunctions/delivery
 ```
 
+The TypeScript declarations use Node.js types. If your project does not already include them, run `npm install -D @types/node`.
+
 ## Send through an injected provider
 
 ```ts

@@ -13,6 +13,8 @@ Use these readers at startup when settings such as worker concurrency, feature f
 npm install @superfunctions/config
 ```
 
+The TypeScript declarations use Node.js types. If your project does not already include them, run `npm install -D @types/node`.
+
 ## Read a bounded worker setting
 
 ```ts

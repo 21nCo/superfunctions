@@ -10,8 +10,10 @@ Create a rate limiter when repeated callers share a resource, such as a public A
 ## Install
 
 ```sh
-npm install @superfunctions/middleware
+npm install @superfunctions/middleware @superfunctions/db@^0.6.0
 ```
+
+Install the database peer even when you use the default in-memory counter store.
 
 ## Check an account's limit
 
