@@ -78,6 +78,39 @@ describe("machine lifecycle", () => {
     }
   });
 
+  it("ignores a create reply that predates a completed pause and resume", async () => {
+    let release!: () => void;
+    let observed!: () => void;
+    const read = new Promise<void>(resolve => { observed = resolve; });
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    let delayReplay = false;
+    const memory = createInMemoryAdapter({ optionalFeatures: true, scripts: { async create(_request, next) {
+      const info = next();
+      if (delayReplay) { delayReplay = false; observed(); await waiting; }
+      return info;
+    } } });
+    const { machines } = setup(memory);
+    const request = { ...options, leaseMs: 6_000, operationId: "test-replay-across-pause" };
+    const first = await machines.create(request);
+    try {
+      const older = await memory.renew!(first.id, first.leaseExpiresAt! + 5_000);
+      delayReplay = true;
+      const pending = machines.create(request);
+      await read;
+      await first.pause!();
+      await first.resume!();
+      const confirmed = first.leaseExpiresAt!;
+      expect(confirmed).toBeLessThan(older);
+      release();
+      await expect(pending).resolves.toMatchObject({ state: "running", leaseExpiresAt: confirmed });
+      const latest = await memory.renew!(first.id, older + 1_000);
+      await expect(machines.create(request)).resolves.toMatchObject({ leaseExpiresAt: latest });
+    } finally {
+      release();
+      await first.stop();
+    }
+  });
+
   it.each(["longer", "shorter"] as const)("reports a %s external lease when attaching to a machine that is paused again", async (direction) => {
     const memory = createInMemoryAdapter({ optionalFeatures: true });
     const { machines } = setup(memory);

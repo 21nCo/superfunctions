@@ -73,6 +73,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
   const local = new Map<string, LocalMachine>();
   const firstReads = new Map<string, { pending: number }>();
   let attachSequence = 0;
+  let lifecycleRevision = 0;
 
   function text(value: unknown, containsSecret: SecretCheck, code: RunFnErrorCode = "INVALID_INPUT"): string {
     if (typeof value !== "string" || value.length === 0 || containsSecret(value)) throw new RunFnError(code);
@@ -258,7 +259,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
   }
 
   function handle(info: MachineInfo, adapter: RunFnAdapter, attach?: { state?: LocalMachine; revision: number; sequence: number },
-    persistent = info.persistent === true): Machine {
+    persistent = info.persistent === true, createRevision = lifecycleRevision): Machine {
     const refKey = key(info);
     let state = local.get(refKey);
     const observed = info.state ?? "running";
@@ -272,8 +273,10 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
       local.set(refKey, state);
       beginLease(state, info, adapter);
     } else if (!attach) {
-      state.persistent = adapter.capabilities.persistent === true && persistent;
-      if (!state.closed && !state.transition && state.phase === observed) refreshLease(state, info.leaseExpiresAt);
+      if (!state.closed && !state.transition && state.revision <= createRevision) {
+        state.persistent = adapter.capabilities.persistent === true && persistent;
+        if (state.phase === observed) refreshLease(state, info.leaseExpiresAt);
+      }
     } else {
       if (state.persistent && info.leaseMs === undefined && info.expiresAt > state.expiresAt) {
         if (state.expiresAt <= Date.now()) closeForwards(state);
@@ -313,7 +316,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
         return update();
       }).finally(() => {
         current.transition = undefined;
-        current.revision++;
+        current.revision = ++lifecycleRevision;
         scheduleLocalExpiry(refKey, current);
       });
       current.transition = { kind, pending };
@@ -549,6 +552,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
     const idempotencyKey = input.operationId === undefined ? randomUUID() : text(input.operationId, before);
     if (!isOperationId(idempotencyKey)) throw new RunFnError("INVALID_INPUT");
     let request: AdapterCreateOptions | undefined;
+    let createRevision = lifecycleRevision;
     const info = await createWithReplay(async () => {
       const containsSecret = request ? refreshedSecrets(before) : before;
       const template = input.template === undefined ? undefined : text(input.template, containsSecret);
@@ -565,6 +569,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
         ...(labels !== undefined && { metadata: labels }),
       });
       const attempt = request;
+      createRevision = lifecycleRevision;
       const result = await invoke(() => adapter.create(attempt, attemptSignal), containsSecret);
       try {
         return describe(provider, result, refreshedSecrets(containsSecret));
@@ -580,7 +585,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
       }
       throw error;
     });
-    const machine = handle(info, adapter, undefined, limit.lifetime === "persistent");
+    const machine = handle(info, adapter, undefined, limit.lifetime === "persistent", createRevision);
     if (signal && aborted(signal)) {
       await machine.stop();
       throw new RunFnError("ABORTED");
