@@ -76,6 +76,75 @@ describe("without delivery", () => {
   });
 });
 
+describe("the lookup of a stored report", () => {
+  const key = createHash("sha256").update(JSON.stringify([ref.app, ref.reportId])).digest("hex");
+
+  /** Counts the events each storage query returns; `ignoreId` models an adapter that predates the ID filter. */
+  function counting(storage: StorageAdapter, ignoreId = false) {
+    const returned: number[] = [];
+    const counted: StorageAdapter = {
+      kind: storage.kind,
+      durable: storage.durable,
+      rejectsDuplicateIds: storage.rejectsDuplicateIds,
+      open: async () => storage.open?.(),
+      close: async () => storage.close?.(),
+      write: (events) => storage.write(events),
+      query: async ({ id, ...query }) => {
+        const events = await storage.query(ignoreId ? query : { id, ...query });
+        returned.push(events.length);
+        return events;
+      },
+    };
+    return { returned, storage: counted };
+  }
+  async function crowded(storage: StorageAdapter) {
+    const setup = await setupWithoutDelivery(storage);
+    const copies = () => setup.watch.ingestBatch(Array.from({ length: 50 }, () => ({ type: "bug_report", attributes: { bugReportKey: key }, data: { ordinary: true } })));
+    await copies();
+    expect((await setup.ingest(bug())).status).toBe(202);
+    await copies();
+    return setup;
+  }
+  const sqliteStorage = () => {
+    const native = new Database(":memory:");
+    cleanup(() => native.close());
+    return createSqliteStorage({ adapter: drizzleAdapter({ db: drizzle(native), dialect: "sqlite" }) });
+  };
+
+  it.each([
+    ["memory", createMemoryStorage],
+    ["SQLite", sqliteStorage],
+  ])("reads one event on %s among many with the same report key", async (_name, create) => {
+    const { returned, storage } = counting(create());
+    const setup = await crowded(storage);
+    returned.length = 0;
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect((await setup.ingest({ ...bug(), context: {} })).status).toBe(409);
+    expect(returned).toEqual([1, 1]);
+  });
+
+  it("still finds the report in a storage that ignores the ID filter", async () => {
+    const setup = await crowded(counting(createMemoryStorage(), true).storage);
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect((await setup.ingest({ ...bug(), context: {} })).status).toBe(409);
+    expect(await queryReports(setup)).toHaveLength(100);
+  });
+
+  it.each(["rejects", "returns no matches for"] as const)("still finds the report in a storage that %s the ID filter", async (behavior) => {
+    const memory = createMemoryStorage();
+    const setup = await crowded({
+      ...memory,
+      query: async (query) => {
+        if (!Object.hasOwn(query, "id")) return memory.query(query);
+        if (behavior === "rejects") throw new TypeError("Unknown storage query field");
+        return [];
+      },
+    });
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect((await setup.ingest({ ...bug(), context: {} })).status).toBe(409);
+  });
+});
+
 describe("routers that share a store without delivery", () => {
   /** Two views of one store. Their first lookups both finish before either request writes, and then one writes after the other. */
   function racing(views: [StorageAdapter, StorageAdapter]): StorageAdapter[] {
@@ -328,6 +397,25 @@ describe.each([
     expect(await response.json()).toEqual({ accepted: 2 });
     expect(await reports(setup)).toEqual([bug()]);
     expect((await setup.events()).filter((event) => event.type !== "bug_report")).toMatchObject([track]);
+  });
+
+  it("stores a mixed batch as it was sent when the caller changes its object while the reports are stored", async () => {
+    const send = async (change: boolean) => {
+      const setup = await create();
+      const event = { type: "checkout", timestamp: new Date("2026-10-20T01:00:00Z"), attributes: { step: "pay" }, data: { items: [1] } };
+      const answer = setup.bugReports.ingest(setup.watch, [event, bug()]);
+      if (change) {
+        event.type = "not a valid type";
+        event.timestamp.setTime(0);
+        event.attributes.step = "changed";
+        event.data.items.push(2);
+      }
+      const answered = await answer;
+      return { answered, reports: await reports(setup), events: (await setup.events()).map((item) => ({ ...item, id: "", receivedAt: "" })) };
+    };
+    const unchanged = await send(false);
+    expect(unchanged.answered).toEqual({ ok: true, accepted: 2 });
+    expect(await send(true)).toEqual(unchanged);
   });
 
   it("answers a request without a report as before", async () => {

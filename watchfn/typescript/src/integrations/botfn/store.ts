@@ -2,7 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { wrapWithSchema, type Adapter, type WhereClause } from "@superfunctions/db";
 import { bugReportSchema, canonicalJson, type BugReport } from "../../core/bug-report.js";
 import { decodeEnvelope, decodeIdentity, encodeEnvelope, encodeIdentity, type StoredEnvelope } from "./payload.js";
-import { checkGitHubIssueAccess, createBotFnIssue, issueBody, MAX_GITHUB_BODY_LENGTH, verifyBotFnIssue } from "./provider.js";
+import {
+  checkGitHubIssueAccess,
+  createBotFnIssue,
+  issueBody,
+  MAX_GITHUB_BODY_LENGTH,
+  sameProject,
+  verifyBotFnIssue,
+} from "./provider.js";
 import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getSchema } from "./schema.js";
 import {
   BugIssueConflictError,
@@ -75,14 +82,22 @@ export class BotFnBugIssues {
     }
     const project = route.target === "github" ? /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/ : /^[A-Za-z0-9_-]{1,128}$/;
     if (!project.test(route.project)) throw new TypeError("Invalid BotFn issue project");
-    const key = this.routeKey(route);
+    const key = this.routeKey({ ...route, project: route.target === "github" ? route.project.toLowerCase() : route.project });
     if (this.routes.has(key)) throw new TypeError("Duplicate BotFn issue route");
     // Copy only trusted routing fields; the client stays in memory, never in database state.
     this.routes.set(key, { app: route.app, target: route.target, project: route.project, client: route.client } as BotFnIssueRoute);
   }
 
   private routeKey(route: Pick<BotFnIssueRoute, "app" | "target" | "project">): string {
+    // Preserve the persisted key for workers still running the previous version.
     return hash(JSON.stringify([this.namespace, route.app, route.target, route.project]));
+  }
+
+  /** Compares the stored destination, because a stored route key may come from another spelling of the repository. */
+  private routeOf(row: IssueRow): BotFnIssueRoute | undefined {
+    return [...this.routes.values()].find(
+      (route) => route.target === row.target && sameProject(route.target, route.project, row.project) && encodeIdentity(route.app) === row.app,
+    );
   }
 
   private id(ref: BugReportReference): string {
@@ -97,6 +112,18 @@ export class BotFnBugIssues {
   private async read(id: string, database: Reader = this.database): Promise<IssueRow | null> {
     const row = await database.findOne<IssueRow>({ model: BUG_ISSUES_TABLE, where: this.where(id) });
     return row && { ...row, leaseExpiresAt: Number(row.leaseExpiresAt), attempts: Number(row.attempts), revision: Number(row.revision) };
+  }
+
+  /** Fingerprints of the stored reports among `ids`, read with one query. */
+  private async fingerprints(ids: string[]): Promise<Map<string, string>> {
+    const rows = await this.database.findMany<IssueRow>({
+      model: BUG_ISSUES_TABLE,
+      where: [
+        { field: "namespace", operator: "eq", value: this.namespaceKey },
+        { field: "id", operator: "in", value: ids },
+      ],
+    });
+    return new Map(rows.map((row) => [row.id, row.fingerprint]));
   }
 
   private async envelope(row: IssueRow, database: Reader = this.database): Promise<BugReport | undefined> {
@@ -117,7 +144,7 @@ export class BotFnBugIssues {
       (route) =>
         route.app === event.app.name &&
         (hint?.target === undefined || hint.target === route.target) &&
-        (hint?.project === undefined || hint.project === route.project),
+        (hint?.project === undefined || sameProject(route.target, route.project, hint.project as string)),
     );
     if (routes.length !== 1) throw new BugIssueValidationError("No unique authorized issue route");
     return routes[0];
@@ -163,13 +190,15 @@ export class BotFnBugIssues {
       seen.set(id, fingerprint);
       return { event, columns: encodeEnvelope(event), ref, id, fingerprint };
     });
+    if (items.length === 0) return;
     // Resolve stored identities before looking up routes for new reports.
-    const newReports: typeof items = [];
-    for (const item of items) {
-      const existing = await this.read(item.id);
-      if (!existing) newReports.push(item);
-      else if (existing.fingerprint !== item.fingerprint) throw conflict();
-    }
+    const ids = [...seen.keys()];
+    const known = await this.fingerprints(ids);
+    const newReports = items.filter(({ id, fingerprint }) => {
+      const existing = known.get(id);
+      if (existing !== undefined && existing !== fingerprint) throw conflict();
+      return existing === undefined;
+    });
     const routes = new Map<string, BotFnIssueRoute>();
     for (const { id, event } of newReports) {
       const route = this.routeFor(event);
@@ -219,20 +248,24 @@ export class BotFnBugIssues {
           written.add(id);
         }
       });
-    for (let attempt = 0; ; attempt += 1) {
+    for (;;) {
       try {
         await write();
         return;
       } catch (error) {
         if (error instanceof BugIssueConflictError) throw error;
-        // Classify both attempts: a new conflict may appear while the retry is writing.
+        // Classify every attempt: a new conflict may appear while a retry is writing.
+        // A retry needs a report that was not known to be stored before, so this ends.
+        const stored = await this.fingerprints(ids);
         let raced = false;
-        for (const { id, fingerprint } of items) {
-          const winner = await this.read(id);
-          if (winner && winner.fingerprint !== fingerprint) throw conflict();
-          raced ||= Boolean(winner);
+        for (const [id, fingerprint] of seen) {
+          const winner = stored.get(id);
+          if (winner === undefined) continue;
+          if (winner !== fingerprint) throw conflict();
+          raced ||= !known.has(id);
+          known.set(id, winner);
         }
-        if (attempt > 0 || !raced) throw error;
+        if (!raced) throw error;
       }
     }
   }
@@ -263,7 +296,7 @@ export class BotFnBugIssues {
       return null;
     }
     if (row.state !== "pending") return null;
-    const route = this.routes.get(row.routeKey);
+    const route = this.routeOf(row);
     // Workers may have different routes or credentials for the same namespace.
     if (!route || !(await this.checkRoute(route).then(() => true, () => false))) return null;
     const next = { state: "processing" as const, attempts: row.attempts + 1, leaseToken: randomUUID(), leaseExpiresAt: Date.now() + this.leaseMs };
@@ -360,7 +393,7 @@ export class BotFnBugIssues {
   async reconcile(ref: BugReportReference, issueId: string): Promise<boolean> {
     const row = await this.read(this.id(ref));
     if (!row || row.state !== "reconciliation") return false;
-    const route = this.routes.get(row.routeKey);
+    const route = this.routeOf(row);
     if (!route) throw new Error("Issue route unavailable");
     const result = await this.timed((signal) => verifyBotFnIssue(route, issueId, row.id, signal));
     return this.link(row, result, "reconciliation");

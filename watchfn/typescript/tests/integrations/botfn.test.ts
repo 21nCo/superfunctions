@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, BugIssueValidationError, createBugReports, type BotFnIssueRoute } from "../../src/bug-reports";
 import { createBotFnIssue, issueBody, verifyBotFnIssue } from "../../src/integrations/botfn/provider";
@@ -399,6 +400,89 @@ describe("bug issue outbox", () => {
     await setup.bugReports.processBugIssues();
     expect(request).toHaveBeenCalledTimes(1);
     expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "reconciliation" });
+  });
+});
+
+describe("a repository name in other case", () => {
+  it("keeps the persisted key that an older delivery worker claims", async () => {
+    const setup = await setupDelivery({ routes: github(vi.fn(), "Acme/Bugs") });
+    const key = createHash("sha256").update(JSON.stringify(["tenant-1", "web", "github", "Acme/Bugs"])).digest("hex");
+    await setup.ingest(bug());
+    expect(await setup.issues()).toMatchObject([{ routeKey: key }]);
+  });
+
+  it("still sends a report stored under the earlier spelling, once", async () => {
+    const before = await setupDelivery({ routes: github(vi.fn(), "Acme/Bugs") });
+    await before.ingest(bug());
+    // Rows from an earlier version carry a route key of the exact spelling.
+    await before.database.updateMany({ model: BUG_ISSUES_TABLE, where: [], data: { routeKey: "key-of-the-exact-spelling" } });
+    const after = await setupDelivery({ database: before.database });
+    await after.bugReports.processBugIssues();
+    await after.bugReports.processBugIssues();
+    expect(after.client.request).toHaveBeenCalledTimes(1);
+    expect(await after.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", ...linkedIssue });
+  });
+
+  it("matches a report's hint, and two spellings of one route are a duplicate", async () => {
+    const setup = await setupDelivery();
+    expect((await setup.ingest({ ...bug(), integration: { target: "github", project: "ACME/Bugs" } })).status).toBe(202);
+    const delivery = { database: memoryAdapter(), namespace: "tenant-1", routes: [...github(vi.fn()), ...github(vi.fn(), "Acme/Bugs")] };
+    expect(() => createBugReports({ delivery })).toThrow("Duplicate BotFn issue route");
+  });
+
+  it("keeps Linear team IDs exact", async () => {
+    const linear = (project: string): BotFnIssueRoute[] => [{ app: "web", target: "linear", project, client: { request: vi.fn() } }];
+    const before = await setupDelivery({ routes: linear("Team-A") });
+    await before.ingest(bug());
+    const after = await setupDelivery({ database: before.database, routes: linear("team-a") });
+    expect(await after.bugReports.processBugIssues()).toEqual({ processed: 0 });
+    expect((await after.ingest({ ...bug("hinted"), integration: { target: "linear", project: "Team-A" } })).status).toBe(400);
+  });
+});
+
+describe("batch intake", () => {
+  it("asks the database once for the stored reports of a batch of 100 before its transaction", async () => {
+    const database = memoryAdapter();
+    const reads: string[] = [];
+    let before: string[] | undefined;
+    const counted = {
+      ...database,
+      findOne: (params: any) => (reads.push("findOne"), database.findOne(params)),
+      findMany: (params: any) => (reads.push("findMany"), database.findMany(params)),
+      transaction: (callback: any) => ((before ??= [...reads]), database.transaction(callback)),
+    } as typeof database;
+    const setup = await setupDelivery({ database: counted });
+    expect((await setup.ingest(Array.from({ length: 100 }, (_, index) => bug(`report-${index}`)))).status).toBe(202);
+    expect(before).toEqual(["findMany"]);
+    expect(await setup.envelopes()).toHaveLength(100);
+  });
+
+  /** Before each of the first writes another writer stores one of `winners`, and that write fails. */
+  async function losing(winners: unknown[]) {
+    const database = memoryAdapter();
+    const rival = await setupDelivery({ database });
+    const transaction = vi.fn(async (callback: any) => {
+      const winner = winners.shift();
+      if (!winner) return database.transaction(callback);
+      await rival.ingest(winner);
+      throw new Error("unique constraint");
+    });
+    return { transaction, setup: await setupDelivery({ database: { ...database, transaction: transaction as typeof database.transaction } }) };
+  }
+
+  it("stores the rest when others store two of its reports during the first and the second try", async () => {
+    const { setup, transaction } = await losing([bug("a"), bug("b")]);
+    expect((await setup.ingest([track, bug("a"), bug("b"), bug("c")])).status).toBe(202);
+    expect(transaction).toHaveBeenCalledTimes(3);
+    expect(await ids(setup.envelopes())).toEqual(["a", "b", "c"]);
+    expect(await setup.events()).toHaveLength(1);
+  });
+
+  it("stops when a failed try shows no newly stored report", async () => {
+    const { setup, transaction } = await losing([bug("a"), bug("a"), bug("a")]);
+    expect((await setup.ingest([bug("a"), bug("b")])).status).toBe(503);
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(await ids(setup.envelopes())).toEqual(["a"]);
   });
 });
 
