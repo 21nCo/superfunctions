@@ -265,7 +265,7 @@ export function createProtectedRouteHandler(
       // Node's fetch would add `no-cache` to a conditional request, and a backend then never answers 304.
       if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
       const decision = await admit({
-        request: new Request(request.url, { method, headers }), route, peerAddress: peerAddress && readPeerAddress(request)
+        request: new Request(request.url, { method, headers }), route, ...(peerAddress && { peerAddress: readPeerAddress(request) })
       });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
       const { onOutcome } = decision;

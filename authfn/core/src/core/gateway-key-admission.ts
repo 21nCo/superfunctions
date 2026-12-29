@@ -165,23 +165,26 @@ export function createAuthFnGatewayKeyAdmission(
           return apiKeyAdmission(check);
         })
       } satisfies Record<keyof VerifierConfig, unknown>;
-      const asked = { requestId: eventRequestId(request), operationKey };
+      const asked = {
+        requestId: eventRequestId(request),
+        operationKey,
+        // Read right before the key is marked as used: by the deadline the request has been refused, so nothing may be written for it.
+        now: () => {
+          if (performance.now() - start >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
+          return new Date();
+        }
+      };
       if (!policy) return verifyApiKey(timed, verifier, key, asked);
       const { method, url, headers: sent } = request;
       const { permission, apiId } = route;
       return verifyApiKey(timed, verifier, key, {
         ...asked,
-        policy: async (found) => {
-          const decision = await policy({
-            verification: found,
-            request: new Request(url, { method, headers: withoutHeaders(sent, names) }),
-            peerAddress: peerAddress ?? null,
-            action: permission !== undefined && apiId !== undefined ? { permission, apiId } : null
-          });
-          // The request has been refused by now, so its key must not be marked as used.
-          if (performance.now() - start >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
-          return decision;
-        }
+        policy: (found) => policy({
+          verification: found,
+          request: new Request(url, { method, headers: withoutHeaders(sent, names) }),
+          peerAddress: peerAddress ?? null,
+          action: permission !== undefined && apiId !== undefined ? { permission, apiId } : null
+        })
       });
     }, 'The API key could not be verified', AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
     if (verification.code !== 'allowed') throw refusalOf(verification);

@@ -149,7 +149,7 @@ async function setup({ cache = false, limit = 100, quota = 10, reserver = {} }: 
     };
   };
   const checks = () => events.filter(({ type }) => type === 'authfn.api_key.verified').map(({ outcome }) => outcome);
-  return { config, ada, addTenant, ipPolicies, policies, evaluate, policy, asked, decisions, steps, settled, state, open, checks };
+  return { config, events, ada, addTenant, ipPolicies, policies, evaluate, policy, asked, decisions, steps, settled, state, open, checks };
 }
 
 /** No address at all, also against the default of `send`. */
@@ -327,6 +327,13 @@ describe('the address of the client', () => {
     expect([status, error, asked[0]!.peerAddress]).toEqual([403, FORBIDDEN, null]);
   });
 
+  it('is no part of what a hand-written admit gets when the option is left out', async () => {
+    const { open } = await setup();
+    const admit = vi.fn(async () => ({ admitted: true }) as const);
+    expect((await open({}, { peerAddress: undefined, admit })(OPEN)).status).toBe(200);
+    expect(Object.keys((admit.mock.calls as unknown[][])[0]![0] as object)).toEqual(['request', 'route']);
+  });
+
   it('is read once for a request', async () => {
     const { open } = await setup();
     const peerAddress = vi.fn(() => CLIENT);
@@ -387,17 +394,30 @@ describe('the policy of the gateway', () => {
     expect([await state(), steps, received]).toEqual([before, [], []]);
   });
 
-  it('does not mark a key as used when the whole check took too long', async () => {
-    const { config, open, state } = await setup();
+  // Without a step, which would not start any more with so little time left.
+  it.each([
+    ['the policy', { api_keys: 3_000 }, 2_200],
+    ['the second look at the owner', { users: 5_200 }, 0]
+  ] as const)('does not mark a key as used when the time runs out during %s', async (_when, delays, policyTakes) => {
+    const wait = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+    const { config, open, state, events } = await setup();
+    delete config.apiKeyAdmission;
+    delete config.apiKeyRateLimit;
     const find = config.database.findOne.bind(config.database);
-    vi.spyOn(config.database, 'findOne').mockImplementationOnce(async (query) => {
-      await new Promise((resolve) => { setTimeout(resolve, 3_000); });
+    const reads: string[] = [];
+    vi.spyOn(config.database, 'findOne').mockImplementation(async (query) => {
+      reads.push(query.model);
+      const count = reads.filter((model) => model === query.model).length;
+      const delay = (delays as Record<string, number>)[query.model];
+      if (delay && count === (query.model === 'users' ? 2 : 1)) await wait(delay);
       return find(query) as never;
     });
-    const policy = async () => { await new Promise((resolve) => { setTimeout(resolve, 2_200); }); return { allowed: true } as const; };
+    const policy = async () => { await wait(policyTakes); return { allowed: true } as const; };
     expect(await open({ policy })(OPEN)).toMatchObject({ status: 500, error: FAILED });
-    await new Promise((resolve) => { setTimeout(resolve, 400); });
-    expect(await state()).toMatchObject({ requestsLeft: 100, holds: [], lastUsedAt: null });
+    await wait(600);
+    expect(reads.filter((model) => model === 'users')).toHaveLength(policyTakes ? 1 : 2);
+    expect(events.filter(({ type }) => type === 'authfn.api_key.verified')).toEqual([]);
+    expect(await state()).toMatchObject({ lastUsedAt: null });
   }, 10_000);
 
   it('goes before a missing step, and a step that is no function still fails the check', async () => {
