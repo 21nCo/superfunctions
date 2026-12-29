@@ -48,7 +48,10 @@
     "vitest": "^3.2.7"
   },
   "files": [
-    "dist"
+    "dist",
+    "AGENTS.md",
+    "skill/SKILL.md",
+    "reviewfn-lens.json"
   ],
   "author": "21n",
   "license": "MIT",
