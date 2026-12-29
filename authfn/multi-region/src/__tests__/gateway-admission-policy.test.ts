@@ -400,7 +400,7 @@ describe('the policy of the gateway', () => {
     ['the second look at the owner', { users: 5_200 }, 0]
   ] as const)('does not mark a key as used when the time runs out during %s', async (_when, delays, policyTakes) => {
     const wait = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
-    const { config, open, state, events } = await setup();
+    const { config, open, ada, events } = await setup();
     delete config.apiKeyAdmission;
     delete config.apiKeyRateLimit;
     const find = config.database.findOne.bind(config.database);
@@ -417,7 +417,7 @@ describe('the policy of the gateway', () => {
     await wait(600);
     expect(reads.filter((model) => model === 'users')).toHaveLength(policyTakes ? 1 : 2);
     expect(events.filter(({ type }) => type === 'authfn.api_key.verified')).toEqual([]);
-    expect(await state()).toMatchObject({ lastUsedAt: null });
+    expect(await getApiKey(config, { operator: true }, ada.keyId)).toMatchObject({ lastUsedAt: null });
   }, 10_000);
 
   it('goes before a missing step, and a step that is no function still fails the check', async () => {
