@@ -24,8 +24,8 @@ export type Matcher =
 type Test = (file: LintFile) => { found: Entry[]; context?: boolean } | null;
 
 const FACETS: Record<string, [facet: string, flags: string]> = {
-  importFrom: ['imports', ''], call: ['calls', ''], stringLiteral: ['strings', 'g'], sqlTable: ['sqlTables', 'gi'],
-  sqlText: ['sqlText', 'gi'], routeFile: ['routes', 'g'], fileMentions: ['text', 'gi'],
+  importFrom: ['imports', ''], call: ['calls', ''], stringLiteral: ['strings', 'g'], sqlTable: ['sqlTables', 'i'],
+  sqlText: ['sqlText', 'gi'], routeFile: ['routes', ''], fileMentions: ['text', 'gi'],
 };
 
 function wildcard(text: string, star: string): string {
@@ -52,8 +52,10 @@ export function compile(matcher: Matcher): Test {
   }
   if (!Object.hasOwn(FACETS, kind) || typeof value !== 'string') throw new Error(`Unknown matcher ${kind}`);
   const [facet, flags] = FACETS[kind];
-  if (flags === '') {
-    const pattern = new RegExp(kind === 'call' ? `^${wildcard(value, '.+')}$` : `^${wildcard(value, '[^/]*')}(?:/|$)`);
+  if (!flags.includes('g')) {
+    // The finding is the whole name, so that two names with one matching part keep separate fingerprints.
+    const pattern = new RegExp(kind === 'call' ? `^${wildcard(value, '.+')}$` :
+      kind === 'importFrom' ? `^${wildcard(value, '[^/]*')}(?:/|$)` : value, flags);
     return file => {
       const found = file.facet(facet).filter(entry => pattern.test(entry.value));
       return found.length > 0 ? { found } : null;
