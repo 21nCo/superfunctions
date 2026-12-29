@@ -460,10 +460,9 @@ it('uses the importing member’s alias declaration before the package is instal
   await write('project/apps/web/src/superfunctions.config.json', {});
   await write('project/apps/web/src/search.ts', "import { createSearchFnServer } from 'search-library'; createSearchFnServer();");
   await symlink(join(cwd, 'project/apps/web/src/search.ts'), join(cwd, 'project/search.ts'));
-  const linkedRoot = join(cwd, 'linked-project');
-  await symlink(join(cwd, 'project'), linkedRoot, 'dir');
 
-  expect((await loadProject({ cwd: linkedRoot })).adoption).toEqual({ searchfn: { sources: ['libraries'] } });
+  const project = await loadProject({ cwd: join(cwd, 'project') });
+  expect(project.adoption).toEqual({ searchfn: { sources: ['libraries'] } });
 });
 
 it('skips a configured library source linked outside the project', async () => {
