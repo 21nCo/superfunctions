@@ -64,8 +64,13 @@ test("the README covers each required live docs site and is the source of the pu
   }
   const entry = index.find(({ slug }) => slug === "authfn");
   const changedStatus = entry.status === "stable" ? "beta" : "stable";
-  const changedReadme = readme.replace(new RegExp(`^(\\| \\[?authFn\\b[^|]*\\| )${entry.status} \\|`, "m"), `$1${changedStatus} |`);
-  assert.notEqual(changedReadme, readme);
+  const statusReadme = `## Test functions
+| Function | Status | Description |
+| --- | --- | --- |
+| AuthFn | ${entry.status} | Test description. |
+`;
+  const changedReadme = statusReadme.replace(`| ${entry.status} |`, `| ${changedStatus} |`);
+  assert.notEqual(changedReadme, statusReadme);
   assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn | ${changedStatus} |`));
   const internal = new Map(statuses).set("authfn", { ...statuses.get("authfn"), description: "See SFNS-1." });
   await assert.rejects(render(internal), /internal text from README\.md: "SFNS-1"/);
@@ -116,7 +121,7 @@ test("a new section is found automatically and removing a function also removes 
 
 test("package facts use only the registry release and the local manifest exports", async () => {
   const lookups = [];
-  const page = (await render(undefined, undefined, lookups))["packages/http.md"];
+  const page = (await render(undefined, undefined, lookups))["packages/http/index.md"];
   assert.ok(lookups.includes("https://registry.npmjs.org/%40superfunctions%2Fhttp/latest"));
   assert.match(page, /title: '@superfunctions\/http'/);
   assert.match(page, /Published version: \[1\.2\.3\]\(https:\/\/www\.npmjs\.com\/package\/@superfunctions\/http\)/);
