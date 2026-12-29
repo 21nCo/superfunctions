@@ -28,6 +28,7 @@ const NAME = /^#?[\w$\u0080-\uffff]/;
 const NOT_CALLED = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return', 'typeof', 'await',
   'void', 'delete', 'throw', 'yield', 'case', 'in', 'new', 'import', 'super']);
 const BEFORE_METHOD = new Set('{ } ; , async get static public private protected abstract override'.split(' '));
+// SvelteKit, then the Next app and pages routers with Astro.
 const ROUTE_FILE = new RegExp([
   String.raw`(?:^|/)src/routes/(?:.*/)?\+(?:server|(?:page|layout)(?:@[^.]*)?(?:\.server)?)\.(?:[jt]s|svelte)$`,
   String.raw`(?:^|/)app/(?:.*/)?(?:route|page)\.[jt]sx?$`,
@@ -35,6 +36,7 @@ const ROUTE_FILE = new RegExp([
 ].join('|'));
 
 interface Call extends Entry {
+  /** Offset of the first argument. */
   argument: number;
 }
 interface References {
@@ -54,6 +56,7 @@ function readTokens({ code, strings }: Lexed): References {
   const imports: Entry[] = [];
   const calls: Call[] = [];
 
+  /** The token before the type arguments that end at `close`, or `close` when there are none. */
   function beforeGenerics(close: number): number {
     for (let index = close, depth = 0; index >= Math.max(0, close - 500); index--) {
       if (at(index) === '>' && at(index - 1) !== '=') depth++;
@@ -121,6 +124,7 @@ function readTokens({ code, strings }: Lexed): References {
     const before = at(index - 1);
     const arrow = path[0] === 'async' && (after === '=>' ||
       (after === ':' && ['', '=', '(', ',', '[', 'return', '=>'].includes(before)));
+    // A method declaration has a body or a return type, and an async arrow function an arrow or a return type.
     if (path.length === 1 && (arrow || (after === '{' && before !== 'extends') ||
       (after === ':' && BEFORE_METHOD.has(before)))) return;
     calls.push({ value: path.join('.'), index: tokens[last].index, argument: tokens[open + 1]?.index ?? -1 });
@@ -128,6 +132,7 @@ function readTokens({ code, strings }: Lexed): References {
   return { imports, calls };
 }
 
+/** Reads imports and calls from the syntax tree of each script. */
 function parse(path: string, source: string, { scripts }: Lexed, typescript: SourceModule): References {
   const { findCalls, findImports, parseSourceFile, unwrapExpression } = typescript;
   // As TypeScript, so that JSDoc types in a JavaScript file are not imports.
@@ -164,6 +169,7 @@ function createdTables(sql: string): Entry[] {
   });
 }
 
+/** Reads one file. Without `typescript`, imports and calls come from the lexer alone. */
 export function readFile(path: string, source: string, extra: Record<string, Facet> = {}, typescript?: SourceModule): LintFile {
   const isSql = path.endsWith('.sql');
   const lexed = lex(source, isSql ? 'sql' : MARKUP_FILE.test(path) ? 'markup' : 'script');
@@ -173,6 +179,7 @@ export function readFile(path: string, source: string, extra: Record<string, Fac
   function readReferences(): References {
     if (isSql) return { imports: [], calls: [] };
     if (typescript) try { return parse(path, source, lexed, typescript); } catch (error) {
+      // Code nested too deeply for the recursive parser still has its tokens.
       if (!(error instanceof RangeError)) throw error;
     }
     return readTokens(lexed);

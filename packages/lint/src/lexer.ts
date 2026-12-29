@@ -1,3 +1,8 @@
+/**
+ * Splits source into code, strings and comments without parsing it. Text it cannot place, such as an
+ * unterminated string or comment, stays code, so a misread adds matches rather than hiding them.
+ */
+
 export interface Entry {
   value: string;
   /** Offset in the source. For a string, its first character after the quote. */
@@ -13,6 +18,7 @@ export interface Lexed {
   code: string;
   /** String and template literals in source order. A substitution reads `${}` in the value. */
   strings: Entry[];
+  /** The parts of the source that hold script. */
   scripts: Range[];
 }
 type Range = readonly [start: number, end: number];
@@ -84,11 +90,13 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     return !')]}</\'"`'.includes(previous);
   }
 
+  /** Where the pattern's match at `index` ends, or -1 when it does not match before `end`. */
   function matchEnd(pattern: RegExp, index: number, end: number): number {
     pattern.lastIndex = index;
     return pattern.test(source) && pattern.lastIndex <= end ? pattern.lastIndex : -1;
   }
 
+  /** The closing backtick, or -1 when there is none. */
   function scanTemplate(open: number, end: number): number {
     let value = '';
     const offsets: number[] = [];
@@ -115,6 +123,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     return -1;
   }
 
+  /** Reads script up to `end`, or up to the brace that closes a template substitution (-1 when there is none). */
   function scanScript(start: number, end: number, substitution = false): number {
     const special = /[/'"`{}]/g;
     let depth = 0;

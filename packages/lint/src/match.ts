@@ -20,6 +20,7 @@ export type Matcher =
   | { all: Matcher[] }
   | { not: Matcher };
 
+/** What matched, or null. */
 type Test = (file: LintFile) => { found: Entry[]; context?: boolean } | null;
 const FACETS: Record<string, [facet: string, flags: string]> = {
   importFrom: ['imports', ''], call: ['calls', ''], stringLiteral: ['strings', 'g'], sqlTable: ['sqlTables', 'i'],
@@ -30,6 +31,7 @@ function wildcard(text: string, star: string): string {
   return text.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join(star);
 }
 
+/** Prepares a matcher once. It throws for an unknown kind or an invalid pattern. */
 export function compile(matcher: Matcher): Test {
   const [[kind, value], ...others] = Object.entries(matcher) as [string, unknown][];
   if (others.length > 0) throw new Error(`A matcher has one kind, not ${Object.keys(matcher).join(' and ')}`);

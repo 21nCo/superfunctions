@@ -2,6 +2,7 @@ import type { Project, ProjectDependency } from '@superfunctions/project';
 import type { Facet, LintFile } from './facets.js';
 import type { Matcher } from './match.js';
 
+/** The version of the pack API that a pack's `engine` range names. */
 export const ENGINE_VERSION = '0.1.0';
 export interface Pack {
   id: string;
@@ -16,6 +17,7 @@ export interface Rule {
   id: string;
   message: string;
   match?: Matcher;
+  /** For what matchers cannot express. */
   check?(file: LintFile, ctx: CheckContext): void | Promise<void>;
   /** Limits the rule to files whose package, or one above it, declares a version of `package` in `range`. */
   appliesWhen?: { package: string; range: string };
@@ -63,6 +65,7 @@ export function satisfies(version: number[], range: string): boolean {
   return bounds(range).some(({ min, max }) => compare(version, min) >= 0 && compare(version, max) < 0);
 }
 
+/** Use the lowest version allowed by a numeric declaration. An unversioned declaration is assumed to apply. */
 export function declares({ name, source }: ProjectDependency, { package: wanted, range }: { package: string; range: string }): boolean {
   if (name !== wanted) return false;
   const spec = source.kind === 'catalog' ? source.resolvedSpec : source.kind === 'workspace' ? source.reference :
