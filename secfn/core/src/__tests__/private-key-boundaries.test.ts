@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_MARKER, redactText } from "../redaction/index.js";
+import { BEGIN_KEY, END_KEY } from "../redaction/__tests__/pem-fixtures.js";
+import { redactPrivateKeyBlocks } from "../scanner/utils.js";
+
+const header = (name: string) => BEGIN_KEY.replace("BEGIN ", `BEGIN ${name} `);
+const footer = (name: string) => END_KEY.replace("END ", `END ${name} `);
+const longName = "EXAMPLE ".repeat(9).trimEnd();
+const safeSuffix = "safe-after-keys";
+
+describe.each([
+  { surface: "shared redactor", redact: redactText, marker: DEFAULT_MARKER },
+  { surface: "scanner", redact: redactPrivateKeyBlocks, marker: "[redacted]" },
+])("$surface private-key boundaries", ({ redact, marker }) => {
+  const masked = (count: number, separator: string) => separator === "\n"
+    ? Array<string>(count).fill(marker).join(separator)
+    : marker;
+
+  describe.each([
+    { lineBreak: "literal", separator: "\n" },
+    { lineBreak: "escaped", separator: "\\n" },
+  ])("with $lineBreak line breaks", ({ separator }) => {
+    const adjacent = [
+      header("RSA"), "test-first-body", footer("RSA").slice(0, -5) + header("EC"), "test-second-body",
+    ];
+
+    it("masks both blocks when a footer shares dashes with the next header", () => {
+      const input = [...adjacent, footer("EC"), safeSuffix].join(separator);
+      expect(redact(input)).toBe(masked(5, separator) + separator + safeSuffix);
+    });
+
+    it("masks through end of input when the second footer is missing", () => {
+      expect(redact([...adjacent, "test-second-body-tail"].join(separator))).toBe(masked(5, separator));
+    });
+
+    it.each([
+      { order: "long then standard", names: [longName, "RSA"] },
+      { order: "standard then long", names: ["RSA", longName] },
+      { order: "RSA then EC", names: ["RSA", "EC"] },
+      { order: "EC then RSA", names: ["EC", "RSA"] },
+      { order: "three standard", names: ["RSA", "EC", "OPENSSH"] },
+      { order: "three with a long one", names: ["RSA", longName, "EC"] },
+    ])("masks crossing blocks through their own footers ($order)", ({ names }) => {
+      const starts = names.flatMap((name, index) => [header(name), `test-key-start-${index}`]);
+      const ends = names.flatMap((name, index) => [`test-key-tail-${index}`, footer(name)]);
+      expect(redact([...starts, ...ends, safeSuffix].join(separator))).toBe(
+        masked(starts.length + ends.length, separator) + separator + safeSuffix,
+      );
+    });
+  });
+});
