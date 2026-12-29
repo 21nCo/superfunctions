@@ -124,14 +124,15 @@ export function maskRendered(text: string, signs: number, names: ReadonlySet<str
   return echoes?.length ? applySpans(masked, outsideTagLabels(masked, echoes, true)) : masked;
 }
 
-function maskAddressKeys(holder: Record<string, unknown>): void {
+function maskJsonKeys(holder: Record<string, unknown>, xml?: Registry): void {
   const keys = Object.keys(holder);
-  if (!keys.some((key) => /[@%]|\[REDACTED\]$/.test(key))) return;
+  if ((!xml || xml.empty) && !keys.some((key) => /[@%]|\[REDACTED\]$/.test(key))) return;
   const [reserved, used] = [new Set(keys), { names: new Set<string>(), n: 1 }];
   const entries = keys.map((key) => {
     const normalizedAuthority = /^[\0- ]*(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key);
     const masked = normalizedAuthority ? redactUrl(key) : maskNested(key, 0);
-    return [memberName(key, (text) => text === key ? masked : text, reserved, used), holder[key]] as const;
+    const scrub = (text: string) => xml?.scrub(text) ?? text;
+    return [memberName(key, (text) => scrub(text === key ? masked : text), reserved, used), holder[key]] as const;
   });
   if (used.names.size === 0) return;
   for (const key of keys) delete holder[key];
@@ -161,7 +162,7 @@ export function maskNestedValue(value: unknown, texts: string[], names: Readonly
   const lost = texts.reduce((n, text) => n + signsIn(text), 0) > leaves.reduce((n, [text]) => n + signsIn(text), 0);
   const xml = xmlEvidence(texts, names);
   for (const [text, replace] of leaves) replace(maskRendered(text, lost ? Infinity : 0, names, "text", xml, true));
-  for (const holder of objects) maskAddressKeys(holder);
+  for (const holder of objects) maskJsonKeys(holder, xml?.registry);
   return root[0];
 }
 

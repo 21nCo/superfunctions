@@ -247,6 +247,18 @@ it("masks an inner host with a port before an encoded @ in the query", () => {
   expect(redactUrl(input)).toBe(`${outer}${REDACTED}%40example.test`);
 });
 
+it("masks JSON keys that repeat an XML attribute and keeps colliding members", () => {
+  const value = fake("member");
+  const other = fake("ordinary");
+  const input = { data: xml("password", `a='${value}'`), [value]: 1, [REDACTED]: 2 };
+  const expected = { data: xml("password", `a='${REDACTED}'`), [`${REDACTED} (2)`]: 1, [REDACTED]: 2 };
+  expect(redactJsonValue(input)).toEqual(expected);
+  expect(JSON.parse(redactBody(JSON.stringify(input))!)).toEqual(expected);
+  expect(redactJsonValue(expected)).toEqual(expected);
+  expect(JSON.parse(redactBody(JSON.stringify(expected))!)).toEqual(expected);
+  expect(redactJsonValue({ password: other, [other]: 3 })).toEqual({ password: REDACTED, [other]: 3 });
+});
+
 it("keeps an encoded email delimiter in an ordinary query", () => {
   const query = `?email=${encodeURIComponent("help@example.test")}`;
   expect(redactUrl(`${outer}${host}${query}`)).toBe(`${outer}${host}${query}`);
