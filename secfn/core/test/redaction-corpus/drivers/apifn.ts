@@ -360,7 +360,17 @@ function trimClipped(text: string, limit: number, upstreamClipped: boolean, regi
   const bytes = Buffer.byteLength(text, "utf8");
   const exceedsLimit = Number.isFinite(limit) && bytes > limit;
   if (!upstreamClipped && !exceedsLimit) return text;
-  const cut = exceedsLimit ? Buffer.from(text, "utf8").subarray(0, limit).toString("utf8") : text;
+  let cut = text;
+  if (exceedsLimit) {
+    let end = 0;
+    let remaining = limit;
+    for (const char of text) {
+      remaining -= Buffer.byteLength(char, "utf8");
+      if (remaining < 0) break;
+      end += char.length;
+    }
+    cut = text.slice(0, end);
+  }
   return cut.slice(0, cut.length - danglingPrefix(registry, cut));
 }
 
@@ -477,7 +487,7 @@ const hasOwnData = (obj: object, prop: string): boolean => {
   } catch { return false; }
 };
 
-const ownPropDesc = (obj: object, prop: string, onFault: () => void): PropertyDescriptor | undefined => {
+const ownPropDesc = (obj: object, prop: PropertyKey, onFault: () => void): PropertyDescriptor | undefined => {
   try { return Reflect.getOwnPropertyDescriptor(obj, prop); } catch { onFault(); return undefined; }
 };
 
@@ -572,7 +582,15 @@ function collectExchange(
     if (hasOwnData(response, "incomplete") && response.incomplete) fault();
     const resUrlDesc = ownPropDesc(response, "url", fault);
     const responseNeedsBase = resUrlDesc === undefined || ("value" in resUrlDesc && (resUrlDesc.value === undefined || resUrlDesc.value === null));
-    const withBase = () => requestUrl !== undefined && responseNeedsBase ? { ...response, url: requestUrl } : response;
+    const withBase = () => {
+      if (requestUrl === undefined || !responseNeedsBase) return response;
+      const members: [PropertyKey, unknown][] = [];
+      for (const key of Reflect.ownKeys(response)) {
+        if (!ownPropDesc(response, key, fault)?.enumerable) continue;
+        attempt(() => { members.push([key, Reflect.get(response, key)]); });
+      }
+      return { ...Object.fromEntries(members), url: requestUrl };
+    };
     // Validate redirects list length safely when redirects is a plain data property; getters run inside `collectResponse`.
     const redirectsDesc = ownPropDesc(response, "redirects", fault);
     const redirectsVal = redirectsDesc && "value" in redirectsDesc ? redirectsDesc.value : undefined;

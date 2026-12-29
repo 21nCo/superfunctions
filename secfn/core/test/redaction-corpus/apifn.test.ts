@@ -232,6 +232,22 @@ describe("ApiFn corpus cases", () => {
     expect(run.value).toMatchObject([{ response: { body: WITHHELD }, reportMeta: { collection: undefined } }]);
   });
 
+  it("collects a readable response body when a member throws during URL fallback", async () => {
+    const testCase = apifnReportCases.find((c) => c.id === "apifn/report/0828-unreadable-report-member")!;
+    const value = fake("test-response-", "credential");
+    const body = JSON.stringify({ [ACCESS]: value });
+    const responses = [
+      { get headers() { throw new Error("unreadable headers"); }, body },
+      { get size() { throw new Error("unreadable size"); }, body },
+    ];
+    const run = await apifnDriver.run(testCase, responses.map((response) => ({
+      request: { url: "https://h.example.test/" },
+      response,
+      echo: `echo ${value}`,
+    })));
+    expect(run.value).toMatchObject(responses.map(() => ({ response: { body: WITHHELD }, echo: "echo [REDACTED]" })));
+  });
+
   it("checks the collection echo before emission can add a value", async () => {
     const testCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2591-reentrant-provenance")!;
     const value = fake("test-", "emission-only");
@@ -298,6 +314,16 @@ describe("ApiFn corpus cases", () => {
       { response: { body: "sent successfully: [REDA" } },
       { response: { body: "[REDACTED] " } },
     ]);
+  });
+
+  it("caps marker expansion at a complete UTF-8 character", async () => {
+    const testCase = apifnReportCases.find((c) => c.id === "apifn/report/0295-clipped-body-no-limit")!;
+    const short = "test7";
+    const body = `${short} é💡`;
+    const run = await apifnDriver.run({
+      ...testCase, context: { knownSecrets: [short], options: { bodyLimit: 14 } },
+    }, { response: { headers: {}, body, size: Buffer.byteLength(body) } });
+    expect(run.value).toMatchObject([{ response: { body: "[REDACTED] é" } }]);
   });
 
   it("exercises real LogFn lifecycle transitions and event assertions for blocks 63, 79, 91, 127, 199, 232 and 257", async () => {
