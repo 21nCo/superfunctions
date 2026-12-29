@@ -288,6 +288,29 @@ describe('changePassword answers that repeat a password', () => {
     expect(metrics[0]).not.toHaveProperty('accountRegion');
   });
 
+  it.each([
+    ['another letter case', 'TEST-NEW-1', 'test-new-1'],
+    ['a coded host name', new URL('https://b\u00fccher').hostname, 'b\u00fccher']
+  ])('reports no text of the answer that repeats a password in %s', async (_label, text, newPassword) => {
+    const metrics: AuthFnClientRequestMetric[] = [];
+    const client = answering(() => Response.json(
+      { ok: false, error: { code: 'AUTHFN_REGION_MISMATCH', message: text, retryable: false, details: { regionId: text } }, requestId: text },
+      { status: 409, headers: { 'x-request-id': text, 'x-account-region': text, 'x-account-worker-colo': text } }
+    ), (metric) => { metrics.push(metric); });
+
+    const result = await client.changePassword({ ...input, newPassword });
+    expect(result).toMatchObject({ error: { code: 'AUTHFN_REGION_MISMATCH', details: { status: 409 } }, requestId: 'authfn-redacted' });
+    expect(metrics).toHaveLength(1);
+    expect(JSON.stringify([result, metrics])).not.toContain(text);
+  });
+
+  it('replaces an error code that repeats a password in another letter case', async () => {
+    const client = answering(refusal({ code: 'TEST_NEW_1' }, 409));
+
+    expect(errorOf(await client.changePassword(input)).code).toBe('TEST_NEW_1');
+    expect(errorOf(await client.changePassword({ ...input, newPassword: 'test_new_1' })).code).toBe('AUTHFN_INTERNAL_ERROR');
+  });
+
   /** `text` in `layers` layers of percent encoding. */
   const encodeLayers = (text: string, layers: number) => {
     let encoded = latin1(text);

@@ -398,8 +398,9 @@ const redactSensitive = {
       durationMs: metric.durationMs
     };
     for (const [field, check] of Object.entries(SENSITIVE_METRIC_FIELDS)) {
-      const value = safeText(metric[field as keyof typeof SENSITIVE_METRIC_FIELDS], check, secrets);
-      if (value !== undefined && !(passwordChange && field === 'accountRegion' && !isPlainRegionId(value))) {
+      const rule = passwordChange && field === 'accountRegion' ? isPlainRegionId : check;
+      const value = (passwordChange ? answerText : safeText)(metric[field as keyof typeof SENSITIVE_METRIC_FIELDS], rule, secrets);
+      if (value !== undefined) {
         safe[field as keyof typeof SENSITIVE_METRIC_FIELDS] = value;
       }
     }
@@ -423,7 +424,7 @@ const redactSensitive = {
       requestId?: unknown;
       error?: { code?: unknown; retryable?: unknown; details?: unknown };
     };
-    const requestId = safeText(candidate.requestId, REQUEST_ID_PATTERN, secrets) ?? 'authfn-redacted';
+    const requestId = (passwordChange ? answerText : safeText)(candidate.requestId, REQUEST_ID_PATTERN, secrets) ?? 'authfn-redacted';
     if (candidate.ok === true && passwordChange) {
       if (candidate.data?.passwordUpdated === true) {
         return { ok: true, data: { passwordUpdated: true }, requestId };
@@ -440,7 +441,7 @@ const redactSensitive = {
       ? candidate.error
       : {};
     const code = (passwordChange
-      ? safeText(error.code, ERROR_CODE_PATTERN, PASSWORD_CHANGE.errorCodes.includes(error.code) ? [] : secrets)
+      ? answerText(error.code, ERROR_CODE_PATTERN, PASSWORD_CHANGE.errorCodes.includes(error.code) ? [] : secrets)
       : safeLabel(error.code, ERROR_CODE_PATTERN, secrets)) ?? 'AUTHFN_INTERNAL_ERROR';
     return {
       ok: false,
@@ -497,19 +498,32 @@ function passwordChangeDetails(code: string, details: unknown, secrets: readonly
   return Object.fromEntries(Object.entries(PASSWORD_CHANGE.details[code] ?? {}).flatMap(([field, rule]) => {
     const value: unknown = given.get(field);
     const keep = typeof rule === 'function'
-      ? safeText(value, rule, secrets) !== undefined
+      ? answerText(value, rule, secrets) !== undefined
       : rule === 'boolean'
         ? typeof value === 'boolean'
         : rule === 'count'
-          ? Number.isSafeInteger(value) && safeText(String(value), COUNT_PATTERN, secrets) !== undefined
+          ? Number.isSafeInteger(value) && answerText(String(value), COUNT_PATTERN, secrets) !== undefined
           : rule.includes(value);
     return keep ? [[field, value]] : [];
   }));
 }
 
-/** A region id in plain letters, digits and `. _ : -`, with no coded host name (`xn--`) in it. */
+/**
+ * `safeText` for every text of the answer that a password change reports:
+ * letter case does not count, and a text with a coded host name (`xn--`) is
+ * left out. Servers and proxies change these two by themselves; a server that
+ * rewrites the password in another way on purpose already holds it.
+ */
+function answerText(value: unknown, check: TextCheck, secrets: readonly string[]): string | undefined {
+  const text = safeText(value, check, secrets);
+  return text === undefined || /xn--/i.test(text) || secrets.some((secret) => sharesText(text.toLowerCase(), secret.toLowerCase()))
+    ? undefined
+    : text;
+}
+
+/** A region id in plain letters, digits and `. _ : -`. */
 function isPlainRegionId(value: string): boolean {
-  return isRegionId(value) && /^[A-Za-z0-9._:-]+$/.test(value) && !/xn--/i.test(value);
+  return isRegionId(value) && /^[A-Za-z0-9._:-]+$/.test(value);
 }
 
 /**
