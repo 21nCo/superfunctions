@@ -7,6 +7,13 @@ import type {
   AuthFnUserRecord
 } from '../types.js';
 import { openUsageHandle, QUOTA_HOLD, sealUsageHandle } from './api-key-usage-handle.js';
+import {
+  describeApiKeyDecision,
+  readApiKeyDecisionListener,
+  reportApiKeyDecision,
+  WITHIN_LIMIT,
+  type ApiKeyDecisionStage
+} from './api-key-decision-events.js';
 import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
 import { describeApiKeyQuota, readApiKeyQuota, type ApiKeyQuotaStatus } from './api-key-quotas.js';
 import {
@@ -59,6 +66,7 @@ import { findUserById, isAuthFnUserDisabled } from './users.js';
 
 export { readApiKeyRole, type ApiKeyRole, type RootApiKeyScope } from './root-keys.js';
 export type { ApiKeyQuotaStatus } from './api-key-quotas.js';
+export type { ApiKeyDecisionEvent, ApiKeyDecisionStage } from './api-key-decision-events.js';
 export {
   resolveApiKeyRateLimit,
   type ApiKeyRateLimit,
@@ -1125,12 +1133,12 @@ export async function authenticateRootApiKey(
  * every key found allowed is admitted or refused before it is marked as used.
  * `operationKey` names the client's operation, 1 to 256 visible ASCII characters
  * without spaces, so that the quota step does not reserve for it twice.
- * Emits `authfn.api_key.verified`.
+ * Emits `authfn.api_key.verified`, and gives the answer to `onApiKeyDecision` last.
  */
 export async function verifyApiKey(
   config: Pick<
     AuthFnRuntimeConfig,
-    'database' | 'namespace' | 'scopes' | 'observability' | 'apiKeyVerificationCache' | 'apiKeyAdmission'
+    'database' | 'namespace' | 'scopes' | 'observability' | 'apiKeyVerificationCache' | 'apiKeyAdmission' | 'onApiKeyDecision'
   >,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secret: string,
@@ -1138,6 +1146,7 @@ export async function verifyApiKey(
 ): Promise<ApiKeyVerification> {
   const operationKey: unknown = options?.operationKey;
   assertOperationKey(operationKey);
+  const onDecision = readApiKeyDecisionListener(config);
   const checked: ApiKeyCheck = typeof secret === 'string'
     ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options, operationKey)
     : { code: 'invalid' };
@@ -1148,9 +1157,10 @@ export async function verifyApiKey(
     if (reservation && isPast(reservation.expiresAt)) throw notAdmitted();
   };
   assertHeld();
+  const requestId = options?.requestId ?? eventRequestId();
   await emitAuthEvent(config, {
     type: 'authfn.api_key.verified',
-    requestId: options?.requestId ?? eventRequestId(),
+    requestId,
     outcome: verification.code,
     metadata: {
       rootKeyId: root.keyId,
@@ -1159,6 +1169,10 @@ export async function verifyApiKey(
   });
   // The event can take its time too.
   assertHeld();
+  if (onDecision) {
+    const passed = checked.code === 'allowed' ? checked.passed ?? 'verify' : 'verify';
+    reportApiKeyDecision(onDecision, () => describeApiKeyDecision(verification, passed, requestId));
+  }
   return verification;
 }
 
@@ -1249,7 +1263,7 @@ async function checkApiKeyInRootScope(
   const answer = warm && await admit?.(warm.record, clock);
   const checked = !warm ? await check()
     : !answer ? warm
-      : answer.code === 'admitted' ? { ...warm, reservation: answer.reservation } : answer;
+      : answer.code === 'admitted' ? { ...warm, reservation: answer.reservation, passed: answer.passed } : answer;
   if (checked.code === 'allowed' && checked.record.lastUsedAt) {
     cache.set(entryKey, { userId: checked.record.userId ?? null, lastUsedAt: new Date(checked.record.lastUsedAt) });
   } else if (!isAdmissionRefusal(checked.code)) {
@@ -1293,7 +1307,12 @@ async function admitApiKey(
     const result = await admission(check);
     const { code } = result;
     if (code === 'rate_limited') return { code, details: readApiKeyRateLimitRefusal(result) };
-    if (code === 'admitted') return { code, reservation: await readReservation(result.reservation, record), forTenant: FOR_TENANT in result };
+    if (code === 'admitted') {
+      const reservation = await readReservation(result.reservation, record);
+      const forTenant = FOR_TENANT in result;
+      const passed: ApiKeyDecisionStage = reservation || forTenant ? 'quota' : WITHIN_LIMIT in result ? 'request_limit' : 'verify';
+      return { code, reservation, forTenant, passed };
+    }
     if (code === 'operation_repeated') {
       const { state } = result;
       if (state !== 'active' && state !== 'committed') throw new TypeError('Unknown operation state');
@@ -1436,7 +1455,7 @@ function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, check
 }
 
 type ApiKeyCheck =
-  | { code: 'allowed'; record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null; reservation?: ApiKeyReservation }
+  | { code: 'allowed'; record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null; reservation?: ApiKeyReservation; passed?: ApiKeyDecisionStage }
   | RefusedApiKeyCheck
   | { code: 'invalid' };
 
@@ -1444,6 +1463,8 @@ interface AdmittedApiKey {
   code: 'admitted';
   reservation?: ApiKeyReservation;
   forTenant: boolean;
+  /** The last stage that the step is known to have passed. */
+  passed: ApiKeyDecisionStage;
 }
 
 type RefusedApiKeyCheck = { record: AuthFnApiKeyRecord } & (
@@ -1539,7 +1560,7 @@ async function checkApiKey(
   const updatedStatus = readApiKeyStatus(current, now);
   if (updatedStatus !== 'active') return { code: updatedStatus, record: current };
   if (lapsed) throw notAdmitted();
-  return { code: 'allowed', record: current, owner, reservation: admitted?.reservation };
+  return { code: 'allowed', record: current, owner, reservation: admitted?.reservation, passed: admitted?.passed };
 }
 
 /**

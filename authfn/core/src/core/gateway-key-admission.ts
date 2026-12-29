@@ -1,3 +1,4 @@
+import { readApiKeyDecisionListener, reportApiKeyDecision, type ApiKeyDecisionEvent } from './api-key-decision-events.js';
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
   askInTime,
@@ -79,6 +80,7 @@ export function createAuthFnGatewayKeyAdmission(
   if (typeof config?.database?.findOne !== 'function') throw invalid('needs the database that holds the keys');
   // Kept from here on, so that limits cannot stop applying while the gateway runs.
   const { apiKeyAdmission } = config;
+  const onDecision = readApiKeyDecisionListener(config);
   if (apiKeyAdmission !== undefined && typeof apiKeyAdmission !== 'function') {
     throw invalid('needs apiKeyAdmission to be a function');
   }
@@ -124,6 +126,7 @@ export function createAuthFnGatewayKeyAdmission(
       throw new AuthFnValidationError('The header with the operation key must be sent once, without a comma', { field: 'operationKey' });
     }
     const start = performance.now();
+    const decided: ApiKeyDecisionEvent[] = [];
     let stored: Pick<VerifierConfig, 'database' | 'namespace'>;
     const verification = await askInTime(() => {
       // Read by name: a spread would lose a namespace that the config inherits.
@@ -136,10 +139,13 @@ export function createAuthFnGatewayKeyAdmission(
           const left = AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS - (performance.now() - start);
           if (left <= AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
           return apiKeyAdmission(check);
-        })
+        }),
+        // Only kept here: the host's function must not use up the time of the check, or hear of one that then ends as late.
+        onApiKeyDecision: onDecision && ((event: ApiKeyDecisionEvent) => { decided.push(event); })
       } satisfies Record<keyof VerifierConfig, unknown>;
       return verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request), operationKey });
     }, 'The API key could not be verified', AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
+    if (onDecision) decided.forEach((event) => reportApiKeyDecision(onDecision, () => event));
     if (verification.code !== 'allowed') throw refusalOf(verification);
     const { key: { keyId }, reservation } = verification;
     const admitted: AuthFnGatewayAdmissionResult = { admitted: true, dropHeaders: [...names] };

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AtomicKVStoreAdapter } from '@superfunctions/db';
 import { createRateLimiter } from '@superfunctions/middleware/rate-limit';
 import type { AuthFnRuntimeConfig } from '../types.js';
+import { WITHIN_LIMIT } from './api-key-decision-events.js';
 import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, getEffectiveApiKeyRateLimit, type ApiKeyAdmission } from './api-keys.js';
 import { assertValidApiKeyRateLimitConfig, type ApiKeyRateLimit, type ApiKeyRateLimitStatus } from './api-key-rate-limits.js';
 import { AuthFnConfigError } from './errors.js';
@@ -104,7 +105,7 @@ export function createApiKeyRateLimitAdmission(
     pending.add(started);
     try {
       const { allowed, ...left } = await startOfCheck.run(since, () => limiter.check({ ...bucket, cost: units }));
-      if (allowed) return { code: 'admitted' as const };
+      if (allowed) return Object.assign({ code: 'admitted' as const }, { [WITHIN_LIMIT]: true });
       const rateLimit = describeStatus(bucket, left);
       // No wait makes room for a request that costs more than the whole limit.
       if (units > bucket.limit) return { code: 'rate_limited' as const, rateLimit };

@@ -22,6 +22,7 @@ import type {
   AuthFnSession
 } from './types.js';
 import { AuthFnConfigError, AuthFnUnauthenticatedError } from './types.js';
+import { readApiKeyDecisionListener } from './core/api-key-decision-events.js';
 import { assertValidApiKeyRateLimitConfig } from './core/api-key-rate-limits.js';
 import { assertValidScopeRegistry } from './core/scopes.js';
 import { pruneExpiredAuthRecords } from './core/pruning.js';
@@ -176,6 +177,7 @@ function createServer(
   if (server.apiKeyRateLimit !== undefined) {
     assertValidApiKeyRateLimitConfig(server.apiKeyRateLimit);
   }
+  readApiKeyDecisionListener(server);
 
   const schema = getSchema(config);
   const observability = normalizeObservability(server.observability)?.child({ component: 'authfn' });

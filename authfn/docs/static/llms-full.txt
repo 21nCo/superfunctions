@@ -6134,6 +6134,46 @@ A request with an [operation key](#retrying-an-operation) also has an `operation
 - **Keep it fast.** Every check waits for it. When the step admits the request, a full check still sees a change of the key or its owner stored during that time: it reads the owner, if there is one, once more, then the key. A refused request gets the step's code, or `expired` when the key expired meanwhile. A check from the cache sees it only on the next call.
 - **It covers nothing else.** Requests that authenticate with the key itself (`authenticateApiKey`, the auth provider) and the root key's own check do not call it. When you call `verifyApiKey` with a `config` of your own, set `apiKeyAdmission` there; without it every allowed key is admitted.
 
+#### Reporting decisions to LogFn
+
+Give `createServer` an `onApiKeyDecision` function and it gets one event for each answer of `verifyApiKey`, also when `POST /auth/api-keys/verify` or the [gateway](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) asks. The event has the shape of LogFn's [key-decision event](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/README.md#key-decision-events), version 1, so AuthFn needs no dependency on LogFn. Send it through a LogFn logger:
+
+```ts
+import { createKeyDecisionEvent, createLogger } from '@logfn/core';
+
+// sinks and countRefusedEvent are yours.
+const logger = createLogger({ name: 'api-keys', level: 'info', sinks });
+
+const auth = authApp.createServer({
+  database,
+  apiKeyAdmission,
+  onApiKeyDecision(event) {
+    try {
+      const checked = createKeyDecisionEvent(event); // throws on an event that LogFn does not accept
+      logger[checked.decision === 'deny' ? 'warn' : 'info'](checked.eventType, { keyDecision: checked });
+    } catch {
+      countRefusedEvent();
+    }
+  }
+});
+```
+
+| Answer | `stage` | `decision` | `category` |
+| --- | --- | --- | --- |
+| `invalid`, `disabled`, `expired`, `revoked` | `verify` | `deny` | `invalid_key`, `disabled_key`, `expired_key`, `revoked_key` |
+| `rate_limited` | `request_limit` | `deny` | `rate_limited` |
+| `usage_exceeded` | `quota` | `deny` | `quota_exceeded` |
+| `operation_repeated` | `quota` | `deny` | `operation_repeated` |
+| `allowed` | the last one known to have passed | `allow` | `allowed` |
+
+- **The stage of an `allowed` answer** is `quota` when the [quota step](#quota-from-billfn) admitted the request, with a reservation or because the key has no quota, or when a step of your own returned a reservation. It is `request_limit` when the answer came from the [rate limit step](#enforcing-it), and `verify` without a step or with another one of your own. A step that calls AuthFn's steps must return their answer, or a spread of it.
+- **One event for each answer**, for the final one and not for every stage on the way, also when the [verification cache](#verification-cache) is on. A retry is a check of its own and has its own event. A check that throws gave no answer and has no event; that includes a failed [admission step](#admit-each-request), and a request that the gateway refuses because its check took too long or because it has no well-formed key. Reading limits and quotas, counting usage, a request made with the key itself and the root key's own check have none either.
+- **What it holds.** Beside the table's fields: the version and type, the time, the key's ID unless the answer is `invalid`, and the request's ID. An unknown key and one outside the root key's scope look the same. AuthFn adds no secret, hash, operation key, reservation, owner, external identity, root key, scope or address.
+- **The request ID** is `options.requestId`, or that of the request. A client can choose the latter with `X-Request-Id`, and LogFn refuses an event whose ID has other characters or looks like a credential. So only an ID of 8 to 36 lowercase hexadecimal digits and hyphens, with or without `req_` before it, such as AuthFn's own or a UUID in lowercase, is passed on as it is. Any other becomes `req_` and the first 32 hexadecimal digits of its SHA-256.
+- **Reporting cannot change an answer.** Your function is called last, after the key is marked as used and `authfn.api_key.verified` is emitted, and it is not awaited. AuthFn ignores it when it throws, or when the promise it returns rejects or never settles, and retries nothing, so count failures in it, as above. What it does before it returns still holds up the answer: keep that short. On Cloudflare Workers, pass work that goes on afterwards to `ctx.waitUntil()`.
+- **It is separate from `observability`**, which still gets `authfn.api_key.verified` for every answer. Without the function nothing changes. With a `config` of your own for `verifyApiKey` or the gateway, set it there.
+- **With SecFn's key policy evaluator**, turn on the `events` of only one of the two. The evaluator reports AuthFn's refusals as well, so with both a refused request has two events.
+
 #### Verification cache
 
 Verifying a user's key takes three reads, one after the other, and a write when the answer is `allowed`; a refused key can take fewer reads and is not marked as used. A request made with a key takes two reads and a write, one read less for an unowned key. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
@@ -11304,6 +11344,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - The gateway's protected routes can check API keys. `createAuthFnGatewayKeyAdmission` in `@authfn/multi-region` makes an `admit` that verifies the key of each request once, in the gateway's process, and runs your `apiKeyAdmission` step, such as the one `createApiKeyRateLimitAdmission` makes, as part of that. A refused request never reaches the backend, and the key itself is removed from an admitted one. New error codes: `AUTHFN_API_KEY_DISABLED` and `AUTHFN_API_KEY_EXPIRED` (401), and `AUTHFN_USAGE_EXCEEDED` (429). For any `admit`, `AUTHFN_RATE_LIMITED` with `details.retryAfterSeconds` now sets the `Retry-After` header, and an answer can name request headers to remove with `dropHeaders`. See [API keys and rate limits](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits).
 - The gateway counts the usage of API keys. When the `apiKeyAdmission` of `createAuthFnGatewayKeyAdmission` is the step of `createApiKeyQuotaAdmission`, the usage reserved for a request is committed when the backend answers 2xx or 3xx and given back when it answers 4xx or 5xx, fails or times out; when the client leaves after its body has arrived and before the backend answers, the hold expires uncounted. A client names its operation in `Idempotency-Key`, or the header you set as `operationKeyHeader`, and a repeat is [not charged again](../recipes/canonical-gateway-multi-region#usage-of-a-quota) but gets `AUTHFN_CONFLICT` (409) while the first request holds its units or after it was counted. The backend gets that header unchanged; `operationKeyHeader: false` reads none. A failed settlement never changes the client's answer and emits the new event `authfn.routing.outcome_failed`. An `admit` of your own can return `onOutcome` to hear how its request ended, and until when the gateway waits. The `settle` of an `apiKeyAdmission` step gets a `deadline` as its fourth argument, which a function that wraps the quota step's `settle` must pass on. See [Usage of a quota](../recipes/canonical-gateway-multi-region#usage-of-a-quota).
 - `verifyApiKey` and `POST /auth/api-keys/verify` now refuse an answer of `apiKeyAdmission` that comes after 3 seconds also when the step blocked the process meanwhile. Before, such a late answer was accepted. The check fails with the retryable `AUTHFN_INTERNAL_ERROR`, as for any other late answer.
+- `createServer({ onApiKeyDecision })` takes a function that gets one event for each answer of `verifyApiKey`, `POST /auth/api-keys/verify` and the gateway's key check, in the shape of LogFn's key-decision event: whether the key was allowed, and whether the check of the key, its request limit or its quota decided. It names the key and the request, and no owner, tenant or secret. The function is called last and not awaited, and its failure changes no answer. Off by default; AuthFn does not install LogFn. See [Reporting decisions to LogFn](../plugins/api-keys#reporting-decisions-to-logfn).
 
 ### Migration
 
@@ -11551,6 +11592,10 @@ rateLimit: {
 ### `apiKeyAdmission`
 
 Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, and an `operation` hash for a request with an operation key, never a secret, and returns `{ code: 'admitted' }`, with a `reservation` if it holds usage for the request, `{ code: 'rate_limited' }`, `{ code: 'usage_exceeded' }` or `{ code: 'operation_repeated', state }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. AuthFn makes two such steps: `createApiKeyRateLimitAdmission` for a limit per key, and `createApiKeyQuotaAdmission({ billing, resource, subject?, units?, holdSeconds? })`, which reserves from the [BillFn quota](../plugins/api-keys#quota-from-billfn) of a key. `holdSeconds` is a whole number from 10 to 900, 60 by default. Usage counts when your server [commits the reservation](../plugins/api-keys#counting-the-usage); behind the gateway, [`createAuthFnGatewayKeyAdmission(config, { headers?, rootScope?, operationKeyHeader? })`](../recipes/canonical-gateway-multi-region#usage-of-a-quota) does that by the backend's status and reads the operation key from `Idempotency-Key`, or from the header that `operationKeyHeader` names, and passes that header on to the backend unchanged. The step's `readQuota` lets [`getApiKeyQuota` and the quota routes](../plugins/api-keys#reading-the-quota) read the limit, the usage and the refill time; copy it, with `settle`, to a step of your own that calls this one. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
+
+### `onApiKeyDecision`
+
+Optional function that gets one event for each answer of `verifyApiKey`, `POST /auth/api-keys/verify` and the gateway's key check, in the shape of LogFn's key-decision event. It is called last and is not awaited, and its failure is ignored. `createServer` throws `AUTHFN_CONFIG_INVALID` when it is not a function. Off by default. See [Plugins → API keys → Reporting decisions to LogFn](../plugins/api-keys#reporting-decisions-to-logfn).
 
 ### `apiKeyRateLimit`
 

@@ -4,6 +4,7 @@ import type { Adapter, RuntimeStores, TableSchema } from '@superfunctions/db';
 import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
 import type { ApiKeyAdmission } from './core/api-keys.js';
+import type { ApiKeyDecisionEvent } from './core/api-key-decision-events.js';
 import type { ApiKeyRateLimitConfig } from './core/api-key-rate-limits.js';
 import type { AuthFnErrorCode } from './core/errors.js';
 import type { AuthFnScopeRegistry } from './core/scopes.js';
@@ -748,6 +749,13 @@ export interface AuthFnServerConfig {
    * makes. Without it, a key has no limit and none can be set.
    */
   apiKeyRateLimit?: ApiKeyRateLimitConfig;
+  /**
+   * Gets one event for each answer of `verifyApiKey`, in the shape of LogFn's
+   * key-decision event. It is called last, is not awaited, and its failure is
+   * ignored, so it cannot change the answer; what it does before it returns
+   * still runs inside the check.
+   */
+  onApiKeyDecision?: (event: ApiKeyDecisionEvent) => unknown;
   /** Resolves request-specific authority, base URL, region, cookie, and OAuth environment values. */
   environment?: AuthFnEnvironmentResolver;
   /** Lifecycle hooks for overriding or observing core AuthFn user, session, account, and plugin behavior. */

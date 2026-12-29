@@ -59,7 +59,11 @@
         "$TURBO_ROOT$/packages/envelope/src/**",
         "$TURBO_ROOT$/packages/errors/src/**",
         "$TURBO_ROOT$/packages/metrics/src/**",
-        "$TURBO_ROOT$/packages/cli/src/**"
+        "$TURBO_ROOT$/packages/cli/src/**",
+        "$TURBO_ROOT$/logfn/typescript/src/key-decision.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/pipeline/redact.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/types.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/validation.ts"
       ]
     },
     "lint": {
