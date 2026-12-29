@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { classifySpec, type Dependency } from './deps.js';
 import { readMetadataFile } from './files/metadata.js';
 import { walkFiles } from './files/walk.js';
@@ -17,7 +17,9 @@ const knownInits = new Map(Object.entries({
   authfn: ['authfn'], datafn: ['dataFn', 'datafn', 'createDatafnServer'], filefn: ['createFileFn', 'filefn'],
   mcpfn: ['defineMcpFnServer', 'createMcpFnServer'], billfn: ['createBillFn'],
   memoryfn: ['memoryfn'], langfn: ['langfn'],
-  searchfn: ['searchFn'], secfn: ['createSecFnServer'], sendfn: ['sendFn', 'sendfn', 'createSendFn'],
+  searchfn: ['searchFn', 'createSearchFnServer'], mailfn: ['createMailFnCloudflareHandlers'],
+  mdfn: ['createMdfnServer'], watchfn: ['createWatch'],
+  secfn: ['createSecFnServer'], sendfn: ['sendFn', 'sendfn', 'createSendFn'],
   uifn: ['uiFn'], plugfn: ['plugFn'], hostfn: ['hostFn'], iconfn: ['iconFn'],
 }));
 const packageName = /^(?:@[\w~-][\w.~\-]*\/)?[\w~-][\w.~\-]*$/;
@@ -76,14 +78,16 @@ function nonemptyString(value: unknown): string | undefined {
 export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdoptionOptions): Promise<AdoptionInference> {
   const cfg = record(config);
   const adoption = new Map<string, AdoptionEntry>();
-  const nodeModules = findNodeModulesPaths(cwd);
-  const manifests = new Map<string, Awaited<ReturnType<typeof installedField>>>();
+  const resolutionContexts = new Map<string, {
+    nodeModules: string[];
+    manifests: Map<string, ReturnType<typeof readSuperfunctionsField>>;
+  }>();
   const targets = new Map(dependencies.map(({ name, source }) => {
     const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
     return [name, spec.kind === 'alias' ? spec.packageName : name];
   }));
 
-  async function installedField(name: string) {
+  async function installedField(name: string, nodeModules: readonly string[]) {
     if (!packageName.test(name)) return undefined;
     for (const dir of nodeModules) {
       const source = await readMetadataFile(join(dir, name, 'package.json'));
@@ -99,9 +103,15 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
     return undefined;
   }
 
-  async function describePackage(name: string) {
+  async function describePackage(name: string, directory = cwd) {
     const target = targets.get(name) ?? name;
-    if (!manifests.has(name)) manifests.set(name, await installedField(name));
+    let context = resolutionContexts.get(directory);
+    if (!context) {
+      context = { nodeModules: findNodeModulesPaths(directory), manifests: new Map() };
+      resolutionContexts.set(directory, context);
+    }
+    const { nodeModules, manifests } = context;
+    if (!manifests.has(name)) manifests.set(name, await installedField(name, nodeModules));
     const field = manifests.get(name);
     const builtIn = builtInFn(target);
     const initFunction = nonemptyString(field?.initFunction);
@@ -135,10 +145,11 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
     for (const library of new Set(selected)) {
       const text = await readMetadataFile(library).catch(() => undefined);
       if (text === undefined) continue;
+      const directory = dirname(library);
       for (const { specifier, name } of findImportedCalls(parseSourceFile(library, text))) {
         const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
         if (!packageName.test(pkg)) continue;
-        const { fn, builtIn, initFunction } = await describePackage(pkg);
+        const { fn, builtIn, initFunction } = await describePackage(pkg, directory);
         if (fn && (name === initFunction || (builtIn && knownInits.get(builtIn)?.includes(name)))) {
           add(fn, 'libraries');
         }

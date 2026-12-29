@@ -136,11 +136,34 @@ it.each([
   ['@datafn/server', 'createDatafnServer', 'datafn'],
   ['@memoryfn/core', 'memoryfn', 'memoryfn'],
   ['langfn', 'langfn', 'langfn'],
+  ['@searchfn/server', 'createSearchFnServer', 'searchfn'],
+  ['@mailfn/cloudflare', 'createMailFnCloudflareHandlers', 'mailfn'],
+  ['@mdfn/server', 'createMdfnServer', 'mdfn'],
+  ['@watchfn/core', 'createWatch', 'watchfn'],
 ])('records %s %s as a library initializer', async (pkg, init, fn) => {
   await write('superfunctions.config.json', { libraries: ['src/server.ts'] });
   await write('src/server.ts', `import { ${init} } from '${pkg}'; ${init}({});`);
 
   expect((await loadProject({ cwd })).adoption).toEqual({ [fn]: { sources: ['libraries'] } });
+});
+
+it('resolves library metadata from each importing file without reusing the root dependency metadata', async () => {
+  await write('package.json', { workspaces: ['apps/*'], dependencies: { 'example-library': '1.0.0' } });
+  await write('superfunctions.config.json', { libraries: ['apps/web/src/server.ts', 'apps/worker/src/server.ts'] });
+  await write('node_modules/example-library/package.json', { superfunctions: { fn: 'root-library' } });
+  for (const app of ['web', 'worker']) {
+    await write(`apps/${app}/package.json`, { dependencies: { 'example-library': '1.0.0' } });
+    await write(`apps/${app}/node_modules/example-library/package.json`, {
+      superfunctions: { fn: `${app}-library`, initFunction: 'createLibrary' },
+    });
+    await write(`apps/${app}/src/server.ts`, "import { createLibrary } from 'example-library'; createLibrary();");
+  }
+
+  expect((await loadProject({ cwd })).adoption).toEqual({
+    'root-library': { sources: ['dependency'] },
+    'web-library': { sources: ['libraries'] },
+    'worker-library': { sources: ['libraries'] },
+  });
 });
 
 it('matches aliased imports and ignores shadowed and unrelated calls', async () => {
@@ -292,6 +315,20 @@ it('names a malformed root manifest without quoting its contents', async () => {
   await expect(loadProject({ cwd })).rejects.toMatchObject({
     message: `Cannot parse ${join(cwd, 'package.json')}`,
   });
+});
+
+it.each([false, true])('confines both root manifest reads to the project (target inside: %s)', async (inside) => {
+  const manifestPath = inside ? 'project/manifest.json' : 'outside.json';
+  await write(manifestPath, { workspaces: ['apps/*'], dependencies: { authfn: '^1.0.0' } });
+  await write('project/apps/web/package.json', {});
+  await symlink(join(cwd, manifestPath), join(cwd, 'project/package.json'));
+  await symlink('project', join(cwd, 'alias'), 'dir');
+
+  const root = join(cwd, 'alias');
+  const project = await loadProject({ cwd: root });
+  expect(project.workspaces.patterns).toEqual(inside ? ['apps/*'] : []);
+  expect(project.workspaces.directories).toEqual(inside ? [join(root, 'apps/web')] : []);
+  expect(project.dependencies.map(({ name }) => name)).toEqual(inside ? ['authfn'] : []);
 });
 
 it('classifies member declarations using the workspace catalog and reads the local-worktree lock', async () => {

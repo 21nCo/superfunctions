@@ -33,18 +33,22 @@ export async function readWorkspaces(cwd: string): Promise<Workspaces> {
 }
 
 /** @internal Collect pnpm dependencies and keep malformed Yarn members as leaf scopes. */
-export function readWorkspacesWithDependencies(cwd: string, manifestSections: readonly DependencySection[]): Promise<WorkspaceScan> {
-  return scanWorkspaces(cwd, SCAN_DEADLINE_MS, manifestSections);
+export function readWorkspacesWithDependencies(
+  cwd: string, physicalRoot: string, manifestSections: readonly DependencySection[],
+): Promise<WorkspaceScan> {
+  return scanWorkspaces(cwd, SCAN_DEADLINE_MS, { physicalRoot, manifestSections });
 }
 
 /** @internal Lets tests set a short deadline. */
-export async function scanWorkspaces(cwd: string, deadlineMs: number, manifestSections?: readonly DependencySection[]): Promise<WorkspaceScan> {
+export async function scanWorkspaces(
+  cwd: string, deadlineMs: number, project?: { physicalRoot: string; manifestSections: readonly DependencySection[] },
+): Promise<WorkspaceScan> {
   const root = resolve(cwd);
+  const manifestSections = project?.manifestSections;
   const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'));
-  const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json')) : undefined;
-  const physicalRoot = json !== undefined || (yaml !== undefined && manifestSections !== undefined)
-    ? await realpath(root)
-    : undefined;
+  const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json'), { root: project?.physicalRoot }) : undefined;
+  const physicalRoot = json !== undefined || (yaml !== undefined && project !== undefined)
+    ? project?.physicalRoot ?? await realpath(root) : undefined;
 
   async function readYarnMetadata(file: unknown): Promise<string | undefined> {
     if (physicalRoot === undefined || typeof file !== 'string' || !isAbsolute(file)

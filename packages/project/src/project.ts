@@ -56,22 +56,22 @@ async function readProjectConfig(file: string, root: string): Promise<unknown> {
 /** Describe a local project. JavaScript and TypeScript config modules must be trusted by the caller. */
 export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project> {
   const root = resolve(cwd);
+  const physicalRoot = await realpath(root);
   const [configs, { memberDependencies, ...workspaces }, localWorktreeLock] = await Promise.all([
     findConfig(root),
-    readWorkspacesWithDependencies(root, dependencySections),
+    readWorkspacesWithDependencies(root, physicalRoot, dependencySections),
     readLocalWorktreeLock(root),
   ]);
   const configPaths = new Map(configs.nested.map(file => [dirname(file), file]));
   const directories = new Set([...configPaths.keys(), ...workspaces.directories]);
   directories.delete(root);
-  const physicalRoot = await realpath(root);
 
   async function loadScope(directory: string, configPath: string | null): Promise<ProjectScope> {
     const config = configPath === null ? null : await readProjectConfig(configPath, physicalRoot);
     let manifest: unknown = memberDependencies?.[directory];
     if (manifest === undefined) {
       const manifestPath = join(directory, 'package.json');
-      const text = await readMetadataFile(manifestPath, { root: directory === root ? undefined : physicalRoot });
+      const text = await readMetadataFile(manifestPath, { root: physicalRoot });
       if (text !== undefined) manifest = parseJson(text, manifestPath, directory !== root);
     }
     const dependencies = readDependencies(manifest && typeof manifest === 'object' ? manifest : {}, workspaces.catalogs)
