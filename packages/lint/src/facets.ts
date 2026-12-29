@@ -23,10 +23,10 @@ const SQL_IDENTIFIER = String.raw`"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\
 const CREATE_TABLE = new RegExp(String.raw`\bcreate\s+(?:\w+\s+){0,2}table\s+(?:if\s+not\s+exists\s+)?(?:` +
   String.raw`(?:${SQL_IDENTIFIER})\s*\.\s*)*(${SQL_IDENTIFIER})`, 'gi');
 const SQL_STATEMENT = /^\s*(?:select|insert|update|delete|create|alter|drop|truncate|merge|with)\s/i;
-const TOKEN = /\.{3}|\?\.|#?[\w$\u0080-\uffff]+|\S/g;
+const TOKEN = /\.{3}|\?\.|=>|#?[\w$\u0080-\uffff]+|\S/g;
 const NAME = /^#?[\w$\u0080-\uffff]/;
 const NOT_CALLED = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return', 'typeof', 'await',
-  'void', 'delete', 'throw', 'yield', 'case', 'in', 'of', 'new', 'import', 'super', 'async']);
+  'void', 'delete', 'throw', 'yield', 'case', 'in', 'of', 'new', 'import', 'super']);
 const BEFORE_METHOD = new Set('{ } ; , async get static public private protected abstract override'.split(' '));
 // SvelteKit, then the Next app and pages routers with Astro.
 const ROUTE_FILE = new RegExp([
@@ -101,9 +101,9 @@ function readTokens({ code, strings }: Lexed): References {
     }
     if (path.length === 0 || (path.length === 1 && NOT_CALLED.has(path[0])) ||
       at(index - 1) === 'function' || at(index - 1) === 'new') return;
-    // A method declaration has a body or a return type.
-    if (path.length === 1 && (after.get(open) === '{' ? at(index - 1) !== 'extends' :
-      after.get(open) === ':' && BEFORE_METHOD.has(at(index - 1)))) return;
+    // A method declaration has a body or a return type, and an async arrow function an arrow or a return type.
+    if (path.length === 1 && (after.get(open) === '{' ? at(index - 1) !== 'extends' : after.get(open) === ':' ?
+      BEFORE_METHOD.has(at(index - 1)) || (path[0] === 'async' && at(index - 1) !== '?') : path[0] === 'async' && after.get(open) === '=>')) return;
     calls.push({ value: path.join('.'), index: tokens[last].index, argument: tokens[open + 1]?.index ?? -1 });
   });
   return { imports, calls };

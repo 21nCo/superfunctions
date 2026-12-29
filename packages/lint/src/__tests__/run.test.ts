@@ -59,6 +59,11 @@ const table = pgTable('jobs', {}); const text = "quoted('x')"; const sql = \`CRE
     expect(await values('sample.vue', source, 'calls')).toEqual(['require']);
     expect((await read('sample.vue', source)).text).not.toContain('hidden');
   });
+
+  it('keeps calls to a function named async', async () => {
+    const source = "it('x', async(() => { a(); })); const b = ok ? async(1) : 2; const c = async() === 3;";
+    expect((await values('a.ts', source, 'calls')).sort()).toEqual(['a', 'async', 'async', 'async', 'it']);
+  });
 });
 
 it.each<[string, Matcher, string, string, string[]]>([
@@ -208,7 +213,7 @@ it('lints 10,000 files in a small multiple of reading and parsing them', async (
   expect(ratio).toBeLessThan(5);
 }, 120_000);
 
-it('skips test folders beside a manifest, but not a route named tests', async () => {
+it('skips test folders of the root and workspace members, but not a route named tests', async () => {
   await write({ 'package.json': '{"workspaces":["packages/*"]}', 'packages/one/package.json': '{"name":"one"}',
     'test/setup.ts': 'a();', 'packages/one/tests/helper.ts': 'a();', 'app/tests/page.ts': 'a();' });
   expect((await lint([pack({ call: 'a' })])).map(({ file }) => file)).toEqual(['app/tests/page.ts']);
@@ -216,6 +221,6 @@ it('skips test folders beside a manifest, but not a route named tests', async ()
 });
 
 it('does not count methods or async arrows as calls without TypeScript', () => {
-  const calls = readSource('a.tsx', 'export default { fetch(request): Response { return handle(request); } }; class A extends mixin(B) { async fetch() {} get fetch(): X {} } const run = async (value) => value;').facet('calls');
+  const calls = readSource('a.tsx', 'export default { fetch(request): Response { return handle(request); } }; class A extends mixin(B) { async fetch() {} get fetch(): X {} } const run = async (value) => value; const typed = async (value: X): Promise<X> => value;').facet('calls');
   expect(calls.map(({ value }) => value)).toEqual(['handle', 'mixin']);
 });

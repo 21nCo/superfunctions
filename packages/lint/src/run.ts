@@ -88,7 +88,7 @@ export async function runLint({ project, packs, includeTests = false }: LintOpti
   const findings = new Map<string, Finding>();
   const rootPrefix = join(await realpath(project.cwd), sep);
 
-  // Only beside a manifest or a config, because a route such as `app/tests` is not a test.
+  // Only directly inside a scope, because a route such as `app/tests` is not a test.
   const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
   for (const absolute of (await project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] })).sort()) {
     const path = relative(project.cwd, absolute).split(sep).join('/');

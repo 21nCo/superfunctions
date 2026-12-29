@@ -37,4 +37,4 @@ The engine scans `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.sql` files, 
 
 Imports and calls are read most accurately when TypeScript 5.5 or later, below 7, is installed. TypeScript 7 has no compiler API. Without a usable version, JSX text such as `Use legacy()` can count as a call. Calls written as `client['name']()` are not found with any version.
 
-Tests are skipped unless you pass `includeTests: true`. They are files named `*.test.*` or `*.spec.*`, the folders `__tests__` and `__mocks__`, and a `test` or `tests` folder directly beside a package manifest or Superfunctions config.
+Tests are skipped unless you pass `includeTests: true`. They are files named `*.test.*` or `*.spec.*`, the folders `__tests__` and `__mocks__`, and a `test` or `tests` folder directly inside the project root, a workspace member or a folder with a Superfunctions config.
