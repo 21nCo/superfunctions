@@ -8,7 +8,7 @@ import { writeTextResult } from "../openapi/text-output.js";
 import { runAction, type RunnerActionResult, type RunnerOptions } from "../runner.js";
 import { readJsonStdin } from "../stdio.js";
 import { McpCommandError, McpGenerationError } from "./errors.js";
-import { addOptions, invalidJsonValue, kebabCase, planOptions, readOptions, resetOptions, resetOptionsBeforeParse, type GivenOptions, type ToolOptions } from "./options.js";
+import { addOptions, kebabCase, planOptions, readOptions, resetOptions, resetOptionsBeforeParse, type GivenOptions, type ToolOptions } from "./options.js";
 
 /** A tool as an MCP registry lists it. Only these fields are read, so any MCP library's tool listing fits. */
 export interface McpToolLike {
@@ -273,12 +273,16 @@ async function runTool(
   const given = readOptions(plan.options, values);
   const operands = command.args?.length ?? 0;
   resetOptions(command, plan.options);
-  const invalid = plan.options.options.find(({ property }) => given.flags[property] === invalidJsonValue);
-  if (invalid !== undefined) {
-    const message = `Expected a JSON value for --${invalid.flag}.`;
-    const options = { code: "commander.invalidArgument", exitCode: 1 };
-    command.error?.(message, options);
-    throw Object.assign(new Error(message), options);
+  for (const { flag, kind, property } of plan.options.options) {
+    if (kind !== "json" || !Object.hasOwn(given.flags, property)) continue;
+    try {
+      given.flags[property] = JSON.parse(given.flags[property] as string) as unknown;
+    } catch {
+      const message = `Expected a JSON value for --${flag}.`;
+      const options = { code: "commander.invalidArgument", exitCode: 1 };
+      command.error?.(message, options);
+      throw Object.assign(new Error(message), options);
+    }
   }
 
   const failure: { thrown: boolean; error: unknown } = { thrown: false, error: undefined };

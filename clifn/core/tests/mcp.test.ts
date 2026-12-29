@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 
 import {
   commandsFromMcpRegistry,
@@ -310,6 +310,32 @@ describe("commandsFromMcpRegistry: commands and options", () => {
       .toBe("commander.invalidArgument");
     expect(await h.run("search-items", "--query", "x", "--filter", "{}", "--filter", '{"price":2}')).toBe(0);
     expect(h.calls).toEqual([{ name: "search_items", args: { query: "x", filter: { price: 2 } } }]);
+  });
+
+  it.each([[[]], [["--filter", "{}"]]])("keeps JSON null as the last value after extra flags %j", async (extra) => {
+    const h = harness();
+    expect(await h.run("search-items", "--query", "x", ...extra, "--filter", "null")).toBe(0);
+    expect(h.calls).toEqual([{ name: "search_items", args: { query: "x", filter: null } }]);
+  });
+
+  it.each([
+    ["valid", '{"price":2}', { price: 2 }],
+    ["malformed", '{"token":"test-hidden-value"', undefined],
+  ] as const)("validates %s JSON implied by a host option", async (_label, text, filter) => {
+    const h = harness();
+    h.commands[0].addOption(new Option("--basic").implies({ filter: text }));
+    const result = h.run("search-items", "--query", "x", "--basic");
+    if (filter === undefined) {
+      await expect(result).rejects.toMatchObject({
+        code: "commander.invalidArgument",
+        message: "Expected a JSON value for --filter.",
+      });
+      expect(h.stderr.join("")).toBe("Expected a JSON value for --filter.\n");
+      expect(h.calls).toEqual([]);
+    } else {
+      await expect(result).resolves.toBe(0);
+      expect(h.calls).toEqual([{ name: "search_items", args: { query: "x", filter } }]);
+    }
   });
 
   it("does not keep a repeatable option's items from an earlier run", async () => {
