@@ -21,7 +21,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/core": "0.0.50"
+    "@uifn/core": "0.0.51"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

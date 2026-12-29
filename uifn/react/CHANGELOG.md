@@ -1,9 +1,7 @@
 # Changelog
 
-## 0.0.51
+## 0.0.52
 
-- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb to scroll. Styled replacement bars also scroll when you press the track or wheel over them.
-- Update exact UIfn dependency pins for the scroll-area scrollbars.
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - `container` accepts a selector, a shadow root or a function as well as an element, on portaled parts and on `Portal`.
 - Popover, Tooltip, Combobox and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it. React owns that portal, so clicks and other React events work in a container outside the React root. As with Select and Menu, such a popup is not in the server's HTML, and a `container` on a Content nested in a Positioner throws.
@@ -14,6 +12,11 @@
 - `Switch.Root` accepts `readOnly`: the switch shows its value and ignores changes by the user.
 - Parts without a modal no longer bundle the modal manager.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.51
+
+- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb to scroll. Styled replacement bars also scroll when you press the track or wheel over them.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
 
 ## 0.0.50
 

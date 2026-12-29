@@ -1,8 +1,7 @@
 # Changelog
 
-## 0.0.50
+## 0.0.51
 
-- Update exact UIfn dependency pins for the scroll-area scrollbars.
 - Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.
 - Input and Textarea: typed text stays when another prop changes, a value the app takes away empties the field, and a form reset goes back to the `defaultValue`; see `@uifn/svelte` 0.0.46.
 - Add composed `Switch` and `SegmentGroup`: one tag each, with bindable `checked` and `value`, accessible names, keyboard use and form support.
@@ -12,6 +11,10 @@
 - The composed `Tooltip` passes `container` on to its bubble.
 - Badge accepts the `warning` and `info` variants.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.50
+
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
 
 ## 0.0.49
 
