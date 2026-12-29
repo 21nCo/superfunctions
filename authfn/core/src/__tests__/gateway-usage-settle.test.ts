@@ -392,6 +392,57 @@ describe('an outcome that is not known at once', () => {
     expect(await usage()).toEqual({ used, reserved: 0 });
   });
 
+  /** Sends requests whose backend calls the test ends itself; `calls` has them in order. */
+  async function pending(count: number) {
+    const seen: AuthFnGatewayOutcome[][] = [];
+    const calls: { resolve(response: Response): void; reject(error: Error): void; signal: AbortSignal }[] = [];
+    vi.stubGlobal('fetch', (_url: string, { signal }: RequestInit) => new Promise((resolve, reject) => { calls.push({ resolve, reject, signal: signal! }); }));
+    const clients = Array.from({ length: count }, () => new AbortController());
+    const requests: Request[] = [];
+    vi.stubGlobal('Request', class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) { super(input, init); if (init?.signal) requests.push(this); }
+    });
+    const sent = clients.map(({ signal }, index) => gatewayOf(() => ({
+      admitted: true, onOutcome: (outcome) => { (seen[index] ??= []).push(outcome); return new Promise((resolve) => { setTimeout(resolve, 20); }); }
+    })).send('/work/200', [], { signal }));
+    await vi.waitFor(() => { expect(calls).toHaveLength(count); });
+    return { seen, calls, clients, requests, sent };
+  }
+
+  it.each(['has failed', 'was answered'])('does not take a call that %s for one that the gateway ended', async (how) => {
+    const { seen, calls, clients, sent } = await pending(2);
+    if (how === 'has failed') calls[0]!.reject(new Error('own'));
+    else calls[0]!.resolve(new Response(new ReadableStream()));
+    // The other call fails by itself between the two timers of the gateway.
+    clients[0]!.abort();
+    setTimeout(() => calls[1]!.reject(new Error('own')), 0);
+    clients[1]!.abort();
+    await Promise.all(sent);
+    expect(seen).toEqual([[how === 'has failed' ? { type: 'failed' } : { type: 'answered', status: 200 }], [{ type: 'failed' }]]);
+  });
+
+  it('charges a client that leaves because the gateway ends the call it shares', async () => {
+    const { seen, calls, clients, sent } = await pending(2);
+    calls[0]!.signal.addEventListener('abort', () => {
+      clients[1]!.abort();
+      for (const { reject } of calls) reject(new Error('ended'));
+    });
+    clients[0]!.abort();
+    await Promise.all(sent);
+    expect(seen).toEqual([[{ type: 'abandoned' }], [{ type: 'abandoned' }]]);
+  });
+
+  it('hears only a client that did leave, not an event that the host dispatches', async () => {
+    const { seen, calls, clients, requests, sent } = await pending(2);
+    for (const { signal } of requests) signal.dispatchEvent(new Event('abort'));
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    expect(seen).toEqual([]);
+    calls[0]!.resolve(new Response('x'));
+    clients[1]!.abort();
+    expect((await Promise.all(sent)).map(({ status }) => status)).toEqual([200, 502]);
+    expect(seen).toEqual([[{ type: 'answered', status: 200 }], [{ type: 'abandoned' }]]);
+  });
+
   it('counts every request of one signal when it ends, a time limit of the host too', async () => {
     const { send, usage, commits, releases } = await start();
     work = () => undefined;

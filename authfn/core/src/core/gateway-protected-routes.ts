@@ -110,7 +110,7 @@ interface CompiledRoute {
   open: boolean;
 }
 
-/** How many calls to backends the gateway has ended because a client left. */
+/** How many calls to backends the gateway has ended because a client left, before they were answered or failed. */
 let endedCalls = 0;
 
 /**
@@ -124,20 +124,25 @@ function watchClient(client: AbortSignal) {
   const left = new Promise<typeof CLIENT_LEFT>((resolve) => { stopWaiting = resolve; });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let endedBefore = 0;
+  let answered = false;
   const onAbort = () => {
+    // Host code can dispatch the event too.
+    if (!client.aborted) return;
+    client.removeEventListener('abort', onAbort);
     endedBefore = endedCalls;
-    // One turn later, so that a call which ended by itself at the same moment keeps its own outcome.
+    // A moment later (Node waits a millisecond), so that a call which ends by itself meanwhile keeps its own outcome.
     timer = setTimeout(() => {
       stopWaiting(CLIENT_LEFT);
-      endedCalls += 1;
       call.abort();
+      // After it, as this can make another client leave. The calls that it ended fail only when this has run.
+      if (!answered) endedCalls += 1;
     }, 0);
   };
-  client.addEventListener('abort', onAbort, { once: true });
+  client.addEventListener('abort', onAbort);
   return {
     signal: call.signal,
     wait(answer: Promise<Response>): Promise<Response | typeof CLIENT_LEFT> {
-      return Promise.race([left, answer.catch((error: unknown): typeof CLIENT_LEFT => {
+      return Promise.race([left, answer.then((response) => { answered = true; return response; }, (error: unknown): typeof CLIENT_LEFT => {
         // The client left too, and the gateway has just ended a call that this one may share: no failure of its own.
         if (timer !== undefined && endedCalls !== endedBefore) return CLIENT_LEFT;
         throw error;
@@ -260,6 +265,8 @@ export function createProtectedRouteHandler(
             }
           } catch (error) {
             outcome = { type: 'failed' };
+            // Before the settling, which takes time: this call can no longer be ended.
+            watch.stop();
             // Reported below: a slow event must not hold up `onOutcome`.
             failure = error;
           }
