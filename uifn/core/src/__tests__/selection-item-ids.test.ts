@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createUIFnSelectionPrimitiveController } from '../index';
+import { createUIFnEnvironment, createUIFnSelectionPrimitiveController } from '../index';
 import type { UIFnPartEvent, UIFnPartProps } from '../parts';
 import {
   createComboboxController,
@@ -103,15 +103,20 @@ describe('Control, Alt and punctuation reported as AltGr', () => {
   });
 });
 
-describe('selection locale', () => {
-  const items = [{ id: 'ankara', textValue: 'Ankara' }, { id: 'isparta', textValue: 'Isparta' }];
-  const env = { scopeId: 'cities', locale: () => 'tr' };
+const cities = [{ id: 'ankara', textValue: 'Ankara' }, { id: 'isparta', textValue: 'Isparta' }];
+const cityEnvironment = { scopeId: 'cities', locale: () => 'tr' };
+const resolvedCityEnvironment = createUIFnEnvironment(cityEnvironment);
 
+describe.each([
+  ['plain', cityEnvironment],
+  ['resolved', resolvedCityEnvironment],
+  ['child', resolvedCityEnvironment.child('options')],
+] as const)('selection locale with a %s environment', (_kind, env) => {
   it.each([
     [undefined, 'isparta'],
     ['en', 'ankara'],
   ])('uses the environment for typing unless given a component locale (%s)', (locale, highlighted) => {
-    const select = createSelectController({ items, locale }, env);
+    const select = createSelectController({ items: cities, locale }, env);
     press(select.parts.trigger.getProps(), 'ı');
     expect(select.state.highlightedItem).toBe(highlighted);
     select.destroy();
@@ -121,7 +126,7 @@ describe('selection locale', () => {
     ['Combobox', createComboboxController],
     ['Command', createCommandController],
   ] as const)('%s uses the environment for the initial query and subsequent filtering', (_name, create) => {
-    const controller = create({ items, defaultInputValue: 'ı' }, env);
+    const controller = create({ items: cities, defaultInputValue: 'ı' }, env);
     expect(controller.state.visibleItems).toEqual(['isparta']);
     expect(controller.state.highlightedItem).toBe('isparta');
     controller.actions.setInputValue('a');
@@ -129,6 +134,14 @@ describe('selection locale', () => {
     expect(controller.state.visibleItems).toEqual(['isparta']);
     controller.destroy();
   });
+});
+
+it('keeps the selection default when a resolved environment has no configured locale', () => {
+  const env = createUIFnEnvironment({ scopeId: 'cities' });
+  const select = createSelectController({ items: cities }, env);
+  expect(env.getLocale()).toBe('en-US');
+  expect(select.state.locale).toBe('en');
+  select.destroy();
 });
 
 describe('Space during typeahead', () => {

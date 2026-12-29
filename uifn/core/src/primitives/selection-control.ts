@@ -406,7 +406,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     : config.booleanAlias === 'pressed' ? (inputs.defaultPressed ? 'on' : null) : inputs.defaultValue;
   const defaultKeys = normalizeSelectionValue(aliasDefault, mode);
   const runtime = createUIFnEnvironment(env);
-  const locale = inputs.locale ?? (env.locale === undefined ? 'en' : runtime.getLocale());
+  const locale = inputs.locale ?? (runtime.locale === undefined ? 'en' : runtime.getLocale());
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
   const ids = createIds(config, runtime, () => items);
