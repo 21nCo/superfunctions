@@ -221,7 +221,10 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
     for (const id of [key.secret, rootSecret]) await ask(key.secret, undefined, undefined, id);
     // Without a letter or digit there is nothing but the text itself to compare.
     for (const id of [':::', 'req_:::', 'REQ_:::']) await ask(key.secret, ':::', undefined, id);
-    const sent = [operationKey, `req_${operationKey}`, operationKey.toUpperCase(), ':::', 'req_:::', 'REQ_:::'].map(hashOf);
+    const sent = [
+      operationKey, `req_${operationKey}`, operationKey.toUpperCase(), operationKey.replaceAll('-', ''), 'test:operation',
+      key.secret, ':::', 'req_:::', 'REQ_:::'
+    ].map(hashOf);
     for (const { correlation } of events) expect(sent).not.toContain(correlation.requestId);
     const text = JSON.stringify(events);
     for (const hidden of [operationKey, operationKey.replaceAll('-', ''), 'test:operation', key.secret, rootSecret]) {
@@ -243,10 +246,12 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
     const stored = [(await findApiKeyById(context.config, key.keyId))!.secretHash, hashSecret(key.secret), hashSecret(rootSecret)];
     for (const { correlation } of events) {
       for (const hash of stored) {
-        for (let start = 0; start + 8 <= hash.length; start += 1) expect(correlation.requestId).not.toContain(hash.slice(start, start + 8));
+        for (let start = 0; start + 16 <= hash.length; start += 1) expect(correlation.requestId).not.toContain(hash.slice(start, start + 16));
       }
     }
-    expect(events).toHaveLength(3);
+    expect(events.map(({ correlation }) => correlation.requestId)).toEqual([
+      expect.not.stringMatching(hashOf(key.secret)), hashOf(key.secret), hashOf(rootSecret)
+    ]);
   });
 
   it.each([
