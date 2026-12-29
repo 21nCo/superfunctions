@@ -318,7 +318,7 @@ test("SSH stop keeps files moved out of the allocation during cleanup", {
       const real = fs.readdir;
       fs.readdir = async (path, ...args) => {
         const entries = await real(path, ...args);
-        if (String(path).startsWith("/proc/self/fd/") && entries.some(name => name.toString() === "test-file")) {
+        if (String(path).startsWith("/proc/self/fd/") && entries.some(entry => entry.name.toString() === "test-file")) {
           await fs.rename(${JSON.stringify(join(source, moved))}, ${JSON.stringify(saved)});
         }
         return entries;

@@ -280,16 +280,18 @@ async function removeDirectory(path: string | Buffer, parents: { path: string | 
     const { mode } = expected;
     // The open directory follows a rename, so files moved out of the allocation must be left alone.
     parents.push({ path, info: expected });
-    const inPlace = async <T,>(visit: (entry: string | Buffer, directory: string) => Promise<T>) => {
+    const inPlace = async <T,>(visit: (entry: string | Buffer, directory: Buffer) => Promise<T>) => {
       const handles: number[] = [];
+      let directory: Buffer = Buffer.alloc(0);
       try {
         checkRoot();
         for (const folder of parents) {
-          const entry = Buffer.isBuffer(folder.path) ? Buffer.concat([Buffer.from(`/proc/self/fd/${handles[0]}/`), folder.path]) : folder.path;
+          const entry = Buffer.isBuffer(folder.path) ? Buffer.concat([directory, Buffer.from("/"), folder.path]) : folder.path;
           const fd = openSync(entry, linuxPathOnly | constants.O_NOFOLLOW);
           handles.push(fd);
           if (!sameDirectory(fstatSync(fd), folder.info) || !sameDirectory(lstatSync(entry), folder.info)) throw directoryChanged("STOP_FAILED");
-          if (folder === parents[depth]) return await visit(entry, `/proc/self/fd/${fd}`);
+          directory = process.platform === "linux" ? Buffer.from(`/proc/self/fd/${fd}`) : Buffer.isBuffer(entry) ? entry : Buffer.from(entry);
+          if (folder === parents[depth]) return await visit(entry, directory);
           if (handles.length === 2) closeSync(handles.shift()!);
         }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -297,15 +299,16 @@ async function removeDirectory(path: string | Buffer, parents: { path: string | 
     };
     for (const child of await inPlace(async (_path, directory) => {
       if ((mode & 0o700) !== 0o700) await chmod(directory, (mode & 0o7777) | 0o700);
-      return readdir(directory, { encoding: "buffer" });
+      return readdir(directory, { encoding: "buffer", withFileTypes: true });
     }) ?? []) {
       const info = await inPlace(async (_path, directory) => {
-        const entry = Buffer.concat([Buffer.from(directory + "/"), child]);
+        const entry = Buffer.concat([directory, Buffer.from("/"), child.name]);
         const info = lstatSync(entry, { throwIfNoEntry: false });
+        if (info && child.isDirectory() !== info.isDirectory()) throw directoryChanged("STOP_FAILED");
         if (info?.isDirectory()) return confirmCleanupDirectory(entry, info);
         await unlink(entry);
       });
-      if (info) await removeDirectory(child, parents, checkRoot, info);
+      if (info) await removeDirectory(child.name, parents, checkRoot, info);
     }
     await inPlace((entry) => rmdir(entry));
   } finally {

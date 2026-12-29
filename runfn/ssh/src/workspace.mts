@@ -444,7 +444,7 @@ export function applyWorkspace(
     await writeJournal(layout, {
       version: 1, digest: status.digest, entries: [...intended.values()], sequence,
       receipts: [...state.receipts, { ...operation, sequence, status }],
-    });
+    }).finally(layout.check);
     return status;
   }, expected, checkParent), () => uncertain);
 }
