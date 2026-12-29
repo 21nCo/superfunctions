@@ -46,7 +46,7 @@ export function compile(matcher: Matcher): Test {
       const results = tests.map(test => test(file));
       const matched = results.filter(result => result !== null);
       if (matched.length === 0 || (kind === 'all' && matched.length < results.length)) return null;
-      if (kind === 'all') return matched.find(result => !result.context) ?? matched[0];
+      if (kind === 'all') return matched.find(result => !result.context) ?? matched.find(result => result.found.length > 0) ?? matched[0];
       return { found: matched.flatMap(result => result.found), context: matched.every(result => result.context) };
     };
   }
@@ -64,8 +64,9 @@ export function compile(matcher: Matcher): Test {
   const pattern = new RegExp(value, flags);
   return file => {
     const entries = facet === 'text' ? [{ value: file.text, index: 0 }] : file.facet(facet);
+    const wholeFile = facet === 'text' || (facet === 'sqlText' && file.path.endsWith('.sql'));
     const found = entries.flatMap(entry => [...entry.value.matchAll(pattern)]
-      .map(match => ({ value: match[0], index: locate(file.source, entry.index, match.index, match[0]) })));
+      .map(match => ({ value: match[0], index: wholeFile ? match.index : locate(file.source, entry.index, match.index, match[0]) })));
     return found.length > 0 ? { found, context: facet === 'text' } : null;
   };
 }

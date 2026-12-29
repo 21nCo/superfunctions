@@ -1,8 +1,9 @@
-import { readFile as read } from 'node:fs/promises';
-import { relative, sep } from 'node:path';
+import { constants } from 'node:fs';
+import { open, readlink, realpath } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
 import { DEFAULT_EXCLUDE } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
-import { readFile } from './facets.js';
+import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
 import { compile } from './match.js';
 import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
@@ -28,6 +29,28 @@ export interface LintOptions {
 
 const PATTERNS = ['**/*.{ts,tsx,js,jsx,mjs,cjs,svelte,vue,astro,sql}'];
 const OUTPUT = DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern));
+// Darwin's O_NOFOLLOW_ANY from <sys/fcntl.h> protects each component of the canonical path.
+const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK |
+  (process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW ?? 0);
+
+async function readSource(path: string, rootPrefix: string) {
+  try {
+    const resolved = await realpath(path);
+    if (!resolved.startsWith(rootPrefix)) return undefined;
+    const file = await open(resolved, READ_FLAGS);
+    try {
+      if (!(await file.stat()).isFile()) return undefined;
+      // Verify the opened path on Linux in case an ancestor changed after realpath.
+      if (process.platform === 'linux' && !(await readlink(`/proc/self/fd/${file.fd}`)).startsWith(rootPrefix)) return undefined;
+      return await file.readFile('utf8');
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+    throw error;
+  }
+}
 
 function prepare(pack: Pack, rule: Rule) {
   if (!rule.match && !rule.check) throw new Error(`Rule ${rule.id} has neither match nor check`);
@@ -47,18 +70,18 @@ export async function runLint({ project, packs, includeTests = false }: LintOpti
     }
   }
   const rules = packs.flatMap(pack => pack.rules.map(rule => prepare(pack, rule)));
-  const facets = Object.assign({}, ...packs.map(pack => pack.facets));
+  const entries = packs.flatMap(pack => Object.entries(pack.facets ?? {}));
+  const names = [...BUILT_IN_FACETS, ...entries.map(([name]) => name)];
+  if (new Set(names).size !== names.length) throw new Error('Pack facet names must be unique and may not replace built-in facets');
+  const facets = Object.fromEntries(entries);
   const loaded = await loadSource();
   const typescript = loaded.status === 'loaded' ? loaded.source : undefined;
   const findings = new Map<string, Finding>();
+  const rootPrefix = join(await realpath(project.cwd), sep);
 
   for (const absolute of (await project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : DEFAULT_EXCLUDE })).sort()) {
     const path = relative(project.cwd, absolute).split(sep).join('/');
-    const source = await read(absolute, 'utf8').catch((error: NodeJS.ErrnoException) => {
-      // The walker can return a symlink whose target is missing or is a directory.
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EISDIR') return undefined;
-      throw error;
-    });
+    const source = await readSource(absolute, rootPrefix);
     if (source === undefined) continue;
     const file = readFile(path, source, facets, typescript);
     const scopes = project.scopes.filter(({ cwd }) => cwd === project.cwd || absolute.startsWith(cwd + sep));

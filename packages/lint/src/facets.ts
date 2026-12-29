@@ -4,7 +4,8 @@ import { lex, type Entry, type Lexed } from './lexer.js';
 
 export type Facet = (file: LintFile) => Entry[];
 
-export type FacetName = 'imports' | 'calls' | 'strings' | 'sqlTables' | 'sqlText' | 'routes';
+export const BUILT_IN_FACETS = ['imports', 'calls', 'strings', 'sqlTables', 'sqlText', 'routes'] as const;
+export type FacetName = typeof BUILT_IN_FACETS[number];
 
 export interface LintFile {
   /** Path from the project directory, with forward slashes. */
@@ -18,7 +19,9 @@ export interface LintFile {
 
 const MARKUP_FILE = /\.(?:svelte|vue|astro)$/;
 const TABLE_BUILDER = /(?:^|\.)(?:pgTable|sqliteTable|mysqlTable)$/;
-const CREATE_TABLE = /\bcreate\s+(?:\w+\s+){0,2}table\s+(?:if\s+not\s+exists\s+)?((?:["`[]?[\w$]+["`\]]?\s*\.\s*)*)["`[]?([\w$]+)/gi;
+const SQL_IDENTIFIER = String.raw`"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|(?:\$\{\}|[\w$])+`;
+const CREATE_TABLE = new RegExp(String.raw`\bcreate\s+(?:\w+\s+){0,2}table\s+(?:if\s+not\s+exists\s+)?(?:` +
+  String.raw`(?:${SQL_IDENTIFIER})\s*\.\s*)*(${SQL_IDENTIFIER})`, 'gi');
 const SQL_STATEMENT = /^\s*(?:select|insert|update|delete|create|alter|drop|truncate|merge|with)\s/i;
 const TOKEN = /\.{3}|\?\.|#?[\w$\u0080-\uffff]+|\S/g;
 const NAME = /^#?[\w$\u0080-\uffff]/;
@@ -68,11 +71,11 @@ function readTokens({ code, strings }: Lexed): References {
     const called = at(open - 1) === '(';
     const keyword = at(open - (called ? 2 : 1));
     if (literal && (keyword === 'import' || keyword === (called ? 'require' : 'from')) &&
-      !at(open - (called ? 3 : 2)).endsWith('.')) imports.push(literal);
+      !['.', '?.'].includes(at(open - (called ? 3 : 2)))) imports.push(literal);
     if (token.text !== '(') return;
 
     let index = open - 1;
-    if (at(index) === '>') index = beforeGenerics(index);
+    if (at(index) === '>' && at(index - 1) !== '=') index = beforeGenerics(index);
     if (at(index) === '?.') index--;
     const path: string[] = [];
     let last = index;
@@ -122,8 +125,12 @@ function parse(path: string, source: string, { scripts }: Lexed, typescript: Sou
 }
 
 function createdTables(sql: string): Entry[] {
-  return [...lex(sql, 'sql').code.matchAll(CREATE_TABLE)]
-    .map(match => ({ value: match[2], index: match.index + match[0].length - match[2].length }));
+  return [...lex(sql, 'sql').code.matchAll(CREATE_TABLE)].flatMap(match => {
+    const name = match[1];
+    const quoted = '"`['.includes(name[0]);
+    const value = quoted ? name.slice(1, -1).replaceAll(name[0].repeat(2), name[0]) : name;
+    return value.includes('${}') ? [] : [{ value, index: match.index + match[0].length - name.length + Number(quoted) }];
+  });
 }
 
 /** Reads one file. Without `typescript`, imports and calls come from the lexer alone. */

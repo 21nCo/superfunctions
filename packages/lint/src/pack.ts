@@ -33,32 +33,44 @@ export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles'>;
 
 const COMPARATOR = /^(\^|~|[<>]=?|=)?v?(\d+|[x*])(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?(?:[-+][\w.+-]*)?$/i;
 
-/** Whether a range of `^`, `~`, `<`, `>`, `=` and `x` comparators holds the version. Prerelease tags are ignored. */
-export function satisfies(version: number[], range: string): boolean {
-  return range.split('||').some(set => set.trim().replace(/([<>=~^])\s+/g, '$1').split(/\s+/).every(text => {
-    const [, operator = '=', ...parts] = COMPARATOR.exec(text) ?? [];
-    if (parts.length === 0) throw new Error(`Unsupported version range ${range}`);
-    const given = parts.map(Number).findIndex(part => !(part >= 0));
-    const known = given === -1 ? 3 : given;
-    const low = parts.map((part, index) => index < known ? Number(part) : 0);
-    // The last part that a version in the range must share with it.
-    const nonzero = low.findIndex(part => part > 0);
-    const fixed = operator === '^' ? (nonzero === -1 ? known - 1 : nonzero) : operator === '~' ? Math.min(1, known - 1) : known - 1;
-    const high = low.map((part, index) => index < fixed ? part : index === fixed ? part + 1 : 0);
-    const compare = (other: number[]) => version.map((part, index) => part - other[index]).find(Boolean) ?? 0;
-    if (known === 0) return !/^[<>]$/.test(operator);
-    if (operator === '>=') return compare(low) >= 0;
-    if (operator === '<') return compare(low) < 0;
-    if (operator === '>') return known === 3 ? compare(low) > 0 : compare(high) >= 0;
-    if (operator === '<=') return known === 3 ? compare(low) <= 0 : compare(high) < 0;
-    return compare(low) >= 0 && compare(high) < 0;
-  }));
+const ZERO = [0, 0, 0];
+const UNBOUNDED = [Infinity, 0, 0];
+const compare = (left: number[], right: number[]) => left.map((part, index) => part - right[index]).find(Boolean) ?? 0;
+
+function bounds(range: string) {
+  return range.replace(/(\S+)\s+-\s+(\S+)/g, '>=$1 <=$2').split('||').map(set => {
+    let min = ZERO;
+    let max = UNBOUNDED;
+    for (const text of set.trim().replace(/([<>=~^])\s+/g, '$1').split(/\s+/)) {
+      const [, operator = '=', ...parts] = COMPARATOR.exec(text) ?? [];
+      if (parts.length === 0) throw new Error(`Unsupported version range ${range}`);
+      const given = parts.map(Number).findIndex(part => !(part >= 0));
+      const known = given === -1 ? 3 : given;
+      const low = parts.map((part, index) => index < known ? Number(part) : 0);
+      const nonzero = low.findIndex(part => part > 0);
+      const fixed = operator === '^' && nonzero !== -1 ? nonzero : operator === '~' ? Math.min(1, known - 1) : known - 1;
+      const high = known === 0 ? UNBOUNDED : low.map((part, index) => index < fixed ? part : index === fixed ? part + 1 : 0);
+      const next = known === 3 ? [low[0], low[1], low[2] + 1] : high;
+      const limits: Record<string, [number[], number[]]> = { '>=': [low, UNBOUNDED], '>': [next, UNBOUNDED],
+        '<': [ZERO, low], '<=': [ZERO, next] };
+      const [lower, upper] = limits[operator] ?? [low, high];
+      if (compare(lower, min) > 0) min = lower;
+      if (compare(upper, max) < 0) max = upper;
+    }
+    return { min, max };
+  }).filter(({ min, max }) => compare(min, max) < 0);
 }
 
-/** Whether a declaration allows the range, going by the lowest version it names. One that names none does. */
+export function satisfies(version: number[], range: string): boolean {
+  return bounds(range).some(({ min, max }) => compare(version, min) >= 0 && compare(version, max) < 0);
+}
+
+/** Use the lowest version allowed by a numeric declaration. An unversioned declaration is assumed to apply. */
 export function declares({ name, source }: ProjectDependency, { package: wanted, range }: { package: string; range: string }): boolean {
   if (name !== wanted) return false;
-  const spec = source.kind === 'catalog' ? source.resolvedSpec : 'range' in source ? source.range : undefined;
-  const lowest = /^[\^~>=v\s]*(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(spec ?? '');
-  return !lowest || satisfies(lowest.slice(1).map(part => Number(part ?? 0)), range);
+  const spec = source.kind === 'catalog' ? source.resolvedSpec : source.kind === 'workspace' ? source.reference :
+    'range' in source ? source.range : undefined;
+  if (!spec || !/^[\^~<>=v\s]*\d/.test(spec)) return true;
+  const [lowest] = bounds(spec).map(({ min }) => min).sort(compare);
+  return lowest !== undefined && satisfies(lowest, range);
 }

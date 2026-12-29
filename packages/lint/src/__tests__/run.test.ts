@@ -46,6 +46,14 @@ const table = pgTable('jobs', {}); const text = "quoted('x')"; const sql = \`CRE
     expect(await read('sqlTables')).toEqual(['jobs', 'queue']);
     expect(await read('sqlText')).toHaveLength(2);
   });
+
+  it('handles spread imports, arrow bodies and script-end comments', async () => {
+    const source = `<script>const entry: Map<string, string> = { ...require('legacy') };
+      const arrow = () => ({}); // hidden()</script>`;
+    expect(await values('sample.vue', source, 'imports')).toEqual(['legacy']);
+    expect(await values('sample.vue', source, 'calls')).toEqual(['require']);
+    expect((await read('sample.vue', source)).text).not.toContain('hidden');
+  });
 });
 
 it.each<[string, Matcher, string, string, string[]]>([
@@ -53,6 +61,7 @@ it.each<[string, Matcher, string, string, string[]]>([
   ['call', { call: '*.subtle.sign' }, 'a.ts', "crypto.subtle.sign(k); sign(k); const s = 'crypto.subtle.sign(k)';", ['crypto.subtle.sign']],
   ['stringLiteral', { stringLiteral: 'createHmac' }, 'a.ts', "createHmac(k); const s = 'use createHmac(k)';", ['createHmac']],
   ['sqlTable', { sqlTable: '(^|_)jobs$' }, 'a.sql', '-- create table old_jobs (id int);\nCREATE TABLE "Email_Jobs" (id int);', ['Email_Jobs']],
+  ['quoted sqlTable', { sqlTable: '^email-jobs$' }, 'a.ts', 'const q = `CREATE TABLE "${schema}"."email-jobs" (id int)`;', ['email-jobs']],
   ['sqlText', { sqlText: 'for update\\s+skip locked' }, 'a.ts', 'const q = `SELECT 1 FOR UPDATE SKIP LOCKED`; // FOR UPDATE SKIP LOCKED', ['FOR UPDATE SKIP LOCKED']],
   ['routeFile', { routeFile: 'oauth/token' }, 'src/routes/oauth/token/+server.ts', 'export {};', ['src/routes/oauth/token/+server.ts']],
   ['fileMentions', { fileMentions: 'webhook' }, 'a.ts', '// webhook\nconst Webhook = 1;', ['Webhook']],
@@ -60,6 +69,7 @@ it.each<[string, Matcher, string, string, string[]]>([
   ['all', { all: [{ fileMentions: 'webhook' }, { call: 'createHmac' }] }, 'a.ts', 'const webhook = createHmac();', ['createHmac']],
   ['all, one missing', { all: [{ fileMentions: 'webhook' }, { call: 'createHmac' }] }, 'a.ts', 'createHmac(); // webhook', []],
   ['not', { all: [{ call: 'a' }, { not: { fileMentions: 'safe' } }] }, 'a.ts', 'a();', ['a']],
+  ['all with a negative guard', { all: [{ not: { importFrom: 'safe' } }, { fileMentions: 'legacy' }] }, 'a.ts', 'const legacy = 1;', ['legacy']],
 ])('matches %s', async (_, match, file, source, expected) => {
   await write({ [file]: source });
   expect((await lint([pack(match)])).map(finding => finding.match)).toEqual(expected);
@@ -79,10 +89,21 @@ it('skips test files unless they are included', async () => {
   expect(await lint([pack({ call: 'a' })], true)).toHaveLength(2);
 });
 
-it.each(['missing', 'directory'])('skips a source-named symlink to a %s target', async target => {
+it.each([['missing', 'missing.ts'], ['directory', 'src'], ['looping', 'alias.ts']])('skips a source-named symlink to a %s target', async (kind, target) => {
   await write({ 'src/valid.ts': 'a();' });
-  await symlink(target === 'directory' ? 'src' : target, join(cwd, 'alias.ts'), target === 'directory' ? 'dir' : 'file');
+  await symlink(target, join(cwd, 'alias.ts'), kind === 'directory' ? 'dir' : 'file');
   expect((await lint([pack({ call: 'a' })])).map(finding => finding.file)).toEqual(['src/valid.ts']);
+});
+
+it('keeps file reads inside the project', async () => {
+  const outside = await mkdtemp(join(tmpdir(), 'sfs-lint-sibling-'));
+  try {
+    await write({ 'src/valid.txt': 'a();' });
+    await writeFile(join(outside, 'source.ts'), 'a();');
+    await symlink('src/valid.txt', join(cwd, 'inside.ts'), 'file');
+    await symlink(join(outside, 'source.ts'), join(cwd, 'outside.ts'), 'file');
+    expect((await lint([pack({ call: 'a' })])).map(finding => finding.file)).toEqual(['inside.ts']);
+  } finally { await rm(outside, { recursive: true, force: true }); }
 });
 
 it('writes the same output for the same files', async () => {
@@ -108,7 +129,19 @@ it('runs check with a pack facet', async () => {
   expect(finding).toMatchObject({ match: 'p-4', column: 8, suggestion: 'p-2' });
 });
 
-it.each([['>=0.3', '^0.3.1', 1], ['^0.3', '^0.4.0', 0], ['>=1', '~0.9.0', 0], ['>=1', 'workspace:*', 1]])(
+it('rejects custom facets that collide across packs or with built-ins', async () => {
+  const custom = { ...pack({ call: 'a' }), facets: { custom: () => [] } };
+  await expect(lint([custom, { ...custom, id: 'other' }])).rejects.toThrow('facet names must be unique');
+  await expect(lint([{ ...custom, facets: { calls: () => [] } }])).rejects.toThrow('built-in facets');
+});
+
+it('keeps SQL offsets through a blanked comment', async () => {
+  await write({ 'a.sql': 'SELECT 1\n  FOR /* lock rows */ UPDATE;' });
+  expect(await lint([pack({ sqlText: 'for\\s+update' })])).toMatchObject([{ line: 2, column: 3 }]);
+});
+
+it.each([['>=0.3', '^0.3.1', 1], ['^0.3', '^0.4.0', 0], ['>=1', '~0.9.0', 0], ['>=1', 'workspace:*', 1],
+  ['>=0.3', 'workspace:^0.2.0', 0], ['^1', '^2 || ^1', 1], ['>=1', '<1.0.0', 0], ['>=1.2', '1.2 - 2', 1]])(
   'applies %s to a declared %s', async (range, declared, count) => {
     await write({ 'package.json': JSON.stringify({ dependencies: { authfn: declared } }), 'a.ts': 'a();' });
     expect(await lint([pack({ call: 'a' }, { appliesWhen: { package: 'authfn', range } })])).toHaveLength(count);
@@ -117,6 +150,7 @@ it.each([['>=0.3', '^0.3.1', 1], ['^0.3', '^0.4.0', 0], ['>=1', '~0.9.0', 0], ['
 it('refuses a pack for another engine, and an invalid rule', async () => {
   await expect(lint([{ ...pack({ call: 'a' }), engine: '^0.2' }])).rejects.toThrow('Pack demo needs lint engine ^0.2');
   await expect(lint([pack({ stringLiteral: '(' })])).rejects.toThrow('Rule demo/rule is invalid');
+  await expect(lint([pack({ call: 'a' }, { appliesWhen: { package: 'authfn', range: '>=1 broken' } })])).rejects.toThrow('Rule demo/rule is invalid');
 });
 
 it('has one dependency', async () => {

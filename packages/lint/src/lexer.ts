@@ -135,7 +135,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       } else {
         // After a colon, two slashes are a URL in JSX text.
         const isComment = '/*'.includes(source[index + 1]) && !source.startsWith('://', index - 1);
-        const close = isComment || startsRegex(index, start) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
+        const close = isComment && source[index + 1] === '/' ? Math.min(end, matchEnd(COMMENT, index, source.length)) :
+          isComment || startsRegex(index, start) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
         if (close === -1) continue;
         (isComment ? comments : literals).push([index, close]);
         index = close - 1;
