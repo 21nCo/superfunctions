@@ -380,6 +380,39 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     expect(h.calls).toEqual([]);
   });
 
+  it.each([
+    ["--archived [boolean]", 'Expected true or false, got "bad\\x9b".'],
+    ["--page-size <integer>", 'Expected an integer, got "bad\\x9b".'],
+    ["--min-score <number>", 'Expected a number, got "bad\\x9b".'],
+    ["--sort <string>", "Allowed choices are newest, oldest."],
+    ["--ids <integer>", 'Expected an integer, got "bad\\x9b".'],
+  ])("makes control characters in a refused argument to %s visible", async (flags, detail) => {
+    const h = harness();
+    const [flag] = flags.split(" ");
+    const value = `bad${String.fromCharCode(0x9b)}`;
+    const message = `error: option '${flags}' argument 'bad\\x9b' is invalid. ${detail}`;
+    await expect(h.run("search-items", "--query", "x", flag, value)).rejects.toMatchObject({
+      code: "commander.invalidArgument",
+      exitCode: 1,
+      message,
+    });
+    expect(h.stderr.join("")).toBe(`${message}\n`);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("escapes refusals when the command inherits a getter-only error method", async () => {
+    class HostCommand extends Command {}
+    Object.defineProperty(HostCommand.prototype, "error", { get: () => Command.prototype.error });
+    const h = harness({
+      configure(program) {
+        program.createCommand = (name) => new HostCommand(name);
+      },
+    });
+    const value = `bad${String.fromCharCode(0x9b)}`;
+    expect(await h.refused("search-items", "--query", "x", "--sort", value)).toBe("commander.invalidArgument");
+    expect(h.stderr.join("")).toContain("argument 'bad\\x9b' is invalid.");
+  });
+
   it.each([[[]], [["--filter", "{}"]]])("keeps malformed JSON flag values out of the error with extra flags %j", async (extra) => {
     const h = harness();
     const value = '{"token":"test-secret-value"';

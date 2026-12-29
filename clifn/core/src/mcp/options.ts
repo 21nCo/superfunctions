@@ -1,6 +1,7 @@
 import { optionOverwritesCommandMember, type OpenApiProgram } from "../openapi/generate.js";
 import { isObject, ownField, parseQueryValue, type QueryParameter } from "../openapi/params.js";
 import { terminalSafe } from "../openapi/problems.js";
+import type { McpProgram } from "./generate.js";
 
 type ScalarKind = "string" | "integer" | "number" | "boolean";
 
@@ -178,7 +179,15 @@ function placeholder(option: ToolOption): string {
 }
 
 /** Adds the planned flags and `--input` to a generated command. */
-export function addOptions(command: OpenApiProgram, plan: ToolOptions): void {
+export function addOptions(command: McpProgram, plan: ToolOptions): void {
+  const reportError = command.error;
+  if (reportError !== undefined) {
+    // Escape the complete usage error after Commander adds the flag and raw argument.
+    const error: NonNullable<McpProgram["error"]> = function (this: McpProgram, message, options) {
+      reportError.call(this, options?.code === "commander.invalidArgument" ? terminalSafe(message) : message, options);
+    };
+    Object.defineProperty(command, "error", { configurable: true, writable: true, value: error });
+  }
   for (const option of plan.options) {
     const added = command.createOption(`--${option.flag} ${placeholder(option)}`, option.description);
     if (option.choices !== undefined) {
