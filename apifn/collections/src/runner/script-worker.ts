@@ -114,6 +114,39 @@ async function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> 
   });
 }
 
+function instrumentCollectionMethod<K extends keyof CollectionPrototype>(
+  prototype: CollectionPrototype,
+  method: K,
+  instrumented: CollectionPrototype[K],
+): () => void {
+  const original = Object.getOwnPropertyDescriptor(prototype, method)!;
+  let implementation: unknown = instrumented;
+  Object.defineProperty(prototype, method, {
+    configurable: original.configurable,
+    enumerable: original.enumerable,
+    // A frozen accessor can still return the original method once tracking ends.
+    get: () => implementation,
+    set(this: object, value: unknown) {
+      if (this !== prototype) {
+        if (Reflect.set({ [method]: implementation }, method, value, this)) return;
+      } else if (Reflect.defineProperty(prototype, method, { ...original, value })) {
+        return;
+      } else if (!Object.isFrozen(prototype)) {
+        implementation = value;
+        return;
+      }
+      throw new TypeError(`Cannot assign to collection method ${method}`);
+    },
+  });
+  return () => {
+    implementation = original.value;
+    if (!Reflect.defineProperty(prototype, method, original)) {
+      // A script may have replaced our accessor with a sealed but writable method.
+      Reflect.defineProperty(prototype, method, { value: original.value });
+    }
+  };
+}
+
 /** Records successful removals of original entries, including those reinserted at the same position. */
 async function trackCollectionRemovals<T>(
   removals: WeakMap<object, CollectionRemovals>,
@@ -122,33 +155,20 @@ async function trackCollectionRemovals<T>(
   const restore: Array<() => void> = [];
   const instrument = (prototype: CollectionPrototype) => {
     const { delete: deleteEntry, clear } = prototype;
-    const descriptors = {
-      delete: Object.getOwnPropertyDescriptor(prototype, "delete")!,
-      clear: Object.getOwnPropertyDescriptor(prototype, "clear")!,
-    };
-    restore.push(() => {
-      for (const [method, descriptor] of Object.entries(descriptors)) {
-        // A script can seal or freeze its prototype. Restore what is still writable
-        // without interrupting cleanup or replacing the result from this one-shot worker.
-        if (!Reflect.defineProperty(prototype, method, descriptor)) {
-          Reflect.defineProperty(prototype, method, { value: descriptor.value });
-        }
-      }
-    });
-    prototype.delete = function (this: object, key: unknown) {
+    restore.push(instrumentCollectionMethod(prototype, "delete", function (this: object, key: unknown) {
       const deleted = deleteEntry.call(this, key);
       const removed = deleted ? removals.get(this) : undefined;
       if (removed && !removed.cleared && removed.original.has(key)) (removed.keys ??= new Set()).add(key);
       return deleted;
-    };
-    prototype.clear = function (this: object) {
+    }));
+    restore.push(instrumentCollectionMethod(prototype, "clear", function (this: object) {
       clear.call(this);
       const removed = removals.get(this);
       if (removed) {
         removed.cleared = true;
         removed.keys = undefined;
       }
-    };
+    }));
   };
 
   try {

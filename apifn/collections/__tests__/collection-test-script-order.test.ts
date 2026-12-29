@@ -159,14 +159,25 @@ it.each([
     throws: true,
   },
   { change: "a frozen VM prototype", code: "Object.freeze(Set.prototype);", throws: false },
-])("cleans up collection instrumentation after $change", async ({ change, code, throws }) => {
+  {
+    change: "frozen worker and VM prototypes in a throwing script",
+    freeze: `
+      Object.freeze(Map.prototype);
+      Object.freeze(Set.prototype);
+      Object.freeze(map.constructor.prototype);
+      Object.freeze(set.constructor.prototype);
+    `,
+    code: "",
+    throws: true,
+  },
+])("cleans up collection instrumentation after $change", async ({ freeze, code, throws }) => {
   const entry = await workerUrl.getScriptWorkerUrl();
-  const frozenSet = change === "a frozen VM prototype";
   const wrapper = `
     import assert from "node:assert/strict";
     import vm from "node:vm";
     const prototypes = [];
-    const descriptors = (prototype) => ["delete", "clear"].map(
+    const methods = ["delete", "clear"];
+    const descriptors = (prototype) => methods.map(
       (method) => Object.getOwnPropertyDescriptor(prototype, method),
     );
     const remember = (prototype) => prototypes.push([prototype, descriptors(prototype)]);
@@ -177,13 +188,19 @@ it.each([
       const context = createContext(...args);
       const [map, set] = vm.runInContext("[Map.prototype, Set.prototype]", context);
       remember(map);
-      if (!${frozenSet}) remember(set);
+      remember(set);
       return context;
     };
     process.once("beforeExit", () => {
-      assert.equal(prototypes.length, ${frozenSet ? 3 : 4});
+      assert.equal(prototypes.length, 4);
       for (const [prototype, original] of prototypes) {
-        assert.deepEqual(descriptors(prototype), original);
+        if (Object.isFrozen(prototype)) {
+          for (const [index, method] of methods.entries()) {
+            assert.equal(prototype[method], original[index].value);
+          }
+        } else {
+          assert.deepEqual(descriptors(prototype), original);
+        }
       }
     });
     await import(${JSON.stringify(entry)});
@@ -195,16 +212,24 @@ it.each([
     const body = collections();
     const { result, assertionResults } = run(`
       const { map, set } = res.json();
+      ${freeze ?? ""}
+      const last = map.get("last");
       map.delete("last");
+      map.set("last", last);
       Set.prototype.clear.call(set);
+      set.add("last");
+      cookies.get("test-caller-change");
       ${code}
-      ${throws ? `throw new Error("test script failure");` : "expect(set.size).to.equal(0);"}
-    `, body);
+      ${throws ? `throw new Error("test script failure");` : "expect(set.size).to.equal(1);"}
+    `, body, () => {
+      body.map.set("live", 4);
+      body.set.add("live");
+    });
     await expect(result).resolves.toEqual(throws ? { error: { message: "Test script failed: Error: test script failure" } } : {});
     expect(assertionResults).toHaveLength(1);
     expect(assertionResults[0]?.passed).toBe(!throws);
-    expect([...body.map.keys()]).toEqual(["first", "middle"]);
-    expect(body.set.size).toBe(0);
+    expect([...body.map.keys()]).toEqual(["first", "middle", "live", "last"]);
+    expect([...body.set]).toEqual(["live", "last"]);
     expect(url).toHaveBeenCalledOnce();
   } finally {
     url.mockRestore();
