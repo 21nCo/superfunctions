@@ -609,7 +609,25 @@ test("SSH keep-files stop can settle after the runtime is manually removed", { s
   assert.equal((await request("stop", target)).code, "STOP_FAILED");
   await rm(run, { recursive: true });
   assert.deepEqual(await request("stop", target), { ok: true, value: join(source, "..") });
+  assert.deepEqual(await request("stop", target), { ok: true, value: join(source, "..") });
   assert.equal(await readFile(join(source, "test-file"), "utf8"), "test retained content");
+});
+
+test("SSH keep-files stop only returns the retained directory across helper runs", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, fakeSystemctl, fixture, request } = await hostFixture(t);
+  await fakeSystemctl("exit 0");
+  const operationId = "test-finished-keep-files";
+  const { source } = await activeAllocation(operationId, { request: { idempotencyKey: operationId }, unitStopped: true });
+  const folder = join(source, "..");
+  const target = { operationId, keepFiles: true };
+  const retained = { ok: true, value: folder };
+  assert.deepEqual(await request("stop", target), retained);
+  assert.deepEqual(await request("stop", target), retained);
+  await rename(folder, join(fixture, "saved"));
+  await mkdir(folder, { mode: 0o700 });
+  assert.deepEqual(await request("stop", target), {
+    ok: false, code: "STOP_FAILED", mayHaveRun: false, providerCode: "DIRECTORY_CHANGED",
+  });
 });
 
 test("SSH enforces a fixed or leased hard end with an unreadable journal", {

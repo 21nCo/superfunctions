@@ -135,6 +135,48 @@ describe("machine lifecycle", () => {
     }
   });
 
+  it.each([
+    { first: "create", phase: "running" },
+    { first: "create", phase: "paused" },
+    { first: "attach", phase: "paused" },
+  ] as const)("ignores a late $first lease after a newer observation while $phase", async ({ first, phase }) => {
+    const memory = createInMemoryAdapter({ optionalFeatures: true });
+    const create = vi.fn(memory.create);
+    const get = vi.fn(memory.get);
+    const { machines } = setup({ ...memory, create, get });
+    const request = { ...options, leaseMs: 6_000, operationId: "test-crossed-lease-observations" };
+    const machine = await machines.create(request);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      if (first === "create") await memory.renew!(machine.id, machine.leaseExpiresAt! + 5_000);
+      if (phase === "paused") await machine.pause();
+      const older = (await memory.get(machine.id))!;
+      const delayed = async () => { await gate; return older; };
+      if (first === "create") create.mockImplementationOnce(delayed);
+      else get.mockImplementationOnce(delayed);
+      const late = first === "create" ? machines.create(request) : machines.attach(machine);
+
+      if (phase === "paused") await memory.resume!(machine.id, machine.expiresAt);
+      if (first === "create" && phase === "running") {
+        await memory.pause!(machine.id, machine.expiresAt);
+        await memory.resume!(machine.id, machine.expiresAt);
+      }
+      if (first === "attach") await memory.renew!(machine.id, older.leaseExpiresAt! + 5_000);
+      if (phase === "paused") await memory.pause!(machine.id, machine.expiresAt);
+      const newer = (await memory.get(machine.id))!;
+      expect(newer.leaseExpiresAt).not.toBe(older.leaseExpiresAt);
+      const accepted = first === "create" ? await machines.attach(machine) : await machines.create(request);
+      expect(accepted.leaseExpiresAt).toBe(newer.leaseExpiresAt);
+      release();
+      await expect(late).resolves.toMatchObject({ state: phase, leaseExpiresAt: newer.leaseExpiresAt });
+      expect(accepted.leaseExpiresAt).toBe(newer.leaseExpiresAt);
+    } finally {
+      release();
+      await machine.stop();
+    }
+  });
+
   it("keeps an in-flight command on the refreshed lease when an older renewal replies late", async () => {
     vi.useFakeTimers();
     try {
@@ -504,10 +546,10 @@ describe("machine lifecycle", () => {
     }
   });
 
-  it("uses the requested lifetime when an attach completes before the create reply", async () => {
+  it.each([false, true])("uses the requested lifetime when an attach completes before the create reply (pause: %s)", async (pause) => {
     let finish!: () => void;
     const gate = new Promise<void>(resolve => { finish = resolve; });
-    const memory = createInMemoryAdapter({ scripts: {
+    const memory = createInMemoryAdapter({ optionalFeatures: true, scripts: {
       async create(_input, next) {
         const machine = next();
         await gate;
@@ -522,7 +564,11 @@ describe("machine lifecycle", () => {
     const creating = machines.create({ provider, maxLifeMs: 10_000, lifetime: "persistent" });
     try {
       const [info] = await machines.list();
-      await machines.attach(info);
+      const attached = await machines.attach(info);
+      if (pause) {
+        await attached.pause();
+        await attached.resume();
+      }
     } finally {
       finish();
     }
