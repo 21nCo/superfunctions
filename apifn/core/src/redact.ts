@@ -17,7 +17,7 @@ export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 import { redactCookie } from "./redact-cookie.js";
 import { KnownValues, MAX_VALUE_LENGTH, MIN_VALUE_LENGTH } from "./redact-values.js";
 import { urlTokens } from "./redact-scan.js";
-import { captureXml, maskNested, maskNestedBody, maskNestedValue, maskRendered, redactJsonLeaf, signsIn, xmlEvidence } from "./redact-nested.js";
+import { captureXml, isXmlAddress, maskNested, maskNestedBody, maskNestedValue, maskRendered, redactJsonLeaf, signsIn, xmlEvidence } from "./redact-nested.js";
 import { listLength, readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
   isFormBody, schemeStart, respelledNumbers, finalUrl, isRecord, headerValue, setMember, memberName, slotBudget, walkJsonSlots, MAX_JSON_MEMBERS, readOr, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
@@ -895,7 +895,8 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
   for (const [name, value] of Object.entries(out)) {
     const texts = inputs.get(name) ?? [];
     const signs = renamed.has(name) || !texts.length ? Infinity : texts.reduce((n, text) => n + signsIn(text, reading(name)), 0);
-    setMember(out, name, maskRendered(value, signs, ctx.names, reading(name), xmlEvidence(texts, ctx.names)));
+    if (renamed.has(name) && ctx.names.has(name.toLowerCase())) setMember(out, name, mask(ctx, undefined, [value]));
+    else setMember(out, name, maskRendered(value, signs, ctx.names, reading(name), xmlEvidence(texts, ctx.names)));
   }
   return out;
 }
@@ -937,7 +938,7 @@ export function redactJsonValue(value: unknown, options: RedactionOptions = {}):
 /** A text-pass edit over a form body as the input it masks, field by field (split at &, its replacement too): a field written back unchanged but for letter case and percent-encoding, or as a URL with the same href (serialization: a host's case, a default port, an escaped query character), stays (so a URL edit never takes a safe field with it), a changed one is masked after a "name=" written the same, else whole; a different split is masked whole. Nothing is copied from the replacement. */ const fieldSpans = (body: string, [start, end, text]: [number, number, string]): Array<[number, number]> => { const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>]; if (input.length !== output.length) return [[start, end]]; for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (((norm: (t: string) => string) => norm(input[k]) !== norm(output[k]))((t) => safe(() => decodeURIComponent(t), t).toLowerCase()) && ((href) => href === undefined || href !== safe(() => new URL(output[k]).href, undefined))(safe(() => new URL(input[k]).href, undefined))) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]); return spans; };
 
 /** @internal Shared with report-redaction.ts. */
-export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined, redactLeaf = redactTextIn): string {
+export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined, redactLeaf = redactTextIn, wholeKey = (_key: string): boolean => false): string {
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
@@ -954,9 +955,9 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       capture.found(key, values, kind);
     }, unparsed: () => { refused = true; } };
     for (const member of scan.dropped) for (const captureEmittedTextOnly of [true, undefined] as const) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly });
-    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
+    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => wholeKey(text) ? mask(ctx, undefined, [text]) : ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
-      typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
+      typeof value === "string" ? scrubDerived(local.scrub(value), derived, ctx.names) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
     let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true }, redactLeaf);
     if (value !== undefined) {
       // Compare numbers on the wire after capture. Parsing can round an integer or discard trailing decimal zeros.
@@ -998,11 +999,11 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       unparsed: () => { refused = true; ctx.capture?.unparsed(); },
     } });
     spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)),
-      ...whole.spans(body), ...local.derivedSpans(body), ...knownSpans(ctx.registry, body)];
+      ...whole.spans(body), ...local.derivedSpans(body, ctx.names), ...knownSpans(ctx.registry, body)];
   }
   const out = form ? emit(body, readTop(body, { ...ctx, capture: forward }, (view, l) => redactParams(view, l)),
     mergeSpans(spans).map(([start, end]): Edit => [start, end, quiet(ctx), true])) : undefined;
-  if (out !== undefined && !refused && !local.incomplete) return scrubDerived(scrubDerived(ctx.registry.scrub(out), whole), local);
+  if (out !== undefined && !refused && !local.incomplete) return scrubDerived(scrubDerived(ctx.registry.scrub(out), whole, ctx.names), local, ctx.names);
   ctx.capture?.unparsed();
   return mask(ctx, undefined, [body]);
 }
@@ -1010,7 +1011,11 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
 export function redactBody(body: string | undefined, options: RedactionOptions & { contentType?: string } = {}): string | undefined {
   if (body === undefined) return undefined;
   const [ctx, contentType] = [contextOf(options), options.contentType];
-  return maskNestedBody(body, redactBodyIn(body, ctx, contentType, redactJsonLeaf), isFormBody(body, contentType) === true, ctx.names);
+  const texts: string[] = [];
+  let xml: ReturnType<typeof xmlEvidence> | null = null;
+  const out = redactBodyIn(body, ctx, contentType, (text, own) => (texts.push(text), redactJsonLeaf(text, own)),
+    (key) => /[@%]/.test(key) && isXmlAddress(key, (xml === null ? (xml = xmlEvidence(texts, ctx.names)) : xml)?.registry));
+  return maskNestedBody(body, out, isFormBody(body, contentType) === true, ctx.names);
 }
 
 // ---------------------------------------------------------------------------
@@ -1027,12 +1032,12 @@ function redactTextLocally(text: string, ctx: Context): string {
   if (ctx.capture) return redactTextIn(text, ctx);
   const local = new Registry([...ctx.names]);
   const out = redactTextIn(text, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true });
-  return local.incomplete ? WITHHELD : scrubDerived(out, local);
+  return local.incomplete ? WITHHELD : scrubDerived(out, local, ctx.names);
 }
 
-function scrubDerived(text: string, registry: Registry): string {
+function scrubDerived(text: string, registry: Registry, names: ReadonlySet<string>): string {
   if (registry.has(text)) return registry.scrub(text);
-  return applySpans(text, registry.derivedSpans(text));
+  return applySpans(text, registry.derivedSpans(text, names));
 }
 
 /**
