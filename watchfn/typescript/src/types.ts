@@ -98,6 +98,8 @@ export interface EventQueryResult {
 
 /** A validated query as storage adapters receive it. */
 export interface StorageQuery {
+  /** Match only the event with this ID. An adapter that ignores it still works: the runtime compares the ID itself. */
+  id?: string;
   /** Inclusive lower bound in epoch milliseconds. */
   fromMs?: number;
   /** Exclusive upper bound in epoch milliseconds. */

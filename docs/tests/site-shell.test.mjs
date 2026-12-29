@@ -64,8 +64,13 @@ test("the README covers each required live docs site and is the source of the pu
   }
   const entry = index.find(({ slug }) => slug === "authfn");
   const changedStatus = entry.status === "stable" ? "beta" : "stable";
-  const changedReadme = readme.replace(new RegExp(`^(\\| \\[?authFn\\b[^|]*\\| )${entry.status} \\|`, "m"), `$1${changedStatus} |`);
-  assert.notEqual(changedReadme, readme);
+  const statusReadme = `## Test functions
+| Function | Status | Description |
+| --- | --- | --- |
+| AuthFn | ${entry.status} | Test description. |
+`;
+  const changedReadme = statusReadme.replace(`| ${entry.status} |`, `| ${changedStatus} |`);
+  assert.notEqual(changedReadme, statusReadme);
   assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn | ${changedStatus} |`));
   const internal = new Map(statuses).set("authfn", { ...statuses.get("authfn"), description: "See SFNS-1." });
   await assert.rejects(render(internal), /internal text from README\.md: "SFNS-1"/);

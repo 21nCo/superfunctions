@@ -406,7 +406,8 @@ export function normalizeQuery(input: unknown): Validated<StorageQuery> {
 }
 
 /** True when a stored event satisfies a storage query's filters (ignores limit and order). */
-export function matchesQuery(event: { type: string; timestampMs: number; attributes: Attributes }, query: StorageQuery): boolean {
+export function matchesQuery(event: { id?: string; type: string; timestampMs: number; attributes: Attributes }, query: StorageQuery): boolean {
+  if (query.id !== undefined && event.id !== query.id) return false;
   if (query.fromMs !== undefined && event.timestampMs < query.fromMs) return false;
   if (query.toMs !== undefined && event.timestampMs >= query.toMs) return false;
   if (query.types && !query.types.includes(event.type)) return false;

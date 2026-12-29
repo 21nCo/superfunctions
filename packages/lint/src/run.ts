@@ -1,0 +1,99 @@
+import { realpath } from 'node:fs/promises';
+import { platform } from 'node:os';
+import { join, relative, sep } from 'node:path';
+import { DEFAULT_EXCLUDE, readProjectSourceFile } from '@superfunctions/project/files';
+import { loadSource } from '@superfunctions/project/source';
+import { BUILT_IN_FACETS, readFile } from './facets.js';
+import { fingerprint } from './fingerprint.js';
+import { compile } from './match.js';
+import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
+
+export interface Finding {
+  rule: string;
+  pack: string;
+  /** Path from the project directory, with forward slashes. */
+  file: string;
+  line: number;
+  column: number;
+  message: string;
+  match: string;
+  fingerprint: string;
+  suggestion?: string;
+}
+
+export interface LintOptions {
+  project: LintProject;
+  packs: Pack[];
+  includeTests?: boolean;
+}
+
+const PATTERNS = ['**/*.{ts,tsx,js,jsx,mjs,cjs,svelte,vue,astro,sql}'];
+const OUTPUT = DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern));
+
+function prepare(pack: Pack, rule: Rule) {
+  if (rule.check !== undefined && typeof rule.check !== 'function') throw new Error(`Pack ${pack.id} rule ${rule.id} needs a callable check`);
+  if (!rule.match && !rule.check) throw new Error(`Rule ${rule.id} has neither match nor check`);
+  try {
+    if (rule.appliesWhen) satisfies([0, 0, 0], rule.appliesWhen.range);
+    return { pack, rule, test: rule.match && compile(rule.match) };
+  } catch (cause) {
+    throw new Error(`Rule ${rule.id} is invalid. ${(cause as Error).message}`, { cause });
+  }
+}
+
+/** Runs every rule of the packs over the project's source files. Findings are in file and line order. */
+export async function runLint({ project, packs, includeTests = false }: LintOptions): Promise<Finding[]> {
+  const host = platform();
+  if (host !== 'linux' && host !== 'darwin') throw new Error('Superfunctions lint currently runs only on macOS and Linux.');
+  for (const { id, engine } of packs) {
+    if (!satisfies(ENGINE_VERSION.split('.').map(Number), engine)) {
+      throw new Error(`Pack ${id} needs lint engine ${engine}, and this is ${ENGINE_VERSION}`);
+    }
+  }
+  const rules = packs.flatMap(pack => pack.rules.map(rule => prepare(pack, rule)));
+  const entries = packs.flatMap(pack => Object.entries(pack.facets ?? {}));
+  const names = [...BUILT_IN_FACETS, ...entries.map(([name]) => name)];
+  if (new Set(names).size !== names.length) throw new Error('Pack facet names must be unique and may not replace built-in facets');
+  const rulePacks = new Map<string, string>();
+  for (const { pack, rule } of rules) {
+    const firstPack = rulePacks.get(rule.id);
+    if (firstPack !== undefined) throw new Error(`Rule IDs must be unique. Rule ${rule.id} appears in packs ${firstPack} and ${pack.id}`);
+    rulePacks.set(rule.id, pack.id);
+  }
+  const facets = Object.fromEntries(entries);
+  const loaded = await loadSource();
+  const typescript = loaded.status === 'loaded' ? loaded.source : undefined;
+  const findings = new Map<string, Finding>();
+  const root = await realpath(project.cwd);
+
+  // Only directly inside a scope, because a route such as `app/tests` is not a test.
+  const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
+  for (const absolute of (await project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] })).sort()) {
+    const path = relative(project.cwd, absolute).split(sep).join('/');
+    const source = await readProjectSourceFile(absolute, root);
+    if (source === undefined) continue;
+    const file = readFile(path, source, facets, typescript);
+    const scopes = project.scopes.filter(({ cwd }) => cwd === project.cwd || absolute.startsWith(cwd + sep));
+    for (const { pack, rule, test } of rules) {
+      const { appliesWhen } = rule;
+      if (appliesWhen && !scopes.some(scope => scope.dependencies.some(item => declares(item, appliesWhen)))) continue;
+      const report = ({ match, index, message = rule.message, suggestion }: {
+        match: string; index: number; message?: string; suggestion?: string;
+      }) => {
+        const before = file.source.slice(0, index);
+        const line = before.split('\n').length;
+        findings.set(JSON.stringify([rule.id, path, index, match]), {
+          rule: rule.id, pack: pack.id, file: path, line, column: index - before.lastIndexOf('\n'), message, match,
+          fingerprint: fingerprint(rule.id, path, match), ...(suggestion !== undefined && { suggestion }),
+        });
+      };
+      const result = test?.(file);
+      // A rule of `not` alone matches the file as a whole.
+      if (result) for (const { value, index } of result.found.length > 0 ? result.found : [{ value: '', index: 0 }]) report({ match: value, index });
+      await rule.check?.(file, { project, report });
+    }
+  }
+  const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
+  return [...findings.values()].sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
+    order(a.rule, b.rule) || order(a.match, b.match));
+}

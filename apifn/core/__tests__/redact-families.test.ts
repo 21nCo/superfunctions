@@ -2493,15 +2493,22 @@ describe("local review round 18: carriers, start tags and nested collections", (
       const before = position === "after a safe attribute" ? ` ${safe}` : "";
       const tag = `<${element}${before} ${attribute}${position === "before a safe attribute" ? ` ${safe}` : ""}`;
       const input = `${content === "self-closing" ? `${tag}/>` : `${tag}>${content === "x" ? "x" : ""}</${element}>`} tail`;
+      const maskAttributes = credential.has(element) && (content === "empty" || content === "self-closing");
       for (const [, run] of carriers) {
         const out = run(input);
-        if (name === "safe") {
+        if (name === "safe" && maskAttributes) {
+          expect(out).toBe(input.replace(V, REDACTED).replace("keep1", REDACTED));
+        } else if (name === "safe") {
           // No credential attribute: the start tag and close tag stay, and only a credential element's content is masked.
           expect(out).toBe(credential.has(element) && content === "x" ? input.replace(">x<", `>${REDACTED}<`) : input);
         } else {
           expect(out).not.toContain("attr-value");
-          // What precedes the credential attribute (the element name, a safe attribute) stays as written.
-          expect(out.startsWith(`<${element}${before} ${name}=`)).toBe(true);
+          if (maskAttributes && before) {
+            expect(out.startsWith(`<${element}${before.replace("keep1", REDACTED)} ${name}=`)).toBe(true);
+          } else {
+            // What precedes the credential attribute (the element name, a safe attribute) stays as written.
+            expect(out.startsWith(`<${element}${before} ${name}=`)).toBe(true);
+          }
           if (content === "x") expect(out).not.toContain(">x<");
         }
         expect(run(out)).toBe(out);
@@ -2859,11 +2866,14 @@ describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () =>
     (entry === "redactUrl" && refs[refName].relative) || (infoName === "percent-encoded" && entry === "collectResponse then scrub");
   const rows = Object.keys(refs).flatMap((ref) => (Object.keys(userinfos) as Info[]).flatMap((info) => entries.map((entry) => [ref, info, entry] as const)));
   // The clauses those rows break at f35cb9c5e: the written base userinfo parts, or the host the masked pieces cover.
+  const baseParts = (refName: string, infoName: Info, entry: Entry): string[] =>
+    entry === "redactUrl" && refs[refName].relative ? userinfos[infoName].info().split(":").filter(Boolean) : [];
   const knownFailing = (refName: string, infoName: Info, entry: Entry): string[] =>
     entry === "redactUrl" && refs[refName].relative
-      ? userinfos[infoName].info().split(":").filter(Boolean).map((part) => `emits base userinfo ${part}`)
+      ? []
       : isTodo(refName, infoName, entry) ? [`drops host ${refs[refName].host}`] : [];
   for (const row of rows.filter((candidate) => isTodo(...candidate))) for (const clause of knownFailing(...row)) todo71(familyId, `${row.join(", ")}: ${clause}`);
+  for (const row of rows) for (const part of baseParts(...row)) test71(familyId, `${row.join(", ")}: masks base userinfo ${part}`, () => expect(broken(...row)).toEqual([]));
   it.each(rows.filter((row) => !isTodo(...row)))("%s, base userinfo %s, %s", (ref, info, entry) => {
     expect(broken(ref, info, entry)).toEqual([]);
   });

@@ -115,13 +115,44 @@ describe('storage-r2 on workerd', () => {
       },
       full: 'hello binding',
       range: 'bi',
+      firstBytes: 'he',
+      suffix: 'ing',
+      outOfRange: true,
       afterAbort: 'hello binding',
       large: expect.objectContaining({ size: 5 * 1024 * 1024 + 3, contentType: 'text/plain' }),
       acrossParts: 'aaxy',
+      resumed: 'axyz',
+      conflict: 'STORAGE_PRECONDITION_FAILED',
+      checkedBody: 'abc',
+      storedDigest: true,
+      listed: { keys: ['checked/object'] },
       empty: '',
       emptySize: 0,
       missingStat: 'STORAGE_NOT_FOUND',
       missingDownload: 'STORAGE_NOT_FOUND',
+    });
+  });
+
+  it('rejects mismatched checked writes without overwriting or creating objects', async () => {
+    const response = await mf.dispatchFetch('https://storage-r2.test/checked-write-length', { method: 'POST' });
+    const result = await response.text();
+    expect(response.status, result).toBe(200);
+    expect(JSON.parse(result)).toEqual({
+      overlong: 'STORAGE_UPLOAD_INVALID',
+      short: 'STORAGE_UPLOAD_INVALID',
+      original: 'original',
+      zeroOverlong: 'STORAGE_UPLOAD_INVALID',
+      missingKey: 'write-length/missing',
+      emptySize: 0,
+    });
+  });
+
+  it('cancels a pending write and preserves the first stream failure without unhandled rejections', async () => {
+    const response = await mf.dispatchFetch('https://storage-r2.test/binding-stream-failures', { method: 'POST' });
+    const result = await response.text();
+    expect(response.status, result).toBe(200);
+    expect(JSON.parse(result)).toEqual({
+      earlyOriginal: true, sourceCancelled: true, sourceOriginal: true, downstreamRejected: true, unhandled: 0,
     });
   });
 

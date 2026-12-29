@@ -33,55 +33,78 @@ function missingPath(error) {
  * @param {import('node:fs').BigIntStats} opened
  * @param {string} root
  * @param {string} file
+ * @param {boolean} [allowRealpathFallback]
+ * @param {boolean} [source]
  */
-async function openedInsideRoot(handle, opened, root, file) {
+async function openedInsideRoot(handle, opened, root, file, allowRealpathFallback = false, source = false) {
   if (process.platform === 'linux') {
-    const path = await readlink(`/proc/self/fd/${handle.fd}`);
-    return isAbsolute(path) && insideRoot(root, path);
+    const path = await readlink(`/proc/self/fd/${handle.fd}`).catch(cause => {
+      if (source) throw new Error('Cannot verify open source files through /proc/self/fd', { cause });
+      if (!allowRealpathFallback) throw cause;
+    });
+    if (path !== undefined) return isAbsolute(path) && insideRoot(root, path);
   }
+  if (source) return process.platform === 'darwin'; // O_NOFOLLOW_ANY checked every path component at open.
   // Check that the canonical name still leads to the same inode as the handle.
   const current = await lstat(file, { bigint: true });
-  return current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
+  return Boolean(opened.dev && opened.ino)
+    && current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
+}
+
+/**
+ * @param {string} file
+ * @param {{ root?: string, allowRealpathFallback?: boolean, source?: boolean }} options
+ * @param {(handle: import('node:fs/promises').FileHandle, path: string) => Promise<string>} read
+ * @returns {Promise<string | undefined>}
+ */
+async function readRegularFile(file, { root, allowRealpathFallback = false, source = false }, read) {
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  const verifyOpenedPath = root !== undefined && (process.platform === 'linux' || process.platform === 'darwin');
+  let path;
+  let handle;
+  try {
+    path = root === undefined ? file : await realpath(file);
+    if (root !== undefined && !insideRoot(root, path)) return undefined;
+    if (root !== undefined && !verifyOpenedPath && !allowRealpathFallback) {
+      if (source) throw new Error(`Cannot verify open source files on ${process.platform}`);
+      throw new UnverifiableMetadataError(file);
+    }
+    // Without O_NONBLOCK, opening a named pipe waits for a writer.
+    handle = await open(path, verifyOpenedPath ? flags | noFollow : flags);
+  } catch (error) {
+    const missing = root === undefined
+      ? /** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT'
+      : missingPath(error);
+    if (missing || (source && /** @type {NodeJS.ErrnoException} */ (error).code === 'EISDIR')) return undefined;
+    throw error;
+  }
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile()) {
+      if (source) return undefined;
+      throw new Error(`Not a regular file: ${file}`);
+    }
+    if (root !== undefined) {
+      const contained = await openedInsideRoot(handle, opened, root, path, allowRealpathFallback, source).catch((error) => {
+        if (!missingPath(error)) throw error;
+        return false;
+      });
+      if (!contained) return undefined;
+    }
+    return await read(handle, path);
+  } finally {
+    await handle.close();
+  }
 }
 
 /**
  * Read a metadata file, or return undefined if it is missing or outside the optional canonical root.
  * A prefix probe uses the same checks and stops at the requested byte count.
  * @param {string} file
- * @param {{ root?: string, prefixBytes?: number }} [options]
- * @returns {Promise<string | undefined>}
+ * @param {{ root?: string, prefixBytes?: number, allowRealpathFallback?: boolean, onPath?: (path: string) => void }} [options]
  */
-export async function readMetadataFile(file, { root, prefixBytes } = {}) {
-  const flags = constants.O_RDONLY | constants.O_NONBLOCK;
-  let path;
-  let handle;
-  try {
-    path = root === undefined ? file : await realpath(file);
-    if (root !== undefined && !insideRoot(root, path)) return undefined;
-    // Missing paths and external links are still ignored. An in-root file needs a
-    // descriptor-path check or a symlink-safe open before it can be read.
-    if (root !== undefined && process.platform !== 'linux' && process.platform !== 'darwin') {
-      throw new UnverifiableMetadataError(file);
-    }
-    // Without O_NONBLOCK, opening a named pipe waits for a writer.
-    handle = await open(path, root === undefined ? flags : flags | noFollow);
-  } catch (error) {
-    const missing = root === undefined
-      ? /** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT'
-      : missingPath(error);
-    if (missing) return undefined;
-    throw error;
-  }
-  try {
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile()) throw new Error(`Not a regular file: ${file}`);
-    if (root !== undefined) {
-      const contained = await openedInsideRoot(handle, opened, root, path).catch((error) => {
-        if (!missingPath(error)) throw error;
-        return false;
-      });
-      if (!contained) return undefined;
-    }
+export async function readMetadataFile(file, { root, prefixBytes, allowRealpathFallback, onPath } = {}) {
+  return readRegularFile(file, { root, allowRealpathFallback }, async (handle, path) => {
     const chunks = [];
     let size = 0;
     // `end` is inclusive. Read one extra byte only when enforcing the size limit.
@@ -91,8 +114,18 @@ export async function readMetadataFile(file, { root, prefixBytes } = {}) {
       size += chunk.length;
     }
     if (size > MAX_METADATA_BYTES) throw new Error(`File exceeds the supported size of 5 MB: ${file}`);
+    onPath?.(path);
     return Buffer.concat(chunks).toString('utf8');
-  } finally {
-    await handle.close();
-  }
+  });
+}
+
+/**
+ * Read a regular source file inside a canonical project root on Linux or macOS.
+ * Missing files and paths that resolve outside the root are skipped.
+ * @param {string} file
+ * @param {string} root
+ */
+export async function readProjectSourceFile(file, root) {
+  if (typeof root !== 'string' || !isAbsolute(root)) throw new TypeError('Source reads require an absolute project root');
+  return readRegularFile(file, { root, source: true }, handle => handle.readFile('utf8'));
 }
