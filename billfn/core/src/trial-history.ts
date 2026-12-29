@@ -173,9 +173,15 @@ async function observedCheckout(deps: TrialDeps, storage: TrialStorage, observat
   if (!hasDodoTrial(provider, reference, state.raw) || candidate.providerSubscriptionId) return undefined;
   const offer = await findTrialOffer(deps, storage, candidate);
   if (!offer) return undefined;
+  // Only unreleased builds wrote offers without a product. If the catalog check
+  // above cannot verify one, the offer cannot establish the trial family.
+  if (offer.providerProductId === undefined) {
+    deps.metrics.track('subscription.trial_origin_unknown', { provider });
+    return null;
+  }
   // Compare the original product even after its price leaves the catalog. A checkout's
   // unmatched charge ID does not tie it to the later product on a subscription read.
-  if (offer.providerProductId && storage.providerReportedProducts(provider, state).includes(offer.providerProductId)) return candidate;
+  if (storage.providerReportedProducts(provider, state).includes(offer.providerProductId)) return candidate;
   return null;
 }
 
@@ -354,9 +360,11 @@ export async function recordVerifiedTrial(deps: TrialDeps, storage: TrialStorage
     providerSubscriptionId: state.providerSubscriptionId ?? subscription?.providerSubscriptionId,
     providerChargeId: state.providerChargeId ?? subscription?.providerChargeId
   });
-  if (subscription && !subscription.providerSubscriptionId && reference?.kind === 'providerSubscriptionId' &&
-      state.providerChargeId && state.providerChargeId === subscription.providerChargeId) {
-    const origin = await readTrialOrigin(deps, storage, billingAccountId, provider, { kind: 'providerChargeId', id: state.providerChargeId });
+  if (subscription?.providerChargeId && !subscription.providerSubscriptionId && reference?.kind === 'providerSubscriptionId') {
+    // A verified read or mutation of this row can supply the new subscription ID without repeating its original charge.
+    const origin = await readTrialOrigin(deps, storage, billingAccountId, provider, {
+      kind: 'providerChargeId', id: subscription.providerChargeId
+    });
     if (origin !== undefined) {
       await recordTrialFamily(deps, storage, billingAccountId, origin, provider, reference);
       return;
