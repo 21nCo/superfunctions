@@ -5,7 +5,7 @@ import { authFnOAuthProviderPlugin } from '../../../oauth-provider/src/index.js'
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
 import { removePreVerificationAccess } from '../core/account-claim.js';
 import { deleteAccountForUser } from '../core/account.js';
-import { createApiKey } from '../core/api-keys.js';
+import { createApiKey, rotateApiKey } from '../core/api-keys.js';
 import { createInMemoryAuthFnCredentialPlacementIndex, hashAuthFnCredential } from '../core/credential-placement.js';
 import {
   AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS,
@@ -107,6 +107,36 @@ describe('credential placement edges', () => {
       expect(await readRows()).toHaveLength(0);
     }
     expect(await index.resolve(credentialHash)).toBeNull();
+  });
+
+  it.each(['rejects', 'times out'])('can retry a rotation after the owner read fails and retirement %s', async (failure) => {
+    const { config, database, index } = cell((userId) => `owner:${userId}`);
+    const user = await createUser(config, { primaryEmail: 'owner@example.com' });
+    const original = await createApiKey(config, { userId: user.id, name: 'test-key' }, { now });
+    const findOne = database.findOne.bind(database);
+    let failOwnerRead = true;
+    vi.spyOn(database, 'findOne').mockImplementation(async <T>(input: Parameters<typeof findOne>[0]) => {
+      if (input.model === 'users' && failOwnerRead) {
+        failOwnerRead = false;
+        throw new Error('test owner read failed');
+      }
+      return findOne<T>(input);
+    });
+    const retire = vi.spyOn(index, 'retire');
+    if (failure === 'rejects') {
+      retire.mockRejectedValueOnce(new Error('test retire failed'));
+    } else {
+      vi.useFakeTimers();
+      retire.mockImplementationOnce(() => new Promise(() => undefined));
+    }
+
+    const rotate = () => rotateApiKey(config, { userId: user.id }, original.keyId, {}, { now });
+    const firstAttempt = rotate().catch((error: unknown) => error);
+    if (failure === 'times out') await vi.advanceTimersByTimeAsync(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS);
+    const issuanceError = await firstAttempt;
+    await expect(rotate()).resolves.toMatchObject({ record: { userId: user.id } });
+    expect(issuanceError).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR', retryable: true });
+    expect(retire).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a past expiry as a validation error before starting an index write', async () => {
