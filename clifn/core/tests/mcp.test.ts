@@ -338,6 +338,31 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     }
   });
 
+  it.each([
+    ["an object", { price: 2 }],
+    ["a one-element list", [2]],
+    ["a list with several elements", [2, 3]],
+  ] as const)("passes %s implied for a JSON option through to the tool", async (_label, filter) => {
+    const h = harness();
+    h.commands[0].addOption(new Option("--basic").implies({ filter }));
+
+    expect(await h.run("search-items", "--query", "x", "--basic")).toBe(0);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].args.filter).toBe(filter);
+  });
+
+  it("refuses malformed JSON flag text even when a host option implies a value", async () => {
+    const h = harness();
+    h.commands[0].addOption(new Option("--basic").implies({ filter: { price: 2 } }));
+
+    await expect(h.run("search-items", "--query", "x", "--basic", "--filter", "{price")).rejects.toMatchObject({
+      code: "commander.invalidArgument",
+      message: "Expected a JSON value for --filter.",
+    });
+    expect(h.stderr.join("")).toBe("Expected a JSON value for --filter.\n");
+    expect(h.calls).toEqual([]);
+  });
+
   it("does not keep a repeatable option's items from an earlier run", async () => {
     const h = harness();
     await h.run("search-items", "--query", "a", "--tags", "one");

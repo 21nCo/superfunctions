@@ -144,7 +144,7 @@ function invalidValue(message: string): Error {
 }
 
 // Passing the raw value to Commander's parser error path would print it.
-const invalidJsonValue = Symbol("invalid JSON option");
+export const invalidJsonValue = Symbol("invalid JSON option");
 
 function parseValue(option: ToolOption, text: string, previous: unknown): unknown {
   if (option.kind === "json") {
