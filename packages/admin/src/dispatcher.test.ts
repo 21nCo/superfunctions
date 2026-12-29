@@ -6,7 +6,7 @@ import { AdminError } from "./errors.js";
 import { adminInputFingerprint, MemoryAdminIdempotencyStore } from "./idempotency.js";
 import { createAdminRegistry } from "./registry.js";
 import { testAdapter, testManifest } from "./test-fixtures.js";
-import type { AdminOperationContext } from "./types.js";
+import type { AdminOperationContext, AdminOperationDefinition } from "./types.js";
 
 const context = (overrides: Partial<AdminOperationContext> = {}): AdminOperationContext => ({
   scope: {
@@ -1235,5 +1235,179 @@ describe("AdminDispatcher", () => {
     expect(results[winner]!.meta?.idempotencyReplay).toBeUndefined();
     expect(results[1 - winner]).toMatchObject({ ok: true, data: { accepted: true }, meta: { idempotencyReplay: true } });
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  describe("with a declared list of output fields", () => {
+    const operationId = "examplefn.records.scan";
+    const allowOutputFields = { "$.findings[*]": ["id", "line", "token", "nested", "confirmed", "label"] };
+    const scanAdapter = (redaction: AdminOperationDefinition["redaction"], handler: () => Promise<unknown>) =>
+      createAdminCapabilityAdapter(testManifest("examplefn", { operations: [{
+        ...testManifest().operations[0]!,
+        id: operationId,
+        outputSchema: {
+          type: "object",
+          properties: { findings: { type: "array", items: { type: "object", additionalProperties: true } } },
+          additionalProperties: true,
+        },
+        route: { method: "POST", path: "/records/scan" },
+        permission: operationId,
+        safety: { classification: "write", idempotent: true, audit: "required" },
+        ...(redaction ? { redaction } : {}),
+        mcp: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      }] }), { [operationId]: handler });
+    const scan = (
+      redaction: AdminOperationDefinition["redaction"],
+      handler: () => Promise<unknown>,
+      idempotency = new MemoryAdminIdempotencyStore(),
+    ) => createAdminDispatcher({
+      registry: createAdminRegistry({ adapters: [scanAdapter(redaction, handler)], enabledModules: ["examplefn"] }),
+      audit: new MemoryAdminAuditSink(),
+      idempotency,
+    }).dispatch({
+      operationId,
+      input: {},
+      context: context({ actor: { id: "user_1", permissions: [operationId] }, idempotencyKey: "scan-1" }),
+    });
+    const hostData = () => ({
+      findings: [
+        { id: "one", line: null, token: "raw-token", nested: { password: "raw-password", extra: 1 }, confirmed: true, label: "raw-label", ID: "raw-case", match: "raw-match" },
+        { id: "two", metadata: { note: "raw-note" } },
+      ],
+      match: "outside the list",
+    });
+    const listedData = {
+      findings: [
+        { id: "one", line: null, token: "[REDACTED]", nested: { password: "[REDACTED]", extra: 1 }, confirmed: true, label: "[REDACTED]" },
+        { id: "two" },
+      ],
+      match: "outside the list",
+    };
+
+    it("drops unlisted fields from the new, the stored and the replayed result", async () => {
+      const store = new MemoryAdminIdempotencyStore();
+      const complete = vi.spyOn(store, "complete");
+      const handler = vi.fn(async () => ({ ok: true as const, data: hostData(), meta: { match: "kept" } }));
+      const redaction = { outputFields: ["label"], allowOutputFields };
+
+      const first = await scan(redaction, handler, store);
+      const replay = await scan(redaction, handler, store);
+
+      expect(first).toMatchObject({ ok: true, meta: { match: "kept" } });
+      expect(first).toHaveProperty("data", listedData);
+      expect(complete.mock.calls[0]![1].result).toHaveProperty("data", listedData);
+      expect(replay).toMatchObject({ ok: true, meta: { match: "kept", idempotencyReplay: true } });
+      expect(replay).toHaveProperty("data", listedData);
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops unlisted fields when it replays a result stored before the list was declared", async () => {
+      const store = new MemoryAdminIdempotencyStore();
+      const handler = vi.fn(async () => hostData());
+
+      const before = await scan({ outputFields: ["label"] }, handler, store);
+      const replay = await scan({ outputFields: ["label"], allowOutputFields }, handler, store);
+
+      expect(before).toHaveProperty("data.findings[0].match", "raw-match");
+      expect(replay).toMatchObject({ ok: true, meta: { idempotencyReplay: true } });
+      expect(replay).toHaveProperty("data", listedData);
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns every field when the operation declares no list", async () => {
+      expect(await scan(undefined, async () => hostData())).toHaveProperty("data", {
+        findings: [
+          { id: "one", line: null, token: "[REDACTED]", nested: { password: "[REDACTED]", extra: 1 }, confirmed: true, label: "raw-label", ID: "raw-case", match: "raw-match" },
+          { id: "two", metadata: { note: "raw-note" } },
+        ],
+        match: "outside the list",
+      });
+    });
+
+    it("keeps a listed field out and the metadata in when they are not enumerable", async () => {
+      const finding = Object.defineProperty({ id: "one" }, "line", { value: 7, enumerable: false });
+      const result = Object.defineProperty(
+        { ok: true as const, data: { findings: [finding] } },
+        "meta",
+        { value: { source: "host" }, enumerable: false },
+      );
+
+      const response = await scan({ allowOutputFields }, async () => result);
+
+      expect(response).toHaveProperty("data", { findings: [{ id: "one" }] });
+      expect(response.meta).toEqual({ source: "host" });
+    });
+
+    class HostValue { id = "one"; findings = []; }
+    it.each([
+      ["data", () => new HostValue()],
+      ["item", () => ({ findings: [new HostValue()] })],
+    ])("still refuses a class instance as %s", async (_name, data) => {
+      expect(await scan({ allowOutputFields }, async () => ({ ok: true, data: data() })))
+        .toMatchObject({ ok: false, error: { code: "internal" } });
+    });
+
+    const rollback = () => {
+      const store = new MemoryAdminIdempotencyStore();
+      const complete = vi.spyOn(store, "complete");
+      const compensate = vi.fn(async (_request: { result: unknown }) => undefined);
+      const adapter = scanAdapter({ outputFields: ["label"], allowOutputFields }, async () => hostData());
+      const dispatcher = createAdminDispatcher({
+        registry: createAdminRegistry({
+          adapters: [{ ...adapter, compensators: { [operationId]: compensate } }],
+          enabledModules: ["examplefn"],
+        }),
+        audit: {
+          idempotentById: true,
+          write: (event) => {
+            if (event.outcome === "succeeded") throw new AdminAuditNotPersistedError("not persisted");
+          },
+        },
+        idempotency: store,
+      });
+      const dispatch = () => dispatcher.dispatch({
+        operationId,
+        input: {},
+        context: context({ actor: { id: "user_1", permissions: [operationId] }, idempotencyKey: "scan-1" }),
+      });
+      return { complete, compensate, dispatch };
+    };
+
+    it("gives a compensator the unlisted fields at once and on a retry, and callers none of them", async () => {
+      const { complete, compensate, dispatch } = rollback();
+      compensate.mockRejectedValueOnce(new Error("transient compensation failure"));
+
+      const results = [await dispatch(), await dispatch(), await dispatch()];
+
+      expect(compensate).toHaveBeenCalledTimes(2);
+      for (const [request] of compensate.mock.calls) {
+        expect(request.result).toHaveProperty("data.findings[0].match", "raw-match");
+        expect(request.result).toHaveProperty("data.findings[0].token", "[REDACTED]");
+        expect(request.result).toHaveProperty("data.findings[0].label", "[REDACTED]");
+      }
+      expect(complete.mock.calls[0]![1].result).toHaveProperty("data", listedData);
+      expect(JSON.stringify([results, complete.mock.calls.map(([, record]) => record.result)])).not.toContain("raw-");
+    });
+
+    it.each([
+      ["at once", 0],
+      ["on a retry", 1],
+    ])("keeps no unlisted field in the store after a rollback that succeeds %s", async (_name, failures) => {
+      const { complete, compensate, dispatch } = rollback();
+      if (failures) compensate.mockRejectedValueOnce(new Error("transient compensation failure"));
+
+      for (let attempt = 0; attempt <= failures; attempt += 1) await dispatch();
+
+      const compensations = complete.mock.calls.flatMap(([, record]) => record.compensation ?? []);
+      expect(compensations.map(({ status }) => status)).toEqual(failures ? ["failed", "completed"] : ["completed"]);
+      if (failures) expect(compensations[0]).toHaveProperty("domainResult.data.findings[0].match", "raw-match");
+      expect(compensations.at(-1)).toHaveProperty("domainResult.data", listedData);
+    });
+
+    it("leaves error details unchanged", async () => {
+      const details = { findings: [{ id: "one", match: "kept" }] };
+      expect(await scan({ allowOutputFields }, async () => {
+        throw new AdminError("conflict", "Could not scan.", { details });
+      })).toMatchObject({ ok: false, error: { details } });
+    });
   });
 });
