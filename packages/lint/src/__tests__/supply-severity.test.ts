@@ -29,6 +29,7 @@ it('enforces a library initialized through a configured source file and db throu
   await write({
     'superfunctions.config.json': { libraries: ['./src/auth.ts'], adapter: { type: 'drizzle' } },
     'package.json': { dependencies: { authfn: '0.13.2' } },
+    'node_modules/authfn/package.json': { name: 'authfn', version: '0.13.2' },
     'src/auth.ts': "import { authfn as init } from 'authfn'; init({}); oldCall();",
   });
   const findings = await lint(pack('authfn'), pack('db'));
@@ -79,7 +80,7 @@ it('intersects scoped adoption paths with lint.scopes and reports an adopted fn 
     ['src/api/runtime.ts', 'mcpfn/old-call', 'error'],
     ['src/extra/runtime.ts', 'mcpfn/old-call', 'info'],
     ['src/ui/runtime.ts', 'mcpfn/old-call', 'info'],
-    ['superfunctions.config.json', 'superfunctions/declared-not-installed', 'error'],
+    ['superfunctions.config.json', 'superfunctions/declared-not-installed', 'info'],
   ]);
 });
 
@@ -104,13 +105,14 @@ it('applies paths and severity overrides in nested configs relative to their own
 it('honours adapter directories and active exceptions while expired exceptions warn and leave the rule active', async () => {
   await write({
     'superfunctions.config.json': { adapter: { type: 'drizzle' }, lint: {
-      adapterDirs: ['src/adapters/**'],
+      adapterDirs: ['src/adapters', 'src/other-adapters/**'],
       exceptions: [
         { rule: 'db/old-call', paths: ['src/expired.ts'], issue: 'SFNS-101', expires: '2000-01-01' },
         { rule: 'db/old-call', paths: ['src/active.ts'], issue: 'SFNS-102', expires: '2999-01-01' },
       ],
     } },
     'src/adapters/query.ts': 'oldCall();',
+    'src/other-adapters/query.ts': 'oldCall();',
     'src/expired.ts': 'oldCall();',
     'src/active.ts': 'oldCall();',
   });
@@ -119,6 +121,7 @@ it('honours adapter directories and active exceptions while expired exceptions w
     ['src/active.ts', 'db/old-call', 'off'],
     ['src/adapters/query.ts', 'db/old-call', 'off'],
     ['src/expired.ts', 'db/old-call', 'error'],
+    ['src/other-adapters/query.ts', 'db/old-call', 'off'],
     ['superfunctions.config.json', 'superfunctions/stale-exception', 'warn'],
   ]);
   expect(findings.find(({ pack, file }) => pack === 'mcpfn' && file === 'src/adapters/query.ts')?.severity).toBe('info');
@@ -127,6 +130,7 @@ it('honours adapter directories and active exceptions while expired exceptions w
 it.each([
   ['src/index.ts', '// sfs-lint-disable-next-line authfn/old-call -- SFNS-101'],
   ['src/index.ts', '/*\n * sfs-lint-disable-next-line authfn/old-call -- SFNS-101\n */'],
+  ['src/index.ts', '/**\n * sfs-lint-disable-next-line authfn/old-call -- SFNS-101\n */'],
   ['src/index.svelte', '<!-- sfs-lint-disable-next-line authfn/old-call -- SFNS-101 -->'],
 ])('applies the %s directive to the following line only', async (file, comment) => {
   const call = file.endsWith('.svelte') ? '<script>\noldCall();\n</script>' : 'oldCall();';
@@ -215,4 +219,91 @@ it('recognizes an implicit function pack ID and keeps informational notes option
   expect(inferred.map(({ severity }) => severity)).toEqual(['info', 'error']);
   const generic = await runLint({ project, packs: [{ ...pack('example'), fn: undefined }], includeAdoptionNotes: true });
   expect(generic.map(({ severity }) => severity)).toEqual(['info', undefined]);
+});
+
+it('checks installations in the adopting workspace and the workspace that owns a configured library', async () => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'superfunctions.config.json': { libraries: ['apps/web/src/server.ts'], lint: { adopt: ['mcpfn', 'filefn'] } },
+    'apps/web/package.json': { dependencies: { authfn: '^0.13.0', '@mcpfn/core': '^0.0.7', '@filefn/core': '^0.1.0' } },
+    'apps/web/src/server.ts': "import { authfn } from 'authfn'; authfn({});",
+    'apps/web/node_modules/authfn/package.json': { version: '0.13.2' },
+    'apps/web/node_modules/@mcpfn/core/package.json': { version: '0.0.7' },
+    'apps/other/package.json': { dependencies: { authfn: '^0.13.0' } },
+    'apps/other/node_modules/authfn/package.json': { version: '0.13.2' },
+  });
+  const missing = async () => (await lint()).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
+  expect((await missing()).map(({ match }) => match)).toEqual(['filefn']);
+  await rm(join(cwd, 'apps/web/node_modules/authfn/package.json'));
+  expect((await missing()).map(({ match }) => match)).toEqual(['authfn', 'filefn']);
+  expect((await lint()).filter(({ rule, match }) => rule.endsWith('adopted-by-dependency-only') && match === 'mcpfn')).toEqual([]);
+});
+
+it('walks installed dependency edges to find a nested copy behind a generic dependency', async () => {
+  await write({
+    'package.json': { dependencies: { '@mcpfn/core': '^0.0', 'test-wrapper': '^1.0.0' } },
+    'node_modules/@mcpfn/core/package.json': { version: '0.0.7' },
+    'node_modules/test-wrapper/package.json': { dependencies: { '@mcpfn/core': '^0.0', 'test-wrapper': '^1.0.0' } },
+    'node_modules/test-wrapper/node_modules/@mcpfn/core/package.json': { version: '0.0.5' },
+  });
+  expect(await lint()).toContainEqual(expect.objectContaining({ rule: 'superfunctions/mixed-versions', match: '@mcpfn/core: 0.0.5, 0.0.7' }));
+});
+
+it('applies adoption scope and decline to function supply findings', async () => {
+  await write({
+    'superfunctions.config.json': { lint: {
+      decline: { authfn: { reason: 'Local experiment' } }, scopes: { mcpfn: ['src/**'] },
+    } },
+    'package.json': { dependencies: { authfn: 'file:vendor/authfn.tgz', '@mcpfn/core': 'file:vendor/mcpfn.tgz' } },
+  });
+  const findings = (await lint()).filter(({ rule }) => rule === 'superfunctions/no-local-source');
+  expect(findings.map(({ fn, severity }) => [fn, severity])).toEqual([['mcpfn', 'info'], ['authfn', 'off']]);
+  expect(JSON.parse(formatJson(findings)).counts.bySeverity).toEqual({ off: 1, info: 1, warn: 0, error: 0 });
+});
+
+it('keeps independent workspace adoption outside the parent adoption paths', async () => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'superfunctions.config.json': { lint: { adopt: [{ fn: 'mcpfn', paths: ['src/**'] }] } },
+    'apps/api/package.json': { dependencies: { '@mcpfn/core': '^0.0.7' } },
+    'apps/api/src/index.ts': 'oldCall();',
+  });
+  expect(await lint(pack('mcpfn'))).toContainEqual(expect.objectContaining({ file: 'apps/api/src/index.ts', severity: 'error' }));
+});
+
+it('applies rule overrides to stale exceptions and invalid directives', async () => {
+  await write({
+    'superfunctions.config.json': { lint: {
+      rules: { 'superfunctions/stale-exception': 'error', 'superfunctions/disable-needs-issue': 'warn' },
+      exceptions: [{ rule: 'db/old-call', paths: ['src/index.ts'], issue: 'SFNS-101', expires: '2000-01-01' }],
+    } },
+    'src/index.ts': '// sfs-lint-disable-next-line db/old-call\noldCall();',
+  });
+  expect((await lint()).map(({ rule, severity }) => [rule, severity])).toEqual([
+    ['superfunctions/disable-needs-issue', 'warn'], ['superfunctions/stale-exception', 'error'],
+  ]);
+});
+
+it.each([['^0.13.0', true], ['^0.13.2-beta.1', false], ['^0.13.2-beta.3', true], ['^0.12.0 || >=0.13.2-beta.1 <0.13.2', false]])(
+  'compares an authfn prerelease against peer range %s', async (range, mismatch) => {
+    await write({
+      'package.json': { dependencies: { authfn: '*', '@authfn/password': '*' } },
+      'node_modules/authfn/package.json': { version: '0.13.2-beta.2' },
+      'node_modules/@authfn/password/package.json': { peerDependencies: { authfn: range } },
+    });
+    expect((await lint()).some(({ rule }) => rule === 'superfunctions/mixed-versions')).toBe(mismatch);
+  },
+);
+
+it('ignores directive text rendered as JSX and accepts a JSX expression comment', async () => {
+  const directive = 'sfs-lint-disable-next-line authfn/old-call -- SFNS-101';
+  await write({ 'src/index.tsx': `const element = <div>\n// ${directive}\n{oldCall()}\n{/* ${directive} */}\n{oldCall()}\n</div>;` });
+  expect((await lint(pack('authfn'))).map(({ line, severity }) => [line, severity])).toEqual([[3, 'info'], [5, 'off']]);
+});
+
+it('can format zero severity counts while retaining the generic empty output by default', () => {
+  expect(JSON.parse(formatJson([]))).toEqual({ schemaVersion: 1, findings: [] });
+  expect(JSON.parse(formatJson([], { includeCounts: true }))).toMatchObject({
+    findings: [], counts: { bySeverity: { error: 0, warn: 0, info: 0, off: 0 }, byRule: {}, byFunction: {} },
+  });
 });

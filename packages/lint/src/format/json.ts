@@ -1,8 +1,9 @@
 import type { Finding } from '../run.js';
 
-export function formatJson(findings: Finding[]): string {
+/** Pass includeCounts for a report that always includes a severity summary, even when clean. */
+export function formatJson(findings: Finding[], { includeCounts = false }: { includeCounts?: boolean } = {}): string {
   // Keep the engine-only shape for callers that supply only unclassified rules.
-  if (findings.every(finding => finding.severity === undefined)) {
+  if (!includeCounts && findings.every(finding => finding.severity === undefined)) {
     return `${JSON.stringify({ schemaVersion: 1, findings }, null, 2)}\n`;
   }
 

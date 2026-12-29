@@ -3,6 +3,10 @@ import { validateLintConfig, type LintConfig, type LintConfigError, type LintSev
 import { DEFAULT_EXCLUDE } from '@superfunctions/project/files';
 import type { LintProject } from './pack.js';
 
+const PARENT_SEGMENT = /(?:^|\/)\.\.(?=$|\/)/;
+// A dot-only fragment at a brace boundary can form a parent segment after expansion.
+const BRACE_DOTS = /[{},]\.{1,2}(?=$|[/,{}])|(?:^|[/,{])\.{1,2}[{},]/;
+
 export class LintConfigurationError extends Error {
   readonly exitCode = 2;
 
@@ -19,6 +23,10 @@ export function relativePath(from: string, to: string): string {
 export function contains(directory: string, file: string): boolean {
   const path = relativePath(directory, file);
   return !isAbsolute(path) && path !== '..' && !path.startsWith('../');
+}
+
+function directoryGlob(path: string): string {
+  return /[*?\[\]{}()!]/.test(path) ? path : `${path.replace(/\/+$/, '')}/**`;
 }
 
 function readConfig({ config, configPath, cwd }: ProjectScope): LintConfig {
@@ -40,7 +48,7 @@ export function createPolicy(project: LintProject, today: string) {
     const key = JSON.stringify([cwd, patterns]);
     let files = pathSets.get(key);
     if (!files) {
-      const resolved = patterns.filter(pattern => !isAbsolute(pattern) && !pattern.split('/').includes('..'))
+      const resolved = patterns.filter(pattern => !isAbsolute(pattern) && !PARENT_SEGMENT.test(pattern) && !BRACE_DOTS.test(pattern))
         .map(pattern => resolve(cwd, pattern)).filter(pattern => contains(project.cwd, pattern));
       files = resolved.length === 0 ? Promise.resolve(new Set()) : project.walkFiles({
         patterns: resolved, exclude: DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern)),
@@ -54,6 +62,13 @@ export function createPolicy(project: LintProject, today: string) {
     ...Object.keys(scope.adoption), ...Object.keys(config.decline ?? {}), ...Object.keys(config.scopes ?? {}),
   ]));
 
+  function hasAdoptionDecision(cwd: string, fn: string): boolean {
+    return scopes.some(({ scope, config }) => contains(scope.cwd, cwd) && (
+      Object.hasOwn(config.decline ?? {}, fn) ||
+      (Object.hasOwn(scope.adoption, fn) && scope.adoption[fn].sources.includes('lint.adopt'))
+    ));
+  }
+
   function forFile(file: string) {
     const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
     const severities = new Map<string, Promise<LintSeverity | undefined>>();
@@ -61,19 +76,21 @@ export function createPolicy(project: LintProject, today: string) {
     async function evaluate(rule: string, fn?: string, fallback?: LintSeverity): Promise<LintSeverity | undefined> {
       let adoption: LintSeverity | undefined = fn ? 'info' : undefined;
       let adopted = false;
+      let matchesAdoption = false;
       let inScope = true;
       for (const { scope, config } of ancestors) {
-        if (fn && fallback === undefined) {
+        if (fn) {
           if (config.decline && Object.hasOwn(config.decline, fn)) return 'off';
           const entry = Object.hasOwn(scope.adoption, fn) ? scope.adoption[fn] : undefined;
           const scopePaths = config.scopes && Object.hasOwn(config.scopes, fn) ? config.scopes[fn] : entry?.scopePaths;
-          adopted ||= entry !== undefined;
-          for (const patterns of [entry?.paths, scopePaths]) {
-            if (patterns && !(await paths(scope.cwd, patterns)).has(file)) inScope = false;
+          if (entry) {
+            adopted = true;
+            matchesAdoption ||= !entry.paths || (await paths(scope.cwd, entry.paths)).has(file);
           }
+          if (scopePaths && !(await paths(scope.cwd, scopePaths)).has(file)) inScope = false;
         }
         const allow = config.allow && Object.hasOwn(config.allow, rule) ? config.allow[rule] : undefined;
-        const adapterPaths = fallback === undefined && (fn === 'db' || fn === 'filefn') ? config.adapterDirs : undefined;
+        const adapterPaths = fn === 'db' || fn === 'filefn' ? config.adapterDirs?.map(directoryGlob) : undefined;
         for (const patterns of [allow, adapterPaths]) {
           if (patterns && (await paths(scope.cwd, patterns)).has(file)) return 'off';
         }
@@ -82,22 +99,24 @@ export function createPolicy(project: LintProject, today: string) {
               (await paths(scope.cwd, exception.paths)).has(file)) return 'off';
         }
       }
-      if (adopted && inScope) adoption = 'error';
+      if (adopted && !matchesAdoption) inScope = false;
+      if (matchesAdoption && inScope) adoption = 'error';
       for (const { config } of ancestors) {
         if (config.rules && Object.hasOwn(config.rules, rule)) return config.rules[rule];
       }
-      return fallback ?? adoption;
+      return inScope ? fallback ?? adoption : 'info';
     }
 
     return (rule: string, fn?: string, fallback?: LintSeverity) => {
-      let result = severities.get(rule);
+      const key = JSON.stringify([rule, fn, fallback]);
+      let result = severities.get(key);
       if (!result) {
         result = evaluate(rule, fn, fallback);
-        severities.set(rule, result);
+        severities.set(key, result);
       }
       return result;
     };
   }
 
-  return { functions, expired, forFile };
+  return { functions, expired, forFile, hasAdoptionDecision };
 }

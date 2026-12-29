@@ -89,7 +89,7 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
   const root = await realpath(project.cwd);
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
-  for (const { rule, file, fn, severity, message, match } of await checkSupply(project, notes)) {
+  for (const { rule, file, fn, severity, message, match } of await checkSupply(project, notes, policy.hasAdoptionDecision)) {
     const path = relativePath(project.cwd, file);
     const configured = await policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
@@ -99,10 +99,12 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
   }
   for (const { scope, exception } of policy.expired) {
     const rule = 'superfunctions/stale-exception';
-    const file = relativePath(project.cwd, scope.configPath ?? join(scope.cwd, 'package.json'));
+    const absolute = scope.configPath ?? join(scope.cwd, 'package.json');
+    const file = relativePath(project.cwd, absolute);
+    const severity = await policy.forFile(absolute)(rule, undefined, 'warn');
     const match = `${exception.rule} (${exception.issue}): ${exception.paths.join(', ')}`;
     findings.set(JSON.stringify([rule, file, 0, match]), {
-      rule, pack: 'superfunctions', file, line: 1, column: 1, match, severity: 'warn',
+      rule, pack: 'superfunctions', file, line: 1, column: 1, match, severity,
       message: `Exception for ${exception.rule} (${exception.issue}) expired on ${exception.expires}.`,
       fingerprint: fingerprint(rule, file, match),
     });
@@ -117,7 +119,7 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
     const file = readFile(path, source, facets, typescript);
     const scopes = project.scopes.filter(({ cwd }) => contains(cwd, absolute));
     const severityFor = policy.forFile(absolute);
-    const { disabled, invalid } = readDirectives(file);
+    const { disabled, invalid } = readDirectives(file, typescript);
 
     const report = (rule: string, pack: string, { match, index, message, suggestion, fn }: {
       match: string; index: number; message: string; suggestion?: string; fn?: string;
@@ -132,11 +134,14 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
       return finding;
     };
 
-    for (const invalidDirective of invalid) {
-      const finding = report('superfunctions/disable-needs-issue', 'superfunctions', {
-        ...invalidDirective, message: 'Supply an issue key after -- to disable a rule on the next line.',
-      });
-      finding.severity = 'error';
+    if (invalid.length) {
+      const rule = 'superfunctions/disable-needs-issue';
+      const severity = await severityFor(rule, undefined, 'error');
+      for (const invalidDirective of invalid) {
+        report(rule, 'superfunctions', {
+          ...invalidDirective, message: 'Supply an issue key after -- to disable a rule on the next line.',
+        }).severity = severity;
+      }
     }
     for (const { pack, rule, test } of rules) {
       const { appliesWhen } = rule;
