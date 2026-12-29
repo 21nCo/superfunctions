@@ -3,6 +3,7 @@ import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnOAuthProviderPlugin } from '../../../oauth-provider/src/index.js';
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
+import { removePreVerificationAccess } from '../core/account-claim.js';
 import { deleteAccountForUser } from '../core/account.js';
 import { createApiKey } from '../core/api-keys.js';
 import { createInMemoryAuthFnCredentialPlacementIndex, hashAuthFnCredential } from '../core/credential-placement.js';
@@ -24,7 +25,7 @@ const expired = () => new Date(now().getTime() - 1);
 const multiRegion: AuthFnPlugin<'multiRegion'> = { name: 'multiRegion' };
 const oauthProvider: AuthFnPlugin<'oauthProvider'> = { name: 'oauthProvider' };
 
-function cell() {
+function cell(identityKeyForUserId?: AuthFnResolvedCredentialPlacement['identityKeyForUserId']) {
   const index = createInMemoryAuthFnCredentialPlacementIndex({ now });
   const database = memoryAdapter({ debug: false });
   const config: AuthFnRuntimeConfig = {
@@ -35,10 +36,10 @@ function cell() {
       credentialPlacement: {
         index,
         indexId: 'test-index',
-        async identityKeyForUserId(userId) {
+        identityKeyForUserId: identityKeyForUserId ?? (async (userId) => {
           if (!(await findUserById(config, userId))) throw new Error('owner missing');
           return `owner:${userId}`;
-        }
+        })
       }
     })
   };
@@ -51,6 +52,18 @@ function credential(label: string, userId = 'test-owner') {
 
 function indexEntry({ credentialHash, userId }: ReturnType<typeof credential>) {
   return { credentialHash, identityKey: `owner:${userId}`, expiresAt: AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY };
+}
+
+async function addOAuthTokens({ database, index }: ReturnType<typeof cell>, items: ReturnType<typeof credential>[]) {
+  const grantId = 'test-grant';
+  await database.create({ model: 'oauth_provider_grants', data: { id: grantId, userId: items[0].userId }, namespace: 'authfn' });
+  await Promise.all(items.map(async (item, i) => {
+    await index.put(indexEntry(item));
+    await database.create({ model: 'oauth_provider_tokens', namespace: 'authfn', data: {
+      id: `test-token-row-${i}`, grantId, userId: item.userId, tokenHash: item.credentialHash,
+      expiresAt: new Date(now().getTime() + 60_000)
+    } });
+  }));
 }
 
 afterEach(() => vi.useRealTimers());
@@ -192,20 +205,12 @@ describe('credential placement edges', () => {
 
   it('shares four retirement slots between account deletion and OAuth erasure', async () => {
     vi.useFakeTimers({ now: now() });
-    const { config, database, index } = cell();
-    const oauth = authFnOAuthProviderPlugin();
-    config.plugins.push(oauth);
+    const fixture = cell();
+    const { config, database, index } = fixture;
+    config.plugins.push(authFnOAuthProviderPlugin());
     const user = await createUser(config, { primaryEmail: 'owner@example.com' });
-    const grantId = 'test-grant';
     const items = Array.from({ length: 5 }, (_, i) => credential(`test-oauth-${i}`, user.id));
-    await database.create({ model: 'oauth_provider_grants', data: { id: grantId, userId: user.id }, namespace: 'authfn' });
-    await Promise.all(items.map(async (item, i) => {
-      await index.put(indexEntry(item));
-      await database.create({ model: 'oauth_provider_tokens', namespace: 'authfn', data: {
-        id: `test-token-row-${i}`, grantId, userId: user.id, tokenHash: item.credentialHash,
-        expiresAt: new Date(now().getTime() + 60_000)
-      } });
-    }));
+    await addOAuthTokens(fixture, items);
     const retire = index.retire.bind(index);
     const held = new Map(items.slice(0, 4).map(({ credentialHash }) => {
       let release!: () => void;
@@ -233,6 +238,48 @@ describe('credential placement edges', () => {
     }
   });
 
+  it('shares pending retirements between both passes of an account claim', async () => {
+    vi.useFakeTimers({ now: now() });
+    const { config, database, index } = cell();
+    const user = await createUser(config, { primaryEmail: 'owner@example.com' });
+    await Promise.all(Array.from({ length: 4 }, (_, i) => createApiKey(config, { userId: user.id, name: `test-key-${i}` }, { now })));
+    const retire = index.retire.bind(index);
+    const retirements = vi.spyOn(index, 'retire').mockImplementation(async (input) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS + 500));
+      return retire(input);
+    });
+    const reads = vi.spyOn(database, 'findMany');
+    const finished = vi.fn();
+    const claim = removePreVerificationAccess(config, user.id, now()).then(finished);
+
+    await vi.advanceTimersByTimeAsync(AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
+    const passes = reads.mock.calls.filter(([input]) => input.model === 'api_keys').length;
+    const started = retirements.mock.calls.length;
+    const finishedBeforeSecondWait = finished.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(passes).toBe(2);
+    expect(started).toBe(4);
+    expect(finishedBeforeSecondWait).toBe(0);
+    await claim;
+    expect(await database.findMany({ model: 'api_keys', namespace: 'authfn' })).toHaveLength(0);
+  });
+
+  it('retires OAuth entries by their known identities while the user resolver is stalled', async () => {
+    vi.useFakeTimers({ now: now() });
+    const fixture = cell(() => new Promise<never>(() => undefined));
+    const { config, database, index } = fixture;
+    config.plugins.push(authFnOAuthProviderPlugin());
+    const user = await createUser(config, { primaryEmail: 'owner@example.com' });
+    const items = Array.from({ length: 5 }, (_, i) => credential(`test-oauth-${i}`, user.id));
+    await addOAuthTokens(fixture, items);
+
+    const deletion = deleteAccountForUser(config, composePluginHooks(config), { user });
+    await vi.advanceTimersByTimeAsync(4 * AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
+    await expect(deletion).resolves.toMatchObject({ deleted: true });
+    expect(await database.findMany({ model: 'oauth_provider_tokens', namespace: 'authfn' })).toHaveLength(0);
+    for (const item of items) expect(await index.resolve(item.credentialHash)).toBeNull();
+  });
+
   it.each([
     { description: 'large', size: 150_000, incomplete: false },
     { description: 'malformed', size: 0, incomplete: true }
@@ -253,7 +300,12 @@ describe('credential placement edges', () => {
     expect(inventory.credentials).toHaveLength(size);
   });
 
-  it.each([false, true])('deletes the account when the token inventory stalls (erasure also stalls: %s)', async (erasureStalls) => {
+  it.each([
+    { coreStalls: true, erasureStalls: false, keysUnread: false },
+    { coreStalls: true, erasureStalls: true, keysUnread: false },
+    { coreStalls: false, erasureStalls: true, keysUnread: false },
+    { coreStalls: false, erasureStalls: true, keysUnread: true }
+  ])('reports incomplete inventory when core stalls: $coreStalls, erasure stalls: $erasureStalls, API keys unread: $keysUnread', async ({ coreStalls, erasureStalls, keysUnread }) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { config, database, index } = cell();
     config.plugins.push(erasureStalls ? authFnOAuthProviderPlugin() : oauthProvider);
@@ -266,11 +318,13 @@ describe('credential placement edges', () => {
     await database.create({ model: 'oauth_provider_tokens', namespace: 'authfn', data: {
       id: 'test-token-row', grantId: 'test-grant-read', userId: user.id, tokenHash: item.credentialHash, expiresAt
     } });
+    await database.create({ model: 'oauth_provider_codes', namespace: 'authfn', data: { id: 'test-code-row', userId: user.id } });
     await index.put(indexEntry(item));
     const findMany = database.findMany.bind(database);
     const reads = vi.spyOn(database, 'findMany').mockImplementation(<T>(input: Parameters<typeof findMany>[0]) => {
+      if (keysUnread && input.model === 'api_keys') return Promise.reject(new Error('test API key inventory unavailable'));
       if (input.model === 'oauth_provider_tokens' && input.where?.some(({ field, value }) =>
-        value === 'test-grant-stalled' || (erasureStalls && field === 'userId'))) {
+        (coreStalls && value === 'test-grant-stalled') || (erasureStalls && field === 'userId'))) {
         return new Promise<never>(() => undefined);
       }
       return findMany<T>(input);
@@ -281,18 +335,22 @@ describe('credential placement edges', () => {
     await vi.advanceTimersByTimeAsync(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS - 10);
     expect(finished).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10);
-    if (erasureStalls) {
+    if (coreStalls && erasureStalls) {
       expect(await findUserById(config, user.id)).toBeNull();
       expect(finished).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS);
     }
     expect(finished).toHaveBeenCalledWith(expect.objectContaining({
       deleted: true,
-      counts: expect.objectContaining({ users: 1, credentialInventoriesAwaitingBackfill: 1 })
+      counts: expect.objectContaining({ users: 1, credentialInventoriesAwaitingBackfill: keysUnread ? 2 : 1 })
     }));
     await deletion;
     expect(reads.mock.calls.filter(([input]) => input.model === 'oauth_provider_tokens')).toHaveLength(erasureStalls ? 3 : 2);
     expect(await index.resolve(item.credentialHash)).toBeNull();
     expect(await findUserById(config, user.id)).toBeNull();
+    if (erasureStalls) {
+      expect(await findMany({ model: 'oauth_provider_codes', namespace: 'authfn' })).toHaveLength(0);
+      expect(await findMany({ model: 'oauth_provider_tokens', namespace: 'authfn' })).toHaveLength(1);
+    }
   });
 });

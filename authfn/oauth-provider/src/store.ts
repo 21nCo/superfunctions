@@ -7,6 +7,7 @@ import {
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
 import {
   AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED,
+  AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT,
   AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS,
   AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
   authFnRetirementRecordIndexId,
@@ -1435,7 +1436,10 @@ async function eraseTokensOnceUnroutable(
   const outcome = operationState
     ? await settledOrAfter(read.then((tokens) => ({ tokens }), (error: unknown) => ({ error })), AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS)
     : { tokens: await read };
-  if (!outcome) return false;
+  if (!outcome) {
+    operationState?.set(AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT, true);
+    return false;
+  }
   if ('error' in outcome) throw outcome.error;
   const { tokens } = outcome;
   const unroutable = await retireAuthFnDeletedUserCredentials(

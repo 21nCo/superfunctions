@@ -11,6 +11,7 @@ import { getPasswordCredentialByUserId } from './passwords.js';
 import { hasConfirmedTwoFactorEnrollment } from './two-factor.js';
 import {
   AUTHFN_DELETED_USER_IDENTITY_KEY,
+  AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT,
   readAuthFnUserOAuthTokenCredentials,
   retireAuthFnUserCredentials,
   revokeAuthFnUserApiKeys,
@@ -113,6 +114,7 @@ export async function deleteAccountForUser(
     actorId,
     operationState: new Map<symbol, unknown>()
   };
+  let oauthInventoryIncomplete = false;
 
   try {
     await hooks.beforeAccountDelete?.(hookContext, {
@@ -126,6 +128,7 @@ export async function deleteAccountForUser(
     // reads nothing. Placement-only and never throwing: a failed read never
     // stops the deletion; a backfill retires the tokens it missed.
     const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, user.id);
+    oauthInventoryIncomplete = oauthTokens.incomplete;
     // Started while the user still exists, for a host resolver that loads the user.
     const identityKeyResolution = startAuthFnUserIdentityKeyResolution(config, user.id);
 
@@ -220,6 +223,9 @@ export async function deleteAccountForUser(
   };
 
   await hooks.afterAccountDelete?.(hookContext, result);
+  if (!oauthInventoryIncomplete && hookContext.operationState.has(AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT)) {
+    counts.credentialInventoriesAwaitingBackfill = (counts.credentialInventoriesAwaitingBackfill ?? 0) + 1;
+  }
 
   try {
     await emitAuthEvent(config, {

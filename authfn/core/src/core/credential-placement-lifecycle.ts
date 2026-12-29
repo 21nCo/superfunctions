@@ -607,7 +607,7 @@ export async function retireAuthFnUserCredentials(
     oauthTokens: AuthFnUserOAuthTokenInventory;
     /** The user's identity key, resolved before an account deletion removed the user. */
     identityKey?: string;
-    /** Shares retirement slots with the account deletion's erasure hooks. */
+    /** Shares retirement slots with the other passes of this account operation. */
     operationState?: Map<symbol, unknown>;
   },
   now: Date
@@ -692,7 +692,7 @@ async function retireWithinWait(
   const settled = new Set<string>();
   const live: AuthFnStoredCredential[] = [];
   for (const credential of credentials) {
-    if (credential.expiresAt !== null && credential.expiresAt.getTime() <= now.getTime()) {
+    if (credential.userId === null || hasExpired(credential, () => now)) {
       settled.add(credential.credentialHash);
     } else {
       live.push(credential);
@@ -700,9 +700,9 @@ async function retireWithinWait(
   }
   if (live.length === 0) return settled;
   const clock = clockFrom(now);
-  const retire = async () => {
+  const retire = async (batch: AuthFnStoredCredential[], keyForHash: (hash: string) => string | undefined) => {
     const attempts: Promise<void>[] = [];
-    for (const credential of live) {
+    for (const credential of batch) {
       const hash = credential.credentialHash;
       while (inFlight.size >= ACCOUNT_REMOVAL_RETIREMENT_LIMIT && !inFlight.has(hash) && !confirmed.has(hash)) {
         await Promise.race(inFlight.values()); // NOSONAR S9382: wait for a slot shared with the other phase
@@ -710,9 +710,9 @@ async function retireWithinWait(
       if (confirmed.has(hash)) continue;
       let attempt = inFlight.get(hash);
       if (!attempt) {
-        const key = identityKeys?.get(hash);
-        const target = key === undefined ? placement : { index: placement.index, identityKeyForUserId: () => key };
-        attempt = retireAuthFnCredentialPlacement(target, credential, clock)
+        const key = keyForHash(hash);
+        if (key === undefined) continue;
+        attempt = fenceAndRetire(placement.index, credential, key, clock)
           .then(() => { confirmed.add(hash); }, () => undefined)
           .finally(() => { inFlight.delete(hash); });
         inFlight.set(hash, attempt);
@@ -721,7 +721,34 @@ async function retireWithinWait(
     }
     await Promise.all(attempts);
   };
-  await settleWithin(retire(), AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
+  const retireWithResolvedKeys = async () => {
+    if (identityKeys) return retire(live, (hash) => identityKeys.get(hash));
+
+    const batches = new Map<string, AuthFnStoredCredential[]>();
+    const running: Promise<void>[] = [];
+    for (const credential of live) {
+      const { credentialHash, userId } = credential;
+      if (userId === null || confirmed.has(credentialHash)) continue;
+      const attempt = inFlight.get(credentialHash);
+      if (attempt) {
+        running.push(attempt);
+        continue;
+      }
+      const batch = batches.get(userId);
+      if (batch) batch.push(credential);
+      else batches.set(userId, [credential]);
+    }
+    // Resolving a user may hang. A batch joins the shared index queue only
+    // once it has an identity, so a later pass can use keys from index entries.
+    for (const [userId, batch] of batches) {
+      running.push(Promise.resolve().then(() => placement.identityKeyForUserId(userId)).then(
+        (key) => retire(batch, () => key),
+        () => undefined
+      ));
+    }
+    await Promise.all(running);
+  };
+  await settleWithin(retireWithResolvedKeys(), AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
   // Snapshot the confirmations for this caller while the queue continues draining.
   for (const { credentialHash } of live) {
     if (confirmed.has(credentialHash)) settled.add(credentialHash);
@@ -735,6 +762,9 @@ async function retireWithinWait(
  * erasure to pass to `retireAuthFnDeletedUserCredentials`.
  */
 export const AUTHFN_DELETED_USER_IDENTITY_KEY = Symbol.for('authfn.accountDeletion.identityKey');
+
+/** Marks a token inventory timeout in the OAuth erasure hook's operation state. */
+export const AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT = Symbol.for('authfn.accountDeletion.oauthTokenInventoryTimedOut');
 
 /** Readers that schedule entry lookups when the user's identity cannot be resolved. */
 const DELETED_USER_ENTRY_READERS = 4;
