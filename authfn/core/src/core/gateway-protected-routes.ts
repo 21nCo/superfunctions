@@ -136,8 +136,8 @@ function watchClient(client: AbortSignal) {
   client.addEventListener('abort', onAbort, { once: true });
   return {
     signal: call.signal,
-    async wait(answer: Promise<Response>): Promise<Response | typeof CLIENT_LEFT> {
-      return Promise.race([left, answer.catch((error: unknown) => {
+    wait(answer: Promise<Response>): Promise<Response | typeof CLIENT_LEFT> {
+      return Promise.race([left, answer.catch((error: unknown): typeof CLIENT_LEFT => {
         // The client left too, and the gateway has just ended a call that this one may share: no failure of its own.
         if (timer !== undefined && endedCalls !== endedBefore) return CLIENT_LEFT;
         throw error;

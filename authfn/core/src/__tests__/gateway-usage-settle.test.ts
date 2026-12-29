@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setFlagsFromString } from 'node:v8';
@@ -275,7 +276,8 @@ describe('an outcome that is not known at once', () => {
     ['whose answer was cancelled', async (send) => (await send()).body!.cancel()],
     ['whose answer broke off', async (send) => {
       work = (_request, response) => { response.writeHead(200).write('first', () => response.destroy()); };
-      await expect((await send()).text()).rejects.toThrow();
+      // Not `rejects`, which keeps the error, and with it the call.
+      expect(await (await send()).text().then(() => 'whole', () => 'broken')).toBe('broken');
     }],
     ['that failed', (send) => { BROKEN['closes the connection']!(); return send(); }],
     ['whose client left', (send) => {
@@ -306,6 +308,7 @@ describe('an outcome that is not known at once', () => {
     expect(calls[0]!.deref()).toBe(first);
     expect(calls).toHaveLength(20);
     expect(kept.length).toBeGreaterThanOrEqual(20);
+    expect(kept.flatMap(({ signal }) => getEventListeners(signal, 'abort'))).toEqual([]);
   });
 
   describe.each<[string, (leave: () => void, fail: () => void) => void]>([
