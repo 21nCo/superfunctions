@@ -144,7 +144,8 @@ describe("folder archives", () => {
 
   it.skipIf(process.platform !== "darwin")("extracts when the caller platform has no POSIX user ID", async () => {
     const bytes = await fixtureArchive([{ name: "test-file", body: binary }]);
-    const uid = vi.spyOn(process, "getuid").mockReturnValue(undefined as never);
+    const caller = process as { getuid: () => number | undefined };
+    const uid = vi.spyOn(caller, "getuid").mockReturnValue(undefined);
     try {
       await unpackFolder(download(bytes), target);
       expect(await readFile(join(target, "test-file"))).toEqual(binary);

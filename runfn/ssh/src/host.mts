@@ -35,6 +35,7 @@ const expiryName = (id: string) => `runfn-expire-${id}`;
 const commandUnit = (id: string, nonce: string) => `runfn-command-${id}-${nonce}.service`;
 const bootId = async () => (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
 type Json = Record<string, unknown>;
+type DirectoryIdentity = [device: number, inode: number, owner: number, birthtime: number];
 
 interface Allocation {
   id: string;
@@ -46,7 +47,8 @@ interface Allocation {
   state: "creating" | "active" | "stopping" | "stopped";
   keepFiles?: true;
   unitStopped?: true;
-  cleanupRefused?: true | [device: number, inode: number, owner: number, birthtime: number];
+  cleanupRefused?: true | DirectoryIdentity;
+  retained?: DirectoryIdentity;
 }
 
 type Deadline = Pick<Allocation, "expiresAt" | "leaseExpiresAt">;
@@ -282,6 +284,9 @@ function sameCleanupDirectory(actual: Stats, expected: Stats) {
   );
 }
 
+const directoryIdentity = (info: Stats): DirectoryIdentity =>
+  [info.dev, info.ino, info.uid, info.birthtimeMs === info.ctimeMs ? 0 : info.birthtimeMs];
+
 async function removeDirectory(path: string | Buffer, parents: { path: string | Buffer; info: Stats }[], checkRoot: () => void, known?: Stats) {
   const expected = known ?? await confirmCleanupDirectory(path);
   if (!expected) return;
@@ -373,14 +378,18 @@ async function stopInRoot(id: string, keepFiles: boolean, allocation: string, ch
   }
   if (state.id !== id) throw new RunFnError("STOP_FAILED");
   const folder = allocationDir(id);
-  if (state.cleanupRefused) {
-    const refusal = state.cleanupRefused;
+  if (state.state === "stopped") {
+    await removeExpiry(id);
+    if (!state.keepFiles) return;
+  }
+  if (state.cleanupRefused || state.state === "stopped") {
+    const identity = state.cleanupRefused ?? state.retained;
     const kept = await (async () => {
       const actual = lstatSync(allocation, { throwIfNoEntry: false });
       if (!actual) return;
-      if (!state.keepFiles || !Array.isArray(refusal) || !actual.isDirectory() ||
-        actual.dev !== refusal[0] || actual.ino !== refusal[1] || actual.uid !== refusal[2] ||
-        (refusal[3] !== 0 && actual.birthtimeMs !== refusal[3])) throw directoryChanged("STOP_FAILED");
+      if (!state.keepFiles || !Array.isArray(identity) || !actual.isDirectory() ||
+        actual.dev !== identity[0] || actual.ino !== identity[1] || actual.uid !== identity[2] ||
+        (identity[3] !== 0 && actual.birthtimeMs !== identity[3])) throw directoryChanged("STOP_FAILED");
       const pinned = await pinDirectory(allocation, actual);
       try {
         if (lstatSync(join(pinned.path, "run"), { throwIfNoEntry: false })) throw directoryChanged("STOP_FAILED");
@@ -389,24 +398,13 @@ async function stopInRoot(id: string, keepFiles: boolean, allocation: string, ch
         return folder;
       } finally { await pinned.handle.close(); }
     })();
+    if (state.state === "stopped") return kept;
     check();
-    await writeJson(file, { ...state, state: "stopped", cleanupRefused: undefined });
+    const retained = kept && Array.isArray(identity) ? identity : undefined;
+    await writeJson(file, { ...state, state: "stopped", cleanupRefused: undefined, retained });
     check();
     await removeExpiry(id);
     return kept;
-  }
-  const retained = async () => {
-    if (!state.keepFiles) return;
-    const info = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
-    if (!info) return;
-    if (!info.isDirectory() || await realpath(folder) !== folder) throw new RunFnError("STOP_FAILED");
-    return folder;
-  };
-  if (state.state === "stopped") {
-    await removeExpiry(id);
-    return retained();
   }
   const expected = lstatSync(allocation, { throwIfNoEntry: false });
   check();
@@ -443,6 +441,7 @@ async function stopInRoot(id: string, keepFiles: boolean, allocation: string, ch
       check();
       checkDirectory(path, expected);
       if (lstatSync(run, { throwIfNoEntry: false })) throw new RunFnError("STOP_FAILED");
+      state.retained = directoryIdentity(await allocation.handle.stat());
       kept = folder;
     } finally { await allocation.handle.close(); }
   };
@@ -451,7 +450,7 @@ async function stopInRoot(id: string, keepFiles: boolean, allocation: string, ch
       check();
       const actual = lstatSync(allocation, { throwIfNoEntry: false });
       const cleanupRefused: Allocation["cleanupRefused"] = verifiedRetention && expected && actual && sameCleanupDirectory(actual, expected)
-        ? [expected.dev, expected.ino, expected.uid, expected.birthtimeMs === expected.ctimeMs ? 0 : expected.birthtimeMs] : true;
+        ? directoryIdentity(actual) : true;
       await writeJson(file, { ...state, cleanupRefused });
       throw directoryChanged("STOP_FAILED");
     }
