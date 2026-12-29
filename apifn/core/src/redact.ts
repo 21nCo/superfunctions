@@ -103,15 +103,12 @@ export interface CredentialRegistry {
 }
 
 export class Registry extends KnownValues implements CredentialRegistry {
-  private readonly names: Set<string>;
+  private readonly names: ReadonlySet<string>;
 
-  constructor(redactHeaders: readonly string[] = [], private readonly short = false) {
+  constructor(redactHeaders: readonly string[] | ReadonlySet<string> = [], private readonly short = false) {
     super();
-    this.names = new Set(redactHeaders.map((name) => name.trim().toLowerCase()));
+    this.names = "has" in redactHeaders ? redactHeaders : new Set(redactHeaders.map((name) => name.trim().toLowerCase()));
   }
-
-  /** @internal A joined run's redactHeaders: added to the names, and every name classified before is classified again. */
-  addNames = (headers: readonly string[]): void => void (headers.forEach((name) => this.names.add(name.trim().toLowerCase())), this.cookieNames.clear(), this.policies.clear());
 
   /** Variables and environments: credential-named values, never a code (one is only an OAuth code in an exchange). */
   collectNamed(values: Record<string, unknown> | undefined): void {

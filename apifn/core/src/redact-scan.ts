@@ -312,11 +312,10 @@ const LITERALS: ReadonlyArray<readonly [string, string]> = [
   ["<?", "?>"],
 ];
 
-/** Quoted attribute values in self-closing or empty elements with a credential local name. */
+/** Attribute values in self-closing or empty elements with a credential local name. */
 export function emptyElementAttributes(text: string, credential: (name: string) => boolean,
   confirmCut?: (name: string, start: number, end: number) => boolean): Array<[number, number, string?]> {
-  const attribute = /[\t\r\n ]+[^\s<>=/'"]+[\t\r\n ]*=[\t\r\n ]*/y;
-  const value = /"([^"]*)"|'([^']*)'|((?:[^\s<>=/'"]|\/(?!>))+)/y;
+  const attribute = /[\t\r\n ]+[^\s<>=/'"]+(?:[\t\r\n ]*=[\t\r\n ]*(?:"([^"]*)"|'([^']*)'|((?:[^\s<>/'"]|\/(?!>))+)|(["'])))?/y;
   const close = /[\t\r\n ]*(\/?>)/y;
   const endTag = /[\t\r\n ]*>/y;
   const ranges: Array<[number, number, string?]> = [];
@@ -334,36 +333,29 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
     const name = text.slice(open + 1, at);
     const local = name.slice(name.lastIndexOf(":") + 1);
     const values: Array<[number, number, string]> = [];
-    let uncertain = false;
-    let marked = false;
-    for (attribute.lastIndex = at; attribute.test(text); attribute.lastIndex = at) {
-      value.lastIndex = attribute.lastIndex;
-      const match = value.exec(text);
-      if (!match) {
-        const quote = text[attribute.lastIndex];
-        // The text pass can leave the start of a quoted value followed by its terminal mark.
-        const markedEnd = (quote === '"' || quote === "'") && text.endsWith(`>${REDACTED}`);
-        marked ||= markedEnd;
-        uncertain = !markedEnd;
-        break;
-      }
-      at = value.lastIndex;
+    let dangling = false;
+    attribute.lastIndex = at;
+    for (let match; (match = attribute.exec(text)); ) {
+      at = attribute.lastIndex;
+      if ((dangling = match[4] !== undefined)) break;
+      const value = match[1] ?? match[2] ?? match[3];
       const end = at - (match[3] === undefined ? 1 : 0);
-      values.push([end - (match[1] ?? match[2] ?? match[3]).length, end, local]);
-      marked ||= match[0].includes(REDACTED);
+      if (value !== undefined) values.push([end - value.length, end, local]);
     }
     close.lastIndex = at;
     const end = close.exec(text);
     if (!end) {
-      if ((uncertain || values.length > 0) && credential(local)) {
+      const boundary = tagEnd(text, dangling ? at - 1 : at);
+      if (boundary !== undefined && boundary >= 0) { open = boundary; continue; }
+      if ((dangling || values.length > 0) && credential(local)) {
+        // The text pass can end a tag at a mark inside its current attribute.
+        const cut = dangling ? /^[^\r\n<>]*[=>]\[REDACTED\]$/.test(text.slice(at))
+          : text.startsWith(REDACTED, at) || (at === text.length && values.at(-1)?.[1] === at && text.endsWith(REDACTED));
         if (confirmCut) {
           for (const range of values) if (confirmCut(local, range[0], range[1])) ranges.push(range);
-        } else if (uncertain || !(marked || text.startsWith(REDACTED, at))) {
-          ranges.push([open + name.length + 1, text.length]);
-          break;
-        }
+        } else if (!cut) ranges.push([open + name.length + 1, boundary === undefined ? text.length : ~boundary]);
       }
-      open = Math.max(open, at - 1);
+      open = (boundary === undefined ? text.length : ~boundary) - 1;
       continue;
     }
     open = close.lastIndex - 1;
@@ -376,7 +368,7 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
   return ranges;
 }
 
-/** The end of the tag whose name ends at j: the index of its > outside quoted values, or -1 at a < outside quotes; undefined while a quote is open. */
+/** The index of > outside quoted values, the complement of the index of < outside quotes, or undefined at end of text. */
 function tagEnd(window: string, j: number): number | undefined {
   let quote = "";
   for (let k = j; k < window.length; k += 1) {
@@ -384,7 +376,7 @@ function tagEnd(window: string, j: number): number | undefined {
     if (quote !== "") quote = c === quote ? "" : quote;
     else if (c === '"' || c === "'") quote = c;
     else if (c === ">") return k;
-    else if (c === "<") return -1;
+    else if (c === "<") return ~k;
   }
   return undefined;
 }

@@ -4,11 +4,11 @@
  * after the inner address's // is masked: a password may hold any delimiter, so a path such as /@scope/name after an
  * inner address counts as sign-in data too. Linear in the text.
  */
-import { Registry, type Capture } from "./redact.js";
+import { Registry, redactUrl, type Capture } from "./redact.js";
 import { REDACTED, isTextKeyword } from "./redact-keys.js";
 import { emptyElementAttributes, urlTokens } from "./redact-scan.js";
 import { memberName, safe, setMember } from "./redact-syntax.js";
-import { MARKERS, View, WITHHELD, applyEdits, mergeSpans, partsOf } from "./redact-text.js";
+import { MARKERS, View, WITHHELD, applyEdits, applySpans, mergeSpans, outsideTagLabels, partsOf } from "./redact-text.js";
 
 /** How a text is read: one reference, a parameter list, or free text that holds addresses. */
 export type Reading = "url" | "list" | "text";
@@ -28,7 +28,7 @@ function region(view: View, start: number, inner = true, queryAt = -1): Region {
   const at = view.text.lastIndexOf("@");
   const text = at < start ? "" : view.text.slice(start, at);
   // An encoded @ can still end the sign-in data after a written ? or #.
-  const encodedAt = queryAt < 0 ? -1 : view.text.lastIndexOf("%40");
+  const encodedAt = at < start && queryAt > start && /^[^:/\\]*:(?!\d+$)[^/\\]*$/.test(view.text.slice(start, queryAt)) ? view.text.lastIndexOf("%40") : -1;
   const endOfSignIn = Math.max(at, encodedAt >= queryAt ? encodedAt : -1);
   // A name the engine cut at its : or @ (name[REDACTED]) has no @ left: it ends where the text does.
   const cut = at < start && /^[^\\/?#]+\[REDACTED\]$/.test(view.text.slice(start));
@@ -90,8 +90,8 @@ export function maskNested(text: string, signs: number, reading: Reading = "text
 const xmlRanges = (text: string, names: ReadonlySet<string>, confirmCut?: Parameters<typeof emptyElementAttributes>[2]) =>
   text.includes("<") ? emptyElementAttributes(text, (name) => isTextKeyword(name, names), confirmCut) : [];
 
-export function captureXml(text: string, names: ReadonlySet<string>, capture: Capture, ranges = xmlRanges(text, names)): void {
-  for (const [start, end, name] of ranges) {
+export function captureXml(text: string, names: ReadonlySet<string>, capture: Capture): void {
+  for (const [start, end, name] of xmlRanges(text, names)) {
     if (name === undefined) capture.unparsed();
     else if (end - start >= 4) capture.found(name, [text.slice(start, end)], "nested");
   }
@@ -100,44 +100,40 @@ export function captureXml(text: string, names: ReadonlySet<string>, capture: Ca
 /** Short values are kept as evidence for marking attributes whose tag boundary moved. */
 export function xmlEvidence(texts: readonly string[], names: ReadonlySet<string>) {
   if (!texts.some((text) => text.includes("<"))) return undefined;
-  const keys = new Set<string>();
-  const registry = new Registry([...names]);
+  const [keys, registry] = [new Set<string>(), new Registry(names)];
   const { capture } = registry.collecting();
+  let unfinished = false;
   for (const text of texts) for (const [start, end, name] of xmlRanges(text, names)) {
-    if (name === undefined) capture.unparsed();
+    if (name === undefined) unfinished = true;
     else {
-      keys.add(`${name}\0${text.slice(start, end)}`);
-      captureXml(text, names, capture, [[start, end, name]]);
+      const value = text.slice(start, end);
+      keys.add(`${name}\0${value}`);
+      if (end - start >= 4) capture.found(name, [value], "nested");
     }
   }
-  return { keys, registry };
+  return { keys, registry, unfinished };
 }
 
-/** Add attribute and echo marks after the text and address passes have finished. */
-export function maskRendered(text: string, signs: number, names: ReadonlySet<string>, reading: Reading = "text", xml?: ReturnType<typeof xmlEvidence>): string {
+export function maskRendered(text: string, signs: number, names: ReadonlySet<string>, reading: Reading = "text", xml?: ReturnType<typeof xmlEvidence>, leaf = false): string {
   const out = maskNested(text, signs, reading);
-  if (xml?.registry.incomplete) return WITHHELD;
+  if (xml?.registry.incomplete || (xml?.unfinished && (!leaf || xmlRanges(out, names).some(([, , name]) => name === undefined)))) return WITHHELD;
   const ranges = xmlRanges(out, names, (name, start, end) => xml?.keys.has(`${name}\0${out.slice(start, end)}`) ?? false);
   const masked = applyEdits(out, ranges.filter(([start, end]) => !MARKERS.includes(out.slice(start, end)))
     .map(([start, end]) => [start, end, REDACTED]));
-  return xml?.registry.scrub(masked) ?? masked;
+  const echoes = xml?.registry.spans(masked);
+  return echoes?.length ? applySpans(masked, outsideTagLabels(masked, echoes)) : masked;
 }
 
 function maskAddressKeys(holder: Record<string, unknown>): void {
   const keys = Object.keys(holder);
-  const changed = new Map<string, string>();
-  for (const key of keys) {
-    const name = maskNested(key, 0);
-    if (name !== key) changed.set(key, name);
-  }
-  if (changed.size === 0) return;
-  const reserved = new Set(keys);
-  const used = { names: new Set<string>(), n: 1 };
+  if (!keys.some((key) => /[@%]|\[REDACTED\]$/.test(key))) return;
+  const [reserved, used] = [new Set(keys), { names: new Set<string>(), n: 1 }];
   const entries = keys.map((key) => {
-    const masked = changed.get(key);
-    const name = masked === undefined ? key : memberName(key, (text) => text === key ? masked : text, reserved, used);
-    return [name, holder[key]] as const;
+    let masked = maskNested(key, 0);
+    if (masked === key && /^(?:https?|wss?|ftp):[^\\/?#]*@/i.test(key)) masked = redactUrl(key);
+    return [memberName(key, (text) => text === key ? masked : text, reserved, used), holder[key]] as const;
   });
+  if (used.names.size === 0) return;
   for (const key of keys) delete holder[key];
   for (const [key, value] of entries) setMember(holder, key, value);
 }
@@ -164,7 +160,7 @@ export function maskNestedValue(value: unknown, texts: string[], names: Readonly
   const leaves = [...leavesOf(root, objects)];
   const lost = texts.reduce((n, text) => n + signsIn(text), 0) > leaves.reduce((n, [text]) => n + signsIn(text), 0);
   const xml = xmlEvidence(texts, names);
-  for (const [text, replace] of leaves) replace(maskRendered(text, lost ? Infinity : 0, names, "text", xml));
+  for (const [text, replace] of leaves) replace(maskRendered(text, lost ? Infinity : 0, names, "text", xml, true));
   for (const holder of objects) maskAddressKeys(holder);
   return root[0];
 }
