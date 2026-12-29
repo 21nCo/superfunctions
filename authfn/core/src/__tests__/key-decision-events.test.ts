@@ -219,12 +219,16 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
     }
     await ask(key.secret, 'test:operation', undefined, 'test:operation');
     for (const id of [key.secret, rootSecret]) await ask(key.secret, undefined, undefined, id);
+    // Without a letter or digit there is nothing but the text itself to compare.
+    for (const id of [':::', 'req_:::', 'REQ_:::']) await ask(key.secret, ':::', undefined, id);
+    const sent = [operationKey, `req_${operationKey}`, operationKey.toUpperCase(), ':::', 'req_:::', 'REQ_:::'].map(hashOf);
+    for (const { correlation } of events) expect(sent).not.toContain(correlation.requestId);
     const text = JSON.stringify(events);
     for (const hidden of [operationKey, operationKey.replaceAll('-', ''), 'test:operation', key.secret, rootSecret]) {
       expect(text).not.toContain(hidden);
       expect(text).not.toContain(hashSecret(hidden).slice(0, 32));
     }
-    expect(events).toHaveLength(10);
+    expect(events).toHaveLength(13);
     expectValid(events);
   });
 

@@ -23,7 +23,7 @@ const REFUSALS = {
 
 /**
  * The answer of one `verifyApiKey` call as LogFn's key-decision event, version 1. It names no owner, tenant or root
- * key, and holds no secret, hash, operation key or reservation.
+ * key, and holds no secret, hash of a key, operation key or reservation.
  */
 export interface ApiKeyDecisionEvent {
   version: '1';
@@ -97,9 +97,11 @@ export function describeApiKeyDecision(
  * be guessed from its hash.
  */
 function correlationId(requestId: string, presented: readonly unknown[]): string {
-  const letters = (text: string) => text.toLowerCase().replace(/^req_/, '').replace(/[^0-9a-z]/g, '');
+  const bare = (text: string) => text.toLowerCase().replace(/^req_/, '');
+  const letters = (text: string) => bare(text).replace(/[^0-9a-z]/g, '');
   const id = letters(requestId);
-  const repeats = presented.some((text) => typeof text === 'string' && (text === requestId || (id !== '' && letters(text) === id)));
+  const repeats = presented.some((text) => typeof text === 'string'
+    && (bare(text) === bare(requestId) || (id !== '' && letters(text) === id)));
   return repeats
     ? createRequestId()
     : `req_${createHash('sha256').update(`authfn:request-id:${requestId}`).digest('hex').slice(0, 32)}`;
