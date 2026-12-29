@@ -61,8 +61,8 @@ type NodeKind = keyof typeof createNode;
 /** A primitive, a reference to the object numbered `r`, or one to the long text numbered `s`. */
 export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
 type PropKey = string | number;
-type ShrinkIndexOp = ["P", number, number, TransportValue] | ["D", number, number];
-export type PendingArrayShrinks = Map<number, ShrinkIndexOp[]>;
+type StagedIndexOp = ["P", number, number, TransportValue] | ["D", number, number];
+export type PendingArrayEdits = Map<number, StagedIndexOp[]>;
 type ArrayShrinkRevisions = ReadonlyMap<unknown[], symbol>;
 
 // Replaying a shortening can move a concurrent append into the original index range.
@@ -79,8 +79,9 @@ export type TransportOp =
   | ["x", number, PropKey]
   /** Sets an array's length, or only grows it to at least that length. */
   | ["l" | "g", number, number]
-  /** Stages indexed changes for a shortening, then removes the range [new length, original length). */
-  | ShrinkIndexOp
+  /** Stages indexed changes until the closing index or length operation. */
+  | StagedIndexOp
+  /** Removes the range [new length, original length) along with its staged index edits. */
   | ["S", number, number, number]
   /** Sets a URL's address or a date's time. */
   | ["u", number, TransportValue]
@@ -733,7 +734,7 @@ function setLength(target: unknown[], length: unknown, fixedEnds: FixedEnds): bo
 
 /** Plans the entire shortening before touching the live array. Own descriptors preserve holes and avoid getters. */
 function shrinkArray(
-  target: unknown[], to: number, from: number, edits: ShrinkIndexOp[],
+  target: unknown[], to: number, from: number, edits: StagedIndexOp[],
   resolve: (value: TransportValue) => unknown, fixedEnds: FixedEnds, sourceRevision: symbol | undefined,
 ): boolean {
   if (to >= from) throw notValid();
@@ -837,20 +838,42 @@ const isIndexedArrayEdit = (op: TransportOp) =>
   || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
 
 /**
- * Builds or updates `objects` in place. Pass the same `objects`, `texts` and `shrinks` across edit frames.
+ * Builds or updates `objects` in place. Pass the same `objects`, `texts` and `pendingArrays` across edit frames.
  * Pass the input graph's `arrayShrinkRevisions` to refuse stale indexed edits after a shortening.
- * A shortening and its indexed edits apply together at the closing operation.
+ * Indexed edits apply together at the closing operation, even when they span frames.
  * An operation that a target refuses is counted and passed to `onRefused`, and the rest still
  * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
  * target, refers to something that never arrived, creates an object twice or adds to a text already used, throws.
  */
 export function applyTransportOps(
   objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
-  shrinks: PendingArrayShrinks = new Map(), arrayShrinkRevisions?: ArrayShrinkRevisions,
+  pendingArrays: PendingArrayEdits = new Map(), arrayShrinkRevisions?: ArrayShrinkRevisions,
 ): number {
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
   const fixedEnds: FixedEnds = new Map();
   let refused = 0;
+  const refuse = (target: object, op: TransportOp) => {
+    refused += 1;
+    onRefused?.(target, op);
+  };
+  const apply = (target: object, op: TransportOp) => {
+    let applied = true;
+    if (arrayShrinkRevisions && Array.isArray(target) && isIndexedArrayEdit(op)
+      && lastArrayShrink.get(target) !== arrayShrinkRevisions.get(target)) {
+      // An indexed write or delete could now address an append moved by the earlier shortening.
+      if (op[0] === "p") resolve(op[3]);
+      applied = false;
+    } else if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
+    else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
+    else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
+      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2], fixedEnds);
+    } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
+    else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
+    else if (types.isMap(target)) applyToMap(target, op, resolve);
+    else if (types.isSet(target)) applyToSet(target, op, resolve);
+    else throw notValid();
+    if (!applied) refuse(target, op);
+  };
   for (const given of ops) {
     const op = readOp(given);
     if (op[0] === "n") {
@@ -866,36 +889,27 @@ export function applyTransportOps(
       continue;
     }
     const target = readSlot(objects, op[1]);
-    let applied = true;
     if (op[0] === "P" || op[0] === "D") {
       if (!Array.isArray(target)) throw notValid();
-      const pending = shrinks.get(op[1]);
+      const pending = pendingArrays.get(op[1]);
       if (pending) pending.push(op);
-      else shrinks.set(op[1], [op]);
+      else pendingArrays.set(op[1], [op]);
       continue;
     }
-    if (op[0] === "S" && Array.isArray(target)) {
-      const edits = shrinks.get(op[1]) ?? [];
-      shrinks.delete(op[1]);
-      applied = shrinkArray(target, op[2], op[3], edits, resolve, fixedEnds, arrayShrinkRevisions?.get(target));
-    } else if (arrayShrinkRevisions && Array.isArray(target) && isIndexedArrayEdit(op)
-      && lastArrayShrink.get(target) !== arrayShrinkRevisions.get(target)) {
-      // An indexed write or delete could now address an append moved by the earlier shortening.
-      if (op[0] === "p") resolve(op[3]);
-      applied = false;
-    } else if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
-    else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
-    else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
-      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2], fixedEnds);
-    } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
-    else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
-    else if (types.isMap(target)) applyToMap(target, op, resolve);
-    else if (types.isSet(target)) applyToSet(target, op, resolve);
-    else throw notValid();
-    if (!applied) {
-      refused += 1;
-      onRefused?.(target, op);
+    if (Array.isArray(target) && isIndexedArrayEdit(op)) {
+      const edits = pendingArrays.get(op[1]);
+      pendingArrays.delete(op[1]);
+      if (op[0] === "S") {
+        if (!shrinkArray(target, op[2], op[3], edits ?? [], resolve, fixedEnds, arrayShrinkRevisions?.get(target))) {
+          refuse(target, op);
+        }
+        continue;
+      }
+      if (edits) for (const edit of edits) {
+        apply(target, edit[0] === "P" ? ["p", edit[1], edit[2], edit[3]] : ["x", edit[1], edit[2]]);
+      }
     }
+    apply(target, op);
   }
   return refused;
 }
@@ -1006,8 +1020,7 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
         emit((encode) => {
           if (!fitsPropertyName(key)) return undefined;
           if (newlyHidden || replacedWithAccessor) return undefined;
-          const part = encode(value);
-          return shrinking && typeof key === "number" ? ["P", id, key, part] : ["p", id, key, part];
+          return ["p", id, key, encode(value)];
         });
       }
     });
@@ -1017,14 +1030,14 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
       emit((encode) => {
         if (!fitsPropertyName(key)) return undefined;
         if (readOwn(node, key)) return ["p", id, key, encode(UNREADABLE)];
-        return shrinking && typeof key === "number" ? ["D", id, key] : ["x", id, key];
+        return ["x", id, key];
       });
     });
     if (oldLength !== undefined && length !== undefined && oldLength !== length) {
       emit(() => shrinking ? ["S", id, length, oldLength] : ["g", id, length]);
-      // An accessor conceals the slot's value. Other changes within the surviving prefix can be
-      // moves that depend on this slot too. Appends and tail removals alone can still replay.
-      return hiddenValueChanged || (replacedIndexWithAccessor && survivingIndexChanged);
+      // A shortening can move a tail value into the accessor's slot even if no other index changed.
+      // A growth that leaves all other surviving indices alone can still append its new entries.
+      return hiddenValueChanged || (replacedIndexWithAccessor && (shrinking || survivingIndexChanged));
     }
   } else if (before.entries && now.entries) {
     const base = before.entries;
@@ -1185,6 +1198,18 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
       markReferences(op);
       return true;
     });
+    // Keep indexed edits together across frames. The last index or length operation closes the
+    // group, so a concurrent shortening can invalidate the entire group before any write runs.
+    const closingArrays = new Set<number>();
+    for (let index = supported.length - 1; index >= 0; index--) {
+      const op = supported[index];
+      const id = op[1];
+      if (kinds[id] !== "array" || !isIndexedArrayEdit(op)) continue;
+      if (closingArrays.has(id)) {
+        if (op[0] === "p" && typeof op[2] === "number") supported[index] = ["P", id, op[2], op[3]];
+        if (op[0] === "x" && typeof op[2] === "number") supported[index] = ["D", id, op[2]];
+      } else closingArrays.add(id);
+    }
     // Only send new nodes and text pieces reached by a supported change.
     const properties: TransportOp[] = [];
     eachSetMember.call(usedObjects, (id: number) => {

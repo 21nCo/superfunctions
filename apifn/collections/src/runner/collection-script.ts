@@ -22,7 +22,7 @@ import {
   type TestWorkerInput,
   type TestWorkerResult,
 } from "./script-worker-protocol.js";
-import type { PendingArrayShrinks, TransportOp } from "./response-transport.js";
+import type { PendingArrayEdits, TransportOp } from "./response-transport.js";
 import { getScriptWorkerUrl } from "./script-worker-url.js";
 
 /** Node fires a timer with a longer delay after 1 ms. */
@@ -385,15 +385,15 @@ export async function executeCollectionTestScript(
     let responseRefused = 0;
     for (const chunks of [envChunks, editChunks]) {
       const texts: string[][] = [];
-      const shrinks: PendingArrayShrinks = new Map();
+      const pendingArrays: PendingArrayEdits = new Map();
       for (const ops of chunks) {
         applyTransportOps(live, ops, texts, (target) => {
           if (target === env) envRefused++;
           else responseRefused++;
-        }, shrinks, arrayShrinkRevisions);
+        }, pendingArrays, arrayShrinkRevisions);
         await new Promise<void>((next) => { setImmediate(next); });
       }
-      if (shrinks.size) throw new TypeError("Incomplete array shortening in script edits");
+      if (pendingArrays.size) throw new TypeError("Incomplete array changes in script edits");
     }
     for (const chunk of assertionChunks) assertionResults.push(...chunk);
     for (const [target, refused] of [["environment", envRefused], ["response", responseRefused]] as const) {

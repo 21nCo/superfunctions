@@ -1,4 +1,4 @@
-import { applyTransportOps, encodeGraph, snapshotGraph, type PendingArrayShrinks } from "../src/runner/response-transport.js";
+import { applyTransportOps, chunkOps, encodeGraph, snapshotGraph, type PendingArrayEdits } from "../src/runner/response-transport.js";
 
 it.each([
   ["without an append", [], [1, 2]],
@@ -57,11 +57,14 @@ it.each(["shortening", "growth"] as const)("skips descriptor edits and still rep
   const collect = snapshotGraph([worker]);
   const get = vi.fn(() => 200);
   Object.defineProperty(worker, 0, { enumerable: false });
-  Object.defineProperty(worker, 1, { get });
   if (resize === "shortening") {
+    Object.defineProperty(worker, 1, { enumerable: false });
     worker.length = 2;
     live.push(6);
-  } else worker.push(5);
+  } else {
+    Object.defineProperty(worker, 1, { get });
+    worker.push(5);
+  }
 
   const { edits, skipped } = collect();
   expect(skipped).toBe(2);
@@ -96,6 +99,58 @@ it.each([
   expect(applyTransportOps([live], edits)).toBe(0);
   expect(live).toStrictEqual([1, 2, 3, 4]);
   expect(get).not.toHaveBeenCalled();
+});
+
+it.each([{ entries: [1, 2] }, { entries: [1, 2, 3, 4] }])("keeps $entries when a getter conceals its only moved index", ({ entries }) => {
+  const worker = [...entries];
+  const live = [...entries];
+  const collect = snapshotGraph([worker]);
+  const movedIndex = worker.length - 2;
+  worker.splice(movedIndex, 1);
+  const moved = worker[movedIndex];
+  const get = vi.fn(() => moved);
+  Object.defineProperty(worker, movedIndex, { get });
+
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(2);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(live).toStrictEqual(entries);
+  expect(get).not.toHaveBeenCalled();
+});
+
+it.each(["grow", "reorder"] as const)("refuses a %s interrupted by a shortening between edit frames", async (operation) => {
+  const original = Array.from({ length: 6000 }, (_, index) => index + 1);
+  const live = [...original];
+  const first = await captureArray(live);
+  const second = await captureArray(live);
+  if (operation === "grow") first.worker.unshift(0);
+  else first.worker.reverse();
+  second.worker.pop();
+
+  const { edits, skipped } = first.collect();
+  const frames = [...chunkOps(edits)];
+  expect(skipped).toBe(0);
+  expect(frames.length).toBeGreaterThan(1);
+
+  const pending: PendingArrayEdits = new Map();
+  const refused = vi.fn();
+  const apply = (frame: typeof edits) => applyTransportOps(first.graph.live, frame, [], refused, pending,
+    first.graph.arrayShrinkRevisions);
+  expect(apply(frames[0])).toBe(0);
+  expect(live).toStrictEqual(original);
+
+  expect(applyTransportOps(second.graph.live, second.collect().edits, [], undefined, undefined,
+    second.graph.arrayShrinkRevisions)).toBe(0);
+  const count = frames.slice(1).reduce((total, frame) => total + apply(frame), 0);
+  expect(count).toBe(edits.length);
+  expect(refused).toHaveBeenCalledTimes(count);
+  expect(pending.size).toBe(0);
+  expect(live).toStrictEqual(original.slice(0, -1));
+
+  const uninterrupted = [...original];
+  for (const frame of frames) expect(applyTransportOps([uninterrupted], frame, [], undefined, pending)).toBe(0);
+  expect(pending.size).toBe(0);
+  expect(uninterrupted).toStrictEqual(first.worker);
 });
 
 it.each(["write", "delete", "resize"] as const)("refuses a stale indexed %s after shortening relocates an append", async (edit) => {
@@ -140,7 +195,7 @@ it.each([
   expect(live).toStrictEqual(expected);
 
   const refused = vi.fn();
-  const shrinks: PendingArrayShrinks = new Map();
+  const shrinks: PendingArrayEdits = new Map();
   let count = 0;
   for (const op of second.collect().edits) {
     count += applyTransportOps(second.graph.live, [op], [], refused, shrinks, second.graph.arrayShrinkRevisions);
@@ -192,7 +247,7 @@ it.each([
   expect(edits.length).toBeGreaterThan(2);
 
   const objects = [live, liveProps];
-  const shrinks: PendingArrayShrinks = new Map();
+  const shrinks: PendingArrayEdits = new Map();
   const refused = vi.fn();
   let count = 0;
   // A frame boundary can appear between any two operations.
@@ -214,7 +269,7 @@ it("applies the moved indices and preserves appends when the shortened array acc
   const { edits, skipped } = collect();
   expect(skipped).toBe(0);
   const objects = [live];
-  const shrinks: PendingArrayShrinks = new Map();
+  const shrinks: PendingArrayEdits = new Map();
   expect(applyTransportOps(objects, edits.slice(0, 1), [], undefined, shrinks)).toBe(0);
   expect(live).toStrictEqual([1, 2, 3, 4]);
   live.push(5);
