@@ -87,7 +87,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 
-  test(`${framework} ScrollArea keeps a usable native bar with incomplete or CSS-hidden replacements`, async ({ page }) => {
+  test(`${framework} ScrollArea keeps a usable native bar with incomplete or CSS-hidden replacements`, async ({ page, browserName, headless }) => {
     const { viewport } = await mountStyled(page, framework);
     // These headless fixtures use the same markers the styled wrappers supply in the workbench.
     await page.locator('[data-part]').evaluateAll((parts) => {
@@ -96,19 +96,31 @@ for (const framework of ADAPTER_FRAMEWORKS) {
         part.setAttribute('data-uifn-part', part.getAttribute('data-part')!);
       }
     });
-    await page.addStyleTag({ content: COMPONENT_STYLES });
-    await expect(viewport).toHaveCSS('scrollbar-width', 'none');
+    const root = page.locator('[data-part="root"]');
+    const vertical = page.locator('[data-part="scrollbar"][data-orientation="vertical"]');
+    const fallback = 'data-uifn-native-scrollbars';
+    // Playwright's headless Firefox forces scrollbar-width: none with an agent stylesheet.
+    // Mirror the author declarations so the same selectors and cascade can still be checked.
+    const width = browserName === 'firefox' && headless ? '--test-scrollbar-width' : 'scrollbar-width';
+    const styles = width === 'scrollbar-width' ? COMPONENT_STYLES
+      : COMPONENT_STYLES.replace(/\bscrollbar-width\s*:\s*([^;{}]+)/g, '$&; --test-scrollbar-width: $1');
+    await page.addStyleTag({ content: styles });
+    await expect(viewport).toHaveCSS(width, 'none');
+    await expect(root).not.toHaveAttribute(fallback, '');
 
     const css = await page.addStyleTag({ content: '[data-part="thumb"][data-orientation="horizontal"] { display: none; }' });
-    await expect(viewport).toHaveCSS('scrollbar-width', 'thin');
-    await expect(page.locator('[data-part="scrollbar"][data-orientation="vertical"]')).toHaveCSS('pointer-events', 'none');
+    await expect(root).toHaveAttribute(fallback, '');
+    await expect(viewport).toHaveCSS(width, 'thin');
+    await expect(vertical).toHaveCSS('pointer-events', 'none');
     await css.evaluate((node) => node.remove());
-    await expect(viewport).toHaveCSS('scrollbar-width', 'none');
+    await expect(root).not.toHaveAttribute(fallback, '');
+    await expect(viewport).toHaveCSS(width, 'none');
 
     await page.addStyleTag({ content: '[data-part="content"] { width: 100%; }' });
     await page.locator('[data-part="thumb"][data-orientation="vertical"]').evaluate((node) => node.remove());
-    await expect(viewport).toHaveCSS('scrollbar-width', 'thin');
-    await expect(page.locator('[data-part="scrollbar"][data-orientation="vertical"]')).toHaveCSS('pointer-events', 'none');
+    await expect(root).toHaveAttribute(fallback, '');
+    await expect(viewport).toHaveCSS(width, 'thin');
+    await expect(vertical).toHaveCSS('pointer-events', 'none');
     await unmountAdapterScenario(page);
   });
 }
