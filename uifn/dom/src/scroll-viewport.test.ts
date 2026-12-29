@@ -41,6 +41,7 @@ function mount(
   const root = {
     ...element(), children: [viewport], getRootNode: () => ({}),
     hasAttribute: () => false, removeAttribute: vi.fn(), toggleAttribute: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
   };
   const bar = {};
   const resize = new Map<unknown, () => void>();
@@ -90,7 +91,7 @@ function mount(
     add: (binding: { destroy(): void }) => bindings.push(binding),
   } as never);
   return {
-    controller, viewport, child, bar, resize, listeners, frames, timers, bindings,
+    controller, viewport, root, child, bar, resize, listeners, frames, timers, bindings,
     paint: () => flush(frames),
     wait: () => flush(timers),
     mutate: (type: 'childList' | 'attributes', addedNodes: unknown[] = [], removedNodes: unknown[] = []) => {
@@ -253,11 +254,13 @@ describe('scroll viewport binding', () => {
   });
 
   it('releases everything on destroy', () => {
-    const { controller, viewport, bindings, resize, listeners, frames, timers, scroll, mutate, press } = mount();
+    const { controller, viewport, root, bindings, resize, listeners, frames, timers, scroll, mutate, press } = mount();
     scroll({ scrollTop: 50 });
     mutate('attributes');
     bindings[0]!.destroy();
     expect([resize.size, listeners.size, frames.size, timers.size]).toEqual([0, 0, 0, 0]);
+    expect(root.addEventListener.mock.calls.map(([type]) => type)).toEqual(['transitionend', 'animationend']);
+    expect(root.removeEventListener.mock.calls).toEqual(root.addEventListener.mock.calls);
     controller.actions.dragVerticalThumb(100);
     expect(viewport.scrollTo).not.toHaveBeenCalled();
     expect(press('ArrowDown')).toBe(0);
