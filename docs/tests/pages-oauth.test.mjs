@@ -24,7 +24,8 @@ test("the authentication section resolves all eight package pages and their link
   const content = await buildDocsContent(contentDirectory);
   const index = content[section + "/index.md"];
   assert.ok(index, "section index is present");
-  assert.ok(index.includes("https://authfn.com/docs"), "section points to AuthFn's docs");
+  const indexLinks = [...index.matchAll(/\]\(([^)\s]+)\)/g)];
+  assert.ok(indexLinks.some(([, href]) => href === "https://authfn.com/docs"), "section points to AuthFn's docs");
   assert.deepEqual(JSON.parse(content[section + "/meta.json"]).pages, ["index", ...packages]);
 
   const map = content["packages/index.md"];
