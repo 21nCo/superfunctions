@@ -12,6 +12,7 @@ import {
 } from './entitlement-source.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
+import { hasUsedTrial, preserveStoredTrial, recordVerifiedTrial, trialCheckoutMatchesBinding } from './trial-history.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
 import { assertLegacyQuotaResource, assertLimitRefills, catalogRefills, countInPeriod, limitRefill, samePeriod } from './usage-period.js';
@@ -312,6 +313,7 @@ type ApplyVerificationStateInput = {
   plan: ReturnType<typeof requirePlan>;
   price: BillFnPriceDefinition;
   checkoutSession?: BillFnCheckoutSession;
+  verifiedTrialCheckout?: boolean;
   subscription?: BillFnSubscription;
   state: VerifiedBillingState;
   occurredAt?: string;
@@ -1502,7 +1504,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const hasCatalogTrial = managesCatalogTrials &&
         price.kind === 'subscription' &&
         typeof price.trialDays === 'number' && Number.isSafeInteger(price.trialDays) && price.trialDays > 0;
-      const applyTrial = hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
+      const applyTrial = hasCatalogTrial && !(await hasUsedTrial(deps, trialStorage, billingAccount.id, family));
       const checkoutSessionId = deps.generateId('chk');
       const timestamp = toIsoString(deps.now());
       const metadata = withRegionMetadata(input.metadata, regionId);
@@ -1608,6 +1610,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         plan,
         price,
         checkoutSession,
+        verifiedTrialCheckout: true,
         state: verification,
         liveStateObservedAt: verificationObservedAt
       });
@@ -3870,37 +3873,6 @@ async function updateCheckoutSession(
   });
 }
 
-async function hasUsedTrial(deps: ServiceDeps, billingAccountId: string, family: string): Promise<boolean> {
-  const accountFilter = { field: 'billingAccountId', operator: 'eq' as const, value: billingAccountId };
-  const subscriptions = (await deps.db.findMany<BillFnSubscription>({
-    model: TABLES.subscriptions,
-    where: [accountFilter],
-    namespace: deps.namespace
-  })).filter((subscription) => !isImportPending(subscription));
-  if (subscriptions.length === 0) return false;
-
-  if (subscriptions.some((subscription) =>
-    (subscription.status === 'trialing' || subscription.trialEnd) &&
-    (resolvePlan(deps.catalog, subscription.planKey)?.family ?? subscription.planKey) === family
-  )) {
-    return true;
-  }
-
-  const completedCheckouts = await deps.db.findMany<BillFnCheckoutSession>({
-    model: TABLES.checkoutSessions,
-    where: [accountFilter, { field: 'status', operator: 'eq', value: 'succeeded' }],
-    namespace: deps.namespace
-  });
-  for (const checkout of completedCheckouts) {
-    if (!subscriptions.some((subscription) => checkoutMatchesSubscription(checkout, subscription))) continue;
-    const offer = await findBillingEvent(deps.db, deps.namespace, `trial_offer_${checkout.checkoutSessionId}`);
-    if (offer?.type === 'checkout.trial_offered' && offer.billingAccountId === billingAccountId && offer.payload.family === family) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function checkoutMatchesSubscription(checkout: BillFnCheckoutSession, subscription: BillFnSubscription): boolean {
   if (checkout.provider !== subscription.provider) return false;
   if (checkout.providerSubscriptionId) return checkout.providerSubscriptionId === subscription.providerSubscriptionId;
@@ -3958,7 +3930,7 @@ async function writeCheckoutSessionState(
   throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Unable to write the checkout session after multiple retries' });
 }
 
-async function getCheckoutSession(deps: ServiceDeps, checkoutSessionId: string) {
+async function getCheckoutSession(deps: Pick<ServiceDeps, 'db' | 'namespace'>, checkoutSessionId: string) {
   return deps.db.findOne<BillFnCheckoutSession>({
     model: TABLES.checkoutSessions,
     where: [{ field: 'checkoutSessionId', operator: 'eq', value: checkoutSessionId }],
@@ -4205,7 +4177,7 @@ async function ownsProviderReference(deps: ServiceDeps, provider: BillingProvide
 }
 
 async function findCheckoutSessionByProviderRef(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
   provider: BillingProviderName,
   providerSubscriptionId?: string,
   providerChargeId?: string,
@@ -4587,6 +4559,10 @@ async function applyVerificationState(
 ): Promise<ProjectionResult | null> {
   if (!input.price && input.chargeUnconfirmed) return null;
   const observing = !input.price && !reducesAccess(input.state);
+  const providerName = input.price?.provider ?? input.subscription!.provider;
+  const checkout = input.checkoutSession && trialCheckoutMatchesBinding(
+    input.checkoutSession, input.billingAccount.id, providerName, input.state.providerSubscriptionId
+  ) ? input.checkoutSession : undefined;
   let baseSubscription =
     input.subscription ??
     (input.price
@@ -4595,7 +4571,7 @@ async function applyVerificationState(
           input.price.provider,
           input.state.providerSubscriptionId,
           input.state.providerChargeId,
-          input.checkoutSession?.checkoutSessionId
+          checkout?.checkoutSessionId
         )
       : null);
   let subscription: BillFnSubscription | null = null;
@@ -4655,6 +4631,16 @@ async function applyVerificationState(
       });
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
+    if (baseSubscription && !isImportPending(baseSubscription)) {
+      const previous = baseSubscription;
+      await unlessStateMustLand(input, async () => {
+        if (order === 'apply' && (input.state.subscriptionStatus !== previous.status ||
+            (input.plan && input.plan.planKey !== previous.planKey))) {
+          await preserveStoredTrial(deps, trialStorage, previous);
+        }
+        await observeTrial(deps, input, previous);
+      });
+    }
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
@@ -4692,7 +4678,7 @@ async function applyVerificationState(
     const writeTime = deps.now();
     timestamp = nextSubscriptionUpdatedAt(writeTime, baseSubscription?.updatedAt);
     if (baseSubscription && liveStateSuperseded) {
-      const linked = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
+      const linked = input.price ? linkLiveReadReferences(baseSubscription, { ...input, checkoutSession: checkout }, timestamp) : null;
       if (!linked) {
         subscription = baseSubscription;
         break;
@@ -4780,7 +4766,7 @@ async function applyVerificationState(
       priceId,
       provider,
       providerSubscriptionId: (input.price && input.state.providerSubscriptionId) ?? baseSubscription?.providerSubscriptionId,
-      providerCheckoutId: input.checkoutSession?.providerCheckoutId ?? baseSubscription?.providerCheckoutId,
+      providerCheckoutId: checkout?.providerCheckoutId ?? baseSubscription?.providerCheckoutId,
       providerChargeId,
       status: input.state.subscriptionStatus,
       currentPeriodStart: input.state.currentPeriodStart ?? baseSubscription?.currentPeriodStart,
@@ -4847,7 +4833,7 @@ async function applyVerificationState(
         provider,
         input.state.providerSubscriptionId,
         input.state.providerChargeId,
-        input.checkoutSession?.checkoutSessionId
+        checkout?.checkoutSessionId
       );
       if (!duplicate) {
         throw error;
@@ -4871,9 +4857,14 @@ async function applyVerificationState(
     recordLifecycle = (recordLifecycle && settled.ownState) || settled.acceptedHere;
   }
 
+  if (!baseSubscription || isImportPending(baseSubscription)) {
+    const accepted = subscription;
+    await unlessStateMustLand(input, () => observeTrial(deps, input, accepted));
+  }
+
   let checkoutSession = input.checkoutSession;
-  if (input.checkoutSession) {
-    checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, input.state, subscription, timestamp);
+  if (checkout) {
+    checkoutSession = await writeCheckoutSessionState(deps, checkout, input.state, subscription, timestamp);
   }
 
   const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
@@ -4912,6 +4903,17 @@ async function applyVerificationState(
     entitlements,
     providerStateRaced
   };
+}
+
+function observeTrial(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription: BillFnSubscription) {
+  return recordVerifiedTrial(deps, trialStorage, {
+    billingAccountId: input.billingAccount.id,
+    provider: input.price?.provider ?? subscription.provider,
+    subscription,
+    state: input.state,
+    checkoutSession: input.checkoutSession,
+    verifiedTrialCheckout: input.verifiedTrialCheckout
+  });
 }
 
 type SubscriptionIdentity = Pick<BillFnSubscription, 'id' | 'billingAccountId' | 'createdAt'>;
@@ -5590,7 +5592,7 @@ function findBillingEvent(db: Adapter, namespace: string, id: string) {
   });
 }
 
-async function recordBillingEvent(deps: ServiceDeps, event: BillFnBillingEvent) {
+async function recordBillingEvent(deps: Pick<ServiceDeps, 'db' | 'namespace'>, event: BillFnBillingEvent) {
   try {
     await deps.db.create({
       model: TABLES.billingEvents,
@@ -7556,6 +7558,15 @@ async function applyParsedWebhookEvent(
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return applied;
   }
+  const verifiedTrialCheckout = event.checkoutReferenceSource === 'provider' &&
+    event.checkoutReferenceId === projection.checkoutSession?.providerCheckoutId;
+  if (subscription && event.signatureVerified && (order === 'skip' || (retired && !accessReduced))) {
+    await recordVerifiedTrial(deps, trialStorage, {
+      billingAccountId: billingAccount.id, provider: providerName, subscription, state,
+      checkoutSession: projection.checkoutSession ?? undefined,
+      verifiedTrialCheckout
+    });
+  }
   if (subscription && order === 'skip') {
     // An earlier delivery of an access-reducing notice may have saved its state before the snapshot write failed.
     if (accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
@@ -7579,6 +7590,7 @@ async function applyParsedWebhookEvent(
     billingAccount: projection.billingAccount,
     ...(eventPrice ?? selection),
     checkoutSession: projection.checkoutSession ?? undefined,
+    verifiedTrialCheckout,
     subscription: projection.subscription ?? undefined,
     state: event.billingState,
     requiredReference: subscription ? requiredReference : undefined,
@@ -8686,9 +8698,9 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
 }
 
 function checkoutReferenceMatchesSession(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'catalog'>,
   provider: BillingProviderName,
-  event: ParsedProviderEvent,
+  event: Pick<ParsedProviderEvent, 'raw'>,
   state: VerifiedBillingState,
   session: BillFnCheckoutSession
 ): boolean {
@@ -8762,7 +8774,7 @@ function readCheckoutReferenceSource(value: unknown): 'provider' | 'metadata' | 
   return value === 'provider' || value === 'metadata' ? value : undefined;
 }
 
-function readBillingAccountMetadata(event: ParsedProviderEvent, state: VerifiedBillingState) {
+function readBillingAccountMetadata(event: Pick<ParsedProviderEvent, 'raw'>, state: VerifiedBillingState) {
   const stateRaw = asRecord(state.raw);
   const candidates = [
     asRecord(stateRaw?.metadata),
@@ -8777,6 +8789,19 @@ function readBillingAccountMetadata(event: ParsedProviderEvent, state: VerifiedB
   }
   return null;
 }
+
+const trialStorage = {
+  findBillingEvent,
+  recordBillingEvent,
+  getCheckoutSession,
+  findCheckoutSessionByProviderRef,
+  checkoutMatchesSubscription,
+  checkoutMatchesVerifiedState: (
+    deps: Pick<ServiceDeps, 'catalog'>, provider: BillingProviderName, state: VerifiedBillingState, checkout: BillFnCheckoutSession
+  ) => checkoutReferenceMatchesSession(deps, provider, { raw: {} }, state, checkout),
+  providerReportedProducts,
+  isImportPending
+};
 
 function buildUnlinkedWebhookEventId(provider: BillingProviderName, providerEventId: string) {
   return `uwe_${provider}_${Buffer.from(providerEventId).toString('base64url')}`;

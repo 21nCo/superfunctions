@@ -573,11 +573,18 @@ eligibility with other plans, such as `family: "pro"` for Pro Basic and Pro
 Plus. With no `family`, BillFn uses the plan's `planKey`. Use stable family
 keys across catalog changes.
 
-BillFn checks the account's recorded subscriptions when it creates a checkout.
-A subscription linked to a completed BillFn trial checkout counts toward the
-family on that checkout, including after cancellation. A recorded subscription
-in the `trialing` state also counts. Checkouts opened before any completed trial
-is recorded can each offer it.
+BillFn records a trial as used for the account and original plan family when
+the provider confirms a trialing subscription or confirms that a subscription
+with a trial offer is active, in grace, or paused. A recorded trial stays used
+after a plan change, expiration, or cancellation. An open checkout or a failed
+first payment leaves the account eligible. Checkouts opened before the first
+trial is confirmed can each offer it.
+
+For older Dodo subscriptions, BillFn can recognize a positive trial duration
+on a confirmed subscription. It uses the verified checkout's family when
+available, or the family of the product the provider reports. If BillFn cannot
+identify the family, it reports `subscription.trial_origin_unknown` and the
+account may be offered another trial.
 
 For Dodo, keep the product trial disabled if all offers should follow the
 BillFn catalog. For prices with a catalog trial, BillFn explicitly asks Dodo
@@ -585,10 +592,13 @@ to disable the trial when the account has used it. Prices without a catalog
 trial use Dodo's product settings. Apple introductory offers are managed by
 the App Store.
 
-Upgrade Core and the Dodo adapter together to use this policy. Adapters opt
-into BillFn-managed trials through `checkoutTrialOverride` and honor the
-checkout decision. For Dodo, a denial uses the zero-day override. Other
-adapters keep their existing checkout behavior.
+Upgrade the Dodo adapter before upgrading Core, or upgrade both together.
+With an older Core that sends no trial decision, the Dodo adapter continues to
+send the catalog trial duration. When Core sends a denial, the adapter uses the
+zero-day override. Core sends trial decisions to adapters that advertise
+`checkoutTrialOverride`. Older adapters without that capability continue to
+use their own checkout behavior. Custom adapters can opt in by advertising
+the capability and honoring both `applyTrial` decisions.
 
 ## Discounted Prices
 

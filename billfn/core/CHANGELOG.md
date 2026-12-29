@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A verified checkout trial stays used for its original account and plan
+  family, including after expiration, cancellation or a plan change. A failed
+  first payment alone leaves the trial available. Late provider observations
+  can record a trial without moving the subscription's state.
 - Billing account IDs are compared exactly, also when the database ignores case,
   accents or trailing spaces. An account stored under another spelling counts as
   not found, so its plan, usage and quota no longer reach a caller who asked for

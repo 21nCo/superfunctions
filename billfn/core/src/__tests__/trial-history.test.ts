@@ -1,0 +1,258 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createBillFn } from '../index.js';
+import type {
+  BillFnBillingEvent, BillFnCatalog, BillFnCheckoutSession, BillFnParsedWebhookEvent,
+  BillFnProviderAdapter, BillFnSubscription, BillFnVerifiedBillingState, BillingProviderName, SubscriptionStatus
+} from '../types.js';
+import { pauseStoreCall, setupRefundTest } from './refund-fixture.js';
+
+const subject = { principalId: 'test-trial-account' };
+const otherSubject = { principalId: 'test-other-account' };
+const subscriptionId = 'test-provider-subscription';
+const observedAt = '2026-12-01T12:00:00.000Z';
+const later = '2026-12-01T13:00:00.000Z';
+const older = '2026-12-01T11:00:00.000Z';
+
+function observation(status: SubscriptionStatus, plan = 'basic'): BillFnVerifiedBillingState {
+  return {
+    subscriptionStatus: status,
+    checkoutStatus: status === 'failed' || status === 'pending' ? status : 'succeeded',
+    providerSubscriptionId: subscriptionId,
+    raw: { product_id: `test-product-${plan}` }
+  };
+}
+
+async function setup(managesTrials = true, providerName: BillingProviderName = 'dodo') {
+  const { billfnConfig, db, rows, hooks } = await setupRefundTest([]);
+  const base = billfnConfig.providers!.dodo!;
+  const catalog: BillFnCatalog = {
+    plans: ['basic', 'team'].map((planKey) => ({
+      planKey, family: `test-family-${planKey}`, productKey: 'test-product', displayName: planKey, features: {}, limits: {},
+      prices: [{
+        provider: providerName, priceId: `test-price-${planKey}`, providerProductId: `test-product-${planKey}`,
+        currency: 'USD', amount: 10, kind: 'subscription', interval: 'month', trialDays: 7
+      }]
+    }))
+  };
+  let event: BillFnParsedWebhookEvent;
+  let verify = async () => observation('active');
+  let restored = observation('active');
+  const createCheckout = vi.fn(base.createCheckout!);
+  const track = vi.fn();
+  const provider: BillFnProviderAdapter = {
+    ...base,
+    provider: providerName,
+    capabilities: { ...base.capabilities, restorePurchases: true },
+    createCheckout,
+    verifyCheckout: () => verify(),
+    async restorePurchases() { return [restored]; },
+    async parseWebhook() { return [event]; }
+  };
+  const server = (checkoutTrialOverride = managesTrials, plans = catalog.plans) => createBillFn({
+    ...billfnConfig,
+    catalog: { plans },
+    metrics: { track },
+    providers: { [providerName]: { ...provider, capabilities: { ...provider.capabilities, checkoutTrialOverride } } },
+    now: () => new Date(observedAt)
+  });
+  const billfn = server();
+  return {
+    server, billfn, catalog, db, hooks, createCheckout, track,
+    setVerification(next: () => Promise<BillFnVerifiedBillingState>) { verify = next; },
+    setRestore(state: BillFnVerifiedBillingState) { restored = state; },
+    async checkout(planKey = 'basic', instance = billfn, account = subject) {
+      const result = await instance.createCheckout({ subject: account, planKey, provider: providerName, interval: 'month' });
+      if (!result.ok) throw new Error('expected checkout');
+      return result.data;
+    },
+    verify(checkout: BillFnCheckoutSession, instance = billfn) {
+      return instance.verifyCheckout({ subject, checkoutSessionId: checkout.checkoutSessionId });
+    },
+    restore(instance = billfn, planKey = 'basic', purchaseReference = subscriptionId) {
+      return instance.restorePurchases({ subject, provider: providerName, planKey, purchaseReference });
+    },
+    async deliver(state: BillFnVerifiedBillingState, occurredAt: string, instance = billfn) {
+      event = { providerEventId: `test-event-${occurredAt}`, type: 'subscription.updated', signatureVerified: true,
+        occurredAt, billingState: state, raw: {} };
+      expect((await instance.handleWebhook({ provider: providerName, rawBody: '{}', headers: new Headers() })).ok).toBe(true);
+    },
+    subscriptions: () => rows<BillFnSubscription>('subscriptions'),
+    async consumed() {
+      return (await rows<BillFnBillingEvent>('billingEvents')).filter((event) => event.type === 'subscription.trial_consumed');
+    }
+  };
+}
+
+describe('verified checkout trial history', () => {
+  it.each([
+    ['active', 'canceled'], ['grace', 'expired'], ['paused', 'failed'], ['trialing', 'pending']
+  ] as const)('keeps a confirmed %s trial after %s', async (confirmed, ended) => {
+    const env = await setup();
+    const first = await env.checkout();
+    expect(first.trialApplied).toBe(true);
+    env.setVerification(async () => observation(confirmed));
+    expect((await env.verify(first.checkoutSession)).ok).toBe(true);
+    await env.deliver(observation(ended), later);
+    expect(await env.subscriptions()).toMatchObject([{ status: ended }]);
+    expect((await env.checkout()).trialApplied).toBe(false);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
+  it('still offers a trial after a failed first payment and expiry', async () => {
+    const env = await setup();
+    const first = await env.checkout();
+    env.setVerification(async () => ({ ...observation('failed'), raw: { trial_period_days: 7 } }));
+    expect((await env.verify(first.checkoutSession)).ok).toBe(true);
+    expect((await env.checkout()).trialApplied).toBe(true);
+    await env.deliver({ ...observation('expired'), raw: { trial_period_days: 7 } }, later);
+    expect((await env.checkout()).trialApplied).toBe(true);
+    expect(await env.consumed()).toEqual([]);
+  });
+
+  it('keeps the original family when a trialing subscription changes plan', async () => {
+    const env = await setup();
+    const first = await env.checkout();
+    env.setVerification(async () => observation('trialing'));
+    await env.verify(first.checkoutSession);
+    await env.deliver(observation('trialing', 'team'), later);
+    expect(await env.subscriptions()).toMatchObject([{ planKey: 'team', status: 'trialing' }]);
+    expect((await env.checkout()).trialApplied).toBe(false);
+    expect((await env.checkout('team')).trialApplied).toBe(true);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
+  it('records a late trial for a retired product without moving the subscription', async () => {
+    const env = await setup();
+    const first = await env.checkout();
+    env.setVerification(async () => observation('failed'));
+    await env.verify(first.checkoutSession);
+    await env.deliver(observation('canceled'), later);
+    const before = await env.subscriptions();
+    const retired = env.server(true, env.catalog.plans.filter((plan) => plan.planKey !== 'basic'));
+    await env.deliver(observation('trialing'), older, retired);
+    expect(await env.subscriptions()).toEqual(before);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
+  it('records a superseded live trial read without moving the subscription', async () => {
+    const env = await setup();
+    const first = await env.checkout();
+    env.setVerification(async () => observation('failed'));
+    await env.verify(first.checkoutSession);
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    env.setVerification(async () => {
+      reading.resolve();
+      await release.promise;
+      return observation('trialing');
+    });
+    const verification = env.verify(first.checkoutSession);
+    let before: BillFnSubscription[];
+    try {
+      await reading.promise;
+      await env.deliver(observation('canceled'), later);
+      before = await env.subscriptions();
+    } finally {
+      release.resolve();
+      await verification;
+    }
+    expect(await env.subscriptions()).toEqual(before);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
+  it('uses the original verified checkout for an older Dodo subscription after it changes plan', async () => {
+    const env = await setup(false);
+    const first = await env.checkout();
+    expect(first.trialApplied).toBe(false);
+    expect(env.createCheckout.mock.lastCall?.[0]).not.toHaveProperty('applyTrial');
+    await env.verify(first.checkoutSession);
+    await env.deliver(observation('active', 'team'), later);
+    const upgraded = env.server(true);
+    env.setRestore({ ...observation('active', 'team'), raw: { product_id: 'test-product-team', trial_period_days: 7 } });
+    expect((await env.restore(upgraded, 'team')).ok).toBe(true);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+    expect((await env.checkout('basic', upgraded)).trialApplied).toBe(false);
+    expect((await env.checkout('team', upgraded)).trialApplied).toBe(true);
+  });
+
+  it('uses a verified product for a custom adapter trial with no recorded offer', async () => {
+    const env = await setup(false, 'stripe');
+    const first = await env.checkout();
+    expect(first.trialApplied).toBe(false);
+    expect(env.createCheckout.mock.lastCall?.[0]).not.toHaveProperty('applyTrial');
+    env.setVerification(async () => observation('trialing'));
+    await env.verify(first.checkoutSession);
+    await env.deliver(observation('trialing', 'team'), later);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
+  it('records a confirmed checkout when a custom adapter identifies it by a charge', async () => {
+    const env = await setup(true, 'stripe');
+    const started = await env.checkout();
+    env.setVerification(async () => ({
+      ...observation('active'), providerSubscriptionId: undefined, providerChargeId: 'test-first-charge'
+    }));
+    expect((await env.verify(started.checkoutSession)).ok).toBe(true);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
+  it('uses provider evidence even when stored checkout metadata claims a trial', async () => {
+    const env = await setup(false);
+    const started = await env.billfn.createCheckout({
+      subject, planKey: 'basic', provider: 'dodo', metadata: { trialApplied: true, trial_period_days: 7 }
+    });
+    if (!started.ok) throw new Error('expected checkout');
+    expect((await env.verify(started.data.checkoutSession)).ok).toBe(true);
+    expect((await env.checkout('basic', env.server(true))).trialApplied).toBe(true);
+    expect(await env.consumed()).toEqual([]);
+  });
+
+  it.each(['test-product-basic', 'test-retired-product'])('attributes an older Dodo trial only when it recognizes %s', async (product) => {
+    const env = await setup();
+    env.setRestore({ ...observation('active'), raw: { product_id: product, trial_period_days: 7 } });
+    expect((await env.restore()).ok).toBe(true);
+    const recognized = product === 'test-product-basic';
+    expect((await env.checkout()).trialApplied).toBe(!recognized);
+    expect(await env.consumed()).toHaveLength(recognized ? 1 : 0);
+    if (!recognized) {
+      expect(env.track).toHaveBeenCalledWith('billfn.subscription.trial_origin_unknown', { provider: 'dodo' });
+    }
+  });
+
+  it.each(['another account', 'another provider', 'another subscription'] as const)(
+    'ignores a restore checkout that belongs to %s', async (mismatch) => {
+      const env = await setup();
+      await env.checkout(); // Ensure the restoring account exists.
+      const candidate = (await env.checkout('team', env.billfn, mismatch === 'another account' ? otherSubject : subject)).checkoutSession;
+      if (mismatch !== 'another account') {
+        await env.db.update({
+          model: 'checkoutSessions', namespace: 'billfn',
+          where: [{ field: 'checkoutSessionId', operator: 'eq', value: candidate.checkoutSessionId }],
+          data: mismatch === 'another provider' ? { provider: 'stripe' } : { providerSubscriptionId: 'test-other-subscription' }
+        });
+      }
+      // The verified Dodo record points at the checkout. Its original binding remains authoritative.
+      env.setRestore({ ...observation('active', 'team'), raw: {
+        product_id: 'test-product-team', trial_period_days: 7,
+        metadata: { billfn_checkout_session_id: candidate.checkoutSessionId, billfn_billing_account_id: candidate.billingAccountId }
+      } });
+      expect((await env.restore(env.billfn, 'team')).ok).toBe(true);
+      expect((await env.restore(env.billfn, 'team')).ok).toBe(true);
+      expect(await env.consumed()).toEqual([]);
+    }
+  );
+
+  it('writes one consumption event when separate processes confirm the same trial concurrently', async () => {
+    const env = await setup();
+    const first = await env.checkout();
+    env.setVerification(async () => observation('failed'));
+    await env.verify(first.checkoutSession);
+    env.setVerification(async () => observation('active'));
+    const gate = pauseStoreCall((args) => args.model === 'billingEvents' && args.data?.type === 'subscription.trial_consumed');
+    env.hooks.beforeCreate = gate.hook;
+    await gate.around(() => env.verify(first.checkoutSession), async () => {
+      expect((await env.verify(first.checkoutSession, env.server())).ok).toBe(true);
+    });
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+});
