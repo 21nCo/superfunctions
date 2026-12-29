@@ -183,8 +183,8 @@ interface S3Document {
   /**
    * What direct children of the `Error` (or root) element say `name` is:
    * `undefined` when there is none, `null` when they are empty, nested or
-   * contradictory, or when the document breaks off or is malformed, since the
-   * unread part could name something else.
+   * contradictory, or when the document breaks off, is malformed or holds more
+   * than one root or `Error`, since another part could name something else.
    */
   identifier(name: string): string | null | undefined;
 }
@@ -195,13 +195,23 @@ function readS3Document(xml: string): S3Document {
   const direct = new Map<string, string | null>();
   const open: XmlElement[] = [];
   let owner: XmlElement | undefined;
+  let ownerClosed = false;
+  let single = true;
 
-  function close({ name, text, hasChildren }: XmlElement): void {
+  function close(element: XmlElement): void {
+    const { name, text, hasChildren } = element;
+    if (element === owner) ownerClosed = true;
     const value = (!hasChildren && text) || null;
     if (value !== null && !anywhere.has(name)) anywhere.set(name, value);
     if (open.length > 0 && open[open.length - 1] === owner) {
       direct.set(name, direct.has(name) && direct.get(name) !== value ? null : value);
     }
+  }
+
+  /** Text outside the root element means this is not one XML document. */
+  function addText(text: string): void {
+    if (open.length > 0) open[open.length - 1].text += text;
+    else if (text.trim()) single = false;
   }
 
   /** Read the markup at `at` and return the position after it, or -1 when it is malformed. */
@@ -212,7 +222,7 @@ function readS3Document(xml: string): S3Document {
       const [start, end] = section;
       const endAt = xml.indexOf(end, at + start.length);
       if (endAt < 0) return -1;
-      if (start === XML_CDATA && parent) parent.text += xml.slice(at + start.length, endAt);
+      if (start === XML_CDATA) addText(xml.slice(at + start.length, endAt));
       return endAt + end.length;
     }
     XML_CLOSE_TAG.lastIndex = XML_OPEN_TAG.lastIndex = at;
@@ -228,6 +238,7 @@ function readS3Document(xml: string): S3Document {
     const [, tag, name, selfClosing] = opening;
     const element: XmlElement = { tag, name, text: '', hasChildren: false };
     if (parent) parent.hasChildren = true;
+    if (ownerClosed && (!parent || name === 'Error')) single = false;
     if (!owner || (name === 'Error' && owner.name !== 'Error')) {
       owner = element;
       direct.clear();
@@ -241,10 +252,10 @@ function readS3Document(xml: string): S3Document {
   while (at >= 0 && at < xml.length) {
     const next = xml.indexOf('<', at);
     const textEnd = next < 0 ? xml.length : next;
-    if (open.length > 0) open[open.length - 1].text += decodeXml(xml.slice(at, textEnd));
+    addText(decodeXml(xml.slice(at, textEnd)));
     at = next < 0 ? textEnd : readMarkup(next);
   }
-  const complete = at >= 0 && open.length === 0;
+  const complete = at >= 0 && open.length === 0 && single;
 
   return {
     text: (name) => direct.get(name) ?? anywhere.get(name),

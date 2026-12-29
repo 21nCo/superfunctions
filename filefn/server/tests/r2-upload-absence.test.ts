@@ -49,6 +49,7 @@ describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']]
     ['has a closing tag with another prefix', '<UploadId>test-other</s3:UploadId>'],
     ['hides another upload behind a nested match', `<Details><UploadId>${uploadId}</UploadId></Details><UploadId>test-other</UploadId>`],
     ['has an unclosed quote', '<UploadId note="a>test-other</UploadId>'],
+    ['names another upload in a second error', '</Error><Error><UploadId>test-other</UploadId>'],
     ['names two uploads', `<UploadId>${uploadId}</UploadId><UploadId>test-other</UploadId>`],
   ])('keeps the session and its upload ID when the answer %s', async (_label, fields) => {
     const { deletedSessions, session } = await sweep(`<Code>${code}</Code>${fields}`);

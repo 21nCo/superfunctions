@@ -44,6 +44,11 @@ const identifierCases: Array<{ label: string; fields: string; UploadId?: string 
   { label: 'an unclosed quote in another tag', fields: '<Details note="a><UploadId>test-other</UploadId>', Key: null, UploadId: null },
   { label: 'an unfinished comment', fields: '<!-- <UploadId>test-other</UploadId>', Key: null, UploadId: null },
   { label: 'a value cut off', fields: '<UploadId>test-upl', end: '', Key: null, UploadId: null },
+  { label: 'a second error after the first', fields: '', end: '</Error><Error><UploadId>test-other</UploadId></Error>', Key: null, UploadId: null },
+  { label: 'a second root after a value', fields: '<UploadId>test-upload</UploadId>', end: '</Error><Details/>', Key: null, UploadId: null },
+  { label: 'text after the root', fields: '<UploadId>test-upload</UploadId>', end: '</Error>test-other', Key: null, UploadId: null },
+  { label: 'CDATA after the root', fields: '', end: '</Error><![CDATA[test-other]]>', Key: null, UploadId: null },
+  { label: 'a comment and white space after the root', fields: '<UploadId>test-upload</UploadId>', end: '</Error>\n<!-- end -->\n', UploadId: 'test-upload' },
   { label: 'an answer cut off after a value', fields: '<UploadId>test-upload</UploadId>', end: '', Key: null, UploadId: null },
 ];
 
@@ -65,6 +70,13 @@ describe('S3 error fields', () => {
     expect(wrapped).toMatchObject({ name: 'NoSuchUpload', UploadId: 'test-other', $metadata: { requestId: 'test-request' } });
     expect(await abortError('<Response><Code>NoSuchUpload</Code><UploadId>test-other</UploadId></Response>'))
       .toMatchObject({ name: 'NoSuchUpload', UploadId: 'test-other' });
+  });
+
+  it.each([
+    ['two errors in one root', '<Response><Error><Code>NoSuchUpload</Code></Error><Error><UploadId>test-other</UploadId></Error></Response>'],
+    ['another root before the error', '<Details/><Error><Code>NoSuchUpload</Code><UploadId>test-upload</UploadId></Error>'],
+  ])('keeps the code but no identifier for %s', async (_label, body) => {
+    expect(await abortError(body)).toMatchObject({ name: 'NoSuchUpload', Key: null, UploadId: null });
   });
 
   it.each(['<Code/><Message/><RequestId/>', '<Code></Code><Message></Message><RequestId></RequestId>'])(
