@@ -177,7 +177,9 @@ function createServer(
   if (server.apiKeyRateLimit !== undefined) {
     assertValidApiKeyRateLimitConfig(server.apiKeyRateLimit);
   }
-  const onApiKeyDecision = readApiKeyDecisionListener(server);
+  // Read once, and also when the options inherit it.
+  const { onApiKeyDecision, ...options } = server;
+  readApiKeyDecisionListener({ onApiKeyDecision });
 
   const schema = getSchema(config);
   const observability = normalizeObservability(server.observability)?.child({ component: 'authfn' });
@@ -201,7 +203,7 @@ function createServer(
   };
   const resolvedConfig: AuthFnRuntimeConfig = {
     ...config,
-    ...server,
+    ...options,
     onApiKeyDecision,
     plugins: [...plugins],
     database,

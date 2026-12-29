@@ -10,8 +10,8 @@ import { openUsageHandle, QUOTA_HOLD, sealUsageHandle } from './api-key-usage-ha
 import {
   describeApiKeyDecision,
   readApiKeyDecisionListener,
+  readPassedStage,
   reportApiKeyDecision,
-  WITHIN_LIMIT,
   type ApiKeyDecisionStage
 } from './api-key-decision-events.js';
 import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
@@ -1310,8 +1310,7 @@ async function admitApiKey(
     if (code === 'admitted') {
       const reservation = await readReservation(result.reservation, record);
       const forTenant = FOR_TENANT in result;
-      const passed: ApiKeyDecisionStage = reservation || forTenant ? 'quota' : WITHIN_LIMIT in result ? 'request_limit' : 'verify';
-      return { code, reservation, forTenant, passed };
+      return { code, reservation, forTenant, passed: readPassedStage(result, reservation !== undefined || forTenant) };
     }
     if (code === 'operation_repeated') {
       const { state } = result;

@@ -56,13 +56,28 @@ export function readApiKeyDecisionListener({ onApiKeyDecision }: Pick<AuthFnRunt
   throw new AuthFnConfigError('onApiKeyDecision must be a function', { option: 'onApiKeyDecision' });
 }
 
+/**
+ * The last stage that an answer of the admission step is known to have passed. It holds usage, or says that the key has
+ * no quota, only when the quota was asked.
+ * @internal
+ */
+export function readPassedStage(answer: object, askedQuota: boolean): ApiKeyDecisionStage {
+  if (askedQuota) return 'quota';
+  try {
+    return WITHIN_LIMIT in answer ? 'request_limit' : 'verify';
+  } catch {
+    // The answer of a host's own step may refuse the question, which must not refuse the key.
+    return 'verify';
+  }
+}
+
 /** @internal */
 export function describeApiKeyDecision(
   verification: ApiKeyVerification,
   passed: ApiKeyDecisionStage,
   requestId: string,
   /** What the client presented and no event may hold. */
-  presented: ReadonlyArray<string | undefined>
+  presented: readonly unknown[]
 ): ApiKeyDecisionEvent {
   const { code } = verification;
   const [stage, category] = code === 'allowed' ? [passed, code] as const : REFUSALS[code];
@@ -83,8 +98,10 @@ export function describeApiKeyDecision(
  * a credential, so a client could hide its refusals that way. The hash is not that of the bare ID: a key's stored hash
  * is, and an ID can be a key.
  */
-function correlationId(requestId: string, presented: ReadonlyArray<string | undefined>): string {
-  if ([requestId, requestId.replace(/^req_/, '')].some((id) => presented.includes(id))) return createRequestId();
+function correlationId(requestId: string, presented: readonly unknown[]): string {
+  // An ID that is passed on has only hexadecimal digits to tell, so no other spelling of the same ones gets through.
+  const digits = (text: string) => text.toLowerCase().replace(/^req_/, '').replace(/-/g, '');
+  if (presented.some((text) => typeof text === 'string' && digits(text) === digits(requestId))) return createRequestId();
   return /^(?:req_)?[0-9a-f-]{8,36}$/.test(requestId)
     ? requestId
     : `req_${createHash('sha256').update(`authfn:request-id:${requestId}`).digest('hex').slice(0, 32)}`;

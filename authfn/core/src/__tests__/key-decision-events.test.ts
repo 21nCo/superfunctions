@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WITHIN_LIMIT } from '../core/api-key-decision-events.js';
 import { createApiKeyRateLimitAdmission } from '../core/api-key-limit-admission.js';
 import { createApiKeyQuotaAdmission } from '../core/api-key-quota-admission.js';
 import {
@@ -211,15 +212,18 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
     const ask = callers[caller]!(context);
     const operationKey = '00000000-0000-4000-8000-000000000002';
     await ask(key.secret, operationKey, undefined, operationKey);
-    await ask(key.secret, operationKey, undefined, `req_${operationKey}`);
+    for (const spelled of [`req_${operationKey}`, operationKey.toUpperCase(), operationKey.replaceAll('-', '')]) {
+      await ask(key.secret, spelled, undefined, operationKey);
+      await ask(key.secret, operationKey, undefined, spelled);
+    }
     await ask(key.secret, 'test:operation', undefined, 'test:operation');
     for (const id of [key.secret, rootSecret]) await ask(key.secret, undefined, undefined, id);
     const text = JSON.stringify(events);
-    for (const hidden of [operationKey, 'test:operation', key.secret, rootSecret]) {
+    for (const hidden of [operationKey, operationKey.replaceAll('-', ''), 'test:operation', key.secret, rootSecret]) {
       expect(text).not.toContain(hidden);
       expect(text).not.toContain(hashSecret(hidden).slice(0, 32));
     }
-    expect(events).toHaveLength(5);
+    expect(events).toHaveLength(10);
     expectValid(events);
   });
 
@@ -386,6 +390,12 @@ it('hands the event over after the last write and outside the time of the gatewa
   expect(slow).toHaveBeenCalledTimes(1);
 });
 
+it('reports a key that is no text', async () => {
+  const { config, root, events } = await open();
+  expect(await verifyApiKey(config, root, 1 as never, { now, requestId: REQUEST_ID })).toEqual({ code: 'invalid' });
+  expect(events).toEqual([eventOf('verify', 'invalid_key')]);
+});
+
 it('names the refusal that came after the step', async () => {
   const context = await open(false, async () => {
     await setApiKeyEnabled(context.config, OPERATOR, context.key.keyId, false, { now });
@@ -410,14 +420,27 @@ describe('the option', () => {
     expect(listener).toHaveBeenCalledTimes(3);
   });
 
-  it('counts for a server also when its options inherit it', async () => {
+  it.each(['inherited', 'read'])('counts for a server when it is %s, and is read once', async (kind) => {
     const { config, key, rootSecret, listener } = await open(false, 'none');
     const { onApiKeyDecision, plugins, namespace, scopes, ...options } = config;
-    const auth = authfn({ plugins, namespace, scopes }).createServer(Object.assign(Object.create({ onApiKeyDecision }), options));
+    const read = vi.fn(() => onApiKeyDecision);
+    const holder = Object.defineProperty({}, 'onApiKeyDecision', { get: read, enumerable: true });
+    const auth = authfn({ plugins, namespace, scopes }).createServer(Object.assign(
+      kind === 'inherited' ? Object.create(holder) : holder, options
+    ));
     await auth.router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
       method: 'POST', headers: { authorization: `Bearer ${rootSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ secret: key.secret })
     }));
     expect(listener).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits with an answer of the host that cannot be asked for the stage', async () => {
+    const { config, root, key, events } = await open(false, () => new Proxy({ code: 'admitted' }, {
+      has: (_target, name) => { if (name === WITHIN_LIMIT) throw new Error(ERROR_TEXT); return false; }
+    }));
+    expect((await verifyApiKey(config, root, key.secret, { now, requestId: REQUEST_ID })).code).toBe('allowed');
+    expect(events).toEqual([eventOf('verify', 'allowed', key.keyId)]);
   });
 
   it.each([null, {}, { emit: () => undefined }, 'test', true])('refuses %j before anything is read', async (value) => {
