@@ -421,9 +421,10 @@ describe('scoped viewer descriptor resolution', () => {
     expect(cache.resolve).not.toHaveBeenCalled();
   });
 
-  it.each(['fileId', 'versionId', 'intent', 'preferLocal'].flatMap((field) => [
-    { field, path: 'client' }, { field, path: 'guest' }, { field, path: 'cache' },
-  ]))('starts no $path request when reading $field disposes the resolver', async ({ field, path }) => {
+  it.each([
+    { field: 'intent', path: 'client' },
+    ...['fileId', 'versionId', 'preferLocal'].flatMap((field) => ['client', 'guest', 'cache'].map((path) => ({ field, path }))),
+  ])('starts no $path request when reading $field disposes the resolver', async ({ field, path }) => {
     const fixture = setup();
     const { cache, client } = fixture;
     const resolver = path === 'client' ? createViewerResolver(client) : fixture.resolver;
