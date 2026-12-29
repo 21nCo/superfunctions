@@ -65,6 +65,11 @@ test('a source over 12 items is rejected', (t) => {
   assert.throws(() => run({ root }), /datafn\/checklist\.md: use 1 to 12 checklist items \(found 13\)/);
 });
 
+test('nested list items are rejected', (t) => {
+  const root = fixture(t, item.repeat(12) + '  - An extra item.\n');
+  assert.throws(() => run({ root }), /datafn\/checklist\.md: use a flat checklist without nested list items/);
+});
+
 test('the CLI checks the tracked package files', () => {
   const result = spawnSync(process.execPath, ['scripts/function-checklists.mjs', '--check'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 5_000 });
   assert.ifError(result.error);

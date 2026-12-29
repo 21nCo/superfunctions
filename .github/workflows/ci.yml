@@ -102,7 +102,7 @@ jobs:
           CHECKLIST_EVENT: ${{ github.event_name }}
         run: |
           if [ "$CHECKLIST_EVENT" = pull_request ] || [ "$CHECKLIST_EVENT" = merge_group ]; then
-            node --test --test-timeout=60000 scripts/function-checklists.test.mjs
+            timeout 60s node --test scripts/function-checklists.test.mjs
           fi
 
       - name: Verify workflow action pins

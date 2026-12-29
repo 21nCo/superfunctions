@@ -24,6 +24,8 @@ function renderChecklist({ source, id, version }, markdown) {
     if (/^- \S/.test(line)) count += 1;
     else if (count === 0 || !/^ {2}\S/.test(line)) {
       throw new Error(`${source}: use a bulleted list (- item) with continuation lines indented by two spaces`);
+    } else if (/^(?:[-+*]|\d{1,9}[.)])(?:\s|$)/.test(line.slice(2))) {
+      throw new Error(`${source}: use a flat checklist without nested list items`);
     }
   }
   if (count === 0 || count > 12) throw new Error(`${source}: use 1 to 12 checklist items (found ${count})`);
@@ -32,7 +34,7 @@ function renderChecklist({ source, id, version }, markdown) {
   const links = linkProblems(body);
   if (links.length) throw new Error(`${source}: ${links.join('\n')}`);
 
-  const generated = `<!-- Generated from ${source} by ${GENERATE}. Edit the source. -->`;
+  const generated = `<!-- Generated from ${source}. Edit the source, then regenerate. -->`;
   const instructions = `${generated}\n\n${body}`;
   const frontmatter = `---\nname: ${id}\ndescription: ${JSON.stringify(purpose)}\n---\n`;
   return {
