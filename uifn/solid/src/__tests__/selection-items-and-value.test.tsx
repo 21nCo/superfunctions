@@ -1,12 +1,56 @@
 import { batch, createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Combobox, RadioGroup, Select } from '../index.js';
+import { TagsInputDefinition } from '../generated/tags-input.jsx';
+import { Combobox, RadioGroup, Select, TreeView } from '../index.js';
+import { SolidPrimitiveBridge, type SolidPrimitiveRenderPayload } from '../internal/compound.jsx';
 
 let dispose = () => {};
 afterEach(() => {
   dispose();
   document.body.replaceChildren();
+});
+
+it('keeps loaded tree children when an unrelated prop reevaluates equal derived items', async () => {
+  const [dir, setDir] = createSignal<'ltr' | 'rtl'>('ltr');
+  const items = () => [{ id: 'branch', hasChildren: true }];
+  let tree: SolidPrimitiveRenderPayload;
+  dispose = render(() => (
+    <TreeView.Root items={items()} dir={dir()} render={(payload) => {
+      tree = payload;
+      return <div {...payload.props()} />;
+    }} />
+  ), document.body);
+  await settle();
+  (tree!.actions().finishLoading as (key: string, children: readonly { id: string }[]) => void)('branch', [{ id: 'loaded' }]);
+  setDir('rtl');
+  await settle();
+
+  expect(tree!.state().items).toEqual([{ id: 'branch', hasChildren: true, children: [{ id: 'loaded' }] }]);
+});
+
+it('keeps typed tags when the bridge receives equivalent item records alongside another input', () => {
+  const inputs = () => ({ defaultValue: ['first'], items: [{ id: 'first' }] });
+  const bridge = new SolidPrimitiveBridge(TagsInputDefinition, inputs(), {});
+  dispose = () => bridge.destroy();
+  (bridge.getActions().addValue as (value: string) => void)('typed');
+  bridge.update({ ...inputs(), required: true });
+
+  expect(bridge.getSnapshot().state.value).toEqual(['first', 'typed']);
+});
+
+it('keeps a controlled choice quiet on mount and when only required changes', async () => {
+  const [required, setRequired] = createSignal(false);
+  const items = () => [{ id: 'disabled', disabled: true }, { id: 'active' }];
+  const reports = vi.fn();
+  dispose = render(() => (
+    <RadioGroup.Root items={items()} value="disabled" required={required()} onValueChange={reports} />
+  ), document.body);
+  await settle();
+  setRequired(true);
+  await settle();
+
+  expect(reports).not.toHaveBeenCalled();
 });
 
 const settle = async () => {

@@ -3,7 +3,7 @@ import type { Adapter } from '@superfunctions/db';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
 import type { FileProviderContext } from '@superfunctions/files';
 import type { FileFnEventEmitter } from '../events.js';
-import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from '../policies.js';
+import { resolveArtifactStorageTarget, type PolicyRegistry } from '../policies.js';
 import type { Logger } from '../observability/logger.js';
 import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
 import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
@@ -37,7 +37,7 @@ import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
 import { matchesFileGeneration, withoutFileGeneration } from '../ids.js';
 import { currentHandoff, noteFile, passOn, withHandoff, withoutHandoff, type AuthorizedFile, type Handoff } from '../files/handoff.js';
-import { fileVersionGeneration, findFileVersion, hasSameGeneration, isVersionOfFile } from '../files/versions.js';
+import { fileVersionGeneration, findFileVersion, hasSameGeneration, isVersionOfFile, requireVersionStorageTarget } from '../files/versions.js';
 
 export interface Processor {
   name: string;
@@ -367,6 +367,8 @@ interface FileVersionRecord {
   size: number;
 }
 
+type StoredVersion = FileVersionRecord & { storageTarget?: string | null };
+
 type VersionGeneration = ReturnType<typeof fileVersionGeneration>;
 /**
  * What a triggered run may publish for: the version stored when it was
@@ -655,7 +657,7 @@ async function executeProcessor(
  * Emits a processing event to every listener without letting one change the
  * job or keep the event from the others: a listener's error is logged.
  */
-function emitIsolated(
+export function emitIsolated(
   events: FileFnEventEmitter,
   logger: Logger | undefined,
   event: 'processing.started' | 'processing.completed' | 'processing.failed',
@@ -1142,10 +1144,6 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
   }
 
-  function getFileStorageTarget(file: Pick<FileRecord, 'policy'>): string {
-    return resolveStorageTarget(policies?.get(file.policy) ?? {});
-  }
-
   function getArtifactStorageTarget(file: Pick<FileRecord, 'policy'>): string {
     return resolveArtifactStorageTarget(policies?.get(file.policy) ?? {});
   }
@@ -1388,6 +1386,16 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   }
 
   /**
+   * Whether `row` names the object `key` in `target`. A server key is the same
+   * in every store, so the target the row recorded decides. An adapter without
+   * named targets has one store.
+   */
+  function namesObject(row: FileArtifactRecord, key: string, target: string): boolean {
+    return row.storageKey === key
+      && (typeof storage.capabilitiesForTarget !== 'function' || (recordedStorageTarget(row) ?? target) === target);
+  }
+
+  /**
    * Writes `fields` over `row` only while the row still names the object it
    * named when read, and reports whether it did. A client object's key is
    * unique to one upload attempt, so a row naming the same client key was
@@ -1399,12 +1407,13 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * A count of zero is not taken as a lost race: some adapters report none
    * for a committed update (the Kysely adapter of `@superfunctions/db` 0.2.0
    * always reports 0, as does Drizzle on postgres-js), so the row read back
-   * decides. It was written when it names the new object; a row naming the
-   * same server key through another writer holds that same object.
+   * decides. It was written when it names the new object in `target`; a row
+   * naming the same server key there through another writer holds that same object.
    */
   async function replaceIfUnchanged(
     row: FileArtifactRecord,
     fields: Record<string, unknown> & { storageKey: string },
+    target: string,
   ): Promise<boolean> {
     const updated = await db.updateMany({
       model: 'fileArtifacts',
@@ -1416,7 +1425,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       namespace,
     });
     if (updated > 0) return true;
-    return (await findArtifactRow(row.artifactId))?.storageKey === fields.storageKey;
+    const written = await findArtifactRow(row.artifactId);
+    return written !== null && namesObject(written, fields.storageKey, target);
   }
 
   /**
@@ -1723,8 +1733,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         return;
       }
       if (!uploaded) {
-        // A row that names the key already keeps the object findable.
-        if (current?.storageKey !== storageKey) await journalDisplaced(ownObject, target, 'publication');
+        // A row that names the object already keeps it findable.
+        if (!current || !namesObject(current, storageKey, target)) await journalDisplaced(ownObject, target, 'publication');
         writes.uploadedKeys.add(storageKey);
         await writeObject({ key: storageKey, target, contentType: artifact.mimeType }, artifact.data);
         uploaded = true;
@@ -1758,11 +1768,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         retirePublication();
         return;
       }
-      const displaces = current.storageKey !== storageKey;
+      const displaces = !namesObject(current, storageKey, target);
       if (displaces) {
         await journalDisplaced(current, target);
       }
-      if (await replaceIfUnchanged(current, fields)) {
+      if (await replaceIfUnchanged(current, fields, target)) {
         writes.artifactsRecorded += 1;
         retirePublication();
         if (displaces) {
@@ -2037,8 +2047,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       .map((version) => version.versionId));
   }
 
-  async function findVersion(fileId: string, versionId: string): Promise<{ file: FileRecord; version: FileVersionRecord } | null> {
-    const version = await db.findOne<FileVersionRecord>({
+  async function findVersion(fileId: string, versionId: string): Promise<{ file: FileRecord; version: StoredVersion } | null> {
+    const version = await db.findOne<StoredVersion>({
       model: 'fileVersions',
       where: [{ field: 'versionId', operator: 'eq', value: versionId }],
       namespace,
@@ -2109,7 +2119,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return { status: 'duplicate' };
     }
 
-    const getData = createSourceReader(input.storageKey, getFileStorageTarget(file));
+    const getData = createSourceReader(input.storageKey, requireVersionStorageTarget(storage, version, policies?.get(file.policy), logger));
     const artifactStorageTarget = getArtifactStorageTarget(file);
     const owner = resolveArtifactOwner(file, undefined, {});
     const processingErrors: string[] = [];
@@ -2325,7 +2335,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     if (isCurrent && !(await isCurrent())) return dropped();
     const owner = resolveArtifactOwner(file ?? options.owner, input.tenantId, ctx);
     const policyRef = file ?? { policy: '' };
-    const getData = createSourceReader(input.storageKey, getFileStorageTarget(policyRef));
+    // A recorded target belongs to the recorded key. Another key a host gives is read in the policy's target.
+    const source = found?.version.storageKey === input.storageKey ? found.version : { versionId: input.versionId };
+    const getData = createSourceReader(input.storageKey, requireVersionStorageTarget(storage, source, policies?.get(policyRef.policy), logger));
     const artifactStorageTarget = getArtifactStorageTarget(policyRef);
     const idempotencyKey = buildProcessingIdempotencyKey(input.fileId, input.versionId, processors, force);
     const writes = emptyWrites();
@@ -2386,6 +2398,15 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<{ enqueued: boolean; jobId?: string }> {
     if (!enabled || processors.length === 0 || managed === null) {
       return { enqueued: false };
+    }
+
+    if (managed !== 'unstored') {
+      // A recorded target must be configured before anything is announced or
+      // queued. After a failed lookup the run checks it itself.
+      const source = await findVersion(input.fileId, input.versionId).catch(() => null);
+      if (source && sameGeneration(source, managed)) {
+        requireVersionStorageTarget(storage, source.version, policies?.get(source.file.policy), logger);
+      }
     }
 
     emitIsolated(events, logger, 'processing.started', {
@@ -2712,7 +2733,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           // A replace that is not confirmed is not tried again with this
           // attempt's key: had it committed, a writer that replaced it since
           // may have deleted this attempt's object already.
-          if (!(await replaceIfUnchanged(current, fields))) {
+          if (!(await replaceIfUnchanged(current, fields, target))) {
             throw errors.artifactWriteConflict(upload.kind);
           }
           replaced = current;

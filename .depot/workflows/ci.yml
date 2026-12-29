@@ -31,6 +31,7 @@ jobs:
     runs-on: depot-ubuntu-24.04
     outputs:
       depot_run: ${{ steps.depot.outputs.run }}
+      report_set: ${{ steps.report-set.outputs.id }}
       plan_mode: ${{ steps.plan.outputs.plan_mode }}
       base_ref: ${{ steps.plan.outputs.base_ref }}
       changed_files_count: ${{ steps.plan.outputs.changed_files_count }}
@@ -145,6 +146,11 @@ jobs:
       - name: Verify next sync notifier workflow
         run: node --test scripts/notify-next-sync-workflow.test.mjs
 
+      # Every run of Plan names a new set of completion reports, so reports made for an earlier Plan never count.
+      - name: Set the completion report ID
+        id: report-set
+        run: node -e 'console.log("id=" + crypto.randomUUID())' >> "$GITHUB_OUTPUT"
+
       # A run of this commit that passed every job saved this marker (the Release CI passed job). Only its presence is
       # read, never its contents. Without the cache service the lookup fails open: this run tests the commit again.
       - name: Look for an earlier passing release CI run of this commit
@@ -187,14 +193,8 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJson(needs.plan.outputs.js_parts) }}
-    # The last step of a part writes the output named after that part, so an output that is there means the part ran to its
-    # end. Every part id Plan can write is listed here; JavaScript below is red for a part that is not.
-    outputs:
-      all: ${{ steps.part-finished.outputs.all }}
-      checks: ${{ steps.part-finished.outputs.checks }}
-      tests-1: ${{ steps.part-finished.outputs.tests-1 }}
-      tests-2: ${{ steps.part-finished.outputs.tests-2 }}
-      tests-3: ${{ steps.part-finished.outputs.tests-3 }}
+    # GitHub can report a matrix as success although it cancelled a machine that never got a runner. So the last step of
+    # each part uploads a completion report, and JavaScript below is red unless the reports are exactly the parts of Plan.
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
     # enabled by the runner: a push run must run every task on its own commit.
     env:
@@ -379,10 +379,21 @@ jobs:
           (steps.uifn-canvas.outcome == 'failure' || steps.reviewfn-contracts.outcome == 'failure')
         run: exit 1
 
-      # Keep this step last, without a condition: it runs only when every step before it passed.
-      - name: Report that this part ran to its end
-        id: part-finished
-        run: echo "${{ matrix.part.id }}=${{ matrix.part.id }}" >> "$GITHUB_OUTPUT"
+      # Keep these two steps last, the upload at the very end, both without a condition: they run only when every step
+      # before them passed.
+      - name: Write the completion report
+        env:
+          PART_ID: ${{ matrix.part.id }}
+        run: &write-ci-completion |
+          printf '%s\n' "$PART_ID" > "$RUNNER_TEMP/ci-completion.txt"
+
+      - name: Upload the completion report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-javascript-completion-${{ needs.plan.outputs.report_set }}-${{ matrix.part.id }}
+          path: ${{ runner.temp }}/ci-completion.txt
+          if-no-files-found: error
+          overwrite: true
 
   javascript-result:
     name: JavaScript
@@ -392,19 +403,64 @@ jobs:
     env:
       TURBO_CACHE: local:rw
     steps:
+      # Plan gives a full rerun a fresh report set. A failed-jobs retry keeps that set and can
+      # reuse the reports from parts left untouched. The matrix must still report success.
+      - name: Download completion reports
+        id: completion-download
+        if: needs.plan.result == 'success' && needs.javascript.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-javascript-completion-${{ needs.plan.outputs.report_set }}-*
+          path: ${{ runner.temp }}/ci-completion-reports
+
       - name: Require the planned JavaScript checks to pass
+        if: always()
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           SELECTED: ${{ needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
-          # GitHub can report a matrix as success although it cancelled a machine that never got a runner. So a success
-          # counts only when the parts that ran to their end are exactly the parts Plan listed, and the list is not empty.
-          CHECKS_RESULT: ${{ needs.javascript.result == 'success' && !(startsWith(needs.plan.outputs.js_parts, '[{') && format('{0}{1}{2}{3}{4}', needs.javascript.outputs.all, needs.javascript.outputs.checks, needs.javascript.outputs.tests-1, needs.javascript.outputs.tests-2, needs.javascript.outputs.tests-3) == join(fromJson(needs.plan.outputs.js_parts).*.id, '')) && 'a part did not run to its end' || needs.javascript.result }}
-        run: |
-          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, JavaScript checks: ${CHECKS_RESULT}"
-          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
-            success/true/success|success/false/skipped) ;;
+          CHECKS_LABEL: JavaScript
+          CHECKS_RESULT: ${{ needs.javascript.result }}
+          DOWNLOAD_RESULT: ${{ steps.completion-download.outcome }}
+          PLANNED_PARTS: ${{ needs.plan.outputs.js_parts }}
+          REPORT_KIND: javascript
+          REPORT_SET: ${{ needs.plan.outputs.report_set }}
+        run: &verify-ci-completion |
+          echo "Plan: $PLAN_RESULT, selected: $SELECTED, $CHECKS_LABEL matrix: $CHECKS_RESULT, reports: $DOWNLOAD_RESULT"
+          case "$PLAN_RESULT/$SELECTED/$CHECKS_RESULT" in
+            success/false/skipped) exit 0 ;;
+            success/true/success) ;;
             *) exit 1 ;;
           esac
+          if [[ "$DOWNLOAD_RESULT" != success ]]; then
+            echo "Could not download the completion reports."
+            exit 1
+          fi
+
+          node <<'NODE'
+          const { readdirSync, readFileSync } = require('node:fs');
+          const { join } = require('node:path');
+
+          const ids = JSON.parse(process.env.PLANNED_PARTS).map(({ id }) => id);
+          if (ids.length === 0 || ids.some(id => typeof id !== 'string' || !/^[a-z0-9-]+$/.test(id)) ||
+              new Set(ids).size !== ids.length || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(process.env.REPORT_SET)) {
+            throw new Error('Invalid or empty completion plan.');
+          }
+
+          const prefix = `ci-${process.env.REPORT_KIND}-completion-${process.env.REPORT_SET}-`;
+          const directory = join(process.env.RUNNER_TEMP, 'ci-completion-reports');
+          const actual = new Set(readdirSync(directory));
+          const expected = new Set(ids.map(id => prefix + id));
+          const missing = [...expected].filter(name => !actual.has(name));
+          const unexpected = [...actual].filter(name => !expected.has(name));
+          if (missing.length || unexpected.length) {
+            throw new Error(`Completion reports differ from Plan. Missing: ${missing.join(', ')}. Unexpected: ${unexpected.join(', ')}.`);
+          }
+          for (const name of actual) {
+            const id = name.slice(prefix.length);
+            const report = readFileSync(join(directory, name, 'ci-completion.txt'), 'utf8');
+            if (report !== `${id}\n`) throw new Error(`Invalid completion report for ${id}.`);
+          }
+          NODE
 
   # DevFn's real-process tests (SFNS-293) run one package at a time, apart from every other package's tests. The plan
   # selects the DevFn part of the JavaScript test selection: a full run selects every DevFn package. Like the JavaScript
@@ -588,24 +644,8 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.plan.outputs.python_matrix) }}
-    # As with JavaScript, the last step reports completion under its own id. Keep the outputs in Plan's path order.
-    outputs:
-      apifn-python: ${{ steps.part-finished.outputs.apifn-python }}
-      authfn-python: ${{ steps.part-finished.outputs.authfn-python }}
-      billfn-python: ${{ steps.part-finished.outputs.billfn-python }}
-      datafn-python: ${{ steps.part-finished.outputs.datafn-python }}
-      filefn-python: ${{ steps.part-finished.outputs.filefn-python }}
-      langfn-python: ${{ steps.part-finished.outputs.langfn-python }}
-      logfn-python: ${{ steps.part-finished.outputs.logfn-python }}
-      memoryfn-python: ${{ steps.part-finished.outputs.memoryfn-python }}
-      packages-python-core: ${{ steps.part-finished.outputs.packages-python-core }}
-      packages-python-fastapi: ${{ steps.part-finished.outputs.packages-python-fastapi }}
-      packages-python-flask: ${{ steps.part-finished.outputs.packages-python-flask }}
-      packages-python-sqlalchemy: ${{ steps.part-finished.outputs.packages-python-sqlalchemy }}
-      plugfn-python: ${{ steps.part-finished.outputs.plugfn-python }}
-      searchfn-python: ${{ steps.part-finished.outputs.searchfn-python }}
-      secfn-python: ${{ steps.part-finished.outputs.secfn-python }}
-      sendfn-python: ${{ steps.part-finished.outputs.sendfn-python }}
+    # As with JavaScript, the last step of each package uploads its completion report, and Python below compares the
+    # reports with the packages of Plan.
     env:
       TURBO_CACHE: local:rw
     steps:
@@ -669,10 +709,20 @@ jobs:
             "$floors_python" -I -m pytest tests
           done
 
-      # Keep this step last, without a condition: it runs only when every step before it passed.
-      - name: Report that this package ran to its end
-        id: part-finished
-        run: echo "${{ matrix.package.id }}=${{ matrix.package.id }}" >> "$GITHUB_OUTPUT"
+      # Keep these two steps last, the upload at the very end, both without a condition: they run only when every step
+      # before them passed.
+      - name: Write the completion report
+        env:
+          PART_ID: ${{ matrix.package.id }}
+        run: *write-ci-completion
+
+      - name: Upload the completion report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-python-completion-${{ needs.plan.outputs.report_set }}-${{ matrix.package.id }}
+          path: ${{ runner.temp }}/ci-completion.txt
+          if-no-files-found: error
+          overwrite: true
 
   python-result:
     name: Python
@@ -682,26 +732,28 @@ jobs:
     env:
       TURBO_CACHE: local:rw
     steps:
+      # Plan gives a full rerun a fresh report set. A failed-jobs retry keeps that set and can
+      # reuse the reports from parts left untouched. The matrix must still report success.
+      - name: Download completion reports
+        id: completion-download
+        if: needs.plan.result == 'success' && needs.python.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-python-completion-${{ needs.plan.outputs.report_set }}-*
+          path: ${{ runner.temp }}/ci-completion-reports
+
       - name: Require the planned Python checks to pass
+        if: always()
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           SELECTED: ${{ needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
-          CHECKS_RESULT: >-
-            ${{ needs.python.result == 'success' && !(startsWith(needs.plan.outputs.python_matrix, '[{') &&
-            format('{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}{14}{15}',
-            needs.python.outputs.apifn-python, needs.python.outputs.authfn-python, needs.python.outputs.billfn-python,
-            needs.python.outputs.datafn-python, needs.python.outputs.filefn-python, needs.python.outputs.langfn-python,
-            needs.python.outputs.logfn-python, needs.python.outputs.memoryfn-python, needs.python.outputs.packages-python-core,
-            needs.python.outputs.packages-python-fastapi, needs.python.outputs.packages-python-flask, needs.python.outputs.packages-python-sqlalchemy,
-            needs.python.outputs.plugfn-python, needs.python.outputs.searchfn-python, needs.python.outputs.secfn-python,
-            needs.python.outputs.sendfn-python)
-            == join(fromJson(needs.plan.outputs.python_matrix).*.id, '')) && 'a package did not run to its end' || needs.python.result }}
-        run: |
-          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, Python checks: ${CHECKS_RESULT}"
-          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
-            success/true/success|success/false/skipped) ;;
-            *) exit 1 ;;
-          esac
+          CHECKS_LABEL: Python
+          CHECKS_RESULT: ${{ needs.python.result }}
+          DOWNLOAD_RESULT: ${{ steps.completion-download.outcome }}
+          PLANNED_PARTS: ${{ needs.plan.outputs.python_matrix }}
+          REPORT_KIND: python
+          REPORT_SET: ${{ needs.plan.outputs.report_set }}
+        run: *verify-ci-completion
 
   mcpfn:
     name: McpFn release gate

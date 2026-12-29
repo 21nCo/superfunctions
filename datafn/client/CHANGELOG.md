@@ -59,10 +59,6 @@
   together with `@datafn/client`. An older server replaces stored text, a number,
   or a list with the patch (DATA-212).
 
-### Fixed
-
-- Key-value calls stay with the client they were made on.
-
 ## 0.3.0
 
 ### Added
@@ -79,6 +75,21 @@
 - A signal keeps its own copy of the query it was created with. Changing the
   query's filters or lists afterwards no longer changes what the signal reads
   next (DATA-216).
+- Depends on `@datafn/core` 0.3.0, the version `@datafn/server` and
+  `@datafn/svelte` already use, instead of 0.2.0. An app that installs the client
+  next to them now gets one copy of the core and one set of schema types, not
+  two. Nothing the client uses changed between the two versions (0.3.0 only adds
+  the commit-event entries to the namespace storage manifest), so clone, pull,
+  push and cursor recovery behave as before.
+
+## 0.2.3
+
+Patch release of `@datafn/client` only.
+
+### Fixed
+
+- Key-value calls stay with the client they were made on.
+- `kv.getOrSeed` now rejects when its save is refused; before, it returned the default as if it had been saved.
 
 ## 0.2.1
 

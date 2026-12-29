@@ -1,3 +1,4 @@
+import { parseSSHConnection } from '../core/server-address.js';
 import { Logger } from './logger.js';
 
 /**
@@ -8,14 +9,15 @@ import { Logger } from './logger.js';
  * Validate SSH connection string format
  */
 export function validateSSHConnection(connectionString: string): boolean {
-  const regex = /^([^@]+)@([^:]+)(?::(\d+))?$/;
-  
-  if (!regex.test(connectionString)) {
+  try {
+    parseSSHConnection(connectionString);
+  } catch {
     Logger.error(`Invalid SSH connection string: ${connectionString}`);
     Logger.info('Expected format: user@host or user@host:port');
     Logger.info('Examples:');
     Logger.log('  ubuntu@123.45.67.89');
     Logger.log('  ubuntu@myserver.com:2222');
+    Logger.log('  ubuntu@[2001:db8::1]:2222');
     return false;
   }
 

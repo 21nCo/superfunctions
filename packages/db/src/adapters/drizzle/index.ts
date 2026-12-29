@@ -12,6 +12,7 @@ import { PgTable } from 'drizzle-orm/pg-core';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
+  TransactionAdapter,
   AdapterContext,
   AdapterSchemaInput,
   AdapterImplementation,
@@ -44,7 +45,11 @@ import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDriz
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
+import { hasNodePgPool, withNodePgTransaction } from './postgres.js';
 import { createSqliteModelInspector, isIdentifier } from '../sqlite-inspection.js';
+
+export { postgresTransaction, PostgresTransactionUnavailableError, type BoundPostgres } from './postgres.js';
+export { CommitOutcomeUnknownError } from '../postgres-transaction.js';
 
 export type DrizzleDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -205,6 +210,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
   if (!config?.db) throw new Error('drizzleAdapter: config.db is required');
   const drizzleOps = loadDrizzleOps();
   const rawSql = createDrizzleRawSql(config.db, config.dialect, drizzleOps.sql);
+  const nativePostgres = config.dialect === 'postgres' && !config.relatedPageDialect && hasNodePgPool(config.db);
 
   const createImpl = (ctx: AdapterContext): AdapterImplementation => {
     const { db, dialect, schemaVersionsTable } = config;
@@ -493,7 +499,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         return typeof v === 'number' ? v : Number(v ?? 0);
       },
 
-      async transaction<R>(fn: (trx: any) => Promise<R>, options?: Parameters<Adapter["transaction"]>[1]): Promise<R> {
+      async transaction<R>(fn: (trx: TransactionAdapter) => Promise<R>, options?: Parameters<Adapter["transaction"]>[1]): Promise<R> {
         if (dialect === 'sqlite') {
           throw new OperationNotSupportedError('transaction', 'DrizzleAdapter (SQLite async transactions)');
         }
@@ -504,8 +510,9 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           );
         }
 
-        const execute = (): Promise<R> => db.transaction(async (trx: any) => {
+        const createTransaction = (trx: any): TransactionAdapter => {
           const child = drizzleAdapter({ ...config, db: trx });
+          if (nativePostgres) child.capabilities.transactions.postgresTransaction = true;
           const txAdapter: any = {
             ...child,
             ...(dialect === 'postgres' && {
@@ -554,8 +561,12 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
             commit: async () => { },
             rollback: async () => { },
           };
-          return await fn(inheritAdapterCodecs(child, txAdapter));
-        }, options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
+          return inheritAdapterCodecs(child, txAdapter);
+        };
+        const execute = (): Promise<R> => nativePostgres
+          ? withNodePgTransaction(db, createTransaction, fn, options)
+          : db.transaction((trx: any) => fn(createTransaction(trx)),
+            options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
         return dialect === 'postgres'
           ? runPostgresTransaction(execute, unwrapQueryError)
           : execute();
@@ -622,7 +633,13 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
         operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true },
-        transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
+        transactions: {
+          supported: config.dialect !== 'sqlite',
+          nested: false,
+          configurableIsolation: config.dialect === 'postgres',
+          isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined,
+          postgresTransaction: nativePostgres,
+        },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },
         advanced: { customIdGeneration: false, numericIds: true, schemaNamespaces: true, customTypes: true },

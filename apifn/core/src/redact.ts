@@ -17,6 +17,7 @@ export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 import { redactCookie } from "./redact-cookie.js";
 import { KnownValues, MAX_VALUE_LENGTH, MIN_VALUE_LENGTH } from "./redact-values.js";
 import { urlTokens } from "./redact-scan.js";
+import { maskNested, maskNestedBody, maskNestedValue, signsIn } from "./redact-nested.js";
 import { listLength, readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
   isFormBody, schemeStart, respelledNumbers, finalUrl, isRecord, headerValue, setMember, memberName, slotBudget, walkJsonSlots, MAX_JSON_MEMBERS, readOr, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
@@ -806,6 +807,7 @@ function serialize(ref: string, l: Ledger, base: string | undefined): string {
   return l.ctx.registry.scrub(out);
 }
 
+// urlIn, redactHeaderMap, walkJson, redactBodyIn and redactTextIn return text without the redact-nested.ts step: a caller has to use the public redact* functions to get it.
 /** @internal Shared with report-redaction.ts. Userinfo, credential parameters and known values (as written or decoded) in any component. */
 export function urlIn(ref: string, ctx: Context, base: string | undefined): string {
   // A marker this module emits passes through every later pass unchanged.
@@ -843,7 +845,9 @@ function refIn(ref: string, ctx: Context, short: string | undefined): string {
  * returned as written; otherwise the serialized absolute URL is returned.
  */
 export function redactUrl(ref: string, options: RedactionOptions & { base?: string } = {}): string {
-  return urlIn(ref, contextOf(options), options.base);
+  const [ctx, base] = [contextOf(options), options.base];
+  const out = urlIn(ref, ctx, base);
+  return maskNested(out, out === ref ? 0 : signsIn(safe(() => new URL(ref, base).href, ref), "url"), "url");
 }
 
 /**
@@ -851,14 +855,14 @@ export function redactUrl(ref: string, options: RedactionOptions & { base?: stri
  * redaction (Set-Cookie with a line break, as the fetch client joins it, others with a comma). Names are own data
  * properties, so __proto__ or toString stays a header.
  */
-export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined, joinedRegistry = ctx.registry): Record<string, string> {
+export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined, joinedRegistry = ctx.registry, map = readHeaderMap(headers)): Record<string, string> {
   const result: Record<string, string> = {};
   const fields = new Map<string, string[]>();
   const parsed = baseOf(base);
   // Every cookie value redactCookie replaces, under its cookie's name (Set-Cookie attributes under their field's cookie).
   // A Set-Cookie field redacted whole is not a cookie: its masked text is registered with no gate (derived pieces only).
   const cookieCapture = ctx.capture && ((cookie: string, value: string, whole?: boolean): void => (whole ? ctx.capture!.found(undefined, [value]) : ctx.capture!.found(cookie, [value], "cookie")));
-  for (const [name, value] of ((read) => (read.complete || ctx.capture?.unparsed(), read.headers))(readHeaderMap(headers))) {
+  for (const [name, value] of ((read) => (read.complete || ctx.capture?.unparsed(), read.headers))(map)) {
     const lower = name.toLowerCase();
     const redacted = safe(() => {
       if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie", cookieCapture));
@@ -879,7 +883,13 @@ export function redactHeaderMap(headers: unknown, ctx: Context, base: string | u
 }
 
 export function redactHeaders(headers: Record<string, string>, options: RedactionOptions & { base?: string } = {}): Record<string, string> {
-  return redactHeaderMap(headers, contextOf(options), options.base);
+  const [ctx, base, map, signs] = [contextOf(options), options.base, readHeaderMap(headers), new Map<string, number>()];
+  const reading = (name: string) => (URL_HEADERS.has(name.toLowerCase()) ? "url" : "text");
+  for (const [name, value] of map.headers) signs.set(name, (signs.get(name) ?? 0) + signsIn(value, reading(name)));
+  const out = redactHeaderMap(headers, ctx, base, ctx.registry, map);
+  // A name the engine changed has no input to compare: its inner addresses are masked to their end.
+  for (const [name, value] of Object.entries(out)) setMember(out, name, maskNested(value, signs.get(name) ?? Infinity, reading(name)));
+  return out;
 }
 
 /**
@@ -889,10 +899,10 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
  * walked (into a discarded copy, past the depth cap too) so each leaf in it is reported under that name.
  */
 /** @internal Shared with report-redaction.ts. */
-export function walkJson(root: unknown, ctx: Context): unknown {
+export function walkJson(root: unknown, ctx: Context, onText?: (text: string) => void): unknown {
   const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture !== undefined);
   const unreadable = new Set<object>();
-  const value = walkJsonSlots(root, ctx, budget, mask, redactTextIn, { unreadable });
+  const value = walkJsonSlots(root, ctx, budget, mask, onText ? (text, own) => (onText(text), redactTextIn(text, own)) : redactTextIn, { unreadable });
   if (!unreadable.size || value === null || typeof value !== "object") return value;
 
   // Recover credential echoes from withheld subtrees without running their getters a second time.
@@ -910,7 +920,9 @@ export function walkJson(root: unknown, ctx: Context): unknown {
 }
 
 export function redactJsonValue(value: unknown, options: RedactionOptions = {}): unknown {
-  return walkJson(value, contextOf(options));
+  let signs = 0;
+  const out = walkJson(value, contextOf(options), (text) => void (signs += signsIn(text)));
+  return maskNestedValue(out, signs);
 }
 
 /** A text-pass edit over a form body as the input it masks, field by field (split at &, its replacement too): a field written back unchanged but for letter case and percent-encoding, or as a URL with the same href (serialization: a host's case, a default port, an escaped query character), stays (so a URL edit never takes a safe field with it), a changed one is masked after a "name=" written the same, else whole; a different split is masked whole. Nothing is copied from the replacement. */ const fieldSpans = (body: string, [start, end, text]: [number, number, string]): Array<[number, number]> => { const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>]; if (input.length !== output.length) return [[start, end]]; for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (((norm: (t: string) => string) => norm(input[k]) !== norm(output[k]))((t) => safe(() => decodeURIComponent(t), t).toLowerCase()) && ((href) => href === undefined || href !== safe(() => new URL(output[k]).href, undefined))(safe(() => new URL(input[k]).href, undefined))) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]); return spans; };
@@ -987,7 +999,9 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
 }
 
 export function redactBody(body: string | undefined, options: RedactionOptions & { contentType?: string } = {}): string | undefined {
-  return body === undefined ? undefined : redactBodyIn(body, contextOf(options), options.contentType);
+  if (body === undefined) return undefined;
+  const [ctx, contentType] = [contextOf(options), options.contentType];
+  return maskNestedBody(body, redactBodyIn(body, ctx, contentType), isFormBody(body, contentType) === true);
 }
 
 // ---------------------------------------------------------------------------
@@ -995,7 +1009,7 @@ export function redactBody(body: string | undefined, options: RedactionOptions &
 // ---------------------------------------------------------------------------
 
 export function redactText(text: string, options: RedactionOptions = {}): string {
-  return redactTextLocally(text, contextOf(options));
+  return maskNested(redactTextLocally(text, contextOf(options)), signsIn(text));
 }
 
 /** Keep derived echoes local to this text, including ones preceding the span that supplied them. */
