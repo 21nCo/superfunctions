@@ -1,4 +1,5 @@
 import type { Adapter, RawSqlExecutor, RawSqlValue } from "@superfunctions/db";
+import { STORAGE_ID_QUERY } from "../identified-ingest.js";
 import type { Attributes, JsonValue, StorageAdapter, StorageQuery, StoredEvent } from "../types.js";
 import { LIMITS, isPlainObject, isTimestampMs, storedTimestampMs } from "../validation.js";
 
@@ -147,6 +148,10 @@ async function ownTransaction(sql: RawSqlExecutor, work: () => Promise<void>): P
 export function buildSqliteQuery(query: StorageQuery): { sql: string; params: RawSqlValue[] } {
   const where: string[] = [];
   const params: RawSqlValue[] = [];
+  if (query.id !== undefined) {
+    where.push("e.id = ?");
+    params.push(query.id);
+  }
   if (query.fromMs !== undefined) {
     where.push("e.ts >= ?");
     params.push(query.fromMs);
@@ -202,9 +207,10 @@ export function createSqliteStorage(options: SqliteStorageOptions): SqliteStorag
     if (!open) throw new Error("sqlite storage is not open");
   }
 
-  return {
+  const storage: SqliteStorage = {
     kind: "sqlite",
     durable: true,
+    rejectsDuplicateIds: true,
     async open() {
       if (open) return;
       // The probe and the schema run in the connection's queue, so they never interleave with
@@ -242,4 +248,5 @@ export function createSqliteStorage(options: SqliteStorageOptions): SqliteStorag
       return rows.map(toEvent);
     },
   };
+  return Object.defineProperty(storage, STORAGE_ID_QUERY, { value: storage.query });
 }

@@ -24,6 +24,14 @@ import {
   versionedRemoveLines,
 } from "./versioned-writes";
 
+/** The mapping of a field as the engine takes it, for example `{ type: "text", fields: { keyword: { type: "keyword" } } }`. */
+export interface ElasticFieldMapping {
+  type?: string;
+  fields?: Record<string, ElasticFieldMapping>;
+  properties?: Record<string, ElasticFieldMapping>;
+  [parameter: string]: unknown;
+}
+
 export interface ElasticsearchAdapterOptions {
   node: string;
   auth?: { username: string; password: string } | { apiKey: string };
@@ -33,12 +41,35 @@ export interface ElasticsearchAdapterOptions {
   retry?: ElasticRetryPolicy;
   observability?: ObservabilityInput;
   defaults?: SearchDefaults;
+  /**
+   * The fields to search, by resource, for a process that searches without calling `initialize()`.
+   * For the resources it names, `initialize()` replaces them. A search with a filter only takes
+   * fields declared here, in `initialize()` or in `fieldTypes`.
+   */
+  searchFields?: Record<string, string[]>;
+  /**
+   * Declares more fields, by resource, with their type or their full mapping, for example
+   * `{ tasks: { rank: "long" } }`. `initialize()` sends them to the engine. A field without a type
+   * here is `text`.
+   */
+  fieldTypes?: Record<string, Record<string, string | ElasticFieldMapping>>;
 }
 
 interface ElasticHit {
   _id: string;
   _score?: number | null;
 }
+
+/**
+ * The rules of a new index for the fields it was not told about: each becomes text with a `.keyword`
+ * subfield, whatever its first value is, so a field takes any later value.
+ */
+const FIXED_FIELD_RULES = ["long", "double", "boolean", "date", "string"].map((type) => ({
+  [`searchfn_${type}`]: {
+    match_mapping_type: type,
+    mapping: { type: "text", fields: { keyword: { type: "keyword", ignore_above: 256 } } },
+  },
+}));
 
 const SUPPORTED_DIALECTS = new Set<ElasticDialect>(["elasticsearch", "opensearch"]);
 
@@ -95,10 +126,49 @@ function getBulkFailureMessage(response: ElasticBulkResponse | undefined): strin
   return `Bulk operation failed for ${failure._index ?? "unknown-index"}/${failure._id ?? "unknown-id"}: ${JSON.stringify(failure.error)}`;
 }
 
+/** The name of a field that can carry a boost (`title^2`). */
+function fieldName(field: string): string {
+  return field.split("^")[0];
+}
+
+/** The fields a mapping declares: the field itself, or those of an object, and its subfields. */
+function mappedFields(name: string, mapping: ElasticFieldMapping): string[] {
+  if (mapping.type === "alias") {
+    throw new SearchAdapterError("DFQL_INVALID", `fieldTypes cannot declare the alias "${name}": declare the field it stands for`);
+  }
+  const inner = Object.entries({ ...mapping.properties, ...mapping.fields });
+  return [...(mapping.properties ? [] : [name]), ...inner.flatMap(([key, value]) => mappedFields(`${name}.${key}`, value))];
+}
+
+/** The declared fields that a name or a pattern (`title*`) of a search covers. */
+function coveredFields(field: string, declared: string[]): string[] {
+  const [first, ...rest] = fieldName(field).split("*");
+  const last = rest.pop();
+  if (last === undefined) return declared.filter((name) => name === first);
+  return declared.filter((name) => {
+    const end = name.length - last.length;
+    let at = first.length;
+    if (at > end || !name.startsWith(first) || !name.endsWith(last)) return false;
+    for (const part of rest) {
+      const found = name.indexOf(part, at);
+      if (found < 0 || found + part.length > end) return false;
+      at = found + part.length;
+    }
+    return true;
+  });
+}
+
+function notDeclared(what: string): SearchAdapterError {
+  return new SearchAdapterError(
+    "DFQL_INVALID",
+    `${what} is not declared. A search with a namespace or region filter only searches declared fields. Declare them in the searchFields of initialize() (indices.search of a DataFn resource), or in the searchFields or fieldTypes of the adapter options.`,
+  );
+}
+
 /**
- * Pairs of a query word and a field that a fuzzy search with filters scores one by one; a field
- * pattern (`*`) counts as 32 fields. The words after them count together as one word, which keeps a
- * long query under the engine's limit of clauses (1024 by default in OpenSearch).
+ * Pairs of a query word and a field that a fuzzy search with filters scores one by one. The words
+ * after them count together as one word, which keeps a long query under the engine's limit of
+ * clauses (1024 by default in OpenSearch).
  */
 const MAX_FUZZY_PAIRS = 128;
 
@@ -106,7 +176,9 @@ const MAX_FUZZY_PAIRS = 128;
  * The query of a search with filters. The score of a document comes from its own words only: the
  * boost of a field for each query word the field has, once more for a fuzzy match of the word, and
  * once more for each kind of match of the whole query (phrase, fuzzy, prefix). A field pattern
- * counts as one field. `fields` can carry boosts (`title^2`).
+ * counts as one field and stands for the declared fields it covers. `fields` can carry boosts
+ * (`title^2`). Only declared fields are searched: the engine guesses the type of any other field
+ * from the first value stored in it.
  */
 function buildFilteredQuery(
   query: string,
@@ -114,22 +186,27 @@ function buildFilteredQuery(
   fuzzy: boolean,
   prefix: boolean,
   filters: Array<{ field: string; values: string[] }>,
+  declared: string[],
 ): unknown {
+  const searched = fields.map((field) => {
+    const names = coveredFields(field, declared);
+    if (names.length === 0) throw notDeclared(`Field "${fieldName(field)}"`);
+    return { names, boost: Number(field.split("^")[1] ?? 1) };
+  });
   const near = { fuzziness: "AUTO", fuzzy_rewrite: "constant_score" };
   const all = query.trim().split(/\s+/);
   const words = Array.from(new Set(all));
   // One word without spaces around it is the whole query already.
   const hasWhole = all.length > 1 || query !== all[0];
-  const fieldCount = fields.reduce((sum, field) => sum + (field.includes("*") ? 32 : 1), 0);
+  const fieldCount = searched.reduce((sum, { names }) => sum + names.length, 0);
   const scored = fuzzy ? Math.max(1, Math.floor(MAX_FUZZY_PAIRS / fieldCount)) : words.length;
   const rest = words.slice(scored).join(" ");
 
   const should: unknown[] = [];
-  for (const boosted of fields) {
-    const [field, boost = "1"] = boosted.split("^");
+  for (const { names, boost } of searched) {
     // Lenient: a field of numbers, dates or booleans has no match for other text.
     const add = (text: string, options: Record<string, unknown> = {}) => should.push({
-      constant_score: { filter: { multi_match: { query: text, fields: [field], lenient: true, ...options } }, boost: Number(boost) },
+      constant_score: { filter: { multi_match: { query: text, fields: names, lenient: true, ...options } }, boost },
     });
     for (const word of words.slice(0, scored)) {
       add(word);
@@ -170,7 +247,11 @@ export class ElasticsearchAdapter implements SearchAdapter {
   private readonly client: ElasticClient;
   private readonly defaults?: SearchDefaults;
   private disposed = false;
+  /** The fields a search of a resource covers when it names none. */
   private readonly resources = new Map<string, string[]>();
+  /** The fields of a resource that a search with a filter can use. */
+  private readonly declared = new Map<string, string[]>();
+  private readonly fieldTypes = new Map<string, Record<string, ElasticFieldMapping>>();
 
   constructor(public readonly options: ElasticsearchAdapterOptions) {
     const dialect = options.engine ?? "elasticsearch";
@@ -180,6 +261,17 @@ export class ElasticsearchAdapter implements SearchAdapter {
     this.dialect = dialect;
     this.indexPrefix = options.indexPrefix ?? "searchfn";
     this.defaults = options.defaults;
+    for (const [resource, types] of Object.entries(options.fieldTypes ?? {})) {
+      this.fieldTypes.set(resource, Object.fromEntries(
+        Object.entries(types).map(([name, type]) => [name, typeof type === "string" ? { type } : type]),
+      ));
+      this.resources.set(resource, ["*"]);
+      this.declare(resource, []);
+    }
+    for (const [resource, fields] of Object.entries(options.searchFields ?? {})) {
+      if (fields.length > 0) this.resources.set(resource, fields);
+      this.declare(resource, fields);
+    }
     const observability = normalizeObservability(options.observability)?.child({
       component: `searchfn.${dialect}`,
     });
@@ -207,9 +299,27 @@ export class ElasticsearchAdapter implements SearchAdapter {
     return this.capabilities.versionedWrites === true;
   }
 
-  private mappingProperties(fields: string[], bookkeeping: Record<string, unknown>): Record<string, unknown> {
+  private typedFields(resource: string): string[] {
+    return Object.entries(this.fieldTypes.get(resource) ?? {}).flatMap(([name, mapping]) => mappedFields(name, mapping));
+  }
+
+  /** A pattern among the search fields declares nothing: it covers what is declared by name. */
+  private declare(resource: string, searchFields: string[]): void {
+    const names = [...searchFields.map(fieldName), ...this.typedFields(resource)];
+    this.declared.set(resource, [...new Set(names)].filter((name) => !name.includes("*")));
+  }
+
+  private declaredFields(resource: string): string[] {
+    const declared = this.declared.get(resource);
+    if (!declared?.length) throw notDeclared(`A search field of resource "${resource}"`);
+    return declared;
+  }
+
+  private mappingProperties(resource: string, fields: string[], bookkeeping: Record<string, unknown>): Record<string, unknown> {
+    const typed = new Set(this.typedFields(resource));
     return {
-      ...Object.fromEntries(fields.map((field) => [field, { type: "text" }])),
+      ...Object.fromEntries(fields.map(fieldName).filter((name) => !typed.has(name)).map((name) => [name, { type: "text" }])),
+      ...this.fieldTypes.get(resource),
       __ns: { type: "keyword" },
       __region: { type: "keyword" },
       ...bookkeeping,
@@ -278,11 +388,14 @@ export class ElasticsearchAdapter implements SearchAdapter {
     fields: string[],
     fuzzy: boolean | number | undefined,
     prefix: boolean | undefined,
-    filters?: Array<{ field: string; values: string[] }>,
+    filters: Array<{ field: string; values: string[] }>,
+    resource: string,
   ): unknown {
     const useFuzzy = !!fuzzy;
     const usePrefix = !!prefix;
-    if (filters?.length) return buildFilteredQuery(query, fields, useFuzzy, usePrefix, filters);
+    if (filters.length > 0) {
+      return buildFilteredQuery(query, fields, useFuzzy, usePrefix, filters, this.declaredFields(resource));
+    }
 
     if (!usePrefix && !useFuzzy) {
       return { multi_match: { query, fields } };
@@ -311,7 +424,6 @@ export class ElasticsearchAdapter implements SearchAdapter {
     for (const resource of params.resources) {
       const indexName = this.indexName(resource.name);
       const fields = resource.searchFields.length > 0 ? resource.searchFields : ["content"];
-      this.resources.set(resource.name, fields);
 
       const exists = await this.client.request({
         method: "HEAD",
@@ -319,32 +431,38 @@ export class ElasticsearchAdapter implements SearchAdapter {
         ignoreStatuses: [404],
       });
 
-      if (exists.status === 404) {
-        await this.client.request({
-          method: "PUT",
-          path: `/${indexName}`,
-          body: {
-            settings: {
-              number_of_shards: 1,
-              number_of_replicas: 0,
-              refresh_interval: "1s",
-            },
-            mappings: {
-              dynamic: true,
-              properties: this.mappingProperties(fields, this.versionedWrites ? VERSIONED_MAPPING_PROPERTIES : {}),
-            },
+      const created = exists.status === 404 && await this.client.request({
+        method: "PUT",
+        path: `/${indexName}`,
+        body: {
+          settings: {
+            number_of_shards: 1,
+            number_of_replicas: 0,
+            refresh_interval: "1s",
           },
-          ignoreStatuses: [400],
-        });
-      } else {
+          mappings: {
+            dynamic: true,
+            dynamic_templates: FIXED_FIELD_RULES,
+            properties: this.mappingProperties(resource.name, fields, this.versionedWrites ? VERSIONED_MAPPING_PROPERTIES : {}),
+          },
+        },
+      }).then(() => true, (error: unknown) => {
+        // Another process created the index in the meantime: it still needs the mapping.
+        if (!String(error).includes("resource_already_exists_exception")) throw error;
+        return false;
+      });
+      if (!created) {
         await this.client.request({
           method: "PUT",
           path: `/${indexName}/_mapping`,
           body: {
-            properties: this.mappingProperties(fields, await this.missingBookkeepingMappings(indexName)),
+            properties: this.mappingProperties(resource.name, fields, await this.missingBookkeepingMappings(indexName)),
           },
         });
       }
+      // Only now does the engine hold the declared types: a refused initialize() changes no search.
+      this.resources.set(resource.name, fields);
+      this.declare(resource.name, fields);
     }
   }
 
@@ -399,7 +517,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
       body: {
         size: Math.max(1, params.limit ?? 10),
         track_total_hits: false,
-        query: this.buildElasticQuery(params.query, boostedFields, fuzzy, prefix, searchMetadataFilters(params)),
+        query: this.buildElasticQuery(params.query, boostedFields, fuzzy, prefix, searchMetadataFilters(params), params.resource),
         sort: [{ _score: { order: "desc" } }, { _id: { order: "asc" } }],
         ...this.searchPostFilter(),
       },
@@ -422,21 +540,35 @@ export class ElasticsearchAdapter implements SearchAdapter {
     const limit = Math.max(1, params.limit ?? 10);
     const limitPerResource = Math.max(1, params.limitPerResource ?? limit);
 
-    const allResults: SearchAllResult[] = [];
-    for (const resource of resources) {
-      const indexName = this.indexName(resource);
-      const fields = params.fields?.length ? params.fields : this.resources.get(resource) ?? ["*"];
-      const boostedFields = fields.map((field) =>
+    const filters = searchMetadataFilters(params);
+    let named = resources.map((resource) => ({ resource, fields: params.fields?.length ? params.fields : undefined }));
+    if (filters.length > 0 && params.fields?.length) {
+      // With filters, a named field has to be declared in one of the resources. The others go without it.
+      named = named.map(({ resource, fields }) => {
+        const declared = this.declaredFields(resource);
+        return { resource, fields: fields?.filter((field) => coveredFields(field, declared).length > 0) };
+      });
+      const missing = params.fields.find((field) => !named.some(({ fields }) => fields?.includes(field)));
+      if (missing !== undefined) throw notDeclared(`Field "${fieldName(missing)}"`);
+    }
+    // Every query is built, and an undeclared field refused, before the first one is sent.
+    const searches = named.filter(({ fields }) => fields?.length !== 0).map(({ resource, fields }) => {
+      const boostedFields = (fields ?? this.resources.get(resource) ?? ["*"]).map((field) =>
         fieldBoosts?.[field] ? `${field}^${fieldBoosts[field]}` : field,
       );
+      return { resource, query: this.buildElasticQuery(params.query, boostedFields, fuzzy, prefix, filters, resource) };
+    });
 
+    const allResults: SearchAllResult[] = [];
+    for (const { resource, query } of searches) {
+      const indexName = this.indexName(resource);
       const response = await this.client.request<{ hits?: { hits?: ElasticHit[] } }>({
         method: "POST",
         path: `/${indexName}/_search`,
         body: {
           size: limitPerResource,
           track_total_hits: false,
-          query: this.buildElasticQuery(params.query, boostedFields, fuzzy, prefix, searchMetadataFilters(params)),
+          query,
           sort: [{ _score: { order: "desc" } }, { _id: { order: "asc" } }],
           ...this.searchPostFilter(),
         },

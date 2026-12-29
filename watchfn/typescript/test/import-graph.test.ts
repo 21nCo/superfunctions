@@ -53,10 +53,15 @@ describe("package entry points", () => {
     ["sqlite.cjs", []],
     ["http.js", ["@superfunctions/http"]],
     ["collectors.js", []],
+    ["bug-reports.js", ["@superfunctions/db", "crypto", "zod"]],
   ])("limits %s to its declared dependencies", (entry, expected) => {
     const { bare } = closure(entry);
     expect(bare).toEqual(expected);
     expect(bare.some((specifier) => FRAMEWORKS.test(specifier))).toBe(false);
+  });
+
+  it.each(["index.js", "index.cjs"])("keeps the SQLite table out of %s", (entry) => {
+    for (const file of closure(entry).files) expect(readFileSync(path.join(dist, file), "utf8"), file).not.toContain("watchfn_events");
   });
 
   it("ships no source-checkout fallbacks", () => {

@@ -27,13 +27,13 @@ let server: Server;
 let db: ReturnType<typeof memoryAdapter>;
 
 /** An admin caller whose host maps it to the given SecFn scope. */
-function caller(scope: Omit<SecFnDomainScope, "tenantId"> = {}) {
+function caller(scope: Omit<SecFnDomainScope, "tenantId"> = {}, actorId = context.actor.id) {
   const adapter = createSecFnAdminAdapter(createSecFnDomainAdminService({
     server: async () => server,
     scope: async () => ({ tenantId, ...scope }),
   }));
   const run = async <K extends SecFnAdminOperationId>(operation: K, input: SecFnAdminOperationInputMap[K]) =>
-    (await adapter.execute(operation, input, context)).data as { items: Item[]; item: Item };
+    (await adapter.execute(operation, input, { ...context, actor: { ...context.actor, id: actorId } })).data as { items: Item[]; item: Item };
   return {
     run,
     ids: async (operation: "secfn.namespaces.list" | "secfn.environments.list" | "secfn.secrets.list" | "secfn.secret-sets.list") =>
@@ -156,9 +156,9 @@ describe("audit events", () => {
     const [production, inherited] = [await environment("production", own.id), await environment("shared")];
     const foreign = await environment("production", sibling.id);
     for (const environmentId of [foreign.id, "missing", production.id, inherited.id]) {
-      const bound = caller({ namespaceId: own.id, environmentId });
-      await bound.run("secfn.rate-limits.check", { userId: environmentId });
-      await bound.run("secfn.rate-limits.check", { userId: environmentId });
+      const bound = caller({ namespaceId: own.id, environmentId }, environmentId);
+      await bound.run("secfn.rate-limits.check", {});
+      await bound.run("secfn.rate-limits.check", {});
     }
     for (const environmentId of [foreign.id, "missing"]) {
       expect(await caller({ environmentId }).actions()).toEqual([]);
@@ -172,9 +172,9 @@ describe("audit events", () => {
   it("creates no namespace for a rate-limit denial, and still records it", async () => {
     server = createServer({ enabled: true, limits: { perIP: 1, perUser: 1, perEndpoint: 1 } });
     for (const scope of [{ namespace: "team-a" }, { namespace: "Team A" }, { namespaceId: "missing" }, { namespace: "team-a", environment: "missing" }]) {
-      const userId = JSON.stringify(scope);
-      await caller(scope).run("secfn.rate-limits.check", { userId });
-      await caller(scope).run("secfn.rate-limits.check", { userId });
+      const actorId = JSON.stringify(scope);
+      await caller(scope, actorId).run("secfn.rate-limits.check", {});
+      await caller(scope, actorId).run("secfn.rate-limits.check", {});
     }
     for (const model of ["secfn_namespaces", "secfn_environments"]) expect(await db.findMany({ model, where: [] })).toEqual([]);
     const events = await server.audit.queryEvents({ tenantId });

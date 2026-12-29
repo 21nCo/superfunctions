@@ -1,7 +1,8 @@
 import type { Adapter } from '@superfunctions/db';
 import { createHash } from 'node:crypto';
 import { type StorageAdapter, type StorageTargetName } from '@superfunctions/storage';
-import { resolveStorageTarget, type PolicyRegistry } from '../policies.js';
+import { versionStorageTarget } from '../files/versions.js';
+import type { PolicyRegistry } from '../policies.js';
 
 export interface DeduplicationServiceConfig {
   db: Adapter;
@@ -33,17 +34,19 @@ interface FileRecord {
   policy: string;
 }
 
+type StoredVersion = FileVersionRecord & { storageTarget?: string | null };
+
 export function createDeduplicationService(config: DeduplicationServiceConfig) {
   const { db, policies, namespace = 'filefn', enabled = true } = config;
 
-  async function resolveVersionStorageTarget(version: Pick<FileVersionRecord, 'fileId'>): Promise<string> {
-    const file = await db.findOne<FileRecord>({
+  async function resolveVersionStorageTarget(version: StoredVersion): Promise<string> {
+    const file = version.storageTarget ? null : await db.findOne<FileRecord>({
       model: 'files',
       where: [{ field: 'fileId', operator: 'eq', value: version.fileId }],
       namespace,
     });
     const policy = file ? policies?.get(file.policy) : undefined;
-    return resolveStorageTarget(policy ?? {});
+    return versionStorageTarget(version, policy);
   }
 
   function computeHash(data: Uint8Array): string {
@@ -117,19 +120,14 @@ export function createDeduplicationService(config: DeduplicationServiceConfig) {
       };
     }
 
-    const existingVersions = await db.findMany<FileVersionRecord>({
+    const existingVersions = await db.findMany<StoredVersion>({
       model: 'fileVersions',
       where: whereConditions,
       namespace,
     });
 
     for (const existingVersion of existingVersions) {
-      if (storageTarget) {
-        const existingTarget = await resolveVersionStorageTarget(existingVersion);
-        if (existingTarget !== storageTarget) {
-          continue;
-        }
-      }
+      if (await resolveVersionStorageTarget(existingVersion) !== storageTarget) continue;
 
       return {
         isDuplicate: true,

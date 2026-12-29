@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.0.49
+
+- Add `createUIFnScrollViewportAdapterBinding` so a scroll area's bars take their size from the viewport and follow its scrolling. Drag a thumb or use the scrollbar keys to scroll. Styled replacement bars also scroll when you press the track or wheel over the bars or corner.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
+## 0.0.48
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.46
+
+- Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.45
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
+## 0.0.44
+
+- Let context menu content that the application composes scroll while it is taller than the viewport, keep its open flyout outside the scrolling area, and reveal the row a keyboard move highlights without scrolling the page.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.0.43
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.

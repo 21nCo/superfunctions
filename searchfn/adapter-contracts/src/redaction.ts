@@ -83,11 +83,36 @@ const NON_WHITESPACE_RUN = /\S+/g;
 // URL query or fragment (see keyValueMask).
 const URL_FALSE_CLOSE = /^[,;}\]]$/;
 const PLAIN_VALUE_END = /[\s,;]/g;
+// A sensitive key and its separator at the end of a text (see endsWithSensitiveKey);
+// the pattern bounds a key well below MAX_KEY_LENGTH characters.
+const SENSITIVE_KEY_AT_END = new RegExp(`${SENSITIVE_KEY_SEPARATOR_FIND.source}$`, "i");
+const MAX_KEY_LENGTH = 512;
+// Marks the end of a masked line whose last key has its value on the next line.
+// A Unicode noncharacter; one in the input can only hide more.
+const NEXT_LINE_MARK = "\uFDD0";
 const SCHEME_WORD_AT = /bearer|basic|token/iy;
 const AUTHORIZATION_SEPARATOR = /authorization(?:\]|%5D)?(?:(?:\[|%5B)[\w.-]{0,32}(?:\]|%5D)){0,4}["']?\s*[:=]$/i;
 const URL_USERINFO_CHUNK_END = /&/g;
 const AUTHORIZATION_KEY = /authorization(?:\]|%5D)?(?:(?:\[|%5B)[\w.-]{0,32}(?:\]|%5D)){0,4}$/i;
 const REDACTED = "[REDACTED]";
+// The passes of widenMasks, in order: the line after a NEXT_LINE_MARK with
+// its folded lines, and the next one too when such a line ends in a mark
+// itself; the text after :// up to whitespace or /; a closed quoted mask
+// whose closing quote does not end a URL value, in the query or fragment of
+// a request target or (after =, so not in JSON) behind a masked authority,
+// with the rest of its line; a masked authority followed by &, with the rest
+// of its line; a run of text that holds an @; an unclosed quoted mask before
+// a lone carriage return, with the text up to the next line feed.
+const MARKED_NEXT_LINE = /\uFDD0\s*[^\n\uFDD0]*(?:\n(?:[^\S\n][^\n\uFDD0]*|(?=\n)))*/g;
+const AUTHORITY_RUN = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/)([^\s/]+)/gi;
+const FALSE_CLOSED_MASK =
+  /(?<!\S)((?:\/[^\s?#]*[?#]\S*?|(?=(\S*?:\/\/\[REDACTED\]))\2[,;&?#]\S*?=)(["']))\[REDACTED\]\3(?=[,;}\]])[^\r\n]*/g;
+const MASKED_AUTHORITY_REST = /(:\/\/\[REDACTED\])&[^\r\n]*/g;
+const TEXT_RUN = /[^\s/]+/g;
+// The separator of the masked field itself, which is not the colon of userinfo.
+const MASK_SEPARATOR = /[:=]["']?$/;
+const MASK_BEFORE_DELIMITER = /\[REDACTED\][,;]/;
+const OPEN_MASK_AT_RETURN = /((["'])\[REDACTED\])\r(?!\n)[^\n]*/g;
 const ENCODED_REDACTED = /%5BREDACTED%5D/g;
 const MAX_KEY_DECODE_PASSES = 3;
 
@@ -174,14 +199,14 @@ function redactSearchParams(params: URLSearchParams): string {
   }
   const pairs: string[] = [];
   params.forEach((entry, key) => {
-    const redactedKey = redactSensitiveString(key);
+    const redactedKey = redactText(key);
     // The original text is judged in its decoded forms before the string pass
     // can split it, and the redacted text again after it.
     if (decodedFormHoldsSecret(key, false) || decodedFormHoldsSecret(redactedKey, false)) {
       pairs.push(REDACTED);
       return;
     }
-    const redactedEntry = redactSensitiveString(entry);
+    const redactedEntry = redactText(entry);
     const hidden =
       isSensitiveKey(key) || decodedFormHoldsSecret(entry, false) || decodedFormHoldsSecret(redactedEntry, false);
     const value = hidden ? REDACTED : redactedEntry;
@@ -202,7 +227,7 @@ function urlParamKey(name: string): string {
  * + as a space when plusAsSpace is set, as URL query text does).
  */
 function holdsSecret(text: string, plusAsSpace: boolean): boolean {
-  return redactSensitiveString(text) !== text || decodedFormHoldsSecret(text, plusAsSpace);
+  return redactText(text) !== text || decodedFormHoldsSecret(text, plusAsSpace);
 }
 
 /**
@@ -216,7 +241,7 @@ function decodedFormHoldsSecret(text: string, plusAsSpace: boolean): boolean {
     const source = pass === 0 && plusAsSpace ? candidate.replace(PLUS_SIGN, " ") : candidate;
     const decoded = decodePercentEscapes(source);
     if (decoded === candidate) return false;
-    if (redactSensitiveString(decoded) !== decoded) return true;
+    if (redactText(decoded) !== decoded) return true;
     candidate = decoded;
   }
   return false;
@@ -519,9 +544,33 @@ function strayQuote(part: string, form: UrlQuote): UrlQuote | undefined {
   return state?.quote === form.quote && state.depth === form.depth ? state : undefined;
 }
 
+// How deep stringRedactorOpenQuote may re-enter itself through nested escaped
+// userinfo. Each level reads the rest again, so text nested deeper is not read
+// at all: it is replaced whole (see wholeWhenNestedTooDeep).
+const MAX_OPEN_QUOTE_DEPTH = 2;
+let openQuoteDepth = 0;
+
+class NestedTooDeep extends Error {}
+
+function wholeWhenNestedTooDeep(redact: () => string): string {
+  try {
+    return redact();
+  } catch (error) {
+    if (error instanceof NestedTooDeep) return REDACTED;
+    throw error;
+  }
+}
+
 /** The quote the string redactor leaves open in text, as an unclosable quote. */
 function stringRedactorOpenQuote(text: string): UrlQuote | undefined {
-  const redacted = redactSensitiveString(text);
+  if (openQuoteDepth >= MAX_OPEN_QUOTE_DEPTH) throw new NestedTooDeep();
+  openQuoteDepth += 1;
+  let redacted: string;
+  try {
+    redacted = redactText(text);
+  } finally {
+    openQuoteDepth -= 1;
+  }
   const quote = redacted === text ? undefined : UNCLOSED_QUOTED_MASK.exec(redacted)?.[1];
   return quote === undefined ? undefined : { quote, depth: UNCLOSABLE_DEPTH };
 }
@@ -615,7 +664,7 @@ function maskQuotedUrlSpans(params: string[], fragmentStart: number): { query: s
     const separator = param.indexOf("=");
     const key = separator === -1 ? param : param.slice(0, separator);
     const sensitiveKey = separator !== -1 && isSensitiveKey(urlParamKey(key));
-    if (!sensitiveKey && redactSensitiveString(decoded) === decoded && !holdsSecret(param, true)) {
+    if (!sensitiveKey && redactText(decoded) === decoded && !holdsSecret(param, true)) {
       output.push(param);
       continue;
     }
@@ -934,7 +983,7 @@ function redactUrl(url: URL): string {
     hashStart === -1
       ? maskUserinfoText(href, true).text
       : maskUserinfoAcrossFragment(href.slice(0, hashStart), href.slice(hashStart + 1));
-  const redacted = redactSensitiveString(maskQuotedUrlComponents(masked));
+  const redacted = redactText(maskQuotedUrlComponents(masked));
   return mapUrlComponents(redacted, maskUrlComponent);
 }
 
@@ -988,10 +1037,10 @@ function redactSensitiveInternal(value: unknown, seen: WeakSet<object>): any {
 
       // Containers whose contents are not own enumerable properties.
       if (value instanceof URL) {
-        return redactUrl(value);
+        return wholeWhenNestedTooDeep(() => redactUrl(value));
       }
       if (value instanceof URLSearchParams) {
-        return redactSearchParams(value);
+        return wholeWhenNestedTooDeep(() => redactSearchParams(value));
       }
       if (value instanceof Map) {
         const output = new Map<unknown, unknown>();
@@ -1033,8 +1082,51 @@ export function redactSensitive(value: unknown): any {
 }
 
 export function redactSensitiveString(input: string): string {
-  return redactKeyValues(maskUserinfo(input))
+  return wholeWhenNestedTooDeep(() => widenMasks(redactText(input, true)));
+}
+
+function redactText(input: string, markNextLine = false): string {
+  return redactKeyValues(maskUserinfo(input), markNextLine)
     .replace(TRAILING_USERINFO, "$1[REDACTED]@");
+}
+
+/**
+ * Widens masks already in redacted text. It reads only the redacted text and
+ * only replaces text with a mask, so it can never print what the passes before
+ * it hid.
+ * - A masked line that ended with a sensitive key and its separator has the
+ *   value on the next line: that line and its folded lines are removed.
+ * - A mask after a colon and a raw ?, & or # in the text that follows ://, up
+ *   to whitespace or /, may stand in a password: everything from the :// to
+ *   the end of the last such mask is replaced.
+ * - In the query or fragment of a request target, or behind a masked
+ *   authority, a closed quoted mask followed by , ; } or ] ended at an interior
+ *   quote: the rest of its line is replaced.
+ * - An & right after a masked authority is part of a value that goes on: the
+ *   rest of the line is removed.
+ * - A mask followed by , or ; may have ended inside userinfo: the text up to the
+ *   last @ before whitespace or / is removed.
+ * - A quoted value may cross a lone carriage return: the text after an unclosed
+ *   quoted mask is removed up to the next line feed.
+ */
+function widenMasks(redacted: string): string {
+  return redacted
+    .replace(MARKED_NEXT_LINE, "")
+    .replace(AUTHORITY_RUN, (run: string, scheme: string, rest: string) => {
+      const mask = rest.lastIndexOf(REDACTED);
+      if (mask === -1) return run;
+      const before = rest.slice(0, mask).replace(MASK_SEPARATOR, "");
+      if (!before.includes(":") || !/[?&#]/.test(before)) return run;
+      return `${scheme}${REDACTED}${rest.slice(mask + REDACTED.length)}`;
+    })
+    .replace(FALSE_CLOSED_MASK, `$1${REDACTED}`)
+    .replace(MASKED_AUTHORITY_REST, "$1")
+    .replace(TEXT_RUN, (run) => {
+      const mask = run.search(MASK_BEFORE_DELIMITER);
+      const at = run.lastIndexOf("@");
+      return mask === -1 || mask > at ? run : `${run.slice(0, mask)}${REDACTED}${run.slice(at)}`;
+    })
+    .replace(OPEN_MASK_AT_RETURN, "$1");
 }
 
 /**
@@ -1113,6 +1205,14 @@ function foldEnd(input: string, end: number): number {
   return foldedContinuationEnd(input, lineEnd);
 }
 
+/** Whether text ends with a sensitive key and its separator, before optional blanks. */
+function endsWithSensitiveKey(text: string): boolean {
+  const separated = text.trimEnd();
+  const separator = separated.slice(-1);
+  if (separator !== ":" && separator !== "=") return false;
+  return SENSITIVE_KEY_AT_END.test(separated.slice(0, -1).trimEnd().slice(-MAX_KEY_LENGTH) + separator);
+}
+
 /**
  * The mask of one KEY_VALUE_SECRET match: the end of the masked span (which
  * may extend past the match, see the rules above KEY_VALUE_SECRET) and its
@@ -1178,7 +1278,7 @@ function urlComponentRanges(input: string): Array<[number, number]> {
   return ranges;
 }
 
-function redactKeyValues(input: string): string {
+function redactKeyValues(input: string, markNextLine = false): string {
   const ranges = urlComponentRanges(input);
   let range = 0;
   // Matches are found in increasing order, so the ranges are walked once.
@@ -1196,6 +1296,7 @@ function redactKeyValues(input: string): string {
   while ((match = pattern.exec(input)) !== null) {
     const { end, replacement } = keyValueMask(input, match, inUrlComponent);
     output += input.slice(cursor, match.index) + replacement;
+    if (markNextLine && endsWithSensitiveKey(input.slice(match.index + match[0].length, end))) output += NEXT_LINE_MARK;
     cursor = end;
     pattern.lastIndex = end;
   }

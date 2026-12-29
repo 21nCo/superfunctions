@@ -78,7 +78,7 @@ async function showServiceStatus(
   let ssh: { disconnect: () => void } | null = null;
 
   try {
-    ssh = await createSSHConnection(server);
+    ssh = await createSSHConnection(server, { spinner });
     spinner.succeed('Connected');
 
     Logger.br();

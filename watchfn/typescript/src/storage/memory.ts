@@ -1,3 +1,4 @@
+import { STORAGE_ID_QUERY } from "../identified-ingest.js";
 import type { StorageAdapter, StorageQuery, StoredEvent } from "../types.js";
 import { matchesQuery, storedTimestampMs } from "../validation.js";
 
@@ -32,9 +33,10 @@ export function createMemoryStorage(options: MemoryStorageOptions = {}): MemoryS
   const ids = new Set<string>();
   let seq = 0;
 
-  return {
+  const storage: MemoryStorage = {
     kind: "memory",
     durable: false,
+    rejectsDuplicateIds: true,
     async write(events) {
       // A larger batch would evict part of itself, so its receipt would claim events that are gone.
       if (events.length > maxEvents) {
@@ -72,4 +74,5 @@ export function createMemoryStorage(options: MemoryStorageOptions = {}): MemoryS
       return entries.length;
     },
   };
+  return Object.defineProperty(storage, STORAGE_ID_QUERY, { value: storage.query });
 }
