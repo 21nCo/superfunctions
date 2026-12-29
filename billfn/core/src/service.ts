@@ -2057,11 +2057,27 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       }
 
       for (const state of states) {
-        const projection = await resolveProjectionContextForProviderState(deps, {
+        let projection = await resolveProjectionContextForProviderState(deps, {
           provider: input.provider,
           state,
           checkoutReferenceId: input.purchaseReference
         });
+        if (projection && projection.billingAccount.id !== billingAccount.id) continue;
+        const candidate = projection?.checkoutSession;
+        const providerCheckoutId = input.provider === 'dodo' ? state.raw?.checkout_session_id : undefined;
+        const verifiedTrialCheckout = Boolean(candidate?.providerCheckoutId && providerCheckoutId === candidate.providerCheckoutId);
+        const holdsProviderReference = candidate && (
+          (state.providerSubscriptionId && candidate.providerSubscriptionId === state.providerSubscriptionId) ||
+          (state.providerChargeId && candidate.providerChargeId === state.providerChargeId)
+        );
+        if (candidate && (!trialCheckoutMatchesBinding(candidate, billingAccount.id, input.provider, state.providerSubscriptionId) ||
+          (!verifiedTrialCheckout && !holdsProviderReference))) {
+          // A caller's hint must not create the checkout binding that a later observation would trust.
+          projection = await resolveProjectionContextForProviderState(deps, { provider: input.provider, state });
+          if (projection?.checkoutSession?.checkoutSessionId === candidate.checkoutSessionId) {
+            projection = projection.subscription ? { ...projection, checkoutSession: null } : null;
+          }
+        }
 
         if (!projection) {
           const applied = await applyLiveProviderState(deps, {
@@ -2086,6 +2102,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           billingAccount: projection.billingAccount,
           ...requireProjectionSelection(deps, projection),
           checkoutSession: projection.checkoutSession ?? undefined,
+          verifiedTrialCheckout: verifiedTrialCheckout && projection.checkoutSession === candidate,
           subscription: projection.subscription ?? undefined,
           state,
           liveStateObservedAt: restoreObservedAt
@@ -4559,10 +4576,7 @@ async function applyVerificationState(
 ): Promise<ProjectionResult | null> {
   if (!input.price && input.chargeUnconfirmed) return null;
   const observing = !input.price && !reducesAccess(input.state);
-  const providerName = input.price?.provider ?? input.subscription!.provider;
-  const checkout = input.checkoutSession && trialCheckoutMatchesBinding(
-    input.checkoutSession, input.billingAccount.id, providerName, input.state.providerSubscriptionId
-  ) ? input.checkoutSession : undefined;
+  const checkout = input.checkoutSession;
   let baseSubscription =
     input.subscription ??
     (input.price
@@ -4678,7 +4692,7 @@ async function applyVerificationState(
     const writeTime = deps.now();
     timestamp = nextSubscriptionUpdatedAt(writeTime, baseSubscription?.updatedAt);
     if (baseSubscription && liveStateSuperseded) {
-      const linked = input.price ? linkLiveReadReferences(baseSubscription, { ...input, checkoutSession: checkout }, timestamp) : null;
+      const linked = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
       if (!linked) {
         subscription = baseSubscription;
         break;
@@ -4858,13 +4872,21 @@ async function applyVerificationState(
   }
 
   if (!baseSubscription || isImportPending(baseSubscription)) {
-    const accepted = subscription;
-    await unlessStateMustLand(input, () => observeTrial(deps, input, accepted));
+    await unlessStateMustLand(input, () => observeTrial(deps, input));
   }
 
   let checkoutSession = input.checkoutSession;
   if (checkout) {
     checkoutSession = await writeCheckoutSessionState(deps, checkout, input.state, subscription, timestamp);
+    if (!liveStateSuperseded && (checkout.status === 'failed' || checkout.status === 'pending') &&
+      checkout.providerSubscriptionId && input.state.providerSubscriptionId === subscription.providerSubscriptionId &&
+      checkout.providerSubscriptionId !== subscription.providerSubscriptionId &&
+      checkout.billingAccountId === subscription.billingAccountId && checkout.provider === subscription.provider &&
+      (input.verifiedTrialCheckout || trialStorage.checkoutMatchesVerifiedState(deps, subscription.provider, input.state, checkout))) {
+      // A verified retry can complete the same checkout under a replacement reference. The confirmed trial
+      // uses that checkout only once the normal writer has bound it to the new subscription.
+      await unlessStateMustLand(input, () => observeTrial(deps, { ...input, verifiedTrialCheckout: true }, subscription));
+    }
   }
 
   const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
@@ -4905,10 +4927,13 @@ async function applyVerificationState(
   };
 }
 
-function observeTrial(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription: BillFnSubscription) {
+async function observeTrial(
+  deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription?: BillFnSubscription
+) {
+  if (input.price?.kind === 'one_time') return;
   return recordVerifiedTrial(deps, trialStorage, {
     billingAccountId: input.billingAccount.id,
-    provider: input.price?.provider ?? subscription.provider,
+    provider: input.price?.provider ?? input.subscription!.provider,
     subscription,
     state: input.state,
     checkoutSession: input.checkoutSession,
