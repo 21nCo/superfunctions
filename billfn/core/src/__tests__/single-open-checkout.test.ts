@@ -103,13 +103,14 @@ function setup({
   }));
   const parseWebhook = vi.fn<NonNullable<BillFnProviderAdapter['parseWebhook']>>();
   const restorePurchases = vi.fn<NonNullable<BillFnProviderAdapter['restorePurchases']>>();
+  const fetchSubscription = vi.fn<NonNullable<BillFnProviderAdapter['fetchSubscription']>>();
   const provider: BillFnProviderAdapter = {
     provider: providerName,
     capabilities: {
       createCheckout: true,
       verifyCheckout: true,
       cancelSubscription: false,
-      syncSubscription: false,
+      syncSubscription: providerName === 'apple',
       restorePurchases: true,
       webhookIngestion: true,
       changeSubscription: true,
@@ -121,12 +122,13 @@ function setup({
     verifyCheckout,
     changeSubscription,
     parseWebhook,
-    restorePurchases
+    restorePurchases,
+    fetchSubscription
   };
   function server() {
     const plans = providerName === 'dodo' && price === monthly
       ? catalog.plans
-      : [{ ...plan, prices: [{ ...price, provider: providerName }] }];
+      : [{ ...plan, prices: (providerName === 'apple' ? [price, yearly] : [price]).map((sold) => ({ ...sold, provider: providerName })) }];
     return createBillFn({
       db,
       catalog: { plans },
@@ -140,7 +142,7 @@ function setup({
   const checkout = (priceId: string = monthly.priceId, buyer = subject, instance = billfn) =>
     instance.createCheckout({ provider: providerName, planKey: priceId === other.priceId ? 'other' : 'pro', priceId, subject: buyer });
   return {
-    billfn, db, server, checkout, createCheckout, verifyCheckout, changeSubscription, parseWebhook, restorePurchases,
+    billfn, db, server, checkout, createCheckout, verifyCheckout, changeSubscription, parseWebhook, restorePurchases, fetchSubscription,
     advance: (ms: number) => { time += ms; },
     now: () => new Date(time).toISOString(),
     rows: <T extends Record<string, unknown>>(model: string) => db.findMany<T>({ model, namespace: 'billfn' }),
@@ -605,6 +607,7 @@ describe('one open checkout per billing account', () => {
         checkoutStatus: 'succeeded',
         providerSubscriptionId: 'test-original',
         providerChargeId: charge,
+        providerProductId: monthly.providerProductId,
         currentPeriodStart: at(purchasedAt),
         currentPeriodEnd: at(purchasedAt + month),
         autoRenew: true,
@@ -614,13 +617,26 @@ describe('one open checkout per billing account', () => {
     const apple = () => setup({ providerName: 'apple', supportsExpiry: false });
     type Setup = ReturnType<typeof apple>;
     /** Buys through a first checkout one minute after the start, then opens another at `openedAt`. */
-    async function openedAfterPurchase(s: Setup, openedAt: number, bought = storeKit(minute)) {
+    async function openedAfterPurchase(s: Setup, openedAt: number, bought = storeKit(minute), priceId: string = monthly.priceId) {
       const first = await opened(s.checkout());
       s.advance(minute);
       s.verifyCheckout.mockResolvedValueOnce(bought);
       await s.verify(first.checkoutSessionId);
       s.advance(openedAt - minute);
-      return opened(s.checkout());
+      return opened(s.checkout(priceId));
+    }
+    const notice = (type: string, billingState: BillFnVerifiedBillingState, occurredAt: string): BillFnParsedWebhookEvent => ({
+      providerEventId: `test-storekit-${type}`, type, signatureVerified: true, occurredAt, billingState, raw: {}
+    });
+    async function expectHeld(s: Setup, checkout: BillFnCheckoutSession) {
+      expect(await statusOf(s, checkout)).toBe('requires_action');
+      await expect(s.checkout()).rejects.toMatchObject({
+        ...unavailable, details: { ...unavailable.details, checkoutSessionId: checkout.checkoutSessionId }
+      });
+    }
+    async function expectSettled(s: Setup, checkout: BillFnCheckoutSession) {
+      expect(await statusOf(s, checkout)).toBe('succeeded');
+      await opened(s.checkout());
     }
     const statusOf = async (s: Setup, checkout: BillFnCheckoutSession) =>
       (await s.rows<BillFnCheckoutSession>('checkoutSessions'))
@@ -640,10 +656,7 @@ describe('one open checkout per billing account', () => {
         ok: true, data: { subscription: { providerChargeId: state.providerChargeId } }
       });
       await expect(s.restore(monthly.priceId, 'test-original')).resolves.toMatchObject({ ok: true });
-      expect(await statusOf(s, next)).toBe('requires_action');
-      await expect(s.checkout()).rejects.toMatchObject({
-        ...unavailable, details: { ...unavailable.details, checkoutSessionId: next.checkoutSessionId }
-      });
+      await expectHeld(s, next);
     });
 
     it('does not settle a newer checkout with the transaction that paid the expired one', async () => {
@@ -671,19 +684,147 @@ describe('one open checkout per billing account', () => {
       const returned = storeKit(month + 3 * minute, 'test-return');
       s.verifyCheckout.mockResolvedValue(returned);
       s.restorePurchases.mockResolvedValue([returned]);
-      s.parseWebhook.mockResolvedValue([{
-        providerEventId: 'test-storekit-return',
-        type: 'SUBSCRIBED.RESUBSCRIBE',
-        signatureVerified: true,
-        occurredAt: s.now(),
-        billingState: returned,
-        raw: {}
-      }]);
+      s.parseWebhook.mockResolvedValue([notice('SUBSCRIBED.RESUBSCRIBE', returned, s.now())]);
       if (path === 'verify') await s.verify(next.checkoutSessionId);
       else if (path === 'restore') await s.restore(monthly.priceId, 'test-return');
       else await s.webhook();
-      expect(await statusOf(s, next)).toBe('succeeded');
-      await opened(s.checkout());
+      await expectSettled(s, next);
+    });
+
+    it.each(['first purchase', 'return'] as const)('keeps a newer checkout reserved when a delayed %s is restored before it is verified', async (kind) => {
+      const s = apple();
+      const openedAt = kind === 'return' ? month + 2 * minute : 0;
+      const expired = kind === 'return'
+        ? await openedAfterPurchase(s, openedAt, storeKit(minute, 'test-original', { autoRenew: false }))
+        : await opened(s.checkout());
+      s.advance(ttlMs);
+      const next = await opened(s.checkout());
+      s.advance(minute);
+      const delayed = storeKit(openedAt + ttlMs + minute, kind === 'return' ? 'test-return' : 'test-original');
+      const type = kind === 'return' ? 'SUBSCRIBED.RESUBSCRIBE' : 'SUBSCRIBED.INITIAL_BUY';
+      s.parseWebhook.mockResolvedValue([notice(type, delayed, s.now())]);
+      s.restorePurchases.mockResolvedValue([delayed]);
+      s.verifyCheckout.mockResolvedValue(delayed);
+      await s.webhook();
+      s.advance(minute);
+      await expect(s.restore(monthly.priceId, 'test-original')).resolves.toMatchObject({
+        ok: true, data: { subscription: { status: 'active', providerChargeId: delayed.providerChargeId }, entitlements: { features: { sync: true } } }
+      });
+      await expectHeld(s, next);
+      await s.verify(expired.checkoutSessionId);
+      expect(await statusOf(s, expired)).toBe('succeeded');
+      await s.restore(monthly.priceId, 'test-original');
+      await expectHeld(s, next);
+    });
+
+    it.each(['verify', 'restore', 'older notice', 'newer notice'] as const)(
+      'settles the checkout by %s after a sync stored its purchase', async (path) => {
+        const s = apple();
+        // Without the lapse stored, only Apple's signed notice tells the return from a renewal.
+        const lapsed = storeKit(minute, 'test-original', { autoRenew: path.endsWith('notice') });
+        const next = await openedAfterPurchase(s, month + 2 * minute, lapsed);
+        s.advance(minute);
+        const returned = storeKit(month + 3 * minute, 'test-return');
+        const signedAt = s.now();
+        s.advance(minute);
+        s.fetchSubscription.mockResolvedValue(returned);
+        await expect(s.billfn.syncSubscription({ subject })).resolves.toMatchObject({
+          data: { subscription: { providerChargeId: 'test-return' } }
+        });
+        await expectHeld(s, next);
+        s.advance(minute);
+        s.verifyCheckout.mockResolvedValue(returned);
+        s.restorePurchases.mockResolvedValue([returned]);
+        s.parseWebhook.mockResolvedValue([notice('SUBSCRIBED.RESUBSCRIBE', returned, path === 'older notice' ? signedAt : s.now())]);
+        if (path === 'verify') await s.verify(next.checkoutSessionId);
+        else if (path === 'restore') await s.restore(monthly.priceId, 'test-return');
+        else await s.webhook();
+        await expectSettled(s, next);
+      }
+    );
+
+    it('keeps the checkout reserved when a sync stored a renewal', async () => {
+      const s = apple();
+      const next = await openedAfterPurchase(s, month);
+      s.advance(2 * minute);
+      const renewed = storeKit(minute + month, 'test-renewal');
+      s.fetchSubscription.mockResolvedValue(renewed);
+      await s.billfn.syncSubscription({ subject });
+      s.verifyCheckout.mockResolvedValue(renewed);
+      s.restorePurchases.mockResolvedValue([renewed]);
+      s.parseWebhook.mockResolvedValue([notice('DID_RENEW', renewed, s.now())]);
+      await s.verify(next.checkoutSessionId);
+      await s.restore(monthly.priceId, 'test-renewal');
+      await s.webhook();
+      await expectHeld(s, next);
+    });
+
+    describe('upgrades', () => {
+      const upgradedAt = 11 * minute;
+      const upgrade = storeKit(upgradedAt, 'test-upgrade', { providerProductId: yearly.providerProductId });
+      async function openedUpgrade(abandoned = false) {
+        const s = apple();
+        let next = await openedAfterPurchase(s, 10 * minute, storeKit(minute), yearly.priceId);
+        let paidAt = upgradedAt;
+        if (abandoned) {
+          s.advance(ttlMs);
+          next = await opened(s.checkout(yearly.priceId));
+          paidAt += ttlMs;
+        }
+        s.advance(minute);
+        const state = { ...upgrade, currentPeriodStart: at(paidAt), currentPeriodEnd: at(paidAt + month) };
+        s.verifyCheckout.mockResolvedValue(state);
+        s.restorePurchases.mockResolvedValue([state]);
+        s.parseWebhook.mockResolvedValue([notice('DID_CHANGE_RENEWAL_PREF.UPGRADE', state, s.now())]);
+        s.advance(minute);
+        return { s, next };
+      }
+
+      it.each(['notice', 'verify', 'restore'] as const)('settles the checkout when the %s comes first', async (first) => {
+        const { s, next } = await openedUpgrade();
+        const steps = { notice: () => s.webhook(), verify: () => s.verify(next.checkoutSessionId), restore: () => s.restore(yearly.priceId, 'test-upgrade') };
+        await steps[first]();
+        expect(await statusOf(s, next)).toBe('succeeded');
+        expect(await s.rows('subscriptions')).toEqual([expect.objectContaining({ priceId: yearly.priceId, providerChargeId: 'test-upgrade' })]);
+        const later = await opened(s.checkout());
+        for (const step of [steps.notice, steps.verify, steps.restore]) await step();
+        await expectHeld(s, later);
+      });
+
+      it.each(['before', 'during'] as const)('lets verification name the paid checkout when a notice arrives %s it', async (when) => {
+        // The abandoned checkout for the same product leaves the notice unable to tell which one was paid.
+        const { s, next } = await openedUpgrade(true);
+        if (when === 'before') {
+          await s.webhook();
+          await expectHeld(s, next);
+        } else {
+          const verified = await s.verifyCheckout.getMockImplementation()!({} as never);
+          s.verifyCheckout.mockImplementation(async () => {
+            const [event] = await s.parseWebhook({} as never);
+            s.advance(minute);
+            s.parseWebhook.mockResolvedValue([{ ...event!, occurredAt: s.now() }]);
+            await s.webhook();
+            return verified;
+          });
+        }
+        await s.verify(next.checkoutSessionId);
+        await expectSettled(s, next);
+      });
+
+      it.each(['verify', 'sync'] as const)('settles a second purchase of the same price after a refund, stored first by %s', async (first) => {
+        const s = apple();
+        const next = await openedAfterPurchase(s, 10 * minute, storeKit(minute, 'test-original', { subscriptionStatus: 'canceled', autoRenew: false }));
+        s.advance(2 * minute);
+        const again = storeKit(upgradedAt, 'test-again');
+        s.verifyCheckout.mockResolvedValue(again);
+        s.fetchSubscription.mockResolvedValue(again);
+        if (first === 'sync') {
+          const [row] = await s.rows<{ id: string }>('subscriptions');
+          await s.billfn.syncSubscription({ subject, subscriptionId: row!.id });
+        }
+        await s.verify(next.checkoutSessionId);
+        await expectSettled(s, next);
+      });
     });
 
     it.each([false, true])('settles the reserved checkout from a first restore and audits it once (late: %s)', async (late) => {

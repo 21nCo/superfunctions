@@ -155,6 +155,10 @@ const PURCHASE_TIME_ATTESTATION = 'billfn.purchase_time.attested';
 const CHARGE_PRICE_METADATA_KEY = 'billfnChargePrice';
 const CHARGE_PRICE_ATTESTATION = 'billfn.charge_price.attested';
 const SETTLED_CHECKOUT_METADATA_KEY = 'billfnSettledCheckoutId';
+/** The charge that settled the checkout above, so one transaction never settles two. */
+const SETTLED_CHARGE_METADATA_KEY = 'billfnSettledCheckoutCharge';
+/** The stored Apple charge while it is known to be a customer's purchase and not a renewal. */
+const APPLE_PURCHASE_METADATA_KEY = 'billfnApplePurchaseCharge';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
 const PROVIDER_MUTATION_STARTED_AT_METADATA_KEY = 'billfnProviderMutationStartedAt';
 /** References a committed mutation's write dropped but could not record as replaced (`replacedReferencesPending`). */
@@ -2125,10 +2129,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           continue;
         }
 
+        const upgraded = checkoutTtl !== undefined && input.provider === 'apple' && projection.subscription &&
+          findSubscriptionPrice(deps.catalog, projection.subscription)?.providerProductId !== price.providerProductId;
         const applied = await applyLiveProviderState(deps, {
           billingAccount: projection.billingAccount,
-          // The provider matched the restored purchase to the reserved checkout's price, which an upgrade changes.
-          ...(reservedCheckout ? { plan, price } : requireProjectionSelection(deps, projection)),
+          // The provider matched the restored purchase to this price, which an upgrade changes.
+          ...(reservedCheckout || upgraded ? { plan, price } : requireProjectionSelection(deps, projection)),
           checkoutSession: reservedCheckout ?? projection.checkoutSession ?? undefined,
           subscription: projection.subscription ?? undefined,
           state,
@@ -4024,7 +4030,11 @@ async function findPaidReservedCheckout(
   if (!checkout?.expiresAt || checkout.billingAccountId !== billingAccountId || checkout.provider !== price.provider ||
     checkout.planKey !== plan.planKey || checkout.priceId !== price.priceId ||
     (checkout.providerSubscriptionId && checkout.providerSubscriptionId !== state.providerSubscriptionId)) return;
-  if (checkout.provider === 'apple') return applePaymentIsForCheckout(checkout, state, stored, eventType) ? checkout : undefined;
+  if (checkout.provider === 'apple') {
+    if (!applePaymentIsForCheckout(checkout, state, stored, eventType)) return;
+    if (stored && checkoutSettledBy(checkout, stored)) return checkout;
+    return await mayPayAnotherAppleCheckout(deps, checkout, price, state, stored) ? undefined : checkout;
+  }
   // Dodo restore has checked the remote record's account and product. Payments name the native session;
   // a subscription can carry only the BillFn session that created it in its metadata.
   const nativeId = readString(state.raw ?? {}, 'checkout_session_id');
@@ -4050,21 +4060,148 @@ function applePaymentIsForCheckout(
   stored: BillFnSubscription | null | undefined,
   eventType?: string
 ) {
-  const settled = stored?.metadata?.[SETTLED_CHECKOUT_METADATA_KEY];
-  if (settled === checkout.checkoutSessionId) return true;
-  const charge = state.providerChargeId;
-  if (!charge || !purchasedSinceCheckout(checkout, state)) return false;
-  const original = !state.providerSubscriptionId || state.providerSubscriptionId === charge;
+  if (stored?.metadata?.[SETTLED_CHECKOUT_METADATA_KEY] === checkout.checkoutSessionId) return true;
   // One transaction pays one checkout.
-  if (settled && (original || stored?.providerChargeId === charge)) return false;
-  if (original) return true;
+  return purchasedSinceCheckout(checkout, state) &&
+    stored?.metadata?.[SETTLED_CHARGE_METADATA_KEY] !== state.providerChargeId &&
+    isApplePurchase(state, stored, checkout.priceId, eventType);
+}
+
+/** Apple's notices for a customer's own purchase: a first one, a return after a lapse, or an immediate upgrade. */
+function isApplePurchaseNotice(eventType: string) {
+  return /^(SUBSCRIBED(\.|$)|DID_CHANGE_RENEWAL_PREF\.UPGRADE$)/.test(eventType);
+}
+
+/** Whether a StoreKit transaction for `priceId` is a customer's purchase, judged against the stored row it replaces. */
+function isApplePurchase(
+  state: VerifiedBillingState,
+  stored: BillFnSubscription | null | undefined,
+  priceId: string,
+  eventType?: string
+) {
+  const charge = state.providerChargeId;
+  if (!charge) return false;
+  if (!state.providerSubscriptionId || state.providerSubscriptionId === charge) return true;
   // A subscriber who returns or upgrades keeps the original transaction ID, as a renewal does.
-  if (eventType) return /^SUBSCRIBED(\.|$)/.test(eventType);
+  if (eventType && isApplePurchaseNotice(eventType)) return true;
+  if (stored?.providerChargeId === charge) return stored.metadata?.[APPLE_PURCHASE_METADATA_KEY] === charge;
+  if (eventType?.startsWith('DID_RENEW')) return false;
   if (!stored?.currentPeriodEnd || stored.providerSubscriptionId !== state.providerSubscriptionId) return false;
-  // A renewal starts when the stored period ends. An upgrade starts before that, and a return after a lapse.
-  const sincePeriodEnd = Date.parse(state.currentPeriodStart!) - Date.parse(stored.currentPeriodEnd);
-  if (sincePeriodEnd < 0) return stored.priceId !== checkout.priceId;
+  // A renewal starts when the stored period ends. An upgrade or a purchase after a refund starts before that, and a
+  // return after a lapse later.
+  const sincePeriodEnd = Date.parse(state.currentPeriodStart ?? '') - Date.parse(stored.currentPeriodEnd);
+  if (sincePeriodEnd < 0) return stored.priceId !== priceId || stored.status === 'canceled';
   return sincePeriodEnd > 0 && (stored.status === 'expired' || stored.status === 'canceled' || !stored.autoRenew);
+}
+
+/**
+ * Whether another checkout of the account may own this StoreKit transaction. A purchase that waits for approval can
+ * complete after its checkout expired and another opened, and Apple's record does not say which one it paid. Only a
+ * verification names the checkout.
+ */
+async function mayPayAnotherAppleCheckout(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  price: BillFnPriceDefinition,
+  state: VerifiedBillingState,
+  stored?: BillFnSubscription | null
+) {
+  const checkouts = await deps.db.findMany<BillFnCheckoutSession>({
+    model: TABLES.checkoutSessions,
+    where: [
+      { field: 'billingAccountId', operator: 'eq', value: checkout.billingAccountId },
+      { field: 'provider', operator: 'eq', value: checkout.provider }
+    ],
+    namespace: deps.namespace
+  });
+  return checkouts.some((other) => {
+    if (other.checkoutSessionId === checkout.checkoutSessionId) return false;
+    if (other.providerChargeId === state.providerChargeId) return true;
+    if (other.status === 'succeeded' || (stored && checkoutSettledBy(other, stored))) return false;
+    // A price no longer in the catalog may have sold the same product.
+    const sold = findSubscriptionPrice(deps.catalog, other);
+    return !sold || sold.providerProductId === price.providerProductId;
+  });
+}
+
+/** The stored settlement after this payment of the checkout, by the charge that made it. */
+async function checkoutSettlement(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  stored: BillFnSubscription | null,
+  charge: string | undefined
+) {
+  const settledId = stored?.metadata?.[SETTLED_CHECKOUT_METADATA_KEY];
+  if (settledId === checkout.checkoutSessionId) return {};
+  const account = await getBillingAccountById(deps, checkout.billingAccountId);
+  const heldId = readCheckoutReservation(account?.checkoutReservation)?.checkoutSessionId;
+  // An expired checkout keeps its identity after another takes the reservation, so its older payment notice can
+  // still be audited. It never replaces the marker that settles the reservation held now.
+  if (heldId !== checkout.checkoutSessionId &&
+    (checkout.status === 'succeeded' || (heldId && settledId === heldId))) return {};
+  return { [SETTLED_CHECKOUT_METADATA_KEY]: checkout.checkoutSessionId, [SETTLED_CHARGE_METADATA_KEY]: charge };
+}
+
+/** Marks a checkout as paid by a proven Apple purchase when newer provider state is already stored and stays. */
+async function settleStoredApplePurchase(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  subscription: BillFnSubscription,
+  state: VerifiedBillingState
+) {
+  let current = subscription;
+  for (let attempt = 0; attempt < CHECKOUT_WRITE_ATTEMPTS; attempt += 1) {
+    if (checkoutSettledBy(checkout, current) || current.metadata?.[SETTLED_CHARGE_METADATA_KEY] === state.providerChargeId) return current;
+    const settlement = await checkoutSettlement(deps, checkout, current, state.providerChargeId);
+    if (Object.keys(settlement).length === 0) return current;
+    const next = {
+      ...current,
+      metadata: { ...current.metadata, ...settlement },
+      updatedAt: nextSubscriptionUpdatedAt(deps.now(), current.updatedAt)
+    };
+    if (await writeOrderedSubscription(deps, current, next)) return next;
+    const reread = await getSubscriptionById(deps, current.id);
+    if (!reread) return current;
+    current = reread;
+  }
+  throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Unable to settle the checkout after multiple retries' });
+}
+
+/** Settles a checkout from a signed purchase notice that is older than the stored state, which is kept. */
+async function settleSkippedPurchaseNotice(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  subscription: BillFnSubscription,
+  state: VerifiedBillingState,
+  event: { type?: string; occurredAt?: string }
+) {
+  const settled = await settleStoredApplePurchase(deps, checkout, subscription, state);
+  if (!checkoutSettledBy(checkout, settled)) return;
+  await releaseFinishedCheckout(
+    deps, await completeCheckoutPayment(deps, checkout, settled, state, toIsoString(deps.now()), event), settled
+  );
+}
+
+async function completeCheckoutPayment(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  subscription: BillFnSubscription,
+  state: VerifiedBillingState,
+  timestamp: string,
+  event: { type?: string; occurredAt?: string }
+) {
+  const written = await writeCheckoutSessionState(deps, checkout, state, subscription, timestamp, event.type);
+  await recordLateCheckoutPayment(deps, written, subscription, state, event);
+  return written;
+}
+
+async function releaseFinishedCheckout(deps: ServiceDeps, checkout: BillFnCheckoutSession | undefined, subscription: BillFnSubscription) {
+  if (checkout?.expiresAt && (
+    checkoutSettledBy(checkout, subscription) || checkout.status === 'expired' ||
+    (checkout.status === 'failed' && !deps.providers[checkout.provider]?.capabilities.checkoutRetriesPayment)
+  )) {
+    await releaseCheckoutReservation(deps, checkout);
+  }
 }
 
 async function checkoutReservationSettled(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
@@ -4325,7 +4462,7 @@ async function findActiveSubscription(deps: ServiceDeps, billingAccountId: strin
   return candidates.find((candidate) => !isImportPending(candidate)) ?? null;
 }
 
-function findSubscriptionPrice(catalog: BillFnCatalog, subscription: BillFnSubscription) {
+function findSubscriptionPrice(catalog: BillFnCatalog, subscription: Pick<BillFnSubscription, 'planKey' | 'priceId' | 'provider'>) {
   return resolvePlan(catalog, subscription.planKey)?.prices.find(
     (price) => price.priceId === subscription.priceId && price.provider === subscription.provider
   );
@@ -4976,6 +5113,12 @@ async function applyVerificationState(
       });
     }
     if (baseSubscription && order === 'skip') {
+      if (input.checkoutSession?.expiresAt && input.checkoutSession.provider === 'apple' &&
+        input.providerEventType && isApplePurchaseNotice(input.providerEventType)) {
+        await settleSkippedPurchaseNotice(deps, input.checkoutSession, baseSubscription, input.state, {
+          type: input.providerEventType, occurredAt: input.occurredAt
+        });
+      }
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
         await linkSkippedEventReferences(deps, baseSubscription, input.state);
@@ -5060,19 +5203,17 @@ async function applyVerificationState(
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
     const checkout = input.checkoutSession;
     // Commit the settlement marker with the purchase so admission works even on adapters without transactions.
-    let settledCheckoutId = baseSubscription?.metadata?.[SETTLED_CHECKOUT_METADATA_KEY];
+    let settlement: Awaited<ReturnType<typeof checkoutSettlement>> = {};
     if (checkout?.expiresAt && checkout.billingAccountId === input.billingAccount.id && checkout.provider === provider &&
       input.state.checkoutStatus === 'succeeded' && !awaitsPayment(status) && !observing && paysCheckout &&
       (checkout.provider !== 'dodo' || priceKind !== 'one_time' || checkoutPaymentCharge(checkout, input.state, input.providerEventType))) {
-      const account = await getBillingAccountById(deps, checkout.billingAccountId);
-      const heldId = readCheckoutReservation(account?.checkoutReservation)?.checkoutSessionId;
-      // An expired checkout keeps its identity after another takes the reservation, so its older payment notice can
-      // still be audited. It never replaces the marker that settles the reservation held now.
-      if (heldId === checkout.checkoutSessionId ||
-        (checkout.status !== 'succeeded' && (!heldId || settledCheckoutId !== heldId))) {
-        settledCheckoutId = checkout.checkoutSessionId;
-      }
+      settlement = await checkoutSettlement(deps, checkout, baseSubscription, input.state.providerChargeId);
     }
+    // This write replaces the period that tells a purchase from a renewal, so keep the answer for the open checkout.
+    const purchaseCharge = provider === 'apple' && input.billingAccount.checkoutReservation && providerChargeId === input.state.providerChargeId &&
+      isApplePurchase(input.state, baseSubscription, priceId, input.providerEventType)
+      ? providerChargeId
+      : baseSubscription?.providerChargeId === providerChargeId ? baseSubscription?.metadata?.[APPLE_PURCHASE_METADATA_KEY] : undefined;
     const storedChargePrice = baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY];
     // A charge kept through a price change that cannot be recorded has no known price, unless one is stored for it.
     const losesChargePrice = providerChargeId && baseSubscription?.providerChargeId === providerChargeId &&
@@ -5102,7 +5243,10 @@ async function applyVerificationState(
       ...mergedMetadata,
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
       [PRICE_KIND_METADATA_KEY]: priceKind,
-      [SETTLED_CHECKOUT_METADATA_KEY]: settledCheckoutId,
+      [SETTLED_CHECKOUT_METADATA_KEY]: baseSubscription?.metadata?.[SETTLED_CHECKOUT_METADATA_KEY],
+      [SETTLED_CHARGE_METADATA_KEY]: baseSubscription?.metadata?.[SETTLED_CHARGE_METADATA_KEY],
+      ...settlement,
+      [APPLE_PURCHASE_METADATA_KEY]: purchaseCharge,
       ...(facts ?? keptFacts),
       ...(providerStateAt
         ? {
@@ -5213,22 +5357,19 @@ async function applyVerificationState(
   }
 
   let checkoutSession = input.checkoutSession;
+  if (liveStateSuperseded && paysCheckout && checkoutSession?.expiresAt && checkoutSession.provider === 'apple' &&
+    input.state.checkoutStatus === 'succeeded' && !awaitsPayment(input.state.subscriptionStatus)) {
+    // A newer notice keeps its state; the purchase this read confirmed still paid the checkout.
+    subscription = await settleStoredApplePurchase(deps, checkoutSession, subscription, input.state);
+    paysCheckout = checkoutSettledBy(checkoutSession, subscription);
+  }
   // An Apple transaction that did not pay this checkout, active or lapsed, leaves it open and its reservation held.
-  if (input.checkoutSession && (paysCheckout || input.checkoutSession.status === 'succeeded')) {
-    checkoutSession = await writeCheckoutSessionState(
-      deps, input.checkoutSession, input.state, subscription, timestamp, input.providerEventType
-    );
-    await recordLateCheckoutPayment(deps, checkoutSession, subscription, input.state, {
+  if (checkoutSession && (paysCheckout || checkoutSession.status === 'succeeded')) {
+    checkoutSession = await completeCheckoutPayment(deps, checkoutSession, subscription, input.state, timestamp, {
       type: input.providerEventType, occurredAt: input.occurredAt
     });
   }
-
-  if (checkoutSession?.expiresAt && (
-    checkoutSettledBy(checkoutSession, subscription) || checkoutSession.status === 'expired' ||
-    (checkoutSession.status === 'failed' && !deps.providers[checkoutSession.provider]?.capabilities.checkoutRetriesPayment)
-  )) {
-    await releaseCheckoutReservation(deps, checkoutSession);
-  }
+  await releaseFinishedCheckout(deps, checkoutSession, subscription);
   const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
   if (!recordLifecycle) {
     return {
@@ -8013,7 +8154,16 @@ async function applyParsedWebhookEvent(
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return applied;
   }
+  // An Apple notice names no checkout. A purchase notice that proves which one it paid settles it, also when another
+  // read stored the purchase first. An upgrade is effective at once, so its transaction names the price.
+  const purchased = providerName === 'apple' && billingAccount.checkoutReservation && isApplePurchaseNotice(event.type)
+    ? await resolveProviderEventPriceReference(deps, providerName, { ...event, type: 'SUBSCRIBED' }, subscription ?? null)
+    : null;
+  const reservedCheckout = purchased
+    ? await findPaidReservedCheckout(deps, billingAccount.id, purchased, state, subscription, event.type)
+    : undefined;
   if (subscription && order === 'skip') {
+    if (reservedCheckout) await settleSkippedPurchaseNotice(deps, reservedCheckout, subscription, state, event);
     await recordLateCheckoutPayment(deps, projection.checkoutSession, subscription, state, {
       type: event.type, occurredAt: event.occurredAt, alreadySettledOnly: true
     });
@@ -8034,12 +8184,7 @@ async function applyParsedWebhookEvent(
   // A retained activation without a price cannot apply or hold back a later revocation.
   if (retained && !projection.price && !accessReduced) return null;
   const selection = requireProjectionSelection(deps, projection);
-  const eventPrice = await resolveProviderEventPriceReference(deps, providerName, event, projection.subscription);
-  // An Apple notice names no checkout. Once it stores a returning subscriber's purchase, a later read cannot tell that
-  // purchase from a renewal, so the notice settles the reserved checkout itself.
-  const reservedCheckout = providerName === 'apple' && billingAccount.checkoutReservation
-    ? await findPaidReservedCheckout(deps, billingAccount.id, eventPrice ?? selection, state, subscription, event.type)
-    : undefined;
+  const eventPrice = purchased ?? await resolveProviderEventPriceReference(deps, providerName, event, projection.subscription);
   const applied = await applyVerificationState(deps, {
     billingAccount: projection.billingAccount,
     ...(eventPrice ?? selection),
