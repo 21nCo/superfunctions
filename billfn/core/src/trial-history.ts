@@ -183,8 +183,8 @@ export function pendingTrialOrigin(subscription?: BillFnSubscription | null): Pe
   const value = subscription?.metadata?.[PENDING_TRIAL_ORIGIN];
   if (!subscription || typeof value !== 'object' || value === null || !('family' in value) ||
       typeof value.family !== 'string') return undefined;
-  const reference = 'reference' in value ? value.reference : undefined;
-  if (reference === trialReference(subscription)) return { family: value.family, reference };
+  const reference = trialReference(subscription);
+  if (('reference' in value ? value.reference : undefined) === reference) return { family: value.family, reference };
   return undefined;
 }
 
