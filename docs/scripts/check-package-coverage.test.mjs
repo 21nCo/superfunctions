@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { checkPackageCoverage } from "./check-package-coverage.mjs";
+import { readSharedManifests, renderDocsContent } from "./content.mjs";
+
+const packagePage = (name, registry) =>
+  `---\npackage: ${name}\nregistry: ${registry}\n---\n\n<!-- package-facts -->\n`;
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "docs-package-coverage-"));
@@ -100,10 +104,10 @@ test("reports invalid pages without losing missing package pages or function row
   assert.deepEqual(result.missingFunctions, ["examplefn"]);
 });
 
-test("requires public registration for pages that identify shared packages", async (t) => {
+test("counts and renders pages for shared manifests before public registration", async (t) => {
   const { root, write } = await fixture(t);
   await Promise.all([
-    write("packages/unregistered-npm/package.json", '{"name":"test-unregistered-npm"}'),
+    write("packages/unregistered-npm/package.json", '{"name":"test-unregistered-npm","exports":"./index.js"}'),
     write("packages/unregistered-python/pyproject.toml", '[project]\nname = "test-unregistered-python"\n'),
   ]);
 
@@ -112,15 +116,37 @@ test("requires public registration for pages that identify shared packages", asy
   assert.deepEqual(before.missingPackages.map(({ name }) => name), ["test-unregistered-npm", "test-unregistered-python"]);
   assert.deepEqual(before.invalidPages, []);
 
-  await Promise.all([
-    write("docs/content/docs/packages/npm.md", "---\npackage: test-unregistered-npm\n---\n\n<!-- package-facts -->\n"),
-    write("docs/content/docs/packages/python.md", "---\npackage: test-unregistered-python\nregistry: pypi\n---\n\n<!-- package-facts -->\n"),
-  ]);
+  const content = {
+    "packages/npm.md": packagePage("test-unregistered-npm", "npm"),
+    "packages/python.md": packagePage("Test_Unregistered_Python", "pypi"),
+  };
+  await Promise.all(Object.entries(content).map(([path, text]) => write(`docs/content/docs/${path}`, text)));
   const after = await checkPackageCoverage(root, {});
-  assert.equal(after.ok, false);
-  assert.deepEqual(after.missingPackages, before.missingPackages);
-  assert.deepEqual(after.invalidPages, [
-    { path: "packages/npm.md", message: "Unknown workspace package test-unregistered-npm" },
-    { path: "packages/python.md", message: "Unknown package test-unregistered-python on pypi" },
-  ]);
+  assert.deepEqual(after, { ok: true, missingPackages: [], missingFunctions: [], invalidPages: [] });
+
+  const rendered = await renderDocsContent(content, {
+    functions: [], releases: [], publicPython: new Set(), sharedManifests: await readSharedManifests(root),
+    readManifest: async (path) => JSON.parse(await readFile(join(root, path, "package.json"), "utf8")),
+    fetchRegistry: () => assert.fail("A package without public registration must not query a registry"),
+  });
+  assert.match(rendered["packages/npm.md"], /Status: Not published\n\n## Package exports\n\n- `test-unregistered-npm`/);
+  assert.match(rendered["packages/python.md"], /Status: Not published/);
+});
+
+test("coverage and rendering reject package names without a registration or shared manifest", async (t) => {
+  const { root, write } = await fixture(t);
+  for (const [registry, message] of [
+    ["npm", "Unknown workspace package test-unknown"],
+    ["pypi", "Unknown package test-unknown on pypi"],
+  ]) {
+    const path = "packages/unknown.md";
+    const page = packagePage("test-unknown", registry);
+    await write(`docs/content/docs/${path}`, page);
+    const result = await checkPackageCoverage(root, {});
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.invalidPages, [{ path, message }]);
+    await assert.rejects(renderDocsContent({ [path]: page }, {
+      functions: [], releases: [], publicPython: new Set(),
+    }), { message });
+  }
 });

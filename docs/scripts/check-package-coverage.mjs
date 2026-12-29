@@ -10,34 +10,13 @@ import {
   packageKey,
   publicFunctionSites,
   readDocsContent,
-  readOptionalText,
   readPackagePage,
   readPublicOwners,
   readPublicReleases,
-  readSharedPackageDirectories,
-  readSharedPythonName,
+  readSharedManifests,
   readStatuses,
-  requirePackageRegistration,
+  resolvePackageSource,
 } from "./content.mjs";
-
-// Discover manifests even before their packages have entries in the public release list.
-async function readSharedManifests(root) {
-  const directories = await readSharedPackageDirectories(root);
-  const packages = await Promise.all(directories.map(async (directory) => {
-    const path = `packages/${directory}`;
-    const manifest = await readOptionalText(join(root, path, "package.json"));
-    const pythonName = await readSharedPythonName(root, directory);
-    const entries = [];
-    if (manifest !== null) {
-      const { name } = JSON.parse(manifest);
-      if (typeof name !== "string" || !name.trim()) throw new Error(`Missing package name in ${path}/package.json`);
-      entries.push({ path, name, registry: "npm" });
-    }
-    if (pythonName !== null) entries.push({ path, name: pythonName, registry: "pypi" });
-    return entries;
-  }));
-  return packages.flat();
-}
 
 export async function checkPackageCoverage(root = repoRoot, products = docsProducts) {
   const [owners, readme, content, packages] = await Promise.all([
@@ -47,7 +26,7 @@ export async function checkPackageCoverage(root = repoRoot, products = docsProdu
     readSharedManifests(root),
   ]);
 
-  const registrations = { releases: await readPublicReleases(owners, root), publicPython: owners.python };
+  const sources = { releases: await readPublicReleases(owners, root), publicPython: owners.python, sharedManifests: packages };
   const documented = new Set();
   const invalidPages = [];
   for (const path of Object.keys(content).sort()) {
@@ -55,7 +34,7 @@ export async function checkPackageCoverage(root = repoRoot, products = docsProdu
     try {
       const page = readPackagePage(path, content[path]);
       if (!page) continue;
-      requirePackageRegistration(page.name, page.registry, registrations);
+      resolvePackageSource(page.name, page.registry, sources);
       documented.add(packageKey(page.name, page.registry));
     } catch (error) {
       invalidPages.push({ path, message: error.message });
