@@ -316,8 +316,13 @@ function rounds18To20(): RedactionCase[] {
             const before = pos === "after" ? ` ${safeAttr}` : "";
             const tag = `<${el}${before} ${name}=${q}${attrV}${q}${pos === "before" ? ` ${safeAttr}` : ""}`;
             const input = `${content === "self" ? `${tag}/>` : `${tag}>${content === "x" ? "x" : ""}</${el}>`} tail`;
-            const expected = name === "safe" ? (credEls.has(el) && content === "x" ? input.replace(">x<", `>${MARK}<`) : input) : undefined;
-            return { input, safe: name === "safe", expected, prefix: `<${el}${before} ${name}=`, content };
+            // API-71 masks all attributes of empty credential elements.
+            const maskAttributes = credEls.has(el) && content !== "x";
+            let expected = input;
+            if (maskAttributes) expected = input.replace(attrV, MARK).replace("keep1", MARK);
+            else if (credEls.has(el)) expected = input.replace(">x<", `>${MARK}<`);
+            const prefix = `<${el}${maskAttributes ? before.replace("keep1", MARK) : before} ${name}=`;
+            return { input, safe: name === "safe", expected, prefix };
           })))));
   const tagCred = tagRows.filter((r) => !r.safe);
   const tagSafe = tagRows.filter((r) => r.safe);
@@ -473,12 +478,12 @@ function rounds18To20(): RedactionCase[] {
       tagCred.map((r) => r.input), [attrV], { options: { contentType: XML_CT, stable: true, matches: tagStarts, absent: [">x<"] } }),
     row(2490, "xml-start-tag-cred-plain", "round 18: a key in any start tag is read (text body)", "apifn.redactBody",
       tagCred.map((r) => r.input), [attrV], { options: { contentType: TEXT_CT, stable: true, matches: tagStarts, absent: [">x<"] } }),
-    row(2490, "xml-start-tag-safe", "round 18: non-credential attribute keeps start tag and close tag (redactText)", "apifn.redactText",
-      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { stable: true, expected: tagSafe.map((r) => r.expected!) } }),
-    row(2490, "xml-start-tag-safe-xml", "round 18: non-credential attribute keeps start tag and close tag (xml body)", "apifn.redactBody",
-      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { contentType: XML_CT, stable: true, expected: tagSafe.map((r) => r.expected!) } }),
-    row(2490, "xml-start-tag-safe-plain", "round 18: non-credential attribute keeps start tag and close tag (text body)", "apifn.redactBody",
-      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { contentType: TEXT_CT, stable: true, expected: tagSafe.map((r) => r.expected!) } }),
+    row(2490, "xml-start-tag-safe", "round 18: preserves tag boundaries and masks attributes on empty credential elements (redactText)", "apifn.redactText",
+      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { stable: true, expected: tagSafe.map((r) => r.expected) } }),
+    row(2490, "xml-start-tag-safe-xml", "round 18: preserves tag boundaries and masks attributes on empty credential elements (xml body)", "apifn.redactBody",
+      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { contentType: XML_CT, stable: true, expected: tagSafe.map((r) => r.expected) } }),
+    row(2490, "xml-start-tag-safe-plain", "round 18: preserves tag boundaries and masks attributes on empty credential elements (text body)", "apifn.redactBody",
+      tagSafe.map((r) => r.input), [], { safe: [attrV], options: { contentType: TEXT_CT, stable: true, expected: tagSafe.map((r) => r.expected) } }),
     row(2551, "decoded-carrier-text", "round 18: every carrier is matched on its percent-decoded view (text)", "apifn.redactText",
       rows18.map((r) => `see ${r.ref}${r.sfx ? "/keep1" : ""} done`), ["hidden", "value"],
       { options: { registers: rows18.map((r) => [r.reg]), absent: ["hidden", "value"], decoded: true, decodedKeeps: true, keeps: rows18.map((r) => r.keepProse), stable: true } }),
