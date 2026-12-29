@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'tsup';
 import ts from 'typescript';
@@ -127,7 +127,8 @@ it('resolves the built internal runtime and declarations in ESM and CommonJS', a
         { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext },
         ts.sys, undefined, undefined, mode,
       );
-      expect(resolvedModule?.resolvedFileName, format).toBe(join(outDir, declaration));
+      const resolvedFile = resolvedModule && normalize(resolvedModule.resolvedFileName);
+      expect(resolvedFile, format).toBe(join(outDir, declaration));
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
