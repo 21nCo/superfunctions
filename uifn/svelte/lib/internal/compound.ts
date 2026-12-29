@@ -900,10 +900,23 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
         });
         if (!portal.mounted) record.element.remove();
         portals.push(portal);
+        let stopWatching: (() => void) | undefined;
         bindings.push({
-          update() { if (!portal.mounted) portal.update({}); },
-          destroy: portal.destroy,
+          update() {
+            if (portal.mounted) return;
+            portal.update({});
+            if (portal.mounted) stopWatching?.();
+          },
+          destroy() {
+            stopWatching?.();
+            portal.destroy();
+          },
         });
+        if (!portal.mounted) {
+          stopWatching = lease.platform.scope.observeMutation(
+            root.ownerDocument, () => this.notifyDomCommit(), { childList: true, subtree: true }, true,
+          );
+        }
       }
       const portalManagedExternally = this.getElement('portal') !== null;
       for (const install of this.definition.domBindings ?? []) {

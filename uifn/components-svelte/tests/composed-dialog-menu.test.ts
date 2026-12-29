@@ -53,10 +53,12 @@ it.each(['opens in the late target', 'cleans up while waiting'])('mounts a close
   }
 });
 
-it('keeps an opened dialog out of the document until its container is ready', async () => {
-  let target: HTMLElement | null = null;
-  const { rerender } = render(DialogHarness, { container: () => target });
-  const host = document.body.appendChild(document.createElement('div'));
+it.each([
+  ['a dialog commit', 'Edit account'],
+  ['a host insertion alone', 'Edit profile'],
+])('keeps an opened dialog out of the document until placement after %s', async (arrival, title) => {
+  const host = document.createElement('div');
+  const { rerender } = render(DialogHarness, { container: () => host.isConnected ? host : null });
   try {
     await settle();
     const trigger = screen.getByRole('button', { name: 'Edit' });
@@ -68,10 +70,10 @@ it('keeps an opened dialog out of the document until its container is ready', as
     expect(document.querySelector('[data-scope="dialog"][data-part="backdrop"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
 
-    target = host;
-    await rerender({ title: 'Edit account' });
+    document.body.append(host);
+    if (arrival === 'a dialog commit') await rerender({ title });
     await settle();
-    const dialog = screen.getByRole('dialog', { name: 'Edit account' });
+    const dialog = screen.getByRole('dialog', { name: title });
     expect(host.contains(dialog)).toBe(true);
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
