@@ -51,6 +51,7 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | `GET`, `PUT` | `/auth/api-keys/:keyId/rate-limit` | `getApiKeyRateLimit`, `setApiKeyRateLimit` | Reads or sets the [rate limit](#rate-limit-per-key) of one of the caller's keys. |
 | `GET`, `PUT` | `/auth/api-keys/managed/:keyId/rate-limit` | `getManagedApiKeyRateLimit`, `setManagedApiKeyRateLimit` | The same for servers, with a root key instead of a session. |
 | `GET` | `/auth/api-keys/:keyId/rate-limit/status`, `/auth/api-keys/managed/:keyId/rate-limit/status` | `getApiKeyRateLimitStatus`, `getManagedApiKeyRateLimitStatus` | Reads [what is left](#reading-what-is-left) of the limit, for the owner or with a root key. |
+| `GET` | `/auth/api-keys/:keyId/quota`, `/auth/api-keys/managed/:keyId/quota` | `getApiKeyQuota`, `getManagedApiKeyQuota` | Reads the [BillFn quota](#reading-the-quota) of a key, for the owner or with a root key. |
 | `POST` | `/auth/api-keys/:keyId/rotate` | `rotateApiKey` | Issues a key that replaces this one. Body: `{ expiresAt? }`. Returns the new plaintext once. See [Rotating a key](#rotating-a-key). |
 | `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key, and retires a rotated one. |
 
@@ -423,14 +424,14 @@ A quota is what the plan of a key's owner allows, across all of the owner's keys
 import { createApiKeyQuotaAdmission } from 'authfn/core/api-key-quota-admission';
 
 const quota = createApiKeyQuotaAdmission({
-  billing: billfn, // what createBillFn of @billfn/core returned; it needs reserveUsage, commitUsage and releaseUsage
+  billing: billfn, // what createBillFn of @billfn/core returned; it needs reserveUsage, commitUsage, releaseUsage and getUsageQuota
   resource: 'api_requests' // the name in the plan's limits
 });
 
 const auth = authApp.createServer({ database, apiKeyAdmission: quota });
 ```
 
-AuthFn does not install BillFn. You pass the object, and this step calls only its `reserveUsage`, `commitUsage` and `releaseUsage`. It needs a BillFn version whose `reserveUsage` answers with `state` and `repeated` (0.9.3 has none of these methods), with its database and ORM mappings at BillFn's schema version 10; without one of the methods, `createApiKeyQuotaAdmission` fails with `AUTHFN_CONFIG_INVALID`.
+AuthFn does not install BillFn. You pass the object, and this step calls only its `reserveUsage`, `commitUsage` and `releaseUsage`, and `getUsageQuota` when somebody [reads the quota](#reading-the-quota). It needs a BillFn version whose `reserveUsage` answers with `state` and `repeated` (0.9.3 has none of these methods), with its database and ORM mappings at BillFn's schema version 10; without one of the methods, `createApiKeyQuotaAdmission` fails with `AUTHFN_CONFIG_INVALID`.
 
 - **`resource`** is the limit that requests with a key use: a name, or a function of the key that returns one. When the function returns null, the key has no quota and BillFn is not asked.
 - **`subject`** says who pays: a function of the key that returns a BillFn subject. By default it is the key's owner, `{ principalId: key.userId }`, also for a key with an `externalIdentity`. It returns a plain object with at least one of `actorId`, `principalId`, `tenantId` and `organizationId`, and `actorType` (`user`, `api-key` or `service`) if your BillFn account resolver uses it. Null, any other field, or a value that is blank, undefined or of another type fails the check; the owner never pays instead. Do not use `externalIdentity` as the tenant ID by itself: it is unique for its owner only, so two owners can have the same one and would share a BillFn account. Look the tenant up by both, as below.
@@ -460,9 +461,9 @@ createApiKeyQuotaAdmission({
 
 A key that needs a quota but has no subject fails the check too: without a `subject` function, that is a key without an owner. So does a `resource` that neither the account's entitlement nor any plan lists; an entitlement that BillFn stored can still have a limit that was removed from the plans. AuthFn does not try a failed reservation again. Without the step nothing changes and BillFn is not asked.
 
-Each check that reaches the step makes one BillFn call for a key that has a `resource` and a `subject`, with or without the [verification cache](#verification-cache). AuthFn keeps no copy of the answer, so a changed entitlement counts from the next check on. A change of the plans in your catalog reaches an entitlement that BillFn stored for a paid plan when BillFn recomputes it (`recomputeEntitlements`).
+Each check that reaches the step makes one BillFn call for a key that has a `resource` and a `subject`, with or without the [verification cache](#verification-cache). AuthFn keeps no copy of the answer, so [a month end or a changed entitlement](#when-the-month-ends-or-the-plan-changes) counts from the next check on.
 
-To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)` and `{ readStatus: rateLimit.readStatus, settle: quota.settle }` as the last argument. Without `settle` nothing can be counted. The rate limit comes first, so nothing is reserved for a request that it refuses.
+To use it with the [rate limit step](#enforcing-it), combine them as shown there, with `quota(check)` in place of `checkQuota(check)` and `{ readStatus: rateLimit.readStatus, settle: quota.settle, readQuota: quota.readQuota }` as the last argument. Without `settle` nothing can be counted, and without `readQuota` nobody can [read the quota](#reading-the-quota) of a key. The rate limit comes first, so nothing is reserved for a request that it refuses.
 
 ### The reservation
 
@@ -504,12 +505,12 @@ An `allowed` key without a quota has no `reservation`, so skip both calls for it
 | `ended` | cancel | The reservation holds nothing any more. Usage that was committed before stays counted. |
 | `not_found` | both | This key has no such reservation. |
 
-- **A failed call can be repeated.** When BillFn fails, answers something else or does not answer within 3 seconds, the call throws the retryable `AUTHFN_INTERNAL_ERROR`. The units can be counted already. Repeat the same call: it never counts twice. If you do not, and they were not counted, the hold expires and the usage is lost.
+- **A failed call can be repeated.** When BillFn fails, answers something else or does not answer within 3 seconds, the call throws the retryable `AUTHFN_INTERNAL_ERROR`. BillFn is not asked any more after that error, but a call that was already on its way can still have counted the units. Repeat the same call: it never counts twice. If you do not, and they were not counted, the hold expires and the usage is lost.
 - **A key settles only its own reservations.** A handle of another key, also one of the same payer, a changed or malformed one, BillFn's own ID, a key outside the root key's scope and a root key all get the same `not_found`, and BillFn is not asked. Otherwise AuthFn finds the payer and the resource of the key again and gives them to BillFn with its ID, so a key without a quota, or with another payer or resource by now, gets `not_found` too.
 - **Only reservations of the quota step.** One that a step of your own made keeps the ID you gave it. Settle it yourself; here it is `not_found`.
 - **The key may be disabled, revoked or expired by then.** Its work was admitted. A key that was deleted, moved to another owner or `externalIdentity`, or given another payer or resource is `not_found`, and the hold expires.
 - **After a [rotation](#rotating-a-key)** the reservation still belongs to the old key: settle it with the old key's ID, which works as long as that key is stored, also when it is revoked. With the new key's ID it is `not_found`.
-- **A step of your own** that calls the quota step needs its `settle` too: `Object.assign(yourStep, { settle: quota.settle })`. Without it both functions fail with `AUTHFN_CONFIG_INVALID` for a reservation of the quota step.
+- **A step of your own** that calls the quota step needs its `settle` too: `Object.assign(yourStep, { settle: quota.settle })`. Without it both functions fail with `AUTHFN_CONFIG_INVALID` for a reservation of the quota step. A `settle` of your own that calls `quota.settle` passes on all four arguments. The last one is the `deadline`, a time of `performance.now()` at which the caller is told that the call failed; from then on `quota.settle` does not ask BillFn, however late your function calls it, and without a deadline it fails.
 - **Over HTTP the [built-in limiter](../core-concepts/rate-limiting) counts these calls too**, when it is on: in the `account` category per client IP, together with verifications. A commit that is refused with 429 counts nothing, so repeat it before the hold ends. Give that category room for two calls per request, or call the functions instead.
 
 ### Retrying an operation
@@ -542,7 +543,7 @@ Over HTTP it is the field `operationKey` next to `secret`. It has 1 to 256 visib
 Usage counts when it is committed, in the month of the commit for a limit that refills. What this does not do:
 
 - **Usage that nobody commits is not counted.** Its hold ends after `holdSeconds` and the units are free again. If your server never commits, a limit of 100 a month means at most 100 units held at the same moment, not 100 a month.
-- **Usage behind the gateway is not counted yet.** The gateway's [key admission](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) reserves, but it takes no operation key and settles nothing.
+- **Behind the gateway the backend's status decides.** The gateway's key admission [counts the usage](../recipes/canonical-gateway-multi-region#usage-of-a-quota) of a request that is answered with 2xx or 3xx, or whose client left while the gateway waited for the backend, and gives back that of any other. Work that a backend did although it timed out is not counted.
 - **Every new attempt that BillFn grants or refuses can add a reservation row there**, and nothing removes these rows yet. A repeat of an operation that is held or counted adds none.
 - **A payer that BillFn does not know gets a billing account** with the first check, although that check is refused.
 - **Many checks at the same moment on one account can fail.** BillFn takes one account's reservations, commits and cancellations one after the other, and one reservation costs 16 to 18 database calls. A check that waits longer than 3 seconds, or loses 50 races, gets `AUTHFN_INTERNAL_ERROR`. Nothing is wrongly allowed, but a late grant holds its units until the hold expires.
@@ -558,9 +559,49 @@ This is what checks started at once on one account with room for all of them gav
 
 The delay was artificial, on a database in memory with one run each; no networked database was measured. Without a delay, 50 at once were all allowed, and of 60 at once 10 failed.
 
+### When the month ends or the plan changes
+
+BillFn decides every period and every limit when it is asked. AuthFn calculates no date and remembers no limit, no period and no "this key has no quota" from one check to the next, also not with the [verification cache](#verification-cache).
+
+- **A limit that refills each month** counts from 0 again from the first moment of the new month, in UTC and by BillFn's clock. Nothing has to run for it.
+- **A request that is still held when the month ends** takes room in the new month until it is settled. Committed, it counts in the new month. When its hold expires, it counts in neither.
+- **A changed entitlement** (another plan, a new or a revoked grant) counts from the first check after BillFn stored it. A check that runs at that moment can still get the old answer. How soon a change at a payment provider is stored is up to BillFn and its webhooks. A change of the plans in your catalog reaches an entitlement that BillFn stored for a paid plan when BillFn recomputes it (`recomputeEntitlements`).
+- **A request that was admitted before the change** keeps its hold and can still be committed, also when the account has no quota any more. Usage can then be above a limit that was lowered.
+
 ### Reading the quota
 
-Trusted server code can read the quota of a key with `resolveApiKeyQuota({ billing, resource, subject }, key)`. It finds the payer and the limit as the step does, calls BillFn's `getUsageQuota` once, or not at all for a key whose `resource` is null, and reserves nothing. BillFn can finish an interrupted write or release expired holds while it reads. It returns one of these, and throws when the quota is unknown. It sets no time limit of its own:
+The owner of a key and a server with a root key can read where the key stands with its quota:
+
+```bash
+# The key's owner, signed in.
+GET /auth/api-keys/key_1/quota
+
+# An operator's server, with a root key in the Authorization header.
+GET /auth/api-keys/managed/key_1/quota
+```
+
+Both answer with `{ quota }` as `data`. For a key that has a `resource` they ask BillFn at that moment. Trusted server code calls `getApiKeyQuota(config, scope, keyId)` from `authfn/core/api-keys`, which returns the inner object:
+
+| `quota` | Meaning |
+| --- | --- |
+| `{ state: 'limited', limit, used, reserved, remaining, refillsAt? }` | The key has a limit. |
+| `{ state: 'unlimited', used, reserved, refillsAt? }` | The plan sets no limit; BillFn still counts. |
+| `{ state: 'not_entitled' }` | The key needs a quota and there is none to use: no billing account, no active entitlement, or a plan without this limit. Its requests are refused. A resource that BillFn finds in no plan and no entitlement is an error instead. |
+| `{ state: 'not_configured' }` | Your `resource` function returned null: the key has no quota, and none of its requests is refused for one. |
+
+- **`used`** is what was counted in the current period, or in total for a limit that never refills. **`reserved`** is held by requests that are not settled yet. **`remaining`** is how many whole units BillFn would still grant: what is left of `limit` after both, and never below 0. Whatever the limit, BillFn refuses a request that, when it is checked, would take usage and holds together above 2,147,483,647 units, so `remaining` counts up to there.
+- **`refillsAt`** is the end of BillFn's current period, as `toISOString()` writes it. It is left out when the limit never refills, and when BillFn does not know the time.
+- **The numbers are those of the payer, over all of its keys.** By default the owner of a key pays, so a root key for one tenant of that owner sees what all tenants of the owner used together. If they may not see that, give each tenant its own [`subject`](#quota-from-billfn). In the same way, when your `subject` lets a team pay, everybody who owns a key of the team sees the team's numbers. The answer never names the payer, its account or the resource.
+- **Who may** is the same as for [reading the rate limit](#reading-and-changing-it): the owner, an operator, and a root key that covers the key. For everybody else the key looks like one that does not exist (`AUTHFN_NOT_FOUND`), and BillFn is not asked. A customer key cannot read its own quota. A disabled, expired or revoked key can still be read; the quota does not say whether the key works.
+- **It is a snapshot.** Requests made at the same moment can use up what it reports, so let the verification decide.
+- **Reading counts, reserves and extends nothing**, makes no billing account, and does not mark the key as used. A root key that asks is marked as used itself. BillFn can finish an interrupted write or release expired holds while it reads, as it does before every reservation.
+- **It never guesses.** When BillFn fails, answers something malformed or does not answer within 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`. It also does for a key that has a `resource` but no subject. The answer is only as good as what your server settles: [usage that nobody commits](#what-is-counted) is not in it.
+- **It needs the step.** Without an `apiKeyAdmission` that has `readQuota` it fails with `AUTHFN_CONFIG_INVALID`. A step of your own that calls the quota step needs a copy: `Object.assign(yourStep, { settle: quota.settle, readQuota: quota.readQuota })`.
+- **Nothing else in AuthFn is a quota.** The `remaining` of a [rate limit](#reading-what-is-left) is about that limit only, and a `remaining` or `refill` that you put into a key's `metadata` yourself means nothing to AuthFn and is not kept up to date.
+
+#### Without a stored key
+
+Trusted server code that has a verified key, but no `apiKeyAdmission` of the quota step, can ask with `resolveApiKeyQuota({ billing, resource, subject }, key)` from `authfn/core/api-key-quota-admission`. It checks no access. It finds the payer and the limit as the step does, calls BillFn's `getUsageQuota` once, or not at all for a key whose `resource` is null, and reserves nothing. BillFn can finish an interrupted write or release expired holds while it reads. It returns one of these, and throws when the quota is unknown. It sets no time limit of its own:
 
 - `{ state: 'quota', quota }`, with `billingAccountId`, `resource`, `limit` (below 0: unlimited), `used`, `reserved`, `refill` and `period`. It is a reading, not a promise: other requests can use the room meanwhile.
 - `{ state: 'not_entitled', subject, resource }`, when BillFn answers `null`: no billing account, no active entitlement, or a plan without this limit.
@@ -604,7 +645,7 @@ A root key is a separate credential for a server that checks other people's keys
 | `{ type: 'tenant', userId, externalIdentity }` | One tenant: the keys that one owner issued for one `externalIdentity` (`userId: null` for unowned service keys) | That owner, or an operator |
 | `{ type: 'installation' }` | The whole installation: every key of the AuthFn `namespace` | An operator of the whole namespace |
 
-A root key can do three things with the keys it covers: a server [verifies them](#verify-a-key-from-your-server) with it over HTTP, [counts or gives back](#counting-the-usage) the usage that a verification reserved, and reads and sets their [rate limit](#rate-limit-per-key), within the host's bounds. Trusted server code can [call the functions](#verifying-a-key-with-a-root-key) instead.
+A root key can do four things with the keys it covers: a server [verifies them](#verify-a-key-from-your-server) with it over HTTP, [counts or gives back](#counting-the-usage) the usage that a verification reserved, reads their [quota](#reading-the-quota), and reads and sets their [rate limit](#rate-limit-per-key), within the host's bounds. Trusted server code can [call the functions](#verifying-a-key-with-a-root-key) instead.
 
 ```ts
 import { authenticateRootApiKey, issueRootApiKey } from 'authfn/core/api-keys';
@@ -622,7 +663,7 @@ const principal = await authenticateRootApiKey(config, root.secret);
 A signed-in user does the same for their own tenants with `POST /auth/api-keys/root` and `{ "name": "gateway", "rootScope": { "type": "tenant", "externalIdentity": "org_acme" } }`. No route issues an installation key; trusted server code does, with `{ operator: true }`.
 
 - **It is never a customer key, and no customer key is one.** `auth.provider.authenticate`, `authenticateApiKey` and the placement-context issuer, in TypeScript and in Python, refuse a root key like an unknown one. `authenticateRootApiKey` refuses every customer key. The role is part of the stored hash, which nothing changes, so a key cannot be turned into the other kind.
-- **It manages nothing but rate limits and reserved usage.** Only `POST /auth/api-keys/verify`, `POST /auth/api-keys/usage/commit` and `/cancel`, and the `/auth/api-keys/managed/:keyId/rate-limit` routes, with `/status`, take one. Every other key route needs a signed-in user's cookie session, so a root key cannot list, create, disable, rotate or revoke any key, change its name, scopes, metadata or expiry, or change anything about itself or another root key. Whoever steals a root key can set the limits of the keys it covers, up to the bounds.
+- **It manages nothing but rate limits and reserved usage.** Only `POST /auth/api-keys/verify`, `POST /auth/api-keys/usage/commit` and `/cancel`, and the routes under `/auth/api-keys/managed/:keyId/` (`rate-limit`, `rate-limit/status` and `quota`) take one. Every other key route needs a signed-in user's cookie session, so a root key cannot list, create, disable, rotate or revoke any key, change its name, scopes, metadata or expiry, or change anything about itself or another root key. Whoever steals a root key can set the limits of the keys it covers, up to the bounds, and read their quotas.
 - **Its scope is fixed.** An update can change its name, metadata and expiry. Any other field, `scopes` included, fails with `AUTHFN_VALIDATION_ERROR`: a root key has no scopes.
 - **Another scope looks like a missing key.** Issuing for another owner's tenant, or for the installation without an operator of the whole namespace, fails with `AUTHFN_NOT_FOUND` (404). An operator limited to one owner, or to unowned keys, does not reach installation keys either.
 - **Rotation and revocation are the ones above.** [Rotating](#rotating-a-key) a root key gives a root key of the same scope, and revoking it makes its next check fail with `AUTHFN_API_KEY_REVOKED`. A disabled or expired root key, or one whose owner was deleted or disabled, gives `null`.
@@ -756,15 +797,15 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 
 | Code | When |
 | --- | --- |
-| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys, a malformed body when verifying one, a rate limit that is malformed or outside the bounds, or any rate limit call for a root key by its owner. |
+| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys, a malformed body when verifying one, a rate limit that is malformed or outside the bounds, or any rate limit or quota call for a root key by its owner. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
-| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session), or `POST /auth/api-keys/verify`, a `usage` route or a `managed` rate limit route was called without a root key that may act. |
+| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session), or `POST /auth/api-keys/verify`, a `usage` route or a `managed` rate limit or quota route was called without a root key that may act. |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, or setting its rate limit, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key, or setting its rate limit, without the recent sign-in `recentAuthenticationSeconds` asks for. |
-| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key or its owner was looked up to authenticate or verify it, or while its rate limit or the status of it was read (as when the table or the ORM model lacks the two columns), or `apiKeyAdmission` failed or did not answer in time, also when [settling](#counting-the-usage): repeat that call. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
-| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. Setting a rate limit without `apiKeyRateLimit`, an invalid `apiKeyRateLimit`, reading the status of a limit without a step that has `readStatus`, or settling a reservation of the quota step without a step that has `settle`. |
-| `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else, a rate limit call with a root key that does not cover the key, or issuing a root key for a scope that is not the caller's. |
+| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key or its owner was looked up to authenticate or verify it, or while its rate limit or the status of it was read (as when the table or the ORM model lacks the two columns), or `apiKeyAdmission` failed or did not answer in time, also when [settling](#counting-the-usage): repeat that call. Also when a [quota](#reading-the-quota) cannot be read, because BillFn failed or answered something malformed, or the key has no subject. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
+| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. Setting a rate limit without `apiKeyRateLimit`, an invalid `apiKeyRateLimit`, reading the status of a limit without a step that has `readStatus`, a quota without one that has `readQuota`, or settling a reservation of the quota step without a step that has `settle`. |
+| `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else, a rate limit or quota call with a root key that does not cover the key, or issuing a root key for a scope that is not the caller's. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
