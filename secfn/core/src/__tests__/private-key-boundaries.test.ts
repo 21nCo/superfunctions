@@ -9,9 +9,9 @@ const longName = "EXAMPLE ".repeat(9).trimEnd();
 const safeSuffix = "safe-after-keys";
 
 describe.each([
-  { surface: "shared redactor", redact: redactText, marker: DEFAULT_MARKER, keepTextAfterLongFooter: false },
-  { surface: "scanner", redact: redactPrivateKeyBlocks, marker: "[redacted]", keepTextAfterLongFooter: true },
-])("$surface private-key boundaries", ({ redact, marker, keepTextAfterLongFooter }) => {
+  { surface: "shared redactor", redact: redactText, marker: DEFAULT_MARKER, keepTextAfterCoveringFooter: false },
+  { surface: "scanner", redact: redactPrivateKeyBlocks, marker: "[redacted]", keepTextAfterCoveringFooter: true },
+])("$surface private-key boundaries", ({ redact, marker, keepTextAfterCoveringFooter }) => {
   const masked = (count: number, separator: string) => separator === "\n"
     ? Array<string>(count).fill(marker).join(separator)
     : marker;
@@ -35,11 +35,24 @@ describe.each([
 
     it.each([
       { width: "standard", name: "X".repeat(63), keepTail: true },
-      { width: "long", name: "X".repeat(64), keepTail: keepTextAfterLongFooter },
+      { width: "long", name: "X".repeat(64), keepTail: keepTextAfterCoveringFooter },
     ])("handles a truncated standard key inside a closed $width label", ({ name, keepTail }) => {
       const block = [header(name), header("RSA"), "test-inner-body", footer(name)];
       const tail = "test-trailing-text";
       const expected = keepTail
+        ? masked(block.length, separator) + separator + tail
+        : masked(block.length + 1, separator);
+      expect(redact([...block, tail].join(separator))).toBe(expected);
+    });
+
+    it.each([
+      { order: "crossing with a distinct label", start: [header("EC"), footer("RSA")], truncated: "OPENSSH" },
+      { order: "crossing with a repeated label", start: [header("EC"), footer("RSA")], truncated: "RSA" },
+      { order: "sharing a footer's dashes", start: [footer("RSA").slice(0, -5) + header("EC")], truncated: "OPENSSH" },
+    ])("handles a truncated standard key after the first footer ($order)", ({ start, truncated }) => {
+      const block = [header("RSA"), "test-first-body", ...start, header(truncated), "test-inner-body", footer("EC")];
+      const tail = "test-truncated-body-tail";
+      const expected = keepTextAfterCoveringFooter
         ? masked(block.length, separator) + separator + tail
         : masked(block.length + 1, separator);
       expect(redact([...block, tail].join(separator))).toBe(expected);

@@ -39,19 +39,21 @@ export function privateKeySpans(
 
   const spans: Span[] = [];
   let closedEnd = 0;
-  let standardClosedEnd = 0;
+  let topLevelStandardEnd = 0;
   // Headers are already in input order, even when their footers cross.
   for (const { start, standard, end } of headers) {
     work.step();
     if (end !== undefined) {
       spans.push([start, end]);
       closedEnd = Math.max(closedEnd, end);
-      if (standard) standardClosedEnd = Math.max(standardClosedEnd, end);
+      // The previous shared redactor resumed its header search after the full footer.
+      // Crossing pairs and headers on that footer's dashes add spans without moving that search boundary.
+      if (standard && start >= topLevelStandardEnd) topLevelStandardEnd = end;
       continue;
     }
     // The shared redactor previously recognized only standard labels. A long block cannot
     // shorten its masking of a truncated standard block. The scanner keeps its existing coverage.
-    const coveringEnd = preserveStandardTruncation && standard ? standardClosedEnd : closedEnd;
+    const coveringEnd = preserveStandardTruncation && standard ? topLevelStandardEnd : closedEnd;
     // A header starting on the closing dashes opens a new block.
     if (start >= coveringEnd - DASHES) {
       spans.push([start, text.length]);
