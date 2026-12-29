@@ -391,6 +391,7 @@ describe("ApiFn corpus cases", () => {
   it("checks API-71 per-row userinfo parts, XML tail/idempotence, shared JSON read-count/sibling, and exact kept counts", async () => {
     const hdrCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2865-api71-userinfo-headers")!;
     const colCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2865-api71-userinfo-collect")!;
+    const todoUrlCase = replayCase("families/2868-api71-userinfo-todo-url");
     expect((await apifnDriver.run(hdrCase, hdrCase.input)).details?.targetCheck).toBe(true);
     const colRun = await apifnDriver.run(colCase, colCase.input);
     expect(colRun.details?.targetCheck).toBe(true);
