@@ -1,8 +1,7 @@
 /**
  * The frozen ApiFn report-boundary and LogFn sink cases on `split-reference/api-60` (SEC-88):
- * - All 32 non-equivalent blocks of `apifn/core/__tests__/redact-families.test.ts` (26 unique report-boundary blocks
- *   plus the 6 same-titled blocks whose frozen expectations or benchmark contract differ from `dev`; the other 58
- *   equivalent blocks match SEC-31 entries and are named in README.md).
+ * - 33 blocks of `apifn/core/__tests__/redact-families.test.ts` with their own entries. The 56 equivalent blocks and
+ *   the partial benchmark at line 1207 use SEC-31 entries and are named in README.md.
  * - All 14 blocks of `apifn/core/__tests__/logfn-boundary.test.ts`.
  */
 import { WITHHELD } from "../../../../../apifn/core/src/redact.js";
@@ -46,8 +45,16 @@ const badDescriptor = <T extends object>(target: T): T =>
 const sized = (items: unknown[], length: unknown): unknown =>
   new Proxy(items, { get: (target, key) => (key === "length" ? length : (target as never)[key]) });
 
-// All 26 unique test blocks of `split-reference/api-60:apifn/core/__tests__/redact-families.test.ts`.
 function splitReportCases(): RedactionCase[] {
+  const aliasValue = val("report", "json-alias");
+  const aliasExchanges = [["app#code", "code"], ["code", "app#code"]].map((order): Exchange => {
+    const shared = { inner: aliasValue };
+    return {
+      ...post(Object.fromEntries(order.map((key) => [key, shared]))),
+      response: { headers: {}, body: echoOf(aliasValue) },
+      assertions: [{ name: "echo", passed: false, actual: aliasValue, expected: "x", error: `expected x, got ${aliasValue}` }],
+    };
+  });
   const leaf = ["test", "auth", "value"].join("!");
   const clipV = val("report", "clipped");
   const r2V = val("report", "r2");
@@ -122,11 +129,11 @@ function splitReportCases(): RedactionCase[] {
   const buildSlotListLoss = (): Exchange[] => {
     const buildList = (item: unknown) => { const list = [null, item]; throwing(list, 0); return list; };
     return [
-      { ...request(GET), diagnostics: [buildList({ [ACCESS]: r5V })], siblingError: echoOf(r5V), echo: echoOf(r5V) },
-      { ...request(GET), diagnostics: [buildList({ attempt: 2, details: { [ACCESS]: r5V } })], siblingError: echoOf(r5V), echo: echoOf(r5V) },
-      { ...request(GET), diagnostics: [buildList({ passed: false, expected: { [ACCESS]: r5V } })], siblingError: echoOf(r5V), echo: echoOf(r5V) },
-      { ...request(GET), response: { headers: {}, body: "", redirects: buildList({ status: 302, url: `${H}/a`, location: `/cb?${ACCESS}=${r5V}` }) }, siblingError: echoOf(r5V), echo: echoOf(r5V) },
-    ];
+      { warnings: buildList({ [ACCESS]: r5V }) },
+      { attempts: buildList({ attempt: 2, details: { [ACCESS]: r5V } }) },
+      { assertions: buildList({ passed: false, expected: { [ACCESS]: r5V } }) },
+      { response: { headers: {}, body: "", redirects: buildList({ status: 302, url: `${H}/a`, location: `/cb?${ACCESS}=${r5V}` }) } },
+    ].map((fields) => ({ results: [{ ...request(GET), ...fields }, { error: echoOf(r5V) }], echo: echoOf(r5V) }));
   };
 
   const many100k = () => Array.from({ length: 100_010 }, () => ({}));
@@ -160,12 +167,12 @@ function splitReportCases(): RedactionCase[] {
     };
   };
 
-  const protoJson = JSON.stringify({ [ACCESS]: r6V });
+  const protoMember = { ["__proto__"]: { [ACCESS]: r6V } };
   const protoExchanges: Exchange[] = [
-    { ...request(GET), diagnostics: [JSON.parse(`{"name":"a","__proto__":${protoJson}}`)], echo: echoOf(r6V) },
-    { request: { url: GET, headers: {}, details: JSON.parse(`{"__proto__":${protoJson}}`) }, echo: echoOf(r6V) },
-    { ...request(GET), diagnostics: [[JSON.parse(`{"attempt":1,"__proto__":${protoJson}}`)]], echo: echoOf(r6V) },
-  ];
+    { ...request(GET), ...protoMember },
+    request(GET, protoMember),
+    { attempts: [{ attempt: 1, ...protoMember }] },
+  ].map((result) => ({ results: [result, { error: echoOf(r6V) }] }));
 
   const baseRevoked = (): Exchange => ({ status: "passed", ...request(GET) });
   const buildRevokedProxy = (): Exchange[] => [
@@ -346,6 +353,9 @@ function splitReportCases(): RedactionCase[] {
     `{"name":"${ACCESS}","value":${'{"a":'.repeat(n)}{${Array.from({ length: n }, () => '"k":"s"').join(",")}}${"}".repeat(n)}}`;
 
   return [
+    reportRow(53, "shared-json-emitted-response", "captures the shared configured JSON leaf before emitting the response body in both field orders", "apifn.collectThenScrub",
+      aliasExchanges, [aliasValue],
+      { options: { report: true, redactHeaders: ["code"], absent: [aliasValue], shown: all(aliasExchanges, "response.body"), expected: all(aliasExchanges, echoOf(MARK)) } }),
     // L138: on dev (post-round-11), a strong container records all text leaves (leaf, bearer, description); frozen expected "a bearer description" kept.
     reportRow(138, "container-punctuated-leaf", "records a punctuated leaf of a masked credential container, not its plain words (dev records all strong-container leaves)", "apifn.collectThenScrub",
       { response: { body: JSON.stringify({ [ACCESS]: { value: leaf, type: "bearer", note: "description" } }) }, echo: `echo ${leaf}`, secondEcho: "a bearer description" },
@@ -422,7 +432,7 @@ function splitReportCases(): RedactionCase[] {
       }),
     reportRow(648, "unreadable-first-slot-siblings", "an unreadable first slot of warnings, attempts, assertions or redirects never hides the second", "apifn.collectThenScrub",
       { build: buildSlotListLoss }, [r5V],
-      { options: { report: true, complete: false, echoed: Array(4).fill(`echo ${MARK}`), withheld: ["sibling.error"] } }),
+      { options: { report: true, complete: false, echoed: Array(4).fill(echoOf(MARK)), withheld: ["results.1.error"], absent: [r5V] } }),
     reportRow(660, "snapshot-budget-exhausted", "past the snapshot budget in any position, the report returns with that level withheld", "apifn.collectThenScrub",
       { build: buildBudgetCap }, [r5V],
       {
@@ -434,7 +444,7 @@ function splitReportCases(): RedactionCase[] {
             { resultsLength: 2, summaryEquals: { total: 1 }, undefinedPaths: ["reportMeta.metadata"] },
             { resultsLength: 2, undefinedPaths: ["reportMeta.metadata"] },
             { resultsLength: 2 },
-            { resultsLength: 2 },
+            { resultsLength: 2, fields: { "results.0.request.body": WITHHELD } },
           ],
         },
       }),
@@ -445,7 +455,8 @@ function splitReportCases(): RedactionCase[] {
       { build: buildUnreadableReportMember }, [r6V],
       { options: { report: true, complete: false, echoed: [`echo ${MARK}`], absent: [r6V], reportShape: { resultsLength: 2, resultStatuses: ["passed", "error"], summaryEquals: { total: 2, duration: 51 }, undefinedPaths: ["reportMeta.collection"] } } }),
     reportRow(838, "own-proto-member", "collects an own __proto__ member of result, request or attempt as any other member", "apifn.collectThenScrub",
-      protoExchanges, [r6V], { options: { echoed: Array(3).fill(`echo ${MARK}`) } }),
+      protoExchanges, [r6V],
+      { options: { report: true, absent: [r6V], shown: all(protoExchanges, "results.1.error"), expected: all(protoExchanges, echoOf(MARK)) } }),
     reportRow(848, "caller-provenance-incomplete", "applies the caller's provenanceIncomplete to report-level text", "apifn.collectThenScrub",
       { ...request(GET), reportMeta: { collection: echoOf(r6V), environment: `env ${r6V}`, summary: { total: 1, note: r6V } } },
       [r6V], { options: { report: true, provenanceIncomplete: true, absent: [r6V], reportShape: { summaryEquals: { total: 1 }, undefinedPaths: ["reportMeta.collection", "reportMeta.environment"] } } }),

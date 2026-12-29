@@ -390,9 +390,13 @@ function rounds18To20(): RedactionCase[] {
     ];
   };
   const levelVal = (i: number) => fake("test-", "level-", String(i).padStart(6, "0"));
-  const levelSeq = (batches: number[]) => {
+  const batchValues = (batches: number[]) => {
     let next = 0;
-    const grouped = batches.map((size) => Array.from({ length: size }, () => levelVal(next++)));
+    return batches.map((size) => Array.from({ length: size }, () => levelVal(next++)));
+  };
+  const levelSeq = (batches: number[]) => {
+    const grouped = batchValues(batches);
+    const next = batches.reduce((count, size) => count + size, 0);
     const text = [0, 1, Math.floor(next / 2), next - 2, next - 1].map((i) => `echo ${levelVal(i)} and ${encode(levelVal(i))};`).join(" ") + " safe tail";
     return { batches: grouped, interleave: "a short report line", texts: [text] };
   };
@@ -400,6 +404,7 @@ function rounds18To20(): RedactionCase[] {
   const decBatches = levelShapes(200)[1];
   const oneBatches = levelShapes(200)[0];
   const benchText = "some ordinary text that is long enough to scan ".repeat(100);
+  const benchSequence = (batches: number[]) => () => ({ batches: batchValues(batches), interleave: "a short report line", texts: [benchText] });
 
   const slotV = val("r19", "slot", "getter");
   const buildPairSlot = (): Exchange => {
@@ -505,8 +510,8 @@ function rounds18To20(): RedactionCase[] {
     row(2653, "registry-levels-logarithmic", "round 19: registry level count stays logarithmic for any batch sizes", "apifn.registry",
       levelRows, ["test-level-"], { safe: ["safe tail"], options: { levels: true, keeps: all(levelRows, "safe tail") } }),
     row(2665, "registry-decreasing-ratio", "round 19: scrubs after decreasing batches within 4x of one-value-per-scrub", "apifn.registry",
-      () => ({ batches: decBatches.map((s, i) => Array.from({ length: s }, (_, j) => levelVal(i * 200 + j))), interleave: "a short report line", texts: [benchText] }), [],
-      { safe: ["ordinary text"], work: [200, 200], workMode: "batch-ratio", workReference: () => ({ batches: oneBatches.map((_, i) => [levelVal(i)]), interleave: "a short report line", texts: [benchText] }) }),
+      benchSequence(decBatches), [],
+      { safe: ["ordinary text"], work: [200, 200], workMode: "batch-ratio", workReference: benchSequence(oneBatches) }),
     row(2685, "pair-slot-single-read", "round 19: a pair is classified and named from one read of its slots", "apifn.collectThenScrub",
       { build: buildPairSlot }, [slotV], { options: { complete: false, echoed: [`echo ${MARK}`] } }),
     row(2750, "json-container-snapshot", "round 20: one snapshot per JSON container (capture and emission)", "apifn.collectThenScrub",

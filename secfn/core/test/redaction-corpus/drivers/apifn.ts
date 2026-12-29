@@ -356,11 +356,11 @@ function safeCollectNode(node: unknown, registry: CredentialRegistry, onFault: (
 }
 
 /** Applies upstream truncation trimming via dev's `danglingPrefix` when the body was clipped or exceeds `limit`. */
-function trimClipped(text: string, limit: number, size: number | undefined, registry: CredentialRegistry): string {
+function trimClipped(text: string, limit: number, upstreamClipped: boolean, registry: CredentialRegistry): string {
   const bytes = Buffer.byteLength(text, "utf8");
-  const clipped = (size !== undefined && size > bytes) || (Number.isFinite(limit) && bytes > limit);
-  if (!clipped) return text;
-  const cut = Number.isFinite(limit) && bytes > limit ? Buffer.from(text, "utf8").subarray(0, limit).toString("utf8") : text;
+  const exceedsLimit = Number.isFinite(limit) && bytes > limit;
+  if (!upstreamClipped && !exceedsLimit) return text;
+  const cut = exceedsLimit ? Buffer.from(text, "utf8").subarray(0, limit).toString("utf8") : text;
   return cut.slice(0, cut.length - danglingPrefix(registry, cut));
 }
 
@@ -451,6 +451,7 @@ function safeSnapshot(node: unknown, onFault: () => void, budget: { left: number
 const REPORT_RESULT_LISTS = ["warnings", "attempts", "assertions"] as const;
 
 interface ExchangeSnapshots {
+  prepared?: Exchange;
   resolvedRequestUrl?: string;
   boundedRedirects?: unknown[];
   requestDetails?: unknown;
@@ -465,6 +466,8 @@ interface ExchangeSnapshots {
   hasMetadata?: boolean;
   duration?: unknown;
   hasDuration?: boolean;
+  resultProto?: unknown;
+  requestProto?: unknown;
 }
 
 const hasOwnData = (obj: object, prop: string): boolean => {
@@ -483,6 +486,7 @@ function collectExchange(
   rawExchange: Exchange, registry: CredentialRegistry, budget: { left: number }, report = false, snapshots?: ExchangeSnapshots,
 ): boolean {
   const exchange = rawExchange.prepare ? { ...rawExchange, ...rawExchange.prepare(registry) } : rawExchange;
+  if (snapshots && exchange !== rawExchange) snapshots.prepared = exchange;
   const { url, request, response, diagnostics = [], named = [], reportMeta, siblingError, name: resName, path: resPath, error: resError } = exchange;
   let complete = true;
   const fault = () => { complete = false; };
@@ -498,10 +502,20 @@ function collectExchange(
     if (snap === undefined) return;
     attempt(() => registry.collectResponse({ body: [snap] }));
   };
+  const snapshotProto = (node: object): unknown => {
+    const desc = ownPropDesc(node, "__proto__", fault);
+    if (!desc?.enumerable) return undefined;
+    let snap: unknown;
+    attempt(() => { snap = safeSnapshot("value" in desc ? desc.value : desc.get?.call(node), fault, budget, copies); });
+    collectSnap(snap);
+    return snap;
+  };
+  if (report && snapshots) snapshots.resultProto = snapshotProto(exchange);
   for (const bag of named) attempt(() => registry.collectNamed(bag));
   if (url !== undefined) attempt(() => registry.collectRequest({ url }));
   let capturedRequestUrl: string | undefined;
   if (request) {
+    if (report && snapshots) snapshots.requestProto = snapshotProto(request);
     const urlDesc = ownPropDesc(request, "url", fault);
     if (urlDesc && "value" in urlDesc) {
       if (typeof urlDesc.value === "string") capturedRequestUrl = urlDesc.value;
@@ -558,7 +572,7 @@ function collectExchange(
     if (hasOwnData(response, "incomplete") && response.incomplete) fault();
     const resUrlDesc = ownPropDesc(response, "url", fault);
     const responseNeedsBase = resUrlDesc === undefined || ("value" in resUrlDesc && (resUrlDesc.value === undefined || resUrlDesc.value === null));
-    const withBase = requestUrl !== undefined && responseNeedsBase ? { ...response, url: requestUrl } : response;
+    const withBase = () => requestUrl !== undefined && responseNeedsBase ? { ...response, url: requestUrl } : response;
     // Validate redirects list length safely when redirects is a plain data property; getters run inside `collectResponse`.
     const redirectsDesc = ownPropDesc(response, "redirects", fault);
     const redirectsVal = redirectsDesc && "value" in redirectsDesc ? redirectsDesc.value : undefined;
@@ -566,7 +580,7 @@ function collectExchange(
       const len = listLength(redirectsVal);
       if (!len.complete || len.count > 100_000) {
         fault();
-        attempt(() => registry.collectResponse({ ...withBase, redirects: undefined }));
+        attempt(() => registry.collectResponse({ ...withBase(), redirects: undefined }));
         if (report && Array.isArray(redirectsVal)) {
           const hops = new Array<unknown>(len.count);
           for (let i = 0; i < hops.length; i += 1) {
@@ -583,7 +597,7 @@ function collectExchange(
         }
       } else {
         const before = complete;
-        attempt(() => registry.collectResponse(withBase));
+        attempt(() => registry.collectResponse(withBase()));
         // Only the report-boundary sanitizer walks redirect slots individually after a failing collectResponse;
         // redact-families cases must record strictly what one collectResponse call captures.
         if (report && !complete && before && Array.isArray(redirectsVal)) {
@@ -593,7 +607,7 @@ function collectExchange(
         }
       }
     } else {
-      attempt(() => registry.collectResponse(withBase));
+      attempt(() => registry.collectResponse(withBase()));
     }
     const resDetailsDesc = ownPropDesc(response, "details", fault);
     if (resDetailsDesc && "value" in resDetailsDesc && resDetailsDesc.value !== undefined) {
@@ -717,7 +731,7 @@ function emitSummary(snap: unknown, hasSummary: boolean, ctx: Context, withheld:
   if (isPlainRecord(snap)) {
     const kept = numericCounts(snap);
     if (withheld) return kept;
-    const extra = Object.fromEntries(Object.entries(snap).filter(([k]) => !(k in kept)));
+    const extra = Object.fromEntries(Object.entries(snap).filter(([key]) => !Object.hasOwn(kept, key)));
     const sanitized = walkJson(extra, ctx);
     return { ...(isPlainRecord(sanitized) ? sanitized : {}), ...kept };
   }
@@ -1019,8 +1033,8 @@ function collectThenScrub(
     return false;
   };
   const withheld = report && (
-    !complete || options.provenanceIncomplete === true || hasIncompleteSide(exchange)
-    || (resultSlots ?? []).some((slot) => slot !== undefined && hasIncompleteSide(slot.exchange))
+    !complete || options.provenanceIncomplete === true || hasIncompleteSide(mainSnapshots.prepared ?? exchange)
+    || (resultSlots ?? []).some((slot) => slot !== undefined && hasIncompleteSide(slot.snapshots.prepared ?? slot.exchange))
   );
   const ctx = contextOf({ registry, redactHeaders: names });
   if (exchange.jsonBodyReplay) {
@@ -1042,10 +1056,13 @@ function collectThenScrub(
 }
 
 function emitExchange(
-  exchange: Exchange, registry: CredentialRegistry, ctx: Context, withheld: boolean, bodyLimit: number | undefined,
+  rawExchange: Exchange, registry: CredentialRegistry, ctx: Context, withheld: boolean, bodyLimit: number | undefined,
   snapshots?: ExchangeSnapshots,
 ): Record<string, unknown> {
+  const exchange = snapshots?.prepared ?? rawExchange;
   const { url, request, response, diagnostics = [], reportMeta, siblingError, echo, secondEcho } = exchange;
+  // A collector-only echo must reflect the registry before emitting any accessor-backed fields.
+  const collectedEcho = echo === undefined ? undefined : registry.scrub(echo);
   const requestUrl = snapshots?.resolvedRequestUrl ?? (() => {
     try { return request?.url ?? url; } catch { return undefined; }
   })();
@@ -1059,8 +1076,9 @@ function emitExchange(
     if (withheld) return WITHHELD;
     if (typeof value === "string") {
       const pairs = headers && !Array.isArray(headers) ? Object.entries(headers as Record<string, string>) : [];
+      const upstreamClipped = typeof size === "number" && size > Buffer.byteLength(value, "utf8");
       const out = redactBodyIn(value, ctx, headerValue(pairs, "content-type"));
-      return bodyLimit === undefined ? out : trimClipped(out, bodyLimit, size, registry);
+      return bodyLimit === undefined ? out : trimClipped(out, bodyLimit, upstreamClipped, registry);
     }
     return walkJson(value, ctx);
   };
@@ -1118,6 +1136,10 @@ function emitExchange(
     }
   })();
   const diagItems = snapshots?.diagnostics ?? diagnostics;
+  const responseField = <Key extends keyof NonNullable<Exchange["response"]>>(name: Key) => {
+    try { return response?.[name]; } catch { return undefined; }
+  };
+  const responseHeaders = responseField("headers");
   const out: Record<string, unknown> = {
     emitted: exchange.emit !== undefined
       ? (withheld ? WITHHELD : redactBodyIn(exchange.emit, ctx, "application/json"))
@@ -1130,17 +1152,19 @@ function emitExchange(
       headers: fields(request.headers, typeof requestUrl === "string" ? requestUrl : undefined),
       body: body(request.body, request.headers),
       ...(snapshots?.hasRequestDetails ? { details: diagnostic(snapshots.requestDetails) } : {}),
+      ...(snapshots?.requestProto === undefined ? {} : { ["__proto__"]: diagnostic(snapshots.requestProto) }),
     },
     response: response && {
-      url: link(response.url),
-      headers: fields(response.headers, typeof responseFinalBase === "string" ? responseFinalBase : undefined),
-      body: withheld ? WITHHELD : body(response.body, response.headers, response.size),
+      url: link(responseField("url")),
+      headers: fields(responseHeaders, typeof responseFinalBase === "string" ? responseFinalBase : undefined),
+      body: withheld ? WITHHELD : body(responseField("body"), responseHeaders, responseField("size")),
       redirects: safeRedirects,
       ...(snapshots?.hasResponseDetails ? { details: diagnostic(snapshots.responseDetails) } : {}),
     },
     diagnostics: diagItems.map(diagnostic),
     sibling: siblingError === undefined ? undefined : { error: diagnostic(siblingError) },
-    echo: echo === undefined ? undefined : registry.scrub(echo),
+    echo: collectedEcho,
+    ...(snapshots?.resultProto === undefined ? {} : { ["__proto__"]: diagnostic(snapshots.resultProto) }),
     ...(secondEcho === undefined ? {} : { secondEcho: registry.scrub(secondEcho) }),
     ...(exchange.name === undefined ? {} : { name: diagnostic(exchange.name) }),
     ...(exchange.path === undefined ? {} : { path: diagnostic(exchange.path) }),
