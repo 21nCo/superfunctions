@@ -7,7 +7,6 @@ import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs
 import { assertYamlFrontMatter } from "../../scripts/docs-site/front-matter.mjs";
 import { findInternalTerms } from "../../scripts/docs-site/internal-terms.mjs";
 import { canonicalPythonName as pythonKey } from "../../scripts/owners.mjs";
-import { pyprojectName } from "../../scripts/verify-owners.mjs";
 import docsConfig from "../docsfn.config.mjs";
 
 const read = (path) => readFile(join(repoRoot, path), "utf8");
@@ -29,6 +28,8 @@ export async function readPublicReleases(owners) {
 }
 
 export async function readSharedPackages(owners, releases) {
+  // Load the CLI module in Node so Vite's config bundle does not inline its shebang.
+  const { pyprojectName } = await import(new URL("../../scripts/verify-owners.mjs", import.meta.url).href);
   const directories = await readdir(join(repoRoot, "packages"), { withFileTypes: true });
   const byPath = new Map(releases.map((release) => [release.path, release.name]));
   return Promise.all(directories.filter((entry) => entry.isDirectory()).map(({ name }) => name).sort().map(async (directory) => {
