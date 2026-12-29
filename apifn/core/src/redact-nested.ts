@@ -24,12 +24,12 @@ const INNER = /(?:[\\/][\t\r\n]*[\\/]|(?<![a-z\d+.-])(?:https?|wss?|ftp):(?![;%?
 const ROOTED = /^[\0- ]*(?:[a-z][a-z\d+.-]*:)?[\\/.]/i;
 const MAX_DEPTH = 3;
 
-function region(view: View, start: number, inner = true): Region {
+function region(view: View, start: number, inner = true, queryAt = -1): Region {
   const at = view.text.lastIndexOf("@");
   const text = at < start ? "" : view.text.slice(start, at);
   // An encoded @ can still end the sign-in data after a written ? or #.
-  const encodedAt = inner ? view.text.lastIndexOf("%40") : -1;
-  const endOfSignIn = Math.max(at, encodedAt);
+  const encodedAt = queryAt < 0 ? -1 : view.text.lastIndexOf("%40");
+  const endOfSignIn = Math.max(at, encodedAt >= queryAt ? encodedAt : -1);
   // A name the engine cut at its : or @ (name[REDACTED]) has no @ left: it ends where the text does.
   const cut = at < start && /^[^\\/?#]+\[REDACTED\]$/.test(view.text.slice(start));
   return { start: view.at(start), at: cut ? view.at(view.text.length) : endOfSignIn < start ? -1 : view.at(endOfSignIn), end: view.at(view.text.length), signs: /[\\/?#]|\[REDACTED/.test(text) ? text.split("@").length : 0, inner };
@@ -50,7 +50,7 @@ function read(view: View, out: Region[], list: boolean, depth = 0): void {
     // As written, a password may run on past a ? or #; decoded, the path ends where it is written.
     for (const [part, whole] of decoded === path ? [[path, view.slice(lead.length)]] : [[path, view.slice(lead.length)], [decoded, decoded]]) {
       const inner = INNER.exec(part.text);
-      if (inner) out.push(region(whole, inner.index + inner[0].length));
+      if (inner) out.push(region(whole, inner.index + inner[0].length, true, part === path ? mark : -1));
     }
   }
   if (depth >= MAX_DEPTH) return;

@@ -340,7 +340,11 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
       value.lastIndex = attribute.lastIndex;
       const match = value.exec(text);
       if (!match) {
-        uncertain = true;
+        const quote = text[attribute.lastIndex];
+        // The text pass can leave the start of a quoted value followed by its terminal mark.
+        const markedEnd = (quote === '"' || quote === "'") && text.endsWith(`>${REDACTED}`);
+        marked ||= markedEnd;
+        uncertain = !markedEnd;
         break;
       }
       at = value.lastIndex;
