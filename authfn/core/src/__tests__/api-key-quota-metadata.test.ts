@@ -223,9 +223,9 @@ describe('the quota', () => {
     // BillFn counts whole units, but its table can hold a fraction that an earlier version counted.
     await env.db.update({ model: 'usageMeters', where: [{ field: 'resource', operator: 'eq', value: resource }], data: { current: used }, namespace: 'billfn' });
     expect(await read()).toMatchObject({ limit, used, reserved: 0, remaining });
-    const reserve = (amount: number) => env.billfn.reserveUsage({ subject: { principalId: ada.id }, resource, amount, idempotencyKey: `test-${amount}` })
-      .catch((error: { code?: string }) => ({ granted: error.code === 'BILLFN_VALIDATION_ERROR' ? false : error }));
-    expect(await reserve(remaining + 1)).toMatchObject({ granted: false });
+    const reserve = (amount: number) => env.billfn.reserveUsage({ subject: { principalId: ada.id }, resource, amount, idempotencyKey: `test-${amount}` });
+    if (limit < 2 ** 31) expect(await reserve(remaining + 1)).toMatchObject({ granted: false, state: 'denied' });
+    else await expect(reserve(remaining + 1)).rejects.toThrow('total usage exceeds 2147483647');
     if (!remaining) return;
     expect(await reserve(remaining)).toMatchObject({ granted: true });
     expect(await read()).toMatchObject({ used, reserved: remaining, remaining: 0 });

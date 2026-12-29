@@ -55,8 +55,8 @@ export function describeApiKeyQuota(quota: ApiKeyQuota | null): ApiKeyQuotaStatu
 }
 
 /**
- * The most units that BillFn takes at once, and lets usage and holds reach together, whatever the limit. BillFn sets it
- * as `MAX_USAGE_UNITS` in `billfn/core/src/usage.ts`; a test on the real BillFn fails when it changes there.
+ * The most units that BillFn takes at once. Whatever the limit, it also refuses a request that, when it is checked,
+ * would take usage and holds together above this. BillFn sets it as `MAX_USAGE_UNITS` in `billfn/core/src/usage.ts`; a test on the real BillFn fails when it changes there.
  * @internal
  */
 export const MAX_UNITS = 2 ** 31 - 1;
