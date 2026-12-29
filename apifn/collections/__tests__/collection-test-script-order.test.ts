@@ -30,6 +30,20 @@ it.each([
     reinsert: ["last"],
   },
   {
+    name: "the last entry through reflected VM and worker methods",
+    remove: `
+      const mapDelete = Object.getOwnPropertyDescriptor(Map.prototype, "delete");
+      if (mapDelete.value !== Map.prototype.delete || !mapDelete.writable) throw new Error("unexpected VM descriptor");
+      mapDelete.value.call(map, "last");
+      const workerSet = set.constructor.prototype;
+      Object.freeze(workerSet);
+      const setDelete = Reflect.getOwnPropertyDescriptor(workerSet, "delete");
+      if (setDelete.value !== workerSet.delete || setDelete.writable) throw new Error("unexpected frozen worker descriptor");
+      setDelete.value.call(set, "last");
+    `,
+    reinsert: ["last"],
+  },
+  {
     name: "an earlier entry through the VM prototypes",
     remove: `Map.prototype.delete.call(map, "first"); Set.prototype.delete.call(set, "first");`,
     reinsert: ["first"],
@@ -38,6 +52,14 @@ it.each([
   {
     name: "all entries after clear through the VM prototypes",
     remove: "Map.prototype.clear.call(map); Set.prototype.clear.call(set);",
+    reinsert: ["last", "middle", "first"],
+  },
+  {
+    name: "all entries after clear through reflected VM and worker methods",
+    remove: `
+      Object.getOwnPropertyDescriptors(map.constructor.prototype).clear.value.call(map);
+      Reflect.getOwnPropertyDescriptor(Set.prototype, "clear").value.call(set);
+    `,
     reinsert: ["last", "middle", "first"],
   },
 ])("replays the order when the worker reinserts $name", async ({ remove, reinsert }) => {
@@ -170,6 +192,33 @@ it.each([
     code: "",
     throws: true,
   },
+  {
+    change: "replaced and frozen methods in both realms",
+    freeze: `
+      for (const prototype of [Map.prototype, Set.prototype, map.constructor.prototype, set.constructor.prototype]) {
+        for (const method of ["delete", "clear"]) {
+          const original = prototype[method];
+          const replacement = function (...args) { return original.apply(this, args); };
+          prototype[method] = replacement;
+          if (prototype[method] !== replacement) throw new Error("method replacement failed");
+        }
+        Object.freeze(prototype);
+      }
+      for (const instance of [map, set, new Map(), new Set()]) {
+        for (const method of ["delete", "clear"]) {
+          try {
+            instance[method] = () => {};
+            throw new Error("assignment succeeded on a frozen prototype");
+          } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+          }
+          if (Reflect.set(instance, method, () => {})) throw new Error("Reflect.set succeeded on a frozen prototype");
+        }
+      }
+    `,
+    code: "",
+    throws: true,
+  },
 ])("cleans up collection instrumentation after $change", async ({ freeze, code, throws }) => {
   const entry = await workerUrl.getScriptWorkerUrl();
   const wrapper = `
@@ -234,6 +283,18 @@ it.each([
   } finally {
     url.mockRestore();
   }
+});
+
+it("leaves native method descriptors alone when the caller supplies no collections", async () => {
+  const { result, assertionResults } = run(`
+    const map = new Map([["test", 1]]);
+    const descriptor = Object.getOwnPropertyDescriptor(Map.prototype, "delete");
+    if (!descriptor.value.call(map, "test")) throw new Error("native delete failed");
+    Object.freeze(Map.prototype);
+    if (Reflect.set(map, "delete", () => {})) throw new Error("Reflect.set succeeded on a frozen prototype");
+  `, {});
+  await expect(result).resolves.toEqual({});
+  expect(assertionResults).toEqual([]);
 });
 
 it("runs a pre-request script with the original collection methods", async () => {

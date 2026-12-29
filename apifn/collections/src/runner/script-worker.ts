@@ -4,7 +4,7 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 import type { AssertionResult, CookieJar } from "../types.js";
 import {
   executePreRequestScript, executeTestScriptInline,
-  type CollectionPrototype, type ConfigureCollections, type ScriptRequestContext, type ScriptResponseContext,
+  type CollectionPrototype, type CollectionRealm, type ConfigureCollections, type ScriptRequestContext, type ScriptResponseContext,
 } from "./script-sandbox.js";
 import {
   COOKIE_REPLIES_EXHAUSTED,
@@ -114,32 +114,39 @@ async function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> 
   });
 }
 
+const { getOwnPropertyDescriptor, isFrozen } = Object;
+const { set: setProperty } = Reflect;
+
 function instrumentCollectionMethod<K extends keyof CollectionPrototype>(
   prototype: CollectionPrototype,
   method: K,
   instrumented: CollectionPrototype[K],
+  trackedGetters: WeakMap<() => unknown, CollectionPrototype>,
+  AssignmentError: ErrorConstructor,
 ): () => void {
-  const original = Object.getOwnPropertyDescriptor(prototype, method)!;
+  const original = getOwnPropertyDescriptor(prototype, method)!;
   let implementation: unknown = instrumented;
+  const get = () => implementation;
+  trackedGetters.set(get, prototype);
   Object.defineProperty(prototype, method, {
     configurable: original.configurable,
     enumerable: original.enumerable,
     // A frozen accessor can still return the original method once tracking ends.
-    get: () => implementation,
+    get,
     set(this: object, value: unknown) {
-      if (this !== prototype) {
-        if (Reflect.set({ [method]: implementation }, method, value, this)) return;
-      } else if (Reflect.defineProperty(prototype, method, { ...original, value })) {
-        return;
-      } else if (!Object.isFrozen(prototype)) {
-        implementation = value;
-        return;
+      if (!isFrozen(prototype)) {
+        if (this === prototype) {
+          implementation = value;
+          return;
+        }
+        if (setProperty({ [method]: implementation }, method, value, this)) return;
       }
-      throw new TypeError(`Cannot assign to collection method ${method}`);
+      throw new AssignmentError(`Cannot assign to collection method ${method}`);
     },
   });
   return () => {
     implementation = original.value;
+    trackedGetters.delete(get);
     if (!Reflect.defineProperty(prototype, method, original)) {
       // A script may have replaced our accessor with a sealed but writable method.
       Reflect.defineProperty(prototype, method, { value: original.value });
@@ -147,20 +154,75 @@ function instrumentCollectionMethod<K extends keyof CollectionPrototype>(
   };
 }
 
+function reflectCollectionMethods(
+  realm: Pick<CollectionRealm, "Object" | "Reflect">,
+  trackedGetters: WeakMap<() => unknown, CollectionPrototype>,
+  restore: Array<() => void>,
+): void {
+  function wrap(
+    target: object, key: string,
+    apply: (native: (...args: unknown[]) => unknown, receiver: unknown, args: unknown[]) => unknown,
+  ): void {
+    const original = getOwnPropertyDescriptor(target, key)!;
+    Object.defineProperty(target, key, { ...original, value: new Proxy(original.value, { apply }) });
+    restore.push(() => { Reflect.defineProperty(target, key, original); });
+  }
+
+  // Expose the method through data descriptors while its backing accessor can still be restored after a freeze.
+  function describe(descriptor: PropertyDescriptor | undefined): PropertyDescriptor | undefined {
+    const get = descriptor?.get;
+    const prototype = get && trackedGetters.get(get);
+    if (!descriptor || !get || !prototype) return descriptor;
+    return Object.assign(Object.create(Object.getPrototypeOf(descriptor)), {
+      value: get(),
+      writable: !isFrozen(prototype),
+      enumerable: descriptor.enumerable,
+      configurable: descriptor.configurable,
+    });
+  }
+  for (const target of [realm.Object, realm.Reflect]) {
+    wrap(target, "getOwnPropertyDescriptor", (native, receiver, args) =>
+      describe(Reflect.apply(native, receiver, args) as PropertyDescriptor | undefined));
+  }
+  wrap(realm.Object, "getOwnPropertyDescriptors", (native, receiver, args) => {
+    const descriptors = Reflect.apply(native, receiver, args) as Record<PropertyKey, PropertyDescriptor>;
+    for (const method of ["delete", "clear"]) {
+      const entry = getOwnPropertyDescriptor(descriptors, method);
+      if (entry) descriptors[method] = describe(entry.value)!;
+    }
+    return descriptors;
+  });
+  wrap(realm.Reflect, "set", (native, receiver, args) => {
+    const [target, key] = args;
+    if ((key === "delete" || key === "clear") && target !== null &&
+        (typeof target === "object" || typeof target === "function")) {
+      for (let object: object | null = target; object && !types.isProxy(object); object = Reflect.getPrototypeOf(object)) {
+        const descriptor = getOwnPropertyDescriptor(object, key);
+        if (!descriptor) continue;
+        const prototype = descriptor.get && trackedGetters.get(descriptor.get);
+        if (prototype && isFrozen(prototype)) return false;
+        break;
+      }
+    }
+    return Reflect.apply(native, receiver, args);
+  });
+}
+
 /** Records successful removals of original entries, including those reinserted at the same position. */
 async function trackCollectionRemovals<T>(
   removals: WeakMap<object, CollectionRemovals>,
-  runScript: (configure: ConfigureCollections) => Promise<T>,
+  runScript: (configure?: ConfigureCollections) => Promise<T>,
 ): Promise<T> {
   const restore: Array<() => void> = [];
-  const instrument = (prototype: CollectionPrototype) => {
+  const trackedGetters = new WeakMap<() => unknown, CollectionPrototype>();
+  const instrument = (prototype: CollectionPrototype, AssignmentError: ErrorConstructor) => {
     const { delete: deleteEntry, clear } = prototype;
     restore.push(instrumentCollectionMethod(prototype, "delete", function (this: object, key: unknown) {
       const deleted = deleteEntry.call(this, key);
       const removed = deleted ? removals.get(this) : undefined;
       if (removed && !removed.cleared && removed.original.has(key)) (removed.keys ??= new Set()).add(key);
       return deleted;
-    }));
+    }, trackedGetters, AssignmentError));
     restore.push(instrumentCollectionMethod(prototype, "clear", function (this: object) {
       clear.call(this);
       const removed = removals.get(this);
@@ -168,16 +230,17 @@ async function trackCollectionRemovals<T>(
         removed.cleared = true;
         removed.keys = undefined;
       }
-    }));
+    }, trackedGetters, AssignmentError));
   };
 
   try {
-    instrument(Map.prototype);
-    instrument(Set.prototype);
-    return await runScript((map, set) => {
+    return await runScript((realm) => {
       // Explicit prototype calls in the script use the VM's own intrinsics.
-      instrument(map);
-      instrument(set);
+      for (const prototype of [Map.prototype, Set.prototype, realm.map, realm.set]) {
+        instrument(prototype, realm.TypeError);
+      }
+      reflectCollectionMethods({ Object, Reflect }, trackedGetters, restore);
+      reflectCollectionMethods(realm, trackedGetters, restore);
     });
   } finally {
     for (const restorePrototype of restore.reverse()) restorePrototype();
@@ -207,11 +270,13 @@ async function runTests({ code, timeoutMs, tests, cookieSignal, deadline }: Test
   const collectEdits = captureEdits();
   const assertionResults: AssertionResult[] = [];
   const res: ScriptResponseContext = { ...tests, headers: headers as ScriptResponseContext["headers"], body };
-  const { error } = await trackCollectionRemovals(removals, (configure) =>
+  const runScript = (configure?: ConfigureCollections) =>
     executeTestScriptInline({
       code, timeoutMs, res, req: req as ScriptRequestContext, env: environment, cookies, assertionResults,
-    }, configure),
-  );
+    }, configure);
+  const { error } = await (objects.some((object) => removals.has(object))
+    ? trackCollectionRemovals(removals, runScript)
+    : runScript());
   if (testFailed) return;
   const replayBudget = createMeter("Replay traffic");
   const stageEdits = (collect: () => CollectedEdits, target?: "env"): TestEditFrame[] => {

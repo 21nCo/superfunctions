@@ -110,7 +110,14 @@ function sanitizeError(error: unknown): ScriptExecutionError {
 }
 
 export type CollectionPrototype = Pick<Map<unknown, unknown>, "delete" | "clear">;
-export type ConfigureCollections = (map: CollectionPrototype, set: CollectionPrototype) => void;
+export type CollectionRealm = {
+  map: CollectionPrototype;
+  set: CollectionPrototype;
+  Object: ObjectConstructor;
+  Reflect: typeof Reflect;
+  TypeError: ErrorConstructor;
+};
+export type ConfigureCollections = (realm: CollectionRealm) => void;
 
 async function runInSandbox(
   code: string,
@@ -167,8 +174,9 @@ async function runInSandbox(
     filename: "collection-script.js",
   });
   if (configureCollections) {
-    const [map, set] = vm.runInContext("[Map.prototype, Set.prototype]", context) as [CollectionPrototype, CollectionPrototype];
-    configureCollections(map, set);
+    configureCollections(vm.runInContext(
+      "({ map: Map.prototype, set: Set.prototype, Object, Reflect, TypeError })", context,
+    ) as CollectionRealm);
   }
   let timeout: NodeJS.Timeout | undefined;
   try {
