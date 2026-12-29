@@ -33,10 +33,14 @@
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
-- Breaking. The database schema is now version 10. Before deploying, add the
+- Breaking. The database schema is now version 11. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
-  their indexes, and update your ORM mappings, even if you use only the legacy
-  quota provider. Existing rows need no backfill.
+  their indexes, and the nullable `billingAccounts.checkoutReservation` and
+  `checkoutSessions.expiresAt` columns. Update your ORM mappings, even if you
+  use only the legacy quota provider. Existing rows need no backfill.
+- `checkout.singleOpenCheckout` reserves one checkout per billing account.
+  While the reservation holds, a second request returns
+  `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its link once available.
 - A plan limit can refill on the first of each calendar month (UTC): list it in
   the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
   Other limits keep their running total. Upgrade every process that runs

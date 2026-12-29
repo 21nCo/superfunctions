@@ -171,8 +171,9 @@ completion. Subscription changes use the existing subscription directly.
 BillFn forwards the expiry to adapters that support it. A payment can still
 settle after expiry, including one already in progress or made through an
 adapter that cannot expire a link. BillFn records the purchase and access as
-usual and writes one `checkout.paid_after_expiry` billing event for that checkout.
-Any refund is a separate host decision.
+usual. When the provider supplies payment timing that confirms settlement after
+expiry, BillFn writes one `checkout.paid_after_expiry` billing event for that
+checkout. Any refund is a separate host decision.
 
 ## Refunds Through the Router
 

@@ -4,6 +4,7 @@ import { createBillFn } from '../index.js';
 import type {
   BillFnCatalog,
   BillFnCheckoutSession,
+  BillFnConfig,
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
   BillFnVerifiedBillingState
@@ -27,6 +28,8 @@ const monthly = {
 const yearly = { ...monthly, priceId: 'test-yearly', providerProductId: 'test-yearly-product', interval: 'year' } as const;
 const lifetime = { ...monthly, priceId: 'test-lifetime', providerProductId: 'test-lifetime-product', kind: 'one_time', interval: 'lifetime' } as const;
 const other = { ...monthly, priceId: 'test-other', providerProductId: 'test-other-product' } as const;
+const trialPrice = { ...monthly, trialDays: 7 };
+const restrictedPrice = { ...monthly, eligibility: 'test-first-purchase' };
 const plan = { productKey: 'test-billing', displayName: 'Pro', planKey: 'pro', features: { sync: true }, limits: {} };
 const catalog: BillFnCatalog = {
   plans: [
@@ -48,12 +51,37 @@ function stateFor(checkout: BillFnCheckoutSession): BillFnVerifiedBillingState {
   };
 }
 
+function paymentEvent(checkout: BillFnCheckoutSession, occurredAt: string): BillFnParsedWebhookEvent {
+  return {
+    providerEventId: 'test-dated-checkout-payment',
+    type: 'payment.succeeded',
+    signatureVerified: true,
+    occurredAt,
+    checkoutReferenceId: checkout.providerCheckoutId,
+    checkoutReferenceSource: 'provider',
+    billingState: stateFor(checkout),
+    raw: {}
+  };
+}
+
 function setup({
   ttl = ttlMs,
   enabled = true,
   relative = false,
   supportsExpiry = true,
-  retriesPayment = false
+  retriesPayment = false,
+  price = monthly,
+  providerName = 'dodo',
+  isPriceEligible
+}: {
+  ttl?: number;
+  enabled?: boolean;
+  relative?: boolean;
+  supportsExpiry?: boolean;
+  retriesPayment?: boolean;
+  price?: BillFnCatalog['plans'][number]['prices'][number];
+  providerName?: BillFnProviderAdapter['provider'];
+  isPriceEligible?: NonNullable<BillFnConfig['checkout']>['isPriceEligible'];
 } = {}) {
   const db = memoryAdapter({ debug: false });
   let time = start;
@@ -75,7 +103,7 @@ function setup({
   }));
   const parseWebhook = vi.fn<NonNullable<BillFnProviderAdapter['parseWebhook']>>();
   const provider: BillFnProviderAdapter = {
-    provider: 'dodo',
+    provider: providerName,
     capabilities: {
       createCheckout: true,
       verifyCheckout: true,
@@ -84,6 +112,7 @@ function setup({
       restorePurchases: false,
       webhookIngestion: true,
       changeSubscription: true,
+      checkoutTrialOverride: true,
       checkoutRetriesPayment: retriesPayment,
       ...(supportsExpiry ? { checkoutExpiry: { minMs: 15 * minute, maxMs: 1440 * minute, stepMs: minute, relative } } : {})
     },
@@ -93,25 +122,30 @@ function setup({
     parseWebhook
   };
   function server() {
+    const plans = providerName === 'dodo' && price === monthly
+      ? catalog.plans
+      : [{ ...plan, prices: [{ ...price, provider: providerName }] }];
     return createBillFn({
       db,
-      catalog,
-      providers: { dodo: provider },
+      catalog: { plans },
+      providers: { [providerName]: provider },
       now: () => new Date(time),
       generateId: (prefix) => `${prefix}-${++id}`,
-      checkout: enabled ? { singleOpenCheckout: { ttlMs: ttl } } : undefined
+      checkout: enabled ? { singleOpenCheckout: { ttlMs: ttl }, isPriceEligible } : undefined
     });
   }
   const billfn = server();
   const checkout = (priceId: string = monthly.priceId, buyer = subject, instance = billfn) =>
-    instance.createCheckout({ provider: 'dodo', planKey: priceId === other.priceId ? 'other' : 'pro', priceId, subject: buyer });
+    instance.createCheckout({ provider: providerName, planKey: priceId === other.priceId ? 'other' : 'pro', priceId, subject: buyer });
   return {
     billfn, db, server, checkout, createCheckout, verifyCheckout, changeSubscription, parseWebhook,
     advance: (ms: number) => { time += ms; },
     now: () => new Date(time).toISOString(),
     rows: <T extends Record<string, unknown>>(model: string) => db.findMany<T>({ model, namespace: 'billfn' }),
     verify: (checkoutSessionId: string) => billfn.verifyCheckout({ subject, checkoutSessionId }),
-    webhook: () => billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() })
+    webhook: () => billfn.handleWebhook({ provider: providerName, rawBody: '{}', headers: new Headers() }),
+    latePayments: async () => (await db.findMany({ model: 'billingEvents', namespace: 'billfn' }))
+      .filter(({ type }) => type === 'checkout.paid_after_expiry')
   };
 }
 
@@ -177,6 +211,59 @@ describe('one open checkout per billing account', () => {
     });
     expect(await s.rows('subscriptions')).toHaveLength(1);
     expect((await opened(s.checkout())).checkoutSessionId).not.toBe(first.checkoutSessionId);
+  });
+
+  it('admits the next checkout and suppresses a second trial if settlement stops after storing the purchase', async () => {
+    const s = setup({ price: trialPrice });
+    const first = await opened(s.checkout());
+    const updateMany = s.db.updateMany.bind(s.db);
+    const interrupted = vi.spyOn(s.db, 'updateMany').mockImplementation(async (args) => {
+      if (args.model === 'checkoutSessions') throw new Error('test checkout finalization interruption');
+      return updateMany(args);
+    });
+    await expect(s.verify(first.checkoutSessionId)).rejects.toThrow('test checkout finalization interruption');
+    interrupted.mockRestore();
+    expect(await s.rows('subscriptions')).toHaveLength(1);
+    expect(await s.rows('checkoutSessions')).toEqual([expect.objectContaining({ status: 'requires_action' })]);
+
+    const next = await opened(s.checkout());
+    expect(s.createCheckout.mock.calls.map(([input]) => input.applyTrial)).toEqual([true, false]);
+    await s.verify(first.checkoutSessionId);
+    await expect(s.checkout()).rejects.toMatchObject({ details: { checkoutSessionId: next.checkoutSessionId } });
+  });
+
+  it('checks trial use after another checkout pays immediately before admission', async () => {
+    const s = setup({ price: trialPrice });
+    const first = await opened(s.checkout());
+    const pause = pauseStoreCall(({ model }) => model === 'billingAccounts');
+    const findOne = s.db.findOne.bind(s.db);
+    let accountReads = 0;
+    const admission = vi.spyOn(s.db, 'findOne').mockImplementation(async (args) => {
+      // The first read resolves the account. The second reads its reservation at admission.
+      if (args.model === 'billingAccounts' && ++accountReads === 2) await pause.hook(args);
+      return findOne(args);
+    });
+    await opened(pause.around(() => s.checkout(), async () => {
+      admission.mockRestore();
+      await s.verify(first.checkoutSessionId);
+    }));
+    expect(s.createCheckout.mock.calls.map(([input]) => input.applyTrial)).toEqual([true, false]);
+  });
+
+  it('checks restricted price eligibility under the reservation and frees it on refusal', async () => {
+    const pause = pauseStoreCall(() => true);
+    const isPriceEligible = vi.fn().mockImplementationOnce(async () => {
+      await pause.hook({ model: 'eligibility' });
+      return false;
+    }).mockResolvedValue(true);
+    const s = setup({ price: restrictedPrice, isPriceEligible });
+    const refusal = pause.around(() => s.checkout(), async () => {
+      await expect(s.checkout()).rejects.toMatchObject(unavailable);
+      expect(isPriceEligible).toHaveBeenCalledTimes(1);
+    });
+    await expect(refusal).rejects.toMatchObject({ code: 'BILLFN_PRICE_NOT_ELIGIBLE' });
+    expect(await s.rows('checkoutSessions')).toHaveLength(0);
+    await opened(s.checkout());
   });
 
   it('releases the account after a terminal failed checkout', async () => {
@@ -256,16 +343,7 @@ describe('one open checkout per billing account', () => {
     expect(await s.rows('checkoutSessions')).toContainEqual(expect.objectContaining({
       checkoutSessionId: expired.checkoutSessionId, status: 'expired'
     }));
-    const event: BillFnParsedWebhookEvent = {
-      providerEventId: 'test-late-payment',
-      type: 'payment.succeeded',
-      signatureVerified: true,
-      occurredAt: s.now(),
-      checkoutReferenceId: expired.providerCheckoutId,
-      checkoutReferenceSource: 'provider',
-      billingState: stateFor(expired),
-      raw: {}
-    };
+    const event = paymentEvent(expired, s.now());
     s.parseWebhook.mockResolvedValue([event]);
     expect(await s.webhook()).toMatchObject({ ok: true });
     expect(await s.webhook()).toMatchObject({ ok: true });
@@ -274,12 +352,74 @@ describe('one open checkout per billing account', () => {
 
     expect(await s.rows('subscriptions')).toHaveLength(1);
     expect(await s.rows('entitlementSnapshots')).toEqual([expect.objectContaining({ status: 'active', features: { sync: true } })]);
-    expect((await s.rows('billingEvents')).filter(({ type }) => type === 'checkout.paid_after_expiry')).toEqual([
+    expect(await s.latePayments()).toEqual([
       expect.objectContaining({ payload: expect.objectContaining({ checkoutSessionId: expired.checkoutSessionId }) })
     ]);
     await expect(s.checkout()).rejects.toMatchObject({
       ...unavailable, details: { ...unavailable.details, checkoutSessionId: next.checkoutSessionId }
     });
+  });
+
+  it.each([false, true])('uses the StoreKit purchase date at verification (late: %s)', async (late) => {
+    const s = setup({ providerName: 'apple', supportsExpiry: false });
+    const checkout = await opened(s.checkout());
+    s.advance(ttlMs + 2 * minute);
+    const purchasedAt = new Date(start + ttlMs + (late ? minute : -minute)).toISOString();
+    s.verifyCheckout.mockResolvedValue({ ...stateFor(checkout), currentPeriodStart: purchasedAt, paymentConfirmed: undefined });
+    await s.verify(checkout.checkoutSessionId);
+    await s.verify(checkout.checkoutSessionId);
+    expect(await s.latePayments()).toEqual(late ? [expect.objectContaining({
+      payload: expect.objectContaining({ occurredAt: purchasedAt })
+    })] : []);
+  });
+
+  it('records a dated settlement after undated verification and ignores a later renewal charge', async () => {
+    const s = setup();
+    const first = await opened(s.checkout());
+    const paid = stateFor(first);
+    s.advance(ttlMs + minute);
+    const occurredAt = s.now();
+    s.advance(minute);
+    await s.verify(first.checkoutSessionId);
+    expect(await s.latePayments()).toEqual([]);
+
+    const event = paymentEvent(first, occurredAt);
+    s.parseWebhook.mockResolvedValueOnce([{ ...event, providerEventId: 'test-renewal', occurredAt: s.now(),
+      checkoutReferenceId: undefined, billingState: { ...paid, providerChargeId: 'test-renewal-charge' }
+    }]);
+    expect(await s.webhook()).toMatchObject({ ok: true });
+    expect(await s.latePayments()).toEqual([]);
+    s.parseWebhook.mockResolvedValue([event]);
+    expect(await s.webhook()).toMatchObject({ ok: true });
+    expect(await s.webhook()).toMatchObject({ ok: true });
+    expect(await s.latePayments()).toEqual([expect.objectContaining({ payload: expect.objectContaining({ occurredAt }) })]);
+  });
+
+  it('audits the payment notice when verification writes the purchase during webhook processing', async () => {
+    const s = setup();
+    const first = await opened(s.checkout());
+    s.advance(ttlMs + minute);
+    await opened(s.checkout(other.priceId));
+    const event = paymentEvent(first, s.now());
+    s.parseWebhook.mockResolvedValue([event]);
+
+    const pause = pauseStoreCall(() => true);
+    const findOne = s.db.findOne.bind(s.db);
+    let subscriptionReads = 0;
+    const noticeRead = vi.spyOn(s.db, 'findOne').mockImplementation(async (args) => {
+      // The webhook first looks up the subscription by its two provider references. Pause its next read at write time.
+      if (args.model === 'subscriptions' && ++subscriptionReads === 3) await pause.hook(args);
+      return findOne(args);
+    });
+    await expect(pause.around(() => s.webhook(), async () => {
+      noticeRead.mockRestore();
+      s.advance(minute);
+      await s.verify(first.checkoutSessionId);
+      expect(await s.latePayments()).toEqual([]);
+    })).resolves.toMatchObject({ ok: true });
+    expect(await s.latePayments()).toEqual([expect.objectContaining({
+      payload: expect.objectContaining({ occurredAt: event.occurredAt })
+    })]);
   });
 
   it('sends the expiry and covers the full relative provider lifetime before returning its link', async () => {

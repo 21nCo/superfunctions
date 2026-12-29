@@ -154,6 +154,7 @@ const PURCHASE_TIME_ATTESTATION = 'billfn.purchase_time.attested';
 /** Subscription metadata naming the price its charge paid, kept while a later price holds the same charge. */
 const CHARGE_PRICE_METADATA_KEY = 'billfnChargePrice';
 const CHARGE_PRICE_ATTESTATION = 'billfn.charge_price.attested';
+const SETTLED_CHECKOUT_METADATA_KEY = 'billfnSettledCheckoutId';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
 const PROVIDER_MUTATION_STARTED_AT_METADATA_KEY = 'billfnProviderMutationStartedAt';
 /** References a committed mutation's write dropped but could not record as replaced (`replacedReferencesPending`). */
@@ -1503,22 +1504,33 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const plan = requirePlan(deps.catalog, input.planKey);
       const price = requireCheckoutPrice(plan, input);
       const provider = requireProvider(deps, input.provider, 'createCheckout');
-      await requirePriceEligible(deps, billingAccount.id, plan, price);
       const family = plan.family ?? plan.planKey;
       const managesCatalogTrials = price.provider !== 'apple' && provider.capabilities.checkoutTrialOverride === true;
       const hasCatalogTrial = managesCatalogTrials &&
         price.kind === 'subscription' &&
         typeof price.trialDays === 'number' && Number.isSafeInteger(price.trialDays) && price.trialDays > 0;
-      const applyTrial = hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
-      const checkoutSessionId = deps.generateId('chk');
-      const startedAt = deps.now();
-      const timestamp = toIsoString(startedAt);
-      const metadata = withRegionMetadata(input.metadata, regionId);
-      const reservation = checkoutTtl === undefined ? undefined : {
-        checkoutSessionId,
-        expiresAt: checkoutExpiry(startedAt, checkoutTtl)
+      // Without the opt-in, keep checking eligibility before allocating a checkout ID.
+      const checkEligibility = async () => {
+        await requirePriceEligible(deps, billingAccount.id, plan, price);
+        return hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
       };
-      if (reservation) await reserveCheckout(deps, billingAccount, reservation);
+      let applyTrial = checkoutTtl === undefined ? await checkEligibility() : false;
+      const reservation = checkoutTtl === undefined ? undefined : {
+        checkoutSessionId: deps.generateId('chk'),
+        expiresAt: checkoutExpiry(deps.now(), checkoutTtl)
+      };
+      if (reservation) {
+        await reserveCheckout(deps, billingAccount, reservation);
+        try {
+          applyTrial = await checkEligibility();
+        } catch (error) {
+          await releaseCheckoutReservation(deps, { billingAccountId: billingAccount.id, ...reservation });
+          throw error;
+        }
+      }
+      const checkoutSessionId = reservation?.checkoutSessionId ?? deps.generateId('chk');
+      const timestamp = toIsoString(deps.now());
+      const metadata = withRegionMetadata(input.metadata, regionId);
 
       const created = await createCheckoutSessionRecord(deps, {
         checkoutSessionId,
@@ -3961,25 +3973,49 @@ async function reserveCheckout(deps: ServiceDeps, billingAccount: BillFnBillingA
     const current = await getBillingAccountById(deps, billingAccount.id);
     if (!current) throw checkoutReservationChanged();
     const held = readCheckoutReservation(current.checkoutReservation);
-    if (held && Date.parse(held.expiresAt) > deps.now().getTime()) {
+    const expired = held && Date.parse(held.expiresAt) <= deps.now().getTime();
+    if (held && !expired) {
       const checkout = await getCheckoutSession(deps, held.checkoutSessionId);
-      const url = checkout?.billingAccountId === current.id ? checkout.checkoutUrl : undefined;
-      throw createBillFnError({
-        code: 'BILLFN_CHECKOUT_NOT_AVAILABLE',
-        message: 'The billing account already has an open checkout',
-        details: {
-          reason: 'checkout_open',
-          checkoutSessionId: held.checkoutSessionId,
-          ...(url ? { checkoutUrl: url } : {})
-        }
-      });
+      const owned = checkout?.billingAccountId === current.id ? checkout : null;
+      if (!owned || !await checkoutReservationSettled(deps, owned)) {
+        throw createBillFnError({
+          code: 'BILLFN_CHECKOUT_NOT_AVAILABLE',
+          message: 'The billing account already has an open checkout',
+          details: {
+            reason: 'checkout_open',
+            checkoutSessionId: held.checkoutSessionId,
+            ...(owned?.checkoutUrl ? { checkoutUrl: owned.checkoutUrl } : {})
+          }
+        });
+      }
     }
     if (await swapCheckoutReservation(deps, current.id, current.checkoutReservation, reservation)) {
-      if (held) await finishPendingCheckout(deps, current.id, held.checkoutSessionId, 'expired');
+      if (held && expired) await finishPendingCheckout(deps, current.id, held.checkoutSessionId, 'expired');
       return;
     }
   }
   throw checkoutReservationChanged();
+}
+
+function checkoutSettledBy(checkout: BillFnCheckoutSession, subscription: BillFnSubscription) {
+  return checkout.billingAccountId === subscription.billingAccountId && checkout.provider === subscription.provider &&
+    subscription.metadata?.[SETTLED_CHECKOUT_METADATA_KEY] === checkout.checkoutSessionId && !isImportPending(subscription);
+}
+
+async function checkoutReservationSettled(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
+  if (checkout.status === 'expired' || (checkout.status === 'failed' && !deps.providers[checkout.provider]?.capabilities.checkoutRetriesPayment)) {
+    return true;
+  }
+  // Read the purchase's marker even if the process stopped before updating the checkout or clearing the account.
+  const purchases = await deps.db.findMany<BillFnSubscription>({
+    model: TABLES.subscriptions,
+    where: [
+      { field: 'billingAccountId', operator: 'eq', value: checkout.billingAccountId },
+      { field: 'provider', operator: 'eq', value: checkout.provider }
+    ],
+    namespace: deps.namespace
+  });
+  return purchases.some((purchase) => checkoutSettledBy(checkout, purchase));
 }
 
 async function finishPendingCheckout(
@@ -4009,7 +4045,7 @@ async function requireCheckoutReservation(deps: ServiceDeps, checkout: BillFnChe
   return stored;
 }
 
-async function releaseCheckoutReservation(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
+async function releaseCheckoutReservation(deps: ServiceDeps, checkout: Pick<BillFnCheckoutSession, 'billingAccountId' | 'checkoutSessionId'>) {
   for (let attempt = 0; attempt < CHECKOUT_WRITE_ATTEMPTS; attempt += 1) {
     const account = await getBillingAccountById(deps, checkout.billingAccountId);
     const stored = account?.checkoutReservation;
@@ -4081,9 +4117,15 @@ async function hasUsedTrial(deps: ServiceDeps, billingAccountId: string, family:
     where: [accountFilter, { field: 'status', operator: 'eq', value: 'succeeded' }],
     namespace: deps.namespace
   });
-  for (const checkout of completedCheckouts) {
-    if (!subscriptions.some((subscription) => checkoutMatchesSubscription(checkout, subscription))) continue;
-    const offer = await findBillingEvent(deps.db, deps.namespace, `trial_offer_${checkout.checkoutSessionId}`);
+  const settledIds = new Set(completedCheckouts
+    .filter((checkout) => subscriptions.some((subscription) => checkoutMatchesSubscription(checkout, subscription)))
+    .map((checkout) => checkout.checkoutSessionId));
+  for (const subscription of subscriptions) {
+    const id = subscription.metadata?.[SETTLED_CHECKOUT_METADATA_KEY];
+    if (typeof id === 'string') settledIds.add(id);
+  }
+  for (const id of settledIds) {
+    const offer = await findBillingEvent(deps.db, deps.namespace, `trial_offer_${id}`);
     if (offer?.type === 'checkout.trial_offered' && offer.billingAccountId === billingAccountId && offer.payload.family === family) {
       return true;
     }
@@ -4119,7 +4161,9 @@ async function writeCheckoutSessionState(
     const patch: Partial<BillFnCheckoutSession> = {
       status: current.expiresAt && current.status === 'succeeded' ? current.status : state.checkoutStatus,
       providerSubscriptionId: state.providerSubscriptionId ?? current.providerSubscriptionId,
-      providerChargeId: state.providerChargeId ?? current.providerChargeId,
+      providerChargeId: current.expiresAt && current.status === 'succeeded' && current.providerChargeId
+        ? current.providerChargeId
+        : state.providerChargeId ?? current.providerChargeId,
       updatedAt: timestamp,
       metadata: mergeJson(current.metadata, state.raw)
     };
@@ -4847,6 +4891,12 @@ async function applyVerificationState(
       });
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
+    // A concurrent verification can make a payment notice older than the stored state during a retry.
+    if (baseSubscription && order !== 'apply') {
+      await recordLateCheckoutPayment(deps, input.checkoutSession, baseSubscription, input.state, {
+        type: input.providerEventType, occurredAt: input.occurredAt, alreadySettledOnly: true
+      });
+    }
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
@@ -4927,6 +4977,16 @@ async function applyVerificationState(
     const keepsRenewal = priceKind === 'subscription' && baseSubscription?.provider === 'dodo' &&
       knownPriceKind(deps, baseSubscription) === 'subscription' && isUnnamedPayment(input.providerEventType, input.state);
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
+    const checkout = input.checkoutSession;
+    // Commit the settlement marker with the purchase so admission works even on adapters without transactions.
+    let settledCheckoutId = baseSubscription?.metadata?.[SETTLED_CHECKOUT_METADATA_KEY];
+    if (checkout?.expiresAt && checkout.billingAccountId === input.billingAccount.id && checkout.provider === provider &&
+      input.state.checkoutStatus === 'succeeded' && !awaitsPayment(status) && !observing) {
+      const account = await getBillingAccountById(deps, checkout.billingAccountId);
+      if (readCheckoutReservation(account?.checkoutReservation)?.checkoutSessionId === checkout.checkoutSessionId) {
+        settledCheckoutId = checkout.checkoutSessionId;
+      }
+    }
     const storedChargePrice = baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY];
     // A charge kept through a price change that cannot be recorded has no known price, unless one is stored for it.
     const losesChargePrice = providerChargeId && baseSubscription?.providerChargeId === providerChargeId &&
@@ -4956,6 +5016,7 @@ async function applyVerificationState(
       ...mergedMetadata,
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
       [PRICE_KIND_METADATA_KEY]: priceKind,
+      [SETTLED_CHECKOUT_METADATA_KEY]: settledCheckoutId,
       ...(facts ?? keptFacts),
       ...(providerStateAt
         ? {
@@ -5067,17 +5128,19 @@ async function applyVerificationState(
 
   let checkoutSession = input.checkoutSession;
   if (input.checkoutSession) {
-    await recordLateCheckoutPayment(deps, input.checkoutSession, subscription, input, timestamp);
+    await recordLateCheckoutPayment(deps, input.checkoutSession, subscription, input.state, {
+      type: input.providerEventType, occurredAt: input.occurredAt
+    });
     checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, input.state, subscription, timestamp);
   }
 
-  const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
   if (checkoutSession?.expiresAt && (
-    checkoutSession.status === 'succeeded' || checkoutSession.status === 'expired' ||
+    checkoutSettledBy(checkoutSession, subscription) || checkoutSession.status === 'expired' ||
     (checkoutSession.status === 'failed' && !deps.providers[checkoutSession.provider]?.capabilities.checkoutRetriesPayment)
   )) {
     await releaseCheckoutReservation(deps, checkoutSession);
   }
+  const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
   if (!recordLifecycle) {
     return {
       checkoutSession: checkoutSession ?? input.checkoutSession,
@@ -5117,15 +5180,30 @@ async function applyVerificationState(
 
 async function recordLateCheckoutPayment(
   deps: ServiceDeps,
-  checkout: BillFnCheckoutSession,
+  checkout: BillFnCheckoutSession | null | undefined,
   subscription: BillFnSubscription,
-  input: ApplyVerificationStateInput | RetiredPriceStateInput,
-  timestamp: string
+  state: VerifiedBillingState,
+  event: { type?: string; occurredAt?: string; alreadySettledOnly?: boolean }
 ) {
-  const occurredAt = input.occurredAt ?? timestamp;
-  if (!checkout.expiresAt || checkout.status === 'succeeded' || input.state.checkoutStatus !== 'succeeded' ||
-    Date.parse(occurredAt) < Date.parse(checkout.expiresAt)) return;
-  if (input.state.subscriptionStatus !== 'active' && !provesPayment(checkout.billingAccountId, input.state)) return;
+  if (!checkout?.expiresAt || checkout.billingAccountId !== subscription.billingAccountId ||
+    checkout.provider !== subscription.provider || state.checkoutStatus !== 'succeeded' || !state.providerChargeId) return;
+  if (state.subscriptionStatus !== 'active' && !provesPayment(checkout.billingAccountId, state)) return;
+  // Apple's adapter maps the signed transaction's purchase date to currentPeriodStart. A read without a
+  // payment date can still grant access, and a later delivery of the payment event can supply the date.
+  const occurredAt = checkout.provider === 'apple' ? state.currentPeriodStart
+    : event.type === 'payment.succeeded' ? event.occurredAt : undefined;
+  const { expiresAt } = checkout;
+  if (!occurredAt || !(Date.parse(occurredAt) >= Date.parse(expiresAt))) return;
+  if (event.alreadySettledOnly && checkout.status !== 'succeeded' && !checkoutSettledBy(checkout, subscription)) {
+    const current = await getCheckoutSession(deps, checkout.checkoutSessionId);
+    if (current?.status !== 'succeeded' || current.billingAccountId !== checkout.billingAccountId) return;
+    checkout = current;
+  }
+  // Once linked, use the original checkout charge. A renewal of its subscription is a different payment.
+  const checkoutCharge = checkout.status === 'succeeded'
+    ? checkout.providerChargeId ?? subscription.providerChargeId
+    : subscription.providerChargeId;
+  if (checkoutCharge !== state.providerChargeId) return;
   await recordBillingEvent(deps, {
     id: `evt_checkout_paid_after_expiry_${checkout.checkoutSessionId}`,
     billingAccountId: checkout.billingAccountId,
@@ -5134,10 +5212,10 @@ async function recordLateCheckoutPayment(
       checkoutSessionId: checkout.checkoutSessionId,
       subscriptionId: subscription.id,
       provider: checkout.provider,
-      expiresAt: checkout.expiresAt,
+      expiresAt,
       occurredAt
     },
-    createdAt: timestamp
+    createdAt: toIsoString(deps.now())
   });
 }
 
@@ -7793,6 +7871,9 @@ async function applyParsedWebhookEvent(
     return applied;
   }
   if (subscription && order === 'skip') {
+    await recordLateCheckoutPayment(deps, projection.checkoutSession, subscription, state, {
+      type: event.type, occurredAt: event.occurredAt, alreadySettledOnly: true
+    });
     // An earlier delivery of an access-reducing notice may have saved its state before the snapshot write failed.
     if (accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     if (projection.price) {
