@@ -30,7 +30,7 @@ hostfn deploy [environment] [options]
 
 Deploys your application to the configured server. The deployment runs in eight steps:
 
-1. **Pre-flight Checks** - Validates config, checks rsync, connects to server, verifies Node.js version, acquires deployment lock
+1. **Pre-flight Checks** - Validates config, checks rsync, checks the server's [identity](/docs/documentation/advanced/ssh#server-identity), connects, verifies Node.js version, acquires deployment lock
 2. **Workspace Bundling** - (Monorepos only) Bundles workspace dependencies
 3. **File Sync** - Syncs project files via rsync
 4. **Build** - Installs dependencies and runs build command
@@ -46,6 +46,7 @@ If any step fails after backup, the deployment is automatically rolled back.
 | Variable | Description |
 |---|---|
 | `HOSTFN_HOST` | Override server host (useful in CI/CD) |
+| `HOSTFN_KNOWN_HOSTS` | Identity of the server; required with `--ci` or without a terminal |
 | `HOSTFN_SSH_KEY` | Base64-encoded SSH private key |
 | `HOSTFN_SSH_PASSWORD` | SSH password authentication |
 

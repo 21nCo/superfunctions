@@ -1,0 +1,98 @@
+import { constants } from 'node:fs';
+import { lstat, open, readlink, realpath } from 'node:fs/promises';
+import { isAbsolute, relative, sep } from 'node:path';
+
+const MAX_METADATA_BYTES = 5 * 1024 * 1024;
+// Darwin's <sys/fcntl.h> defines this flag, but Node does not export it.
+const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
+const noFollow = process.platform === 'darwin' ? DARWIN_O_NOFOLLOW_ANY : constants.O_NOFOLLOW ?? 0;
+
+export class UnverifiableMetadataError extends Error {
+  /** @param {string} file */
+  constructor(file) {
+    super(`Cannot verify that Yarn metadata stays inside the project on ${process.platform}: ${file}`);
+  }
+}
+
+/** @param {string} root @param {string} file */
+export function insideRoot(root, file) {
+  const path = relative(root, file);
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
+/** @param {unknown} error */
+function missingPath(error) {
+  const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+  return code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR';
+}
+
+/**
+ * Check the open descriptor before reading bytes. Linux exposes its current path directly.
+ * On macOS open also refuses symlinks in every component of the canonical path.
+ * @param {import('node:fs/promises').FileHandle} handle
+ * @param {import('node:fs').BigIntStats} opened
+ * @param {string} root
+ * @param {string} file
+ */
+async function openedInsideRoot(handle, opened, root, file) {
+  if (process.platform === 'linux') {
+    const path = await readlink(`/proc/self/fd/${handle.fd}`);
+    return isAbsolute(path) && insideRoot(root, path);
+  }
+  // Check that the canonical name still leads to the same inode as the handle.
+  const current = await lstat(file, { bigint: true });
+  return current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
+}
+
+/**
+ * Read a metadata file, or return undefined if it is missing or outside the optional canonical root.
+ * A prefix probe uses the same checks and stops at the requested byte count.
+ * @param {string} file
+ * @param {{ root?: string, prefixBytes?: number }} [options]
+ * @returns {Promise<string | undefined>}
+ */
+export async function readMetadataFile(file, { root, prefixBytes } = {}) {
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  let path;
+  let handle;
+  try {
+    path = root === undefined ? file : await realpath(file);
+    if (root !== undefined && !insideRoot(root, path)) return undefined;
+    // Missing paths and external links are still ignored. An in-root file needs a
+    // descriptor-path check or a symlink-safe open before it can be read.
+    if (root !== undefined && process.platform !== 'linux' && process.platform !== 'darwin') {
+      throw new UnverifiableMetadataError(file);
+    }
+    // Without O_NONBLOCK, opening a named pipe waits for a writer.
+    handle = await open(path, root === undefined ? flags : flags | noFollow);
+  } catch (error) {
+    const missing = root === undefined
+      ? /** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT'
+      : missingPath(error);
+    if (missing) return undefined;
+    throw error;
+  }
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile()) throw new Error(`Not a regular file: ${file}`);
+    if (root !== undefined) {
+      const contained = await openedInsideRoot(handle, opened, root, path).catch((error) => {
+        if (!missingPath(error)) throw error;
+        return false;
+      });
+      if (!contained) return undefined;
+    }
+    const chunks = [];
+    let size = 0;
+    // `end` is inclusive. Read one extra byte only when enforcing the size limit.
+    const end = prefixBytes === undefined ? MAX_METADATA_BYTES : prefixBytes - 1;
+    for await (const chunk of handle.createReadStream({ end, autoClose: false })) {
+      chunks.push(chunk);
+      size += chunk.length;
+    }
+    if (size > MAX_METADATA_BYTES) throw new Error(`File exceeds the supported size of 5 MB: ${file}`);
+    return Buffer.concat(chunks).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}

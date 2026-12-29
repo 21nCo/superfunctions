@@ -7,7 +7,7 @@ description: Add, update, and forget scoped memories with the TypeScript package
 npm install @memoryfn/core
 ```
 
-These pages describe `@memoryfn/core` 0.0.8.
+These pages describe `@memoryfn/core` 0.0.9.
 
 ## Use an explicit ephemeral store
 

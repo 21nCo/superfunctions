@@ -106,11 +106,13 @@ export function matchesFileGeneration(expected: string | null, actual: string | 
     : expected === actual;
 }
 
-/** Hide the internal column without dropping any other fields from older responses. */
-export function withoutFileGeneration<T extends object>(row: T): T {
-  if (!('generationId' in row)) return row;
-  const result = { ...row };
-  delete (result as { generationId?: unknown }).generationId;
+/** Strip the internal columns from stored rows before returning them to callers. */
+export function withoutFileGeneration<T extends object>(row: T): Omit<T, 'generationId' | 'storageTarget'> {
+  if (!('generationId' in row) && !('storageTarget' in row)) return row;
+  const { generationId: _generationId, storageTarget: _storageTarget, ...result } = row as T & {
+    generationId?: unknown;
+    storageTarget?: unknown;
+  };
   return result;
 }
 

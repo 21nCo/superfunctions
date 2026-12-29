@@ -974,7 +974,7 @@ describe('stored file generations', () => {
       return { ...context, fileId, version, recordUsage, usage, storeVersion };
     }
 
-    it('charges a kept version once to the owner of its file and refunds it with the file', async () => {
+    it('leaves a kept version of a refused upload uncharged and refunds only charged bytes', async () => {
       const { database, fileFn, fileId, version, recordUsage, usage, storeVersion } = await setupUsage();
       await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { ownerId: 'another-owner' } });
       vi.spyOn(fileFn.services.files, 'canWriteFile').mockResolvedValue(true);
@@ -986,11 +986,189 @@ describe('stored file generations', () => {
       const results = await Promise.allSettled([finish(), finish()]);
       expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
       await expect(finish()).rejects.toThrow();
-      expect(recordUsage.mock.calls).toEqual([[{ principalId: 'another-owner', tenantId: owner.tenantId, bytes: 5 }]]);
+      expect(recordUsage).not.toHaveBeenCalled();
 
       await fileFn.services.files.deleteFile(fileId, { ...owner, principalId: 'another-owner' });
-      expect(recordUsage).toHaveBeenLastCalledWith({ principalId: 'another-owner', tenantId: owner.tenantId, bytes: -(before + 5) });
+      expect(recordUsage).toHaveBeenLastCalledWith({ principalId: 'another-owner', tenantId: owner.tenantId, bytes: -before });
       expect(before + usage()).toBe(0);
+    });
+
+    async function recreateAfterRollback(
+      context: Awaited<ReturnType<typeof setupUsage>>,
+    ) {
+      const { database, fileId, importNote, version, recordUsage } = context;
+      // Model the delete on the older server without touching the newer session.
+      await database.deleteMany({ model: 'fileVersions', where: fileWhere(fileId), namespace });
+      await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
+      await recordUsage({ ...owner, bytes: -version.size });
+      await importNote();
+    }
+
+    it('balances both accounts when deletion and re-import interrupt a refusal', async () => {
+      const context = await setupUsage();
+      const { database, fileFn, fileId, version, storeVersion, recordUsage, objects } = context;
+      const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+      await storeVersion(versionId, storageKey);
+      const { id: _fileId, ...fileRow } = (await storedFile(database, fileId))!;
+      const [{ id: _versionId, ...versionRow }] = await storedVersions(database, fileId);
+      const other = { ...owner, principalId: 'another-owner' };
+      let moved = false;
+      const reimport = async () => {
+        moved = true;
+        await fileFn.services.files.deleteFile(fileId, owner);
+        // Write the imported rows directly so this can run under the refusal's file lock.
+        const generationId = generateFileGenerationId();
+        objects.set(version.storageKey, bytes);
+        await database.create({ model: 'files', namespace, data: { ...fileRow, ownerId: other.principalId, generationId } });
+        await recordUsage({ ...other, bytes: version.size });
+        await database.create({ model: 'fileVersions', namespace, data: { ...versionRow, generationId } });
+      };
+      const findOne = database.findOne.bind(database);
+      const read = vi.spyOn(database, 'findOne').mockImplementation(async (params) => {
+        const row = await findOne(params);
+        if (!moved && row && params.model === 'fileVersions' && params.where.length === 2
+          && params.where.some((clause) => clause.field === 'versionId' && clause.value === versionId)) {
+          await reimport();
+        }
+        return row;
+      });
+
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+      read.mockRestore();
+      if (!moved) await reimport();
+      await fileFn.services.files.deleteFile(fileId, other);
+      const accountUsage = (principalId: string) => recordUsage.mock.calls
+        .filter(([entry]) => entry.principalId === principalId && entry.tenantId === owner.tenantId)
+        .reduce((total, [{ bytes: change }]) => total + change, 0);
+      expect([accountUsage(owner.principalId), accountUsage(other.principalId)]).toEqual([0, 0]);
+    });
+
+    it.each(['applied', 'removal failed'] as const)('refunds only the re-import after a marked replacement is refused (%s)', async (rollback) => {
+      const context = await setupUsage();
+      const { database, fileFn, fileId, version, usage, storeVersion } = context;
+      const finish = await stageUpload(fileFn, fileId);
+      const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+      const baseGenerationId = session.completionPublication!.baseGenerationId;
+      expect(baseGenerationId).toBeTruthy();
+      await recreateAfterRollback(context);
+      const versionId = session.completionVersionId!;
+      await storeVersion(versionId, session.storageKey);
+      const sessionWhere = [{ field: 'uploadSessionId', operator: 'eq' as const, value: session.uploadSessionId }];
+      await database.update({
+        model: 'uploadSessions', where: sessionWhere, namespace,
+        data: {
+          status: 'publishing',
+          completionPublication: pendingPublication(versionId, {
+            baseVersionId: version.versionId, baseGenerationId, storageKey: session.storageKey,
+          }),
+        },
+      });
+
+      if (rollback === 'applied') {
+        await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { currentVersionId: versionId } });
+        await expect(finish()).rejects.toMatchObject({ status: 403 });
+      } else {
+        vi.spyOn(database, 'deleteMany').mockRejectedValueOnce(new Error('test version removal failed'));
+        await expect(finish()).rejects.toThrow('test version removal failed');
+        await database.update({
+          model: 'uploadSessions', where: sessionWhere, namespace,
+          data: { expiresAt: '2026-01-01T00:00:00Z', completionClaim: null },
+        });
+        await fileFn.services.uploads.cleanupExpiredSessions();
+      }
+      expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({ versionId }));
+      expect(usage()).toBe(bytes.length);
+      await fileFn.services.files.deleteFile(fileId, owner);
+      expect(usage()).toBe(0);
+    });
+
+    it('refunds only charged bytes when retry of a superseded upload without a publication is refused', async () => {
+      const { database, fileFn, fileId, usage, storeVersion } = await setupUsage();
+      const finish = await stageUpload(fileFn, fileId);
+      const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+      const versionId = session.completionVersionId!;
+      await storeVersion(versionId, session.storageKey);
+      await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { currentVersionId: versionId } });
+      await database.update({
+        model: 'uploadSessions', where: fileWhere(fileId), namespace, data: { completionPublication: null },
+      });
+      await (await stageUpload(fileFn, fileId))();
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+      expect(await storedVersions(database, fileId)).toHaveLength(3);
+      expect(usage()).toBe(bytes.length * 2);
+      await fileFn.services.files.deleteFile(fileId, owner);
+      expect(usage()).toBe(0);
+    });
+
+    it('refunds only charged bytes when deletion starts as soon as the refusal is stored', async () => {
+      const { database, fileFn, fileId, version, usage, storeVersion } = await setupUsage();
+      const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+      await storeVersion(versionId, storageKey);
+      const update = database.update.bind(database);
+      let deletion: Promise<void> | undefined;
+      vi.spyOn(database, 'update').mockImplementation(async (params) => {
+        const row = await update(params);
+        if (params.model === 'uploadSessions' && params.data.status === 'refused') {
+          deletion = fileFn.services.files.deleteFile(fileId, owner);
+          await deletion;
+        }
+        return row;
+      });
+
+      expect(usage()).toBe(bytes.length);
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+      expect(deletion).toBeDefined();
+      await deletion;
+      expect(usage()).toBe(0);
+    });
+
+    it('refunds only charged bytes when an open session becomes refused before the abort', async () => {
+      const { database, fileFn, fileId, usage, storeVersion } = await setupUsage();
+      await stageUpload(fileFn, fileId);
+      const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+      await storeVersion(session.completionVersionId!, session.storageKey);
+      const update = database.update.bind(database);
+      vi.spyOn(database, 'update').mockImplementationOnce(async (params) => {
+        expect(params).toMatchObject({ model: 'uploadSessions', data: { status: 'aborted' } });
+        await update({
+          model: params.model, where: fileWhere(fileId), namespace, data: { status: 'refused' },
+        });
+        return update(params);
+      });
+      expect(usage()).toBe(bytes.length);
+      await fileFn.services.files.deleteFile(fileId, owner);
+      expect(usage()).toBe(0);
+    });
+
+    it('refunds a charged version sharing the object of a larger refused version', async () => {
+      const { database, fileFn, fileId, version, usage, storeVersion } = await setupUsage();
+      const { finish, versionId } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+      await storeVersion(versionId, version.storageKey);
+      await database.update({
+        model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+        namespace, data: { size: version.size + 5 },
+      });
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+      await fileFn.services.files.deleteFile(fileId, owner);
+      expect(usage()).toBe(0);
+    });
+
+    it('leaves usage balanced when the quota provider would fail a charge after refusal', async () => {
+      const { database, fileFn, fileId, version, usage, storeVersion, recordUsage } = await setupUsage();
+      const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+      await storeVersion(versionId, storageKey);
+      let balance = usage();
+      recordUsage.mockImplementation(async ({ bytes: change }) => {
+        if (change > 0) throw new Error('test quota unavailable');
+        balance += change;
+      });
+
+      expect(balance).toBe(bytes.length);
+      const refusal = await finish().catch((error: unknown) => error);
+      expect(await storedVersions(database, fileId)).toHaveLength(2);
+      await fileFn.services.files.deleteFile(fileId, owner);
+      expect(balance).toBe(0);
+      expect(refusal).toMatchObject({ status: 403 });
     });
 
     it.each(['no version row', 'a removed version row'])('charges nothing for %s', async (kind) => {

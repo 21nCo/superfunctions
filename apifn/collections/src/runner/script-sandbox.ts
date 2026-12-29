@@ -247,6 +247,7 @@ export async function executeTestScript(
     };
   }
 
-  options.assertionResults.push(...assertionRuntime.getResults());
+  // A spread call would fail once a script records more results than a call can take as arguments.
+  for (const result of assertionRuntime.getResults()) options.assertionResults.push(result);
   return {};
 }

@@ -624,6 +624,18 @@ export function baseOf(base: string | undefined): string | undefined {
 export const dropScan = (body: string, names: ReadonlySet<string>) =>
   droppedMembers(body, (key) => isParamName(key, names, true), (key) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined), (name) => isParamName(name, names));
 
+/** Runs a read, or calls lost and gives undefined when it throws. */
+export function readOr<T>(work: () => T, lost: () => void): T | undefined {
+  try {
+    return work();
+  } catch {
+    return void lost();
+  }
+}
+
+/** @internal A redirect hop is a record; a string, a list, a number or nothing is not, whatever it holds. */
+export const isRecord = (entry: unknown): entry is Record<string, unknown> => entry !== null && typeof entry === "object" && !Array.isArray(entry);
+
 /** @internal Shared with report-redaction.ts. The URL a response came from: the request URL resolved through each redirect hop's Location. */
 export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): string | undefined {
   let url = typeof requestUrl === "string" ? requestUrl : undefined;

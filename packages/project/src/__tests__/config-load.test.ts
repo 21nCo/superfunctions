@@ -163,7 +163,13 @@ describe('the built package without typescript or jiti', () => {
     const tarball = npm(['pack', '--silent', '--pack-destination', root], path.join(project, 'node_modules/@superfunctions/project')).trim();
     write('consumer/package.json', JSON.stringify({
       private: true,
-      dependencies: { '@superfunctions/project': `file:../${tarball}`, glob: link('glob', '10.5.0'), typescript: link('typescript', '7.1.2') },
+      dependencies: {
+        '@superfunctions/project': `file:../${tarball}`,
+        glob: link('glob', '10.5.0'),
+        minimatch: link('minimatch', '9.0.9'),
+        typescript: link('typescript', '7.1.2'),
+        yaml: link('yaml', '2.8.3'),
+      },
     }));
     write('consumer/superfunctions.config.json', '{}');
     write('consumer/run.mjs', `

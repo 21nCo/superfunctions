@@ -3,14 +3,14 @@ title: Administration
 description: Build an admin console for SendFn with @sendfn/admin.
 ---
 
-`@sendfn/admin` (0.1.2 on npm) describes SendFn's resources and the admin actions on them as a
+`@sendfn/admin` 0.1.5 describes SendFn's resources and the admin actions on them as a
 typed manifest, so an admin console can list and act on them:
 
 | Resource | Actions |
 | --- | --- |
 | Templates | list, get, register |
 | Messages | send email, SMS, WhatsApp and push; email and push can also go in bulk |
-| Delivery events | list |
+| Delivery events | list, including filtering by the `failover` event type |
 | Suppressions | list, check, add, remove |
 | Device tokens | list, register, deactivate, refresh, clean up |
 

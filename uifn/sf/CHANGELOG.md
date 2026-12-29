@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.21
+
+- Update the exact `@uifn/patterns` dependency to 0.2.0-experimental.22.
+
 ## 0.1.0-experimental.20
 
 - Update the exact UIfn pins.

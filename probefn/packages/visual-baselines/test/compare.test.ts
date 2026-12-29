@@ -4,11 +4,12 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { beforeAll, describe, expect, it } from 'vitest';
+import { PNG } from 'pngjs';
 
 import { BrowserRunner, captureLayoutMetadata, captureStylesMetadata } from '@probefn/browser-runner';
 import type { DeterministicSettings } from '@probefn/contracts/config';
 import { isProbefnError } from '@probefn/contracts/errors';
-import { captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, SessionManager } from '@probefn/core';
+import { CapturedCheckpointAccessibility, captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, recordCheckpointMetadataRedactions, SessionManager } from '@probefn/core';
 import { DevServerManager } from '@probefn/dev-server';
 import { ArtifactStore } from '@probefn/storage';
 
@@ -80,6 +81,68 @@ beforeAll(async () => {
 });
 
 describe.sequential('baseline comparison', () => {
+  it('compares a masked checkout control without copying legacy credentials into findings', async () => {
+    const copiedValue = 'test-copied-checkout-value';
+    const screenshot = PNG.sync.write(new PNG({ width: 1, height: 1 }));
+    const store = new ArtifactStore({ repoRoot: projectRoot });
+    const sessionId = 'sess_masked_checkout';
+    const baselineKey = 'checkout.desktop.chromium.light.1440x900.utc';
+    const capture = (runId: string, x: number, masked: boolean, name: string | null = 'Checkout') =>
+      createCheckpoint({
+        repoRoot: projectRoot, artifactStore: store, sessionId, runId, name: 'checkout', browser: 'chromium',
+        delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
+        source: {
+          url: () => 'about:blank',
+          viewportSize: () => desktopDeterministic.viewport,
+          screenshot: async () => screenshot,
+          domSnapshot: async () => masked ? `<input type="password" value="${copiedValue}">` : '<p>Checkout</p>',
+          accessibilitySnapshot: async () => new CapturedCheckpointAccessibility('', [], 0),
+          layoutSnapshot: async () => recordCheckpointMetadataRedactions({
+            elements: [
+              {
+                elementId: 'el_help', role: 'button', name: copiedValue, text: '', visible: true, disabled: false,
+                selectorHints: { id: 'help' }, bounds: { x, y: 80, width: 100, height: 20 },
+              },
+              ...(name === null ? [] : [{
+                elementId: copiedValue, role: 'button', name, text: name, visible: true, disabled: false,
+                selectorHints: { id: copiedValue }, bounds: { x, y: 40, width: 100, height: 20 },
+              }]),
+            ],
+          }, 0),
+        },
+      });
+
+    const baselineRun = 'run_checkout_reference';
+    await capture(baselineRun, 40, false);
+    await store.writeArtifact(`.artifacts/runs/${baselineRun}/session.json`, JSON.stringify({ unstable: false }));
+    await recordBaseline({
+      repoRoot: projectRoot, artifactRoot: `.artifacts/runs/${baselineRun}`, checkpointId: 'chk_checkout',
+      baselineKey, sessionId, runId: baselineRun, deterministic: desktopDeterministic,
+    });
+
+    const cases = [
+      { runId: 'run_checkout_same', x: 40, name: 'Checkout', category: undefined },
+      { runId: 'run_checkout_moved', x: 80, name: 'Checkout', category: 'moved-element' },
+      { runId: 'run_checkout_replaced', x: 40, name: 'Cancel', category: 'missing-element' },
+      { runId: 'run_checkout_removed', x: 40, name: null, category: 'missing-element' },
+    ];
+    for (const { runId, x, name, category } of cases) {
+      await capture(runId, x, true, name);
+      const { findings } = await compareBaseline({
+        repoRoot: projectRoot, artifactRoot: `.artifacts/runs/${runId}`,
+        checkpointId: 'chk_checkout', baselineKey, runId,
+      });
+      if (category === 'moved-element') {
+        expect(findings[0]).toMatchObject({
+          findingId: 'rf_moved_help', summary: 'Help moved by 40px relative to the baseline.',
+        });
+      }
+      const checkoutFindings = findings.filter(finding => finding.findingId !== 'rf_moved_help');
+      expect(checkoutFindings.map(finding => finding.category)).toEqual(category ? [category] : []);
+      expect(JSON.stringify(findings)).not.toMatch(/test[-_ ]copied[-_ ]checkout[-_ ]value/i);
+    }
+  });
+
   it('records and compares a matching desktop baseline without regressions', async () => {
     const result = await recordBaseline({
       repoRoot: projectRoot,

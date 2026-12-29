@@ -577,6 +577,30 @@
     overflow-wrap: anywhere;
   }
 
+  /* Set while application-composed content is taller than the viewport; its rows keep their own styles. */
+  :where([data-uifn-component="context-menu"][data-uifn-part="content"][data-uifn-context-menu-viewport]) {
+    /* A list element's default margins would push the capped menu past the viewport. */
+    margin: 0;
+    /* The cap is a layout size: the scale is how much larger a transform draws the menu. */
+    max-block-size: calc(
+      var(--uifn-position-available-height, 100dvh) / var(--uifn-context-menu-viewport-scale, 1)
+      - var(--uifn-context-menu-viewport-block-insets, 0px)
+    );
+    overflow-y: auto;
+  }
+
+  /* A flyout raised above a scrolling menu keeps the application's look, not the browser's popover box. */
+  :where([data-uifn-context-menu-flyout]) {
+    inline-size: auto;
+    block-size: auto;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    overflow: visible;
+  }
+
   :where(
     [data-uifn-component="context-menu"][data-uifn-part="submenuTrigger"]:not([data-uifn-context-menu-scroll] *)
   ) {
@@ -4423,6 +4447,34 @@
 
   :where([dir="rtl"] [data-uifn-component]) {
     direction: rtl;
+  }
+
+  /*
+   * iOS zooms the page when a focused field's text is smaller than 16px, so fields are at least that where the main
+   * pointer is a finger. Each rule keeps the size it has with a mouse as the other side of max(), so a theme with
+   * larger text wins.
+   */
+  @media (pointer: coarse) {
+    :where(
+      [data-uifn-component][data-uifn-part]:is(input, textarea, select):not([data-uifn-unstyled="true"]),
+      [data-uifn-component="date-picker"][data-uifn-part="input"]:not([data-uifn-unstyled="true"]),
+      :is([data-uifn-component="date-input"], [data-uifn-component="date-picker"])[data-uifn-part="segment"]:not([data-uifn-unstyled="true"])
+    ) {
+      font-size: max(16px, var(--uifn-typography-size-md, .875rem));
+    }
+
+    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="sm"]:is(input, textarea, select):not([data-uifn-unstyled="true"])) {
+      font-size: max(16px, var(--uifn-typography-size-sm, .8125rem));
+    }
+
+    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="lg"]:is(input, textarea, select):not([data-uifn-unstyled="true"])) {
+      font-size: max(16px, var(--uifn-typography-size-lg, 1rem));
+    }
+
+    /* A native field inside a field control inherits its size. */
+    :where([data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea, select):not([data-uifn-unstyled="true"])) {
+      font-size: max(16px, 1em);
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

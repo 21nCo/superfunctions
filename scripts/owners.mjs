@@ -1,7 +1,8 @@
 // Ownership manifests (SFNS-121 D1, D2, D8): which repository owns each top-level path and publishes each
 // release slug and Python project. `superfunctions.owners.json` is the public allow-list and exists in both
 // repositories; `superfunctions.owners.next.json` exists only on `next` and lists the next-owned entries.
-// On public an unlisted path or package is an error; on `next` an unlisted path is public-owned.
+// On public an unlisted path or package is an error; on `next` an unlisted path is public-owned. One rule is not in
+// the manifests: on `next`, `.depot/workflows/next-*.yml` is next-owned (SFNS-522).
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -16,6 +17,14 @@ const REAL_MODULE_FILE = realPathOr(MODULE_FILE);
 export const REPO_ROOT = path.resolve(path.dirname(REAL_MODULE_FILE), "..");
 /** CI a public release tag's commit must pass when the public manifest has no `ci` section (SFNS-124): .github/workflows/ci.yml. */
 export const DEFAULT_RELEASE_CI = Object.freeze({ kind: "workflow", name: "ci.yml", app: null });
+
+/** Next's own Depot workflows (SFNS-522): the one next-owned file name inside a public-owned directory. */
+const NEXT_WORKFLOW = /^\.depot\/workflows\/next-[^/]*\.yml$/;
+
+/** Whether the repository-relative path `file` is `.depot/workflows/next-*.yml`: next-owned on `next` and refused on public. */
+export function isNextWorkflow(file) {
+  return NEXT_WORKFLOW.test(file);
+}
 
 export class OwnersError extends Error {
   /**
@@ -270,6 +279,7 @@ export function createOwners(publicManifest, nextManifest = null) {
    */
   function ownerOfPath(target, { repo } = {}) {
     repo = resolveRepo(repo);
+    if (repo === "next" && namesNextWorkflow(target)) return "next";
     const top = topLevelName(target);
     const isRootFile = !normalizePath(target).includes("/");
     if (publicManifest.paths.has(top)) return "public";
@@ -321,11 +331,50 @@ export function normalizePath(target) {
   if (slashed.startsWith("/") || /^[A-Za-z]:\//.test(slashed)) {
     throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} must be relative to the repository root`, { path: target });
   }
-  const normalized = trimTrailingSlashes(path.posix.normalize(slashed));
+  return requireInside(trimTrailingSlashes(path.posix.normalize(slashed)), target);
+}
+
+/** Returns `normalized`, a reading of `target`, unless it is the repository root or leaves the repository. */
+function requireInside(normalized, target) {
   if (normalized === "." || normalized === ".." || normalized.startsWith("../")) {
     throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} does not name an entry inside the repository`, { path: target });
   }
   return normalized;
+}
+
+/**
+ * Normalises `target` as the next-workflow rule reads it. Git allows a literal backslash in a file name, so in a
+ * path with a "/" a backslash is part of the name; only a path without any "/" is read as a Windows path. An absolute
+ * path is rejected as in normalizePath, before ".." parts could remove its root.
+ */
+function workflowRulePath(target) {
+  if (typeof target !== "string" || !target.includes("/") || /^(?:[A-Za-z]:)?[\\/]/.test(target)) return normalizePath(target);
+  return trimTrailingSlashes(path.posix.normalize(target));
+}
+
+/** Whether `target` names a next workflow; an absolute path throws. */
+function namesNextWorkflow(target) {
+  return isNextWorkflow(workflowRulePath(target));
+}
+
+/**
+ * The path to print for a lookup under next semantics: where only one reading of a backslash gives a next workflow,
+ * the printed path must be the one the rule judged, not a different path with another owner. Throws when that path
+ * does not name an entry inside the repository, or is under another top-level entry than the one ownerOfPath looks up.
+ */
+function nextLookupPath(target) {
+  const judged = workflowRulePath(target);
+  if (isNextWorkflow(judged)) return judged;
+  const normalized = normalizePath(target);
+  if (!isNextWorkflow(normalized)) return normalized;
+  if (requireInside(judged, target).split("/")[0] !== topLevelName(target)) {
+    throw new OwnersError(
+      "invalid-path",
+      `path ${JSON.stringify(target)} names a different top-level entry when its backslashes are read as separators`,
+      { path: target },
+    );
+  }
+  return judged;
 }
 
 function trimTrailingSlashes(value) {
@@ -376,7 +425,8 @@ const CLI_USAGE = "usage: node scripts/owners.mjs [--repo public|next] [--root <
  * Command line lookup (SFNS-128): prints `<path>: <owner>` for each repository-relative path, where the owner is
  * "public", "next" or "generated". Returns the exit status: 0 when every path has an owner, 1 when a manifest or
  * a path is rejected (an unlisted path on public, or a `--repo next` lookup of a path the public manifest does not
- * list in a checkout without the next manifest), 2 for a usage error.
+ * list in a checkout without the next manifest), 2 for a usage error. A `.depot/workflows/next-*.yml` file is the
+ * exception to that `--repo next` case: it is next-owned by rule, so its lookup needs neither manifest to list it.
  * @param {string[]} argv
  * @param {{ stdout?: (line: string) => void, stderr?: (line: string) => void }} [io]
  */
@@ -428,9 +478,10 @@ export function runOwnersCli(argv, { stdout = console.log, stderr = console.erro
     report(error instanceof OwnersError ? `error (${error.code}): ${error.message}` : `error: ${error.message}`);
     return 1;
   }
+  const asNext = (options.repo ?? owners.defaultRepo) === "next";
   // Without the next manifest (a public checkout), a path the public manifest does not list cannot be classified
   // under next's rules: it may be next-owned (NEXT.md, an unpublished function), so the command refuses to guess.
-  const guessesNext = (options.repo ?? owners.defaultRepo) === "next" && !owners.nextManifest;
+  const guessesNext = asNext && !owners.nextManifest;
   let status = 0;
   for (const target of targets) {
     try {
@@ -438,15 +489,18 @@ export function runOwnersCli(argv, { stdout = console.log, stderr = console.erro
       if (target.includes("\0")) {
         throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} must not contain a NUL character`, { path: target });
       }
-      if (guessesNext && !isPublicListed(owners, target)) {
+      // Resolved first, so that an invalid path is reported as one and not as missing from a manifest.
+      const shown = asNext ? nextLookupPath(target) : normalizePath(target);
+      if (guessesNext && !namesNextWorkflow(target) && !isPublicListed(owners, target)) {
         report(
-          `error (next-manifest-needed): ${quoteForLine(normalizePath(target))} is not listed in ${PUBLIC_MANIFEST}, and ${NEXT_MANIFEST} ` +
+          `error (next-manifest-needed): ${quoteForLine(shown)} is not listed in ${PUBLIC_MANIFEST}, and ${NEXT_MANIFEST} ` +
             "is not in this checkout; run the command in a next checkout to see whether next owns it",
         );
         status = 1;
         continue;
       }
-      stdout(`${displayPath(normalizePath(target))}: ${owners.ownerOfPath(target, { repo: options.repo })}`);
+      const owner = owners.ownerOfPath(target, { repo: options.repo });
+      stdout(`${displayPath(shown)}: ${owner}`);
     } catch (error) {
       if (!(error instanceof OwnersError)) throw error;
       report(`error (${error.code}): ${error.message}`);
@@ -466,7 +520,7 @@ function hasControlCharacter(value) {
 }
 
 /** Replaces each character hasControlCharacter matches with its `\uXXXX` escape, so `value` stays on one line. */
-function escapeControlCharacters(value) {
+export function escapeControlCharacters(value) {
   let escaped = "";
   for (const char of value) {
     escaped += hasControlCharacter(char) ? `\\u${char.codePointAt(0).toString(16).padStart(4, "0")}` : char;

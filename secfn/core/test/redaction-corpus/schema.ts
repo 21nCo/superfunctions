@@ -37,7 +37,10 @@ export type CaseEntry =
   | "apifn.redactUrl"
   | "apifn.redactBody"
   | "apifn.redactHeaders"
+  | "apifn.redactJsonValue"
   | "apifn.collect"
+  | "apifn.collectThenScrub"
+  | "apifn.registry"
   | "apifn.runCollection";
 
 /** Product policy a case belongs to: masking it is the product's own choice, not a default every product must make. */
@@ -147,7 +150,10 @@ export const ENTRIES: Record<CaseEntry, Product> = {
   "apifn.redactUrl": "apifn",
   "apifn.redactBody": "apifn",
   "apifn.redactHeaders": "apifn",
+  "apifn.redactJsonValue": "apifn",
   "apifn.collect": "apifn",
+  "apifn.collectThenScrub": "apifn",
+  "apifn.registry": "apifn",
   "apifn.runCollection": "apifn",
 };
 

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { memoryAdapter } from '@superfunctions/db/testing';
+import { createBillFn, type SubscriptionStatus } from '@billfn/core';
 import { test } from 'vitest';
-import { grantsAccess, isStaleRevocationRead, staleRevocationReadReason } from '../stale-read.js';
+import { grantsAccess, isStaleRevocationRead, STATUS_GRANTS_ACCESS, staleRevocationReadReason } from '../stale-read.js';
 
 // Fixed dates, so no decision depends on when the test runs.
 const PERIOD_A = '2026-10-01T00:00:00.000Z';
@@ -91,6 +93,27 @@ test('an unreadable or missing period start never counts as later', () => {
 test('grants access only for the statuses BillFn entitles', () => {
   for (const status of ['active', 'trialing', 'grace', 'past_due']) assert.equal(grantsAccess(status), true, status);
   for (const status of ['canceled', 'expired', 'paused', 'failed', 'pending', 'incomplete']) assert.equal(grantsAccess(status), false, status);
+});
+
+test.each(Object.keys(STATUS_GRANTS_ACCESS) as SubscriptionStatus[])('agrees with core on whether a %s subscription grants access', async (status) => {
+  const db = memoryAdapter({ debug: false });
+  const billfn = createBillFn({
+    db,
+    catalog: { plans: [{ productKey: 'test', planKey: 'pro', displayName: 'Pro', features: {}, limits: {}, prices: [] }] },
+    providers: {}
+  });
+  await billfn.quotaProvider.recordUsage({ principalId: 'test_user', bytes: 0 });
+  await db.create({
+    model: 'subscriptions',
+    namespace: 'billfn',
+    data: {
+      id: 'sub_test', billingAccountId: 'ba_user_test_user', planKey: 'pro', priceId: 'price_test', provider: 'apple', status,
+      autoRenew: true, createdAt: PERIOD_A, updatedAt: PERIOD_A
+    }
+  });
+  const entitlements = await billfn.recomputeEntitlements('ba_user_test_user');
+  assert.equal(entitlements.planKey, 'pro');
+  assert.equal(grantsAccess(status), entitlements.status !== 'inactive');
 });
 
 test('refuses a read of a replaced charge that shows its refund on a row with access, which would rebind it to that older charge', () => {

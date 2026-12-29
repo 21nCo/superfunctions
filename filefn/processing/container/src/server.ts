@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { JOB_OUTCOME_RESPONSE_BYTES } from '@filefn/processing/queues/dispatch';
 
 /** The part of `@filefn/server`'s `ProcessingJobHandler` the container calls. */
 export interface ContainerJobHandler {
@@ -46,7 +47,10 @@ class RequestError extends Error {
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
-  const payload = JSON.stringify(body);
+  sendJson(res, status, JSON.stringify(body), headers);
+}
+
+function sendJson(res: ServerResponse, status: number, payload: string, headers: Record<string, string> = {}): void {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
@@ -54,6 +58,56 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
     ...headers,
   });
   res.end(payload);
+}
+
+function boundedJson(value: unknown, limit: number): string | undefined {
+  let units = 0;
+  try {
+    // Count a lower bound before JSON.stringify copies long strings or lists.
+    const payload = JSON.stringify(value, function (key, item: unknown) {
+      const kind = typeof item;
+      if (item === undefined || kind === 'function' || kind === 'symbol') {
+        if (Array.isArray(this)) units += 4;
+      } else {
+        units += (Array.isArray(this) ? 0 : key.length) + (typeof item === 'string' ? item.length + 2 : 1);
+      }
+      if (units > limit) throw new RangeError('outcome exceeds byte budget');
+      return item;
+    });
+    if (payload !== undefined && Buffer.byteLength(payload) <= limit) return payload;
+  } catch {
+    // Oversized or unserializable diagnostics can be omitted.
+  }
+  return undefined;
+}
+
+function serializeOutcome(outcome: { status: string }): string {
+  const limit = JOB_OUTCOME_RESPONSE_BYTES;
+  const payload = boundedJson({ outcome }, limit);
+  if (payload !== undefined) return payload;
+
+  const { status, errors, skippedProcessors, artifactsCreated, reason } = outcome as Record<string, unknown>;
+  const summary: Record<string, unknown> = { status, truncated: true };
+  const field = status === 'completed' ? 'skippedProcessors' : 'errors';
+  const list = status === 'completed' ? skippedProcessors : errors;
+  const kept: unknown[] = [];
+  if (status === 'completed' && typeof artifactsCreated === 'number') summary.artifactsCreated = artifactsCreated;
+  if (status === 'dropped' && (reason === 'invalid-job' || reason === 'version-deleted')) summary.reason = reason;
+  if (status === 'completed' || status === 'failed' || status === 'retry') summary[field] = kept;
+
+  const empty = boundedJson({ outcome: summary }, limit);
+  if (empty === undefined) throw new RangeError('outcome status exceeds byte budget');
+  let remaining = limit - Buffer.byteLength(empty);
+  if (Array.isArray(list) && summary[field] === kept) {
+    for (const entry of list) {
+      const separator = kept.length ? 1 : 0;
+      const json = boundedJson(entry, remaining - separator);
+      if (json === undefined) break;
+      kept.push(JSON.parse(json));
+      remaining -= Buffer.byteLength(json) + separator;
+    }
+  }
+  return JSON.stringify({ outcome: summary });
 }
 
 function sendError(res: ServerResponse, error: RequestError, headers?: Record<string, string>): void {
@@ -172,7 +226,7 @@ export function createJobServer(options: JobServerOptions): JobServer {
       }
       // The job runs to completion even if the client disconnects now.
       const outcome = await handler.handle(job, { attempts });
-      send(res, 200, { outcome });
+      sendJson(res, 200, serializeOutcome(outcome));
     } finally {
       releaseSlot();
     }

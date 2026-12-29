@@ -34,6 +34,7 @@
         "admission": null,
         "completionVersionId": "ver_test_new_column",
         "completionClaim": null,
+        "completionStitchBuckets": null,
         "expiresAt": "2099-01-01T00:00:00.000Z",
         "createdAt": "2026-12-01T00:00:00.000Z"
       }

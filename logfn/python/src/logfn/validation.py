@@ -178,7 +178,8 @@ def sanitize_event(event: LogEvent) -> LogEvent:
     sanitized like ctx. None fields are removed. Fields outside the schema
     share one budget; once it is spent the walk over the keys stops, the
     rest are dropped unread and the schema fields not reached yet follow in
-    schema order. A field that raises becomes "[unserializable]"."""
+    schema order. A field that raises becomes "[unserializable]"; ctx stays
+    a dict and tags a list, which hold that marker."""
     sanitized: dict[str, Any] = {}
     used: dict[str, int] = {}
     shared = _Budget()
@@ -198,14 +199,18 @@ def sanitize_event(event: LogEvent) -> LogEvent:
         try:
             convert(key, value, budget)
         except Exception:
-            sanitized[key] = UNSERIALIZABLE
+            kept: dict[str, Any] = {"ctx": {"ctx": UNSERIALIZABLE}, "tags": [UNSERIALIZABLE]}
+            sanitized[key] = kept.get(key, UNSERIALIZABLE)
 
     stopped = False
     for raw_key, value in event.items():
         if isinstance(raw_key, str) and raw_key in SCHEMA_FIELDS:
             copy(raw_key, value, _Budget())
             continue
-        key = str(raw_key)
+        try:
+            key = str(raw_key)
+        except Exception:  # A name that cannot be read may be a sensitive one: its value goes too.
+            key = value = UNSERIALIZABLE
         stopped = not shared.charge(len(key))
         if not stopped:
             copy(unique_key(sanitized, key, used, SCHEMA_FIELDS), value, shared)

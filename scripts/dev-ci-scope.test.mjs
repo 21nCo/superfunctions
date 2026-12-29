@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { CHECKS_APP_ID, REQUIRED_CHECKS, changedVersions, decideScope } from './dev-ci-scope.mjs';
+import { ACTIONS_APP_ID, CHECKS_APP_ID, REQUIRED_CHECKS, changedVersions, decideScope } from './dev-ci-scope.mjs';
 
 const REPO_ROOT = path.join(import.meta.dirname, '..');
 const check = (name, over = {}) => ({ name, status: 'completed', conclusion: 'success', app: { id: CHECKS_APP_ID }, ...over });
@@ -83,6 +83,27 @@ test('anything that does not prove it runs every job', async t => {
   }
   // An API error is never a reason to skip: the command turns it into a full run.
   await assert.rejects(decide({ api: async () => { throw new Error('GitHub answered 502'); } }), /502/);
+});
+
+test('the required checks count from GitHub Actions too, without this push\'s own run', async t => {
+  const { decide } = merged(t);
+  const url = run => `https://github.com/21nCo/superfunctions/actions/runs/${run}/job/1`;
+  const actions = REQUIRED_CHECKS.map(name => check(name.replace('Pull request CI / ', ''), { app: { id: ACTIONS_APP_ID }, details_url: url(41) }));
+  const [plan, javascript, python] = actions;
+  const running = { ...plan, status: 'in_progress', conclusion: null, details_url: url(42) };
+  for (const own of [actions, [...actions, running]]) assert.equal((await decide({ own, runId: '42', onHead: [], pulls: [] })).reduced, true);
+  assert.equal((await decide({ onHead: actions, runId: '42' })).reduced, false, 'a pull request into next reports the same names');
+  for (const own of [
+    [running],
+    [javascript, python, running],
+    [...actions, { ...running, details_url: url(43) }],
+    [plan, { ...javascript, conclusion: 'skipped' }, python],
+    [plan, { ...javascript, app: { id: CHECKS_APP_ID } }, python],
+    // One provider has to have run all of them.
+    [plan, javascript, green[2]],
+    actions.map(run => ({ ...run, app: { id: 1 } })),
+  ]) assert.equal((await decide({ own, runId: '42', onHead: [], pulls: [] })).reduced, false);
+  assert.equal((await decide({ own: [...actions, running], pulls: [] })).reduced, false, 'an unknown run is no proof');
 });
 
 test('a push of more than the merged pull request runs every job', async t => {

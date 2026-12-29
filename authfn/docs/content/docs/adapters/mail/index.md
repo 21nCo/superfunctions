@@ -1,11 +1,13 @@
 ---
 title: Mail adapters
-description: authfn never bundles a mail provider. Implement the delivery contract for the provider you already use.
+description: Send authfn's mail through SendFn, or implement the delivery contract for the provider you already use.
 ---
 
 # Mail adapters
 
-authfn doesn't ship a mail SDK. Instead, the email-OTP plugin (`authFnEmailOtpPlugin`) takes a `delivery` provider with a single `send` method:
+authfn doesn't ship a mail SDK. The recommended path is [SendFn](./sendfn): `createSendFnDeliveryProvider` gives you a ready `delivery` provider, with Cloudflare Email first and Resend as the fallback.
+
+You can also write your own. The email-OTP plugin (`authFnEmailOtpPlugin`) takes a `delivery` provider with a single `send` method:
 
 ```ts
 interface AuthFnDeliveryProvider {
@@ -13,13 +15,22 @@ interface AuthFnDeliveryProvider {
   emit?(event: AuthFnOtpChallengeLifecycleEvent): Promise<void> | void;
 }
 
-interface AuthFnDeliveryRequest {
+interface AuthFnDeliveryRequest extends EmailDeliveryRequest {
   channel: 'email';
+  kind: 'authfn.otp';
   challengeId: string;
   purpose: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password';
   email: string;
   code: string;
+
+  // Inherited from EmailDeliveryRequest
+  to: string | string[]; // the same address as `email`
+  userId?: string; // the challenge ID, not the ID of a user record
+  subject?: string; // authfn's default, or yours
+  text?: string;
+  html?: string;
   metadata?: Record<string, unknown>;
+  // Also cc, bcc, attachments and tags: set only when your message resolver returns them
 }
 
 interface AuthFnDeliveryResult {
@@ -28,10 +39,11 @@ interface AuthFnDeliveryResult {
 }
 ```
 
-Pick the provider you already use — the recipes below are 1-file integrations.
+Start with SendFn. If you'd rather call one vendor directly, the other recipes below are 1-file integrations.
 
 | Provider | Page |
 | --- | --- |
+| SendFn (recommended) | [SendFn](./sendfn) |
 | Resend | [Resend](./resend) |
 | Postmark | [Postmark](./postmark) |
 | SendGrid | [SendGrid](./sendgrid) |
@@ -40,7 +52,7 @@ Pick the provider you already use — the recipes below are 1-file integrations.
 
 ## Templating
 
-authfn passes you the OTP `code`, the `purpose`, and any `metadata` you supplied. The email body is yours to template — give different copy per `purpose`:
+authfn passes you a ready `subject`, `text` and `html` for each purpose, beside the OTP `code`, the `purpose`, and any `metadata` you supplied. Set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver) to customize the request before delivery. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does. You can also choose the copy directly in your own `send` per `purpose`:
 
 ```ts
 const subjects = {
