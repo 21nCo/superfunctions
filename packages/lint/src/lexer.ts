@@ -30,6 +30,8 @@ const BEFORE_OPERAND = new Set(('as await case default delete do else export ext
 const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
 const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:\r\n|[^])[^'\\\r\n]*)*'/y;
 const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
+const JSX_OPEN = /<([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?(?=[\s/>])/uy;
+const JSX_CLOSE = /<\/([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?\s*>/uy;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
 const MARKUP = /<!--|<script(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/g;
 const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
@@ -55,7 +57,7 @@ function blank(source: string, ranges: Range[]): string {
   return result + source.slice(end);
 }
 
-export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexed {
+export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx = false } = {}): Lexed {
   const comments: Range[] = [];
   const literals: Range[] = [];
   const strings: Entry[] = [];
@@ -129,9 +131,54 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     return -1;
   }
 
+  function startsJsx(index: number, start: number): boolean {
+    const before = beforeTrivia(index, start);
+    if (before <= start) return true;
+    const previous = source[before - 1];
+    return '=([{,?:;!&|'.includes(previous) || source.slice(before - 2, before) === '=>' ||
+      /^(?:return|yield|throw|case|default)$/.test(wordBefore(before));
+  }
+
+  // Skip JSX tags and rendered text. Only brace expressions contain script comments.
+  function scanJsx(start: number, end: number): number {
+    const elements: string[] = [];
+    let index = start;
+    do {
+      if (source[index] === '{') {
+        index = scanScript(index + 1, end, true) + 1;
+        if (index === 0) return -1;
+      } else if (source.startsWith('</', index)) {
+        JSX_CLOSE.lastIndex = index;
+        const close = JSX_CLOSE.exec(source);
+        if (!close || (close[1] ?? '') !== elements.pop()) return -1;
+        index = JSX_CLOSE.lastIndex;
+      } else if (source[index] === '<') {
+        JSX_OPEN.lastIndex = index;
+        const open = JSX_OPEN.exec(source);
+        if (!open || (!open[1] && source[index + 1] !== '>')) return -1;
+        const name = open[1] ?? '';
+        index = JSX_OPEN.lastIndex;
+        for (; index < end && source[index] !== '>'; index++) {
+          const char = source[index];
+          if (char === '"' || char === "'") {
+            // JSX attribute quotes can span lines and do not recognize backslash escapes.
+            index = source.indexOf(char, index + 1);
+          } else if (char === '{') {
+            index = scanScript(index + 1, end, true);
+          } else if (char === '<') return -1;
+          if (index === -1) return -1;
+        }
+        if (index >= end) return -1;
+        if (source[index - 1] !== '/') elements.push(name);
+        index++;
+      } else index++;
+    } while (elements.length && index < end);
+    return elements.length ? -1 : index - 1;
+  }
+
   /** Reads script up to `end`, or up to the brace that closes a template substitution (-1 when there is none). */
   function scanScript(start: number, end: number, substitution = false): number {
-    const special = /[/'"`{}()]/g;
+    const special = jsx ? /[</'"`{}()]/g : /[/'"`{}()]/g;
     const controlHeads: boolean[] = [];
     let controlEnd = -1;
     let depth = 0;
@@ -140,7 +187,13 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       index = special.exec(source)?.index ?? end;
       if (index >= end) return substitution ? -1 : end;
       const char = source[index];
-      if (char === '{') depth++;
+      if (char === '<') {
+        if (!startsJsx(index, start)) continue;
+        const sizes = [comments.length, literals.length, strings.length];
+        const close = scanJsx(index, end);
+        if (close === -1) [comments.length, literals.length, strings.length] = sizes;
+        else index = close;
+      } else if (char === '{') depth++;
       else if (char === '}') {
         if (depth-- === 0 && substitution) return index;
       } else if (char === '(') {

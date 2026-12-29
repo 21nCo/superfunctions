@@ -98,7 +98,7 @@ export function createPolicy(project: LintProject, today: string) {
       for (const { config } of ancestors) {
         if (config.rules && Object.hasOwn(config.rules, rule)) return config.rules[rule];
       }
-      return inScope ? fallback ?? adoption : 'info';
+      return inScope ? (fallback === 'info' ? fallback : adoption ?? fallback) : 'info';
     }
 
     return (rule: string, fn?: string, fallback?: LintSeverity) => {

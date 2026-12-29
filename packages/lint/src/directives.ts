@@ -17,14 +17,14 @@ function jsxText(source: string, typescript: SourceModule): Range[] {
   return ranges;
 }
 
-function directiveTextRanges(source: string, typescript?: SourceModule): Range[] {
+function scriptDirectives(source: string, comments: Range[], typescript?: SourceModule): Range[] {
   if (typescript) try {
-    return jsxText(source, typescript);
+    const ranges = jsxText(source, typescript);
+    return comments.filter(([from]) => !ranges.some(([begin, end]) => from >= begin && from < end));
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
   }
-  // In lexer-only mode, err on the side of reporting findings if the source could contain JSX.
-  return /<\s*(?:[\p{ID_Start}$_]|>)/u.test(lex(source, 'script').code) ? [[0, source.length]] : [];
+  return lex(source, 'script', { jsx: true }).comments;
 }
 
 export function readDirectives({ path, source, comments }: LintFile & { comments: Range[] }, typescript?: SourceModule) {
@@ -32,7 +32,8 @@ export function readDirectives({ path, source, comments }: LintFile & { comments
   const invalid: { index: number; match: string }[] = [];
   let line = 1;
   let start = 0;
-  let jsx: Range[] | undefined;
+  if (!source.includes('sfs-lint-disable-next-line')) return { disabled, invalid };
+  if (/\.(?:[cm]?js|[jt]sx)$/.test(path)) comments = scriptDirectives(source, comments, typescript);
   for (const [from, to] of comments) {
     const raw = source.slice(from, to);
     const length = raw.startsWith('<!--') ? 4 : raw.startsWith('//') || raw.startsWith('/*') ? 2 : 0;
@@ -40,10 +41,6 @@ export function readDirectives({ path, source, comments }: LintFile & { comments
     const end = length === 4 ? 3 : raw.startsWith('/*') ? 2 : 0;
     const body = raw.slice(length, raw.length - end).trim().replace(/^(?:\*\s+)*/, '');
     if (!DISABLE.test(body)) continue;
-    if (/\.(?:[cm]?js|[jt]sx)$/.test(path)) {
-      jsx ??= directiveTextRanges(source, typescript);
-      if (jsx.some(([begin, end]) => from >= begin && from < end)) continue;
-    }
     const key = WITH_ISSUE.exec(body.slice('sfs-lint-disable-next-line'.length))?.[1];
     if (!key) {
       invalid.push({ index: from, match: body });

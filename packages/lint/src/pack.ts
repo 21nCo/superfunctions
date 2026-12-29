@@ -30,7 +30,8 @@ export interface CheckContext {
   report(problem: { match: string; index: number; message?: string; suggestion?: string }): void;
 }
 
-export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles' | 'localWorktreeLock'>;
+export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles' | 'localWorktreeLock'> &
+  Partial<Pick<Project, 'workspaces'>>;
 
 const COMPARATOR = /^(\^|~|[<>]=?|=)?v?(\d+|[x*])(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?(?:[-+][\w.+-]*)?$/i;
 const ZERO = [0, 0, 0];

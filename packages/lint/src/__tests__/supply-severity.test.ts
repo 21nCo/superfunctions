@@ -282,17 +282,31 @@ it.each([
   expect(await missing()).toEqual([]);
 });
 
-it('resolves an initializer alias through a nested config with no package manifest', async () => {
-  await write({
-    'package.json': { workspaces: ['apps/*'] },
-    'superfunctions.config.json': { libraries: ['apps/web/server/index.ts'] },
-    'apps/web/package.json': { dependencies: { 'auth-alias': 'npm:authfn@*' } },
-    'apps/web/server/superfunctions.config.json': {},
-    'apps/web/server/index.ts': "import { authfn } from 'auth-alias'; authfn({});",
+it.each([{}, { 'apps/web/server/package.yaml': 'name: config-only-server' }])(
+  'resolves an initializer alias through a config outside the workspace member set (%j)', async extra => {
+    await write({
+      'pnpm-workspace.yaml': 'packages: ["apps/*"]',
+      'superfunctions.config.json': { libraries: ['apps/web/server/index.ts'] },
+      'apps/web/package.json': { dependencies: { 'auth-alias': 'npm:authfn@*' } },
+      'apps/web/server/superfunctions.config.json': {},
+      'apps/web/server/index.ts': "import { authfn } from 'auth-alias'; authfn({});",
+      ...extra,
+    });
+    expect(await lint()).toContainEqual(expect.objectContaining({
+      rule: 'superfunctions/declared-not-installed', match: 'authfn', severity: 'error',
+    }));
   });
-  expect(await lint()).toContainEqual(expect.objectContaining({
-    rule: 'superfunctions/declared-not-installed', match: 'authfn', severity: 'error',
-  }));
+
+it.each([
+  ['package.json5', "{dependencies: {'authfn': 'file:vendor/authfn.tgz'}}"],
+  ['package.yaml', 'dependencies: {authfn: "file:vendor/authfn.tgz"}'],
+])('uses a pnpm member manifest %s for supply paths and exemptions', async (manifest, contents) => {
+  const file = `apps/web/${manifest}`;
+  const rule = 'superfunctions/no-local-source';
+  await write({ 'pnpm-workspace.yaml': 'packages: ["apps/*"]', [file]: contents });
+  expect(await lint()).toContainEqual(expect.objectContaining({ file, rule, severity: 'error' }));
+  await write({ 'superfunctions.config.json': { lint: { allow: { [rule]: [file] } } } });
+  expect(await lint()).toContainEqual(expect.objectContaining({ file, rule, severity: 'off' }));
 });
 
 it('walks installed dependency edges to find a nested copy behind a generic dependency', async () => {
@@ -305,17 +319,19 @@ it('walks installed dependency edges to find a nested copy behind a generic depe
   expect(await lint()).toContainEqual(expect.objectContaining({ rule: 'superfunctions/mixed-versions', match: '@mcpfn/core: 0.0.5, 0.0.7' }));
 });
 
-it('checks the core version resolved by a transitive AuthFn plugin', async () => {
-  await write({
-    'package.json': { dependencies: { authfn: '*', 'test-wrapper': '*' } },
-    'node_modules/authfn/package.json': { version: '0.13.2' },
-    'node_modules/test-wrapper/package.json': { dependencies: { '@authfn/password': '*' } },
-    'node_modules/test-wrapper/node_modules/@authfn/password/package.json': { peerDependencies: { authfn: '^0.12.0' } },
+it.each([['authfn', 'error'], ['test-core-wrapper', 'info']])(
+  'checks a transitive AuthFn plugin when the app declares %s', async (declaration, severity) => {
+    await write({
+      'package.json': { dependencies: { [declaration]: '*', 'test-wrapper': '*' } },
+      'node_modules/authfn/package.json': { version: '0.13.2' },
+      'node_modules/test-core-wrapper/package.json': { dependencies: { authfn: '*' } },
+      'node_modules/test-wrapper/package.json': { dependencies: { '@authfn/password': '*' } },
+      'node_modules/test-wrapper/node_modules/@authfn/password/package.json': { peerDependencies: { authfn: '^0.12.0' } },
+    });
+    expect(await lint()).toContainEqual(expect.objectContaining({
+      rule: 'superfunctions/mixed-versions', match: '@authfn/password@^0.12.0 vs authfn@0.13.2', severity,
+    }));
   });
-  expect(await lint()).toContainEqual(expect.objectContaining({
-    rule: 'superfunctions/mixed-versions', match: '@authfn/password@^0.12.0 vs authfn@0.13.2', severity: 'error',
-  }));
-});
 
 it('applies adoption scope and decline to function supply findings', async () => {
   await write({
@@ -416,6 +432,26 @@ it('keeps ambiguous JSX directives inactive without TypeScript and tolerates par
   const parser = { ...loaded.source, parseSourceFile() { throw new RangeError('test parser depth'); } };
   const script = readFile('index.js', source, {});
   expect(readDirectives(script, parser).disabled.get(2)?.has('authfn/old-call')).toBe(true);
+});
+
+it.each([
+  ['index.js', 'if (count < limit) count++;'],
+  ['index.tsx', 'const names: Array<string> = [];'],
+  ['index.jsx', 'const element = <>\n/* sfs-lint-disable-next-line authfn/old-call -- SFNS-101\n<span />\n</>;'],
+])('honors script directives in lexer-only %s', (path, prefix) => {
+  const rule = 'authfn/old-call';
+  const source = `${prefix}\n// sfs-lint-disable-next-line ${rule} -- SFNS-101\noldCall();\n// sfs-lint-disable-next-line ${rule}`;
+  const result = readDirectives(readFile(path, source, {}));
+  expect([...result.disabled]).toEqual([[prefix.split('\n').length + 2, new Set([rule])]]);
+  expect(result.invalid).toHaveLength(1);
+});
+
+it('honors a real JSX expression comment in lexer-only mode', () => {
+  const rule = 'authfn/old-call';
+  const source = `const element = <div value={count < limit}>\n// sfs-lint-disable-next-line ${rule} -- SFNS-101\n` +
+    `{oldCall()}\n{/* sfs-lint-disable-next-line ${rule} -- SFNS-101 */}\n{oldCall()}\n</div>;`;
+  const result = readDirectives(readFile('index.tsx', source, {}));
+  expect([...result.disabled]).toEqual([[5, new Set([rule])]]);
 });
 
 it('formats zero severity counts for clean classified runs and preserves the generic empty output', async () => {

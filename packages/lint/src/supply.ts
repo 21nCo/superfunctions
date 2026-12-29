@@ -1,4 +1,4 @@
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
@@ -64,6 +64,11 @@ async function installedManifest(name: string, directories: string[]) {
 
 function resolvedSource({ source }: ProjectDependency) {
   return source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
+}
+
+async function regularProjectFile(file: string, root: string): Promise<boolean> {
+  const path = await realpath(file).catch(() => undefined);
+  return path !== undefined && contains(root, path) && (await stat(path).catch(() => undefined))?.isFile() === true;
 }
 
 function exactVersion(value: unknown): string | undefined {
@@ -167,9 +172,25 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   }
   const mixedRule = 'superfunctions/mixed-versions';
   const scopes = [...project.scopes].sort((a, b) => b.cwd.length - a.cwd.length);
+  // Like loadProject, only pnpm workspace members use alternate manifests.
+  const pnpmMembers = project.workspaces?.directories.length &&
+    await regularProjectFile(join(project.cwd, 'pnpm-workspace.yaml'), physicalRoot)
+    ? new Set(project.workspaces.directories) : new Set<string>();
+  const manifestFiles = new Map<string, string>();
+  for (const { cwd } of scopes) {
+    const names = pnpmMembers.has(cwd) ? ['package.json', 'package.json5', 'package.yaml'] : ['package.json'];
+    for (const name of names) {
+      const file = join(cwd, name);
+      if (await regularProjectFile(file, physicalRoot)) {
+        manifestFiles.set(cwd, file);
+        break;
+      }
+    }
+  }
+  const manifestAt = (cwd: string) => manifestFiles.get(cwd) ?? join(cwd, 'package.json');
   for (const scope of project.scopes) {
     const { cwd, dependencies } = scope;
-    const file = join(cwd, 'package.json');
+    const file = manifestAt(cwd);
     const functions = new Set<string>();
     installedByScope.set(cwd, functions);
 
@@ -199,7 +220,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
 
   for (let index = 0; index < pending.length; index++) {
     const { root, manifest, name: packageName, cwd } = pending[index];
-    const file = join(cwd, 'package.json');
+    const file = manifestAt(cwd);
     const range = manifest.peerDependencies?.authfn ?? manifest.dependencies?.authfn;
     if (packageName.startsWith('@authfn/') && typeof range === 'string') {
       const declaredCore = scopes.filter(parent => contains(parent.cwd, cwd))
@@ -242,12 +263,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const directories = await Promise.all(scopes.map(async ({ cwd, dependencies }) => {
       const directory = await realpath(cwd).catch(() => undefined);
       if (!directory || !contains(physicalRoot, directory)) return undefined;
-      if (dependencies.length === 0) {
-        // Nested configuration directories do not necessarily declare a package.
-        const manifests = await Promise.all(['package.json', 'package.json5', 'package.yaml']
-          .map(name => readProjectSourceFile(join(directory, name), physicalRoot)));
-        if (manifests.every(manifest => manifest === undefined)) return undefined;
-      }
+      if (!manifestFiles.has(cwd) && !pnpmMembers.has(cwd) && dependencies.length === 0) return undefined;
       return { directory, dependencies };
     }));
     const owners = directories.filter(owner => owner !== undefined)
@@ -266,7 +282,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   }
 
   for (const { cwd, configPath, adoption } of project.scopes) {
-    const file = join(cwd, 'package.json');
+    const file = manifestAt(cwd);
     for (const [fn, { sources }] of Object.entries(adoption)) {
       if (includeAdoptionNotes && sources.length === 1 && sources[0] === 'dependency' && !policy.hasAdoptionDecision(cwd, fn)) {
         findings.push({ rule: 'superfunctions/adopted-by-dependency-only', file, match: fn, fn, severity: 'info',
