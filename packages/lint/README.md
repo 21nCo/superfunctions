@@ -2,6 +2,8 @@
 
 Run rule packs over a Superfunctions project to find imports, calls, string literals, SQL and route files. The library uses the project’s file walker and skips tests by default.
 
+Lint currently supports macOS and Linux only.
+
 ```sh
 npm install @superfunctions/lint @superfunctions/project
 ```

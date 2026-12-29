@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
-import { lstat, open, readlink, realpath, type FileHandle } from 'node:fs/promises';
+import { open, readlink, realpath } from 'node:fs/promises';
+import { platform } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { DEFAULT_EXCLUDE } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
@@ -33,24 +34,15 @@ const OUTPUT = DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern)
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK |
   (process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW ?? 0);
 
-async function verifiesOpenPath(file: FileHandle, path: string, resolved: string) {
-  const opened = await file.stat({ bigint: true });
-  if (!opened.isFile() || opened.dev === 0n || opened.ino === 0n) return false;
-  const current = await lstat(resolved, { bigint: true });
-  return current.isFile() && current.dev === opened.dev && current.ino === opened.ino && await realpath(path) === resolved;
-}
-
-export async function readSource(path: string, rootPrefix: string, platform = process.platform) {
+async function readSource(path: string, rootPrefix: string) {
   try {
     const resolved = await realpath(path);
     if (!resolved.startsWith(rootPrefix)) return undefined;
     const file = await open(resolved, READ_FLAGS);
     try {
-      if (platform === 'linux' || platform === 'darwin') {
-        if (!(await file.stat()).isFile()) return undefined;
-        // Verify the opened path on Linux in case an ancestor changed after realpath.
-        if (platform === 'linux' && !(await readlink(`/proc/self/fd/${file.fd}`)).startsWith(rootPrefix)) return undefined;
-      } else if (!await verifiesOpenPath(file, path, resolved).catch(() => false)) return undefined;
+      if (!(await file.stat()).isFile()) return undefined;
+      // Verify the opened path on Linux in case an ancestor changed after realpath.
+      if (process.platform === 'linux' && !(await readlink(`/proc/self/fd/${file.fd}`)).startsWith(rootPrefix)) return undefined;
       return await file.readFile('utf8');
     } finally {
       await file.close();
@@ -73,6 +65,8 @@ function prepare(pack: Pack, rule: Rule) {
 
 /** Runs every rule of the packs over the project's source files. Findings are in file and line order. */
 export async function runLint({ project, packs, includeTests = false }: LintOptions): Promise<Finding[]> {
+  const host = platform();
+  if (host !== 'linux' && host !== 'darwin') throw new Error('Superfunctions lint currently runs only on macOS and Linux.');
   for (const { id, engine } of packs) {
     if (!satisfies(ENGINE_VERSION.split('.').map(Number), engine)) {
       throw new Error(`Pack ${id} needs lint engine ${engine}, and this is ${ENGINE_VERSION}`);

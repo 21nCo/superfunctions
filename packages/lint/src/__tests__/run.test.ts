@@ -1,16 +1,15 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { platform, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { loadProject } from '@superfunctions/project';
 import { loadSource } from '@superfunctions/project/source';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile as readSource } from '../facets.js';
 import { formatJson, formatText, runLint, type Matcher, type Pack } from '../index.js';
-import { readSource as readSourceFile } from '../run.js';
 
-vi.mock('node:fs/promises', async importOriginal => {
-  const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, lstat: vi.fn(fs.lstat), realpath: vi.fn(fs.realpath) };
+vi.mock('node:os', async importOriginal => {
+  const os = await importOriginal<typeof import('node:os')>();
+  return { ...os, platform: vi.fn(os.platform) };
 });
 
 let cwd: string;
@@ -112,18 +111,13 @@ it('keeps file reads inside the project', async () => {
   } finally { await rm(outside, { recursive: true, force: true }); }
 });
 
-it('checks the canonical path and file identity before reading in the fallback', async () => {
-  await write({ 'source.ts': 'a();', 'other.ts': 'b();' });
-  const root = await realpath(cwd);
-  const path = join(root, 'source.ts');
-  const other = join(root, 'other.ts');
-  expect(await readSourceFile(path, root + sep, 'win32')).toBe('a();');
-
-  vi.mocked(realpath).mockResolvedValueOnce(path).mockResolvedValueOnce(other);
-  expect(await readSourceFile(path, root + sep, 'win32')).toBeUndefined();
-
-  vi.mocked(lstat).mockResolvedValueOnce(await lstat(other, { bigint: true }));
-  expect(await readSourceFile(path, root + sep, 'win32')).toBeUndefined();
+it('rejects unsupported platforms before walking the project', async () => {
+  const project = await loadProject({ cwd });
+  const walkFiles = vi.fn(project.walkFiles);
+  vi.mocked(platform).mockReturnValueOnce('win32');
+  await expect(runLint({ project: { ...project, walkFiles }, packs: [pack({ call: 'a' })] }))
+    .rejects.toThrow('Superfunctions lint currently runs only on macOS and Linux.');
+  expect(walkFiles).not.toHaveBeenCalled();
 });
 
 it('writes the same output for the same files', async () => {
