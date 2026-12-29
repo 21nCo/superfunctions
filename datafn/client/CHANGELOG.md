@@ -59,6 +59,10 @@
   together with `@datafn/client`. An older server replaces stored text, a number,
   or a list with the patch (DATA-212).
 
+### Fixed
+
+- Key-value calls stay with the client they were made on.
+
 ## 0.3.0
 
 ### Added

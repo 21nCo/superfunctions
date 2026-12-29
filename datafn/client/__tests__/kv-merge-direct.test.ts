@@ -27,6 +27,17 @@ function createDirectClient() {
   return { client, remote };
 }
 
+it("rejects when the server refuses to save a seed", async () => {
+  const { client, remote } = createDirectClient();
+  const error = { code: "DFQL_INVALID", message: "Seed was refused", details: { path: "value" } };
+  remote.mutation.mockResolvedValue({ ok: false, error });
+  try {
+    await expect(client.kv.getOrSeed("prefs", { theme: "dark" })).rejects.toEqual(error);
+  } finally {
+    await client.destroy();
+  }
+});
+
 it.each([undefined, 20])("sends only the save with debounceMs=%s", async (debounceMs) => {
   const { client, remote } = createDirectClient();
   try {
