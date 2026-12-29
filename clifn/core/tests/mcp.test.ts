@@ -153,12 +153,48 @@ afterEach(() => {
 });
 
 describe("commandsFromMcpRegistry: commands and options", () => {
+  it.each([false, true])("preserves host option values across parses (stored as properties: %s)", async (storeOptionsAsProperties) => {
+    const h = harness({ storeOptionsAsProperties });
+    const filter = { price: { max: 40 } };
+    h.commands[0].setOptionValue("filter", filter);
+    h.commands[0].setOptionValue("tags", ["host"]);
+
+    expect(await h.run("search-items", "--query", "first", "--tags", "cli")).toBe(0);
+    expect(await h.run("search-items", "--query", "second")).toBe(0);
+    expect(h.calls.map(({ args }) => args)).toEqual([
+      { query: "first", filter, tags: ["cli"] },
+      { query: "second", filter, tags: ["host"] },
+    ]);
+  });
+
   it("drops options parsed before a failed invocation", async () => {
     const h = harness();
     expect(await h.refused("search-items", "--query", "first", "--sort", "invalid"))
       .toBe("commander.invalidArgument");
     expect(await h.run("search-items")).toBe(2);
     expect(h.calls).toEqual([]);
+  });
+
+  it("drops options set by a failing preAction hook", async () => {
+    const h = harness();
+    h.commands[0].hook("preAction", (command) => {
+      if (!command.opts().archived) return;
+      command.setOptionValue("query", "first");
+      throw new Error("test hook failed");
+    });
+    await expect(h.run("search-items", "--archived")).rejects.toThrow("test hook failed");
+    expect(await h.run("search-items")).toBe(2);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("passes host strings through for JSON-valued options", async () => {
+    const h = harness({ tools: [{
+      ...SEARCH,
+      inputSchema: { type: "object", properties: { filter: { type: ["string", "object"] } } },
+    }] });
+    h.commands[0].setOptionValue("filter", "null");
+    expect(await h.run("search-items")).toBe(0);
+    expect(h.calls[0].args).toEqual({ filter: "null" });
   });
 
   it("rejects a host --input option before registering commands", () => {
@@ -440,6 +476,21 @@ describe("commandsFromMcpRegistry: commands and options", () => {
 });
 
 describe("commandsFromMcpRegistry: --input", () => {
+  it("lets explicit input or flags override host defaults", async () => {
+    const h = harness();
+    h.commands[0].setOptionValue("tags", ["host"]);
+    h.commands[0].setOptionValue("input", '{"query":"default"}');
+
+    expect(await h.run("search-items", "--input", '{"query":"whole"}')).toBe(0);
+    expect(await h.run("search-items", "--query", "flag")).toBe(0);
+    expect(await h.run("search-items")).toBe(0);
+    expect(h.calls.map(({ args }) => args)).toEqual([
+      { query: "whole" },
+      { query: "flag", tags: ["host"] },
+      { query: "default" },
+    ]);
+  });
+
   let directory: string;
 
   beforeEach(() => {

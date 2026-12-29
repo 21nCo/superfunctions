@@ -216,10 +216,7 @@ export function readOptions(plan: ToolOptions, values: Record<string, unknown>):
   return { flags: Object.fromEntries(given), input: typeof input === "string" ? input : undefined };
 }
 
-/**
- * Clears the generated flags' values after a run has read them. commander (12 to 14) keeps a command's option values
- * from one parse to the next, so without this a repeatable flag would keep the items of an earlier run.
- */
+/** Clear the generated flags after a run or before an attempt that may fail without reaching the action. */
 export function resetOptions(command: OpenApiProgram, plan: ToolOptions): void {
   const set = (command as { setOptionValueWithSource?: unknown }).setOptionValueWithSource;
   if (typeof set !== "function") {
@@ -230,14 +227,17 @@ export function resetOptions(command: OpenApiProgram, plan: ToolOptions): void {
   }
 }
 
-/** Clear options before Commander parses this leaf, including attempts that never reach the action. */
-export function resetOptionsBeforeParse(command: OpenApiProgram, plan: ToolOptions): void {
-  const leaf = command as OpenApiProgram & { parseOptions?: (argv: string[]) => unknown };
+/** Read host defaults once, before clearing values for the first parse. */
+export function resetOptionsBeforeParse(command: OpenApiProgram, plan: ToolOptions): () => GivenOptions {
+  const leaf = command as OpenApiProgram & { parseOptions?: (argv: string[]) => unknown; opts?: () => Record<string, unknown> };
+  let defaults: GivenOptions | undefined;
   const parseOptions = leaf.parseOptions;
   if (typeof parseOptions === "function") {
     leaf.parseOptions = function (argv) {
+      defaults ??= readOptions(plan, leaf.opts?.() ?? {});
       resetOptions(this, plan);
       return parseOptions.call(this, argv);
     };
   }
+  return () => defaults ?? { flags: {}, input: undefined };
 }

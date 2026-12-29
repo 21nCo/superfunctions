@@ -266,7 +266,8 @@ async function runTool(
   command: McpProgram,
   plan: ToolPlan,
   values: Record<string, unknown>,
-  options: CommandsFromMcpRegistryOptions
+  options: CommandsFromMcpRegistryOptions,
+  defaults: GivenOptions
 ): Promise<void> {
   const runnerOptions = runnerOptionsFor(parsedGlobals(command), options.runnerOptions);
   const json = runnerOptions.mode === "json";
@@ -290,6 +291,12 @@ async function runTool(
       throw Object.assign(new Error(message), options);
     }
     given.flags[property] = value;
+  }
+  if (given.input === undefined && Object.keys(given.flags).length === 0) {
+    given.input = defaults.input;
+  }
+  if (given.input === undefined) {
+    given.flags = { ...defaults.flags, ...given.flags };
   }
 
   const failure: { thrown: boolean; error: unknown } = { thrown: false, error: undefined };
@@ -324,10 +331,10 @@ function addCommand(parent: McpProgram, plan: ToolPlan, options: CommandsFromMcp
   // The action refuses operands itself, as a named usage error, whatever the host's allowExcessArguments says.
   command.allowExcessArguments?.(true);
   addOptions(command, plan.options);
-  resetOptionsBeforeParse(command, plan.options);
+  const hostDefaults = resetOptionsBeforeParse(command, plan.options);
   command.action((...args: unknown[]) =>
     // commander passes the command's own option values, then the command.
-    runTool(command, plan, (args.at(-2) ?? {}) as Record<string, unknown>, options)
+    runTool(command, plan, (args.at(-2) ?? {}) as Record<string, unknown>, options, hostDefaults())
   );
   return command;
 }

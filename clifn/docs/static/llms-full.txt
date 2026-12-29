@@ -507,7 +507,7 @@ Thrown failures use a supplied integer `exitCode` from 1 to 125, otherwise 1. Th
 
 Pass a registry of MCP tools and an existing Commander program to `commandsFromMcpRegistry` from `@clifn/core/mcp`. Each tool becomes a command and each top-level property of its input schema becomes an option. Declare the program's global flags before adding the generated commands.
 
-The generator reads tools structurally: any object with `listTools()` works, and cliFn depends on no MCP library. You supply `call`, which runs one tool with its arguments and returns the MCP result. Validation, context and transport stay in your code.
+The generator accepts any object whose `listTools()` returns the tool array synchronously, and cliFn depends on no MCP library. You supply `call`, which runs one tool with its arguments and returns the MCP result. Context and transport stay in your code.
 
 This example runs `demo list-items --collection books --limit 1 --json` against an in-memory registry.
 
@@ -576,7 +576,7 @@ commandsFromMcpRegistry(registry, {
 });
 ```
 
-`include` chooses which tools become commands; by default all of them do. The tool's `description` is the command's help text.
+`include` chooses which tools become commands; by default all of them do. The command uses the tool's `description` as its help text and falls back to `title` when `description` is absent.
 
 Every tool is checked before any command is added. Generation throws `McpGenerationError` with `CLIFN_MCP_INVALID_TOOL` for a tool without a name or input schema or a command name that is not lowercase words of letters, digits and dashes, and with `CLIFN_MCP_NAME_CONFLICT` when two tools get one name, a name is both a command and a group, or the program already has a command or alias with that name.
 
@@ -593,7 +593,9 @@ Every tool is checked before any command is added. Generation throws `McpGenerat
 
 Property names become kebab-case flags, so `pageSize` and `page_size` both become `--page-size`. `call` receives the arguments under the tool's own property names. A type list such as `["string", "null"]` counts as its one named type. The help text marks required and repeatable options and shows a scalar default; the default itself is left for the tool to apply.
 
-Commander refuses a value of the wrong type or outside the choices before the action runs. With default parser settings it exits 1 and writes text to stderr, even with `--json`. See the [OpenAPI guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) for how to turn those errors into a JSON failure.
+Commander refuses a typed option value of the wrong type or outside the choices while parsing. The action refuses malformed JSON for a JSON-valued option before calling the tool, after the program's `preAction` hooks have run. With default parser settings these errors exit 1 and write text to stderr, even with `--json`. See the [OpenAPI guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) for how to turn those errors into a JSON failure.
+
+The generated command checks only the constraints it reads from the schema, skipping enums without a `type` and required names missing from `properties`, so the function that runs the tool must validate its own input.
 
 A property gets no option when its flag is already taken: `--input`, `--help`, `--version`, `--json`, `--quiet`, `--verbose`, `--color`, `--yes`, an option of the program or a command above it, a flag that would start with `--no-`, or a second property with the same flag. The help text of `--input` lists those properties.
 
@@ -607,7 +609,7 @@ demo list-items --input @args.json
 echo '{"collection":"books"}' | demo list-items --input -
 ```
 
-`@file` is read relative to the working directory, and `-` reads stdin (1 MiB at most). Set `stdin` to read from another stream. Required options are not checked when `--input` is given; the tool validates the object.
+`@file` is read relative to the working directory, and `-` reads stdin (1 MiB at most). Set `stdin` to read from another stream. When `--input` is given, `call` must validate any required arguments in the object.
 
 These usage failures exit 2 before the tool is called:
 
@@ -618,7 +620,7 @@ These usage failures exit 2 before the tool is called:
 | `--input` is combined with another generated option | `CLIFN_MCP_INPUT_CONFLICT` |
 | The command line has an operand | `CLIFN_MCP_UNEXPECTED_ARGUMENT` |
 
-Error messages never repeat the input.
+Errors about `--input` omit inline JSON, file contents and stdin contents. Errors from reading an `@file` or parsing its JSON include the file path.
 
 ## Results and failures
 
@@ -632,18 +634,20 @@ A result with `isError: true` fails the run with exit code 1. Its text is the me
 
 ## Images
 
-By default image blocks are skipped. The run still succeeds, with a `CLIFN_MCP_IMAGES_SKIPPED` warning in the document's `diagnostics` (in text mode, a line on stderr) that says how many were skipped.
+By default image blocks are skipped. The run still succeeds and reports how many were skipped in a `CLIFN_MCP_IMAGES_SKIPPED` warning. JSON mode includes the warning in the document's `diagnostics`. Text mode prints it to stderr unless `--quiet` is set.
 
 Set `writeImage` to save them. It receives each image's base64 `data`, its `mimeType` and its `index` among the result's images, with the tool, and returns the path it wrote. Each path is reported as a `CLIFN_MCP_IMAGE_WRITTEN` diagnostic with `path`.
 
 ```ts
 import { writeFile } from "node:fs/promises";
 
+const extensions = new Map([["image/png", "png"], ["image/jpeg", "jpg"], ["image/gif", "gif"], ["image/webp", "webp"]]);
 commandsFromMcpRegistry(registry, {
   program,
   call,
-  writeImage: async ({ data, index }, tool) => {
-    const path = `${tool.name}-${index}.png`;
+  writeImage: async ({ data, mimeType, index }, tool) => {
+    const extension = extensions.get(mimeType) ?? "bin";
+    const path = `${tool.name}-${index}.${extension}`;
     await writeFile(path, Buffer.from(data, "base64"));
     return path;
   },
@@ -654,7 +658,9 @@ Blocks other than text and images are not printed.
 
 ## Repeated parses
 
-Generate commands at setup and run one parse at a time per program. The generator clears its own options after each run. If you reuse a program, Commander 12 can retain program-level options from earlier parses. Commander 13 and later reset them.
+Generate commands at setup and run one parse at a time per program. Values added to a generated command with `setOptionValue` before its first parse become defaults for its tool arguments. A flag replaces its default for that run, including a repeatable flag. An explicit `--input` replaces the entire argument object. A default for `input` applies to runs with no generated options supplied.
+
+Commander 12 can retain program-level options from earlier parses. Commander 13 and later reset them and require a fresh program for each parse when `storeOptionsAsProperties(true)` is enabled.
 
 ---
 
@@ -953,7 +959,9 @@ Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operatio
 
 ## Generate commands from MCP tools
 
-Use `@clifn/core/mcp` with Commander to expose the tools of an MCP registry as commands, so one set of tool definitions serves agents and the command line. Each input property becomes an option, `--input` takes the whole argument object, and results print through the runner. The [MCP guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/mcp.md) includes a working example, the option mappings, exit codes and image handling.
+Use `@clifn/core/mcp` with Commander to expose the tools of an MCP registry as commands, so one set of tool definitions serves agents and the command line. Input properties become options when their flags are available. Use `--input` to pass the whole argument object, including any property whose flag is taken. Results print through the runner. The generated command checks only the constraints it reads from the schema, skipping enums without a `type` and required names missing from `properties`, so the function that runs the tool must validate its own input.
+
+The [MCP guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/mcp.md) includes a working example, the option mappings, exit codes and image handling.
 
 ## Compatibility notes
 

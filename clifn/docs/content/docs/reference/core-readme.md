@@ -152,7 +152,9 @@ Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operatio
 
 ## Generate commands from MCP tools
 
-Use `@clifn/core/mcp` with Commander to expose the tools of an MCP registry as commands, so one set of tool definitions serves agents and the command line. Each input property becomes an option, `--input` takes the whole argument object, and results print through the runner. The [MCP guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/mcp.md) includes a working example, the option mappings, exit codes and image handling.
+Use `@clifn/core/mcp` with Commander to expose the tools of an MCP registry as commands, so one set of tool definitions serves agents and the command line. Input properties become options when their flags are available. Use `--input` to pass the whole argument object, including any property whose flag is taken. Results print through the runner. The generated command checks only the constraints it reads from the schema, skipping enums without a `type` and required names missing from `properties`, so the function that runs the tool must validate its own input.
+
+The [MCP guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/mcp.md) includes a working example, the option mappings, exit codes and image handling.
 
 ## Compatibility notes
 
