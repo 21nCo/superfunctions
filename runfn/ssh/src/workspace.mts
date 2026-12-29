@@ -104,7 +104,9 @@ async function withLayout<T>(allocationDir: string, run: (layout: Layout) => Pro
       } };
     for (const info of [root, sourceInfo, runtimeInfo]) checkNode(layout, info, 'directory');
     check();
-    return await run(layout);
+    const result = await run(layout);
+    check();
+    return result;
   } finally { await Promise.allSettled(pinned.map(({ handle }) => handle.close())); }
 }
 
@@ -438,6 +440,7 @@ export function applyWorkspace(
     if (request.signal?.aborted) throw new RunFnError('ABORTED');
     const status = { digest: request.digest, bootId };
     const sequence = state.sequence + 1;
+    beforeMutation();
     await writeJournal(layout, {
       version: 1, digest: status.digest, entries: [...intended.values()], sequence,
       receipts: [...state.receipts, { ...operation, sequence, status }],

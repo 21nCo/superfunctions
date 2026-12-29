@@ -234,6 +234,29 @@ test('discards staging slots and rolls back the journal on a fresh preflight ref
   assert.deepEqual(await readdir(stage), []);
 });
 
+test('does not acknowledge a workspace receipt written in a moved run directory', async (t) => {
+  const { run, apply, read } = await fixture(t);
+  const moved = run + '-saved';
+  const original = fs.rename;
+  const hook = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to.endsWith('/workspace.json') && JSON.parse(await readFile(from, 'utf8')).sequence === 1) {
+      await original(run, moved);
+      await mkdir(run, { mode: 0o700 });
+    }
+    return original(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(apply(copy('test-moved-journal', [], [file('a', 'new a')])),
+      { code: 'PATH_OUTSIDE', mayHaveRun: true });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await read('a'), 'new a');
+  assert.deepEqual(await readdir(run), []);
+});
+
 test('refuses to apply through a workspace parent whose identity changes', async (t) => {
   const { src, apply, read } = await fixture(t);
   const base = [file('dir/a', 'old a')];
