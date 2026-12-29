@@ -382,6 +382,8 @@ async function stop(id: string, keepFiles = false) {
     await removeExpiry(id);
     return retained();
   }
+  const folder = allocationDir(id);
+  const expected = lstatSync(folder, { throwIfNoEntry: false });
   await markStopping(state, keepFiles);
   if (!state.unitStopped) {
     await confirmSupervisorStopped(id);
@@ -391,26 +393,35 @@ async function stop(id: string, keepFiles = false) {
   await removeSupervisor(id);
   // The run directory holds RunFn's sockets and request state. Keep the
   // remaining allocation intact because its files may be the only copy.
-  const kept = await retained();
-  const cleanup = state.keepFiles ? kept && join(kept, "run") : allocationDir(id);
-  if (cleanup) {
-    await underRoot(id, async (path, check) => {
-      if (!state.keepFiles) return removeDirectory(path, [], check);
-      const allocation = await pinDirectory(path, await lstat(path));
-      try {
-        await removeDirectory(join(allocation.path, "run"), [{ path, info: await allocation.handle.stat() }], check);
-      } finally { await allocation.handle.close(); }
-    }).catch(async (error: unknown) => {
-      if (error instanceof RunFnError && error.providerCode === "DIRECTORY_CHANGED") {
-        await writeJson(recordPath(id), { ...state, cleanupRefused: true });
-        throw directoryChanged("STOP_FAILED");
-      }
-      throw error;
-    });
-    if (await lstat(cleanup).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    })) throw new RunFnError("STOP_FAILED");
-  }
+  let kept: string | undefined;
+  await underRoot(id, async (path, check) => {
+    const actual = lstatSync(path, { throwIfNoEntry: false });
+    if (!actual) return;
+    if (!expected?.isDirectory() || !sameCleanupDirectory(actual, expected)) throw directoryChanged("STOP_FAILED");
+    if (!state.keepFiles) {
+      const verified = await confirmCleanupDirectory(path, expected);
+      if (verified) await removeDirectory(path, [], check, verified);
+      const remaining = lstatSync(path, { throwIfNoEntry: false });
+      if (remaining && !sameCleanupDirectory(remaining, expected)) throw directoryChanged("STOP_FAILED");
+      if (remaining) throw new RunFnError("STOP_FAILED");
+      return;
+    }
+    const allocation = await pinDirectory(path, expected);
+    try {
+      const run = join(allocation.path, "run");
+      await removeDirectory(run, [{ path, info: expected }], check);
+      check();
+      checkDirectory(path, expected);
+      if (lstatSync(run, { throwIfNoEntry: false })) throw new RunFnError("STOP_FAILED");
+      kept = folder;
+    } finally { await allocation.handle.close(); }
+  }).catch(async (error: unknown) => {
+    if (error instanceof RunFnError && error.providerCode === "DIRECTORY_CHANGED") {
+      await writeJson(recordPath(id), { ...state, cleanupRefused: true });
+      throw directoryChanged("STOP_FAILED");
+    }
+    throw error;
+  });
   await writeJson(recordPath(id), { ...state, state: "stopped" });
   await removeExpiry(id);
   return kept;

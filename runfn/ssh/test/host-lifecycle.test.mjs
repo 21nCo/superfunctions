@@ -117,6 +117,24 @@ test("SSH stop persists the terminal record before removing its timer", { skip: 
   await assert.rejects(stat(join(units, timer)), { code: "ENOENT" });
 });
 
+test("SSH stop keeps a different allocation directory after supervisor shutdown", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, fakeSystemctl, fixture, request } = await hostFixture(t);
+  const { id, source } = await activeAllocation("test-allocation-changed-during-stop");
+  await writeFile(join(source, "test-original"), "test original");
+  await mkdir(join(fixture, "replacement"), { mode: 0o700 });
+  await writeFile(join(fixture, "replacement", "test-other"), "test other");
+  await fakeSystemctl(`case "$2:$3" in
+    stop:runfn-${id}.service) mv "$HOME/.runfn/${id}" "$HOME/original"; mv "$HOME/replacement" "$HOME/.runfn/${id}";;
+    show:runfn-${id}.service) printf 'LoadState=not-found\\n';;
+  esac`);
+  assert.deepEqual(await request("stop", { id }), {
+    ok: false, code: "STOP_FAILED", mayHaveRun: false, providerCode: "DIRECTORY_CHANGED",
+  });
+  assert.equal(await readFile(join(fixture, "original", "src", "test-original"), "utf8"), "test original");
+  assert.equal(await readFile(join(fixture, ".runfn", id, "test-other"), "utf8"), "test other");
+  assert.equal((await request("stop", { id })).code, "STOP_FAILED");
+});
+
 test("SSH checks allocation and cleanup identities against the opened directories", { skip: process.platform !== "linux" }, async (t) => {
   for (const action of ["read", "stop"]) await t.test(action, async (subtest) => {
     const { request, start, activeAllocation, fakeSystemctl } = await hostFixture(subtest);
