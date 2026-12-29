@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { extract, pack, type Header } from "tar-stream";
-import { providerError, RunFnError } from "./errors.js";
+import { archiveCleanupWarning, providerError, RunFnError } from "./errors.js";
 import { validateWorkspacePath } from "./files.js";
 
 export interface CopyOptions {
@@ -545,7 +545,7 @@ export async function unpackFolder(
       if (!failure) throw rollback;
       const original = failure;
       failure = new RunFnError(original.code, original);
-      failure.message = original.message + " " + rollback.message;
+      failure.message = original.message + " " + archiveCleanupWarning;
     }
     finally { await handle?.close(); }
   }

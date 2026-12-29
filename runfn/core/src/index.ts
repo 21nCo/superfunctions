@@ -3,7 +3,7 @@ import { addAbortListener } from "node:events";
 import { types } from "node:util";
 import { createWithReplay } from "./creation.js";
 import type { CopyInOptions, CopyOptions } from "./archive.js";
-import { providerError, RunFnError, type RunFnErrorCode } from "./errors.js";
+import { archiveCleanupWarning, providerError, RunFnError, type RunFnErrorCode } from "./errors.js";
 import { execute, type ExecOptions } from "./execution.js";
 import { validateWorkspacePath } from "./files.js";
 import { isOperationId, readOptions } from "./input.js";
@@ -451,7 +451,11 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
             await unpackFolder(archive, localFolder, options);
           } catch (error) {
             if (!archive.locked) await archive.cancel().catch(() => {});
-            if (error instanceof RunFnError && error.code === "PATH_OUTSIDE") throw new RunFnError("PATH_OUTSIDE");
+            if (error instanceof RunFnError && error.code === "PATH_OUTSIDE") {
+              const safe = new RunFnError("PATH_OUTSIDE");
+              if (error.message.endsWith(archiveCleanupWarning)) safe.message += " " + archiveCleanupWarning;
+              throw safe;
+            }
             throw error;
           }
         },

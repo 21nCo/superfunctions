@@ -34,6 +34,7 @@ function isErrorCode(code: unknown): code is RunFnErrorCode {
   return typeof code === "string" && Object.hasOwn(messages, code);
 }
 
+export const archiveCleanupWarning = "Archive staging files were left in place.";
 export class RunFnError extends Error {
   override readonly name = "RunFnError";
   readonly code: RunFnErrorCode;

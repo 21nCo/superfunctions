@@ -92,6 +92,38 @@ describe("folder archives", () => {
     expect(await readdir(scratch)).toEqual(["source"]);
   }
 
+  it("reports refused staging cleanup without exposing the unsafe entry name", async () => {
+    const unsafe = "../test-private-entry";
+    const bytes = await fixtureArchive([{ name: unsafe, body: binary }]);
+    const memory = createInMemoryAdapter();
+    const run = runfn({ providers: [{
+      ...memory, capabilities: { ...memory.capabilities, archiveDownload: true },
+      async archiveDownload() { return download(bytes); },
+    }] });
+    const machine = await run.machines.create({ provider: "memory", maxLifeMs: 20_000, leaseMs: 6_000 });
+    const lstat = fs.lstatSync;
+    let observations = 0;
+    const hook = vi.spyOn(fs, "lstatSync").mockImplementation(((path: string, options?: fs.StatOptions) => {
+      const stat = lstat(path, options);
+      if (stat && typeof path === "string" && basename(path).startsWith(".runfn-archive-") && ++observations > 2) {
+        stat.ino = Number(stat.ino) + 1;
+      }
+      return stat;
+    }) as typeof fs.lstatSync);
+    syncBuiltinESMExports();
+    try {
+      const result = machine.files.copyOut("source", target);
+      await expect(result).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+      await expect(result).rejects.toThrow(/archive staging files were left in place/i);
+      await expect(result).rejects.not.toThrow(/test-private-entry/);
+      expect((await readdir(scratch)).some(name => name.startsWith(".runfn-archive-"))).toBe(true);
+    } finally {
+      hook.mockRestore();
+      syncBuiltinESMExports();
+      await machine.stop();
+    }
+  });
+
   it.skipIf(process.platform !== "darwin")("removes staging from a sticky shared directory after an abort", async () => {
     await chmod(scratch, 0o1777);
     const abort = new AbortController();
