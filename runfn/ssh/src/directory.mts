@@ -14,14 +14,14 @@ export function sameDirectory(actual: Stats | undefined, expected: Stats): boole
   return !!actual?.isDirectory() && actual.dev === expected.dev && actual.ino === expected.ino && actual.uid === expected.uid;
 }
 
-export function checkDirectory(path: string, expected: Stats) {
+export function checkDirectory(path: string | Buffer, expected: Stats) {
   try {
     if (sameDirectory(lstatSync(path, { throwIfNoEntry: false }), expected)) return;
   } catch { /* An unverifiable path cannot be used. */ }
   throw directoryChanged();
 }
 
-export async function pinDirectory(path: string, expected: Stats, flags = linuxPathOnly) {
+export async function pinDirectory<T extends string | Buffer>(path: T, expected: Stats, flags = linuxPathOnly) {
   const handle = await open(path, flags | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") throw directoryChanged();
     throw error;

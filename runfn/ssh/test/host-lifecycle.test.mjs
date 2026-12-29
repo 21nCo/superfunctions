@@ -318,7 +318,7 @@ test("SSH stop keeps files moved out of the allocation during cleanup", {
       const real = fs.readdir;
       fs.readdir = async (path, ...args) => {
         const entries = await real(path, ...args);
-        if (String(path).startsWith("/proc/self/fd/") && entries.some(({ name }) => name === "test-file")) {
+        if (String(path).startsWith("/proc/self/fd/") && entries.some(name => name.toString() === "test-file")) {
           await fs.rename(${JSON.stringify(join(source, moved))}, ${JSON.stringify(saved)});
         }
         return entries;
@@ -330,6 +330,17 @@ test("SSH stop keeps files moved out of the allocation during cleanup", {
     await assert.rejects(stat(source), { code: "ENOENT" });
     assert.equal(await readFile(join(saved, moved === "outer" ? "inner" : "", "test-file"), "utf8"), "test saved file");
   });
+});
+
+test("SSH stop removes files and directories with non-UTF-8 names", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, fakeSystemctl, request } = await hostFixture(t);
+  await fakeSystemctl("exit 0");
+  const { id, source } = await activeAllocation("test-ordinary-byte-names", { unitStopped: true });
+  const folder = Buffer.concat([Buffer.from(source + "/folder-"), Buffer.from([255])]);
+  await mkdir(folder);
+  await writeFile(Buffer.concat([folder, Buffer.from([47, 254])]), "test file");
+  assert.deepEqual(await request("stop", { id }, ["locked"]), { ok: true });
+  await assert.rejects(stat(source), { code: "ENOENT" });
 });
 
 test("SSH stop removes a tree several hundred levels deep", {
@@ -450,7 +461,7 @@ test("SSH stop tolerates a vanished child and retries a transient directory open
       import { syncBuiltinESMExports } from "node:module";
       const open = fs.open;
       fs.open = async (path, ...args) => {
-        if (path.endsWith("/test-child")) {
+        if (String(path).endsWith("/test-child")) {
           ${reason === "gone" ? `await fs.rename(path, ${JSON.stringify(saved)});`
             : 'throw Object.assign(new Error("test open busy"), { code: "EMFILE" });'}
         }

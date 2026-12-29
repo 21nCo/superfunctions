@@ -260,7 +260,7 @@ async function markStopping(state: Allocation, keepFiles: boolean) {
   await writeJson(recordPath(state.id), state);
 }
 
-async function removeDirectory(path: string, parents: { path: string; info: Stats }[] = [], checkRoot = () => {}) {
+async function removeDirectory(path: string | Buffer, parents: { path: string | Buffer; info: Stats }[] = [], checkRoot = () => {}) {
   const expected = lstatSync(path, { throwIfNoEntry: false });
   if (!expected) return;
   if (!expected.isDirectory()) throw directoryChanged("STOP_FAILED");
@@ -284,11 +284,14 @@ async function removeDirectory(path: string, parents: { path: string; info: Stat
     });
     if (!inPlace()) return;
     if ((mode & 0o700) !== 0o700) await chmod(directory, (mode & 0o7777) | 0o700);
-    for (const child of await readdir(directory, { withFileTypes: true })) {
-      const entry = join(directory, child.name);
+    const prefix = Buffer.concat([Buffer.from(directory), Buffer.from("/")]);
+    for (const child of await readdir(directory, { encoding: "buffer" })) {
+      const entry = Buffer.concat([prefix, child]);
       if (!inPlace()) return;
-      if (child.isDirectory()) await removeDirectory(entry, parents, checkRoot);
-      else await rm(entry, { force: true });
+      if (lstatSync(entry, { throwIfNoEntry: false })?.isDirectory()) await removeDirectory(entry, parents, checkRoot);
+      else await unlink(entry).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
     }
     if (inPlace()) await rmdir(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
