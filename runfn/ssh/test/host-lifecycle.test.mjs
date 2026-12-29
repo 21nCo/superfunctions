@@ -48,8 +48,8 @@ async function hostFixture(t) {
     });
   }
 
-  async function request(action, input, args = [], env = {}) {
-    const child = start(action, args, env);
+  async function request(action, input, args = [], env = {}, openFiles) {
+    const child = start(action, args, env, openFiles);
     child.stdin.end(input === undefined ? undefined : JSON.stringify(input));
     const [output, [exitCode]] = await Promise.all([text(child.stdout), once(child, "close")]);
     assert.equal(exitCode, 0);
@@ -355,6 +355,17 @@ test("SSH stop removes a tree several hundred levels deep", {
   // A read-only directory sends the cleanup to its descriptor-based path.
   await chmod(leaf, 0o555);
   assert.deepEqual(await request("stop", { id }, ["locked"]), { ok: true });
+  await assert.rejects(stat(source), { code: "ENOENT" });
+});
+
+test("SSH stop removes a deep tree under a low file descriptor limit", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, fakeSystemctl, request } = await hostFixture(t);
+  await fakeSystemctl("exit 0");
+  const { id, source } = await activeAllocation("test-deep-tree-low-limit", { unitStopped: true });
+  const leaf = join(source, ...Array(128).fill("dir"));
+  await mkdir(leaf, { recursive: true });
+  await writeFile(join(leaf, "test-file"), "test nested file");
+  assert.deepEqual(await request("stop", { id }, ["locked"], {}, 64), { ok: true });
   await assert.rejects(stat(source), { code: "ENOENT" });
 });
 
