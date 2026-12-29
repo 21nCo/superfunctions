@@ -2096,6 +2096,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       }
 
       for (const state of states) {
+        const reservedCheckout = checkoutTtl !== undefined && input.provider === 'dodo'
+          ? await findRestoredReservedCheckout(deps, billingAccount.id, { plan, price }, state)
+          : undefined;
         const projection = await resolveProjectionContextForProviderState(deps, {
           provider: input.provider,
           state,
@@ -2107,6 +2110,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             billingAccount,
             plan,
             price,
+            checkoutSession: reservedCheckout,
             state,
             liveStateObservedAt: restoreObservedAt
           });
@@ -2124,7 +2128,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         const applied = await applyLiveProviderState(deps, {
           billingAccount: projection.billingAccount,
           ...requireProjectionSelection(deps, projection),
-          checkoutSession: projection.checkoutSession ?? undefined,
+          checkoutSession: reservedCheckout ?? projection.checkoutSession ?? undefined,
           subscription: projection.subscription ?? undefined,
           state,
           liveStateObservedAt: restoreObservedAt
@@ -4002,6 +4006,29 @@ function checkoutSettledBy(checkout: BillFnCheckoutSession, subscription: BillFn
     subscription.metadata?.[SETTLED_CHECKOUT_METADATA_KEY] === checkout.checkoutSessionId && !isImportPending(subscription);
 }
 
+async function findRestoredReservedCheckout(
+  deps: ServiceDeps,
+  billingAccountId: string,
+  { plan, price }: CatalogSelection,
+  state: VerifiedBillingState
+) {
+  if (state.checkoutStatus !== 'succeeded' || awaitsPayment(state.subscriptionStatus)) return;
+  const account = await getBillingAccountById(deps, billingAccountId);
+  const held = readCheckoutReservation(account?.checkoutReservation);
+  const checkout = held && await getCheckoutSession(deps, held.checkoutSessionId);
+  if (!checkout?.expiresAt || checkout.billingAccountId !== billingAccountId || checkout.provider !== 'dodo' ||
+    checkout.planKey !== plan.planKey || checkout.priceId !== price.priceId ||
+    (checkout.providerSubscriptionId && checkout.providerSubscriptionId !== state.providerSubscriptionId)) return;
+  // Dodo restore has checked the remote record's account and product. Payments name the native session;
+  // a subscription can carry only the BillFn session that created it in its metadata.
+  const nativeId = readString(state.raw ?? {}, 'checkout_session_id');
+  if (price.kind !== 'subscription' || (nativeId && checkout.providerCheckoutId)) {
+    return nativeId && nativeId === checkout.providerCheckoutId ? checkout : undefined;
+  }
+  const metadata = asRecord(state.raw?.metadata);
+  return metadata?.billfn_checkout_session_id === checkout.checkoutSessionId ? checkout : undefined;
+}
+
 async function checkoutReservationSettled(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
   if (checkout.status === 'expired' || (checkout.status === 'failed' && !deps.providers[checkout.provider]?.capabilities.checkoutRetriesPayment)) {
     return true;
@@ -4153,7 +4180,8 @@ async function writeCheckoutSessionState(
   read: BillFnCheckoutSession,
   state: VerifiedBillingState,
   subscription: BillFnSubscription,
-  timestamp: string
+  timestamp: string,
+  eventType?: string
 ): Promise<BillFnCheckoutSession> {
   let stored: BillFnCheckoutSession | null = read;
   for (let attempt = 0; stored && attempt < CHECKOUT_WRITE_ATTEMPTS; attempt += 1) {
@@ -4161,14 +4189,20 @@ async function writeCheckoutSessionState(
     const patch: Partial<BillFnCheckoutSession> = {
       status: current.expiresAt && current.status === 'succeeded' ? current.status : state.checkoutStatus,
       providerSubscriptionId: state.providerSubscriptionId ?? current.providerSubscriptionId,
-      providerChargeId: current.expiresAt && current.status === 'succeeded' && current.providerChargeId
-        ? current.providerChargeId
-        : state.providerChargeId ?? current.providerChargeId,
       updatedAt: timestamp,
       metadata: mergeJson(current.metadata, state.raw)
     };
     if (!current.expiresAt && (patch.status !== 'succeeded' || current.status === 'succeeded')) {
-      return updateCheckoutSession(deps, current.checkoutSessionId, patch);
+      return updateCheckoutSession(deps, current.checkoutSessionId, {
+        ...patch, providerChargeId: state.providerChargeId ?? current.providerChargeId
+      });
+    }
+    // A failed attempt's charge is provisional. Once paid, only the originating payment can populate this field.
+    let providerChargeId: string | null | undefined = state.providerChargeId ?? current.providerChargeId;
+    if (current.expiresAt && patch.status === 'succeeded') {
+      providerChargeId = current.status === 'succeeded' ? current.providerChargeId : undefined;
+      providerChargeId ??= checkoutPaymentCharge(current, state, eventType);
+      if (!providerChargeId && current.providerChargeId) providerChargeId = null;
     }
     const events = patch.status === 'succeeded' && current.status !== 'succeeded'
       ? [checkoutCompletedEvent(current, subscription)]
@@ -4179,19 +4213,24 @@ async function writeCheckoutSessionState(
         where: [
           { field: 'checkoutSessionId', operator: 'eq', value: current.checkoutSessionId },
           { field: 'status', operator: 'eq', value: current.status },
+          ...(current.expiresAt ? [checkoutChargeCondition(current)] : []),
           ...marker.where
         ],
-        data: { ...patch, ...marker.data },
+        data: { ...patch, providerChargeId, ...marker.data },
         namespace: deps.namespace
       });
       return updated === 1;
     });
     stored = await getCheckoutSession(deps, current.checkoutSessionId);
     if (applied) {
-      return stored ?? { ...current, ...patch };
+      return stored ?? { ...current, ...patch, providerChargeId: providerChargeId ?? undefined };
     }
   }
   throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Unable to write the checkout session after multiple retries' });
+}
+
+function checkoutChargeCondition(checkout: BillFnCheckoutSession): WhereClause {
+  return { field: 'providerChargeId', operator: 'eq', value: checkout.providerChargeId ?? null };
 }
 
 async function getCheckoutSession(deps: ServiceDeps, checkoutSessionId: string) {
@@ -4981,7 +5020,8 @@ async function applyVerificationState(
     // Commit the settlement marker with the purchase so admission works even on adapters without transactions.
     let settledCheckoutId = baseSubscription?.metadata?.[SETTLED_CHECKOUT_METADATA_KEY];
     if (checkout?.expiresAt && checkout.billingAccountId === input.billingAccount.id && checkout.provider === provider &&
-      input.state.checkoutStatus === 'succeeded' && !awaitsPayment(status) && !observing) {
+      input.state.checkoutStatus === 'succeeded' && !awaitsPayment(status) && !observing &&
+      (checkout.provider !== 'dodo' || priceKind !== 'one_time' || checkoutPaymentCharge(checkout, input.state, input.providerEventType))) {
       const account = await getBillingAccountById(deps, checkout.billingAccountId);
       if (readCheckoutReservation(account?.checkoutReservation)?.checkoutSessionId === checkout.checkoutSessionId) {
         settledCheckoutId = checkout.checkoutSessionId;
@@ -5128,10 +5168,12 @@ async function applyVerificationState(
 
   let checkoutSession = input.checkoutSession;
   if (input.checkoutSession) {
-    await recordLateCheckoutPayment(deps, input.checkoutSession, subscription, input.state, {
+    checkoutSession = await writeCheckoutSessionState(
+      deps, input.checkoutSession, input.state, subscription, timestamp, input.providerEventType
+    );
+    await recordLateCheckoutPayment(deps, checkoutSession, subscription, input.state, {
       type: input.providerEventType, occurredAt: input.occurredAt
     });
-    checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, input.state, subscription, timestamp);
   }
 
   if (checkoutSession?.expiresAt && (
@@ -5178,6 +5220,63 @@ async function applyVerificationState(
   };
 }
 
+function checkoutPaymentCharge(checkout: BillFnCheckoutSession, state: VerifiedBillingState, eventType?: string) {
+  const charge = state.providerChargeId;
+  if (!charge || state.checkoutStatus !== 'succeeded' ||
+    (state.subscriptionStatus !== 'active' && !provesPayment(checkout.billingAccountId, state))) return;
+  if (checkout.provider === 'apple' && state.providerSubscriptionId && state.providerSubscriptionId !== charge) return;
+  if (checkout.provider === 'dodo') {
+    // Recurring payments can share the initial payment's subscription and metadata. Only the
+    // original payment names this checkout's native session or its already established charge.
+    const nativeId = readString(state.raw ?? {}, 'checkout_session_id');
+    if (nativeId && checkout.providerCheckoutId && nativeId !== checkout.providerCheckoutId) return;
+    const sameSession = nativeId && nativeId === checkout.providerCheckoutId;
+    const recurring = chargesSubscription(state);
+    if (eventType) {
+      if (eventType !== 'payment.succeeded') return;
+      const knownPayment = checkout.status === 'succeeded' && checkout.providerChargeId === charge;
+      if ((recurring || checkout.providerCheckoutId) && !sameSession && !knownPayment) return;
+    } else if (!recurring && checkout.providerCheckoutId && !sameSession && !provesPayment(checkout.billingAccountId, state)) {
+      // A live Dodo read can return a one-time payment from elsewhere with its checkout proof removed.
+      return;
+    }
+  }
+  return charge;
+}
+
+async function linkSkippedCheckoutPayment(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  subscription: BillFnSubscription,
+  state: VerifiedBillingState,
+  eventType: string | undefined
+) {
+  for (let attempt = 0; attempt < CHECKOUT_WRITE_ATTEMPTS; attempt += 1) {
+    const current = await getCheckoutSession(deps, checkout.checkoutSessionId);
+    if (!current) return;
+    const charge = checkoutPaymentCharge(current, state, eventType);
+    if (!charge) return;
+    if (current.status !== 'succeeded') {
+      // An interrupted settlement has a durable purchase but has yet to complete its checkout.
+      if (!checkoutSettledBy(current, subscription)) return;
+      return writeCheckoutSessionState(deps, current, state, subscription, toIsoString(deps.now()), eventType);
+    }
+    if (current.providerChargeId) return current;
+    const updated = await deps.db.updateMany({
+      model: TABLES.checkoutSessions,
+      where: [
+        { field: 'checkoutSessionId', operator: 'eq', value: current.checkoutSessionId },
+        { field: 'status', operator: 'eq', value: current.status },
+        checkoutChargeCondition(current)
+      ],
+      data: { providerChargeId: charge },
+      namespace: deps.namespace
+    });
+    if (updated === 1) return { ...current, providerChargeId: charge };
+  }
+  throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Unable to link the checkout payment after multiple retries' });
+}
+
 async function recordLateCheckoutPayment(
   deps: ServiceDeps,
   checkout: BillFnCheckoutSession | null | undefined,
@@ -5186,24 +5285,20 @@ async function recordLateCheckoutPayment(
   event: { type?: string; occurredAt?: string; alreadySettledOnly?: boolean }
 ) {
   if (!checkout?.expiresAt || checkout.billingAccountId !== subscription.billingAccountId ||
-    checkout.provider !== subscription.provider || state.checkoutStatus !== 'succeeded' || !state.providerChargeId) return;
-  if (state.subscriptionStatus !== 'active' && !provesPayment(checkout.billingAccountId, state)) return;
-  // Apple's adapter maps the signed transaction's purchase date to currentPeriodStart. A read without a
-  // payment date can still grant access, and a later delivery of the payment event can supply the date.
+    checkout.provider !== subscription.provider || !state.providerChargeId) return;
+  // Keep an older original charge on the checkout even if the subscription has since recorded a renewal.
+  if (event.alreadySettledOnly) {
+    const linked = await linkSkippedCheckoutPayment(deps, checkout, subscription, state, event.type);
+    if (!linked) return;
+    checkout = linked;
+  }
+  const charge = checkoutPaymentCharge(checkout, state, event.type);
+  if (!charge || checkout.providerChargeId !== charge) return;
+  // A read can grant access before a dated payment arrives. Use the payment's time, never the read's time.
   const occurredAt = checkout.provider === 'apple' ? state.currentPeriodStart
     : event.type === 'payment.succeeded' ? event.occurredAt : undefined;
   const { expiresAt } = checkout;
-  if (!occurredAt || !(Date.parse(occurredAt) >= Date.parse(expiresAt))) return;
-  if (event.alreadySettledOnly && checkout.status !== 'succeeded' && !checkoutSettledBy(checkout, subscription)) {
-    const current = await getCheckoutSession(deps, checkout.checkoutSessionId);
-    if (current?.status !== 'succeeded' || current.billingAccountId !== checkout.billingAccountId) return;
-    checkout = current;
-  }
-  // Once linked, use the original checkout charge. A renewal of its subscription is a different payment.
-  const checkoutCharge = checkout.status === 'succeeded'
-    ? checkout.providerChargeId ?? subscription.providerChargeId
-    : subscription.providerChargeId;
-  if (checkoutCharge !== state.providerChargeId) return;
+  if (!occurredAt || !expiresAt || !(Date.parse(occurredAt) >= Date.parse(expiresAt))) return;
   await recordBillingEvent(deps, {
     id: `evt_checkout_paid_after_expiry_${checkout.checkoutSessionId}`,
     billingAccountId: checkout.billingAccountId,
