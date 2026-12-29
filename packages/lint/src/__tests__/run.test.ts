@@ -40,11 +40,90 @@ const table = pgTable('jobs', {}); const text = "quoted('x')"; const sql = \`CRE
     const source = (wrap[extension] ?? String)(code);
     const read = (facet: string) => values(`src/file.${extension}`, source, facet);
     expect(await read('imports')).toEqual(['static', 'dynamic', 'common']);
-    expect(await read('calls')).toEqual(['require', 'createHmac', 'crypto.subtle.sign', 'db.query', '*.query', 'pgTable'].map(name =>
-      name === '*.query' && parser === 'lexer' ? 'getDb.query' : name).map(name => name === 'getDb.query' ? '*.query' : name)
-      .flatMap(name => name === '*.query' ? ['getDb', '*.query'] : [name]).sort((a, b) => 0));
+    expect((await read('calls')).sort()).toEqual(
+      ['*.query', 'createHmac', 'crypto.subtle.sign', 'db.query', 'getDb', 'pgTable', 'require']);
     expect(await read('strings')).toEqual(expect.arrayContaining(['static', 'sha256', "quoted('x')"]));
     expect(await read('sqlTables')).toEqual(['jobs', 'queue']);
     expect(await read('sqlText')).toHaveLength(2);
   });
 });
+
+it.each<[string, Matcher, string, string, string[]]>([
+  ['importFrom', { importFrom: '@clerk/*' }, 'a.ts', "import x from '@clerk/nextjs/server';\nimport y from 'clerk';", ['@clerk/nextjs/server']],
+  ['call', { call: '*.subtle.sign' }, 'a.ts', "crypto.subtle.sign(k); sign(k); const s = 'crypto.subtle.sign(k)';", ['crypto.subtle.sign']],
+  ['stringLiteral', { stringLiteral: 'createHmac' }, 'a.ts', "createHmac(k); const s = 'use createHmac(k)';", ['createHmac']],
+  ['sqlTable', { sqlTable: '(^|_)jobs$' }, 'a.sql', '-- create table old_jobs (id int);\nCREATE TABLE "Email_Jobs" (id int);', ['Email_Jobs']],
+  ['sqlText', { sqlText: 'for update\\s+skip locked' }, 'a.ts', 'const q = `SELECT 1 FOR UPDATE SKIP LOCKED`; // FOR UPDATE SKIP LOCKED', ['FOR UPDATE SKIP LOCKED']],
+  ['routeFile', { routeFile: 'oauth/token' }, 'src/routes/oauth/token/+server.ts', 'export {};', ['oauth/token']],
+  ['fileMentions', { fileMentions: 'webhook' }, 'a.ts', '// webhook\nconst Webhook = 1;', ['Webhook']],
+  ['any', { any: [{ call: 'a' }, { call: 'b' }] }, 'a.ts', 'a(); b(); c();', ['a', 'b']],
+  ['all', { all: [{ fileMentions: 'webhook' }, { call: 'createHmac' }] }, 'a.ts', 'const webhook = createHmac();', ['createHmac']],
+  ['all, one missing', { all: [{ fileMentions: 'webhook' }, { call: 'createHmac' }] }, 'a.ts', 'createHmac(); // webhook', []],
+  ['not', { all: [{ call: 'a' }, { not: { fileMentions: 'safe' } }] }, 'a.ts', 'a();', ['a']],
+])('matches %s', async (_, match, file, source, expected) => {
+  await write({ [file]: source });
+  expect((await lint([pack(match)])).map(finding => finding.match)).toEqual(expected);
+});
+
+it.each([
+  ['SvelteKit', 'src/routes/api/+server.ts'], ['Next app router', 'app/api/route.ts'],
+  ['Next pages router', 'pages/api/a.ts'], ['Astro', 'src/pages/api/a.astro'],
+])('finds %s route files', async (_, file) => {
+  await write({ [file]: '', 'src/lib/api/a.ts': '' });
+  expect((await lint([pack({ routeFile: 'api' })])).map(finding => finding.file)).toEqual([file]);
+});
+
+it('skips test files unless they are included', async () => {
+  await write({ 'a.test.ts': 'a();', '__tests__/b.ts': 'a();' });
+  expect(await lint([pack({ call: 'a' })])).toEqual([]);
+  expect(await lint([pack({ call: 'a' })], true)).toHaveLength(2);
+});
+
+it('writes the same output for the same files', async () => {
+  await write({ 'b.ts': 'a();', 'a.ts': "const s = 'x';\n  a();" });
+  const findings = await lint([pack({ call: 'a' })]);
+  expect(formatJson(findings)).toMatchSnapshot();
+  expect(formatText(findings)).toBe('a.ts\n  2:3  demo/rule  Use the package.\nb.ts\n  1:1  demo/rule  Use the package.\n2 findings\n');
+});
+
+it('keeps a fingerprint when a line is inserted above', async () => {
+  await write({ 'a.ts': 'a();' });
+  const [before] = await lint([pack({ call: 'a' })]);
+  await write({ 'a.ts': '\na();' });
+  const [after] = await lint([pack({ call: 'a' })]);
+  expect([before.line, after.line]).toEqual([1, 2]);
+  expect(after.fingerprint).toBe(before.fingerprint);
+});
+
+it('runs check with a pack facet', async () => {
+  await write({ 'a.ts': 'class="p-4"' });
+  const [finding] = await lint([{ id: 'demo', engine: '^0.1', facets: { classes: file => [{ value: 'p-4', index: file.source.indexOf('p-4') }] },
+    rules: [{ id: 'demo/check', message: 'm', check: (file, ctx) => file.facet('classes').forEach(({ value, index }) => ctx.report({ match: value, index, suggestion: 'p-2' })) }] }]);
+  expect(finding).toMatchObject({ match: 'p-4', column: 8, suggestion: 'p-2' });
+});
+
+it.each([['>=0.3', '^0.3.1', 1], ['^0.3', '^0.4.0', 0], ['>=1', '~0.9.0', 0], ['>=1', 'workspace:*', 1]])(
+  'applies %s to a declared %s', async (range, declared, count) => {
+    await write({ 'package.json': JSON.stringify({ dependencies: { authfn: declared } }), 'a.ts': 'a();' });
+    expect(await lint([pack({ call: 'a' }, { appliesWhen: { package: 'authfn', range } })])).toHaveLength(count);
+  });
+
+it('refuses a pack for another engine, and an invalid rule', async () => {
+  await expect(lint([{ ...pack({ call: 'a' }), engine: '^0.2' }])).rejects.toThrow('Pack demo needs lint engine ^0.2');
+  await expect(lint([pack({ stringLiteral: '(' })])).rejects.toThrow('Rule demo/rule is invalid');
+});
+
+it('has one dependency', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+  expect(Object.keys(manifest.dependencies)).toEqual(['@superfunctions/project']);
+});
+
+it('lints 10,000 files in under 10 seconds', async () => {
+  const source = "import { createHmac } from 'node:crypto';\nexport const sign = (key, body) => createHmac('sha256', key).update(body).digest('hex');\n".repeat(5);
+  await write(Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`src/${index % 100}/${index}.ts`, source])));
+  const start = performance.now();
+  expect(await lint([pack({ call: 'createHmac' })])).toHaveLength(50_000);
+  const elapsed = performance.now() - start;
+  console.log(`10,000 files in ${Math.round(elapsed)} ms`);
+  expect(elapsed).toBeLessThan(10_000);
+}, 60_000);
