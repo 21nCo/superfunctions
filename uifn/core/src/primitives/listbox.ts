@@ -1,6 +1,7 @@
 import type { UIFnController } from '../controller';
 import type { UIFnEnvironment } from '../environment';
-import { createUIFnSelectionPrimitiveController, type UIFnSelectionActions, type UIFnSelectionInputs, type UIFnSelectionItemInput, type UIFnSelectionPart, type UIFnSelectionState } from './selection-control';
+import { createUIFnSelectionPrimitiveController } from './selection-typeahead';
+import { type UIFnSelectionActions, type UIFnSelectionInputs, type UIFnSelectionItemInput, type UIFnSelectionPart, type UIFnSelectionState } from './selection-control';
 
 export interface ListboxProps<TItem = UIFnSelectionItemInput> extends UIFnSelectionInputs<TItem> {}
 export interface ListboxParts { root: UIFnSelectionPart; label: UIFnSelectionPart; content: UIFnSelectionPart; item: UIFnSelectionPart; itemIndicator: UIFnSelectionPart; group: UIFnSelectionPart; groupLabel: UIFnSelectionPart; hiddenInput: UIFnSelectionPart }

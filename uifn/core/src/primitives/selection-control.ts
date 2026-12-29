@@ -1,10 +1,7 @@
 import {
-  advanceTypeahead,
   createListCollection,
   createLocaleMatcher,
-  findTypeaheadMatch,
   getNextCollectionKey,
-  isUIFnPrintableKey,
   reconcileCollectionKey,
 } from '../algorithms';
 import { createUIFnController, type UIFnController, type UIFnInputModality } from '../controller';
@@ -17,7 +14,7 @@ import {
 } from '../environment';
 import { getUIFnItemTargets, type UIFnItemFocus } from '../internal/runtime/focus';
 import { createStateChannel } from '../internal/runtime/state-channel';
-import { EMPTY_UIFN_TYPEAHEAD } from './navigation';
+import type { SelectionTypeaheadFactory } from './selection-typeahead';
 import {
   mergePartProps,
   resolveUIFnNativeOptionKeys,
@@ -316,6 +313,7 @@ function equalKeys(left: readonly string[], right: readonly string[]): boolean {
 function createIds(
   config: UIFnSelectionPrimitiveConfig,
   resolved: ReturnType<typeof createUIFnEnvironment>,
+  currentItems: () => readonly UIFnNormalizedSelectionItem[],
 ): UIFnSelectionIds {
   const allocator = createUIFnIdAllocator(resolved, config.primitive);
   const token = resolved.generateId(config.slug);
@@ -325,11 +323,29 @@ function createIds(
   ]));
   const rootId = ids.root ?? allocator.fromToken(`${config.slug}-root`, token, 'root');
   ids.baseId = rootId;
+  const itemToken = (key: string) => normalizeUIFnIdToken(key) || 'item';
+  let indexedItems: readonly UIFnNormalizedSelectionItem[] | undefined;
+  const keysByToken = new Map<string, string | null>();
   return Object.freeze({
     rootId,
     ids: Object.freeze(ids),
     item(part: string, key: string) {
-      return `${rootId}-${part}-${normalizeUIFnIdToken(key) || 'item'}`;
+      const token = itemToken(key);
+      const id = `${rootId}-${part}-${token}`;
+      if (token === key) return id;
+      const items = currentItems();
+      if (indexedItems !== items) {
+        keysByToken.clear();
+        for (const { id: itemKey } of items) {
+          const normalized = itemToken(itemKey);
+          keysByToken.set(normalized, keysByToken.has(normalized) ? null : itemKey);
+        }
+        indexedItems = items;
+      }
+      const indexedKey = keysByToken.get(token);
+      if (indexedKey === undefined || indexedKey === key) return id;
+      // Tokens cannot contain a colon. Appending code points distinguishes every colliding key.
+      return `${id}:${Array.from(key, (character) => character.codePointAt(0)!.toString(16)).join('.')}`;
     },
   });
 }
@@ -354,13 +370,6 @@ function imeKey(event?: UIFnPartEvent): boolean {
   return Boolean(event?.isComposing || event?.keyCode === 229);
 }
 
-// A key pressed with Control, Alt or Meta is a shortcut, not text typed at the list. Firefox on Windows reports AltGr as
-// Control and Alt, and a Control and Alt shortcut as AltGr: a character no shortcut names (ł, not k) is text there.
-function modifiedKey(event?: UIFnPartEvent): boolean {
-  if (event?.altGraph && event.ctrlKey && event.altKey && !event.metaKey && !/^[a-z0-9]$/i.test(event.key ?? '')) return false;
-  return Boolean(event?.ctrlKey || event?.altKey || event?.metaKey);
-}
-
 function eventValue(event?: UIFnPartEvent): string {
   if (typeof event?.value === 'string') return event.value;
   const target = event?.currentTarget as { value?: unknown } | null | undefined;
@@ -380,6 +389,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   config: UIFnSelectionPrimitiveConfig,
   inputs: UIFnSelectionInputs<TItem> & { readonly filter?: UIFnSelectionFilter } = {},
   env: UIFnEnvironment = {},
+  createTypeahead?: SelectionTypeaheadFactory,
 ): UIFnSelectionController<TItem> {
   const { primitive } = config;
   const contentPart = config.contentPart ?? 'content';
@@ -396,9 +406,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     : config.booleanAlias === 'pressed' ? (inputs.defaultPressed ? 'on' : null) : inputs.defaultValue;
   const defaultKeys = normalizeSelectionValue(aliasDefault, mode);
   const runtime = createUIFnEnvironment(env);
-  const ids = createIds(config, runtime);
+  const locale = inputs.locale ?? (env.locale === undefined ? 'en' : runtime.getLocale());
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
+  const ids = createIds(config, runtime, () => items);
   let intrinsicDisabled = inputs.disabled ?? false;
   // Read the caller's filter on each recompute: adapters pass a live inputs proxy, and update() can replace it.
   let filterOverride: { readonly filter: UIFnSelectionFilter | undefined } | null = null;
@@ -468,7 +479,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   const initialInputValue = inputControlled ? inputs.inputValue! : inputs.defaultInputValue ?? '';
   // An editable primitive starts on an option its initial query shows, so the highlight never names a hidden row.
   const initiallyShown = listOptions && initialInputValue
-    ? new Set(visibleKeys(items, initialInputValue, currentFilter(), inputs.locale ?? 'en'))
+    ? new Set(visibleKeys(items, initialInputValue, currentFilter(), locale))
     : null;
   // The items to move among: those in `shown`, or all of them.
   const collection = (shown: ReadonlySet<string> | null, isDisabled?: (key: string) => boolean) => createListCollection({
@@ -506,7 +517,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     form: inputs.form,
     orientation: inputs.orientation ?? 'vertical',
     direction: inputs.direction ?? 'ltr',
-    locale: inputs.locale ?? 'en',
+    locale,
     validityMessage: inputs.validityMessage ?? 'A value is required.',
     announcement: null,
     ids: ids.ids,
@@ -746,7 +757,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (sync) clearOpenRequest();
     const state = getState();
     if (state.open === next) return;
-    if (!next) typeahead = EMPTY_UIFN_TYPEAHEAD;
+    if (!next) typeahead?.reset();
     if (openControlled && !sync) {
       if (requestedOpen === next) return;
       clearOpenRequest();
@@ -796,62 +807,25 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
 
   const visibleCollection = (isDisabled?: (key: string) => boolean) => collection(new Set(getState().visibleItems), isDisabled);
 
-  // What was typed at a list without a text field. Choosing, closing or moving with another key starts it afresh.
-  let typeahead = EMPTY_UIFN_TYPEAHEAD;
-  // The arguments of a search. It leaves `loop` out, which limits the arrow keys only: typing always searches the whole
-  // list, as a native select does.
-  const searchOptions = () => ({ collection: visibleCollection(), locale: getState().locale, now: runtime.now() });
-  // The item that typing this character moves to, or null when no enabled item starts with what was typed.
-  const typeaheadMatch = (key: string, currentKey: string | null): string | null => {
-    const options = searchOptions();
-    const lower = key.toLocaleLowerCase(options.locale);
-    // Some letters (İ) become two characters in lower case; those stay as typed, so a repeat is still seen as one.
-    const typed = Array.from(lower).length === 1 ? lower : key;
-    const next = advanceTypeahead(typeahead, typed, options);
-    // The same character typed again after the timeout still cycles; what follows it starts from that one character.
-    const repeated = next.query === typed && typeahead.query !== ''
-      && Array.from(typeahead.query).every((character) => character === typed);
-    typeahead = next;
-    const query = repeated ? typed + typed : next.query;
-    // With no current item, a search that finds nothing is told apart from one the current item already matches.
-    if (findTypeaheadMatch({ ...options, query, currentKey: null }) === null) return null;
-    return findTypeaheadMatch({ ...options, query, currentKey });
-  };
-  // Space chooses the item, unless it continues a search under way that an item matches ("new y" for New York).
-  const continuesSearch = (): boolean => {
-    if (typeahead.query === '') return false;
-    const options = searchOptions();
-    const { query } = advanceTypeahead(typeahead, ' ', options);
-    return query !== ' ' && findTypeaheadMatch({ ...options, query, currentKey: null }) !== null;
-  };
-  const typesAhead = (key: string): boolean => Boolean(config.typeahead) && !getState().disabled
-    && (key === ' ' ? continuesSearch() : isUIFnPrintableKey(key));
-  const moveByTyping = (key: string, currentKey: string | null): string | null => {
-    const match = typeaheadMatch(key, currentKey);
-    if (match === null) return currentKey;
-    // Compared with the highlight, not with the current item: a click or an arrow key can leave it on another item than
-    // the one that has focus and receives the key.
-    if (match !== getQueuedState().highlightedItem) patch({ focusedItem: match, highlightedItem: match });
-    return match;
-  };
   // A subscriber can disable or destroy the list, or disable or remove the item, as the item is highlighted. Focus then
   // stays where it is.
   const reached = (key: string): boolean => {
     const state = getQueuedState();
     return !torndown && !state.disabled && state.highlightedItem === key;
   };
-  // A keydown on the trigger or an item that searches the list. Handling it cancels it, so page shortcuts bound to the
-  // same character do not run as well. Typed at an item (named by its part), focus moves to the match at once, so the
-  // next key reaches it.
-  const typeaheadEvent = (event: UIFnPartEvent | undefined, currentKey: string | null, itemPart?: string): boolean => {
-    const key = event?.key ?? '';
-    if (!typesAhead(key)) return false;
-    if (imeKey(event) || modifiedKey(event)) return true;
-    event?.preventDefault?.();
-    const next = moveByTyping(key, currentKey);
-    if (itemPart && next && next !== currentKey && reached(next)) getUIFnItemTargets(event).focus(ids.item(itemPart, next), next);
-    return true;
-  };
+  const typeahead = createTypeahead?.({
+    // Typing searches the whole list, even when the arrow keys cannot wrap.
+    searchOptions: () => ({ collection: visibleCollection(), locale: getState().locale, now: runtime.now() }),
+    isDisabled: () => getState().disabled,
+    imeKey,
+    applyMatch(key) {
+      // Focus can be on another item than the highlight when it receives the key.
+      if (key !== getQueuedState().highlightedItem) patch({ focusedItem: key, highlightedItem: key });
+    },
+    focusMatch(event, part, key) {
+      if (reached(key)) getUIFnItemTargets(event).focus(ids.item(part, key), key);
+    },
+  });
 
   // Checkbox and RadioGroup keep a native input in their label: a click on the label text, the box, Space and a form
   // reset all go through the controller, and each change is reported once.
@@ -866,7 +840,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       collection: visibleCollection(isDisabled), key, currentKey, orientation, direction: getState().direction, loop: inputs.loop ?? true,
     });
     if (next !== currentKey) {
-      typeahead = EMPTY_UIFN_TYPEAHEAD;
+      typeahead?.reset();
       patch({ focusedItem: next, highlightedItem: next });
     }
     return next;
@@ -884,6 +858,23 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   const activate = (key: string, modality: UIFnInputModality) => {
     actions[activation](key, modality);
     if (config.closeOnSelect && mode === 'single') actions.setOpen(false);
+  };
+
+  const handleKeyDown = (key: string, currentKey = getState().focusedItem, event?: UIFnPartEvent) => {
+    const state = getState();
+    if (state.composing) return currentKey ?? null;
+    const typed = typeahead?.handleKeyDown(key, currentKey ?? null, event);
+    if (typed !== undefined) return typed;
+    if (key === 'Enter' || key === ' ') {
+      typeahead?.reset();
+      if (currentKey) activate(currentKey, 'keyboard');
+      return currentKey ?? null;
+    }
+    if (key === 'Escape') {
+      setOpen(false);
+      return currentKey ?? null;
+    }
+    return moveHighlight(key, currentKey ?? null, state.orientation);
   };
 
   const actions: UIFnSelectionActions<TItem> = {
@@ -929,23 +920,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     highlightItem(key) {
       this.focusItem(key);
     },
-    handleKeyDown(key, currentKey = getState().focusedItem) {
-      const state = getState();
-      if (state.composing) return currentKey ?? null;
-      if (typesAhead(key)) return moveByTyping(key, currentKey ?? null);
-      if (key === 'Enter' || key === ' ') {
-        typeahead = EMPTY_UIFN_TYPEAHEAD;
-        if (currentKey) {
-          activate(currentKey, 'keyboard');
-        }
-        return currentKey ?? null;
-      }
-      if (key === 'Escape') {
-        setOpen(false);
-        return currentKey ?? null;
-      }
-      return moveHighlight(key, currentKey ?? null, state.orientation);
-    },
+    handleKeyDown,
     setItems(nextItems) {
       replaceItems(nextItems);
     },
@@ -1283,9 +1258,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       },
       on: {
         click: () => actions.setOpen(!getState().open),
+        blur: typeahead?.clearAlt,
         keydown: (event) => {
           const key = event?.key ?? '';
           const current = getState();
+          if (typeahead?.handleEvent(event, current.highlightedItem)) return;
           if (key === 'Escape') {
             if (current.open) {
               event?.preventDefault?.();
@@ -1303,10 +1280,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
             actions.handleKeyDown(key, current.highlightedItem);
             return;
           }
-          if (typeaheadEvent(event, current.highlightedItem)) return;
           if (current.open && (key === 'Enter' || key === ' ')) {
             event?.preventDefault?.();
-            actions.handleKeyDown(key, current.highlightedItem);
+            handleKeyDown(key, current.highlightedItem, event);
           }
         },
       },
@@ -1360,20 +1336,20 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || itemDisabled,
       },
       on: {
-        blur: config.itemRole === 'radio' ? (event) => focusFor(key)?.blurred(event) : undefined,
+        blur: config.itemRole === 'radio' ? (event) => focusFor(key)?.blurred(event) : typeahead?.clearAlt,
         click: (event) => {
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input
           // from toggling a second time after the controller has committed.
           if (primitive === 'Checkbox') event?.preventDefault?.();
           if (!key) return;
-          typeahead = EMPTY_UIFN_TYPEAHEAD;
+          typeahead?.reset();
           activate(key, 'pointer');
         },
         keydown: (event) => {
           // The button's native click would repeat the activation handled here.
           if ((labelledChoice || config.itemRole === 'radio') && (event?.key === ' ' || event?.key === 'Enter')) event.preventDefault?.();
-          if (!typeaheadEvent(event, key, part) && !moveEvent(event, key, part)) actions.handleKeyDown(event?.key ?? '', key);
+          if (!typeahead?.handleEvent(event, key, part) && !moveEvent(event, key, part)) handleKeyDown(event?.key ?? '', key, event);
         },
       },
     };

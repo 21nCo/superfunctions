@@ -1,0 +1,157 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createUIFnSelectionPrimitiveController } from '../index';
+import type { UIFnPartEvent, UIFnPartProps } from '../parts';
+import {
+  createComboboxController,
+  createCommandController,
+  createListboxController,
+  createSelectController,
+} from '../primitives';
+
+function press(part: UIFnPartProps, key: string, event: Partial<UIFnPartEvent> = {}) {
+  const preventDefault = vi.fn();
+  part.on?.keydown?.({ type: 'keydown', key, preventDefault, ...event });
+  return preventDefault;
+}
+
+it('finds items by typing through the public selection controller', () => {
+  let now = 1_000;
+  const controller = createUIFnSelectionPrimitiveController({
+    primitive: 'Listbox',
+    slug: 'listbox',
+    anatomy: ['item'],
+    itemPart: 'item',
+    itemRole: 'option',
+    typeahead: true,
+  }, { items: ['Apple', 'Banana'] }, { scopeId: 'selection', now: () => now });
+  expect(press(controller.parts.item.getProps('Apple'), 'b')).toHaveBeenCalledOnce();
+  expect(controller.state.highlightedItem).toBe('Banana');
+  now += 1_000;
+  expect(controller.actions.handleKeyDown('a')).toBe('Apple');
+  expect(controller.state.highlightedItem).toBe('Apple');
+  controller.destroy();
+});
+
+describe('selection item ids', () => {
+  const idsOf = (keys: readonly string[]) => {
+    const controller = createListboxController({ items: keys }, { scopeId: 'ids' });
+    const ids = keys.map((key) => controller.parts.item.getProps(key).id);
+    controller.destroy();
+    return ids;
+  };
+
+  it.each([
+    ['Cyrillic', ['груша', 'слива']],
+    ['Chinese and Japanese', ['苹果', 'りんご', 'item']],
+    ['case', ['key', 'KEY', 'Key', 'BANANA', 'banana']],
+    ['punctuation', ['a b', 'a-b', 'a/b', 'a_b']],
+  ])('distinguishes keys that collide after normalizing %s', (_name, keys) => {
+    expect(new Set(idsOf(keys)).size).toBe(keys.length);
+  });
+
+  it('preserves the existing ids for unambiguous tokens and canonical keys', () => {
+    const keys = ['apple', 'New York', 'груша', 'KEY'];
+    const ids = idsOf(keys);
+    expect(ids).toEqual(keys.map((key) => idsOf([key])[0]));
+    expect(ids[1]).toMatch(/-item-new-york$/);
+    expect(ids[2]).toMatch(/-item-item$/);
+    expect(idsOf(['key', 'KEY'])[0]).toBe(ids[3]);
+  });
+
+  it('updates the active descendant when another item with the same token joins', () => {
+    const items = ['груша', 'слива'];
+    const select = createSelectController({ items: ['груша'], defaultOpen: true }, { scopeId: 'select' });
+    const combobox = createComboboxController({ items, defaultOpen: true }, { scopeId: 'combobox' });
+    select.actions.setItems(items);
+    for (const [controller, part] of [[select, select.parts.trigger], [combobox, combobox.parts.input]] as const) {
+      controller.actions.highlightItem('слива');
+      const active = part.getProps().aria?.activedescendant;
+      expect(active).toBe(controller.parts.item.getProps('слива').id);
+      expect(active).not.toBe(controller.parts.item.getProps('груша').id);
+      controller.destroy();
+    }
+  });
+});
+
+describe('Control, Alt and punctuation reported as AltGr', () => {
+  const items = [{ id: 'home', textValue: 'Home' }, { id: 'slash', textValue: '/etc' }];
+  const held = { ctrlKey: true, altKey: true, altGraph: true };
+
+  it.each([
+    ['Alt', false],
+    ['AltGraph', true],
+    [null, true],
+  ] as const)('after %s, treats "/" as typed text: %s', (modifier, typed) => {
+    const select = createSelectController({ items }, { scopeId: 'altgr' });
+    const trigger = select.parts.trigger.getProps();
+    if (modifier) press(trigger, modifier, held);
+    expect(press(trigger, '/', held)).toHaveBeenCalledTimes(typed ? 1 : 0);
+    expect(select.state.highlightedItem).toBe(typed ? 'slash' : 'home');
+    expect(select.state.value).toBe('home');
+    select.destroy();
+  });
+
+  it.each(['blur', 'Tab', 'AltGraph'] as const)('forgets a plain Alt press after %s', (boundary) => {
+    const select = createSelectController({ items }, { scopeId: 'altgr' });
+    const trigger = select.parts.trigger.getProps();
+    press(trigger, 'Alt', held);
+    if (boundary === 'blur') trigger.on?.blur?.({ type: 'blur' });
+    else press(trigger, boundary, boundary === 'AltGraph' ? held : {});
+    expect(press(trigger, '/', held)).toHaveBeenCalledOnce();
+    expect(select.state.highlightedItem).toBe('slash');
+    select.destroy();
+  });
+});
+
+describe('selection locale', () => {
+  const items = [{ id: 'ankara', textValue: 'Ankara' }, { id: 'isparta', textValue: 'Isparta' }];
+  const env = { scopeId: 'cities', locale: () => 'tr' };
+
+  it.each([
+    [undefined, 'isparta'],
+    ['en', 'ankara'],
+  ])('uses the environment for typing unless given a component locale (%s)', (locale, highlighted) => {
+    const select = createSelectController({ items, locale }, env);
+    press(select.parts.trigger.getProps(), 'ı');
+    expect(select.state.highlightedItem).toBe(highlighted);
+    select.destroy();
+  });
+
+  it.each([
+    ['Combobox', createComboboxController],
+    ['Command', createCommandController],
+  ] as const)('%s uses the environment for the initial query and subsequent filtering', (_name, create) => {
+    const controller = create({ items, defaultInputValue: 'ı' }, env);
+    expect(controller.state.visibleItems).toEqual(['isparta']);
+    expect(controller.state.highlightedItem).toBe('isparta');
+    controller.actions.setInputValue('a');
+    controller.actions.setInputValue('ı');
+    expect(controller.state.visibleItems).toEqual(['isparta']);
+    controller.destroy();
+  });
+});
+
+it.each([
+  ['Control', { ctrlKey: true }],
+  ['Alt', { altKey: true }],
+  ['Meta', { metaKey: true }],
+  ['no modifier', {}],
+] as const)('Space with %s only continues the Listbox prefix when unmodified', (name, modifier) => {
+  const listbox = createListboxController({
+    multiple: true,
+    defaultValue: ['Apple'],
+    items: ['Apple', 'New York', 'New Jersey'],
+  }, { scopeId: 'cities', now: () => 1_000 });
+  const item = () => listbox.parts.item.getProps(listbox.state.focusedItem ?? undefined);
+  for (const key of 'new') press(item(), key);
+  expect(listbox.state.highlightedItem).toBe('New York');
+  press(item(), ' ', modifier);
+  if (name === 'no modifier') {
+    expect(listbox.state.value).toEqual(['Apple']);
+    press(item(), 'j');
+    expect(listbox.state.highlightedItem).toBe('New Jersey');
+  } else {
+    expect(listbox.state.value).toEqual(['Apple', 'New York']);
+  }
+  listbox.destroy();
+});

@@ -1,6 +1,7 @@
 import type { UIFnController } from '../controller';
 import type { UIFnEnvironment } from '../environment';
-import { createUIFnSelectionPrimitiveController, type UIFnSelectionActions, type UIFnSelectionInputs, type UIFnSelectionItem, type UIFnSelectionPart, type UIFnSelectionState } from './selection-control';
+import { createUIFnSelectionPrimitiveController } from './selection-typeahead';
+import { type UIFnSelectionActions, type UIFnSelectionInputs, type UIFnSelectionItem, type UIFnSelectionPart, type UIFnSelectionState } from './selection-control';
 
 export interface SelectOption extends UIFnSelectionItem<string> { readonly value: string; readonly label: string }
 export interface SelectGroup { readonly label: string; readonly options: readonly SelectOption[] }

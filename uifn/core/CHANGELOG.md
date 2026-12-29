@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.49
+
+- Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
+- Honor the environment locale for selection typeahead and filtering when the component has no locale.
+- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press and let modified Space activate a selection while typeahead is active.
+
 ## 0.0.48
 
 - Listbox: the arrow keys, Home and End move focus with the highlight, so the keyboard reaches every item and the item scrolls into view. CheckboxGroup, SegmentGroup and ToggleGroup do the same.

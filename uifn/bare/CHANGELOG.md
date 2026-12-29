@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.49
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
 ## 0.0.48
 
 - Align the front door with the arrow-key focus fixes in @uifn/core.
