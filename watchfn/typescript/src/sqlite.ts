@@ -6,3 +6,4 @@ export {
   type SqliteStorage,
   type SqliteStorageOptions,
 } from "./storage/sqlite.js";
+export { getSchema } from "./storage/sqlite-schema.js";

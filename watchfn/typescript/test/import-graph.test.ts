@@ -60,6 +60,10 @@ describe("package entry points", () => {
     expect(bare.some((specifier) => FRAMEWORKS.test(specifier))).toBe(false);
   });
 
+  it.each(["index.js", "index.cjs"])("keeps the SQLite table out of %s", (entry) => {
+    for (const file of closure(entry).files) expect(readFileSync(path.join(dist, file), "utf8"), file).not.toContain("watchfn_events");
+  });
+
   it("ships no source-checkout fallbacks", () => {
     const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8"));
     const targets = JSON.stringify(manifest.exports);

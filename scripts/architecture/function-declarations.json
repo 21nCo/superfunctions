@@ -89,8 +89,7 @@
     "superconsole": { "outside": "A private app, not a library." },
     "uifn": { "outside": "No server and no tables: UI components." },
     "watchfn": {
-      "schema": { "module": "@watchfn/core/sqlite", "export": "getSchema" },
-      "exception": { "issue": "WATCH-49", "missing": "the SQLite storage owns a table without a getSchema()" }
+      "schema": { "module": "@watchfn/core/sqlite", "export": "getSchema" }
     }
   },
   "initFunctions": {
