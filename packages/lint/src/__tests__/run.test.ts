@@ -160,7 +160,8 @@ it('keeps SQL offsets through a blanked comment', async () => {
 });
 
 it.each([['>=0.3', '^0.3.1', 1], ['^0.3', '^0.4.0', 0], ['>=1', '~0.9.0', 0], ['>=1', 'workspace:*', 1],
-  ['>=0.3', 'workspace:^0.2.0', 0], ['^1', '^2 || ^1', 1], ['>=1', '<1.0.0', 0], ['>=1.2', '1.2 - 2', 1]])(
+  ['>=0.3', 'workspace:^0.2.0', 0], ['^1', '^2 || ^1', 1], ['>=1', '<1.0.0', 0], ['>=1.2', '1.2 - 2', 1],
+  ['1||2 - 3', '1.5.0', 1], ['1||2 - 3', '3.0.0', 1], ['1||2 - 3', '4.0.0', 0]])(
   'applies %s to a declared %s', async (range, declared, count) => {
     await write({ 'package.json': JSON.stringify({ dependencies: { authfn: declared } }), 'a.ts': 'a();' });
     expect(await lint([pack({ call: 'a' }, { appliesWhen: { package: 'authfn', range } })])).toHaveLength(count);
@@ -169,7 +170,9 @@ it.each([['>=0.3', '^0.3.1', 1], ['^0.3', '^0.4.0', 0], ['>=1', '~0.9.0', 0], ['
 it('refuses a pack for another engine, and an invalid rule', async () => {
   await expect(lint([{ ...pack({ call: 'a' }), engine: '^0.2' }])).rejects.toThrow('Pack demo needs lint engine ^0.2');
   await expect(lint([pack({ stringLiteral: '(' })])).rejects.toThrow('Rule demo/rule is invalid');
-  await expect(lint([pack({ call: 'a' }, { appliesWhen: { package: 'authfn', range: '>=1 broken' } })])).rejects.toThrow('Rule demo/rule is invalid');
+  for (const range of ['>=1 broken', '<5 1 - 2']) {
+    await expect(lint([pack({ call: 'a' }, { appliesWhen: { package: 'authfn', range } })])).rejects.toThrow('Rule demo/rule is invalid');
+  }
 });
 
 it('has one dependency', async () => {
@@ -177,12 +180,42 @@ it('has one dependency', async () => {
   expect(Object.keys(manifest.dependencies)).toEqual(['@superfunctions/project']);
 });
 
-it('lints 10,000 files in under 10 seconds', async () => {
+it('lints 10,000 files in a small multiple of reading and parsing them', async () => {
   const source = "import { createHmac } from 'node:crypto';\nexport const sign = (key, body) => createHmac('sha256', key).update(body).digest('hex');\n".repeat(5);
   await write(Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`src/${index % 100}/${index}.ts`, source])));
-  const start = performance.now();
-  expect(await lint([pack({ call: 'createHmac' })])).toHaveLength(50_000);
-  const elapsed = performance.now() - start;
-  console.log(`10,000 files in ${Math.round(elapsed)} ms`);
-  expect(elapsed).toBeLessThan(10_000);
-}, 60_000);
+  const loaded = await loadSource();
+  if (loaded.status !== 'loaded') throw new Error('typescript is a dev dependency');
+  const { findCalls, findImports, parseSourceFile } = loaded.source;
+  const project = await loadProject({ cwd });
+  const time = async (work: () => Promise<unknown>) => {
+    const start = performance.now();
+    await work();
+    return performance.now() - start;
+  };
+  // The least the engine has to do for these files, on this machine, right now.
+  const reference = () => time(async () => {
+    for (const file of await project.walkFiles({ patterns: ['**/*.ts'] })) {
+      const parsed = parseSourceFile('script.ts', await readFile(file, 'utf8'));
+      findCalls(parsed);
+      findImports(parsed);
+    }
+  });
+  const before = await reference();
+  const elapsed = await time(async () => expect(await runLint({ project, packs: [pack({ call: 'createHmac' })] })).toHaveLength(50_000));
+  const after = await reference();
+  const ratio = elapsed / Math.min(before, after);
+  console.log(`10,000 files in ${Math.round(elapsed)} ms, ${ratio.toFixed(2)} times the reference of ${Math.round(before)} and ${Math.round(after)} ms`);
+  expect(ratio).toBeLessThan(5);
+}, 120_000);
+
+it('skips test folders beside a manifest, but not a route named tests', async () => {
+  await write({ 'package.json': '{"workspaces":["packages/*"]}', 'packages/one/package.json': '{"name":"one"}',
+    'test/setup.ts': 'a();', 'packages/one/tests/helper.ts': 'a();', 'app/tests/page.ts': 'a();' });
+  expect((await lint([pack({ call: 'a' })])).map(({ file }) => file)).toEqual(['app/tests/page.ts']);
+  expect(await lint([pack({ call: 'a' })], true)).toHaveLength(3);
+});
+
+it('does not count methods or async arrows as calls without TypeScript', () => {
+  const calls = readSource('a.tsx', 'export default { fetch(request): Response { return handle(request); } }; class A extends mixin(B) { async fetch() {} get fetch(): X {} } const run = async (value) => value;').facet('calls');
+  expect(calls.map(({ value }) => value)).toEqual(['handle', 'mixin']);
+});

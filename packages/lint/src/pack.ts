@@ -38,10 +38,12 @@ const UNBOUNDED = [Infinity, 0, 0];
 const compare = (left: number[], right: number[]) => left.map((part, index) => part - right[index]).find(Boolean) ?? 0;
 
 function bounds(range: string) {
-  return range.replace(/(\S+)\s+-\s+(\S+)/g, '>=$1 <=$2').split('||').map(set => {
+  return range.split('||').map(set => {
+    const words = set.trim().split(/\s+/);
+    if (words[1] === '-') words.splice(0, 3, `>=${words[0]}`, `<=${words[2]}`);
     let min = ZERO;
     let max = UNBOUNDED;
-    for (const text of set.trim().replace(/([<>=~^])\s+/g, '$1').split(/\s+/)) {
+    for (const text of words.join(' ').replace(/([<>=~^]) /g, '$1').split(' ')) {
       const [, operator = '=', ...parts] = COMPARATOR.exec(text) ?? [];
       if (parts.length === 0) throw new Error(`Unsupported version range ${range}`);
       const given = parts.map(Number).findIndex(part => !(part >= 0));

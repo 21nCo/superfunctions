@@ -26,7 +26,8 @@ const SQL_STATEMENT = /^\s*(?:select|insert|update|delete|create|alter|drop|trun
 const TOKEN = /\.{3}|\?\.|#?[\w$\u0080-\uffff]+|\S/g;
 const NAME = /^#?[\w$\u0080-\uffff]/;
 const NOT_CALLED = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return', 'typeof', 'await',
-  'void', 'delete', 'throw', 'yield', 'case', 'in', 'of', 'new', 'import', 'super']);
+  'void', 'delete', 'throw', 'yield', 'case', 'in', 'of', 'new', 'import', 'super', 'async']);
+const BEFORE_METHOD = new Set('{ } ; , async get static public private protected abstract override'.split(' '));
 // SvelteKit, then the Next app and pages routers with Astro.
 const ROUTE_FILE = new RegExp([
   String.raw`(?:^|/)src/routes/(?:.*/)?\+(?:server|(?:page|layout)(?:@[^.]*)?(?:\.server)?)\.(?:[jt]s|svelte)$`,
@@ -49,7 +50,7 @@ export function locate(source: string, index: number, offset: number, value: str
   return source.startsWith(value, index + offset) ? index + offset : index;
 }
 
-/** Reads imports and calls from tokens. A declaration that looks like a call counts as one. */
+/** Reads imports and calls from tokens. JSX text that looks like a call counts as one. */
 function readTokens({ code, strings }: Lexed): References {
   const tokens = [...code.matchAll(TOKEN)].map(({ 0: text, index }) => ({ text, index }));
   const at = (index: number) => tokens[index]?.text ?? '';
@@ -65,6 +66,14 @@ function readTokens({ code, strings }: Lexed): References {
     }
     return close;
   }
+
+  /** The token after each closing parenthesis, by its opening one. */
+  const after = new Map<number, string>();
+  const opened: number[] = [];
+  tokens.forEach(({ text }, index) => {
+    if (text === '(') opened.push(index);
+    else if (text === ')') after.set(opened.pop() ?? -1, at(index + 1));
+  });
 
   tokens.forEach((token, open) => {
     const literal = literals.get(token.index);
@@ -92,6 +101,9 @@ function readTokens({ code, strings }: Lexed): References {
     }
     if (path.length === 0 || (path.length === 1 && NOT_CALLED.has(path[0])) ||
       at(index - 1) === 'function' || at(index - 1) === 'new') return;
+    // A method declaration has a body or a return type.
+    if (path.length === 1 && (after.get(open) === '{' ? at(index - 1) !== 'extends' :
+      after.get(open) === ':' && BEFORE_METHOD.has(at(index - 1)))) return;
     calls.push({ value: path.join('.'), index: tokens[last].index, argument: tokens[open + 1]?.index ?? -1 });
   });
   return { imports, calls };
