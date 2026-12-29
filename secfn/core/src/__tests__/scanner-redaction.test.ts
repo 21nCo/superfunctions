@@ -237,6 +237,77 @@ it.each([
   expect(neighboringFinding?.context).toBe("[redacted]\n[redacted]\n[redacted]");
 });
 
+const header = (label: string) => `-----BEGIN ${label}-----`;
+const footer = (label: string) => `-----END ${label}-----`;
+const redactedLines = (count: number) => Array<string>(count).fill("[redacted]");
+
+it.each([
+  { order: "long then standard", labels: [longPrivateKeyLabel, "RSA PRIVATE KEY"] },
+  { order: "standard then long", labels: ["RSA PRIVATE KEY", longPrivateKeyLabel] },
+  { order: "RSA then EC", labels: ["RSA PRIVATE KEY", "EC PRIVATE KEY"] },
+  { order: "EC then RSA", labels: ["EC PRIVATE KEY", "RSA PRIVATE KEY"] },
+  { order: "three standard", labels: ["RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY"] },
+  { order: "three with a long one", labels: ["RSA PRIVATE KEY", longPrivateKeyLabel, "EC PRIVATE KEY"] },
+])("masks each crossing block through its own footer ($order)", ({ labels }) => {
+  const blocks = [
+    ...labels.flatMap((label) => [header(label), "test-key-body"]),
+    ...labels.flatMap((label) => ["test-key-body", footer(label)]),
+  ];
+  expect(redactPrivateKeyBlocks([...blocks, "safe-after-keys"].join("\n"))).toBe(
+    [...redactedLines(blocks.length), "safe-after-keys"].join("\n"),
+  );
+
+  const content = [...blocks, `token=${accepted}`, "safe-after-keys"].join("\n");
+  const findings = createSecurityScanner().scanContent(content, target);
+  const neighboringFinding = findings.find((finding) => finding.ruleId === "secret.generic_api_key");
+  expect(neighboringFinding?.context).toBe([...redactedLines(3), "safe-after-keys"].join("\n"));
+});
+
+describe.each([
+  { name: "standard", label: "RSA PRIVATE KEY" },
+  { name: "long", label: longPrivateKeyLabel },
+])("private-key pairing with a $name label", ({ label }) => {
+  it.each([
+    { footers: 1, tail: "[redacted]" },
+    { footers: 2, tail: "safe-after-keys" },
+  ])("masks two headers with the same label and $footers footer(s)", ({ footers, tail }) => {
+    const blocks = [header(label), "test-outer-body", header(label), "test-inner-body"];
+    for (let count = 0; count < footers; count += 1) blocks.push("test-key-body", footer(label));
+    expect(redactPrivateKeyBlocks([...blocks, "safe-after-keys"].join("\n"))).toBe(
+      [...redactedLines(blocks.length), tail].join("\n"),
+    );
+  });
+
+  it.each([
+    { ending: "another last word", footerLabel: label.replace(/PRIVATE KEY$/, "B PRIVATE KEY") },
+    { ending: "a block suffix", footerLabel: `${label} BLOCK` },
+  ])("masks to the end when the footer label has $ending", ({ footerLabel }) => {
+    const input = [header(label), "test-key-body", footer(footerLabel), "test-key-body"].join("\n");
+    expect(redactPrivateKeyBlocks(input)).toBe(redactedLines(4).join("\n"));
+  });
+
+  it("does not close a block with a footer before its header", () => {
+    const before = [footer(label), "safe-before-key"];
+    const input = [...before, header(label), "test-key-body"].join("\n");
+    expect(redactPrivateKeyBlocks(input)).toBe([...before, ...redactedLines(2)].join("\n"));
+    expect(redactPrivateKeyBlocks(`${input}\n${footer(label)}\nsafe-after-key`)).toBe(
+      [...before, ...redactedLines(3), "safe-after-key"].join("\n"),
+    );
+  });
+});
+
+it.each([
+  { labels: "one label", labelAt: () => "RSA PRIVATE KEY" },
+  { labels: "alternating labels", labelAt: (index: number) => (index % 2 ? "RSA PRIVATE KEY" : longPrivateKeyLabel) },
+  { labels: "distinct labels", labelAt: (index: number) => `EXAMPLE ${index} PRIVATE KEY` },
+])("masks 1 MiB of headers without footers ($labels)", ({ labelAt }) => {
+  const lines: string[] = [];
+  for (let size = 0; size < 1024 * 1024; size += lines[lines.length - 1].length + 1) {
+    lines.push(header(labelAt(lines.length)));
+  }
+  expect(redactPrivateKeyBlocks(lines.join("\n")) === redactedLines(lines.length).join("\n")).toBe(true);
+});
+
 describe("directory scanning", () => {
   it("includes dotfiles and dot folders but keeps default exclusions", async () => {
     const root = await mkdtemp(join(tmpdir(), "secfn-scanner-redaction-"));

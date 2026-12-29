@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { buildAutomaton, occurrencesOf, spansOf } from "../redaction/matcher.js";
 import { MAX_REGISTRY_CHARS } from "../redaction/registry.js";
 import { mergeSpans, type Span } from "../redaction/render.js";
-import { privateKeyFindings } from "../redaction/rules/private-keys.js";
 import { Work } from "../redaction/work.js";
 import type { SecurityRuleMatch } from "../types.js";
 
@@ -56,39 +55,47 @@ export function contextForLine(content: string, line: number, span = 2): string 
 
 const REDACTED = "[redacted]";
 export const MIN_CAPTURE_LENGTH = 8;
-const LONG_PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]{65,}PRIVATE KEY(?: BLOCK)?-----/;
 
+// The five dashes that open and close every armor line.
+const DASHES = 5;
+
+/**
+ * Every private-key block, headers included. Each header is paired with the
+ * footer of its own label, inner headers first, so blocks that nest or cross
+ * are each masked through their own footers. A header without a footer masks
+ * to the end of the content, unless it lies inside a closed block: the text
+ * after that block stays readable.
+ */
 function privateKeySpans(content: string): Span[] {
-  if (!LONG_PRIVATE_KEY_HEADER.test(content)) {
-    return privateKeyFindings(content, new Work(Infinity)).map(({ span }) => span);
+  // The lookahead lets a footer and the next header share their dashes.
+  const armor = /-----(BEGIN|END) ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)(?=-----)/g;
+  const open = new Map<string, number[]>();
+  const pairs: Span[] = [];
+  let headerEnd = 0;
+  for (const marker of content.matchAll(armor)) {
+    const [text, kind, label] = marker;
+    const end = marker.index + text.length + DASHES;
+    const starts = open.get(label);
+    if (kind === "BEGIN") {
+      if (starts) starts.push(marker.index);
+      else open.set(label, [marker.index]);
+      headerEnd = end;
+    } else if (starts?.length && marker.index >= headerEnd) {
+      // A footer that shares the dashes of the header before it closes nothing.
+      pairs.push([starts.pop()!, end]);
+    }
   }
 
-  // The shared rule caps label prefixes at 64 characters. When a longer label
-  // occurs, read both lengths in order so an open block owns its entire body.
-  const armor = /-----(BEGIN|END) ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----/g;
-  const spans: Span[] = [];
-  let start = 0;
-  let label: string | undefined;
-  let depth = 0;
-  for (let marker = armor.exec(content); marker !== null; marker = armor.exec(content)) {
-    const [, kind, markerLabel] = marker;
-    if (label === undefined && kind === "BEGIN") {
-      start = marker.index;
-      label = markerLabel;
-      depth = 1;
-      continue;
-    }
-    if (markerLabel === label) {
-      depth += kind === "BEGIN" ? 1 : -1;
-      if (depth !== 0) continue;
-      spans.push([start, armor.lastIndex]);
-      label = undefined;
-    }
-    // A closing footer or ignored marker can share its dashes with the next header.
-    armor.lastIndex -= 5;
+  const closed = mergeSpans(pairs);
+  const unpaired = [...open.values()].flat().sort((a, b) => a - b);
+  let next = 0;
+  for (const start of unpaired) {
+    // A header that shares the closing dashes of a block lies after it.
+    while (next < closed.length && closed[next][1] - DASHES <= start) next += 1;
+    if (next < closed.length && closed[next][0] < start) continue;
+    return [...closed, [start, content.length]];
   }
-  if (label !== undefined) spans.push([start, content.length]);
-  return spans;
+  return closed;
 }
 
 // Replace each span with a redaction that keeps its line count, so line
