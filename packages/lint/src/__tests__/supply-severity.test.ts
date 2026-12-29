@@ -2,8 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject, type LintConfig } from '@superfunctions/project';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { formatJson, formatText, LintConfigurationError, runLint, type Pack } from '../index.js';
+import { createPolicy } from '../severity.js';
 
 let cwd: string;
 beforeEach(async () => { cwd = await mkdtemp(join(tmpdir(), 'sfs-supply-')); });
@@ -269,6 +270,25 @@ it('keeps independent workspace adoption outside the parent adoption paths', asy
     'apps/api/src/index.ts': 'oldCall();',
   });
   expect(await lint(pack('mcpfn'))).toContainEqual(expect.objectContaining({ file: 'apps/api/src/index.ts', severity: 'error' }));
+});
+
+it('keeps parent paths out of policy walks and accepts in-project brace patterns', async () => {
+  const rule = 'db/old-call';
+  const safePattern = '{src,lib}/**';
+  await write({
+    'superfunctions.config.json': {
+      lint: { allow: { [rule]: ['../**', '{src,..}/**', '{src,.}{,.}/**', safePattern] } },
+    },
+  });
+  const project = await loadProject({ cwd });
+  const file = join(project.cwd, 'src/index.ts');
+  const walkFiles = vi.fn(async () => [file]);
+  const policy = createPolicy({ ...project, walkFiles }, '2026-12-30');
+
+  expect(await policy.forFile(file)(rule, 'db')).toBe('off');
+  expect(walkFiles).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    patterns: [join(project.cwd, safePattern)],
+  }));
 });
 
 it('applies rule overrides to stale exceptions and invalid directives', async () => {
