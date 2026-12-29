@@ -1,7 +1,9 @@
 import {
   createAuthFnClient,
+  createAuthFnRegionalClient,
   createBrowserHandoff,
   createMemoryHandoffStore,
+  createRegionalHandoffExchange,
   type AuthFnBrowserHandoffExchange,
   type AuthFnSession,
   type AuthFnSignUpSocialOptions,
@@ -344,6 +346,67 @@ describe('AuthFn sign-up and social store', () => {
     expect(onOnboarding).not.toHaveBeenCalled();
     await store.completeSocialHandoff(addHandoffCode(retry));
     expect(onOnboarding).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a password retry in its region after a cancelled social exchange succeeds', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const clientOptions = { fetch };
+    const resolveBaseUrl = (region: string) => `https://${region}.example.test/auth`;
+    const regionalClient = createAuthFnRegionalClient({ defaultRegionId: 'us', resolveBaseUrl, clientOptions });
+    const socialClient = createAuthFnClient({ ...clientOptions, baseUrl: resolveBaseUrl('eu') });
+    const handoff = createBrowserHandoff({
+      allowedOrigins: [appOrigin],
+      store: createMemoryHandoffStore(),
+      exchange: createRegionalHandoffExchange({ regionalClient, resolveBaseUrl, clientOptions })
+    });
+    const onOnboarding = vi.fn();
+    const onHandoff = vi.fn();
+    const store = createAuthFnSignUpStore(regionalClient, {
+      onOnboarding,
+      social: {
+        providers: ['google'], handoff, returnTo, regionId: 'eu',
+        startSocialSignIn: socialClient.startSocialSignIn, onRedirect: vi.fn(), onHandoff
+      }
+    });
+
+    fetch.mockResolvedValueOnce(socialStartResponse());
+    store.selectProvider('google');
+    await store.startSocialSignIn();
+    const callback = new URL(JSON.parse(String(fetch.mock.lastCall?.[1]?.body)).returnTo);
+    const exchanging = deferred<string>();
+    const exchangeResponse = deferred<Response>();
+    fetch.mockImplementationOnce((url) => {
+      exchanging.resolve(String(url));
+      return exchangeResponse.promise;
+    });
+    const complete = store.completeSocialHandoff(addHandoffCode(callback));
+    const exchangeUrl = await exchanging.promise;
+    await store.cancelSocialHandoff();
+
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, requestId, data: { regionId: 'us', continueLocally: true } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, requestId, data: { session } }));
+    store.selectProvider(null);
+    await store.submitPassword(credentials);
+    const passwordUrl = String(fetch.mock.lastCall?.[0]);
+    exchangeResponse.resolve(Response.json({
+      ok: true, requestId,
+      data: {
+        session: { ...session, id: 'test-social-session', methods: ['oauth-google'] },
+        handoff: {
+          type: 'session-token', token: 'test-session-token', sessionId: 'test-social-session',
+          regionId: 'eu', expiresAt: null
+        }
+      }
+    }));
+    await complete;
+
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, requestId, data: { session } }));
+    await regionalClient.getSession();
+    expect(exchangeUrl).toBe(`${resolveBaseUrl('eu')}/social/handoff/exchange`);
+    expect(passwordUrl).toBe(`${resolveBaseUrl('us')}/sign-up/password`);
+    expect(onOnboarding).toHaveBeenCalledExactlyOnceWith(session);
+    expect(onHandoff).not.toHaveBeenCalled();
+    expect(String(fetch.mock.lastCall?.[0])).toBe(`${resolveBaseUrl('us')}/session`);
   });
 
   it('retires a cancelled fresh return without exchanging its code', async () => {
