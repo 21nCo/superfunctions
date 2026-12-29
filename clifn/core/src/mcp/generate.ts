@@ -216,7 +216,7 @@ interface Presentation {
 /** Turns a tool result into the run's result: its data, printed in text mode, and a note for each image. */
 async function present(tool: McpToolLike, result: unknown, to: Presentation): Promise<RunnerActionResult> {
   if (!isObject(result)) {
-    throw new McpCommandError("CLIFN_MCP_INVALID_RESULT", `${tool.name} returned no result object`);
+    throw new McpCommandError("CLIFN_MCP_INVALID_RESULT", `${terminalSafe(tool.name)} returned no result object`);
   }
   const blocks = Array.isArray(result.content) ? result.content.filter(isObject) : [];
   const text = blocks
@@ -225,7 +225,7 @@ async function present(tool: McpToolLike, result: unknown, to: Presentation): Pr
     .join("\n");
   if (result.isError === true) {
     const message = to.json ? text : printable(text);
-    throw new McpCommandError("CLIFN_MCP_TOOL_ERROR", message.trim() === "" ? `${tool.name} reported an error` : message);
+    throw new McpCommandError("CLIFN_MCP_TOOL_ERROR", message.trim() === "" ? `${terminalSafe(tool.name)} reported an error` : message);
   }
 
   const diagnostics: Diagnostic[] = [];

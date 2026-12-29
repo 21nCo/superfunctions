@@ -633,6 +633,21 @@ describe("commandsFromMcpRegistry: results", () => {
     });
   });
 
+  it.each<[string, McpCallResultLike | undefined, string]>([
+    ["an isError result without text", { isError: true }, "reported an error"],
+    ["no result object", undefined, "returned no result object"],
+  ])("makes control characters in the tool name visible for %s", async (_case, result, message) => {
+    const name = `delete${String.fromCharCode(27)}[31m_item`;
+    const h = harness({
+      tools: [{ ...DELETE, name }],
+      generator: { naming: () => "delete-item" },
+      respond: () => result as McpCallResultLike,
+    });
+    expect(await h.run("delete-item", "--id", "item-1")).toBe(1);
+    expect(h.stderr.join("")).toContain(`delete\\x1b[31m_item ${message}`);
+    expect(h.stderr.join("")).not.toContain(name);
+  });
+
   const withImages = (): McpCallResultLike => ({
     content: [
       { type: "text", text: "Two charts." },

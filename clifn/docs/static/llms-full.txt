@@ -639,6 +639,7 @@ By default image blocks are skipped. The run still succeeds and reports how many
 Set `writeImage` to save them. It receives each image's base64 `data`, its `mimeType` and its `index` among the result's images, with the tool, and returns the path it wrote. Each path is reported as a `CLIFN_MCP_IMAGE_WRITTEN` diagnostic with `path`.
 
 ```ts
+import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 
 const extensions = new Map([["image/png", "png"], ["image/jpeg", "jpg"], ["image/gif", "gif"], ["image/webp", "webp"]]);
@@ -647,7 +648,8 @@ commandsFromMcpRegistry(registry, {
   call,
   writeImage: async ({ data, mimeType, index }, tool) => {
     const extension = extensions.get(mimeType) ?? "bin";
-    const path = `image-${tool.name.replace(/[^A-Za-z0-9_-]/g, "-")}-${index}.${extension}`;
+    const name = tool.name.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 64);
+    const path = `image-${name}-${index}-${randomUUID()}.${extension}`;
     await writeFile(path, Buffer.from(data, "base64"));
     return path;
   },
