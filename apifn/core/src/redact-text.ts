@@ -353,7 +353,8 @@ function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = fa
     const [label, closing, name] = match;
     if (name === undefined) {
       // A name collected from a value counts wherever it stands; a copy inside these sections is text, not a name.
-      if (!pairedClosers || match.index < Math.max(sectionEnd, quotedEnd)) continue;
+      // With full attributes a comment or CDATA section is skipped wherever it opens, also in a processing instruction.
+      if (!pairedClosers || ((!fullAttributes || label === "<?") && match.index < Math.max(sectionEnd, quotedEnd))) continue;
       const closer = label === "<!--" ? "-->" : label === "<?" ? "?>" : "]]>";
       const end = unclosed.has(closer) ? -1 : text.indexOf(closer, tags.lastIndex);
       if (fullAttributes && closer !== "?>") {
@@ -364,17 +365,19 @@ function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = fa
       continue;
     }
     // The tags of a credential element are read in a section too, so their names stay.
-    if (match.index < sectionEnd && !isTextKeyword(name.slice(name.lastIndexOf(":") + 1), names)) continue;
+    const literal = match.index < sectionEnd && !isTextKeyword(name.slice(name.lastIndexOf(":") + 1), names);
+    // The full attributes of a literal opener are still read past: a quoted value holds no tags.
+    if (literal && (closing || !attribute)) continue;
     if (closing && pairedClosers && !open.has(name)) continue;
     const end = match.index! + label.length;
-    yield [name, match.index!, end];
+    if (!literal) yield [name, match.index!, end];
     if (closing) continue;
-    if (pairedClosers) open.add(name);
+    if (pairedClosers && !literal) open.add(name);
     if (attribute) {
       attribute.lastIndex = end;
       for (let part; (part = attribute.exec(text)); ) {
         const start = part.index + part[0].search(/\S/);
-        if (part[0].includes("=")) yield [part[1], start, start + part[1].length];
+        if (!literal && part[0].includes("=")) yield [part[1], start, start + part[1].length];
         tags.lastIndex = attribute.lastIndex;
       }
       continue;

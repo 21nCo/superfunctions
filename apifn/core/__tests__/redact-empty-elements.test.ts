@@ -440,6 +440,19 @@ describe("names inside comments, CDATA sections and processing instructions", ()
     expect(once).toBe(`<password>${REDACTED}</password>${rest}`);
     expect(redactText(once)).toBe(once);
   });
+
+  it.each([
+    ["an attribute name in a comment", "<?note <!-- <password ", '="1"/> --> ?>'],
+    ["an attribute name in a CDATA section", "<?note <![CDATA[<password ", '="1"/>]]> ?>'],
+    ["an element name in a comment", "<?note <!-- <token-", ' b="1"/> --> ?>'],
+    ["an attribute name in a quoted value", '<?note <item a="<password ', `='1'/>"/> ?>`],
+    ["an element name after an end in a comment", "<?note <!-- ?><", ' id="1"> -->'],
+    ["an element name after an end in a quoted value", '<?note <item a="?><', ' >"/>'],
+  ])("masks a repeated attribute value in a processing instruction as %s", (_where, before, after) => {
+    const text = (value: string) => `${xml("password", `a="${value}"`)}${before}${value}${after}`;
+    expect(redactText(text(label))).toBe(text(REDACTED));
+    expect(redactText(text(REDACTED))).toBe(text(REDACTED));
+  });
 });
 
 describe("a masked name that is configured as a credential name", () => {
