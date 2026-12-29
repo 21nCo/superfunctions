@@ -155,6 +155,7 @@ CSS variables:
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
 - `--uifn-shape-control-radius` (shared)
+- `--uifn-typography-size-md` (shared)
 
 ## Package install
 

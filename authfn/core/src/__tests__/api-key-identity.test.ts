@@ -26,7 +26,7 @@ import { createTestServer } from './test-server.js';
 
 const NOW = new Date('2026-12-01T00:00:00.000Z');
 const LEGACY_SECRET = 'ak_test-legacy-secret';
-const NEW_FIELDS = ['displayPrefix', 'enabled', 'externalIdentity'];
+const NEW_FIELDS = ['displayPrefix', 'enabled', 'externalIdentity', 'rateLimit', 'rateLimitWindowSeconds'];
 const EXTERNAL_IDENTITY_INDEX = 'idx_authfn_api_keys_external_identity_created_at';
 
 function createConfig(database: AuthFnRuntimeConfig['database'] = memoryAdapter({ debug: false })): AuthFnRuntimeConfig {
@@ -88,7 +88,7 @@ describe('api key schema v5 migration', () => {
       expect(diffs).toEqual([expect.objectContaining({
         tableName: 'authfn_api_keys',
         action: 'alter',
-        missingColumns: expect.arrayContaining(['display_prefix', 'enabled', 'external_identity']),
+        missingColumns: expect.arrayContaining(['display_prefix', 'enabled', 'external_identity', 'rate_limit', 'rate_limit_window_seconds']),
         columnChanges: []
       })]);
       expect(sqlite.prepare('SELECT version FROM _superfunctions_schema_versions WHERE namespace = ?').pluck().get('authfn')).toBe(5);

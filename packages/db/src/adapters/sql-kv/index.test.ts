@@ -323,6 +323,21 @@ describe.each(['sqlite', 'postgres'] as const)('SQL atomic KV on %s', (dialect) 
       .toEqual(Array.from({ length: instances }, (_, index) => maxRequests - instances + index));
   });
 
+  postgresTest.each(['first-hit', 'epoch'] as const)('never overspends weighted checks across limiters with %s windows', async (fixedWindowAlignment) => {
+    const { createRateLimiter } = await loadRateLimiter();
+    const limiters = stores().map((atomicStore) => createRateLimiter({
+      atomicStore, fixedWindowAlignment, maxRequests: 50, windowMs: 60_000, now: () => 1000,
+    }));
+    const input = { key: `weighted-${fixedWindowAlignment}` };
+    const costs = Array.from({ length: 60 }, (_, index) => (index % 5) + 2);
+    const results = await Promise.all(costs.map((cost, index) => limiters[index % 2].check({ ...input, cost })));
+    const spent = costs.reduce((sum, cost, index) => sum + (results[index].allowed ? cost : 0), 0);
+    expect(spent).toBeGreaterThan(44);
+    expect(spent).toBeLessThanOrEqual(50);
+    // The stored count holds the granted costs and nothing else.
+    expect(await limiters[0].check({ ...input, cost: 51 })).toMatchObject({ allowed: false, remaining: 50 - spent });
+  });
+
   postgresTest('shares an exact quota and keeps an in-flight check in its original epoch', async () => {
     const { createRateLimiter } = await loadRateLimiter();
     const windowMs = 60_000;

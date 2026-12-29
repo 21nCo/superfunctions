@@ -40,7 +40,7 @@ The layout is illustrative: `@authfn/svelte` does not ship `./ui` yet, and the n
     "./ui": { "types": "./dist/ui/index.d.ts", "svelte": "./dist/ui/index.js", "default": "./dist/ui/index.js" }
   },
   "peerDependencies": {
-    "@authfn/client": "0.6.2",
+    "@authfn/client": "0.6.3",
     "svelte": "^5.0.0",
     "@uifn/components-svelte": ">=0.0.33 <0.1.0"
   },

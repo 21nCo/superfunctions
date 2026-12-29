@@ -21,6 +21,18 @@ async function canReach(url) {
   });
 }
 
+/** The kind of server the environment asks for: the dev server or a preview of the built workbench. */
+export function requestedServerMode() {
+  return process.env.UIFN_WORKBENCH_SERVER_MODE === "dev" ? "dev" : "preview";
+}
+
+/** The kind of server that answers, told by the entry its page loads: the source file or the built one. */
+export async function servedMode(baseUrl) {
+  const html = await (await fetch(baseUrl, { signal: AbortSignal.timeout(5_000) })).text();
+  if (/src="[^"]*\/src\/main\.ts/.test(html)) return "dev";
+  return /src="[^"]*\/assets\/index-[^"]*\.js"/.test(html) ? "preview" : "unknown";
+}
+
 export async function ensureWorkbenchServer(framework) {
   const port = frameworkPorts[framework];
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -37,7 +49,7 @@ export async function ensureWorkbenchServer(framework) {
   }
 
   const workspace = `@uifn/example-${framework}-workbench`;
-  const serverMode = process.env.UIFN_WORKBENCH_SERVER_MODE === "dev" ? "dev" : "preview";
+  const serverMode = requestedServerMode();
   const childEnv = {
     ...process.env,
     PATH: `/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:${process.env.PATH ?? ""}`,

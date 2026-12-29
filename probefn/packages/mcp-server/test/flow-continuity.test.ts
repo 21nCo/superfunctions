@@ -72,7 +72,7 @@ it('captures a real standalone trace and rejects a missing low-level trace', asy
       browser: 'chromium', name: 'missing', includeTrace: true, tracePath: null,
       delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
       source: { url: () => f.url, viewportSize: () => ({ width: 100, height: 100 }), screenshot: async () => Buffer.from(''),
-        domSnapshot: async () => ({}), accessibilitySnapshot: async () => ({}), layoutSnapshot: async () => ({}) },
+        domSnapshot: async () => '', accessibilitySnapshot: async () => '', layoutSnapshot: async () => ({}) },
     })).rejects.toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED' });
     await expect(readFile(path.join(f.root, '.artifacts/runs/flow/checkpoints/missing/checkpoint.json'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await createCheckpointFromSession(f.runtime, { sessionId: 'flow', name: 'standalone', includeTrace: true })).ok).toBe(true);

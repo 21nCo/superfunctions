@@ -6,7 +6,9 @@ integrations, memory, mail and more, each a library you run inside your own app 
 how your app initializes each library, generates the migrations and ORM schema files they need (Drizzle, Prisma or
 Kysely), and reports which libraries need migrating.
 
-Super functions is alpha software: APIs and behavior may change without notice.
+Some superfunctions are in early releases. The [list of functions](../../README.md#functions) shows a status for each
+function in it: stable, beta or alpha. All npm packages are still 0.x, so a minor
+release, or any release of a 0.0.x package, can change their API.
 
 ## Install
 

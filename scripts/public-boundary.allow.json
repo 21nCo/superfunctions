@@ -25,10 +25,6 @@
     "extfn": {
       "reason": "Not a package: extfn/runtime is a Vite resolve.alias for @extfn/core's runtime in the extfn examples.",
       "paths": ["extfn/examples"]
-    },
-    "secfn": {
-      "reason": "Published SecFn package on npm; @memoryfn/core has it as an optional peer dependency.",
-      "paths": ["memoryfn/typescript"]
     }
   }
 }

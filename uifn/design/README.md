@@ -37,6 +37,8 @@ The code is a JSX module for the automatic JSX runtime, with a default-exported 
 - Text and props are printed as JavaScript literals, never as markup.
 - Unknown props and slots, values that don't match the component's prop type, missing required props and nodes inside an `img`, `input` or `textarea` are reported. So are parts that need their own prop, such as a tab trigger's `value`, because format v1 has no place for it.
 - Values that make a component throw when it renders are reported too: an empty image cropper `src` or QR code `value` or `label`, a QR code `value` too long for its error correction, a negative pagination `count` or timer time, a slider `step` that isn't positive or a `min` above its `max`, an invalid `locale` (including one with a Unicode extension on a date input or picker), and a non-empty initial value on a file input.
+- A dialog, alert dialog, drawer, popover, floating panel or tour that renders its `content` needs a `title` with text, because it throws when it opens without an accessible name. A missing, empty or blank title is reported at the `title` slot, also when a slot inside `content` is the only one named. A component in the title counts only through the text in its own slots, or the item labels a select draws. Text in a popup that opens outside the title, such as a menu's `content`, and the value of a form field do not count.
+- A date picker's `value` or `defaultValue` in April of the year -271821 or September of the year 275760, the first and last months a JavaScript date can hold, is reported, because the picker cannot draw a full grid for them.
 - A steps `count` above 1,000, a pagination `siblingCount` that would show more than 1,000 entries, and a pagination `count` with more pages than JavaScript can count exactly are reported, because the component would build a list of that length. A large `count` with the default `siblingCount` compiles.
 - A color picker reads only hex colors and `rgb()` with spaces, so a color token in another format, such as `oklch()`, is reported.
 - Leave a select's `native` slot and a QR code's `image` slot empty. Their components draw the options and the code from the props, and nodes there would replace them, so they are reported.
@@ -44,6 +46,21 @@ The code is a JSX module for the automatic JSX runtime, with a default-exported 
 - A structured prop, such as a combobox's `items` or a tour's `steps`, is checked for the fields its component declares. Items, tree nodes and tour steps also need their own non-empty key. An accordion's initial value must name its `items`.
 - A file upload's `accept` list becomes the comma-separated string its component takes. A few props are in the catalog but not in the components, such as a clipboard's `value`, and are reported.
 - `@iterbar/react` 0.6.0 declares Node.js 22.13 or later. On Node.js 20 npm installs it with an engine warning, and refuses it when `engine-strict` is on.
+
+## Compile to Svelte
+
+```ts
+import { compileSvelte } from '@uifn/design';
+
+const result = compileSvelte(parsedJson, canvasMetadata);
+if (result.ok) await writeFile('Design.svelte', result.code);
+```
+
+Pass the same verified canvas metadata as for React. The Svelte compiler uses the same slot and token rules and returns the same result shape. It generates a Svelte 5 component with part imports from `@uifn/components-svelte/<primitive>` and, for documents with alternatives, snippets passed to `Variants` from `@iterbar/svelte`. In the Svelte app, run `npm install @uifn/components-svelte`. If the document has alternatives, also run `npm install @iterbar/svelte`. Set up the app's styles and theme as above. Iterbar can switch variants in a development build, and production renders the explicit default.
+
+The Svelte target reports `sideOffset`, `alignOffset` and `collisionPadding` on popover, tooltip and hover card as unsupported props. Omit them to use the adapter's default positioning.
+
+`@iterbar/svelte` 0.6.0 requires Svelte 5.57.3 or later in the 5.x series and declares Node.js 22.13 or later. On Node.js 20, npm installs it with an engine warning unless `engine-strict` is on.
 
 ## Format v1
 

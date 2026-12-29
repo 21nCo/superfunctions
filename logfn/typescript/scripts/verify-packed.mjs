@@ -7,12 +7,13 @@
 // `--keep` keeps the temp directory.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const repoRoot = path.resolve(packageDir, "../..");
+const tsc = createRequire(path.join(packageDir, "package.json")).resolve("typescript/bin/tsc");
 const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), "logfn-packed-")));
 const keep = process.argv.includes("--keep");
 
@@ -230,7 +231,7 @@ try {
       include: ["src"],
     })
   );
-  run(process.execPath, [path.join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json"], consumer);
+  run(process.execPath, [tsc, "-p", "tsconfig.json"], consumer);
   console.log(`PACKED_CONSUMER_OK ${packed[0].filename} in ${consumer}`);
 } finally {
   if (!keep) rmSync(workdir, { recursive: true, force: true });

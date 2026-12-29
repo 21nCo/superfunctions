@@ -5,17 +5,28 @@ export type IdleCancellableSignal<TValue> = DatafnSignal<TValue> & {
   cancelIdleWait(): void;
   readonly valueDropped?: boolean;
   readonly namespaceChanges?: number;
+  readonly timezoneKey?: string;
 };
 
 /**
  * Whether the signal let go of its value because the client changed its
- * namespace, and has no new one yet. There is nothing to derive from it then.
+ * namespace or the timezone of the query's dates, and has no new one yet.
+ * There is nothing to derive from it then.
  */
-function isValueDropped(signal: DatafnSignal<any>): boolean {
-  return (signal as { valueDropped?: boolean }).valueDropped === true;
+export function isValueDropped(signal: DatafnSignal<any> | null): boolean {
+  return (signal as { valueDropped?: boolean } | null)?.valueDropped === true;
 }
 
-/** Tells whether an app's function changed the namespace while it ran. */
+/**
+ * Names the timezones the dates behind a signal are read in; "" without dates.
+ * Undefined while one is not known. A signal that does not tell, such as one
+ * of a stored value, reads no dates.
+ */
+export function timezoneKeyOf(signal: DatafnSignal<any> | null): string | undefined {
+  return signal && !("timezoneKey" in signal) ? "" : (signal as { timezoneKey?: string } | null)?.timezoneKey;
+}
+
+/** Tells whether an app's function changed the namespace or a timezone while it ran. */
 function namespaceChanges(...signals: readonly DatafnSignal<any>[]): number {
   return signals.reduce((sum, signal) => sum + ((signal as any).namespaceChanges ?? 0), 0);
 }
@@ -85,6 +96,9 @@ export function mapSignal<TSource, TValue>(
     },
     get namespaceChanges(): number {
       return namespaceChanges(source);
+    },
+    get timezoneKey(): string | undefined {
+      return timezoneKeyOf(source);
     },
   };
   return signal;
@@ -219,6 +233,11 @@ export function combineSignals<TValue>(
     },
     get namespaceChanges(): number {
       return namespaceChanges(...sources);
+    },
+    get timezoneKey(): string | undefined {
+      const keys = sources.map(timezoneKeyOf);
+      if (keys.includes(undefined)) return undefined;
+      return keys.some(Boolean) ? JSON.stringify(keys) : "";
     },
   };
   return signal;

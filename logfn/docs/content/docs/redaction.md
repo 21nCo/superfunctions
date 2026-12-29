@@ -78,7 +78,7 @@ binary data, become `"[unserializable]"`. Any other object (class instances,
 string keys and `toJSON` is never called, so a `URL` becomes `{}`. Kinds are found by brand, not `instanceof`, so an error, date or buffer from another realm (a `vm` context, an iframe) is handled like a local one (an error is what `Error.isError` or the brand check accepts, so a `DOMException` stays an error on every engine; a foreign one, whose class sets its own tag, is read as a record).
 Tags are text: strings (also `String` wrappers) are kept, numbers and booleans written as text, and any other tag value becomes `"[unserializable]"` in sanitization and redaction alike: written out as JSON text, an object's keys would no longer be visible to redaction.
 
-Text rules are heuristics with known limits (the same in both runtimes):
+Text rules are heuristics with known limits:
 unquoted names with spaces (`pass word=x`), escaped whitespace before the
 separator (`\"token\"\n:` in serialized JSON), text after a closing bracket
 that ends an unquoted value (`password=abc}TAIL`), a quoted value right after
@@ -86,9 +86,10 @@ an unquoted marker (`password=[redacted]"X"`) and query strings encoded twice
 (`%253Ftoken%253D`) are not redacted. Log credentials as structured context
 under a credential key rather than inside free text.
 
-The rules are shared with the Python package through
+The rules are shared with the Python package `logfn` (0.1.0 and later) through
 `conformance/redaction-vectors.json`; both test suites run every vector, and
 whenever `logfn/python` is present the TypeScript suite checks that its copy
 matches byte for byte. Rules JSON cannot express (dates, plain-data output
 for subclassed or proxied arrays, lists and tuples, own `toJSON` functions)
-are covered by each runtime's own tests.
+are covered by each runtime's own tests. The `trusted` field and
+`trustedAllowlist` exist only in the JavaScript package.

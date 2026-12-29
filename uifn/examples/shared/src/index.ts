@@ -17,3 +17,4 @@ export * from "./catalog-routing.js";
 export * from "./catalog-presentation.js";
 export * from "./catalog-theme.js";
 export * from "./workbench-appearance.js";
+export * from "./workbench-head.js";

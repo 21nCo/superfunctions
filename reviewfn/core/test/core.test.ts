@@ -11,6 +11,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } from "../src/panel/gate-receipt.js";
+import { replayPanelGates } from "../src/panel/gate-replay.js";
 import { runPanelGates } from "../src/panel/gate-runner.js";
 import { completedGateReceipt, gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
@@ -604,6 +605,33 @@ it("runs isolated exit-code gates in policy order against the file artifact stor
     expect(result.findings[0]).toMatchObject({ gateId: "checks", basis: "reproduced", exitCode: 2, severity: "critical" });
     expect(result.evidence).toHaveLength(1);
     expect(result.findings[0].evidenceIds).toEqual([result.evidence[0].id]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("replays stored gate results from the file artifact store until their logs expire", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "reviewfn-gate-replay-"));
+  try {
+    const store = new FileArtifactStore(root);
+    const gate = { id: "checks", argv: ["fixture-checks", "--strict"], format: "exit-code" as const, category: "security", severity: "critical" as const, scope: "all" as const };
+    const context = {
+      gates: [gate], commit: "b".repeat(40), runId: "fixture-run", attemptId: "fixture-attempt",
+      policyDigest: digestJson("fixture replay policy"), receiptBindingKey: generateKeySync("hmac", { length: 256 }),
+    };
+    const { receipts, evidence, findings, outcomes } = await runPanelGates({
+      ...context, root, policy: DEFAULT_POLICY, artifacts: store,
+      execution: {
+        id: "fixture-isolated",
+        run: async () => { throw new Error("legacy run must not be invoked"); },
+        runGate: request => completedGateReceipt(store.put.bind(store), request, 2),
+      },
+    });
+    const stored = JSON.stringify({ receipts, evidence, findings });
+    const expected = { ...context, maxOutputBytes: DEFAULT_POLICY.limits.maxOutputBytes };
+    await expect(replayPanelGates(expected, stored, store)).resolves.toEqual({ status: "replayed", outcomes, missing: [] });
+    await store.deleteExpired(new Date(Date.now() + 2 * 86_400_000));
+    await expect(replayPanelGates(expected, stored, store)).resolves.toEqual({ status: "failed", reason: "unverified-logs" });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -211,7 +211,8 @@ export function incompleteGateOutcome(
   return { gateId: id, index, status: "incomplete", reason, coverageReason: gateCoverageReason(id, reason, secrets) };
 }
 
-function deriveVerifiedExitCodeOutcome(
+/** The outcome of a receipt the caller has verified, live or from storage. */
+export function deriveVerifiedExitCodeOutcome(
   gate: PanelGate,
   receipt: DisplayGateReceipt,
   index: number,
@@ -263,6 +264,36 @@ function deriveVerifiedExitCodeOutcome(
   return { gateId: receipt.gateId, index, status: "failed", exitCode, receiptId, receipt, evidence, finding };
 }
 
+/** Reads of one gate's retained logs, copied once each and held together to the output budget. */
+export function meterGateLogs(
+  artifacts: Pick<ArtifactStore, "get">,
+  maxOutputBytes: number,
+  signal?: AbortSignal,
+): Pick<ArtifactStore, "get"> & { readonly overflowed: () => boolean } {
+  const snapshots = new Map<string, Uint8Array>();
+  let totalStoredBytes = 0;
+  let logOverflow = false;
+  return {
+    overflowed: () => logOverflow,
+    async get(id) {
+      if (signal?.aborted) return undefined;
+      const cached = snapshots.get(id);
+      if (cached) return cached;
+      const raw = await artifacts.get(id);
+      if (signal?.aborted) return undefined;
+      const snapped = snapshotUint8Array(raw, maxOutputBytes - totalStoredBytes);
+      if (snapped.status === "overflow") {
+        logOverflow = true;
+        return undefined;
+      }
+      if (snapped.status === "invalid") return undefined;
+      snapshots.set(id, snapped.bytes);
+      totalStoredBytes += snapped.bytes.byteLength;
+      return snapped.bytes;
+    },
+  };
+}
+
 /** Verify a live gate receipt, enforce the retained output budget, and classify the exit-code result. */
 export async function classifyExitCodeGateResult(
   expected: ExitCodeGateVerificationContext,
@@ -304,29 +335,9 @@ export async function classifyExitCodeGateResult(
     secrets,
   };
   const snapshot = snapshotLiveReceipt(liveReceipt);
-  const snapshots = new Map<string, Uint8Array>();
-  let totalStoredBytes = 0;
-  let logOverflow = false;
-  const meteredArtifacts: Pick<ArtifactStore, "get"> = {
-    async get(id) {
-      if (options.signal?.aborted) return undefined;
-      const cached = snapshots.get(id);
-      if (cached) return cached;
-      const raw = await artifacts.get(id);
-      if (options.signal?.aborted) return undefined;
-      const snapped = snapshotUint8Array(raw, maxOutputBytes - totalStoredBytes);
-      if (snapped.status === "overflow") {
-        logOverflow = true;
-        return undefined;
-      }
-      if (snapped.status === "invalid") return undefined;
-      snapshots.set(id, snapped.bytes);
-      totalStoredBytes += snapped.bytes.byteLength;
-      return snapped.bytes;
-    },
-  };
+  const metered = meterGateLogs(artifacts, maxOutputBytes, options.signal);
 
-  const verified = await verifyAndDeriveGateReceipt(frozenContext, snapshot.receipt, meteredArtifacts);
+  const verified = await verifyAndDeriveGateReceipt(frozenContext, snapshot.receipt, metered);
   if (options.signal?.aborted) return incompleteGateOutcome(frozenGate.id, index, "canceled", secrets);
   if (verified.status === "failed") {
     switch (verified.reason) {
@@ -351,7 +362,7 @@ export async function classifyExitCodeGateResult(
         return incompleteGateOutcome(frozenGate.id, index, detail === "signal" ? "signal" : "crashed", secrets);
       }
       case "unverified-logs":
-        return incompleteGateOutcome(frozenGate.id, index, logOverflow ? "output-limited" : "malformed-proof", secrets);
+        return incompleteGateOutcome(frozenGate.id, index, metered.overflowed() ? "output-limited" : "malformed-proof", secrets);
       default:
         return incompleteGateOutcome(frozenGate.id, index, "malformed-proof", secrets);
     }

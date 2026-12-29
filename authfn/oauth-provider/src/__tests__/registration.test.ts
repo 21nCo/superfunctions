@@ -5,7 +5,7 @@ import { memoryAdapter } from '@superfunctions/db/adapters';
 import type { OAuthClientRegistrationConfig, OAuthProviderClient } from '../index.js';
 import { createRegistrationSchema } from '../registration/store.js';
 import { createOAuthProviderSchema } from '../store.js';
-import { createProviderApp, ORIGIN, RESOURCES, RFC7636_VERIFIER, setupProvider } from './harness.js';
+import { createProviderApp, documentFetch, ORIGIN, RESOURCES, RFC7636_VERIFIER, setupProvider } from './harness.js';
 
 type Provider = Awaited<ReturnType<typeof setupProvider>>;
 
@@ -20,21 +20,6 @@ function documentFor(overrides: Record<string, unknown> = {}) {
     token_endpoint_auth_method: 'none',
     ...overrides
   };
-}
-
-/** A fetch that serves `documents` by URL (404 otherwise) and records each call. */
-function documentFetch(documents: Record<string, unknown | (() => Response)>) {
-  const calls: string[] = [];
-  const impl = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    calls.push(url);
-    const document = documents[url];
-    if (typeof document === 'function') {
-      return (document as () => Response)();
-    }
-    return document === undefined ? new Response('not found', { status: 404 }) : Response.json(document);
-  }) as typeof fetch;
-  return { impl, calls };
 }
 
 /**

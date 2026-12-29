@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { WhereClause } from '@superfunctions/db';
 import type {
   AuthFnApiKeyRecord,
@@ -6,8 +6,22 @@ import type {
   AuthFnRuntimeConfig,
   AuthFnUserRecord
 } from '../types.js';
+import { openUsageHandle, QUOTA_HOLD, sealUsageHandle } from './api-key-usage-handle.js';
 import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
-import { updateRowOutcome } from './conditional-update.js';
+import { describeApiKeyQuota, readApiKeyQuota, type ApiKeyQuotaStatus } from './api-key-quotas.js';
+import {
+  assertValidApiKeyRateLimit,
+  assertValidApiKeyRateLimitConfig,
+  isIsoTime,
+  readApiKeyRateLimitRefusal,
+  readApiKeyRateLimitStatus,
+  readStoredApiKeyRateLimit,
+  resolveApiKeyRateLimit,
+  type ApiKeyRateLimit,
+  type ApiKeyRateLimitRefusal,
+  type ApiKeyRateLimitStatus
+} from './api-key-rate-limits.js';
+import { isNotFoundError, updateRowOutcome } from './conditional-update.js';
 import {
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
@@ -44,6 +58,14 @@ import { hashSecret } from './sessions.js';
 import { findUserById, isAuthFnUserDisabled } from './users.js';
 
 export { readApiKeyRole, type ApiKeyRole, type RootApiKeyScope } from './root-keys.js';
+export type { ApiKeyQuotaStatus } from './api-key-quotas.js';
+export {
+  resolveApiKeyRateLimit,
+  type ApiKeyRateLimit,
+  type ApiKeyRateLimitConfig,
+  type ApiKeyRateLimitRefusal,
+  type ApiKeyRateLimitStatus
+} from './api-key-rate-limits.js';
 
 export interface CreateApiKeyInput {
   /** Explicit null creates an unowned key for a trusted service principal. */
@@ -154,6 +176,17 @@ export interface VerifiedApiKey {
   expiresAt: Date | null;
 }
 
+/** Usage that an `apiKeyAdmission` step holds for one admitted request. */
+export interface ApiKeyReservation {
+  /**
+   * From AuthFn's quota step: a handle that only `commitApiKeyUsage` and `cancelApiKeyUsage` can read, for the key it
+   * was made for. From a step of your own: the ID that it returned.
+   */
+  id: string;
+  /** Settle the reservation before this time, as `toISOString` writes it. */
+  expiresAt: string;
+}
+
 /**
  * What `verifyApiKey` found. The codes are stable. `invalid` is the whole
  * answer for a key outside the caller's scope, as for one that does not exist.
@@ -164,13 +197,26 @@ export type ApiKeyVerification =
       key: VerifiedApiKey;
       /** What the key grants, for `requireScopes`: `<owner>:<action>`, `<owner>:*` or `*`. */
       scopes: string[];
+      /** Only when `apiKeyAdmission` reserved usage for this request. */
+      reservation?: ApiKeyReservation;
     }
   | { code: 'disabled' | 'expired' | 'revoked'; key: VerifiedApiKey }
   /** The key may act, but `apiKeyAdmission` refused this request. */
-  | { code: ApiKeyAdmissionRefusal; key: VerifiedApiKey }
+  | { code: 'usage_exceeded'; key: VerifiedApiKey }
+  /** An earlier request with the same operation key still holds its units (`active`) or is counted (`committed`). */
+  | { code: 'operation_repeated'; key: VerifiedApiKey; state: ApiKeyOperationState }
+  | {
+      code: 'rate_limited';
+      key: VerifiedApiKey;
+      /** As in `ApiKeyRateLimitRefusal`. */
+      retryAfterSeconds?: number;
+      rateLimit?: ApiKeyRateLimitStatus;
+    }
   | { code: 'invalid' };
 
-const API_KEY_ADMISSION_REFUSALS = ['rate_limited', 'usage_exceeded'] as const;
+export type ApiKeyOperationState = 'active' | 'committed';
+
+const API_KEY_ADMISSION_REFUSALS = ['rate_limited', 'usage_exceeded', 'operation_repeated'] as const;
 
 export type ApiKeyAdmissionRefusal = typeof API_KEY_ADMISSION_REFUSALS[number];
 
@@ -178,18 +224,67 @@ export type ApiKeyAdmissionRefusal = typeof API_KEY_ADMISSION_REFUSALS[number];
  * Decides whether one request may use a key that `verifyApiKey` found allowed,
  * as a rate limit or a quota does. It never gets the key's secret or hash.
  */
-export type ApiKeyAdmission = (check: {
-  key: VerifiedApiKey;
-  /** The root key that asks, and its scope. */
-  root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>;
-}) => ApiKeyAdmissionResult | Promise<ApiKeyAdmissionResult>;
-
-export interface ApiKeyAdmissionResult {
-  code: 'admitted' | ApiKeyAdmissionRefusal;
+export interface ApiKeyAdmission {
+  (check: {
+    key: VerifiedApiKey;
+    /** The root key that asks, and its scope. */
+    root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>;
+    /**
+     * Only for a request with an `operationKey`: a hash that is the same for the same key and operation key, and
+     * different for any other. Nothing else can be read from it.
+     */
+    operation?: string;
+  }): ApiKeyAdmissionResult | Promise<ApiKeyAdmissionResult>;
+  /**
+   * Reads where a key stands with its rate limit, without counting anything,
+   * for `getApiKeyRateLimitStatus`. The step that `createApiKeyRateLimitAdmission`
+   * makes has it; copy it to a step of your own that calls that one.
+   */
+  readStatus?: (key: Pick<VerifiedApiKey, 'keyId' | 'userId' | 'externalIdentity'>) => Promise<ApiKeyRateLimitStatus>;
+  /**
+   * Ends a reservation that the step made for the payer of `key`, for `commitApiKeyUsage` and `cancelApiKeyUsage`.
+   * Asked only about a reservation of AuthFn's quota step, with BillFn's ID.
+   * The step that `createApiKeyQuotaAdmission` makes has it; copy it to a step of your own that calls that one.
+   * At `deadline`, a time of `performance.now()`, the caller is told that it failed: BillFn must not be asked from then on.
+   */
+  settle?: (
+    action: 'commit' | 'cancel', key: VerifiedApiKey, reservationId: string, deadline: number
+  ) => Promise<ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>;
+  /**
+   * Reads the quota of `key` without reserving anything, for `getApiKeyQuota`: the resource and what BillFn's
+   * `getUsageQuota` answered for it, which AuthFn checks afterwards; null for a key without a quota.
+   * The step that `createApiKeyQuotaAdmission` makes has it; copy it to a step of your own that calls that one.
+   */
+  readQuota?: (key: VerifiedApiKey) => Promise<{ resource: string; quota: unknown } | null>;
 }
 
-/** Longest a pending answer of `apiKeyAdmission` is awaited; past it the check fails, and a late answer is ignored. */
+/** `cancelled`: the hold was given back before. `not_found`: this key has no such reservation. */
+export type ApiKeyUsageCommitCode = 'committed' | 'expired' | 'cancelled' | 'not_found';
+
+/** `ended`: the reservation holds nothing any more. One that was committed before stays counted. */
+export type ApiKeyUsageCancelCode = 'ended' | 'not_found';
+
+/** The rate limit details count only for `rate_limited`. */
+export interface ApiKeyAdmissionResult extends ApiKeyRateLimitRefusal {
+  code: 'admitted' | ApiKeyAdmissionRefusal;
+  /** Counts only for `admitted`. A plain object with both fields of its own and no `then`; anything else fails the check. */
+  reservation?: ApiKeyReservation;
+  /** Counts only for `operation_repeated`, which needs it: without a valid one the check fails. */
+  state?: ApiKeyOperationState;
+}
+
+/** Longest a pending answer of `apiKeyAdmission` or one of its functions is awaited; past it the call fails, and a late answer is ignored. */
 export const AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS = 3_000;
+
+/** Who reads a key's quota, or reads or sets its rate limit: an owner, an operator, or what `authenticateRootApiKey` returned for the caller. */
+export type ApiKeyRateLimitAccess = ApiKeyReadScope | Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>;
+
+export interface ApiKeyRateLimitDetail {
+  /** The key's own setting as stored; null for none. */
+  override: ApiKeyRateLimit | null;
+  /** The limit in force, inside the bounds; null without `apiKeyRateLimit`. */
+  effective: ApiKeyRateLimit | null;
+}
 
 export interface RotateApiKeyInput {
   /** The new key's expiry; the old key's when omitted, none when null. */
@@ -238,8 +333,9 @@ export async function createApiKey(
 
 /**
  * Issues a root key bound to one tenant or to the installation. It can verify
- * keys there and nothing else: it authenticates no customer request and
- * manages no key. An owner can issue one for their own tenants, an operator
+ * customer keys there, settle the usage that was reserved for them, read their
+ * quota, which is that of who pays, and read and set their rate limits, and
+ * nothing else: it authenticates no customer request. An owner can issue one for their own tenants, an operator
  * for the owners in `issuer`, and only an operator of the whole namespace for
  * the installation; any other scope fails like a missing key. The binding
  * never changes, and `rotateApiKey` carries it over.
@@ -267,8 +363,12 @@ async function issueApiKey(
   rootType: RootApiKeyScope['type'] | null,
   input: CreateApiKeyInput,
   options?: CreateApiKeyOptions,
-  /** Runs right before the key is stored; throwing stores nothing. */
-  assertStorable?: () => void
+  rotation?: {
+    /** The replaced key's own setting. */
+    rateLimit: ApiKeyRateLimit | null;
+    /** Runs right before the key is stored; throwing stores nothing. */
+    assertStorable: () => void;
+  }
 ): Promise<CreatedApiKey> {
   assertValidApiKeyName(input.name);
   assertValidApiKeyExpiry(input.expiresAt);
@@ -307,6 +407,7 @@ async function issueApiKey(
     enabled: true,
     scopes,
     metadata: input.metadata,
+    ...rateLimitColumns(rotation?.rateLimit ?? null),
     expiresAt: input.expiresAt ?? null,
     revokedAt: null,
     lastUsedAt: null,
@@ -319,7 +420,7 @@ async function issueApiKey(
     await indexAuthFnCredentialPlacement(placement, storedApiKey(record));
   }
   try {
-    assertStorable?.();
+    rotation?.assertStorable();
     await keepRowOutOfErrors(() => config.database.create<AuthFnApiKeyRecord>({
       model: 'api_keys',
       data: record,
@@ -345,7 +446,7 @@ async function issueApiKey(
 
 /**
  * Issues a key that replaces one key in `scope`, with the same owner, name,
- * scopes, metadata and external identity; a root key is replaced by a root key
+ * scopes, metadata, external identity and rate limit; a root key is replaced by a root key
  * of the same tenant or installation. The old key keeps working until it
  * is revoked with `revokeApiKeyById`. Only an active key can be rotated, and
  * only once: a revoked, expired, disabled or already replaced key fails with
@@ -382,9 +483,12 @@ export async function rotateApiKey(
     scopes: record.scopes ?? undefined,
     metadata: record.metadata ?? undefined,
     expiresAt: expiresAt ?? undefined
-  }, options, () => {
+  }, options, {
+    rateLimit: readStoredApiKeyRateLimit(record),
     // A requested expiry may have passed since it was read; a dead key would use up the one rotation.
-    if (input.expiresAt) assertFutureExpiry(input.expiresAt, options?.now?.() ?? new Date());
+    assertStorable: () => {
+      if (input.expiresAt) assertFutureExpiry(input.expiresAt, options?.now?.() ?? new Date());
+    }
   }).catch(async (error: unknown) => {
     const stored = await findApiKeyById(config, newKeyId).catch(() => null);
     // Another owner's imported key may hold the ID; the caller must not learn of it.
@@ -530,6 +634,247 @@ export async function setApiKeyEnabled(
 }
 
 /**
+ * The rate limit of one customer key. A missing key, one that `access` does not
+ * cover, and for the holder of a root key any root key, fail alike.
+ */
+export async function getApiKeyRateLimit(
+  config: ApiKeyRateLimitReadConfig,
+  access: ApiKeyRateLimitAccess,
+  keyId: string
+): Promise<ApiKeyRateLimitDetail> {
+  return describeApiKeyRateLimit(config, await findRateLimitedApiKey(config, access, keyId));
+}
+
+/**
+ * Where one customer key stands with its rate limit, from the counts that
+ * `config.apiKeyAdmission` keeps. It counts nothing and starts no window. Null
+ * without `apiKeyRateLimit`. Refusals are those of `getApiKeyRateLimit`; a count
+ * that cannot be read fails, and is never reported as unused.
+ */
+export async function getApiKeyRateLimitStatus(
+  config: ApiKeyRateLimitReadConfig & Pick<AuthFnRuntimeConfig, 'apiKeyAdmission'>,
+  access: ApiKeyRateLimitAccess,
+  keyId: string
+): Promise<ApiKeyRateLimitStatus | null> {
+  const { id, userId, externalIdentity } = await findRateLimitedApiKey(config, access, keyId);
+  if (!config.apiKeyRateLimit) return null;
+  const { apiKeyAdmission } = config;
+  if (typeof apiKeyAdmission?.readStatus !== 'function') {
+    throw new AuthFnConfigError('The status of an API key rate limit needs an apiKeyAdmission with readStatus', {
+      option: 'apiKeyAdmission'
+    });
+  }
+  return askInTime(async () => {
+    // It can be the host's own, so only the known fields are passed on.
+    const status = readApiKeyRateLimitStatus(await apiKeyAdmission.readStatus!({
+      keyId: id, userId: userId ?? null, externalIdentity: externalIdentity ?? null
+    }));
+    if (!status) throw new TypeError('Unknown rate limit status');
+    return status;
+  }, 'The API key rate limit status could not be read');
+}
+
+/**
+ * Where one customer key stands with its quota, as BillFn says it at this moment. It reserves and counts nothing, and
+ * does not mark the key as used; a disabled, expired or revoked key can be read too. Refusals are those of
+ * `getApiKeyRateLimit`, before BillFn is asked. A quota that cannot be read, or is malformed, fails and is never made up.
+ */
+export async function getApiKeyQuota(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'apiKeyAdmission'>,
+  access: ApiKeyRateLimitAccess,
+  keyId: string
+): Promise<ApiKeyQuotaStatus> {
+  const byRootKey = isRootAccess(access);
+  if (!byRootKey) assertValidReadScope(access);
+  const record = byRootKey
+    ? await findCustomerKeyInRootScope(config, access.rootScope, keyId)
+    : await findCoveredApiKey(config, keyId, (key) => isInReadScope(key, access),
+        access.userId === undefined ? [] : [{ field: 'userId', operator: 'eq', value: access.userId }]);
+  if (!record) throw new AuthFnNotFoundError('API key not found', { keyId });
+  if (readApiKeyRole(record) === 'root') throw new AuthFnValidationError('A root key has no quota', { field: 'keyId' });
+  const failed = 'The API key quota could not be read';
+  const { apiKeyAdmission } = config;
+  // It can be a getter of the host. Wrapped, so that a function with a `then` is not awaited.
+  const { readQuota } = await askInTime(async () => ({ readQuota: apiKeyAdmission?.readQuota }), failed);
+  if (typeof readQuota !== 'function') {
+    throw new AuthFnConfigError('The quota of an API key needs an apiKeyAdmission with readQuota', { option: 'apiKeyAdmission' });
+  }
+  return askInTime(async () => {
+    const answer = await readQuota.call(apiKeyAdmission, describeVerifiedKey(record));
+    if (answer === null) return { state: 'not_configured' };
+    const { resource, quota } = answer;
+    return describeApiKeyQuota(readApiKeyQuota(quota, resource));
+  }, failed);
+}
+
+/**
+ * Sets the rate limit of one customer key, or with null removes it. One outside
+ * the bounds is refused, never adjusted. The owner and an operator change the
+ * same setting, and the last write wins. Emits `authfn.api_key.rate_limit_updated`.
+ */
+export async function setApiKeyRateLimit(
+  config: ApiKeyRateLimitReadConfig,
+  access: ApiKeyRateLimitAccess,
+  keyId: string,
+  rateLimit: ApiKeyRateLimit | null,
+  options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string }
+): Promise<ApiKeyRateLimitDetail> {
+  if (!config.apiKeyRateLimit) {
+    throw new AuthFnConfigError('Setting an API key rate limit needs apiKeyRateLimit', { option: 'apiKeyRateLimit' });
+  }
+  const bounds = assertValidApiKeyRateLimitConfig(config.apiKeyRateLimit);
+  const setting = rateLimit === null ? null : assertValidApiKeyRateLimit(rateLimit, bounds);
+  const record = await findRateLimitedApiKey(config, access, keyId);
+  const { applied, stored } = await writeUnrevokedApiKey(
+    config, keyId, rateLimitColumns(setting), options?.now?.() ?? new Date(), readRateLimitRow
+  );
+  if (!applied) {
+    throw new AuthFnConflictError('A revoked API key cannot be changed', { keyId });
+  }
+  const actor = isRootAccess(access) ? { rootKeyId: access.keyId } : access.operator ? { operator: true } : {};
+  await emitAuthEvent(config, {
+    type: 'authfn.api_key.rate_limit_updated',
+    requestId: options?.requestId ?? eventRequestId(),
+    ...(isRootAccess(access) || access.operator ? {} : { actorId: access.userId, userId: access.userId }),
+    outcome: 'updated',
+    metadata: { keyId, ...actor, rateLimit: setting, previousRateLimit: readStoredApiKeyRateLimit(record) }
+  });
+  return describeApiKeyRateLimit(config, stored);
+}
+
+/**
+ * The limit in force for the key that `apiKeyAdmission` is asked about. It reads
+ * the key, so a changed setting counts at once, and fails for a key deleted
+ * meanwhile, or one that now has another owner or external identity than `key` names. Null, without a read, when the host set no `apiKeyRateLimit`.
+ */
+export async function getEffectiveApiKeyRateLimit(
+  config: ApiKeyRateLimitReadConfig,
+  { key }: { key: Pick<VerifiedApiKey, 'keyId'> & Partial<VerifiedApiKey> }
+): Promise<ApiKeyRateLimit | null> {
+  if (!config.apiKeyRateLimit) return null;
+  const record = await findRateLimitedApiKey(config, { operator: true }, key.keyId);
+  const { userId = record.userId, externalIdentity = record.externalIdentity } = key;
+  if ((record.userId ?? null) !== (userId ?? null) || (record.externalIdentity ?? null) !== (externalIdentity ?? null)) {
+    throw new AuthFnNotFoundError('API key not found', { keyId: key.keyId });
+  }
+  return (await describeApiKeyRateLimit(config, record)).effective;
+}
+
+type ApiKeyRateLimitReadConfig = Pick<
+  AuthFnRuntimeConfig,
+  'database' | 'namespace' | 'observability' | 'apiKeyRateLimit'
+>;
+
+function isRootAccess(access: ApiKeyRateLimitAccess): access is Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'> {
+  return (access as Partial<RootApiKeyPrincipal> | undefined)?.rootScope !== undefined;
+}
+
+function rateLimitColumns(setting: ApiKeyRateLimit | null) {
+  return { rateLimit: setting?.limit ?? null, rateLimitWindowSeconds: setting?.windowSeconds ?? null };
+}
+
+/**
+ * Only what is needed: decoding the rest of a row could fail, which would show
+ * that a foreign key exists, or hide that a covered one was changed.
+ */
+function readRateLimitRow(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  keyId: string,
+  /** For the read after a write, which is of a covered key. */
+  more = ['revokedAt']
+): Promise<AuthFnApiKeyRecord | null> {
+  return readApiKeyColumns(config, keyId, [...SCOPE_COLUMNS, 'secretHash', 'rateLimit', 'rateLimitWindowSeconds', ...more]);
+}
+
+/** All that decides whether a tenant's root key reaches a key. */
+const SCOPE_COLUMNS = ['id', 'userId', 'externalIdentity'];
+
+function readApiKeyColumns(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  keyId: string,
+  select: string[],
+  within: WhereClause[] = []
+): Promise<AuthFnApiKeyRecord | null> {
+  return keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
+    model: 'api_keys',
+    where: [{ field: 'id', operator: 'eq', value: keyId }, ...within],
+    select,
+    namespace: namespace(config)
+  }), 'The API key could not be read');
+}
+
+/**
+ * What a step of the host needs of a key that `covers` accepts, and null for any other; `within` leaves other rows out
+ * of the query. `covers` is asked for each read, the first time without the key's hash.
+ */
+async function findCoveredApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  keyId: string,
+  covers: (key: AuthFnApiKeyRecord) => boolean,
+  within: WhereClause[]
+): Promise<AuthFnApiKeyRecord | null> {
+  if (!isStorableText(keyId)) return null;
+  const read = async (...more: string[]) => {
+    const key = await readApiKeyColumns(config, keyId, [...SCOPE_COLUMNS, ...more], within);
+    return key?.id === keyId && covers(key) ? key : null;
+  };
+  // First only what decides the scope: decoding the rest of a foreign row could fail, and show that it exists.
+  return await read() && read('secretHash', 'expiresAt').catch(async (error: unknown) => {
+    // The hash can say that `covers` refuses the key, so that an expiry that cannot be decoded shows nothing either.
+    if (!await read('secretHash')) return null;
+    throw error;
+  });
+}
+
+/** For the holder of a root key, every root key looks like one that does not exist. */
+function findCustomerKeyInRootScope(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  scope: RootApiKeyScope | undefined,
+  keyId: string
+): Promise<AuthFnApiKeyRecord | null> {
+  return findCoveredApiKey(
+    config, keyId, (key) => coversApiKey(scope, key) && readApiKeyRole(key) !== 'root', filterOfRootScope(scope)
+  );
+}
+
+async function findRateLimitedApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  access: ApiKeyRateLimitAccess,
+  keyId: string
+): Promise<AuthFnApiKeyRecord> {
+  if (!isRootAccess(access)) assertValidReadScope(access);
+  const record = isStorableText(keyId) ? await readRateLimitRow(config, keyId, []) : null;
+  const isRootKey = record !== null && readApiKeyRole(record) === 'root';
+  if (!record || record.id !== keyId
+    || !(isRootAccess(access) ? !isRootKey && coversApiKey(access.rootScope, record) : isInReadScope(record, access))) {
+    throw new AuthFnNotFoundError('API key not found', { keyId });
+  }
+  if (isRootKey) {
+    throw new AuthFnValidationError('A root key has no rate limit', { field: 'keyId' });
+  }
+  return record;
+}
+
+async function describeApiKeyRateLimit(
+  config: ApiKeyRateLimitReadConfig,
+  record: AuthFnApiKeyRecord
+): Promise<ApiKeyRateLimitDetail> {
+  const override = readStoredApiKeyRateLimit(record);
+  if (!config.apiKeyRateLimit) return { override, effective: null };
+  const limits = assertValidApiKeyRateLimitConfig(config.apiKeyRateLimit);
+  let ownerDefault: ApiKeyRateLimit | null = null;
+  if (!override && record.userId != null && limits.ownerDefault) {
+    try {
+      const value = await limits.ownerDefault({ userId: record.userId });
+      ownerDefault = value == null ? null : assertValidApiKeyRateLimit(value);
+    } catch {
+      // Counts as no owner default, so the host's default or the bounds apply, never no limit.
+    }
+  }
+  return { override, effective: resolveApiKeyRateLimit({ override, ownerDefault, hostDefault: limits.default }, limits) };
+}
+
+/**
  * Every key of one owner in one array, for trusted server code. The result is
  * not bounded; use `listApiKeys` to answer a request.
  */
@@ -655,7 +1000,8 @@ async function writeUnrevokedApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
   changes: Partial<AuthFnApiKeyRecord>,
-  now: Date
+  now: Date,
+  readBack = findApiKeyById
 ): Promise<{ applied: boolean; stored: AuthFnApiKeyRecord }> {
   const outcome = await keepRowOutOfErrors(() => updateRowOutcome(
     config,
@@ -664,7 +1010,7 @@ async function writeUnrevokedApiKey(
     [{ field: 'revokedAt', operator: 'eq', value: null }],
     { ...changes, updatedAt: now }
   ));
-  const stored = await findApiKeyById(config, keyId);
+  const stored = await readBack(config, keyId);
   if (!stored) {
     throw new AuthFnNotFoundError('API key not found', { keyId });
   }
@@ -699,10 +1045,16 @@ function readErrorCode(error: unknown): string | undefined {
     typeof value === 'string' && /^[A-Z0-9_]{1,40}$/.test(value));
 }
 
+/** What a check of a key reads from the config. */
+type ApiKeyCheckConfig = Pick<
+  AuthFnRuntimeConfig,
+  'database' | 'namespace' | 'observability' | 'apiKeyVerificationCache'
+>;
+
 export async function authenticateApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
+  config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'scopes'>,
   secret: string,
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; /** The request a failed usage write is reported for. */ requestId?: string }
 ): Promise<AuthFnApiKeySession | null> {
   const used = await useApiKey(config, [hashSecret(secret)], options);
   if (!used) {
@@ -750,9 +1102,9 @@ export async function authenticateApiKey(
  * `AUTHFN_API_KEY_REVOKED`. The caller must stay within `rootScope`.
  */
 export async function authenticateRootApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  config: ApiKeyCheckConfig,
   secret: string,
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; /** The request a failed usage write is reported for. */ requestId?: string }
 ): Promise<RootApiKeyPrincipal | null> {
   const hashes = (['tenant', 'installation'] as const).map((type) => hashRootApiKeySecret(secret, type));
   const used = await useApiKey(config, hashes, options);
@@ -767,10 +1119,12 @@ export async function authenticateRootApiKey(
  * Verifies a customer key for the holder of a root key. `root` is what
  * `authenticateRootApiKey` returned for the caller with the same `config`. The
  * checks are those of `authenticateApiKey`, and an allowed key is marked as
- * used, except by a repeated check with `apiKeyVerificationCache` that finds it
- * marked less than 60 seconds ago. A key outside `root.rootScope`, a root key,
+ * used, except with `apiKeyVerificationCache` when it was marked less than 60
+ * seconds ago. A key outside `root.rootScope`, a root key,
  * and any value that is no key give the same `invalid`. With `apiKeyAdmission`,
  * every key found allowed is admitted or refused before it is marked as used.
+ * `operationKey` names the client's operation, 1 to 256 visible ASCII characters
+ * without spaces, so that the quota step does not reserve for it twice.
  * Emits `authfn.api_key.verified`.
  */
 export async function verifyApiKey(
@@ -780,12 +1134,20 @@ export async function verifyApiKey(
   >,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secret: string,
-  options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string }
+  options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string; operationKey?: string }
 ): Promise<ApiKeyVerification> {
+  const operationKey: unknown = options?.operationKey;
+  assertOperationKey(operationKey);
   const checked: ApiKeyCheck = typeof secret === 'string'
-    ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options)
+    ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options, operationKey)
     : { code: 'invalid' };
   const verification = describeVerification(config, checked);
+  const reservation = verification.code === 'allowed' ? verification.reservation : undefined;
+  const assertHeld = () => {
+    // The units of an expired hold can belong to another request by now.
+    if (reservation && isPast(reservation.expiresAt)) throw notAdmitted();
+  };
+  assertHeld();
   await emitAuthEvent(config, {
     type: 'authfn.api_key.verified',
     requestId: options?.requestId ?? eventRequestId(),
@@ -795,29 +1157,85 @@ export async function verifyApiKey(
       ...(verification.code === 'invalid' ? {} : { keyId: verification.key.keyId })
     }
   });
+  // The event can take its time too.
+  assertHeld();
   return verification;
 }
 
+const OPERATION_KEY = /^[\x21-\x7e]{1,256}$/;
+
+/** @internal */
+export function assertOperationKey(value: unknown): asserts value is string | undefined {
+  if (value !== undefined && !(typeof value === 'string' && OPERATION_KEY.test(value))) {
+    throw new AuthFnValidationError('An operation key must be 1 to 256 visible ASCII characters without spaces', { field: 'operationKey' });
+  }
+}
+
+/** Counts the reserved usage of an `allowed` answer, once however often it is asked, after the work has succeeded. */
+export async function commitApiKeyUsage(...input: SettleInput): Promise<{ code: ApiKeyUsageCommitCode }> {
+  return { code: await settleApiKeyUsage('commit', ['committed', 'expired', 'cancelled', 'not_found'], ...input) };
+}
+
+/** Gives the reserved usage of an `allowed` answer back when the work was refused or has failed. */
+export async function cancelApiKeyUsage(...input: SettleInput): Promise<{ code: ApiKeyUsageCancelCode }> {
+  return { code: await settleApiKeyUsage('cancel', ['ended', 'not_found'], ...input) };
+}
+
+type SettleInput = [
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'apiKeyAdmission'>,
+  /** What `authenticateRootApiKey` returned for the caller. */
+  root: Pick<RootApiKeyPrincipal, 'rootScope'>,
+  /** `key.keyId` and `reservation.id` of the answer, unchanged. */
+  reservation: { keyId: string; reservationId: string }
+];
+
+/**
+ * Whatever does not belong together is `not_found`: a key outside the root key's scope, a root key, a reservation of
+ * another key, payer or resource, one of a host's own step, a malformed handle. The key may have been disabled or revoked since: its work was admitted.
+ * A failure throws the retryable service error, and the same call can be repeated.
+ */
+async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>(
+  action: 'commit' | 'cancel',
+  codes: readonly Code[],
+  ...[config, { rootScope }, { keyId, reservationId }]: SettleInput
+): Promise<Code | 'not_found'> {
+  const record = await findCustomerKeyInRootScope(config, rootScope, keyId);
+  if (!record) return 'not_found';
+  const failed = 'The API key usage could not be settled';
+  const held = await askInTime(() => openUsageHandle(record, reservationId), failed);
+  if (held === null) return 'not_found';
+  const { apiKeyAdmission } = config;
+  const settle = apiKeyAdmission?.settle;
+  if (typeof settle !== 'function') {
+    throw new AuthFnConfigError('Settling API key usage needs an apiKeyAdmission with settle', { option: 'apiKeyAdmission' });
+  }
+  const deadline = performance.now() + AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS;
+  return askInTime(async () => {
+    const answer = await settle.call(apiKeyAdmission, action, describeVerifiedKey(record), held, deadline);
+    const code = codes.find((known) => known === answer);
+    if (!code) throw new TypeError('Unknown settlement');
+    return code;
+  }, failed);
+}
+
 async function checkApiKeyInRootScope(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'apiKeyVerificationCache' | 'apiKeyAdmission'>,
+  config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'apiKeyAdmission'>,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secretHash: string,
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; requestId?: string },
+  operationKey?: string
 ): Promise<ApiKeyCheck> {
   const rootScope: RootApiKeyScope | undefined = root.rootScope;
   const covers = (key: ApiKeyScopeColumns) => coversApiKey(rootScope, key);
-  const within = rootScope?.type === 'tenant'
-    ? [
-        { field: 'userId', operator: 'eq' as const, value: rootScope.userId },
-        { field: 'externalIdentity', operator: 'eq' as const, value: rootScope.externalIdentity }
-      ]
-    : [];
+  const within = filterOfRootScope(rootScope);
   const { apiKeyAdmission } = config;
-  const refuse = apiKeyAdmission === undefined
+  // Under the key's stored hash, so that neither a step nor a client can work out the value of another key.
+  const operation = operationKey === undefined ? undefined : createHmac('sha256', secretHash).update(operationKey).digest('hex');
+  const admit = apiKeyAdmission === undefined
     ? undefined
-    : (record: AuthFnApiKeyRecord, clock: () => Date) => refuseApiKey(apiKeyAdmission, root, record, clock);
+    : (record: AuthFnApiKeyRecord, clock: () => Date) => admitApiKey(apiKeyAdmission, root, record, clock, operation);
   const clock = () => options?.now?.() ?? new Date();
-  const check = () => checkApiKey(config, [secretHash], options, covers, within, refuse);
+  const check = () => checkApiKey(config, [secretHash], options, covers, within, admit);
   if (config.apiKeyVerificationCache !== true || !rootScope) return check();
 
   const cache = apiKeyOwnerCacheOf(config.database);
@@ -828,7 +1246,10 @@ async function checkApiKeyInRootScope(
     ? await checkKnownApiKey(config, secretHash, known, options, covers, within).catch(() => null)
     : null;
   // Outside that catch: a failed admission must not lead to a second one.
-  const checked = warm ? await refuse?.(warm.record, clock) ?? warm : await check();
+  const answer = warm && await admit?.(warm.record, clock);
+  const checked = !warm ? await check()
+    : !answer ? warm
+      : answer.code === 'admitted' ? { ...warm, reservation: answer.reservation } : answer;
   if (checked.code === 'allowed' && checked.record.lastUsedAt) {
     cache.set(entryKey, { userId: checked.record.userId ?? null, lastUsedAt: new Date(checked.record.lastUsedAt) });
   } else if (!isAdmissionRefusal(checked.code)) {
@@ -838,18 +1259,18 @@ async function checkApiKeyInRootScope(
 }
 
 /**
- * Asks the host's admission step about a key that may act. Null when the key is
- * admitted; one that expires before or while the step runs is refused as
- * expired. The step gets copies, so it cannot change what is checked. A step that throws, gives another
+ * Asks the host's admission step about a key that may act. A key that expires
+ * before or while the step runs is refused as expired. The step gets copies, so it cannot change what is checked. A step that throws, gives another
  * answer or takes too long fails the check, with nothing of its error but the
  * class and code.
  */
-async function refuseApiKey(
+async function admitApiKey(
   admission: ApiKeyAdmission,
   { keyId, rootScope }: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   record: AuthFnApiKeyRecord,
-  clock: () => Date
-): Promise<RefusedApiKeyCheck | null> {
+  clock: () => Date,
+  operation?: string
+): Promise<AdmittedApiKey | RefusedApiKeyCheck> {
   const readRefusedStatus = (): RefusedApiKeyCheck | null => {
     const status = readApiKeyStatus(record, clock());
     return status === 'active' ? null : { code: status, record };
@@ -865,29 +1286,96 @@ async function refuseApiKey(
       rootScope: rootScope.type === 'tenant'
         ? { type: rootScope.type, userId: rootScope.userId, externalIdentity: rootScope.externalIdentity }
         : { type: rootScope.type }
-    }
+    },
+    ...(operation !== undefined && { operation })
   };
-  const answer = await keepRowOutOfErrors(async () => {
+  const answer = await askInTime(async () => {
+    const result = await admission(check);
+    const { code } = result;
+    if (code === 'rate_limited') return { code, details: readApiKeyRateLimitRefusal(result) };
+    if (code === 'admitted') return { code, reservation: await readReservation(result.reservation, record), forTenant: FOR_TENANT in result };
+    if (code === 'operation_repeated') {
+      const { state } = result;
+      if (state !== 'active' && state !== 'committed') throw new TypeError('Unknown operation state');
+      return { code, state };
+    }
+    if (isAdmissionRefusal(code)) return { code };
+    throw new TypeError('Unknown admission result');
+  }, 'The API key could not be admitted');
+  return readRefusedStatus() ?? (answer.code === 'admitted' ? answer : { ...answer, record });
+}
+
+/**
+ * Marks the `admitted` of AuthFn's quota step for a key without a quota: it holds only for the tenant that was asked about.
+ * @internal
+ */
+export const FOR_TENANT = Symbol.for('authfn.apiKeyAdmission.forTenant');
+
+/**
+ * The one check of a reservation that a step gives: a plain object, not a promise of one, with both fields of its own,
+ * each read once. Only these two are passed on, and the ID of AuthFn's quota step only as a handle of the key.
+ */
+async function readReservation(value: unknown, record: AuthFnApiKeyRecord): Promise<ApiKeyReservation | undefined> {
+  if (value === undefined) return undefined;
+  if (isPlainObjectWith(value, 'id', 'expiresAt') && !('then' in value)) {
+    const { id, expiresAt } = value;
+    if (isReservationId(id) && isIsoTime(expiresAt) && !isPast(expiresAt)) {
+      return { id: QUOTA_HOLD in value ? await sealUsageHandle(record, id) : id, expiresAt };
+    }
+  }
+  throw new TypeError('Unknown reservation');
+}
+
+/**
+ * Whether a value is a plain object that has these fields of its own.
+ * @internal
+ */
+export function isPlainObjectWith<Field extends string>(value: unknown, ...fields: Field[]): value is Record<Field, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+    // Not `Object.hasOwn`: a package that compiles this file has an older language library.
+    && fields.every((field) => Object.prototype.hasOwnProperty.call(value, field));
+}
+
+/** @internal */
+export function isReservationId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value.length <= 256;
+}
+
+const isPast = (time: string) => Date.parse(time) <= Date.now();
+
+const notAdmitted = () =>
+  new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be admitted', { status: 500, retryable: true });
+
+/**
+ * Runs a function of the host's admission step, or a gateway's whole verification. One that throws or takes too long
+ * fails the call, with nothing of its error but the class and code.
+ * @internal
+ */
+export function askInTime<T>(ask: () => Promise<T>, message: string, timeoutMs = AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS): Promise<T> {
+  return keepRowOutOfErrors(async () => {
+    const lateError = () => Object.assign(new Error(), { code: 'ETIMEDOUT' });
+    const start = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
+      timer = setTimeout(() => reject(lateError()), timeoutMs);
     });
     try {
-      const { code } = await Promise.race([admission(check), timedOut]);
-      if (code === 'admitted' || isAdmissionRefusal(code)) return code;
-      throw new TypeError('Unknown admission result');
+      const answer = await Promise.race([ask(), timedOut]);
+      // Code that blocks the process also holds up the timer.
+      if (performance.now() - start >= timeoutMs) throw lateError();
+      return answer;
     } finally {
       clearTimeout(timer);
     }
-  }, 'The API key could not be admitted');
-  return readRefusedStatus() ?? (answer === 'admitted' ? null : { code: answer, record });
+  }, message);
 }
 
 function isAdmissionRefusal(code: string): code is ApiKeyAdmissionRefusal {
   return (API_KEY_ADMISSION_REFUSALS as readonly string[]).includes(code);
 }
 
-/** A key used less than this long ago is not marked as used again by a check that knows its owner. */
+/** With `apiKeyVerificationCache`, a key marked as used less than this long ago is not marked again. */
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 
 /** A time ahead of this clock, from another server, counts by its distance too. */
@@ -939,24 +1427,36 @@ function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, check
   const { code, record } = checked;
   const key = describeVerifiedKey(record);
   // A refused key has no scopes here, so nobody can take them for a grant.
-  return code === 'allowed' ? { code, key, scopes: readStoredScopeGrant(config.scopes, record.scopes) } : { code, key };
+  if (code === 'allowed') {
+    const { reservation } = checked;
+    return { code, key, scopes: readStoredScopeGrant(config.scopes, record.scopes), ...(reservation && { reservation }) };
+  }
+  if (code === 'operation_repeated') return { code, key, state: checked.state };
+  return code === 'rate_limited' ? { code, key, ...checked.details } : { code, key };
 }
 
 type ApiKeyCheck =
-  | { code: 'allowed'; record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null }
+  | { code: 'allowed'; record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null; reservation?: ApiKeyReservation }
   | RefusedApiKeyCheck
   | { code: 'invalid' };
 
-interface RefusedApiKeyCheck {
-  code: 'disabled' | 'expired' | 'revoked' | ApiKeyAdmissionRefusal;
-  record: AuthFnApiKeyRecord;
+interface AdmittedApiKey {
+  code: 'admitted';
+  reservation?: ApiKeyReservation;
+  forTenant: boolean;
 }
+
+type RefusedApiKeyCheck = { record: AuthFnApiKeyRecord } & (
+  | { code: 'disabled' | 'expired' | 'revoked' | 'usage_exceeded' }
+  | { code: 'operation_repeated'; state: ApiKeyOperationState }
+  | { code: 'rate_limited'; details?: ApiKeyRateLimitRefusal }
+);
 
 /** The key's check for an authentication: null for a refused key, and a revoked one throws. */
 async function useApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  config: ApiKeyCheckConfig,
   secretHashes: string[],
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; requestId?: string }
 ): Promise<Extract<ApiKeyCheck, { code: 'allowed' }> | null> {
   const checked = await checkApiKey(config, secretHashes, options);
   if (checked.code === 'revoked') {
@@ -970,15 +1470,15 @@ async function useApiKey(
  * may act, and marks it as used. With `covers`, a key it refuses is a missing
  * one: nothing more is read or written for it. `within` is the same limit as
  * conditions, for the queries after the first, in case the key is moved meanwhile.
- * `refuse` can still refuse a key that may act, before it is marked as used.
+ * `admit` can still refuse a key that may act, before it is marked as used.
  */
 async function checkApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  config: ApiKeyCheckConfig,
   secretHashes: string[],
-  options?: { now?: () => Date },
+  options?: { now?: () => Date; requestId?: string },
   covers?: (key: ApiKeyScopeColumns) => boolean,
   within: WhereClause[] = [],
-  refuse?: (record: AuthFnApiKeyRecord, clock: () => Date) => Promise<RefusedApiKeyCheck | null>
+  admit?: (record: AuthFnApiKeyRecord, clock: () => Date) => Promise<AdmittedApiKey | RefusedApiKeyCheck>
 ): Promise<ApiKeyCheck> {
   const find = (select?: string[]) => findApiKeyByHash(config, secretHashes, select ? [] : within, select);
 
@@ -993,8 +1493,8 @@ async function checkApiKey(
     return { code: 'invalid' };
   }
 
-  let now = options?.now?.() ?? new Date();
-  const status = readApiKeyStatus(record, now);
+  const clock = () => options?.now?.() ?? new Date();
+  const status = readApiKeyStatus(record, clock());
   if (status !== 'active') {
     return { code: status, record };
   }
@@ -1010,44 +1510,114 @@ async function checkApiKey(
     // An account deletion revokes or deletes the key before its owner.
     const current = await find();
     if (!isCovered(current)) return { code: 'invalid' };
-    const currentStatus = readApiKeyStatus(current, now);
+    const currentStatus = readApiKeyStatus(current, clock());
     return { code: currentStatus === 'active' ? 'disabled' : currentStatus, record: current };
   };
   const orphaned = await refuseWithoutOwner();
   if (orphaned) return orphaned;
 
-  if (refuse) {
-    const clock = () => {
-      now = options?.now?.() ?? new Date();
-      return now;
-    };
+  const admitted = await admit?.(record, clock);
+  if (admitted) {
+    if (admitted.code !== 'admitted') return admitted;
     // The step can take seconds, and the owner may have been disabled meanwhile.
-    const refused = await refuse(record, clock) ?? await refuseWithoutOwner();
+    const refused = await refuseWithoutOwner();
     if (refused) return refused;
-    // Nothing is awaited between this look at the expiry and the write, which takes its time.
-    const currentStatus = readApiKeyStatus(record, clock());
-    if (currentStatus !== 'active') return { code: currentStatus, record };
+  }
+  // Nothing is awaited between this look at the expiry and the write, which takes its time.
+  const now = clock();
+  const currentStatus = readApiKeyStatus(record, now);
+  if (currentStatus !== 'active') return { code: currentStatus, record };
+
+  // One tenant may not pay for another, or use another's exemption from a quota.
+  const forTenant = admitted !== undefined && (admitted.reservation !== undefined || admitted.forTenant);
+  const lapsed = admitted?.reservation !== undefined && isPast(admitted.reservation.expiresAt);
+  const current = await markApiKeyUsed(config, record, now, within, find, { forTenant, lapsed }, options?.requestId);
+  // A key that changed hands during the check has an owner nobody checked.
+  if (!isCovered(current) || (current.userId ?? null) !== (record.userId ?? null)) return { code: 'invalid' };
+  if (forTenant && (current.externalIdentity ?? null) !== (record.externalIdentity ?? null)) return { code: 'invalid' };
+  // The key may have been revoked, disabled or expired since it was read above.
+  const updatedStatus = readApiKeyStatus(current, now);
+  if (updatedStatus !== 'active') return { code: updatedStatus, record: current };
+  if (lapsed) throw notAdmitted();
+  return { code: 'allowed', record: current, owner, reservation: admitted?.reservation };
+}
+
+/**
+ * Marks a key that a check accepted as used at `now` and returns its current
+ * row, null when it is gone. In one statement, the time is stored only while
+ * the key may still act for the same owner, and with `forTenant` for the same
+ * `externalIdentity`, as the database compares it, and never replaces a later
+ * one. A stored time a whole interval or more ahead of this clock is wrong, and
+ * is replaced. With `lapsed`, for a hold that has expired, no time is stored.
+ *
+ * Without `apiKeyVerificationCache`, every check writes, and the row comes from
+ * the write: that still sees a revocation when reads are old. With it, reads
+ * are current: a key marked lately is only read, and a failed write is
+ * reported in an event and left to the next check.
+ */
+async function markApiKeyUsed(
+  config: ApiKeyCheckConfig,
+  record: AuthFnApiKeyRecord,
+  now: Date,
+  within: WhereClause[],
+  find: () => Promise<AuthFnApiKeyRecord | null>,
+  { forTenant, lapsed }: { forTenant: boolean; lapsed: boolean },
+  requestId = eventRequestId()
+): Promise<AuthFnApiKeyRecord | null> {
+  const isKey: WhereClause[] = [{ field: 'id', operator: 'eq', value: record.id }, ...within];
+  /** Null when no row matched. */
+  const write = (where: WhereClause[], data: Partial<AuthFnApiKeyRecord>) => keepRowOutOfErrors(() =>
+    config.database.update<AuthFnApiKeyRecord>({ model: 'api_keys', where, data, namespace: namespace(config) })
+      .catch((error: unknown) => {
+        if (isNotFoundError(error)) return null;
+        throw error;
+      }));
+  const farAhead = new Date(now.getTime() + LAST_USED_WRITE_INTERVAL_MS);
+  const readFarAhead = record.lastUsedAt != null && new Date(record.lastUsedAt).getTime() >= farAhead.getTime();
+  const mark = () => write([
+    // Clauses join from left to right: (never used, or earlier, or far ahead) and all the others.
+    // The row still matches once `now` is stored, for adapters that read it back with this condition.
+    { field: 'lastUsedAt', operator: 'eq', value: null },
+    { field: 'lastUsedAt', operator: 'lte', value: now, connector: 'OR' },
+    // Only when the time read was far ahead: one stored since then is a later use, and this write was slow.
+    ...(readFarAhead ? [{ field: 'lastUsedAt', operator: 'gte' as const, value: farAhead, connector: 'OR' as const }] : []),
+    ...isKey,
+    { field: 'userId', operator: 'eq', value: record.userId ?? null },
+    { field: 'revokedAt', operator: 'eq', value: null },
+    record.expiresAt
+      ? { field: 'expiresAt', operator: 'gt', value: now }
+      : { field: 'expiresAt', operator: 'eq', value: null },
+    // An ORM model without a column cannot take a condition on it.
+    ...(forTenant && record.externalIdentity !== undefined
+      ? [{ field: 'externalIdentity', operator: 'eq' as const, value: record.externalIdentity }]
+      : []),
+    ...(record.enabled === undefined ? [] : [{ field: 'enabled', operator: 'eq' as const, value: record.enabled }])
+  ], { lastUsedAt: now, updatedAt: now });
+  const markedLately = record.lastUsedAt != null && wasJustUsed(record.lastUsedAt, now);
+
+  if (config.apiKeyVerificationCache === true) {
+    const marked = markedLately || lapsed ? null : await mark().catch(async (error: AuthFnError) => {
+      const { name, message } = error.cause as Error;
+      await emitAuthEvent(config, {
+        type: 'authfn.api_key.last_used_failed',
+        requestId,
+        outcome: 'failure',
+        metadata: { keyId: record.id, errorType: name, errorCode: message }
+      });
+      return null;
+    });
+    return marked ?? find();
   }
 
-  const updatedRecord = await keepRowOutOfErrors(() => config.database.update<AuthFnApiKeyRecord>({
-    model: 'api_keys',
-    where: [{ field: 'id', operator: 'eq', value: record.id }, ...within],
-    data: {
-      lastUsedAt: now,
-      updatedAt: now
-    },
-    namespace: namespace(config)
-  })).catch(async (error: unknown) => {
+  try {
+    const hasLaterTime = markedLately && new Date(record.lastUsedAt!).getTime() > now.getTime();
+    // Returns the row, with only a column that every check writes, so the same database rights suffice.
+    return (hasLaterTime || lapsed ? null : await mark()) ?? await write(isKey, { updatedAt: now });
+  } catch (error) {
     // A key deleted or moved since it was read cannot be marked.
     if (await find()) throw error;
     return null;
-  });
-  if (!isCovered(updatedRecord)) return { code: 'invalid' };
-  // The key may have been revoked, disabled or expired since it was read above.
-  const updatedStatus = readApiKeyStatus(updatedRecord, now);
-  return updatedStatus === 'active'
-    ? { code: 'allowed', record: updatedRecord, owner }
-    : { code: updatedStatus, record: updatedRecord };
+  }
 }
 
 function findApiKeyByHash(
@@ -1071,6 +1641,16 @@ function findApiKeyOwner(
   userId: string
 ): Promise<AuthFnUserRecord | null> {
   return keepRowOutOfErrors(() => findActiveApiKeyOwner(config, userId), 'The API key owner could not be read');
+}
+
+/** Leaves a tenant's foreign rows out of a query, as far as the database compares exactly; `coversApiKey` decides. */
+function filterOfRootScope(scope: RootApiKeyScope | undefined) {
+  return scope?.type === 'tenant'
+    ? [
+        { field: 'userId', operator: 'eq' as const, value: scope.userId },
+        { field: 'externalIdentity', operator: 'eq' as const, value: scope.externalIdentity }
+      ]
+    : [];
 }
 
 type ApiKeyScopeColumns = Pick<AuthFnApiKeyRecord, 'userId' | 'externalIdentity'>;
@@ -1288,6 +1868,11 @@ function readRootScopeInput(
     }
   }
   throw new AuthFnValidationError('A root key needs one tenant or the installation as its scope', { field: 'rootScope' });
+}
+
+/** @internal */
+export function assertRootApiKeyScope(rootScope: RootApiKeyScope): void {
+  readRootScopeInput(rootScope);
 }
 
 function assertValidReadScope(scope: ApiKeyReadScope): void {

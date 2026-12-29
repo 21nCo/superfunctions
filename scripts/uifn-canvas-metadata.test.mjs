@@ -103,6 +103,7 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
     'uifn/catalog/generated/anatomy-types.json',
     'uifn/catalog/generated/catalog.json',
     'uifn/components/src/styles.css',
+    'uifn/recipes/src/component.ts',
     ...['components', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`),
     recipesPath,
     catalogPath,
@@ -162,14 +163,17 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
 function registryCheckout(t) {
   const directory = temporaryDirectory(t);
   const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
-  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', ...manifests]) {
-    cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
-  }
+  const copy = (relative) => cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/recipes/src/component.ts', ...manifests]) copy(relative);
   const file = path.join(directory, catalogPath);
-  const manifestPath = (framework) => path.join(directory, `uifn/${framework}/package.json`);
-  const manifest = (framework) => JSON.parse(readFileSync(manifestPath(framework), 'utf8'));
+  const manifestPath = (name) => path.join(directory, `uifn/${name}/package.json`);
+  const manifest = (name) => JSON.parse(readFileSync(manifestPath(name), 'utf8'));
   return {
+    directory,
     file,
+    copy,
+    written: (relative) => readFileSync(path.join(directory, relative)),
+    setVersion: (name, version) => writeFileSync(manifestPath(name), JSON.stringify({ ...manifest(name), version })),
     generate: (...args) => run(directory, registryGenerator, ...args),
     packagePeers: () => Object.fromEntries(['react', 'svelte', 'solid'].map((framework) => [framework, manifest(framework).peerDependencies])),
     setPackagePeers: (framework, peerDependencies) => writeFileSync(manifestPath(framework), JSON.stringify({ ...manifest(framework), peerDependencies })),
@@ -305,6 +309,107 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
   }
 });
 
+const ownNames = ['components', 'recipes', 'react', 'svelte', 'solid'];
+const ownVersionsPath = 'uifn/registry/generated/own-versions.json';
+const catalogModulePath = 'uifn/registry/src/generated/catalog.ts';
+const deliveryManifestPath = 'uifn/registry/generated/delivery-manifest.json';
+
+function signedCheckout(t) {
+  const checkout = registryCheckout(t);
+  // The signed catalog also depends on the bindings that the styled Svelte package asks for.
+  for (const relative of [catalogPath, 'uifn/components-svelte/package.json', 'uifn/svelte/lib/generated']) checkout.copy(relative);
+  return checkout;
+}
+
+test('a plain registry write reproduces the signed catalog byte for byte', (t) => {
+  const { generate, written } = signedCheckout(t);
+  generate('--write');
+  for (const relative of [catalogPath, catalogModulePath, deliveryManifestPath]) {
+    assert.ok(written(relative).equals(read(relative)), relative);
+  }
+  assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
+  const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
+  const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
+  assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), signature, trustRoot).ok, true);
+});
+
+test('one opt-in registry write takes only our own versions and the fingerprint out of the catalog', (t) => {
+  const { file, generate, written, setVersion } = signedCheckout(t);
+  const versions = Object.fromEntries(ownNames.map((name) => [`@uifn/${name}`, JSON.parse(read(`uifn/${name}/package.json`)).version]));
+  const expected = JSON.parse(read(catalogPath));
+  delete expected.generatorSha256;
+  for (const artifact of expected.artifacts) {
+    delete artifact.generatorSha256;
+    delete artifact.provenance.generatorSha256;
+    for (const { dependencies } of Object.values(artifact.frameworks)) {
+      for (const dependency of dependencies) if (Object.hasOwn(versions, dependency.name)) delete dependency.version;
+    }
+  }
+  delete expected.catalogSha256;
+  expected.catalogSha256 = sha256(`${JSON.stringify(expected, null, 2)}\n`);
+
+  generate('--write', '--unsigned-own-versions');
+  const bytes = written(catalogPath);
+  assert.ok(bytes.equals(Buffer.from(`${JSON.stringify(expected, null, 2)}\n`)), 'only the named fields leave the catalog');
+  assert.ok(written(catalogModulePath).toString('utf8').endsWith(`
+export const REGISTRY_CATALOG_PAYLOAD: RegistryCatalogPayload = ${JSON.stringify(expected, null, 2)};
+export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toString('utf8'))};
+`), 'the module exports the same catalog');
+  assert.deepEqual(JSON.parse(written(ownVersionsPath)), versions);
+  const generatorSources = ['uifn-delivery-generator.mjs', 'generate-uifn-phase-16.mjs'].map((name) => read(`scripts/${name}`)).join('\n');
+  assert.equal(JSON.parse(written(deliveryManifestPath)).generatorSha256, sha256(generatorSources));
+  generate('--check');
+
+  // The form carries forward, so a version bump reaches only the unsigned file.
+  const unchanged = [catalogPath, catalogModulePath, deliveryManifestPath].map((relative) => [relative, written(relative)]);
+  for (const [index, name] of ownNames.entries()) {
+    setVersion(name, `99.0.${index}`);
+    versions[`@uifn/${name}`] = `99.0.${index}`;
+    assert.throws(() => generate('--check'), /own-versions\.json/);
+    generate('--write');
+    assert.deepEqual(JSON.parse(written(ownVersionsPath)), versions);
+    for (const [relative, before] of unchanged) assert.ok(written(relative).equals(before), `${relative} after a bump of ${name}`);
+    generate('--check');
+  }
+  setVersion('solid', '^99.0.0');
+  assert.throws(() => generate('--write'), /Expected @uifn\/solid and an exact SemVer version/);
+
+  // A missing, unreadable or mixed catalog carries no opt-in.
+  setVersion('solid', '99.0.4');
+  const damage = (change) => () => {
+    const catalog = JSON.parse(bytes);
+    change(catalog);
+    writeFileSync(file, JSON.stringify(catalog));
+  };
+  for (const discard of [
+    () => rmSync(file),
+    () => writeFileSync(file, '{'),
+    damage((catalog) => { catalog.generatorSha256 = 'test-fingerprint'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).provenance.generatorSha256 = 'test-fingerprint'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies[0].version = '99.0.0'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies.shift(); }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies[0].relationship = 'peer'; }),
+  ]) {
+    generate('--write', '--unsigned-own-versions');
+    const leftover = written(ownVersionsPath);
+    discard();
+    generate('--write');
+    assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
+    generate('--check');
+    writeFileSync(path.join(path.dirname(file), 'own-versions.json'), leftover);
+    assert.throws(() => generate('--check'), /own-versions\.json/);
+    const catalog = JSON.parse(written(catalogPath));
+    for (const { generatorSha256, provenance, frameworks } of catalog.artifacts) {
+      assert.equal(generatorSha256, catalog.generatorSha256);
+      assert.equal(provenance.generatorSha256, catalog.generatorSha256);
+      for (const { dependencies } of Object.values(frameworks)) {
+        for (const { name, version } of dependencies) if (Object.hasOwn(versions, name)) assert.equal(version, versions[name]);
+      }
+    }
+    assert.match(catalog.generatorSha256, /^[0-9a-f]{64}$/);
+  }
+});
+
 test('the existing KMS-signed catalog remains valid without a canvas digest', () => {
   const catalog = read(catalogPath);
   const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
@@ -319,7 +424,7 @@ test('styled Svelte parts pass bindings through once their package asks for them
   const directory = temporaryDirectory(t);
   const manifestPath = 'uifn/components-svelte/package.json';
   const partPath = 'uifn/components-svelte/src/generated/checkbox/CheckboxRoot.svelte';
-  for (const relative of ['uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/svelte/lib/generated', manifestPath]) {
+  for (const relative of ['uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/recipes/src/component.ts', 'uifn/svelte/lib/generated', manifestPath]) {
     cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
   }
   const manifest = JSON.parse(read(manifestPath));
@@ -333,4 +438,28 @@ test('styled Svelte parts pass bindings through once their package asks for them
   assert.match(bound, /    checked = \$bindable\(\),\n    ref = \$bindable\(\),\n    class: className/);
   assert.match(bound, /Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'checked' \| 'ref'> & \{/);
   assert.match(bound, / bind:checked bind:ref=\{\(\) => ref \?\? null, \(next\) => \{ ref = next; \}\} class=/);
+});
+
+test('Badge recipe generation reads quoted tones and rejects unsupported declarations', (t) => {
+  const { directory } = registryCheckout(t);
+  const recipe = path.join(directory, 'uifn/recipes/src/component.ts');
+  const variant = 'export type BadgeRecipeVariant = ComponentRecipeVariant';
+  const props = 'export type BadgeRecipeProps = ComponentRecipeProps<BadgeRecipeVariant>;';
+  const badge = (source) => {
+    writeFileSync(recipe, source);
+    return readCanonicalPrimitives(directory).primitives.find(({ id }) => id === 'badge').badgeRecipe;
+  };
+  assert.deepEqual(badge(`${variant} | "warning" | 'info';\n${props}`).tones, ['warning', 'info']);
+  assert.throws(() => badge(`${variant};\n${props}`), /Expected BadgeRecipeVariant .* literal tones/);
+  assert.throws(() => badge(`${variant} | 'warning';\nexport interface BadgeRecipeProps {}`), /Expected BadgeRecipeProps to alias/);
+});
+
+test('styled Svelte generation rejects an unsupported given binding', (t) => {
+  const { directory } = signedCheckout(t);
+  writeFileSync(path.join(directory, 'uifn/components-svelte/package.json'), '{"uifn":{"bindings":true}}');
+  writeFileSync(path.join(directory, 'uifn/svelte/lib/generated/textarea/Root.svelte'), `<script>
+  let { value = $bindable(), value: /* app value */ given, ...rest } = $props();
+  const runtimeProps = $derived({ ...rest, value: given ?? undefined, });
+</script>\n`);
+  assert.throws(() => createStyledDelivery(directory), /Unsupported Svelte binding for textarea\.root\.value/);
 });

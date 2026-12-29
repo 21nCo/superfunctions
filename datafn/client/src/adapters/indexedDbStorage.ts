@@ -34,6 +34,18 @@ const BLOCKED_UPGRADE_TIMEOUT_MS = 1000;
 /** CLI-013: Maximum IDB version before database recreation */
 const MAX_IDB_VERSION = 1000;
 
+/**
+ * What {@link IndexedDbStorageAdapter.probeNamespace} found:
+ * - `present`: the namespace's database exists.
+ * - `absent`: it does not exist.
+ * - `unsupported`: this host cannot list databases, so presence is unknown.
+ */
+export type DatafnStoragePresence = "present" | "absent" | "unsupported";
+
+function namespaceDbName(baseDbName: string, namespace: string): string {
+  return `${baseDbName}_${namespace.replace(/:/g, "_")}`;
+}
+
 // Without Web Locks, hold a connection to a lock-specific IndexedDB at an
 // exclusively acquired version. The next upgrade waits for us to close it.
 async function withIndexedDbLock<T>(name: string, domain: string, work: () => Promise<T>): Promise<T> {
@@ -173,8 +185,7 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     resources?: string[],
     schema?: DatafnSchema,
   ): IndexedDbStorageAdapter {
-    const sanitized = namespace.replace(/:/g, "_");
-    const dbName = `${baseDbName}_${sanitized}`;
+    const dbName = namespaceDbName(baseDbName, namespace);
 
     let finalResources = resources;
     if (!finalResources && schema) {
@@ -197,6 +208,33 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     }
 
     return new IndexedDbStorageAdapter(dbName, finalResources, schema);
+  }
+
+  /**
+   * Check whether the database `createForNamespace` would open already exists,
+   * without opening, creating or upgrading it.
+   *
+   * Returns `"unsupported"` when the host has no `indexedDB.databases()`: treat
+   * that as unknown, not as absent. Rejects when the host fails to list its
+   * databases. The answer is a snapshot; another tab can create or delete the
+   * database right after it.
+   *
+   * @example
+   * ```typescript
+   * const presence = await IndexedDbStorageAdapter.probeNamespace("my-app", "org:user-1");
+   * ```
+   */
+  static async probeNamespace(
+    baseDbName: string,
+    namespace: string,
+  ): Promise<DatafnStoragePresence> {
+    const factory = globalThis.indexedDB as
+      | (Omit<IDBFactory, "databases"> & Partial<Pick<IDBFactory, "databases">>)
+      | undefined;
+    if (typeof factory?.databases !== "function") return "unsupported";
+    const dbName = namespaceDbName(baseDbName, namespace);
+    const databases = await factory.databases();
+    return databases.some(({ name }) => name === dbName) ? "present" : "absent";
   }
 
   constructor(

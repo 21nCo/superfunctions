@@ -24,7 +24,7 @@ import {
   AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
   assertAuthFnDatabaseKeyLength
 } from './limits.js';
-import { authenticateApiKey as authenticateApiKeyRecord } from './api-keys.js';
+import { authenticateApiKey } from './api-keys.js';
 import {
   readCookieValues,
   resolveCookiePolicy,
@@ -192,7 +192,7 @@ export async function authenticateRequest(
     }
   }
 
-  return authenticateApiKey(config, credential.secret);
+  return authenticateApiKey(config, credential.secret, { requestId: eventRequestId(request) });
 }
 
 /**
@@ -510,13 +510,6 @@ function buildUserSession(
     expiresAt: record.expiresAt,
     metadata: record.metadata
   };
-}
-
-async function authenticateApiKey(
-  config: AuthFnRuntimeConfig,
-  secret: string
-): Promise<AuthFnSession | null> {
-  return authenticateApiKeyRecord(config, secret);
 }
 
 export async function authenticateSessionToken(

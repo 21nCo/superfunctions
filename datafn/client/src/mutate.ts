@@ -8,6 +8,7 @@ import type { DatafnRemoteAdapter } from "./client.js";
 import type { DatafnStorageAdapter } from "./storage.js";
 import type { EventBus } from "./events/bus.js";
 import type { DatafnPlugin, DatafnSchema, SearchProvider } from "@datafn/core";
+import { TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { isTransportError } from "./errors.js";
 import { runSearchIndexUpdate } from "./searchIndexQueue.js";
@@ -347,7 +348,7 @@ async function applyRemoteSuccessToLocalStorage(
   result: unknown,
   getTimestamp: () => number,
 ): Promise<void> {
-  if (!storage || !schema || !offlinability || !clientId) return;
+  if (!storage || !schema || !clientId) return;
 
   const mutations = Array.isArray(mutationForRemote)
     ? mutationForRemote
@@ -356,6 +357,8 @@ async function applyRemoteSuccessToLocalStorage(
     const mutation = mutations[index];
     if (!isRemoteMutationApplied(result, mutation, index)) continue;
     const mutationRecord = mutation as Record<string, unknown>;
+    // Queries take the timezone changes from storage, so they are kept there without offlinability too.
+    if (!offlinability && mutationRecord.resource !== TIMEZONE_CHANGE_RESOURCE_NAME) continue;
     if (isRemoteOnlyMutation(schema, mutationRecord)) continue;
     await applyOptimisticMutationToStorage(
       storage,

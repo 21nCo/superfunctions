@@ -8,6 +8,8 @@ CREATE TABLE `authfn_api_keys` (
 	`last_used_at` integer,
 	`metadata` text,
 	`name` text,
+	`rate_limit` integer,
+	`rate_limit_window_seconds` integer,
 	`revoked_at` integer,
 	`scopes` text,
 	`secret_hash` text NOT NULL,

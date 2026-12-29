@@ -43,6 +43,10 @@ export interface StorageAdapter {
   capabilities: StorageAdapterCapabilities;
   capabilitiesForTarget?(target: StorageTargetName): StorageAdapterCapabilities;
 
+  /**
+   * A confirmed STORAGE_NOT_FOUND error can carry `Key` in the caller's key space.
+   * Wrappers can translate a delegated miss with `remapNotFoundKey` from `@superfunctions/storage/internal/errors`.
+   */
   statObject(input: { key: string; target?: StorageTargetName }): Promise<StorageObjectStat>;
   deleteObject(input: { key: string; target?: StorageTargetName }): Promise<void>;
 

@@ -18,6 +18,7 @@ import {
   RateLimitError
 } from "../core/errors.js";
 import { ChatModel } from "./base.js";
+import type { ResponsesTextFormat } from "./responses/types.js";
 import { getTransportClient } from "./transport.js";
 import { type SecretProvider, resolveSecret } from "../tools/policy.js";
 
@@ -31,6 +32,15 @@ export interface OpenAIConfig {
   timeout?: number;
   fetchImpl?: typeof fetch;
   secretProvider?: SecretProvider;
+  /** Sampling temperature; the provider's default when left out. */
+  temperature?: number;
+  /**
+   * Output token limit, sent as `max_tokens`. OpenAI's reasoning models (o-series and GPT-5) refuse that field; for
+   * them use `ResponsesChatModel` with `maxOutputTokens`.
+   */
+  maxTokens?: number;
+  /** JSON output, in the same form as the Responses model's `responseFormat`. */
+  responseFormat?: ResponsesTextFormat;
 }
 
 export class OpenAIChatModel extends ChatModel {
@@ -44,6 +54,7 @@ export class OpenAIChatModel extends ChatModel {
   private readonly project?: string;
   private readonly fetchImpl?: typeof fetch;
   private readonly secretProvider?: SecretProvider;
+  private readonly requestOptions: Record<string, unknown>;
 
   constructor(config: OpenAIConfig = {}) {
     super();
@@ -56,6 +67,7 @@ export class OpenAIChatModel extends ChatModel {
     this.project = config.project;
     this.fetchImpl = config.fetchImpl;
     this.secretProvider = config.secretProvider;
+    this.requestOptions = toRequestOptions(config);
   }
 
   get apiKey(): string {
@@ -92,7 +104,8 @@ export class OpenAIChatModel extends ChatModel {
   async chat(request: ChatRequest): Promise<ChatResponse> {
     const payload: Record<string, unknown> = {
       model: this.model,
-      messages: request.messages.map(toOpenAIMessage)
+      messages: request.messages.map(toOpenAIMessage),
+      ...this.requestOptions
     };
     if (request.tools?.length) payload.tools = request.tools.map(toOpenAITool);
     if (request.tool_choice !== undefined) payload.tool_choice = request.tool_choice;
@@ -132,7 +145,8 @@ export class OpenAIChatModel extends ChatModel {
         model: this.model,
         messages: [{ role: "user", content: request.prompt }],
         stream: true,
-        stream_options: { include_usage: true }
+        stream_options: { include_usage: true },
+        ...this.requestOptions
       })
     });
     await raiseForStatus(this.provider, response);
@@ -161,6 +175,22 @@ export class OpenAIChatModel extends ChatModel {
 
     throw new ProviderError("OpenAI stream ended before the [DONE] sentinel", { provider: this.provider });
   }
+}
+
+/** The model's chat options in the chat endpoint's form; empty when none is set. */
+function toRequestOptions(config: OpenAIConfig): Record<string, unknown> {
+  const options: Record<string, unknown> = {};
+  if (config.temperature !== undefined) options.temperature = config.temperature;
+  if (config.maxTokens !== undefined) options.max_tokens = config.maxTokens;
+  if (config.responseFormat !== undefined) options.response_format = toChatResponseFormat(config.responseFormat);
+  return options;
+}
+
+/** The chat endpoint nests the schema fields that the Responses endpoint keeps next to `type`. */
+function toChatResponseFormat(format: ResponsesTextFormat): Record<string, unknown> {
+  if (format.type === "json_object") return { type: "json_object" };
+  const { type, ...jsonSchema } = format;
+  return { type, json_schema: jsonSchema };
 }
 
 export function toOpenAIMessage(message: Message): Record<string, unknown> {

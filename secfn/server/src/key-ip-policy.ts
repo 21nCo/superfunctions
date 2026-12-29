@@ -183,7 +183,7 @@ function readTarget({ owner, scope, id }: KeyIpPolicyTarget): KeyIpPolicyTarget 
   return { owner: readId("owner", owner), scope, id: readId("id", id) };
 }
 
-function readId(field: "owner" | "id", value: unknown): string {
+export function readId(field: "owner" | "id", value: unknown): string {
   if (typeof value !== "string" || value.length > MAX_ID_LENGTH || !ID.test(value)) {
     throw invalid(field, `must be 1-${MAX_ID_LENGTH} printable characters without whitespace or "*"`);
   }

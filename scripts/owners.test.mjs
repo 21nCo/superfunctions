@@ -63,6 +63,67 @@ test("next: an unlisted path is public-owned and a next-listed path is next-owne
   throwsCode(() => oracle.ownerOfPath("datafn/x", { repo: "main" }), "invalid-repo");
 });
 
+test("next: only .depot/workflows/next-*.yml is next-owned inside the public-owned .depot (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  // The rule needs no next manifest, so it also answers in a public checkout.
+  for (const oracle of [owners(pub), owners(pub, null)]) {
+    for (const file of [".depot/workflows/next-ci.yml", "./.depot/workflows/next-ci.yml"]) {
+      assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "next", file);
+      assert.equal(oracle.ownerOfPath(file, { repo: "public" }), "public", file);
+    }
+    for (const file of [
+      ".depot/workflows/ci.yml",
+      ".depot/workflows/next.yml",
+      ".depot/workflows/my-next-ci.yml",
+      ".depot/workflows/next-ci.yaml",
+      ".depot/workflows/next-ci.yml.md",
+      ".depot/workflows/next/ci.yml",
+      ".depot/workflows/next-ci/ci.yml",
+      ".depot/next-ci.yml",
+      ".github/workflows/next-ci.yml",
+      "datafn/.depot/workflows/next-ci.yml",
+    ]) {
+      assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "public", file);
+    }
+  }
+});
+
+test("next: a literal backslash in a .depot/workflows/next-*.yml file name keeps it next-owned (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  const oracle = owners(pub);
+  for (const file of [".depot/workflows/next-a\\b.yml", "./.depot/workflows/next-a\\b.yml", ".depot\\workflows\\next-ci.yml"]) {
+    assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "next", file);
+  }
+  for (const file of [".depot/workflows/a\\next-b.yml", ".depot/workflows/next\\ci.yml", ".depot\\workflows\\next\\ci.yml"]) {
+    assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "public", file);
+  }
+});
+
+test("next: a backslash in a path with slashes is never a separator for the next-*.yml rule (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  const oracle = owners(pub);
+  const climbing = ".depot/workflows/next-\\..\\..\\..\\..\\ci.yml";
+  assert.equal(oracle.ownerOfPath(climbing, { repo: "next" }), "next");
+  for (const file of [".depot/workflows\\next-ci.yml", ".depot\\workflows/next-ci.yml"]) {
+    assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "public", file);
+  }
+  for (const target of [undefined, "", "../.depot/workflows/next-ci.yml", "/.depot/workflows/next-ci.yml"]) {
+    throwsCode(() => oracle.ownerOfPath(target, { repo: "next" }), "invalid-path");
+  }
+});
+
+test("next: an absolute path is rejected before the next-*.yml rule applies (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  const oracle = owners(pub);
+  for (const root of ["C:/", "C:\\x/", "/x/", "\\x/", "\\\\host/"]) {
+    throwsCode(() => oracle.ownerOfPath(`${root}../.depot/workflows/next-ci.yml`, { repo: "next" }), "invalid-path");
+  }
+});
+
 test("an entry listed in both manifests is a duplicate-owner error", () => {
   const both = (mutate) => {
     const next = nextData();
@@ -273,6 +334,74 @@ const cli = (argv) => {
   const status = runOwnersCli(argv, { stdout: (line) => out.push(line), stderr: (line) => err.push(line) });
   return { status, out, err: err.join("\n") };
 };
+
+test("the owners command prints the path whose owner it looked up for the next-*.yml rule (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(pub));
+  const records = [
+    [".depot/workflows/next-a\\b.yml", "next"],
+    [".depot/workflows/next-\\..\\next-b.yml", "next"],
+    [".depot/workflows/next-\\..\\..\\..\\..\\ci.yml", "next"],
+    [".depot/workflows\\next-ci.yml", "public"],
+  ];
+  const expected = { status: 0, out: records.map(([file, owner]) => `${file}: ${owner}`), err: "" };
+  const argv = ["--root", dir, "--repo", "next", ...records.map(([file]) => file)];
+  assert.deepEqual(cli(argv), expected);
+  writeFileSync(path.join(dir, NEXT_MANIFEST), JSON.stringify(nextData()));
+  assert.deepEqual(cli(argv), expected);
+  // A path without any "/" is still read, and printed, as a Windows path.
+  assert.deepEqual(cli(["--root", dir, ".depot\\workflows\\next-ci.yml"]).out, [".depot/workflows/next-ci.yml: next"]);
+});
+
+test("the owners command rejects a path whose literal-backslash reading is not inside the repository (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(pub));
+  // With the backslash as a separator each of these is .depot/workflows/next-ci.yml.
+  for (const file of ["x\\y/../../.depot/workflows/next-ci.yml", "x\\..\\.depot\\workflows\\next-ci.yml\\y/.."]) {
+    const { status, out, err } = cli(["--root", dir, "--repo", "next", file]);
+    assert.deepEqual({ status, out }, { status: 1, out: [] }, file);
+    assert.match(err, /^error \(invalid-path\): .* does not name an entry inside the repository$/);
+  }
+});
+
+test("the owners command rejects a path whose two backslash readings have different top-level entries (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // With the backslash as a separator this is .depot/workflows/next-ci.yml; as part of the name it is under docsfn.
+  const file = "docsfn/a\\../../.depot/workflows/next-ci.yml";
+  const rejects = () => {
+    const { status, out, err } = cli(["--root", dir, "--repo", "next", file]);
+    assert.deepEqual({ status, out }, { status: 1, out: [] });
+    assert.match(err, /^error \(invalid-path\): .* names a different top-level entry when its backslashes are read as separators$/);
+  };
+  // Without the next manifest, and with .depot unlisted, the path is still reported as invalid.
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(publicData()));
+  rejects();
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(pub));
+  rejects();
+  writeFileSync(path.join(dir, NEXT_MANIFEST), JSON.stringify(nextData()));
+  assert.equal(cli(["--root", dir, "docsfn/x"]).out[0], "docsfn/x: next");
+  rejects();
+});
+
+test("the owners command answers for a next workflow that no manifest lists (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(publicData()));
+  const lookup = (file) => cli(["--root", dir, "--repo", "next", file]);
+  assert.deepEqual(lookup(".depot/workflows/next-ci.yml"), { status: 0, out: [".depot/workflows/next-ci.yml: next"], err: "" });
+  const { status, err } = lookup(".depot/workflows/ci.yml");
+  assert.equal(status, 1);
+  assert.match(err, /next-manifest-needed/);
+});
 
 test("the owners command prints each path's owner and fails on an unlisted path (SFNS-128)", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "owners-"));

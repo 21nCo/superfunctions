@@ -84,3 +84,28 @@ export function readErrorField(error: unknown, field: 'message' | 'code'): unkno
     return undefined;
   }
 }
+
+/**
+ * Only a connection that was never made proves the message was not sent.
+ * Workers `fetch` gives no error code, so its connection failures stay `uncertain`.
+ */
+export function requestFailureClass(error: unknown): EmailFailureClass {
+  try {
+    const cause = (error as { cause?: unknown } | null | undefined)?.cause;
+    return isConnectFailure(error) || isConnectFailure(cause) ? 'failover' : 'uncertain';
+  } catch {
+    // An error that cannot be read proves nothing about the connection.
+    return 'uncertain';
+  }
+}
+
+function isConnectFailure(error: unknown): boolean {
+  const { code, syscall, errors } = (error ?? {}) as { code?: unknown; syscall?: unknown; errors?: unknown };
+  // Node reports one error per address it tried, for example IPv6 unreachable and IPv4 refused.
+  if (Array.isArray(errors) && errors.length > 0) {
+    return errors.some(isConnectFailure) &&
+      errors.every((entry) => entry?.syscall === 'connect' || isConnectFailure(entry));
+  }
+  return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' || (code === 'ETIMEDOUT' && syscall === 'connect');
+}

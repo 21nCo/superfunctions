@@ -1,9 +1,54 @@
 #!/usr/bin/env node
 
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// import.meta.resolve would need Node 18.19; the repository supports 18.17.
+const { resolve: resolvePackage } = createRequire(import.meta.url);
+
+/**
+ * Builds the workspace package when it has no build yet: npm ci does not build it, and this file and its test also run
+ * without the npm scripts that do. Its files are renamed into place one by one, index.js last: dist never loses a file,
+ * so processes that start together never load half a build, and a dist that an interrupted build left behind is completed.
+ */
+function buildMissingEvidencePackage() {
+  const dist = path.join(path.dirname(resolvePackage('@superfunctions/evidence/package.json')), 'dist');
+  if (existsSync(path.join(dist, 'index.js'))) return;
+  const output = `${dist}-${process.pid}`;
+  try {
+    // The build's own output goes to stderr, because stdout carries the verifier's JSON report.
+    const build = spawnSync('npm', ['run', 'build', '--', '--outDir', path.basename(output)], {
+      cwd: path.dirname(dist),
+      stdio: ['ignore', 2, 2],
+      shell: process.platform === 'win32',
+    });
+    if (build.status !== 0) return;
+    mkdirSync(dist, { recursive: true });
+    const files = readdirSync(output).filter((file) => file !== 'index.js');
+    for (const file of [...files, 'index.js']) renameSync(path.join(output, file), path.join(dist, file));
+  } catch {
+    // Without a complete build, the import below reports the missing package.
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+}
+
+// Phase 19 generators and signers import this file only for the defect rules, so a package that cannot be built
+// fails when evidence is validated, not when this file loads.
+let validateEvidenceRecord;
+try {
+  buildMissingEvidencePackage();
+  ({ validateEvidenceRecord } = await import('@superfunctions/evidence'));
+} catch (error) {
+  if (!['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(error?.code)) throw error;
+  validateEvidenceRecord = () => {
+    throw new Error('@superfunctions/evidence is not installed or not built: run npm ci, then npm run build --workspace=@superfunctions/evidence', { cause: error });
+  };
+}
 
 const repoRoot = process.cwd();
 const contractsRoot = 'uifn/evidence/contracts';
@@ -316,6 +361,22 @@ export function validateDefectPolicy(policy) {
   return failures;
 }
 
+// Record class (evidence.schema.json) to policy keys (defect-policy.json). A class with several keys uses the smallest window.
+const evidenceClassPolicyKeys = new Map([
+  ['governance', ['governance']],
+  ['automated-unit-contract', ['automatedUnitAndContract']],
+  ['browser-compatibility', ['browserCompatibility']],
+  ['security-dependency-license', ['securityDependencyLicense']],
+  ['performance-leak', ['performanceAndLeak']],
+  ['manual-assistive-technology', ['manualAssistiveTechnology']],
+  ['independent-accessibility-review', ['independentAccessibilityReview']],
+  ['manual-assistive-technology-and-independent-review', ['manualAssistiveTechnology', 'independentAccessibilityReview']],
+  ['release-manifest', ['releaseManifest']],
+]);
+
+// How far a completion time may be ahead of this clock before it counts as in the future.
+const completedAtClockAllowanceMs = 5 * 60 * 1000;
+
 const requiredEvidenceFields = [
   'schemaVersion',
   'evidenceId',
@@ -333,54 +394,237 @@ const requiredEvidenceFields = [
   'expiresAt',
 ];
 
-export function validateEvidence(evidence, options = {}) {
-  const failures = [];
-  for (const field of requiredEvidenceFields) {
-    if (!Object.hasOwn(evidence ?? {}, field)) failures.push(issue('UIFN_EVIDENCE_MISSING_FIELD', { field }));
+const notPassedCodes = {
+  failed: 'UIFN_EVIDENCE_FAILED',
+  blocked: 'UIFN_EVIDENCE_BLOCKED',
+  skipped: 'UIFN_EVIDENCE_SKIPPED',
+  'not-applicable': 'UIFN_EVIDENCE_NOT_APPLICABLE',
+};
+
+// Members whose malformed value leaves the expiry window undecided, so no stale failure is reported next to it.
+const expiryPaths = new Set(['/evidenceClass', '/expiresAt', '/timing', '/timing/completedAt']);
+
+// Failures of the record's format or of the options, as opposed to what a well-formed record says.
+const malformedCodes = new Set(['EVIDENCE_MISSING', 'EVIDENCE_OPTIONS_INVALID', 'EVIDENCE_MISSING_FIELD', 'EVIDENCE_MALFORMED']);
+
+function isObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Cuts a date-time to the milliseconds a Date keeps, so the package compares it at the clock's precision. */
+function toMilliseconds(dateTime) {
+  return typeof dateTime === 'string' ? dateTime.replace(/(\.\d{3})\d+/, '$1') : dateTime;
+}
+
+/**
+ * Spells artifact hash paths the one way the package accepts: uifn also allows "./", "/./" and backslashes. A
+ * well-formed entry that repeats an earlier path and hash is dropped, because the package wants each path once.
+ *
+ * A path whose file is read must keep naming the same file. Where a backslash is part of a file name it therefore
+ * stays, and the package refuses the path; a final "/." stays a final slash, which no regular file has.
+ */
+function toArtifactHashes(entries, readsFiles) {
+  const spell = (name) => {
+    const slashed = readsFiles && path.sep !== '\\' ? name : name.replaceAll('\\', '/');
+    return path.posix.normalize(slashed.replace(/\/\.$/, '/./'));
+  };
+  const members = ['path', 'sha256', 'format'];
+  const isWellFormed = (entry) => Object.entries(entry).every(([key, value]) => value === undefined || (members.includes(key) && typeof value === 'string'));
+  const seen = new Set();
+  return entries.flatMap((entry) => {
+    if (!isObject(entry) || typeof entry.path !== 'string') return [entry];
+    const spelled = { ...entry, path: spell(entry.path) };
+    if (!isWellFormed(spelled)) return [spelled];
+    const key = JSON.stringify([spelled.path, spelled.sha256]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [spelled];
+  });
+}
+
+/** The generic @superfunctions/evidence record (format v1) inside a uifn record; readsFiles says its artifacts are re-hashed. */
+function toEvidenceRecord(evidence, readsFiles) {
+  let { source, environment, timing } = evidence;
+  if (isObject(source)) {
+    source = { ...source };
+    delete source.definitionSha256;
+    if (Array.isArray(source.artifactHashes)) source.artifactHashes = toArtifactHashes(source.artifactHashes, readsFiles);
   }
-  if (failures.length > 0) return failures;
-  if (evidence.schemaVersion !== 1 || typeof evidence.evidenceId !== 'string' || !Array.isArray(evidence.requirementIds) || !Array.isArray(evidence.vectorIds)) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  if (isObject(environment)) {
+    // Phase 19 records name their verifier here and list no tools, so only the members below are projected.
+    const { os, arch, runtime, tools = {}, framework, browser, assistiveTechnology } = environment;
+    const attributes = Object.fromEntries(Object.entries({ framework, browser, assistiveTechnology }).filter(([, value]) => value !== undefined));
+    environment = { os, arch, runtime, tools, attributes };
   }
-  if (!evidence.requirementIds.every((id) => requirementPattern.test(id)) || !evidence.vectorIds.every((id) => vectorPattern.test(id))) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  if (isObject(timing)) {
+    timing = { ...timing };
+    for (const key of ['startedAt', 'completedAt']) {
+      if (Object.hasOwn(timing, key)) timing[key] = toMilliseconds(timing[key]);
+    }
   }
-  if (!commitPattern.test(evidence.source?.commit ?? '') || !sha256Pattern.test(evidence.source?.lockfileSha256 ?? '') || !sha256Pattern.test(evidence.source?.definitionSha256 ?? '')) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  return {
+    schemaVersion: evidence.schemaVersion,
+    recordId: evidence.evidenceId,
+    evidenceClass: evidence.evidenceClass,
+    subjectIds: evidence.requirementIds,
+    status: evidence.status,
+    source,
+    environment,
+    timing,
+    expiresAt: toMilliseconds(evidence.expiresAt),
+  };
+}
+
+// The package re-hashes artifacts asynchronously; a child process keeps validateEvidence synchronous for its callers.
+const verifyEvidenceSource = `
+  const { readFileSync } = await import('node:fs');
+  const { verifyEvidence } = await import(process.argv[1]);
+  const { record, options } = JSON.parse(readFileSync(0, 'utf8'));
+  process.stdout.write(JSON.stringify(await verifyEvidence(record, options)));
+`;
+
+function verifyEvidenceSync(record, options) {
+  // The child expects a primitive string, and JSON can change or reject other values.
+  if (typeof options.artifactRoot !== 'string') {
+    return { failures: [{ code: 'EVIDENCE_OPTIONS_INVALID', detail: { invalid: ['artifactRoot'] } }] };
   }
-  if (!Array.isArray(evidence.source?.artifactHashes) || evidence.source.artifactHashes.length === 0 || evidence.source.artifactHashes.some((entry) => path.isAbsolute(entry.path ?? '') || entry.path?.includes('..') || !sha256Pattern.test(entry.sha256 ?? ''))) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  const nodeEntry = pathToFileURL(resolvePackage('@superfunctions/evidence/node')).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', verifyEvidenceSource, nodeEntry], {
+    input: JSON.stringify({ record, options }),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (child.error || child.status !== 0) {
+    throw new Error(`Evidence artifacts could not be verified: ${child.stderr || child.signal || 'no output'}`, { cause: child.error });
   }
-  if (!Array.isArray(evidence.artifacts) || evidence.artifacts.length === 0 || evidence.artifacts.some((entry) => path.isAbsolute(entry) || entry.includes('..'))) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  }
+  return JSON.parse(child.stdout);
+}
+
+/** The rules only uifn has, on members the generic record does not carry or allows more widely. */
+function hasMalformedProfile(evidence) {
+  const { requirementIds, vectorIds, source, artifacts } = evidence;
   const counts = evidence.counts ?? {};
   const countFields = ['total', 'executed', 'passed', 'failed', 'blocked', 'skipped', 'notApplicable'];
-  if (countFields.some((field) => !Number.isInteger(counts[field]) || counts[field] < 0) || counts.total !== counts.passed + counts.failed + counts.blocked + counts.skipped + counts.notApplicable) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  return !Array.isArray(requirementIds) || !requirementIds.every((id) => requirementPattern.test(id))
+    || !Array.isArray(vectorIds) || !vectorIds.every((id) => vectorPattern.test(id))
+    || !commitPattern.test(source?.commit ?? '') || !sha256Pattern.test(source?.lockfileSha256 ?? '') || !sha256Pattern.test(source?.definitionSha256 ?? '')
+    || !Array.isArray(source?.artifactHashes) || source.artifactHashes.some((entry) => path.isAbsolute(String(entry?.path)) || String(entry?.path).includes('..'))
+    || !Array.isArray(artifacts) || artifacts.length === 0 || artifacts.some((entry) => typeof entry !== 'string' || path.isAbsolute(entry) || entry.includes('..'))
+    || countFields.some((field) => !Number.isInteger(counts[field]) || counts[field] < 0)
+    || counts.total !== counts.passed + counts.failed + counts.blocked + counts.skipped + counts.notApplicable;
+}
+
+/** Maps the package's failures to uifn codes, grouped so validateEvidence can report them in uifn's order. */
+function toUifnFailures(shared, evidence, options) {
+  const mapped = { missingMembers: [], malformed: false, expiryMalformed: false, optionsInvalid: false, exceedsPolicy: false, stale: [], unmet: [], mismatches: [] };
+  for (const { code, path: member, detail } of shared) {
+    if (code.startsWith('EVIDENCE_ARTIFACT_')) {
+      mapped.mismatches.push(issue('UIFN_EVIDENCE_ARTIFACT_MISMATCH', { reason: code, artifact: detail.artifact }));
+      continue;
+    }
+    switch (code) {
+      case 'EVIDENCE_EXPIRED':
+        mapped.stale.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
+        break;
+      case 'EVIDENCE_EXPIRY_EXCEEDS_POLICY':
+        mapped.exceedsPolicy = true;
+        break;
+      case 'EVIDENCE_DIRTY':
+        mapped.unmet.push(issue('UIFN_EVIDENCE_DIRTY'));
+        break;
+      case 'EVIDENCE_NOT_PASSED':
+        mapped.unmet.push(issue(notPassedCodes[detail.status]));
+        break;
+      case 'EVIDENCE_COMMIT_MISMATCH':
+        if (options.expectedCommit !== undefined) {
+          mapped.mismatches.push(issue('UIFN_EVIDENCE_COMMIT_MISMATCH', { commit: evidence.source.commit, expectedCommit: options.expectedCommit }));
+        }
+        break;
+      // validateEvidence decides these two: uifn allows for clock differences and names why a class has no window.
+      case 'EVIDENCE_COMPLETED_IN_FUTURE':
+      case 'EVIDENCE_CLASS_NOT_IN_POLICY':
+        break;
+      case 'EVIDENCE_MISSING_FIELD':
+        mapped.missingMembers.push(issue('UIFN_EVIDENCE_MISSING_FIELD', { field: member.slice(1).replaceAll('/', '.') }));
+        if (expiryPaths.has(member)) mapped.expiryMalformed = true;
+        break;
+      default:
+        if (code === 'EVIDENCE_OPTIONS_INVALID') mapped.optionsInvalid = true;
+        if (expiryPaths.has(member)) mapped.expiryMalformed = true;
+        else mapped.malformed = true;
+    }
   }
-  if (!Array.isArray(evidence.signatures) || evidence.signatures.length === 0) failures.push(issue('UIFN_EVIDENCE_UNSIGNED'));
-  const expiresAt = new Date(evidence.expiresAt).getTime();
-  const completedAt = new Date(evidence.timing?.completedAt).getTime();
+  return mapped;
+}
+
+/**
+ * Validates a uifn evidence record: the uifn profile of @superfunctions/evidence.
+ *
+ * options.now and options.policy replace the clock and defect-policy.json. options.expectedCommit also requires the
+ * record to come from that commit, and options.artifactRoot (an absolute directory) re-hashes its artifacts there.
+ * With artifactRoot, a hash path with a backslash is malformed unless the host separates directories with it. No
+ * artifact of a malformed record is read.
+ */
+export function validateEvidence(evidence, options = {}) {
+  const missingFields = requiredEvidenceFields.filter((field) => !Object.hasOwn(evidence ?? {}, field));
+  if (missingFields.length > 0) return missingFields.map((field) => issue('UIFN_EVIDENCE_MISSING_FIELD', { field }));
+
   const now = new Date(options.now ?? Date.now()).getTime();
   const policy = options.policy ?? readJson(contractPath('defect-policy.json'));
-  const expiryHours = policy.evidenceExpiryHours?.[evidence.evidenceClass];
-  const maximumExpiry = completedAt + expiryHours * 60 * 60 * 1000;
-  if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt) || !Number.isFinite(expiryHours)) failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  else if (expiresAt <= now) failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
-  else if (expiresAt > maximumExpiry) failures.push(issue('UIFN_EVIDENCE_STALE', {
-    expiresAt: evidence.expiresAt,
-    maximumExpiresAt: new Date(maximumExpiry).toISOString(),
-    reason: 'evidence-class-expiry-policy',
-  }));
-  if (evidence.source?.dirty === true) failures.push(issue('UIFN_EVIDENCE_DIRTY'));
-  if (evidence.status === 'blocked') failures.push(issue('UIFN_EVIDENCE_BLOCKED'));
-  if (evidence.status === 'skipped') failures.push(issue('UIFN_EVIDENCE_SKIPPED'));
-  if (evidence.status === 'not-applicable') failures.push(issue('UIFN_EVIDENCE_NOT_APPLICABLE'));
-  if (evidence.status === 'failed') failures.push(issue('UIFN_EVIDENCE_FAILED'));
+  const policyKeys = evidenceClassPolicyKeys.get(evidence.evidenceClass);
+  const classExpiryHours = policyKeys?.map((key) => policy.evidenceExpiryHours?.[key]) ?? [];
+  const hasClassWindow = policyKeys !== undefined && classExpiryHours.every(Number.isFinite);
+  const windowHours = hasClassWindow ? Math.min(...classExpiryHours) : undefined;
+
+  const ownCommit = commitPattern.test(evidence.source?.commit ?? '') ? String(evidence.source.commit) : '0'.repeat(40);
+  const sharedOptions = {
+    // Without the option the record's own commit is expected; a malformed one is reported below, whatever is expected.
+    expectedCommit: options.expectedCommit === undefined ? ownCommit : options.expectedCommit,
+    now,
+    expiryPolicy: windowHours > 0 ? { [evidence.evidenceClass]: windowHours } : {},
+  };
+  const record = toEvidenceRecord(evidence, options.artifactRoot !== undefined);
+  const malformedProfile = hasMalformedProfile(evidence);
+  let shared = validateEvidenceRecord(record, sharedOptions).failures;
+  // Only a well-formed record goes to the child process: JSON would turn a Date, for example, into a valid date-time.
+  if (options.artifactRoot !== undefined && !malformedProfile && !shared.some(({ code }) => malformedCodes.has(code))) {
+    shared = verifyEvidenceSync(record, { ...sharedOptions, artifactRoot: options.artifactRoot }).failures;
+  }
+
+  const { missingMembers, malformed, expiryMalformed, optionsInvalid, exceedsPolicy, stale, unmet, mismatches } = toUifnFailures(shared, evidence, options);
+
+  const completedAt = new Date(evidence.timing?.completedAt).getTime();
+  const expiresAt = new Date(evidence.expiresAt).getTime();
+  // A Date has no leap second, so uifn cannot place a record that completes or expires in one.
+  const expiryUndecided = expiryMalformed || !Number.isFinite(completedAt) || !Number.isFinite(expiresAt);
+  // The package takes only positive windows and counts leap seconds in them; uifn's windows are plain milliseconds.
+  const maximumExpiry = completedAt + windowHours * 60 * 60 * 1000;
+  if ((exceedsPolicy || windowHours <= 0) && expiresAt > maximumExpiry) {
+    const maximumExpiryDate = new Date(maximumExpiry);
+    stale.push(issue('UIFN_EVIDENCE_STALE', {
+      expiresAt: evidence.expiresAt,
+      reason: 'evidence-class-expiry-policy',
+      ...(Number.isFinite(maximumExpiryDate.getTime()) && { maximumExpiresAt: maximumExpiryDate.toISOString() }),
+    }));
+  }
+  let malformedReason;
+  if (!policyKeys) malformedReason = 'evidence-class-unknown';
+  else if (!hasClassWindow) malformedReason = 'evidence-class-expiry-policy-missing';
+  else if (completedAt > now + completedAtClockAllowanceMs) malformedReason = 'evidence-completed-in-future';
+  else if (optionsInvalid) malformedReason = 'evidence-options-invalid';
+  const malformedFailure = issue('UIFN_EVIDENCE_MALFORMED', malformedReason && { reason: malformedReason });
+
+  const failures = [...missingMembers];
+  if (malformed || malformedProfile) failures.push(malformedFailure);
+  if (!Array.isArray(evidence.signatures) || evidence.signatures.length === 0) failures.push(issue('UIFN_EVIDENCE_UNSIGNED'));
+  if (malformedReason || expiryUndecided) failures.push(malformedFailure);
+  if (hasClassWindow && !expiryUndecided) failures.push(...stale);
+  failures.push(...unmet);
+  const counts = evidence.counts ?? {};
   if (evidence.status === 'passed' && (counts.failed > 0 || counts.blocked > 0 || counts.skipped > 0 || counts.notApplicable > 0 || counts.passed !== counts.total)) {
     failures.push(issue('UIFN_EVIDENCE_STATUS_COUNT_MISMATCH'));
   }
+  failures.push(...mismatches);
   return unique(failures.map((entry) => entry.code)).map((code) => failures.find((entry) => entry.code === code));
 }
 

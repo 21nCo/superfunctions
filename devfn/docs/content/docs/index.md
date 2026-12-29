@@ -5,7 +5,7 @@ description: One worktree, its own running stack.
 
 DevFn runs each worktree's local stack on its own ports and URLs. One command starts your native app processes and Docker Compose services, waits until they're ready, and gives each a stable URL (`.localhost` by default), so several worktrees can run side by side on their own ports and, unless you configure sharing, their own data.
 
-**Status:** early release, version 0.1. All eight `@devfn/*` packages are on npm (`@devfn/cli` 0.1.3). macOS and Linux are the tested hosts, and it needs Node 22 or newer. Version 0.1 keeps its state in the CLI rather than a background daemon, and minor releases can change the manifest and commands.
+**Status:** stable. All eight `@devfn/*` packages are on npm. macOS and Linux are the tested hosts, and it needs Node 22 or newer. The packages are 0.x, and minor releases can change the manifest and commands.
 
 ```sh
 npm install --save-dev @devfn/cli

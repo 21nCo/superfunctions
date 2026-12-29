@@ -9,6 +9,9 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from .support import InMemoryDatabaseAdapter
+
+# isort: split
 TESTS_DIR = os.path.dirname(__file__)
 AUTHFN_PYTHON_ROOT = os.path.abspath(os.path.join(TESTS_DIR, ".."))
 PYTHON_CORE_ROOT = os.path.abspath(
@@ -30,62 +33,10 @@ from authfn import (
 from authfn.plugins.email_otp import EmailOtpPluginConfig, EmailOtpService, authfn_email_otp_plugin
 
 
-class MockDatabaseAdapter:
+class MockDatabaseAdapter(InMemoryDatabaseAdapter):
     def __init__(self) -> None:
-        self.storage: Dict[str, List[Dict[str, Any]]] = {
-            "users": [],
-            "password_credentials": [],
-            "otp_challenges": [],
-        }
-
-    async def find_one(
-        self,
-        model: str,
-        where: List[Dict[str, Any]],
-        namespace: str,
-    ) -> Optional[Dict[str, Any]]:
-        for row in self.storage.get(model, []):
-            if _matches(row, where):
-                return row
-        return None
-
-    async def find_many(
-        self,
-        model: str,
-        where: List[Dict[str, Any]],
-        order_by: Optional[List[Dict[str, Any]]] = None,
-        namespace: str = "authfn",
-    ) -> List[Dict[str, Any]]:
-        rows = [row for row in self.storage.get(model, []) if _matches(row, where)]
-        if order_by:
-            for entry in reversed(order_by):
-                reverse = entry["direction"] == "desc"
-                rows.sort(key=lambda item: item.get(entry["field"]), reverse=reverse)
-        return rows
-
-    async def create(self, model: str, data: Dict[str, Any], namespace: str) -> Dict[str, Any]:
-        self.storage.setdefault(model, []).append(dict(data))
-        return self.storage[model][-1]
-
-    async def update(
-        self,
-        model: str,
-        where: List[Dict[str, Any]],
-        data: Dict[str, Any],
-        namespace: str,
-    ) -> Dict[str, Any]:
-        for row in self.storage.get(model, []):
-            if _matches(row, where):
-                row.update(data)
-                return row
-        raise AssertionError(f"row not found in {model}")
-
-
-def _matches(row: Dict[str, Any], clauses: List[Dict[str, Any]]) -> bool:
-    for clause in clauses:
-        if clause["operator"] == "eq" and row.get(clause["field"]) != clause["value"]:
-            return False
-    return True
+        super().__init__()
+        self.storage.update(users=[], password_credentials=[], otp_challenges=[])
 
 
 class DeliveryRecorder:

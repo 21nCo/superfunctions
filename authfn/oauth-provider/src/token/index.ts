@@ -4,7 +4,7 @@ import { authenticateClient, handleOAuth, OAuthError, oauthJson, readFormBody } 
 import type { OAuthProviderRuntime } from '../runtime.js';
 import type { IssuedTokens } from '../store.js';
 import { exchangeDeviceCode, OAUTH_DEVICE_CODE_GRANT_TYPE } from '../device/index.js';
-import { exchangeAuthorizationCode } from './code.js';
+import { exchangeAuthorizationCode, revokeSpentCodeOfUnresolvedClient } from './code.js';
 import { refreshAccessToken } from './refresh.js';
 
 export const OAUTH_TOKEN_PATH = '/oauth/token';
@@ -36,7 +36,12 @@ export function createTokenRoute(runtime: OAuthProviderRuntime): Route {
     meta: createAuthFnRouteMeta('oauthToken', 'OAuth 2.1 token endpoint', { mode: 'none' }),
     handler: (request) => handleOAuth(async () => {
       const params = await readFormBody(request);
-      const client = await authenticateClient(runtime, request, params);
+      const client = await authenticateClient(runtime, request, params).catch(async (error: unknown) => {
+        if (error instanceof OAuthError) {
+          await revokeSpentCodeOfUnresolvedClient(runtime, request, params);
+        }
+        throw error;
+      });
       // A credential index failure before the commit point is answered by
       // `handleOAuth` as a retryable temporarily_unavailable.
       const issued: IssuedTokens = await exchange(runtime, client, params);

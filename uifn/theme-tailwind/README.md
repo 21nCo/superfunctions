@@ -65,4 +65,4 @@ responsive size variant alongside it to change the values at a breakpoint.
 `--uifn-tailwind-button-padding-block`, and `--uifn-tailwind-button-padding-inline`
 for use in custom layout rules.
 
-Status: `ga-candidate`.
+Status: `beta`.

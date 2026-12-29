@@ -12,12 +12,31 @@ export interface Logger {
   debug(message: string, context?: LogContext): void;
 }
 
+/**
+ * Reports a failure at the most severe level whose sink takes it. Never throws,
+ * so the failure itself always reaches the caller.
+ */
+export function reportError(logger: Partial<Logger>, message: string, context?: LogContext): void {
+  for (const level of ['error', 'warn', 'info', 'debug'] as const) {
+    if (!logger[level]) continue;
+    try {
+      const sent: unknown = logger[level](message, context);
+      // A sink may be async although its type says otherwise.
+      if (sent instanceof Promise) sent.catch(() => {});
+      return;
+    } catch {
+      // The next level may have a sink that works.
+    }
+  }
+}
+
 const REDACT_PATTERNS = [
   /https?:\/\/[^\s"']+\?[^\s"']*(?:X-Amz-Signature|Signature|sig|token|key)=[^\s"'&]+/gi,
   /[?&](?:X-Amz-Signature|Signature|sig|token|key)=[^\s"'&]+/gi,
   /Bearer\s+[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+/gi,
   /upls_live_[A-Za-z0-9\-_]+/g,
   /shr_live_[A-Za-z0-9\-_]+/g,
+  /\bgen_(?:legacy_)?[0123456789abcdefghjkmnpqrstvwxyz]{20}\b/g,
   /[A-Za-z0-9\-_]{32,}/g,
 ];
 

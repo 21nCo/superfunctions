@@ -47,7 +47,7 @@ describe.each([
   it('runs once on every allowed check, the first and the repeated ones, and leaves the answer as it is', async () => {
     const { config, admission, issue, root, rootKeyId, rootScope, verify, writes, ada } = context;
     const { keyId, secret } = await issue();
-    const plain = await verifyApiKey({ ...config, apiKeyVerificationCache: false, apiKeyAdmission: undefined }, root, secret, { now: at(1_000) });
+    const plain = await verifyApiKey({ ...config, apiKeyVerificationCache: false, apiKeyAdmission: undefined }, root, secret, { now: at(-60_000) });
     expect(plain).toMatchObject({ code: 'allowed', scopes: ['docs:read'] });
     writes.mockClear();
     for (let call = 1; call <= 4; call += 1) {

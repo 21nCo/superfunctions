@@ -494,6 +494,7 @@ test('the signing preflight requires catalog pins generated from the target bran
     'uifn/catalog/generated/anatomy-types.json',
     'uifn/catalog/generated/catalog.json',
     'uifn/components/src/styles.css',
+    'uifn/recipes/src/component.ts',
     'uifn/components-svelte/package.json',
     ...manifests,
   ]) {
