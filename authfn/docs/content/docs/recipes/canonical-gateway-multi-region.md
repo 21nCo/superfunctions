@@ -196,7 +196,7 @@ const gateway = createAuthFnCanonicalGateway({
 });
 ```
 
-**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). For `AUTHFN_RATE_LIMITED`, a whole number of seconds in `details.retryAfterSeconds` also becomes the `Retry-After` header. An answer can name request headers the backend must not get: `{ admitted: true, dropHeaders: ['authorization'] }`. To check AuthFn's API keys, use the [`admit` that AuthFn makes](#api-keys-and-rate-limits). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
+**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). For `AUTHFN_RATE_LIMITED`, a whole number of seconds in `details.retryAfterSeconds` also becomes the `Retry-After` header. An answer can name request headers the backend must not get: `{ admitted: true, dropHeaders: ['authorization'] }`. To check AuthFn's API keys, use the [`admit` that AuthFn makes](#api-keys-and-rate-limits). An answer can also carry a function that hears how the request ended, [`onOutcome`](#the-outcome-of-a-request). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
 
 **Matching.**
 
@@ -260,6 +260,19 @@ No setting turns this off for a route. Answers on public paths are not changed.
 
 The gateway sets no time limit of its own on a backend. Node's `fetch` gives up when no response headers arrive for 300 seconds, which counts as a failure as above; on Cloudflare Workers the platform's limits apply.
 
+### The outcome of a request
+
+`{ admitted: true, onOutcome }` gives the gateway a function that it calls once for this request, as soon as the outcome is known and before the client gets its answer:
+
+| `outcome` | When |
+| --- | --- |
+| `{ type: 'answered', status }` | The backend's status and headers have arrived. The body is still to come. |
+| `{ type: 'refused' }` | The gateway refused the request after `admit`, for the size of its body for example. The backend got nothing. |
+| `{ type: 'failed' }` | The backend gave no usable answer, or none in time. It may have done the work. |
+| `{ type: 'abandoned' }` | The client left after the gateway had called the backend and before the backend answered or failed. The backend may have done the work. |
+
+The function gets nothing else of the request or the answer, and cannot change the answer. Its second argument is a `deadline`, a time of `performance.now()` just before the gateway stops waiting. If your `admit` wraps the one that AuthFn makes and has an `onOutcome` of its own, call AuthFn's with both arguments: it does not ask BillFn after the deadline, and not without one. A request to BillFn that was on its way by then can still take effect. The client waits for it, and for the event about its failure, at most 3 seconds together (`AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS`), because some platforms stop work that nothing waits for. When it fails or takes longer, the client gets the same answer, `onEvent` receives `authfn.routing.outcome_failed` with the backend's ID and the error's code, and the gateway does not call it again. It is not called for a request that was not admitted. An `onOutcome` that is no function refuses the request with `AUTHFN_INTERNAL_ERROR` (500) before the backend gets it.
+
 ### API keys and rate limits
 
 `createAuthFnGatewayKeyAdmission` makes an `admit` that lets a request through when its [API key](../plugins/api-keys) may act now. It verifies the key in the gateway's own process, against the database that holds the keys, and runs your [admission step](../plugins/api-keys#admit-each-request) as part of that verification. With the [rate limit step](../plugins/api-keys#enforcing-it):
@@ -291,7 +304,7 @@ const gateway = createAuthFnCanonicalGateway({
 - **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
 - **The backend does not get the key.** All the headers in `headers` are removed before the request is sent. The backend is not told who the caller is either.
 - **One evaluation per request.** Each request for a protected route is verified once, and your step is asked at most once, with or without the [verification cache](../plugins/api-keys#verification-cache). A missing or malformed key is refused without a lookup. Public paths, and requests refused for their path or method, are not evaluated. A request that is admitted and then refused for the size of its body, or fails at the backend, has still used its unit of the limit.
-- **A reservation goes no further.** With the [quota step](../plugins/api-keys#quota-from-billfn), the gateway does not pass the reservation on or settle it, and it takes no operation key, so usage behind the gateway is not counted yet: a hold only expires.
+- **Usage is settled for you.** With the [quota step](../plugins/api-keys#quota-from-billfn), the gateway [counts the reserved usage or gives it back](#usage-of-a-quota) when the backend has answered. It does not pass the reservation on to the backend or the client.
 
 The client gets the usual error envelope, without the ID, the owner or any other detail of a key:
 
@@ -303,10 +316,77 @@ The client gets the usual error envelope, without the ID, the owner or any other
 | Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
 | Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
 | Refused by the [quota step](../plugins/api-keys#quota-from-billfn), or one of your own, with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
-| Refused by a step of your own with `operation_repeated` | 409 `AUTHFN_CONFLICT` |
+| Refused with `operation_repeated`, because an earlier request with the same [operation key](#usage-of-a-quota) holds its units or was counted | 409 `AUTHFN_CONFLICT`, with `active` or `committed` as `details.state` |
+| Sent with an operation key that is empty, malformed or there twice | 400 `AUTHFN_VALIDATION_ERROR`, before the key is looked up |
 | Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
 
 None of these requests reaches a backend, and their bodies are not read. A 500 can come after your step has counted the request, for example when the store or the event sink is slow, so a retry can use another unit of the limit. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
+
+### Usage of a quota
+
+With the [quota step](../plugins/api-keys#quota-from-billfn) as `apiKeyAdmission`, `createAuthFnGatewayKeyAdmission` settles each reservation once, by what the backend answered:
+
+| The request | Its usage |
+| --- | --- |
+| The backend answers 2xx or 3xx, 304 included | is counted |
+| The backend answers 4xx or 5xx, 429 included | is given back |
+| The gateway refuses the body | is given back |
+| The backend fails, times out or gives no usable answer | is given back. The backend may still have done the work, which then goes uncounted. |
+| The client leaves before the gateway has called the backend, during its upload for example | is given back |
+| The client leaves after that and before the backend answers or fails | is counted. A client cannot avoid the charge by hanging up. |
+| The answer breaks off after a 2xx or 3xx status | stays counted. The status decides, so a client cannot avoid the charge by reading slowly. |
+
+So a backend says with its status whether a request counts: one that finds out halfway through a streamed answer that the work failed can no longer take the charge back.
+
+**A client that leaves while the gateway waits for the backend is charged**, whatever becomes of the work. The gateway knows that it started the call, not that the request arrived, so this also holds while it is still connecting. When the call fails or is answered in the same instant as the client leaves, the failure or the answer decides, except when clients that share one call to the same backend leave together and the gateway ends that call: they are all charged. The gateway cannot see which requests share a call, so when two clients of the same backend leave in the same instant and the second one's call fails by itself, the second is charged too. A client that is still connected is never charged because another one left, also when your own `fetch` shares one call between requests.
+
+The gateway learns that the client left from the abort signal of the `Request` you give it:
+
+- **Pass on only the client's disconnect.** The gateway cannot tell why the signal ended. If you add a time limit of your own to it, such as `AbortSignal.timeout()`, a request that runs into the limit is charged as if its client had left.
+- **When your server passes no signal on**, the gateway finishes the request and the backend's answer decides.
+
+**On Cloudflare Workers**, two settings let the gateway notice a client that leaves and still count its usage:
+
+1. The compatibility date 2026-11-17 or later, or the flag `enable_request_signal`. The [signal of the request](https://developers.cloudflare.com/workers/runtime-apis/request/) then tells the gateway that the client left.
+2. [`ctx.waitUntil`](https://developers.cloudflare.com/workers/runtime-apis/context/) around the gateway's answer, which keeps the Worker running while the gateway settles the usage. The gateway waits at most 3 seconds for that; Cloudflare can stop a write that is still under way then:
+
+```ts
+export default {
+  async fetch(request, env, ctx) {
+    const answer = gateway.handle(request);
+    ctx.waitUntil(answer);
+    return answer;
+  },
+};
+```
+
+Without `waitUntil`, Cloudflare can stop the Worker when the client leaves; the usage is then not counted, and the hold expires. Without the signal, the backend's answer decides, if it comes before Cloudflare stops the Worker: with `waitUntil`, at most 30 seconds after the client left.
+
+**Give the hold more time than your slowest answer.** The units are held from the admission on, for `holdSeconds` of the quota step, 60 seconds by default. An answer that arrives later, or too shortly before the end, still reaches the client, but its usage cannot be counted. Allow another 5 seconds for a request body to arrive and 3 to settle. The gateway cannot check this for you: it sets no time limit on a backend.
+
+**When settling fails**, the client's answer stays as it is. The gateway asks once, for at most 3 seconds, and does not try again. `onEvent` receives `authfn.routing.outcome_failed` with one of these as `errorType`; the usage then goes uncounted. Only when BillFn was asked and its answer failed or came too late is the result unknown: BillFn can have counted the usage, or still count it a moment later. The gateway does not ask BillFn after its 3 seconds:
+
+| `errorType` | Meaning |
+| --- | --- |
+| `AUTHFN_USAGE_EXPIRED` | The hold ended before the usage could be counted. |
+| `AUTHFN_USAGE_NOT_FOUND` | The key was deleted or moved to another owner, tenant or payer meanwhile, or a step of your own made the reservation. The gateway settles only those of the quota step. |
+| `AUTHFN_USAGE_CANCELLED` | The hold was given back by something else. |
+| `AUTHFN_CONFIG_INVALID` | Your step calls the quota step but has no [`settle`](../plugins/api-keys#counting-the-usage). |
+| `AUTHFN_INTERNAL_ERROR`, `ETIMEDOUT` | BillFn or the database failed or took too long. |
+
+**A client that sends a request again** names its operation in the `Idempotency-Key` header, so that it is not [charged twice](../plugins/api-keys#retrying-an-operation). The value has 1 to 256 visible ASCII characters, without spaces or commas: a header that is sent twice arrives as one with a comma, and is refused.
+
+| The last request with this API key and operation key | This request |
+| --- | --- |
+| None, or its usage was given back or its hold expired | is a new attempt |
+| Still holds its units, because it is being worked on or settling failed | 409 `AUTHFN_CONFLICT`, `details.state` is `active` |
+| Was counted, also because its client left | 409 `AUTHFN_CONFLICT`, `details.state` is `committed` |
+
+- **The operation belongs to the key as it is.** When the key's owner, `externalIdentity`, payer or resource has changed between two requests, the second is a new operation and is charged. When your `units` function returns another number for an operation that is held or counted, the request fails with `AUTHFN_INTERNAL_ERROR` (500).
+- **A repeat does not get the first answer again.** The gateway stores no answers, and the backend does not get the request.
+- **It is compared for equality only.** It chooses no amount, payer, resource or tenant, and the gateway does not look at the rest of the request: the same operation key on another path or with another body is the same operation. Clients need a new one for each operation.
+- **The backend gets the header as it came**, and can use it for its own retries, but not alone: clients with different API keys can send the same value, and the gateway does not tell the backend whose request it is. Use it together with something in the request that identifies the client. `operationKeyHeader: 'x-operation-key'` reads the operation key from another header, and `operationKeyHeader: false` from none; neither removes anything from the request. A header that can hold the API key, or that the gateway sets or removes, cannot be chosen.
+- **It is checked for every key**, also one without a quota, for which it changes nothing else.
 
 ## Request binding
 
