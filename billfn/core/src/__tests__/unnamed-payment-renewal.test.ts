@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { PRICE_KIND_METADATA_KEY } from '../entitlement-source.js';
 import type { BillFnCheckoutSession, BillFnLifecycleEvent, BillFnSubscription, BillFnVerifiedBillingState } from '../types.js';
+import { createBillFn } from '../index.js';
 import { setupRefundTest, SUBJECT } from './refund-fixture.js';
 
 const firstPeriodEnd = '2026-11-03T00:00:00.000Z';
@@ -138,6 +139,36 @@ it.each([
 
   await env.billfn.services.events.dispatch();
   expect(await env.readOriginal()).toMatchObject({ status: subscriptionStatus, autoRenew: false });
+  expect(env.cancellations()).toHaveLength(1);
+});
+
+it('still turns renewal off and reports it once for the same event of another provider', async () => {
+  const env = await setup();
+  const stripePrice = { ...proPrice, provider: 'stripe' as const };
+  await env.patchOriginal({ provider: 'stripe' });
+  const billfn = createBillFn({
+    ...env.billfnConfig,
+    catalog: { plans: [{ ...pro, prices: [stripePrice] }] },
+    providers: {
+      stripe: {
+        ...env.billfnConfig.providers.dodo!, provider: 'stripe',
+        parseWebhook: async () => [{
+          providerEventId: 'event-stripe', type: 'payment.succeeded', occurredAt: paymentAt, signatureVerified: true,
+          providerChargeId: env.original.providerChargeId, raw: {},
+          billingState: {
+            subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: false,
+            providerChargeId: env.original.providerChargeId
+          }
+        }]
+      }
+    }
+  });
+  const deliver = () => billfn.handleWebhook({ provider: 'stripe', headers: new Headers(), rawBody: '{}' });
+  expect(await deliver()).toMatchObject({ ok: true });
+  expect(await deliver()).toMatchObject({ ok: true });
+
+  await billfn.services.events.dispatch();
+  expect(await env.readOriginal()).toMatchObject({ provider: 'stripe', status: 'active', autoRenew: false });
   expect(env.cancellations()).toHaveLength(1);
 });
 

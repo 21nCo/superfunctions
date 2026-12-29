@@ -4734,7 +4734,7 @@ async function applyVerificationState(
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
     const providerChargeId = (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId;
     const priceKind = previousKind ?? input.price?.kind;
-    const keepsRenewal = priceKind === 'subscription' && baseSubscription &&
+    const keepsRenewal = priceKind === 'subscription' && baseSubscription?.provider === 'dodo' &&
       knownPriceKind(deps, baseSubscription) === 'subscription' && isUnnamedPayment(input.providerEventType, input.state);
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
     const storedChargePrice = baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY];

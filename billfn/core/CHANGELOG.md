@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A payment event that names no single subscription no longer turns off the
+- A Dodo payment event that names no single subscription no longer turns off the
   renewal of the subscription it belongs to, and the app no longer receives
   `subscription.canceled` for it. A payment whose money went back still does
   both. One-time purchases work as before.
