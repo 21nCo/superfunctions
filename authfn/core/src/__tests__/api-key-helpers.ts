@@ -40,7 +40,7 @@ export async function signInToApiKeys(config: AuthFnRuntimeConfig, user: { id: s
 const servers = new WeakMap<AuthFnRuntimeConfig, AuthFnServer>();
 
 /** One server per config, as in a process: what a server remembers lasts from call to call. */
-function serverOf(config: AuthFnRuntimeConfig): AuthFnServer {
+export function serverOf(config: AuthFnRuntimeConfig): AuthFnServer {
   if (!servers.has(config)) servers.set(config, createTestServer(config));
   return servers.get(config)!;
 }
@@ -63,10 +63,16 @@ afterEach(() => open.splice(0).forEach((sqlite) => sqlite.close()));
 /** The connection behind the last SQLite database of the test, for a row no adapter would write. */
 export const openSqlite = () => open[open.length - 1]!;
 
-export function createDatabase(kind: 'memory' | 'sqlite'): TestDatabase {
-  if (kind === 'memory') return memoryAdapter({ debug: false });
+/** An empty SQLite database that is closed after the test. */
+export function openMemorySqlite(): Database.Database {
   const sqlite = new Database(':memory:');
   open.push(sqlite);
+  return sqlite;
+}
+
+export function createDatabase(kind: 'memory' | 'sqlite'): TestDatabase {
+  if (kind === 'memory') return memoryAdapter({ debug: false });
+  const sqlite = openMemorySqlite();
   migrationStatements.forEach((statement) => sqlite.exec(statement));
   return drizzleAdapter({ db: drizzle(sqlite, { schema: authFnSqliteSchema }), dialect: 'sqlite' });
 }

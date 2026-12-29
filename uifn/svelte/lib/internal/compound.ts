@@ -707,13 +707,15 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    * portal that sits, still inside the container its live handle moved it
    * into, in a tree the app has not attached yet counts that tree, so references between parts inside it,
    * and to it, are kept while it is detached and need no refresh when it is
-   * attached. Any other detached part (a node removed by hand while still
-   * registered) counts nothing, so references to it are pruned.
+   * attached. A Switch mounted into a detached container also needs to prune
+   * its references before that container is attached.
    */
   private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
     if (this.idReferenceRoots === undefined) {
       const roots = new Set<IdReferenceRoot>();
       const detachedTops = new Set<Node>();
+      const switchRoot = this.definition.name === 'Switch' ? this.getElement(this.definition.rootPart) : null;
+      if (switchRoot && !switchRoot.isConnected) detachedTops.add(switchRoot.getRootNode());
       for (const [key, { element }] of this.elements) {
         if (element.isConnected) {
           roots.add(element.ownerDocument);

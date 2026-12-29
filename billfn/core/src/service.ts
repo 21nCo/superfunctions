@@ -38,6 +38,7 @@ import {
 import {
   createDefaultBillingAccountResolver,
   defaultIdFactory,
+  isSameAccountId,
   resolvePlan,
   isRestrictedPrice,
   resolvePrice,
@@ -110,6 +111,7 @@ import type {
   BillFnUsageLedgerEntry,
   BillFnUsageMeter,
   BillFnUsageQuota,
+  BillFnUsageReservationOwner,
   BillFnUsageResponse,
   BillFnUsageResponseData,
   BillFnVerifyCheckoutRequest,
@@ -2312,8 +2314,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         { billingAccountId: billingAccount.id, resource: input.resource }, input.amount, input.idempotencyKey, input.ttlSeconds
       );
     },
-    commitUsage: (reservationId: string, input?: { amount?: number }) => usageStorage.commit(reservationId, input?.amount),
-    releaseUsage: usageStorage.release,
+    async commitUsage(reservationId: string, input?: { amount?: number } & BillFnUsageReservationOwner) {
+      await usageStorage.commit(reservationId, input?.amount, await resolveReservationOwner(deps, input));
+    },
+    async releaseUsage(reservationId: string, input?: BillFnUsageReservationOwner) {
+      await usageStorage.release(reservationId, await resolveReservationOwner(deps, input));
+    },
     async recordUsage(input: BillFnRecordUsageInput) {
       assertUsageUnits(input.amount);
       const { billingAccount } = await getOrCreateBillingAccount(deps, requireSubject(input.subject));
@@ -2935,6 +2941,7 @@ async function processReconciliationJob(
         namespace: deps.namespace
       });
       for (const subscription of subscriptions) {
+        if (!isSameAccountId(job.billingAccountId, subscription.billingAccountId)) continue;
         await syncSubscriptionByIdForJob(deps, subscription.id, assertLease);
       }
       return;
@@ -3251,6 +3258,7 @@ async function getOrCreateBillingAccount(
     namespace: deps.namespace
   });
   if (existing) {
+    refuseOtherSpelling(resolved.billingAccountId, existing);
     return {
       billingAccount: existing,
       existed: true
@@ -3282,6 +3290,7 @@ async function getOrCreateBillingAccount(
       namespace: deps.namespace
     });
     if (duplicate) {
+      refuseOtherSpelling(resolved.billingAccountId, duplicate);
       return {
         billingAccount: duplicate,
         existed: true
@@ -3296,6 +3305,16 @@ async function getOrCreateBillingAccount(
   };
 }
 
+/** Creating the account would add a second row that the database treats as the first, so nothing is written. */
+function refuseOtherSpelling(billingAccountId: string, found: BillFnBillingAccount) {
+  if (!isSameAccountId(billingAccountId, found.id)) {
+    throw createBillFnError({
+      code: 'BILLFN_CONFLICT',
+      message: 'The database treats the billing account ID as equal to the ID of another account'
+    });
+  }
+}
+
 async function resolveBillingAccountReference(deps: ServiceDeps, subject: BillableSubject) {
   const resolved = await deps.resolveBillingAccount.resolve(subject);
   if (!resolved) {
@@ -3305,6 +3324,20 @@ async function resolveBillingAccountReference(deps: ServiceDeps, subject: Billab
     });
   }
   return resolved;
+}
+
+/** Resolves the account as `reserveUsage` does, without reading or creating it. */
+async function resolveReservationOwner(deps: ServiceDeps, input: BillFnUsageReservationOwner | undefined) {
+  // A field that is there but undefined is refused below, so a missing value never settles for anybody.
+  if (!input || Object(input) !== input || !('subject' in input || 'resource' in input)) {
+    return undefined;
+  }
+  const { subject, resource } = input;
+  if (typeof resource !== 'string' || !resource) {
+    throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'subject and resource must be given together' });
+  }
+  const { billingAccountId } = await resolveBillingAccountReference(deps, requireSubject(subject));
+  return { billingAccountId, resource };
 }
 
 async function findBillingAccountForSubject(deps: ServiceDeps, subject: BillableSubject) {
@@ -3934,11 +3967,12 @@ async function getCheckoutSession(deps: ServiceDeps, checkoutSessionId: string) 
 }
 
 async function getBillingAccountById(deps: ServiceDeps, id: string) {
-  return deps.db.findOne<BillFnBillingAccount>({
+  const account = await deps.db.findOne<BillFnBillingAccount>({
     model: TABLES.billingAccounts,
     where: [{ field: 'id', operator: 'eq', value: id }],
     namespace: deps.namespace
   });
+  return account && isSameAccountId(id, account.id) ? account : null;
 }
 
 async function getSubscriptionById(deps: ServiceDeps, id: string) {

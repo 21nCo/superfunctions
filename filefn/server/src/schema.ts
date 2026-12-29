@@ -61,6 +61,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       fileId: { type: 'string', required: true },
       generationId: { type: 'string', required: false },
       storageKey: { type: 'string', required: true },
+      storageTarget: { type: 'string', required: false },
       mimeType: { type: 'string', required: true },
       size: { type: 'number', required: true },
       checksumSha256Base64: { type: 'string', required: false },
@@ -216,7 +217,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     // and the files list indexes (FILE-99).
     // 3: uploadSessions.scopedIdempotencyKey and its unique index (FILE-44),
     // completionStitchBuckets (FILE-173), and the nullable generationId on
-    // files, fileVersions and fileArtifacts (FILE-197).
+    // files, fileVersions and fileArtifacts (FILE-197), and fileVersions.storageTarget (FILE-217).
     version: 3,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };

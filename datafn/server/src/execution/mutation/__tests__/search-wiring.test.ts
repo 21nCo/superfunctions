@@ -422,7 +422,7 @@ describe("committed search revisions", () => {
     };
     const response = await postMutation(server, { atomic: db.capabilities.transactions.supported, steps: [step] }, "transact");
     expect(response.result).toMatchObject({ ok: true, results: [{ ok: true, rev: 3 }] });
-    expect(updateIndices).not.toHaveBeenCalled();
+    expect(updateIndices).toHaveBeenCalledTimes(1);
   };
 
   const delayNextDelivery = () => {
@@ -514,12 +514,15 @@ describe("committed search revisions", () => {
     await whilePaused(searchRead, pending, () => transact(laterOperation), 2);
 
     const deleted = laterOperation === "delete";
-    expect(updateIndices).toHaveBeenCalledTimes(1);
-    expect(updateIndices.mock.calls[0][0]).toMatchObject({
-      operation: deleted ? "delete" : "upsert",
-      records: [deleted ? { id } : { id, title: newer, revision: 3 }],
-      revisions: { [id]: 3 },
-    });
+    // The /transact and the superseded mutation each send the newest state.
+    expect(updateIndices).toHaveBeenCalledTimes(2);
+    for (const [params] of updateIndices.mock.calls) {
+      expect(params).toMatchObject({
+        operation: deleted ? "delete" : "upsert",
+        records: [deleted ? { id } : { id, title: newer, revision: 3 }],
+        revisions: { [id]: 3 },
+      });
+    }
     await expectSearchConvergence(provider, resource, initial, newer, deleted ? [] : [id]);
   });
 

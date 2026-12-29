@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components-solid",
-  "version": "0.0.44",
+  "version": "0.0.47",
   "description": "Framework-isolated Solid styled component boundary for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -28,8 +28,8 @@
     "prepack": "npm run generate:check && npm run build"
   },
   "dependencies": {
-    "@uifn/components": "0.0.31",
-    "@uifn/solid": "0.0.44",
+    "@uifn/components": "0.0.32",
+    "@uifn/solid": "0.0.47",
     "@uifn/recipes": "0.0.18"
   },
   "peerDependencies": {

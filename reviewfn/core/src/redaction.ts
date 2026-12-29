@@ -36,7 +36,15 @@ const lineAuthScheme = /((?:\b|(?<=_))[a-z0-9]*authorization[ \t]*[:=][ \t]*)[\w
 const quotedName = new RegExp(String.raw`${lineNames}\\*["'][ \t]*:`, "i");
 const opensDeeperLines = new RegExp(`(?:^|[{[]|${quotedName.source})$`, "i");
 // A value that is not a port is a password up to the last @ of the address, because it can contain an @ or a / itself.
-const addressPassword = /((?<=[a-z0-9+.-]):\/\/(?!\[)[^:/\s?#"<>]*:)(?!\d*[/?#]|\d+[<>])(?:(?!:\/\/)[^\s"])+(?=@)/gi;
+const addressPassword = /((?<=[a-z0-9+.-]):\/\/(?!\[)[^:/\s?#"<>]*:)(?!\d*\/|\d+[?#<>])(?:(?!:\/\/)[^\s"])+(?=@)/gi;
+const keyMarker = /-----(BEGIN|END) ([^\r\n-]*)-----/g;
+const privateKeyLabel = /PRIVATE KEY(?: BLOCK)?$/;
+// A log can repeat a key with its line breaks, slashes, plus and equals signs written as JSON escapes.
+const keyLineBreak = /\r\n?|\n|\\(?:[nr]|u000[aAdD])/;
+const keyLine = new RegExp(String.raw`([^\r\n]*?)(?:${keyLineBreak.source}|$)`, "g");
+const keyCharacter = String.raw`(?:[a-z0-9+/=]|\\{1,7}(?:/|u00(?:2[bf]|3d)))`;
+const longKeyData = new RegExp(`${keyCharacter}{40,}`, "i");
+const shortKeyData = new RegExp(String.raw`^["'\x60\\]*${keyCharacter}+(?:["'\x60\\].*|[,;)\]}]*)$`, "i");
 
 function matchingValues(environment: NodeJS.ProcessEnv, names: RegExp, explicit: readonly string[]): string[] {
   const values = Object.entries(environment).filter(([key, value]) => names.test(key) && Boolean(value)).map(([, value]) => value as string);
@@ -193,6 +201,7 @@ function* lineSpanCandidates(input: string, secrets: readonly string[], argvEnds
   for (const match of input.matchAll(addressPassword)) {
     yield { start: match.index + match[1].length, end: match.index + match[0].length, prefixSpace: false };
   }
+  yield* privateKeySpans(input, argvEnds);
   yield* escapedSecretSpans(input, explicitSecrets(secrets));
 }
 
@@ -224,6 +233,44 @@ function* quotedNameSpans(input: string): Generator<RedactionSpan> {
   if (deeper && deeper.end > deeper.start) yield { ...deeper, prefixSpace: false };
 }
 
+/** A private key is one value, from its first marker to a last one with any label. Without the last one, only lines that look like key data are hidden. */
+function* privateKeySpans(input: string, argvEnds?: readonly number[]): Generator<RedactionSpan> {
+  const markers = [...input.matchAll(keyMarker)];
+  // The end of an argument ends a line. A marker can still go over several arguments.
+  const lines = argvEnds?.map((end, index) => input.slice(index && argvEnds[index - 1] + 1, end)).join("\n") ?? input;
+  const wordsOf = (text: string) => text.split(/\s+/).filter(word => /[a-z0-9]/i.test(word));
+  let open = 0;
+  let from = 0;
+  let firstLine: string[] = [];
+  for (const [index, marker] of markers.entries()) {
+    const begins = marker[1] === "BEGIN";
+    const next = markers[index + 1];
+    const before = lines.slice(from, marker.index).split(keyLineBreak).at(-1);
+    from = marker.index + marker[0].length;
+    const first = begins ? marker : markers[index - 1];
+    if (privateKeyLabel.test(marker[2]) || (first?.[1] === "BEGIN" && privateKeyLabel.test(first[2]))) open = Math.max(0, open + (begins ? 1 : -1));
+    else if (begins) continue;
+    if (!open) continue;
+    if (begins) firstLine = wordsOf(`${before}x`);
+    if (begins && next?.[1] === "END") from = next.index + next[0].length;
+    let afterData = false;
+    let span = begins ? { start: marker.index, end: from, prefixSpace: false } : undefined;
+    for (const { index: offset, 1: text } of lines.slice(from, next?.index).matchAll(keyLine)) {
+      const words = wordsOf(text);
+      if (!words.length) continue;
+      const data = longKeyData.exec(text);
+      // The last line of a key can be short. It directly follows key data, behind nothing or behind a prefix like the one of the first line.
+      const [prefix, last] = [firstLine.at(-1)!, words.at(-1)!];
+      const short = afterData && (words.length === 1 || words.length === firstLine.length)
+        && [0, prefix.length - 1, last.lastIndexOf(prefix.at(-2)!) + 1].some(cut => shortKeyData.test(last.slice(cut)));
+      afterData = Boolean(data);
+      if (!data && !short && span) yield span;
+      span = data || short ? { start: span?.start ?? from + offset + data!.index, end: from + offset + text.length, prefixSpace: false } : undefined;
+    }
+    if (span) yield span;
+  }
+}
+
 /** Resolve JSON escapes up to twice, for JSON inside JSON, and map each found value back to its place in the original. */
 function* escapedSecretSpans(input: string, secrets: readonly string[]): Generator<RedactionSpan> {
   let text = input;
@@ -248,7 +295,8 @@ function* escapedSecretSpans(input: string, secrets: readonly string[]): Generat
     text = decoded.join("");
     places = next;
     for (const secret of secrets) {
-      for (const span of secretSpans(text, secret)) yield { ...span, start: next[span.start], end: next[span.end] };
+      // A place without an escape has the length of the value, and the search for plain values has found it already.
+      for (const span of secretSpans(text, secret)) if (next[span.end] - next[span.start] !== span.end - span.start) yield { ...span, start: next[span.start], end: next[span.end] };
     }
   }
 }
@@ -328,11 +376,12 @@ export function redactArgv(argv: readonly string[], secrets: readonly string[] =
       const start = assignment ? assignment.index + assignment[0].length : part.length;
       if (start < part.length) {
         localSpans.push({ start, end: part.length, prefixSpace: false });
-        spans.push({ start: ends[index] - part.length + start, end: ends[index], prefixSpace: false });
       } else if (assignment && argv[index + 1]?.length) {
         spans.push({ start: ends[index] + 1, end: ends[index + 1], prefixSpace: false });
       }
     }
+    // What an argument hides on its own stays hidden in the command.
+    for (const { start, end, prefixSpace } of localSpans) spans.push({ start: ends[index] - part.length + start, end: ends[index] - part.length + end, prefixSpace });
     return maskSpans(part, localSpans);
   });
   let boundaryMasked = false;

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.49
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.48
+
+- Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.47
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
 ## 0.0.46
 
 - Keep long ContextMenu lists built with `render` or `asChild` reachable in a short viewport, with their nested flyouts visible and clickable. Menus that fit keep their own layout.

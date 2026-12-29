@@ -508,7 +508,7 @@ function cookieFrameTooLarge(): RangeError {
 
 /**
  * Encodes a script's cookie call or a caller's reply into the bytes that are both metered and sent.
- * This is only the codec: the runner does not call it yet.
+ * Test scripts and the runner exchange every cookie call and reply this way. Pre-request scripts do not use it.
  */
 export function encodeCookieFrame(value: unknown, meter: Meter): Uint8Array {
   const pieces = attempt(() => new Pieces(value, MAX_FRAME_BYTES));

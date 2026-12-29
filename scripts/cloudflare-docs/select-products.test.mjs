@@ -212,3 +212,21 @@ test("every docs site's packages can be worked out from the lockfile", () => {
     for (const at of [docsProducts[product].docsDir, "node_modules/turbo", "node_modules/wrangler"]) assert.ok(used.has(at), `${product}: ${at}`);
   }
 });
+
+test("the Superfunctions site can only deploy to the preview environment", async (t) => {
+  const { select } = await fixture(t);
+  assert.ok(JSON.parse((await select([], { EVENT_NAME: "schedule" })).products).includes("superfunctions"));
+  assert.ok(!JSON.parse((await select([], { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-live-1" })).products).includes("superfunctions"));
+  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site" });
+});
+
+test("a dev push that changes only what the Superfunctions site shows deploys that site", async (t) => {
+  const { git, push, select } = await fixture(t);
+  const workflow = readFileSync(path.join(import.meta.dirname, "../../.github/workflows/superfunctions-docs-cloudflare-deploy.yml"), "utf8");
+  for (const [file, trigger] of [["docs/content/docs/index.md", "docs/**"], ["README.md"], ["release-packages.json"], ["superfunctions.owners.json"]]) {
+    const before = git("rev-parse", "HEAD");
+    push(file, "a new version\n");
+    assert.equal((await select([before])).products, '["superfunctions"]', file);
+    assert.ok(workflow.includes(`\n      - ${trigger ?? file}\n`), file);
+  }
+});

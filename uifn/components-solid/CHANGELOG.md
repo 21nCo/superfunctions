@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.46
+
+- Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.45
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
 ## 0.0.44
 
 - Update exact UIfn pins for the React context menu viewport update.

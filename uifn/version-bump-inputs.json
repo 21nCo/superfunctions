@@ -44,6 +44,7 @@
     },
     "@uifn/components": {
       "excluded": {
+        "scripts/touch-text-size.check.mjs": "Test only: it reads the stylesheet and the catalog; not in files and no lifecycle script runs it.",
         "registry": "Per-component contract JSON. Not in files and src does not import it; read only by src/__tests__/registry-contract.ts and scripts/verify-uifn-{a11y,examples,secrets,stories}.mjs."
       }
     },
