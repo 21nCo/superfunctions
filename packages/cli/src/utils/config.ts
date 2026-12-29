@@ -9,7 +9,7 @@ export const loadConfig = loadProjectConfig<SuperfunctionsConfig>;
 export async function loadSchemaConfig(configPath: string): Promise<SuperfunctionsConfig | null> {
   const config = await loadConfig(configPath);
   if (config?.lint !== undefined && !config.adapter?.type
-      && Object.keys(config).every(key => key === 'lint' || key === 'adapter')) {
+      && Object.entries(config).every(([key, value]) => key === 'lint' || key === 'adapter' || value === undefined)) {
     throw new Error('adapter.type is required in config');
   }
   return config;

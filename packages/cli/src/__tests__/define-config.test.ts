@@ -32,20 +32,25 @@ it('passes the lint-only config through unchanged', () => {
   expect(defineConfig(config)).toBe(config);
 });
 
-it('reports the adapter requirement for lint-only configs in schema and store commands', async () => {
+it.each([
+  ['json', '{"lint":{"adopt":["webhooks"]}}'],
+  ['mjs', 'export default { lint: { adopt: ["webhooks"] }, stores: undefined };'],
+])('reports the adapter requirement for lint-only %s configs in schema and store commands', async (extension, source) => {
   const directory = await mkdtemp(join(tmpdir(), 'sfs-lint-config-'));
-  const config = join(directory, 'superfunctions.config.json');
+  const config = join(directory, `superfunctions.config.${extension}`);
   const output = join(directory, 'output');
   try {
-    await writeFile(config, JSON.stringify({ lint: { adopt: ['webhooks'] } }));
+    await writeFile(config, source);
     const error = 'adapter.type is required in config';
     await expect(generateSchemas({ config, adapter: 'kysely', output, force: false })).rejects.toThrow(error);
     await expect(showStatus(config)).rejects.toThrow(error);
     await expect(generateStoreProvisioning({ config, output, force: false, dryRun: true })).rejects.toThrow(error);
 
-    const storesConfig = { stores: {} };
-    await writeFile(config, JSON.stringify(storesConfig));
-    await expect(loadSchemaConfig(config)).resolves.toEqual(storesConfig);
+    const storesPath = join(directory, 'stores.config.json');
+    for (const storesConfig of [{ stores: {} }, { stores: {}, lint: { adopt: ['webhooks'] } }]) {
+      await writeFile(storesPath, JSON.stringify(storesConfig));
+      await expect(loadSchemaConfig(storesPath)).resolves.toEqual(storesConfig);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

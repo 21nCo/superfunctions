@@ -87,8 +87,9 @@ export interface KyselyConfig {
   schemaVersionsTable?: string;
 }
 
-export function defineConfig(config: LintOnlyConfig): LintOnlyConfig;
+// Keep the schema return type for untyped inputs, which match both overloads.
 export function defineConfig(config: SuperfunctionsConfig): SuperfunctionsConfig;
+export function defineConfig(config: LintOnlyConfig): LintOnlyConfig;
 export function defineConfig(config: SuperfunctionsConfig | LintOnlyConfig): SuperfunctionsConfig | LintOnlyConfig {
   return config;
 }
