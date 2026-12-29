@@ -54,7 +54,11 @@ export function describeApiKeyQuota(quota: ApiKeyQuota | null): ApiKeyQuotaStatu
     : { state: 'limited', limit, remaining: remainingUnits(limit, used, reserved), ...use };
 }
 
-/** @internal The most units that BillFn takes at once, and lets usage and holds reach together, whatever the limit. */
+/**
+ * The most units that BillFn takes at once, and lets usage and holds reach together, whatever the limit. BillFn sets it
+ * as `MAX_USAGE_UNITS` in `billfn/core/src/usage.ts`; a test on the real BillFn fails when it changes there.
+ * @internal
+ */
 export const MAX_UNITS = 2 ** 31 - 1;
 
 /**
