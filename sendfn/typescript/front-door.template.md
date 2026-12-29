@@ -2,7 +2,7 @@
 
 SendFn (`sendfn`) is a unified communications platform that provides email, SMS, WhatsApp, and push notification capabilities. It follows the Superfunctions pattern, utilizing shared database and HTTP abstractions with a modular adapter system for providers.
 
-**Status:** stable (0.1.0). The package is 0.x, so the API can change between versions.
+**Status:** stable (0.1.1). The package is 0.x, so the API can change between versions.
 
 ## Features
 
