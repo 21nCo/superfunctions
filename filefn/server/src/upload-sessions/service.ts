@@ -4019,7 +4019,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                     if (confirmed) {
                         logger?.warn('Expired upload session kept: storage has not confirmed its multipart upload aborted; the next sweep retries it', {
                             uploadSessionId: session.uploadSessionId,
-                            policyKnown: true,
+                            policyKnown: policies.get(session.policy) !== undefined,
+                            ...(session.uploadtarget == null ? {} : { storageTarget: session.uploadtarget }),
                         });
                     }
                     await endKeptSession(session);

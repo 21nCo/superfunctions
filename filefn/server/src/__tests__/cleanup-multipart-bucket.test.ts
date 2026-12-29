@@ -198,12 +198,16 @@ describe('multipart cleanup across storage targets', () => {
   });
 
   it('retries an expired open upload in its saved bucket when the policy is missing', async () => {
-    const { start, first, second, key, read, expire } = await setup();
+    const { start, first, second, warn, key, uploadSessionId, read, expire } = await setup();
     first.abort.mockRejectedValueOnce(new Error('test abort unavailable'));
     await expire();
     const app = start();
     expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 0, abortedMultipart: 0 });
     expect(await read()).toMatchObject({ status: 'aborted', storageUploadId: uploadId });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('storage has not confirmed its multipart upload aborted'),
+      { uploadSessionId, policyKnown: false, storageTarget: firstTarget },
+    );
     expect(first.active.has(key)).toBe(true);
     expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 1, abortedMultipart: 1 });
     expect(first.abort.mock.calls).toEqual([[{ key, uploadId }], [{ key, uploadId }]]);
@@ -256,11 +260,17 @@ describe('multipart cleanup across storage targets', () => {
     expect(second.abort).not.toHaveBeenCalled();
   });
 
-  it('keeps and logs a legacy session when its policy is gone', async () => {
-    const { start, first, second, warn, key, uploadSessionId, read, update, expire } = await setup();
+  it.each(['expiry', 'owner abort'] as const)('keeps and logs a legacy session with no policy after %s', async (end) => {
+    const { start, first, second, warn, key, uploadSessionId, read, update, expire } = await setup({ defaultTarget: firstTarget });
     await update({ uploadtarget: null });
+    const app = start();
+    if (end === 'owner abort') {
+      await app.services.uploads.abortSession(uploadSessionId, owner);
+      expect(await read()).toMatchObject({ status: 'aborted', storageUploadId: uploadId });
+      warn.mockClear();
+    }
     await expire();
-    expect(await start().cleanupExpiredSessions()).toEqual({ deletedSessions: 0, abortedMultipart: 0 });
+    expect(await app.cleanupExpiredSessions()).toEqual({ deletedSessions: 0, abortedMultipart: 0 });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('storage target could not be confirmed'), { uploadSessionId, policy: policyName });
     expect(first.active.has(key)).toBe(true);
     expect(second.objects.has(key)).toBe(true);
