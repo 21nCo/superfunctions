@@ -785,7 +785,7 @@ export function createQueryHandler(
     });
   };
 
-    return async (
+    return Object.assign(async (
       req: Request,
       ctx?: { parsedBody?: unknown },
       options?: {
@@ -1177,7 +1177,7 @@ export function createQueryHandler(
               ...(queryDurations.length > 0 ? { queryDurations } : {}),
           }, logger);
       }
-    };}
+    }, { resolveShareableAccessIds });}
 
 /**
  * DATA-41: how the client reads one result slot (a query index), captured

@@ -1,11 +1,11 @@
 ---
 title: "Recipe: SearchFn Integration"
-description: "Cross-resource search via the SearchProvider interface, backed by SearchFn."
+description: "Full-text search via the SearchProvider interface, backed by SearchFn."
 audience: guide
 applies_to: both
 ---
 
-DataFn supports full-text search through the `SearchProvider` interface. SearchFn is the Superfunctions search layer — it manages indices, ranking, and synonyms. This recipe wires SearchFn into DataFn so `client.search("query")` works end-to-end.
+DataFn supports full-text search through the `SearchProvider` interface. SearchFn is the Superfunctions search layer — it manages indices, ranking, and synonyms. This recipe wires SearchFn into DataFn: on the server it answers `search` in a query of one resource, and in the client it answers `client.search("query")`.
 
 ## The SearchProvider interface
 
@@ -60,7 +60,7 @@ const client = createDatafnClient({
 });
 ```
 
-No client-side configuration needed for server-side search. The `client.search(...)` call routes through `/datafn/search` on the server.
+No client-side configuration needed for server-side search. Without a client provider, `client.search(...)` routes through `/datafn/search` on the server, which searches the database and not SearchFn.
 
 ## Searching
 
@@ -145,7 +145,7 @@ authorize: async (ctx, action, payload) => {
 };
 ```
 
-DataFn intersects the search results with the resource-level `authorize` checks per id, so even if the search index has stale ACLs the user can't see forbidden hits.
+`/datafn/search` returns the records and fields that a query of each resource returns to the same caller.
 
 ## See also
 

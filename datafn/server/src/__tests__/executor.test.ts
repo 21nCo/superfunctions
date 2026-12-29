@@ -12,10 +12,10 @@ describe("DatafnExecutor", () => {
 
   it("reuses authorization, namespace, policy, hooks, and route execution", async () => {
     const db = memoryAdapter();
+    (db.capabilities.operations as { fulltext: boolean }).fulltext = true;
     const authorizedActions: string[] = [];
     const hookCalls: string[] = [];
     const rateLimitBodies: unknown[] = [];
-    let searchSignal: AbortSignal | undefined;
     const server = await createDatafnServer<{
       workspaceId: string;
       actorId: string;
@@ -57,10 +57,7 @@ describe("DatafnExecutor", () => {
       searchProvider: {
         name: "executor-test",
         search: async () => [],
-        searchAll: async ({ signal }) => {
-          searchSignal = signal;
-          return [];
-        },
+        searchAll: async () => [],
         updateIndices: async () => undefined,
       },
       plugins: [{
@@ -103,9 +100,7 @@ describe("DatafnExecutor", () => {
     }, context);
 
     expect(result.data).toEqual([expect.objectContaining({ id: "task-1", title: "One" })]);
-    expect(search).toEqual({ results: [] });
-    searchController.abort();
-    expect(searchSignal?.aborted).toBe(true);
+    expect(search).toMatchObject({ results: [{ resource: "tasks", id: "task-1", data: { title: "One" } }] });
     expect(rateLimitBodies).toEqual([undefined, undefined, undefined]);
     expect(authorizedActions).toEqual(["mutation", "query", "search"]);
     expect(hookCalls).toEqual(["mutation", "query"]);
@@ -113,6 +108,12 @@ describe("DatafnExecutor", () => {
       ...context,
       allowed: false,
     })).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    searchController.abort();
+    await expect(server.executor.search({
+      query: "One",
+      resources: ["tasks"],
+      signal: searchController.signal,
+    }, context)).rejects.toMatchObject({ code: "DFQL_ABORTED" });
   });
 
   it("resolves configured context and normalizes executor-only failures", async () => {
