@@ -1176,6 +1176,31 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
     return { file, version };
   }
 
+  /** Authorizes a download and resolves its version before opening any bytes. */
+  async function prepareDownloadStream(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
+    const { file, version } = await readVersionForDownload(fileId, versionId, ctx);
+    const storageTarget = requireVersionStorageTarget(storage, version, policies?.get(file.policy), logger);
+
+    // Without a recorded target, a policy change can point this version at another object, so its checksum
+    // cannot validate the bytes.
+    const checksum = version.storageTarget ? version.checksumSha256Base64 : null;
+    return {
+      fileId: file.fileId,
+      versionId: version.versionId,
+      contentType: version.mimeType,
+      size: version.size,
+      fileName: file.name,
+      etag: checksum && /^[A-Za-z0-9+/]{43}=$/.test(checksum) ? `"sha256-${checksum}"` : '',
+      openStream(range?: { start: number; endInclusive: number }): Promise<ReadableStream> {
+        if (!storage.openDownloadStream || getStorageCapabilities(storage, storageTarget).proxyStreamingDownload === false) {
+          throw new Error('Storage adapter does not support streaming');
+        }
+        const input = { key: version.storageKey, target: storageTarget };
+        return storage.openDownloadStream(range ? { ...input, range } : input);
+      },
+    };
+  }
+
   async function getArtifactDownloadUrl(
     file: Pick<FileRecord, 'policy' | 'fileId'>,
     artifact: FileArtifactRecord,
@@ -1315,23 +1340,11 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
       size: number;
       fileName: string;
     }> {
-      const file = await readFile(fileId, ctx);
-      const targetVersionId = versionId || file.currentVersionId;
-      const version = await getVersionChecked(file, targetVersionId);
-      const storageTarget = requireVersionStorageTarget(storage, version, policies?.get(file.policy), logger);
-
-      if (!storage.openDownloadStream) {
-        throw new Error('Storage adapter does not support streaming');
-      }
-
-      const stream = await storage.openDownloadStream({ key: version.storageKey, target: storageTarget });
-      return {
-        stream: stream as unknown as ReadableStream,
-        contentType: version.mimeType,
-        size: version.size,
-        fileName: file.name,
-      };
+      const { openStream, size, contentType, fileName } = await prepareDownloadStream(fileId, versionId, ctx);
+      return { stream: await openStream(), contentType, size, fileName };
     },
+
+    prepareDownloadStream,
 
     async getRenderDescriptor(
       fileId: string,
