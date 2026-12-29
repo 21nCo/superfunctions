@@ -420,7 +420,6 @@ async function issueApiKey(
   if (placement && record.expiresAt) assertFutureExpiry(record.expiresAt, now);
   const retire = placement ? await indexAuthFnCredentialPlacements(placement, [storedApiKey(record)]) : undefined;
   let inserted = false;
-  let ownerMissing = false;
   try {
     rotation?.assertStorable();
     await keepRowOutOfErrors(() => config.database.create<AuthFnApiKeyRecord>({
@@ -430,20 +429,17 @@ async function issueApiKey(
     }));
     inserted = true;
     if (placement && userId !== null) {
-      const owner = await keepRowOutOfErrors(() => findUserById(config, userId), 'The API key owner could not be read');
-      if (!owner) {
-        ownerMissing = true;
-        throw new AuthFnNotFoundError('API key owner not found');
-      }
+      // Only a confirmed missing owner invalidates an inserted key.
+      const owner = await findUserById(config, userId).catch(() => undefined);
+      if (owner === null) throw new AuthFnNotFoundError('API key owner not found');
     }
   } catch (error) {
     try {
-      // Backfill can remove a confirmed orphan. A failed owner read still needs
-      // row cleanup so a rotation can reuse its replacement ID.
+      // Leave an orphan discoverable by backfill until retirement is confirmed.
       const retired = retire
         ? await awaitAuthFnPlacementDeadline(retire()).then(() => true, () => false)
         : true;
-      if (inserted && (retired || !ownerMissing)) {
+      if (inserted && retired) {
         await keepRowOutOfErrors(() => config.database.deleteMany({
           model: 'api_keys',
           where: [

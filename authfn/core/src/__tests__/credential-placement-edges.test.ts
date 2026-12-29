@@ -109,34 +109,33 @@ describe('credential placement edges', () => {
     expect(await index.resolve(credentialHash)).toBeNull();
   });
 
-  it.each(['rejects', 'times out'])('can retry a rotation after the owner read fails and retirement %s', async (failure) => {
+  it('returns stored keys after a failed owner read on creation and rotation', async () => {
     const { config, database, index } = cell((userId) => `owner:${userId}`);
     const user = await createUser(config, { primaryEmail: 'owner@example.com' });
-    const original = await createApiKey(config, { userId: user.id, name: 'test-key' }, { now });
+    const input = { userId: user.id, name: 'test-key' };
+    const original = await createApiKey(config, input, { now });
     const findOne = database.findOne.bind(database);
-    let failOwnerRead = true;
-    vi.spyOn(database, 'findOne').mockImplementation(async <T>(input: Parameters<typeof findOne>[0]) => {
-      if (input.model === 'users' && failOwnerRead) {
-        failOwnerRead = false;
-        throw new Error('test owner read failed');
-      }
-      return findOne<T>(input);
+    const reads = vi.spyOn(database, 'findOne').mockImplementation(async <T>(query: Parameters<typeof findOne>[0]) => {
+      if (query.model === 'users') throw new Error('test owner read failed');
+      return findOne<T>(query);
     });
     const retire = vi.spyOn(index, 'retire');
-    if (failure === 'rejects') {
-      retire.mockRejectedValueOnce(new Error('test retire failed'));
-    } else {
-      vi.useFakeTimers();
-      retire.mockImplementationOnce(() => new Promise(() => undefined));
-    }
+    const deleteRows = vi.spyOn(database, 'deleteMany').mockRejectedValue(new Error('test delete failed'));
 
-    const rotate = () => rotateApiKey(config, { userId: user.id }, original.keyId, {}, { now });
-    const firstAttempt = rotate().catch((error: unknown) => error);
-    if (failure === 'times out') await vi.advanceTimersByTimeAsync(AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS);
-    const issuanceError = await firstAttempt;
-    await expect(rotate()).resolves.toMatchObject({ record: { userId: user.id } });
-    expect(issuanceError).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR', retryable: true });
-    expect(retire).toHaveBeenCalledTimes(1);
+    const keys = await Promise.all([
+      createApiKey(config, input, { now }),
+      rotateApiKey(config, { userId: user.id }, original.keyId, {}, { now })
+    ]);
+
+    expect(reads.mock.calls.filter(([query]) => query.model === 'users')).toHaveLength(2);
+    expect(retire).not.toHaveBeenCalled();
+    expect(deleteRows).not.toHaveBeenCalled();
+    for (const { keyId, secret } of keys) {
+      const secretHash = hashAuthFnCredential(secret);
+      expect(await findOne({ model: 'api_keys', where: [{ field: 'id', operator: 'eq', value: keyId }], namespace: 'authfn' }))
+        .toMatchObject({ userId: user.id, secretHash });
+      expect(await index.resolve(secretHash)).not.toBeNull();
+    }
   });
 
   it('refuses a past expiry as a validation error before starting an index write', async () => {
