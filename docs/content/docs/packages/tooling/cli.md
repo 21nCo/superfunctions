@@ -1,0 +1,43 @@
+---
+package: "@superfunctions/cli"
+description: Initialize, validate, and manage schema configuration from the terminal.
+---
+
+Use the CLI to set up a project that uses Superfunctions libraries with database schemas. Run it to generate migration or schema files, inspect schema versions, and find the apply command for your ORM.
+
+<!-- package-facts -->
+
+## Install
+
+Use the `superfunctions` npm package for the terminal command:
+
+```sh
+npm install -D superfunctions
+```
+
+Install `@superfunctions/cli` directly if your project imports `defineConfig`. Both packages provide the `superfunctions` and `sfs` commands. Install your adapter and ORM separately when you use schema generation.
+
+## Initialize and validate configuration
+
+From your project directory, run:
+
+```sh
+npx superfunctions init
+npx superfunctions validate
+```
+
+The first command writes `superfunctions.config.js` if it is absent. It detects the ORM from `package.json` and defaults to Drizzle. The second checks the configuration structure. Add your library declarations and adapter settings before generating migrations.
+
+| Command | What it does |
+| --- | --- |
+| `generate-migration --dry-run` | Previews pending migration output without writing files. |
+| `generate-schema` | Writes ORM schema files for your libraries. |
+| `status` | Connects to the configured database to compare stored and available schema versions. |
+| `how-to-migrate` | Prints the command your ORM uses to apply migrations. |
+
+## Main exports
+
+- `defineConfig(config)` gives editors a typed config for the adapter, migration directory, and library paths or discovery settings.
+- `SuperfunctionsConfig` describes the project configuration consumed by the schema commands.
+
+See the [CLI README](https://github.com/21nCo/superfunctions/tree/dev/packages/cli#readme) for ORM-specific setup. The [Project package](/docs/packages/tooling/project) exposes project discovery to library authors.
