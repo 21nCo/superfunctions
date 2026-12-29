@@ -8,3 +8,5 @@
 - Add prefix and cursor pagination with `listObjects`. The adapter reports `storedChecksums`, `conditionalWrites` and `listObjects` capabilities.
 - Return available upload metadata and the verified byte count from binding uploads. Wait for multipart cleanup when an upload fails.
 - A binding miss or a confirmed S3 `NoSuchKey` adds `Key` to `statObject` errors, while a 2xx or 416 from the ranged GET triggers another HEAD for metadata.
+- `R2RequestError` reports the `Key` and `UploadId` an S3 error names, or `null` when the response cannot be read for certain, so an answer about another object or upload is not taken as an answer about yours.
+- S3 error fields wrapped in CDATA are read, and an empty `Code`, `Message` or `RequestId` counts as missing.

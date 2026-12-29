@@ -97,18 +97,34 @@ export interface R2RetryOptions {
  * An S3 API error response. `name` is the S3 error code when the response
  * carried one (for example `NoSuchUpload`), and the HTTP status is exposed as
  * both `statusCode` and `$metadata.httpStatusCode` like AWS SDK errors.
+ *
+ * `Key` and `UploadId` are the object and multipart upload the response names:
+ * `undefined` when it names none, and `null` when that cannot be read for
+ * certain. Never take `null` as an answer about the object or upload you
+ * asked for.
  */
 export class R2RequestError extends Error {
   readonly statusCode: number;
   readonly $metadata: { httpStatusCode: number; requestId?: string };
+  readonly Key?: string | null;
+  readonly UploadId?: string | null;
 
-  constructor(operation: string, statusCode: number, s3Code?: string, s3Message?: string, requestId?: string) {
+  constructor(
+    operation: string,
+    statusCode: number,
+    s3Code?: string,
+    s3Message?: string,
+    requestId?: string,
+    identifiers: { Key?: string | null; UploadId?: string | null } = {}
+  ) {
     const code = s3Code ? ' ' + s3Code : '';
     const detail = s3Message ? ': ' + s3Message : '';
     super(`R2 ${operation} failed with HTTP ${statusCode}${code}${detail}`);
     this.name = s3Code ?? 'R2RequestError';
     this.statusCode = statusCode;
     this.$metadata = { httpStatusCode: statusCode, requestId };
+    this.Key = identifiers.Key;
+    this.UploadId = identifiers.UploadId;
   }
 }
 
@@ -146,13 +162,94 @@ function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => XML_ESCAPES[char]);
 }
 
-// An optional namespace prefix (`s3:`) before an element name.
-const XML_PREFIX = String.raw`(?:[A-Za-z_][\w.-]*:)?`;
+// Tags, matched at one position. An attribute value cannot contain `<`, so a
+// quote that is never closed ends the match at the next tag.
+const XML_OPEN_TAG =
+  /<((?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*))(?:\s+[^\s=<>"'/]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*(\/?)>/y;
+const XML_CLOSE_TAG = /<\/((?:[A-Za-z_][\w.-]*:)?[A-Za-z_][\w.-]*)\s*>/y;
+const XML_CDATA = '<![CDATA[';
+const XML_SECTIONS = [[XML_CDATA, ']]>'], ['<!--', '-->'], ['<?', '?>'], ['<!DOCTYPE', '>']] as const;
 
-/** Text of the first `name` element, whatever its namespace prefix or attributes. */
-function xmlElement(xml: string, name: string): string | undefined {
-  const match = new RegExp(String.raw`<${XML_PREFIX}${name}(?:\s[^>]*)?>([\s\S]*?)</${XML_PREFIX}${name}\s*>`).exec(xml);
-  return match ? decodeXml(match[1]) : undefined;
+interface XmlElement {
+  tag: string;
+  name: string;
+  text: string;
+  hasChildren: boolean;
+}
+
+interface S3Document {
+  /** Text of the first non-empty `name` element, preferring a direct child of the `Error` (or root) element. */
+  text(name: string): string | undefined;
+  /**
+   * What direct children of the `Error` (or root) element say `name` is:
+   * `undefined` when there is none, `null` when they are empty, nested or
+   * contradictory, or when the document breaks off or is malformed, since the
+   * unread part could name something else.
+   */
+  identifier(name: string): string | null | undefined;
+}
+
+/** Read an S3 response in one forward pass, stopping at the first malformed tag. */
+function readS3Document(xml: string): S3Document {
+  const anywhere = new Map<string, string>();
+  const direct = new Map<string, string | null>();
+  const open: XmlElement[] = [];
+  let owner: XmlElement | undefined;
+
+  function close({ name, text, hasChildren }: XmlElement): void {
+    const value = (!hasChildren && text) || null;
+    if (value !== null && !anywhere.has(name)) anywhere.set(name, value);
+    if (open.length > 0 && open[open.length - 1] === owner) {
+      direct.set(name, direct.has(name) && direct.get(name) !== value ? null : value);
+    }
+  }
+
+  /** Read the markup at `at` and return the position after it, or -1 when it is malformed. */
+  function readMarkup(at: number): number {
+    const parent = open[open.length - 1];
+    const section = XML_SECTIONS.find(([start]) => xml.startsWith(start, at));
+    if (section) {
+      const [start, end] = section;
+      const endAt = xml.indexOf(end, at + start.length);
+      if (endAt < 0) return -1;
+      if (start === XML_CDATA && parent) parent.text += xml.slice(at + start.length, endAt);
+      return endAt + end.length;
+    }
+    XML_CLOSE_TAG.lastIndex = XML_OPEN_TAG.lastIndex = at;
+    const closing = XML_CLOSE_TAG.exec(xml);
+    if (closing) {
+      if (parent?.tag !== closing[1]) return -1;
+      open.pop();
+      close(parent);
+      return XML_CLOSE_TAG.lastIndex;
+    }
+    const opening = XML_OPEN_TAG.exec(xml);
+    if (!opening) return -1;
+    const [, tag, name, selfClosing] = opening;
+    const element: XmlElement = { tag, name, text: '', hasChildren: false };
+    if (parent) parent.hasChildren = true;
+    if (!owner || (name === 'Error' && owner.name !== 'Error')) {
+      owner = element;
+      direct.clear();
+    }
+    if (selfClosing) close(element);
+    else open.push(element);
+    return XML_OPEN_TAG.lastIndex;
+  }
+
+  let at = 0;
+  while (at >= 0 && at < xml.length) {
+    const next = xml.indexOf('<', at);
+    const textEnd = next < 0 ? xml.length : next;
+    if (open.length > 0) open[open.length - 1].text += decodeXml(xml.slice(at, textEnd));
+    at = next < 0 ? textEnd : readMarkup(next);
+  }
+  const complete = at >= 0 && open.length === 0;
+
+  return {
+    text: (name) => direct.get(name) ?? anywhere.get(name),
+    identifier: (name) => (complete ? direct.get(name) : null),
+  };
 }
 
 /** Local name of the document's root element, without its namespace prefix. */
@@ -383,13 +480,17 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
       .join('&')}`;
   }
 
-  function toError(operation: string, response: Response, text: string): R2RequestError {
+  /** `noCodeMessage` describes a response that carries neither an S3 code nor a message. */
+  function toError(operation: string, response: Response, text: string, noCodeMessage?: string): R2RequestError {
+    const document = readS3Document(text);
+    const code = document.text('Code');
     return new R2RequestError(
       operation,
       response.status,
-      xmlElement(text, 'Code'),
-      xmlElement(text, 'Message'),
-      response.headers.get('x-amz-request-id') ?? xmlElement(text, 'RequestId')
+      code,
+      document.text('Message') ?? (code ? undefined : noCodeMessage),
+      response.headers.get('x-amz-request-id') ?? document.text('RequestId'),
+      { Key: document.identifier('Key'), UploadId: document.identifier('UploadId') }
     );
   }
 
@@ -417,7 +518,7 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
     if (response.ok ? !inspectOkBody : response.status === 404) return false;
     const body = text ?? '';
     if (response.ok && xmlRootName(body) !== 'Error') return false;
-    return RETRYABLE_CODES.has(xmlElement(body, 'Code') ?? '');
+    return RETRYABLE_CODES.has(readS3Document(body).text('Code') ?? '');
   }
 
   function backoff(attempt: number, status?: number): Promise<void> {
@@ -584,7 +685,7 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
       if (xmlRootName(text) === 'Error') {
         throw toError('CreateMultipartUpload', response, text);
       }
-      const uploadId = xmlElement(text, 'UploadId');
+      const uploadId = readS3Document(text).text('UploadId');
       if (!uploadId) {
         throw new R2RequestError(
           'CreateMultipartUpload',
@@ -642,14 +743,7 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
       // S3 can report a failed completion inside a 200 response, so only a
       // CompleteMultipartUploadResult document counts as success.
       if (xmlRootName(text) !== 'CompleteMultipartUploadResult') {
-        const code = xmlElement(text, 'Code');
-        throw new R2RequestError(
-          'CompleteMultipartUpload',
-          response.status,
-          code,
-          xmlElement(text, 'Message') ?? (code ? undefined : 'response is not a CompleteMultipartUploadResult'),
-          response.headers.get('x-amz-request-id') ?? xmlElement(text, 'RequestId')
-        );
+        throw toError('CompleteMultipartUpload', response, text, 'response is not a CompleteMultipartUploadResult');
       }
     },
 

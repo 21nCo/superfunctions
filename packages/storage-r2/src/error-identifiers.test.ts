@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+import { createR2StorageAdapter, R2RequestError } from './index.js';
+
+function adapterAnswering(body: string, status = 404) {
+  return createR2StorageAdapter({
+    accountId: 'test-account-id',
+    bucket: 'test-bucket',
+    accessKeyId: 'test-access-key',
+    secretAccessKey: 'test-secret-key',
+    retry: { baseDelayMs: 0 },
+    fetch: async () => new Response(body, { status }),
+  });
+}
+
+async function abortError(body: string, status?: number): Promise<R2RequestError> {
+  const error = await adapterAnswering(body, status).abortMultipartUpload!({ key: 'test-key', uploadId: 'test-upload' })
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(R2RequestError);
+  return error as R2RequestError;
+}
+
+/** `null`: named, but not certain. `undefined`: not named. */
+const identifierCases: Array<{ label: string; fields: string; UploadId?: string | null; Key?: string | null; end?: string }> = [
+  { label: 'nothing', fields: '' },
+  { label: 'both', fields: '<Key>a&amp;b/test.txt</Key><UploadId>test-upload</UploadId>', Key: 'a&b/test.txt', UploadId: 'test-upload' },
+  { label: 'values in CDATA', fields: '<Key><![CDATA[a&amp;<b>]]></Key><UploadId>test-<![CDATA[upload]]></UploadId>', Key: 'a&amp;<b>', UploadId: 'test-upload' },
+  { label: 'a value around a comment', fields: '<UploadId>test-<!-- <x> -->upload</UploadId>', UploadId: 'test-upload' },
+  { label: 'a prefixed tag', fields: '<s3:UploadId>test-upload</s3:UploadId>', UploadId: 'test-upload' },
+  { label: 'an attribute with ">" in double quotes', fields: '<UploadId note="a>b">test-upload</UploadId>', UploadId: 'test-upload' },
+  { label: 'an attribute with ">" in single quotes', fields: `<UploadId note='a>"b'>test-upload</UploadId>`, UploadId: 'test-upload' },
+  { label: 'the same value twice', fields: '<UploadId>test-upload</UploadId><UploadId>test-upload</UploadId>', UploadId: 'test-upload' },
+  { label: 'different values', fields: '<UploadId>test-upload</UploadId><UploadId>test-other</UploadId>', UploadId: null },
+  { label: 'a value and an empty one', fields: '<UploadId>test-upload</UploadId><UploadId/>', UploadId: null },
+  { label: 'an empty element', fields: '<Key></Key><UploadId/>', Key: null, UploadId: null },
+  { label: 'markup inside the value', fields: '<UploadId>test-upload<b/></UploadId>', UploadId: null },
+  { label: 'a nested match before another upload', fields: '<Details><UploadId>test-upload</UploadId></Details><UploadId>test-other</UploadId>', UploadId: 'test-other' },
+  { label: 'a nested error before another upload', fields: '<Error><UploadId>test-upload</UploadId></Error><UploadId>test-other</UploadId>', UploadId: 'test-other' },
+  { label: 'only nested or commented identifiers', fields: '<Details><UploadId>test-other</UploadId></Details><!--<Key>test-other</Key>-->' },
+  { label: 'no closing tag', fields: '<UploadId>test-other', Key: null, UploadId: null },
+  { label: 'a closing tag with another prefix', fields: '<UploadId>test-other</s3:UploadId>', Key: null, UploadId: null },
+  { label: 'an unclosed double quote', fields: '<UploadId note="a>test-other</UploadId>', Key: null, UploadId: null },
+  { label: 'an unclosed quote that a later attribute closes', fields: '<UploadId note="a>test-other</UploadId><Details note="b"/>', Key: null, UploadId: null },
+  { label: 'an unclosed single quote', fields: `<UploadId note='a>test-other</UploadId>`, Key: null, UploadId: null },
+  { label: 'an unclosed quote in another tag', fields: '<Details note="a><UploadId>test-other</UploadId>', Key: null, UploadId: null },
+  { label: 'an unfinished comment', fields: '<!-- <UploadId>test-other</UploadId>', Key: null, UploadId: null },
+  { label: 'a value cut off', fields: '<UploadId>test-upl', end: '', Key: null, UploadId: null },
+  { label: 'an answer cut off after a value', fields: '<UploadId>test-upload</UploadId>', end: '', Key: null, UploadId: null },
+];
+
+const codes = [['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']] as const;
+
+describe.each(codes)('identifiers of an S3 error with a %s code', (_kind, code) => {
+  it.each(identifierCases)('reads $label', async ({ fields, UploadId, Key, end = '</Error>' }) => {
+    const error = await abortError(`<?xml version="1.0"?>\n<Error><Code>${code}</Code>${fields}${end}`);
+    expect(error.name).toBe('NoSuchUpload');
+    expect({ Key: error.Key, UploadId: error.UploadId }).toEqual({ Key, UploadId });
+  });
+});
+
+describe('S3 error fields', () => {
+  it('reads the Error element of a wrapped document, and the root when there is none', async () => {
+    const wrapped = await abortError(
+      '<Response><UploadId>test-upload</UploadId><Error><Code>NoSuchUpload</Code><UploadId>test-other</UploadId></Error><RequestId>test-request</RequestId></Response>'
+    );
+    expect(wrapped).toMatchObject({ name: 'NoSuchUpload', UploadId: 'test-other', $metadata: { requestId: 'test-request' } });
+    expect(await abortError('<Response><Code>NoSuchUpload</Code><UploadId>test-other</UploadId></Response>'))
+      .toMatchObject({ name: 'NoSuchUpload', UploadId: 'test-other' });
+  });
+
+  it.each(['<Code/><Message/><RequestId/>', '<Code></Code><Message></Message><RequestId></RequestId>'])(
+    'treats empty fields as missing: %s',
+    async (fields) => {
+      const error = await abortError(`<Error>${fields}</Error>`);
+      expect(error.name).toBe('R2RequestError');
+      expect(error.message).toBe('R2 AbortMultipartUpload failed with HTTP 404');
+      expect(error.$metadata).toEqual({ httpStatusCode: 404, requestId: undefined });
+    }
+  );
+
+  it.each(['', 'not found', '<!doctype html><html><br>Not found</html>'])('gives no code for an answer that is not S3 XML: %j', async (body) => {
+    expect((await abortError(body)).name).toBe('R2RequestError');
+  });
+
+  it('reports the identifiers of an error inside a 200 completion', async () => {
+    const adapter = adapterAnswering('<Error><Code>NoSuchUpload</Code><Key>test-key</Key><UploadId>test-other</UploadId></Error>', 200);
+    await expect(
+      adapter.completeMultipartUpload!({ key: 'test-key', uploadId: 'test-upload', parts: [{ partNumber: 1, etag: 'test-etag' }] })
+    ).rejects.toMatchObject({ name: 'NoSuchUpload', statusCode: 200, Key: 'test-key', UploadId: 'test-other' });
+  });
+
+  it.each(['<UploadId>', '<UploadId ', '<UploadId a="', '<UploadId a="b" ', '<!--', '<![CDATA[', '</UploadId '])(
+    'reads repeated unfinished %j in linear time',
+    async (unfinished) => {
+      const fastest = async (bytes: number) => {
+        const body = '<Error><Code>NoSuchUpload</Code>' + unfinished.repeat(bytes / unfinished.length);
+        let best = Infinity;
+        for (let run = 0; run < 5; run += 1) {
+          const started = performance.now();
+          await abortError(body);
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      await fastest(100_000);
+      // Eight times the input: about 8x when linear, 64x when quadratic. The
+      // added 5 ms keeps timer noise on very fast reads out of the ratio.
+      expect(await fastest(1_600_000)).toBeLessThan(24 * (await fastest(200_000)) + 5);
+    }
+  );
+});

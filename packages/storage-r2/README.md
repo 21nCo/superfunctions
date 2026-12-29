@@ -151,7 +151,9 @@ has fewer keys than the limit.
   cannot use (an embedded error document, or a multipart initiation without an
   `UploadId`), throw `R2RequestError`, whose `name` is the S3 error code (or
   `R2RequestError` when there is none) and whose `statusCode` is the HTTP
-  status. Network failures and aborts are rethrown as `fetch` raised them.
+  status. Its `Key` and `UploadId` are the object and upload the response
+  names: `undefined` when it names none, `null` when that cannot be read for
+  certain. Network failures and aborts are rethrown as `fetch` raised them.
   After a `statObject` HEAD returns 404, the adapter makes one ranged GET.
   A confirmed object miss includes `Key`. A 2xx or 416 response triggers
   one more HEAD for metadata. Any other probe result preserves
