@@ -181,6 +181,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       expect(await position(viewport)).toEqual({ top: 0, left: 0 });
       await page.mouse.down();
       await viewportState(viewport, 'dragging');
+      await expect(track).toBeFocused();
       await expect.poll(async () => Math.abs(await center() - (vertical ? y : x))).toBeLessThan(2);
       const middle = await position(viewport);
       expect(vertical ? middle.top : middle.left * (direction === 'rtl' ? -1 : 1)).toBeGreaterThan(0);

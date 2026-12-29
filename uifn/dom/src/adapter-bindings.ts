@@ -526,15 +526,16 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       .find(({ element }) => path.includes(element));
     let cancelTrackDrag: (() => void) | undefined;
     const onTrackPress = (event: PointerEvent): void => {
-      if (event.defaultPrevented || event.button !== 0 || !customBarsActive()) return;
+      if (event.defaultPrevented || event.button !== 0) return;
       const path = event.composedPath();
       const bar = barFromPath(path);
-      if (!bar || !rendered(bar.element)) return;
+      if (!bar || !customBarsActive() || !rendered(bar.element)) return;
       const thumb = bridge.getElement('thumb', bar.value);
       if (!thumb || path.includes(thumb) || !rendered(thumb) || !follow()) return;
 
       event.preventDefault();
       cancelTrackDrag?.();
+      bar.element.focus({ preventScroll: true });
       const context = {
         actions,
         element: thumb,
@@ -564,10 +565,11 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       handle(context, event, 'start');
     };
     const onWheel = (event: WheelEvent): void => {
-      if (!event.cancelable || event.defaultPrevented || event.ctrlKey || !customBarsActive()) return;
+      if (!event.cancelable || event.defaultPrevented || event.ctrlKey) return;
       const path = event.composedPath();
+      if (path.includes(viewport)) return;
       const surface = barFromPath(path)?.element ?? bridge.getElement('corner');
-      if (!surface || !path.includes(surface) || path.includes(viewport) || !rendered(surface) || !follow()) return;
+      if (!surface || !path.includes(surface) || !customBarsActive() || !rendered(surface) || !follow()) return;
 
       // Read the unit first, because some browsers use it to decide which units to expose for the deltas.
       const mode = event.deltaMode;
