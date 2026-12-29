@@ -101,6 +101,24 @@ describe('Control, Alt and punctuation reported as AltGr', () => {
     expect(select.state.highlightedItem).toBe('slash');
     select.destroy();
   });
+
+  it.each([
+    [null, 'home'],
+    ['Tab', 'slash'],
+    ['AltGraph', 'slash'],
+  ] as const)('remembers plain Alt in the public keydown action until %s', (boundary, expected) => {
+    const select = createSelectController({ items }, { scopeId: 'action-altgr' });
+    const preventDefault = vi.fn();
+    select.actions.handleKeyDown('Alt', undefined, { type: 'keydown', altKey: true });
+    if (boundary) {
+      select.actions.handleKeyDown(boundary, undefined, { type: 'keydown', ...(boundary === 'AltGraph' ? held : {}) });
+    }
+    expect(select.actions.handleKeyDown('/', undefined, { type: 'keydown', preventDefault, ...held })).toBe(expected);
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(select.state.highlightedItem).toBe(expected);
+    expect(select.state.value).toBe('home');
+    select.destroy();
+  });
 });
 
 const cities = [{ id: 'ankara', textValue: 'Ankara' }, { id: 'isparta', textValue: 'Isparta' }];
@@ -286,14 +304,35 @@ it('ignores the native button click from modified Space and still accepts a poin
   select.destroy();
 });
 
-it('toggles a multi-select Listbox button once when Ctrl+Space also synthesizes a click', () => {
+it.each([
+  ['BUTTON', 'button'],
+  ['INPUT', 'button'],
+  ['INPUT', 'submit'],
+  ['INPUT', 'reset'],
+  ['INPUT', 'image'],
+])('toggles a multi-select Listbox %s type=%s once when Ctrl+Space also synthesizes a click', (tagName, type) => {
   const listbox = createListboxController({
     items: ['Apple', 'Banana'], multiple: true, defaultValue: ['Apple'],
   }, { scopeId: 'native-listbox' });
-  const currentTarget = { tagName: 'BUTTON' };
+  const currentTarget = { tagName, type };
   const item = listbox.parts.item.getProps('Banana');
   expect(press(item, ' ', { ctrlKey: true, currentTarget })).not.toHaveBeenCalled();
   item.on?.click?.({ type: 'click', currentTarget });
   expect(listbox.state.value).toEqual(['Apple', 'Banana']);
+  listbox.destroy();
+});
+
+it.each([
+  { ctrlKey: true },
+  { altKey: true },
+  { metaKey: true },
+  { ctrlKey: true, shiftKey: true },
+])('ignores a native input button click from modified Space in a single-select Listbox (%o)', (modifier) => {
+  const listbox = createListboxController({ items: ['Apple', 'Banana'], defaultValue: 'Apple' }, { scopeId: 'input-listbox' });
+  const currentTarget = { tagName: 'INPUT', type: 'button' };
+  const item = listbox.parts.item.getProps('Banana');
+  expect(press(item, ' ', { ...modifier, currentTarget })).not.toHaveBeenCalled();
+  item.on?.click?.({ type: 'click', currentTarget });
+  expect(listbox.state.value).toBe('Apple');
   listbox.destroy();
 });

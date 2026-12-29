@@ -13,8 +13,8 @@ import {
 
 // A key pressed with Control, Alt or Meta is a shortcut, not text typed at the list. Firefox on Windows reports AltGr as
 // Control and Alt, and a Control and Alt shortcut as AltGr. A plain Alt keydown makes it a shortcut.
-function modifiedKey(event: UIFnPartEvent | undefined, altHeld: boolean): boolean {
-  if (event?.altGraph && !altHeld && event.ctrlKey && event.altKey && !event.metaKey && !/^[a-z0-9]$/i.test(event.key ?? '')) return false;
+function modifiedKey(key: string, event: UIFnPartEvent | undefined, altHeld: boolean): boolean {
+  if (event?.altGraph && !altHeld && event.ctrlKey && event.altKey && !event.metaKey && !/^[a-z0-9]$/i.test(key)) return false;
   return Boolean(event?.ctrlKey || event?.altKey || event?.metaKey);
 }
 
@@ -73,6 +73,11 @@ function createSelectionTypeahead(
 
   let altHeld = false;
   const clearAlt = () => { altHeld = false; };
+  const rememberAlt = (key: string, event?: UIFnPartEvent) => {
+    if (key === 'Alt') altHeld = true;
+    else if (key === 'AltGraph' || !event?.altKey) clearAlt();
+  };
+  const blocksTyping = (key: string, event?: UIFnPartEvent): boolean => imeKey(event) || modifiedKey(key, event, altHeld);
   let nativeSpaceTarget: unknown;
   const clearNativeSpace = () => { nativeSpaceTarget = undefined; };
   return {
@@ -85,24 +90,26 @@ function createSelectionTypeahead(
       return true;
     },
     handleKeyDown(key: string, currentKey: string | null, event?: UIFnPartEvent, itemPart?: string) {
+      if (event) rememberAlt(key, event);
       if (modifiedSpace(key, event)) return ignoresModifiedSpace(event, itemPart) ? currentKey : undefined;
-      if (typesAhead(key)) return moveByTyping(key, currentKey);
+      if (typesAhead(key)) return blocksTyping(key, event) ? currentKey : moveByTyping(key, currentKey);
     },
     // Cancel a typed key so page shortcuts do not run. At an item, focus moves to the match at once.
     handleEvent(event: UIFnPartEvent | undefined, currentKey: string | null, itemPart?: string): boolean {
       const key = event?.key ?? '';
-      if (key === 'Alt') altHeld = true;
-      else if (key === 'AltGraph' || !event?.altKey) clearAlt();
+      rememberAlt(key, event);
       if (key === ' ' || key === 'Enter') clearNativeSpace();
       if (modifiedSpace(key, event)) {
         // Native buttons click on Space release even with modifiers. The click may arrive without those modifiers.
-        const target = event?.currentTarget as { tagName?: string } | undefined;
-        if (target?.tagName === 'BUTTON') nativeSpaceTarget = target;
+        const target = event?.currentTarget as { tagName?: string; type?: string } | undefined;
+        if (target?.tagName === 'BUTTON'
+          || (target?.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(target.type ?? ''))) {
+          nativeSpaceTarget = target;
+        }
         return ignoresModifiedSpace(event, itemPart);
       }
       if (!typesAhead(key)) return false;
-      if (imeKey(event)) return true;
-      if (modifiedKey(event, altHeld)) return true;
+      if (blocksTyping(key, event)) return true;
       event?.preventDefault?.();
       const next = moveByTyping(key, currentKey);
       if (itemPart && next && next !== currentKey) focusMatch(event, itemPart, next);
