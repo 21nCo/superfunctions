@@ -21,7 +21,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@apifn/core": "0.4.2",
+    "@apifn/core": "0.4.3",
     "dotenv": "^16.6.1",
     "glob": "^11.0.3",
     "yaml": "^2.8.1"
