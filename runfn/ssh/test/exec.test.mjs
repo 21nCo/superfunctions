@@ -249,8 +249,7 @@ else if (command.startsWith("'node' '-e' ")) {
     const opening = assert.rejects(adapter.forward(id, { port: 8080, signal: abort.signal }), { code: "ABORTED" });
     const deadline = AbortSignal.timeout(2_000);
     try {
-      await adapter.close();
-      await Promise.race([Promise.all([opening, forward.closed]), delay(3_000, undefined, { signal: deadline })]);
+      await Promise.race([Promise.all([adapter.close(), opening, forward.closed]), delay(3_000, undefined, { signal: deadline })]);
       const socket = connect(forward.port, forward.host);
       await assert.rejects(once(socket, "connect"), { code: "ECONNREFUSED" });
     } finally {
