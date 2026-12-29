@@ -571,6 +571,15 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         syncFallback(true);
       });
     };
+    // An opacity fade can finish without resizing either part or mutating the DOM.
+    const recheckAfterFade = (event: Event): void => {
+      if ('propertyName' in event && event.propertyName !== 'opacity') return;
+      const target = event.target;
+      if (bridge.getElementEntries(parts.scrollbar).some(({ element }) => element.parentElement === root && (
+        element === target || Array.from(element.children).some((child) => child === target
+          && child.matches('[data-uifn-component="scroll-area"][data-uifn-part="thumb"]'))
+      ))) measureSoon();
+    };
     // One observer catches intrinsic descendant growth even inside a fixed-size Content box.
     const Resize = (window as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
     const resizeObserver = Resize ? new Resize(measureSoon) : null;
@@ -608,6 +617,8 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       scope.track('listener', () => viewport.removeEventListener('scroll', follow), 'scroll-viewport'),
       scope.track('listener', () => window.removeEventListener('resize', measureSoon), 'scroll-area-resize'),
       scope.track('observer', () => resizeObserver?.disconnect(), 'scroll-area-layout'),
+      ...['transitionend', 'transitioncancel', 'animationend', 'animationcancel']
+        .map((type) => scope.on(type, recheckAfterFade, true)),
       // The bar's own key handler ran before the event got here; without this the page scrolls along with it.
       scope.on('keydown', (event) => {
         const { altKey, ctrlKey, key, metaKey } = event as KeyboardEvent;

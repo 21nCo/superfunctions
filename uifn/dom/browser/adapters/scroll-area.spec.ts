@@ -214,6 +214,32 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     }
     await unmountAdapterScenario(page);
   });
+
+  test(`${framework} ScrollArea restores the native bar after a replacement fades out`, async ({ page, browserName, headless }) => {
+    const { viewport, bar } = await mountStyled(page, framework);
+    const root = page.locator('[data-part="root"]');
+    const width = browserName === 'firefox' && headless ? '--test-scrollbar-width' : 'scrollbar-width';
+    await addComponentStyles(page, width);
+    await page.addStyleTag({ content: `
+      [data-part="content"] { width: 100%; }
+      .test-fade-thumb { transition: opacity 200ms linear 100ms; opacity: 0; }
+      .test-fade-track { animation: test-fade-out 200ms linear 100ms both; }
+      @keyframes test-fade-out { from { opacity: 1; } to { opacity: 0; } }
+    ` });
+    await expect(bar('horizontal')).toHaveCount(0);
+    await expect(viewport).toHaveCSS(width, 'none');
+
+    const track = root.locator('[data-part="scrollbar"][data-orientation="vertical"]');
+    for (const [part, className] of [[track.locator('[data-part="thumb"]'), 'test-fade-thumb'], [track, 'test-fade-track']] as const) {
+      await part.evaluate((node, name) => node.classList.add(name), className);
+      await expect(part).toHaveCSS('opacity', '0');
+      await expect(root).toHaveAttribute(FALLBACK, '');
+      await expect(viewport).toHaveCSS(width, 'thin');
+      await part.evaluate((node, name) => node.classList.remove(name), className);
+      await expect(viewport).toHaveCSS(width, 'none');
+    }
+    await unmountAdapterScenario(page);
+  });
 }
 
 test.describe('ScrollArea with space-taking native scrollbars', () => {
