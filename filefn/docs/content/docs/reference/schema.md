@@ -23,6 +23,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `totalParts` | number | |
 | `storageKey` | string | Computed from policy. |
 | `storageUploadId` | string? | Adapter-specific multipart id. |
+| `uploadtarget` | string? | The bucket where FileFn started a multipart upload. Null on legacy and proxy sessions. See [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
 | `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.9.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
@@ -65,7 +66,7 @@ On the move to `publishing`, the `completionPublication` journal also records th
 
 `@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
 
-The migration also adds nullable `storageTarget` on `filefn_file_versions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the `storageTarget` statement for your database and update the adapter bindings before starting the new server.
+The migration also adds nullable `storageTarget` on `filefn_file_versions` and nullable `uploadtarget` on `filefn_upload_sessions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
 
 The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
 
@@ -73,6 +74,7 @@ The statements are for the default namespace, with columns named as FileFn decla
 BEGIN;
 ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "scopedIdempotencyKey" TEXT;
 ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "completionStitchBuckets" JSONB;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS uploadtarget TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "generationId" TEXT;
@@ -86,6 +88,7 @@ On SQLite and D1 (`ADD COLUMN` has no `IF NOT EXISTS` there, so run it once):
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN "scopedIdempotencyKey" TEXT;
 ALTER TABLE filefn_upload_sessions ADD COLUMN "completionStitchBuckets" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN uploadtarget TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN "generationId" TEXT;
@@ -98,6 +101,7 @@ On MySQL:
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN scopedIdempotencyKey VARCHAR(80) NULL;
 ALTER TABLE filefn_upload_sessions ADD COLUMN completionStitchBuckets JSON NULL;
+ALTER TABLE filefn_upload_sessions ADD COLUMN uploadtarget TEXT NULL;
 CREATE UNIQUE INDEX filefn_sessions_scoped_idem_idx ON filefn_upload_sessions (scopedIdempotencyKey);
 ALTER TABLE filefn_files ADD COLUMN generationId VARCHAR(80) NULL;
 ALTER TABLE filefn_file_versions ADD COLUMN generationId VARCHAR(80) NULL;
@@ -108,6 +112,8 @@ ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
 Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
 
 Include `storageTarget` in the regenerated definitions and leave it null on existing rows. Before moving a policy to another target, fill in the old target on versions with a null column wherever you know where their bytes are stored. Otherwise those versions follow the policy. Rolling back needs no schema change. The older server ignores `storageTarget` and reads replacements from the file policy's target again.
+
+Include `uploadtarget` in the regenerated definitions. FileFn uses the saved bucket to abort a multipart upload and check and delete its unpublished object. A legacy session with a null column uses the policy’s current bucket. If FileFn cannot confirm that bucket, it keeps the session and logs a warning. Before rolling back, keep the older server away from multipart sessions whose policies moved until the current server has cleaned them up.
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 

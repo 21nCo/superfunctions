@@ -1126,26 +1126,70 @@ describe('cleanup of proxy stitches across buckets', () => {
     },
   );
 
-  it.each(['proxy', 'multipart-signed-url'])('cleans up the dedup object of a %s upload started without a stored version ID', async (uploadMode) => {
-    const { start, database, put, objects, warn } = fixture;
-    const app = start(firstBucket, undefined, true);
-    const original = await app.completeUploadSession({ uploadSessionId: await stage(app) }, owner);
-    const uploadSessionId = await stage(app);
-    const query = {
-      model: 'uploadSessions', namespace: 'filefn', where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: uploadSessionId }],
-    };
-    const { storageKey } = (await database.findOne<UploadSession>(query))!;
-    await database.update({ ...query, data: { completionVersionId: null, uploadMode } });
-    // For multipart, start from an object whose parts were already finalized.
-    if (uploadMode === 'multipart-signed-url') await put(firstBucket, storageKey);
+  describe.each(['proxy', 'multipart-signed-url'])('legacy %s deduplication', (uploadMode) => {
+    it.each(['no other user', 'aliased live version', 'unfinished publication'])('keeps the object with %s', async (use) => {
+      const { start, database, storage, key, complete, updateSession, put, warn } = fixture;
+      const app = start(firstBucket, storage, true);
+      const original = await app.completeUploadSession({ uploadSessionId: await stage(app) }, owner);
+      const source = await app.services.files.getVersion(original.fileId, original.versionId, owner);
+      const uploadSessionId = await stage(app);
+      const query = {
+        model: 'uploadSessions', namespace: 'filefn', where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: uploadSessionId }],
+      };
+      const staged = (await database.findOne<UploadSession>(query))!;
+      let storageKey = staged.storageKey;
+      if (use === 'aliased live version') {
+        await complete();
+        // The earlier custom path could spell the same storage-local object differently.
+        storageKey = key.replace('/', '//');
+      } else if (use === 'unfinished publication') {
+        storageKey = key;
+        await updateSession({
+          status: 'publishing', completionVersionId: null, completionClaim: `${new Date(0).toISOString()} test-resumed`,
+          completionPublication: {
+            versionId: staged.completionVersionId!, storageKey, storageTarget: firstBucket,
+            checksumSha256Base64: null, baseVersionId: null, unusedKeys: [],
+          },
+        });
+      }
+      await database.update({ ...query, data: {
+        storageKey, completionVersionId: null, uploadMode,
+        uploadtarget: uploadMode === 'multipart-signed-url' ? firstBucket : null,
+      } });
+      await put(firstBucket, uploadMode === 'proxy' ? `${storageKey}.part1` : storageKey);
 
-    const completed = await app.completeUploadSession({ uploadSessionId }, owner);
-    const published = await app.services.files.getVersion(completed.fileId, completed.versionId, owner);
-    const source = await app.services.files.getVersion(original.fileId, original.versionId, owner);
-    expect(published.storageKey).toBe(source.storageKey);
-    expect(await objects(firstBucket)).toContain(source.storageKey);
-    expect(await objects(firstBucket)).not.toContain(storageKey);
-    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not confirmed as this upload'), expect.anything());
+      // Keep the part rows through completion so the first sweep retries the
+      // completed session. After deleteFile, the journal drives the second sweep.
+      const deleteMany = database.deleteMany.bind(database);
+      const holdParts = vi.spyOn(database, 'deleteMany').mockImplementation(async (params) => {
+        if (params.model === 'uploadParts') throw new Error('test part row cleanup failure');
+        return deleteMany(params);
+      });
+      const completed = await app.completeUploadSession({ uploadSessionId }, owner);
+      holdParts.mockRestore();
+      expect(await app.services.files.getVersion(completed.fileId, completed.versionId, owner)).toMatchObject({ storageKey: source.storageKey });
+      expect(await database.findOne(query)).toMatchObject({
+        completionVersionId: completed.versionId, completionPublication: { unusedKeys: [storageKey] },
+      });
+      expect(warn).toHaveBeenCalledWith('Saved stitches kept: an older upload may have left an unused object', {
+        uploadSessionId, keptKeys: 1,
+      });
+
+      const readObject = async (objectKey: string) => new Response(
+        await storage.openDownloadStream!({ key: objectKey, target: firstBucket }),
+      ).text();
+      await expect(readObject(storageKey)).resolves.toBe(body.toString());
+      await app.cleanupExpiredSessions();
+      await expect(readObject(storageKey)).resolves.toBe(body.toString());
+      await app.deleteFile({ fileId: completed.fileId }, owner);
+      await app.cleanupExpiredSessions();
+      await expect(readObject(storageKey)).resolves.toBe(body.toString());
+      if (use === 'unfinished publication') {
+        const resumed = await complete();
+        expect(await app.services.files.getVersion(resumed.fileId, resumed.versionId, owner)).toMatchObject({ storageKey: key });
+      }
+      if (use !== 'no other user') await expect(readObject(key)).resolves.toBe(body.toString());
+    });
   });
 
   it('keeps a legacy proxy key still referenced by a live version after deduplication', async () => {

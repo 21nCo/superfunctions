@@ -1,5 +1,5 @@
 import { generateId } from "../id.js";
-import type { RulePack, ScanTarget, SecurityFinding, SecurityRule, SecFnSeverity } from "../types.js";
+import type { RulePack, SecurityFinding, SecurityRule, SecurityRuleContext, SecurityRuleMatch, SecFnSeverity } from "../types.js";
 import {
   calculateEntropy,
   contextForLine,
@@ -34,7 +34,7 @@ export class PatternSecurityRule implements SecurityRule {
     this.entropy = config.entropy;
   }
 
-  evaluate({ target, content }: { target: ScanTarget; content: string }): SecurityFinding[] {
+  evaluate({ target, content }: SecurityRuleContext): SecurityFinding[] {
     const findings: SecurityFinding[] = [];
     for (const match of content.matchAll(this.pattern)) {
       if (match.index === undefined || !match[0]) continue;
@@ -66,6 +66,24 @@ export class PatternSecurityRule implements SecurityRule {
       });
     }
     return findings;
+  }
+
+  *redactionMatches({ content }: SecurityRuleContext): Iterable<SecurityRuleMatch> {
+    const indexedPattern = this.pattern.hasIndices
+      ? this.pattern
+      : new RegExp(this.pattern.source, `${this.pattern.flags}d`);
+    for (const match of content.matchAll(indexedPattern)) {
+      if (match.index === undefined) continue;
+      const start = match.index;
+      const end = start + match[0].length;
+      const values = match.slice(1).filter((value) => Boolean(value));
+      if (values.length === 0 && match[0]) values.push(match[0]);
+      if (!match[0] && values.length === 0) continue;
+      const outsideCaptureSpans = match.indices?.slice(1).filter((capture) =>
+        capture && (capture[0] < start || capture[1] > end) && capture[0] < capture[1],
+      );
+      yield { span: [start, end], values, outsideCaptureSpans };
+    }
   }
 }
 

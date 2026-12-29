@@ -1,16 +1,16 @@
 ---
 title: TypeScript SDK reference
-description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.8.
+description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.1.0.
 ---
 
-Reference for `sendfn` 0.0.8, the TypeScript SDK. It sends email, WhatsApp and push through
+Reference for `sendfn` 0.1.0, the TypeScript SDK. It sends email, WhatsApp and push through
 providers you configure, stores records through a `@superfunctions/db` adapter, and can expose
 an HTTP router. SMS has only a console adapter for development.
 
 ## Features
 
 - **Unified API**: Send emails, SMS, WhatsApp messages, and push notifications through a single interface.
-- **Adapter-Based Providers**: Inject your preferred providers (for example AWS SES for email, Meta WhatsApp Cloud API for WhatsApp, APNs or FCM for push, and the console SMS adapter for development). SendFn 0.0.8 uses its own SES SDK 3, `apns2` 11 and Firebase Admin 12. After 0.0.8 or in source builds, these SDKs are optional peers. `firebase-admin@^14` needs Node.js 22 or later and a SendFn release after 0.0.8 or a source build. Use `firebase-admin@^12` on Node.js 20 or with SendFn 0.0.8.
+- **Adapter-Based Providers**: Inject your preferred providers (for example AWS SES for email, Meta WhatsApp Cloud API for WhatsApp, APNs or FCM for push, and the console SMS adapter for development). SendFn 0.0.8 uses its own SES SDK 3, `apns2` 11 and Firebase Admin 12. In 0.1.0 and later, these SDKs are optional peers. `firebase-admin@^14` needs Node.js 22 or later and SendFn 0.1.0 or later. Use `firebase-admin@^12` on Node.js 20 or with SendFn 0.0.8.
 - **Built-in API Router**: Optional REST API endpoints for remote management.
 - **Template Engine**: Lightweight engine with default templates (Welcome, Password Reset, etc.).
 - **Suppression Management**: Built-in handling for email bounces and complaints.
@@ -28,7 +28,7 @@ npm install @aws-sdk/client-ses@^3.400.0 apns2@^11 firebase-admin@^12
 The schemas `sendfn` exports (such as `EmailTransactionSchema`) are zod v3 schemas in every release.
 What that means in a zod 4 project depends on the release.
 
-**After 0.0.8, or built from source:** the schemas come from `zod/v3` in the zod you install. zod 3.25
+**In 0.1.0 and later:** the schemas come from `zod/v3` in the zod you install. zod 3.25
 and later, including zod 4, ship that API.
 
 - Call `parse` and `safeParse` on them as usual. A failure is a v3 `ZodError`: for `instanceof`,
@@ -129,7 +129,7 @@ app.listen(3000);
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
 
-After 0.0.8, or built from source, every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
+In 0.1.0 and later, every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
 
 ## Configuration
 
@@ -137,6 +137,8 @@ After 0.0.8, or built from source, every route accepts request bodies up to `api
 interface SendfnConfig {
   database: Adapter;           // From @superfunctions/db
   emailProvider?: EmailProvider; // e.g., awsSesAdapter()
+  emailProviders?: EmailProvider[]; // Ordered list, used instead of emailProvider
+  failoverOnUncertain?: boolean;    // default: false
   smsProvider?: SmsProvider;     // e.g., consoleSmsAdapter()
   whatsappProvider?: WhatsAppProvider; // e.g., metaWhatsAppAdapter()
   email?: EmailConfig;         // Default settings (fromEmail, fromName)
@@ -153,12 +155,16 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
-    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB); after 0.0.8
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB); since 0.1.0
   };
 }
 ```
 
 ## Usage Guide
+
+See [provider fallback](/docs/channels#provider-fallback) for the list rules and the risk of
+duplicate delivery with `failoverOnUncertain: true`. The [AuthFn OTP guide](/docs/authfn-otp-delivery)
+shows how to use `createAuthFnOtpDelivery` from `sendfn/authfn`.
 
 ### Sending Email
 
