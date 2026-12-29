@@ -33,18 +33,16 @@ function missingPath(error) {
  * @param {import('node:fs').BigIntStats} opened
  * @param {string} root
  * @param {string} file
- * @param {boolean} allowRealpathFallback
  */
-async function openedInsideRoot(handle, opened, root, file, allowRealpathFallback) {
+async function openedInsideRoot(handle, opened, root, file, allowRealpathFallback = false) {
   if (process.platform === 'linux') {
-    const path = await readlink(`/proc/self/fd/${handle.fd}`).catch((error) => {
-      if (!allowRealpathFallback || !missingPath(error)) throw error;
-    });
+    const descriptor = readlink(`/proc/self/fd/${handle.fd}`);
+    const path = await (allowRealpathFallback ? descriptor.catch(() => undefined) : descriptor);
     if (path !== undefined) return isAbsolute(path) && insideRoot(root, path);
   }
   // Check that the canonical name still leads to the same inode as the handle.
   const current = await lstat(file, { bigint: true });
-  return opened.dev > 0n && opened.ino > 0n
+  return Boolean(opened.dev && opened.ino)
     && current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
 }
 
@@ -52,10 +50,10 @@ async function openedInsideRoot(handle, opened, root, file, allowRealpathFallbac
  * Read a metadata file, or return undefined if it is missing or outside the optional canonical root.
  * A prefix probe uses the same checks and stops at the requested byte count.
  * @param {string} file
- * @param {{ root?: string, prefixBytes?: number, allowRealpathFallback?: boolean }} [options]
+ * @param {{ root?: string, prefixBytes?: number, allowRealpathFallback?: boolean, onPath?: (path: string) => void }} [options]
  * @returns {Promise<string | undefined>}
  */
-export async function readMetadataFile(file, { root, prefixBytes, allowRealpathFallback = false } = {}) {
+export async function readMetadataFile(file, { root, prefixBytes, allowRealpathFallback = false, onPath } = {}) {
   const flags = constants.O_RDONLY | constants.O_NONBLOCK;
   const verifyOpenedPath = root !== undefined && (process.platform === 'linux' || process.platform === 'darwin');
   let path;
@@ -94,6 +92,7 @@ export async function readMetadataFile(file, { root, prefixBytes, allowRealpathF
       size += chunk.length;
     }
     if (size > MAX_METADATA_BYTES) throw new Error(`File exceeds the supported size of 5 MB: ${file}`);
+    onPath?.(path);
     return Buffer.concat(chunks).toString('utf8');
   } finally {
     await handle.close();

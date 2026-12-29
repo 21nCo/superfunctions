@@ -76,22 +76,19 @@ function nonemptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-function dependencyTargets(dependencies: readonly Dependency[]) {
-  return new Map(dependencies.map(({ name, source }) => {
-    const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
-    return [name, spec.kind === 'alias' ? spec.packageName : name];
-  }));
-}
-
 /** Infer adoption from local declarations. Library calls are read as source when TypeScript is available. */
 export async function inferAdoption({ cwd, config, dependencies = [], physicalRoot, dependenciesAt }: InferAdoptionOptions): Promise<AdoptionInference> {
   const cfg = record(config);
   const adoption = new Map<string, AdoptionEntry>();
-  const targets = dependencyTargets(dependencies);
   const resolutionContexts = new Map<string, {
     nodeModules: string[];
     manifests: Map<string, Awaited<ReturnType<typeof installedManifest>>>;
   }>();
+  const targetEntry = ({ name, source }: Dependency): [string, string] => {
+    const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
+    return [name, spec.kind === 'alias' ? spec.packageName : name];
+  };
+  const targets = new Map(dependencies.map(targetEntry));
 
   async function installedManifest(name: string, nodeModules: readonly string[]) {
     if (!packageName.test(name)) return undefined;
@@ -159,11 +156,12 @@ export async function inferAdoption({ cwd, config, dependencies = [], physicalRo
       exclude: Array.isArray(autoDiscover?.exclude) ? strings(autoDiscover.exclude) : undefined,
     });
     for (const library of new Set(selected)) {
-      const text = await readMetadataFile(library, { root }).catch(() => undefined);
+      let directory = dirname(library);
+      const text = await readMetadataFile(library, {
+        root, allowRealpathFallback: true, onPath: path => { directory = dirname(path); },
+      }).catch(() => undefined);
       if (text === undefined) continue;
-      const directory = dirname(library);
-      const declared = dependenciesAt?.(directory);
-      const declaredTargets = declared && dependencyTargets(declared);
+      const declaredTargets = new Map(dependenciesAt?.(directory)?.map(targetEntry));
       for (const { specifier, name } of findImportedCalls(parseSourceFile(library, text))) {
         const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
         if (!packageName.test(pkg)) continue;

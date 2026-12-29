@@ -454,12 +454,16 @@ it('does not read a pnpm member manifest outside the project boundary', async ()
 });
 
 it('uses the importing member’s alias declaration before the package is installed', async () => {
-  await write('package.json', { workspaces: ['apps/*'] });
-  await write('superfunctions.config.json', { libraries: ['apps/web/src/search.ts'] });
-  await write('apps/web/package.json', { dependencies: { 'search-library': 'npm:@searchfn/server@^1.0.0' } });
-  await write('apps/web/src/search.ts', "import { createSearchFnServer } from 'search-library'; createSearchFnServer();");
+  await write('project/package.json', { workspaces: ['apps/*'] });
+  await write('project/superfunctions.config.json', { libraries: ['search.ts'] });
+  await write('project/apps/web/package.json', { dependencies: { 'search-library': 'npm:@searchfn/server@^1.0.0' } });
+  await write('project/apps/web/src/superfunctions.config.json', {});
+  await write('project/apps/web/src/search.ts', "import { createSearchFnServer } from 'search-library'; createSearchFnServer();");
+  await symlink(join(cwd, 'project/apps/web/src/search.ts'), join(cwd, 'project/search.ts'));
+  const linkedRoot = join(cwd, 'linked-project');
+  await symlink(join(cwd, 'project'), linkedRoot, 'dir');
 
-  expect((await loadProject({ cwd })).adoption).toEqual({ searchfn: { sources: ['libraries'] } });
+  expect((await loadProject({ cwd: linkedRoot })).adoption).toEqual({ searchfn: { sources: ['libraries'] } });
 });
 
 it('skips a configured library source linked outside the project', async () => {
@@ -472,16 +476,22 @@ it('skips a configured library source linked outside the project', async () => {
   expect(project.adoption).toEqual({});
 });
 
-it('uses the name and metadata from a node_modules package linked outside the project', async () => {
+it('uses linked node_modules metadata when the descriptor path is unavailable', async () => {
   await write('linked-search/package.json', {
     name: '@searchfn/server', superfunctions: { initFunction: 'createLinkedSearch' },
   });
-  await write('project/superfunctions.config.json', { libraries: ['search.ts'] });
+  await write('project/superfunctions.config.mjs', "export default { libraries: ['search.ts'] };");
   await write('project/search.ts', "import { createLinkedSearch } from 'linked-search'; createLinkedSearch();");
   const modules = join(cwd, 'project/node_modules');
   await mkdir(modules);
   await symlink(join(cwd, 'linked-search'), join(modules, 'linked-search'), 'dir');
 
-  const project = await loadProject({ cwd: join(cwd, 'project') });
-  expect(project.adoption).toEqual({ searchfn: { sources: ['libraries'] } });
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    const project = await loadProject({ cwd: join(cwd, 'project') });
+    expect(project.adoption).toEqual({ searchfn: { sources: ['libraries'] } });
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 });

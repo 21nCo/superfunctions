@@ -79,17 +79,18 @@ export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project>
     }
     const dependencies = readDependencies(manifest && typeof manifest === 'object' ? manifest : {}, workspaces.catalogs)
       .map(dependency => ({ ...dependency, cwd: directory }));
-    return { cwd: directory, configPath, config, dependencies };
+    const packageDirectory = manifest === undefined ? '' : await realpath(directory).catch(() => '');
+    return { cwd: directory, configPath, config, dependencies, packageDirectory };
   }
 
   const declarations = [await loadScope(root, configs.configPath)];
   for (const directory of [...directories].sort()) {
     declarations.push(await loadScope(directory, configPaths.get(directory) ?? null));
   }
-  const deepestFirst = [...declarations].reverse();
-  const dependenciesAt = (directory: string) => deepestFirst.find(scope => insideRoot(scope.cwd, directory))?.dependencies;
+  const deepestFirst = declarations.filter(scope => scope.packageDirectory).sort((a, b) => b.packageDirectory.length - a.packageDirectory.length);
+  const dependenciesAt = (directory: string) => deepestFirst.find(scope => insideRoot(scope.packageDirectory, directory))?.dependencies;
   const scopes: ProjectScope[] = [];
-  for (const declaration of declarations) {
+  for (const { packageDirectory: _, ...declaration } of declarations) {
     scopes.push({ ...declaration, ...await inferAdoption({ ...declaration, physicalRoot, dependenciesAt }) });
   }
   return {
