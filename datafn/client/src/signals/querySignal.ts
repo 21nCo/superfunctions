@@ -25,14 +25,11 @@ export type QuerySignalInternalOptions = {
    * for `count: true`) instead of its records.
    */
   value?: "records" | "count";
-  /** Relation handles expose the raw signal and manage return reads here. */
-  refreshOnReturn?: boolean;
 };
 
 type QuerySignal<T> = DatafnSignal<T> & {
   followTimezones(): boolean;
   markChanged(): void;
-  setReturnStaleTime(staleTimeMs?: number, defaultStaleTimeMs?: number): void;
 };
 
 /**
@@ -137,7 +134,6 @@ export class SignalRegistry {
     clientLifetime?: AbortSignal,
     canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
     private timezones?: SignalTimezones,
-    private defaultStaleTimeMs?: number,
   ) {
     this.client = client;
     this.eventBus = eventBus;
@@ -159,12 +155,7 @@ export class SignalRegistry {
 
     // Return cached signal if exists
     const cached = this.signals.get(key);
-    if (cached) {
-      if (internal?.refreshOnReturn) {
-        cached.setReturnStaleTime(options?.cache?.staleTimeMs, this.defaultStaleTimeMs);
-      }
-      return cached;
-    }
+    if (cached) return cached;
 
     // Create new signal. It keeps its own copy of the query, so every later
     // read asks for what its key names even if the caller changes the filters.
@@ -184,9 +175,6 @@ export class SignalRegistry {
       this.timezones,
       () => this.pendingWrites > 0,
     );
-    if (internal?.refreshOnReturn) {
-      signal.setReturnStaleTime(options?.cache?.staleTimeMs, this.defaultStaleTimeMs);
-    }
     this.signals.set(key, signal);
     return signal;
   }
@@ -684,7 +672,6 @@ function createQuerySignal<T>(
   let currentValue: T | undefined;
   let currentCursor: string | null = null;
   const subscribers = new Set<(value: T) => void>();
-  let returnStaleTimeMs: number | undefined;
   let inFlight = false;
   let fullFetchSeq = 0;
   let isRefresh = false;
@@ -1319,8 +1306,7 @@ function createQuerySignal<T>(
   });
 
   const signal = {
-    subscribe(fn: (value: T) => void, batchStaleTimeMs?: number): () => void {
-      const returning = subscribers.size === 0;
+    subscribe(fn: (value: T) => void, batchStaleTimeMs = 0): () => void {
       subscribers.add(fn);
 
       // Lazy fetch on first subscribe
@@ -1332,9 +1318,8 @@ function createQuerySignal<T>(
         // A write arrived while no one subscribed: re-read once. Decided
         // before delivering, since the handler may subscribe others. Queues
         // behind a read already in flight, which may predate the write.
-        const staleTimeMs = batchStaleTimeMs ?? returnStaleTimeMs ?? 0;
-        const returnNeedsRead = (returning || batchStaleTimeMs !== undefined) && staleTimeMs > 0 &&
-          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(staleTimeMs);
+        const returnNeedsRead = batchStaleTimeMs > 0 &&
+          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(batchStaleTimeMs);
         if (!disposed && (staleWhileIdle || returnNeedsRead)) {
           staleWhileIdle = false;
           fetchQuery(true).catch(() => {});
@@ -1399,10 +1384,6 @@ function createQuerySignal<T>(
     /** See SignalRegistry.markAllChanged(). */
     markChanged(): void {
       changedSinceRead = true;
-    },
-
-    setReturnStaleTime(staleTimeMs?: number, defaultStaleTimeMs?: number): void {
-      returnStaleTimeMs = staleTimeMs ?? returnStaleTimeMs ?? defaultStaleTimeMs;
     },
 
     /** See timezoneKeyOf() in derived.ts. */

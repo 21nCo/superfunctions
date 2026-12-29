@@ -59,6 +59,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     private removeFromRegistry: () => void,
     private cacheOptions?: DatafnSignalCacheOptions,
     private onSubscriberChange?: LiveSignalChangeHandler<T>,
+    private refreshOnReturnByDefault = true,
   ) {
     this.bindRaw();
   }
@@ -282,7 +283,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     if (wasIdle) this.attachRaw(true);
     const value = this.keptValue();
     if (value !== undefined) handler(value);
-    if (wasIdle && hadValue) {
+    if (wasIdle && hadValue && (this.refreshOnReturnByDefault || (this.staleTimeMs ?? 0) > 0)) {
       queueMicrotask(() => {
         // Skip when returning already started a re-read (a write arrived
         // while idle). A re-read of changed records only is not enough.
@@ -427,6 +428,7 @@ export class LiveSignalRegistry {
     query: unknown,
     options: DatafnSignalOptions | undefined,
     factory: SignalFactory<T>,
+    refreshOnReturnByDefault = true,
   ): DatafnSignal<T> {
     const key = dfqlKey({ resource: name, version, ...(query as object) });
     if (this.signals.has(key)) {
@@ -440,6 +442,7 @@ export class LiveSignalRegistry {
       () => this.removeSignal(key),
       this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(key, signal),
+      refreshOnReturnByDefault,
     );
     this.trackSignal(key, signal);
     return signal;

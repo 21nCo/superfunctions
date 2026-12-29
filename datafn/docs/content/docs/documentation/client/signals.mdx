@@ -144,7 +144,7 @@ Set `cache.staleTimeMs` to let a returning reader reuse the last successful resu
 
 An account change or a timezone change that affects the query ends the freshness window.
 
-Relation signals accept the same option. With a positive stale time, a relation signal re-reads on return once the result expires. With zero or no stale time, it keeps its usual write-driven refresh behavior. Relation signals do not use the idle TTL.
+Relation signals accept the same option. With a positive stale time, a relation signal re-reads on return once the result expires. With zero or no stale time, it keeps its usual write-driven refresh behavior.
 
 `cache` options also apply when re-fetching an existing cached signal. KV signals accept the same `cache` option (see [KV](/docs/documentation/client/kv)).
 

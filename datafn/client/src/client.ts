@@ -2565,7 +2565,6 @@ function _buildRawClient<S extends DatafnSchema>(
       waitsForChanges: (query) => waitsForTimezoneChanges(query, config.temporal),
       follow: followTimezones,
     },
-    config.signals?.staleTimeMs,
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)
@@ -2713,6 +2712,8 @@ export function createDatafnClient<S extends DatafnSchema>(
                   { ...ownQuery, resource: tableName, version, relation: relationName, id },
                   options,
                   () => relation().signal(id, ownQuery, options),
+                  // With no stale time, relation reads refresh on writes.
+                  false,
                 );
               },
             };
