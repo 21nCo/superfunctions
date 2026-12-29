@@ -750,8 +750,9 @@ export interface AuthFnServerConfig {
    */
   apiKeyRateLimit?: ApiKeyRateLimitConfig;
   /**
-   * Gets one event for each answer of `verifyApiKey`, in the shape of LogFn's
-   * key-decision event. It is called last, is not awaited, and its failure is
+   * Gets one event for each answer of `verifyApiKey` with this config, so also
+   * of `POST /auth/api-keys/verify`, in the shape of LogFn's key-decision
+   * event. A gateway's key check takes its own in its config. It is called last, is not awaited, and its failure is
    * ignored, so it cannot change the answer; what it does before it returns
    * still runs inside the check.
    */

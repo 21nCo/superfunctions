@@ -1171,7 +1171,7 @@ export async function verifyApiKey(
   assertHeld();
   if (onDecision) {
     const passed = checked.code === 'allowed' ? checked.passed ?? 'verify' : 'verify';
-    reportApiKeyDecision(onDecision, () => describeApiKeyDecision(verification, passed, requestId));
+    reportApiKeyDecision(onDecision, () => describeApiKeyDecision(verification, passed, requestId, [secret, operationKey]));
   }
   return verification;
 }

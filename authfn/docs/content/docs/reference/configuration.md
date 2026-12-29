@@ -154,7 +154,7 @@ Optional function that admits or refuses each request with a key that `verifyApi
 
 ### `onApiKeyDecision`
 
-Optional function that gets one event for each answer of `verifyApiKey`, `POST /auth/api-keys/verify` and the gateway's key check, in the shape of LogFn's key-decision event. It is called last and is not awaited, and its failure is ignored. `createServer` throws `AUTHFN_CONFIG_INVALID` when it is not a function. Off by default. See [Plugins → API keys → Reporting decisions to LogFn](../plugins/api-keys#reporting-decisions-to-logfn).
+Optional function that gets one event for each answer of `POST /auth/api-keys/verify`, in the shape of LogFn's key-decision event. `verifyApiKey` and `createAuthFnGatewayKeyAdmission` take it in their own `config`. It is called last and is not awaited, and its failure is ignored. `createServer` throws `AUTHFN_CONFIG_INVALID` when it is not a function. Off by default. See [Plugins → API keys → Reporting decisions to LogFn](../plugins/api-keys#reporting-decisions-to-logfn).
 
 ### `apiKeyRateLimit`
 

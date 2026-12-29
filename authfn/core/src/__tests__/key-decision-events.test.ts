@@ -16,7 +16,7 @@ import {
   type ApiKeyDecisionEvent
 } from '../core/api-keys.js';
 import { createAuthFnGatewayKeyAdmission, type AuthFnGatewayKeyAdmissionOptions } from '../core/gateway-key-admission.js';
-import type { AuthFnRuntimeConfig } from '../index.js';
+import { authfn, type AuthFnRuntimeConfig } from '../index.js';
 import { hashSecret } from '../core/sessions.js';
 import { NOW, postApiKeyVerification } from './api-key-helpers.js';
 import { LIMITS, now, OPERATOR, start } from './api-key-limit-helpers.js';
@@ -200,9 +200,27 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
     ];
     for (const id of [...kept, ...replaced]) await ask('test-unknown-key', undefined, undefined, id);
     expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual([
-      ...kept, ...replaced.map((id) => `req_${createHash('sha256').update(id).digest('hex').slice(0, 32)}`)
+      ...kept, ...replaced.map((id) => `req_${createHash('sha256').update(`authfn:request-id:${id}`).digest('hex').slice(0, 32)}`)
     ]);
     expectValid(context.events);
+  });
+
+  it('never repeats the key or the operation key that the client also sent as its request ID', async () => {
+    const context = await open();
+    const { key, rootSecret, events } = context;
+    const ask = callers[caller]!(context);
+    const operationKey = '00000000-0000-4000-8000-000000000002';
+    await ask(key.secret, operationKey, undefined, operationKey);
+    await ask(key.secret, operationKey, undefined, `req_${operationKey}`);
+    await ask(key.secret, 'test:operation', undefined, 'test:operation');
+    for (const id of [key.secret, rootSecret]) await ask(key.secret, undefined, undefined, id);
+    const text = JSON.stringify(events);
+    for (const hidden of [operationKey, 'test:operation', key.secret, rootSecret]) {
+      expect(text).not.toContain(hidden);
+      expect(text).not.toContain(hashSecret(hidden).slice(0, 32));
+    }
+    expect(events).toHaveLength(5);
+    expectValid(events);
   });
 
   it('holds nothing that belongs to the key, its owner or the request', async () => {
@@ -390,6 +408,16 @@ describe('the option', () => {
     await admit({ request: request() } as never);
     expect(read).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenCalledTimes(3);
+  });
+
+  it('counts for a server also when its options inherit it', async () => {
+    const { config, key, rootSecret, listener } = await open(false, 'none');
+    const { onApiKeyDecision, plugins, namespace, scopes, ...options } = config;
+    const auth = authfn({ plugins, namespace, scopes }).createServer(Object.assign(Object.create({ onApiKeyDecision }), options));
+    await auth.router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
+      method: 'POST', headers: { authorization: `Bearer ${rootSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ secret: key.secret })
+    }));
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it.each([null, {}, { emit: () => undefined }, 'test', true])('refuses %j before anything is read', async (value) => {
