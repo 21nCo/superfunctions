@@ -1,21 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import { Client } from 'pg';
+import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { connectionString, createPool } from '../../../test-support/postgres-fixture.js';
 import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL, SQL_ATOMIC_KV_SWEEP_INDEX_DDL, type SqlAtomicKVQuery } from './index.js';
 import { verifySweepBatches, verifySweepValidation } from './sweep-expired.fixture.mjs';
 
-const connectionString = process.env.SUPERFUNCTIONS_DB_TEST_POSTGRES_URL
-  ?? process.env.SUPERFUNCTIONS_SQL_KV_POSTGRES_URL;
-if (process.env.SUPERFUNCTIONS_DB_TEST_POSTGRES_REQUIRED === '1' && !connectionString) {
-  throw new Error('SUPERFUNCTIONS_DB_TEST_POSTGRES_URL is required for the PostgreSQL sweep tests');
-}
-
 describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
   const schema = `sf_kv_sweep_${randomUUID().replaceAll('-', '')}`;
-  const options = { connectionString, statement_timeout: 5000, connectionTimeoutMillis: 5000 };
-  const writer = new Client(options);
-  const sweeper = new Client(options);
+  let pool: ReturnType<typeof createPool>;
+  let writer: PoolClient;
+  let sweeper: PoolClient;
   const writerQuery: SqlAtomicKVQuery = async (sql, params) => (await writer.query(sql, params)).rows;
   const sweepQuery: SqlAtomicKVQuery = async (sql, params) => (await sweeper.query(sql, params)).rows;
   const writerStore = createSqlAtomicKVStore({ dialect: 'postgres', query: writerQuery });
@@ -24,7 +19,9 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
   let sweeperPid: number;
 
   beforeAll(async () => {
-    await Promise.all([writer.connect(), sweeper.connect()]);
+    pool = createPool();
+    writer = await pool.connect();
+    sweeper = await pool.connect();
     await writer.query(`CREATE SCHEMA ${schema}`);
     schemaCreated = true;
     await Promise.all([writer, sweeper].map((client) => client.query(`SET search_path TO ${schema}`)));
@@ -36,7 +33,9 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
     try {
       if (schemaCreated) await writer.query(`DROP SCHEMA ${schema} CASCADE`);
     } finally {
-      await Promise.all([writer.end(), sweeper.end()]);
+      writer?.release();
+      sweeper?.release();
+      await pool?.end();
     }
   });
 
@@ -106,7 +105,8 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
       await writer.query(SQL_ATOMIC_KV_DDL.postgres);
       await writer.query(SQL_ATOMIC_KV_SWEEP_INDEX_DDL);
     }
-    await writer.query('ANALYZE sf_kv');
+    // Mark the newly loaded pages all-visible so the planner can cost index-only reads.
+    await writer.query('VACUUM (ANALYZE) sf_kv');
     const explainStore = createSqlAtomicKVStore({
       dialect: 'postgres',
       async query(sql, params) {
