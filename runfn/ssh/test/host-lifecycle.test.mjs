@@ -435,6 +435,38 @@ test("SSH expiry retries an unclear journal and rearms for a confirmed renewal",
   assert.deepEqual(await readdir(source), []);
 });
 
+test("SSH stop tolerates a vanished child and retries a transient directory open failure", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  for (const reason of ["gone", "busy"]) await t.test(reason, async (subtest) => {
+    const { activeAllocation, fakeSystemctl, fixture, request } = await hostFixture(subtest);
+    await fakeSystemctl("exit 0");
+    const { id, source } = await activeAllocation("test-cleanup-retry", { unitStopped: true });
+    const saved = join(fixture, "saved");
+    await mkdir(join(source, "test-child"));
+    await writeFile(join(source, "test-child", "file"), "test saved content");
+    const hook = `
+      import fs from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
+      const open = fs.open;
+      fs.open = async (path, ...args) => {
+        if (path.endsWith("/test-child")) {
+          ${reason === "gone" ? `await fs.rename(path, ${JSON.stringify(saved)});`
+            : 'throw Object.assign(new Error("test open busy"), { code: "EMFILE" });'}
+        }
+        return open(path, ...args);
+      };
+      syncBuiltinESMExports();`;
+    const first = await request("stop", { id }, ["locked"], {
+      NODE_OPTIONS: "--import data:text/javascript," + encodeURIComponent(hook),
+    });
+    assert.equal(first.ok, reason === "gone");
+    if (reason === "gone") assert.equal(await readFile(join(saved, "file"), "utf8"), "test saved content");
+    assert.deepEqual(await request("stop", { id }, ["locked"]), { ok: true });
+    await assert.rejects(stat(source), { code: "ENOENT" });
+  });
+});
+
 test("SSH enforces a fixed or leased hard end with an unreadable journal", {
   skip: process.platform !== "linux",
 }, async (t) => {

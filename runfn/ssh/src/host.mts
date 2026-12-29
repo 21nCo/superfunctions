@@ -264,7 +264,13 @@ async function removeDirectory(path: string, parents: { path: string; info: Stat
   const expected = lstatSync(path, { throwIfNoEntry: false });
   if (!expected) return;
   if (!expected.isDirectory()) throw directoryChanged("STOP_FAILED");
-  const { handle, path: directory } = await pinDirectory(path, expected);
+  const pinned = await pinDirectory(path, expected).catch((error: unknown) => {
+    if (error instanceof RunFnError && error.providerCode === "DIRECTORY_CHANGED" &&
+      !lstatSync(path, { throwIfNoEntry: false })) return;
+    throw error;
+  });
+  if (!pinned) return;
+  const { handle, path: directory } = pinned;
   const depth = parents.length;
   try {
     const { mode } = expected;
@@ -284,7 +290,9 @@ async function removeDirectory(path: string, parents: { path: string; info: Stat
       if (child.isDirectory()) await removeDirectory(entry, parents, checkRoot);
       else await rm(entry, { force: true });
     }
-    if (inPlace()) await rmdir(path);
+    if (inPlace()) await rmdir(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
   } finally {
     parents.length = depth;
     await handle.close();

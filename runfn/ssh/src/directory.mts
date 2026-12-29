@@ -22,7 +22,10 @@ export function checkDirectory(path: string, expected: Stats) {
 }
 
 export async function pinDirectory(path: string, expected: Stats, flags = linuxPathOnly) {
-  const handle = await open(path, flags | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => { throw directoryChanged(); });
+  const handle = await open(path, flags | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") throw directoryChanged();
+    throw error;
+  });
   try {
     if (!sameDirectory(await handle.stat(), expected)) throw directoryChanged();
     checkDirectory(path, expected);
