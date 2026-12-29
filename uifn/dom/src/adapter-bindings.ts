@@ -524,6 +524,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     const customBarsActive = () => !root.hasAttribute(NATIVE_SCROLLBARS) && rendered(root) && rendered(viewport);
     const barFromPath = (path: EventTarget[]) => bridge.getElementEntries(parts.scrollbar)
       .find(({ element }) => path.includes(element));
+    let disposed = false;
     let cancelTrackDrag: (() => void) | undefined;
     const onTrackPress = (event: PointerEvent): void => {
       if (event.defaultPrevented || event.button !== 0) return;
@@ -536,6 +537,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
       event.preventDefault();
       cancelTrackDrag?.();
       bar.element.focus({ preventScroll: true });
+      if (disposed) return;
       const context = {
         actions,
         element: thumb,
@@ -743,6 +745,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     }
     add({
       destroy() {
+        disposed = true;
         cancelTrackDrag?.();
         cancelIdle();
         cancelMeasure();
