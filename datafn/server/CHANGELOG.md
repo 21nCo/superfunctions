@@ -119,6 +119,63 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
     returns 400 `DFQL_INVALID`. If middleware parses such a body first, the
     response is still 500.
 
+## 0.10.2
+
+Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
+with `@datafn/client` 0.2.1. No schema change and no re-indexing. We recommend
+this update to every app that lets its users call `POST /datafn/search` or
+`executor.search`. Read "Changed" first if your app has a search provider.
+
+### Changed
+
+- `POST /datafn/search` and `executor.search` are answered by the database
+  search alone. A configured `searchProvider` is not called for them. It still
+  answers `search` in a query of one type, and `server.search()`.
+  - The database adapter must report text search
+    (`capabilities.operations.fulltext`). Of the adapters in
+    `@superfunctions/db`, the Drizzle adapter does; the Kysely, Prisma and
+    memory adapters do not. Without it, every such search is refused with
+    status 400 and code `DFQL_UNSUPPORTED`; it never returns an empty list. An
+    app with a search provider can search one type at a time instead, with
+    `search` in a query, and the message says so.
+  - A record is found when one of its text fields holds the whole query as one
+    piece of text. Upper and lower case may count, depending on the database; on
+    PostgreSQL they count at present.
+  - Search fields that do not hold text are skipped, and a type that has none of
+    the fields named in `fields` is left out.
+  - These searches accept `prefix`, `fuzzy` and `fieldBoosts`, but the options
+    may have no effect there.
+  - The score is 1 when a field begins with the query, and lower the later the
+    query stands in it.
+  - Records shared from another namespace are not found.
+
+### Fixed
+
+- `POST /datafn/search` and `executor.search` return what a query of each type
+  returns to the same caller:
+  - Records follow the type's record access, including `shareable` types with
+    `default: "private"`. A request without an actor gets no record of such a
+    type.
+  - A hit's `data` holds the fields the type names and its read policy allows,
+    and only these fields are searched.
+  - A field in `select`, `fields` or `filters` that the read policy withholds
+    is refused with `FORBIDDEN` (403).
+  - A type without a read policy is left out unless `allowUnknownResources` is
+    set. Named in `resources`, it is refused with `FORBIDDEN` (403).
+  - Trashed records, archived records and records with an inactive ancestor are
+    left out. Set `metadata.includeTrashed`, `metadata.includeArchived` or
+    `metadata.includeAncestorInactive` to `true` to include them. The type of
+    `executor.search` names these options.
+- `limit` and `limitPerResource` count the records the caller may read.
+- A filter over a relation finds the related record among the hits of the same
+  search, also when the caller may not read the relation key.
+- A search whose request is aborted ends with `DFQL_ABORTED`, also when it is
+  aborted during a database read.
+
+Unchanged: `server.search()` is the trusted host search. It returns every
+record of the namespace with all stored fields, trashed and archived ones
+included.
+
 ## 0.10.1
 
 Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
