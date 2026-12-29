@@ -144,7 +144,10 @@ async function sendStream<T>(
   }
   const Fixed = (globalThis as { FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array> })
     .FixedLengthStream;
-  const stream = bytes === 0 ? undefined : Fixed ? new Fixed(bytes) : new TransformStream<Uint8Array, Uint8Array>();
+  let fallbackController: TransformStreamDefaultController<Uint8Array> | undefined;
+  const stream = bytes === 0 ? undefined : Fixed ? new Fixed(bytes) : new TransformStream<Uint8Array, Uint8Array>({
+    start(controller) { fallbackController = controller; },
+  });
   const writer = stream?.writable.getWriter();
   const reader = body.getReader();
   let transferFailed = false;
@@ -191,6 +194,9 @@ async function sendStream<T>(
     void reader.cancel(error).catch(() => {});
     if (!transferFailed && stream && !stream.readable.locked) {
       void stream.readable.cancel(error).catch(() => {});
+    } else if (!transferFailed && fallbackController) {
+      // Abort waits for an in-flight write that a locked reader may never pull.
+      fallbackController.error(error);
     } else {
       // A late reader must see a transfer error instead of a clean end of stream.
       void writer?.abort(error).catch(() => {});

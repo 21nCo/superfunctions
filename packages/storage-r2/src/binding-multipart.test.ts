@@ -206,6 +206,36 @@ describe('Workers R2 bucket', () => {
     });
   });
 
+  it('ends a pending write when a binding rejects while holding an unread body lock', async () => {
+    const sendError = new Error('test binding rejected before reading');
+    let closed: Promise<unknown> | undefined;
+    let release: (() => Promise<void>) | undefined;
+    const storage = createR2StorageAdapter({
+      checkedWrites: true,
+      binding: {
+        ...binding,
+        async put(_key, body) {
+          if (body instanceof Uint8Array) throw new Error('expected streaming write');
+          const reader = body.getReader();
+          closed = reader.closed.catch((error: unknown) => error);
+          release = async () => {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
+          };
+          // Let the transfer reach a backpressured write before the binding rejects.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          throw sendError;
+        },
+      },
+    });
+    try {
+      await expect(storage.putObject!({ key, body: stream('hello'), bytes: 5 })).rejects.toBe(sendError);
+      expect(await Promise.race([closed, new Promise<void>((resolve) => setImmediate(resolve))])).toBe(sendError);
+    } finally {
+      await release?.();
+    }
+  });
+
   it('errors the upload body when the binding starts reading after the source fails', async () => {
     const sourceError = new Error('test source failed before the binding read');
     let beginReading!: () => void;
