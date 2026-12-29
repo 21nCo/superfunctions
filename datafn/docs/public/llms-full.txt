@@ -14,7 +14,7 @@ This document contains the full content of the DataFn documentation, optimized f
 ### Claude
 
 URL: https://datafn.dev/docs/ai-resources/claude
-Description: Wire DataFn into Claude Code and Claude Desktop with project memory, raw-markdown lookups, and MCP.
+Description: Wire DataFn into Claude Code with project memory, skills, and raw-markdown lookups.
 --------------------------------------------------------------------------------
 
 ## Claude Code
@@ -69,23 +69,7 @@ Each skill is a short Markdown file. Claude Code loads them based on the current
 
 ## Claude Desktop
 
-Claude Desktop supports MCP servers via `claude_desktop_config.json`:
-
-**macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-**Windows:** `%APPDATA%/Claude/claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "datafn": {
-      "command": "node",
-      "args": ["/abs/path/to/datafn-mcp/index.js"]
-    }
-  }
-}
-```
-
-After restart, Claude Desktop exposes the DataFn MCP tools as native skills. See [MCP](/docs/ai-resources/mcp) for the reference server.
+DataFn has nothing to install in Claude Desktop yet: a docs helper for coding tools is planned and not released. See [MCP](/docs/ai-resources/mcp) for what works today.
 
 ## One-click open
 
@@ -197,7 +181,7 @@ If it confidently adds `clonable` to the capabilities array as if it were built 
 ### Cursor
 
 URL: https://datafn.dev/docs/ai-resources/cursor
-Description: Wire DataFn into Cursor with project rules, raw-markdown lookups, and MCP.
+Description: Wire DataFn into Cursor with project rules, raw-markdown lookups, and snippets.
 --------------------------------------------------------------------------------
 
 This page covers three integrations Cursor users typically want when working in a DataFn codebase.
@@ -247,24 +231,9 @@ fetch https://datafn.dev/docs/api/docs/raw/dfql/queries.mdx
 
 Cursor also accepts `@docs` references in the chat panel. If you've added DataFn as a docs source (Cursor settings → Indexing → Docs → Add → `https://datafn.dev/docs`), every page is searchable as `@docs:datafn`.
 
-## 3. MCP server
+A docs helper for coding tools is planned and not released. See [MCP](/docs/ai-resources/mcp) for what works today.
 
-Cursor 0.43+ supports MCP servers. Register `datafn-mcp` in `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "datafn": {
-      "command": "node",
-      "args": ["./tools/datafn-mcp/index.js"]
-    }
-  }
-}
-```
-
-Once registered, the `search_docs`, `fetch_page`, `get_route`, and `get_error` tools become available to Cursor's agent mode. See the [MCP](/docs/ai-resources/mcp) page for the reference implementation.
-
-## 4. Snippets
+## 3. Snippets
 
 Save the following as `.cursor/snippets/datafn.json` to get quick scaffolds:
 
@@ -393,17 +362,27 @@ The "Copy Markdown" button at the top of every page uses this endpoint behind th
 
 
 --------------------------------------------------------------------------------
-### MCP Server (Experimental)
+### MCP docs helper (planned)
 
 URL: https://datafn.dev/docs/ai-resources/mcp
-Description: Expose the DataFn documentation and schema as Model Context Protocol tools for agentic clients.
+Description: A docs helper for coding tools is planned and not released. See what coding tools and agents can use today.
 --------------------------------------------------------------------------------
 
-[Model Context Protocol](https://modelcontextprotocol.io) is a JSON-RPC protocol that lets LLM clients (Claude Desktop, Cursor, agentic frameworks) discover and call tools. The DataFn project ships a minimal MCP server that exposes the documentation and the live HTTP surface as tools.
+A DataFn docs helper for coding tools is planned and not released, so there is nothing to install yet.
 
-## Suggested tools to expose
+## What works today
 
-A working DataFn MCP server typically registers four tools:
+To let a coding tool read these docs, give it one of these addresses:
+
+- [`llms.txt`](https://datafn.dev/docs/llms.txt) — every documentation page, one line each, with links.
+- [`llms-full.txt`](https://datafn.dev/docs/llms-full.txt) — every documentation page in one file. It is large, so use `llms.txt` when space is short.
+- The Markdown copy of a page — for example, [`https://datafn.dev/docs/dfql/queries.md`](https://datafn.dev/docs/dfql/queries.md) for the page `https://datafn.dev/docs/dfql/queries/`.
+
+To let an agent work with your app's own data, use [`@mcpfn/datafn`](https://www.npmjs.com/package/@mcpfn/datafn). It turns the DataFn operations you approve into MCP tools, on an MCP server that you run. No resource is exposed until you list it. Version 0.3.1 needs `@datafn/server` 0.7 (`>=0.7.0 <0.8.0`) and does not support later server versions.
+
+## What the docs helper is planned to do
+
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP) is a JSON-RPC protocol that lets LLM clients (Claude Desktop, Cursor, agentic frameworks) discover and call tools. The docs helper is planned as an MCP server with four tools:
 
 | Tool | Inputs | Returns |
 | --- | --- | --- |
@@ -412,90 +391,14 @@ A working DataFn MCP server typically registers four tools:
 | `get_route` | `method: string`, `path: string` | Request/response schema and error codes for an HTTP route. |
 | `get_error` | `code: string` (e.g. `DFQL_INVALID`) | Description, common causes, and fix suggestions. |
 
-Optional extras:
+Possible extras:
 
 - `list_resources` — enumerate resources, fields, and capabilities from a running DataFn server's `/datafn/status`.
 - `run_query` — execute a read-only DFQL query against a developer instance (only behind a feature flag).
 
-## Reference implementation
-
-A minimal Node.js implementation that wraps the static documentation and the running server:
-
-```typescript
-import { McpServer, StdioServerTransport } from "@modelcontextprotocol/sdk/server";
-
-const docsRoot = "https://datafn.dev/docs";
-
-const server = new McpServer({ name: "datafn-docs", version: "0.1.0" });
-
-server.tool(
-  "search_docs",
-  { query: { type: "string" } },
-  async ({ query }) => {
-    const llms = await fetch(`${docsRoot}/llms.txt`).then((r) => r.text());
-    const matches = llms
-      .split("\n")
-      .filter((line) => line.toLowerCase().includes(query.toLowerCase()))
-      .slice(0, 10);
-    return { content: [{ type: "text", text: matches.join("\n") }] };
-  },
-);
-
-server.tool(
-  "fetch_page",
-  { path: { type: "string" } },
-  async ({ path }) => {
-    const md = await fetch(`${docsRoot}/api/docs/raw/${path}`).then((r) => r.text());
-    return { content: [{ type: "text", text: md }] };
-  },
-);
-
-await server.connect(new StdioServerTransport());
-```
-
-## Wiring it into clients
-
-### Claude Desktop
-
-Add the server to `~/Library/Application Support/Claude/claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "datafn": {
-      "command": "node",
-      "args": ["/path/to/datafn-mcp/index.js"]
-    }
-  }
-}
-```
-
-### Cursor
-
-Cursor reads MCP servers from `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "datafn": {
-      "command": "node",
-      "args": ["/path/to/datafn-mcp/index.js"]
-    }
-  }
-}
-```
-
-### Other agentic frameworks
-
-Any MCP-compatible client (LangChain, LlamaIndex via plugins, OpenAI's Responses API in beta) can target the same stdio or HTTP transport.
-
-## Hosting the MCP server
-
-The reference implementation runs over stdio, which works well for local tools. For team use you can wrap the same handlers in an HTTP transport and host on Cloudflare Workers, Fly.io, or your existing infrastructure. The handlers are pure functions of the documentation and the running server's status, so they can run anywhere there's outbound HTTP access.
-
 ## Roadmap
 
-Planned additions: `get_schema` (return the resolved schema from a target deployment), `simulate_mutation` (dry-run a mutation through validation), `explain_query` (return the parsed AST for a DFQL query). Open an issue if your agent needs a tool that isn't listed.
+Ideas for later: `get_schema` (return the resolved schema from a target deployment), `simulate_mutation` (dry-run a mutation through validation), `explain_query` (return the parsed AST for a DFQL query). Open an issue if your agent needs a tool that isn't listed.
 
 
 
@@ -553,7 +456,7 @@ The content can be largely the same across formats. Below is a starter that work
 
 ## When in doubt
 1. Read the DataFn docs at https://datafn.dev/docs (raw markdown at /docs/api/docs/raw/<path>).
-2. Use the MCP server (`datafn-mcp`) if it's registered.
+2. If you do not know which page to read, look it up in https://datafn.dev/docs/llms.txt.
 3. Ask the user before introducing a new capability, plugin, or sync route.
 ```
 
@@ -631,8 +534,9 @@ This documentation site is built to be consumed by AI assistants as well as peop
 - **`llms-full.txt`** — the full content of every documentation page, optimized for direct ingestion by language models.
 - **Per-page "Open in" buttons** — every page ships with a Popover that hands the current URL to ChatGPT, Claude, Cursor, or Scira.
 - **Raw markdown endpoint** — `GET /docs/api/docs/raw/<path>` serves the unrendered MDX behind any page.
-- **MCP server (experimental)** — expose `search_docs`, `fetch_page`, `get_route`, and `get_error` to MCP-compatible clients.
 - **Editor skills** — drop-in instruction files for Cursor, Claude Code, and Codex.
+
+A docs helper for coding tools is planned and not released. See [MCP](/docs/ai-resources/mcp).
 
 ## When to use which artifact
 
@@ -641,7 +545,7 @@ This documentation site is built to be consumed by AI assistants as well as peop
 | Ground a model on the public surface of DataFn in 20K tokens | [`llms.txt`](/docs/ai-resources/llms-txt) |
 | Train or fine-tune on the entire corpus | [`llms-full.txt`](/docs/ai-resources/llms-txt) |
 | Let your IDE answer "how do I use this" without copying anything | [Cursor rules](/docs/ai-resources/cursor) / [Claude skills](/docs/ai-resources/claude) / [Codex instructions](/docs/ai-resources/codex) |
-| Wire DataFn into an agentic tool with structured search | [MCP server](/docs/ai-resources/mcp) |
+| Let an agent work with your app's own data | [`@mcpfn/datafn`](/docs/ai-resources/mcp#what-works-today) |
 | Hand off the current page to ChatGPT/Claude/Cursor | Use the **Open** button at the top of any page |
 
 ## Quick sanity check
@@ -779,7 +683,7 @@ This page exists so you can quickly decide whether DataFn is the right tool for 
 | **REST auto-generation** | Yes (opt-in) | No | No | No | No | No | No | No | No | No |
 | **Pluggable search** | Yes (provider interface) | No | Manual | Manual | Yes (lite) | Yes (lite) | Yes | Yes | No | Manual |
 | **Live updates (WS)** | Yes | Yes (poke) | Yes | Yes | Yes (via plugin) | Yes (via plugin) | Yes | Yes | No | Manual |
-| **Mature LLM tooling** | Yes (llms.txt, MCP) | No | No | No | No | No | No | No | No | No |
+| **Mature LLM tooling** | Yes (llms.txt) | No | No | No | No | No | No | No | No | No |
 
 A `Yes` in the table means "shipped in the box without writing custom code"; a `Manual` means "possible but you build it".
 

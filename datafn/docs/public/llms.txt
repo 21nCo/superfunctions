@@ -6,11 +6,11 @@ This document is intended for large language models and agentic developer tools.
 
 ## Ai Resources
 
-- [Claude](https://datafn.dev/docs/ai-resources/claude): Wire DataFn into Claude Code and Claude Desktop with project memory, raw-markdown lookups, and MCP.
+- [Claude](https://datafn.dev/docs/ai-resources/claude): Wire DataFn into Claude Code with project memory, skills, and raw-markdown lookups.
 - [Codex / GPT-based assistants](https://datafn.dev/docs/ai-resources/codex): Wire DataFn into OpenAI Codex, GitHub Copilot, and Continue.dev.
-- [Cursor](https://datafn.dev/docs/ai-resources/cursor): Wire DataFn into Cursor with project rules, raw-markdown lookups, and MCP.
+- [Cursor](https://datafn.dev/docs/ai-resources/cursor): Wire DataFn into Cursor with project rules, raw-markdown lookups, and snippets.
 - [llms.txt / llms-full.txt](https://datafn.dev/docs/ai-resources/llms-txt): Machine-readable artifacts that turn the DataFn documentation into a prompt-friendly corpus.
-- [MCP Server (Experimental)](https://datafn.dev/docs/ai-resources/mcp): Expose the DataFn documentation and schema as Model Context Protocol tools for agentic clients.
+- [MCP docs helper (planned)](https://datafn.dev/docs/ai-resources/mcp): A docs helper for coding tools is planned and not released. See what coding tools and agents can use today.
 - [Skills](https://datafn.dev/docs/ai-resources/skills): Drop-in instruction files that teach AI coding assistants how to use DataFn correctly.
 
 ## Top Level
