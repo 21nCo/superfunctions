@@ -77,6 +77,7 @@ interface UploadSessionRecord {
   uploadMode: string;
   storageKey: string;
   storageUploadId: string | null;
+  uploadtarget?: string | null;
   completionVersionId?: string | null;
 }
 
@@ -1608,16 +1609,15 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         const knownPolicy = policies?.get(session.policy);
         const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
         let released = true;
-        // Without its policy the upload's target is unknown: no abort is
-        // tried, and the row keeps the upload ID for the sweep. (A service
-        // built without a policy registry uses the default target throughout.)
-        if (session.storageUploadId && storage.abortMultipartUpload && policies && !knownPolicy) {
+        // A legacy upload with a missing policy keeps its upload ID for the
+        // sweep. A service built without a registry retains its default.
+        if (session.storageUploadId && storage.abortMultipartUpload && session.uploadtarget == null && policies && !knownPolicy) {
           released = false;
         } else if (session.storageUploadId && storage.abortMultipartUpload) {
           try {
             await storage.abortMultipartUpload({
               key: session.storageKey,
-              target: sessionStorageTarget,
+              target: session.uploadtarget ?? sessionStorageTarget,
               uploadId: session.storageUploadId,
             });
           } catch (error) {
