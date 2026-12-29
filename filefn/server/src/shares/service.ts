@@ -1,9 +1,10 @@
 import type { Adapter } from '@superfunctions/db';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
 import type { FileProviderContext } from '@superfunctions/files';
-import type { FileRecord, FileVersionRecord } from '../files/service.js';
-import { findFileVersion } from '../files/versions.js';
-import { resolveStorageTarget, type PolicyRegistry } from '../policies.js';
+import type { FileRecord, StoredFileVersionRecord } from '../files/service.js';
+import { findFileVersion, requireVersionStorageTarget } from '../files/versions.js';
+import type { PolicyRegistry } from '../policies.js';
+import type { Logger } from '../observability/logger.js';
 import { createHash, randomBytes } from 'crypto';
 import { signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
@@ -37,6 +38,7 @@ export interface SharesServiceConfig {
   policies?: Pick<PolicyRegistry, 'get'>;
   namespace?: string;
   signedUrlTtlSeconds?: number;
+  logger?: Logger;
   /** Host limits on share links; see `FileFnConfig.shares`. */
   options?: ShareLinkOptions;
 }
@@ -91,7 +93,7 @@ function isShareExpired(expiresAt: string | null | undefined): boolean {
 }
 
 export function createSharesService(config: SharesServiceConfig) {
-  const { db, storage, policies, namespace = 'filefn', signedUrlTtlSeconds = 900, options = {} } = config;
+  const { db, storage, policies, namespace = 'filefn', signedUrlTtlSeconds = 900, logger, options = {} } = config;
   if (
     options.maxTtlSeconds !== undefined &&
     (!Number.isSafeInteger(options.maxTtlSeconds) || options.maxTtlSeconds < 1 || options.maxTtlSeconds > MAX_SHARE_TTL_SECONDS)
@@ -297,7 +299,7 @@ export function createSharesService(config: SharesServiceConfig) {
   async function resolveDownload(
     token: string,
     ctx: FileProviderContext & { isAuthenticated?: boolean },
-  ): Promise<{ tokenHash: string; share: FileShareRecord; file: FileRecord; version: FileVersionRecord }> {
+  ): Promise<{ tokenHash: string; share: FileShareRecord; file: FileRecord; version: StoredFileVersionRecord }> {
     const tokenHash = hashToken(token);
 
     const share = await readShare(tokenHash);
@@ -314,7 +316,7 @@ export function createSharesService(config: SharesServiceConfig) {
     }
 
     const versionId = share.versionId || file.currentVersionId;
-    const version = await findFileVersion<FileVersionRecord>(db, namespace, file, versionId);
+    const version = await findFileVersion<StoredFileVersionRecord>(db, namespace, file, versionId);
 
     if (!version) {
       throw errors.notFound('Version');
@@ -340,7 +342,7 @@ export function createSharesService(config: SharesServiceConfig) {
 
       const limits = validateShareInput(input);
       if (input.versionId) {
-        const version = await findFileVersion<FileVersionRecord>(db, namespace, file, input.versionId);
+        const version = await findFileVersion(db, namespace, file, input.versionId);
         if (!version) {
           throw errors.notFound('Version');
         }
@@ -375,10 +377,10 @@ export function createSharesService(config: SharesServiceConfig) {
       ctx: FileProviderContext & { isAuthenticated?: boolean }
     ): Promise<{ url: string; headers?: Record<string, string>; fileName: string; mimeType: string }> {
       const { tokenHash, share, file, version } = await resolveDownload(token, ctx);
-      const storageTarget = resolveStorageTarget(policies?.get(file.policy) ?? {});
+      const storageTarget = requireVersionStorageTarget(storage, version, policies?.get(file.policy), logger);
 
       const capabilities = getStorageCapabilities(storage, storageTarget);
-      // Streaming is judged for the file's own storage target: a routed adapter
+      // Streaming is judged for the version's storage target: a routed adapter
       // has openDownloadStream even when that target can only sign.
       const canStream = Boolean(storage.openDownloadStream) && capabilities.proxyStreamingDownload !== false;
       const canSign = Boolean(capabilities.signedDownloadUrls && storage.signDownloadUrl);
@@ -439,7 +441,7 @@ export function createSharesService(config: SharesServiceConfig) {
       ctx: FileProviderContext & { isAuthenticated?: boolean },
     ): Promise<{ stream: ReadableStream; contentType: string; size: number; fileName: string; mimeType: string }> {
       const { tokenHash, share, file, version } = await resolveDownload(token, ctx);
-      const storageTarget = resolveStorageTarget(policies?.get(file.policy) ?? {});
+      const storageTarget = requireVersionStorageTarget(storage, version, policies?.get(file.policy), logger);
 
       if (!storage.openDownloadStream) {
         throw new Error('Storage adapter does not support streaming');

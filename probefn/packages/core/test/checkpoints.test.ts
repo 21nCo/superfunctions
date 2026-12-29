@@ -1,6 +1,6 @@
 import { createFixtureRepository } from '../../../test/repository.js';
 import { checkpointDomVectors } from '../../../test/checkpoint-dom-vectors.js';
-import { expectCheckpointFilesAbsent, expectCpuTimeBelow, readCheckpointJson } from '../../../test/checkpoints.js';
+import { expectCheckpointFilesAbsent, expectLinearCpuTime, readCheckpointJson } from '../../../test/checkpoints.js';
 import { scanCheckpointHtml } from '../../../test/checkpoint-redaction.js';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -41,8 +41,8 @@ const tempDirectories: string[] = [];
 // split at the last code unit of the first escaped chunk.
 const escapedBoundaryValue = '\\' + 'a'.repeat(1022) + 'z' + 'y'.repeat(70_000);
 
-function escapedBoundaryMismatch(escaped: string): string {
-  return escaped.slice(0, 32) + 'zq'.repeat(512 * 1024);
+function escapedBoundaryMismatch(escaped: string, size = 1024 * 1024): string {
+  return escaped.slice(0, 32) + 'zq'.repeat(size / 2);
 }
 
 afterEach(async () => {
@@ -451,37 +451,42 @@ describe('checkpoints', () => {
   });
 
   it.each([
-    ['large attribute', '<div data-token="', 'a'.repeat(1024 * 1024), '"></div>'],
-    ['deep nesting', '', '<div>'.repeat(Math.ceil(1024 * 1024 / 5)), '<input type=password value=test-deep>'],
-    ['inline tags', '<p>TOKEN=', '<wbr>'.repeat(Math.ceil(1024 * 1024 / 5)), 'test-split</p>'],
-    ['fragmented text', '', '<b>p</b> '.repeat(Math.ceil(1024 * 1024 / 9)), '<p>TOKEN=<div>test-split</div></p>'],
-    ['adjacent short spans', '', '<b>p</b>'.repeat(Math.ceil(1024 * 1024 / 8)), '<i>Bearer<code>test-split</code></i>'],
-    ['many attributes', '<div', Array.from({ length: 85000 }, (_, i) => ` data-${i}="1"`).join(''), ' data-token="test-many">'],
-    ['inert script tags', '<script>', '<input value=x>'.repeat(Math.ceil(1024 * 1024 / 15)),
+    ['large attribute', '<div data-token="', size => 'a'.repeat(size), '"></div>'],
+    ['deep nesting', '', size => '<div>'.repeat(Math.ceil(size / 5)), '<input type=password value=test-deep>'],
+    ['inline tags', '<p>TOKEN=', size => '<wbr>'.repeat(Math.ceil(size / 5)), 'test-split</p>'],
+    ['fragmented text', '', size => '<b>p</b> '.repeat(Math.ceil(size / 9)), '<p>TOKEN=<div>test-split</div></p>'],
+    ['adjacent short spans', '', size => '<b>p</b>'.repeat(Math.ceil(size / 8)), '<i>Bearer<code>test-split</code></i>'],
+    ['many attributes', '<div',
+      size => Array.from({ length: Math.ceil(85000 * size / (1024 * 1024)) }, (_, i) => ` data-${i}="1"`).join(''),
+      ' data-token="test-many">'],
+    ['inert script tags', '<script>', size => '<input value=x>'.repeat(Math.ceil(size / 15)),
       '</script><input type=password value=test-script>'],
-    ['plain style text', '<style>', 'div{color:red}'.repeat(Math.ceil(1024 * 1024 / 14)),
+    ['plain style text', '<style>', size => 'div{color:red}'.repeat(Math.ceil(size / 14)),
       '</style><input type=password value=test-style>'],
-    ['15 nested text element openers', '<script>' + 'x="<script>";'.repeat(15), 'a<b;'.repeat(256 * 1024),
+    ['15 nested text element openers', '<script>' + 'x="<script>";'.repeat(15), size => 'a<b;'.repeat(size / 4),
       '</script><input type=password value=test-openers>'],
-    ['inputs in style comments', '<style>', '<!--<input value=x>'.repeat(Math.ceil(1024 * 1024 / 19)),
+    ['inputs in style comments', '<style>', size => '<!--<input value=x>'.repeat(Math.ceil(size / 19)),
       '</style><input type=password value=test-comments>'],
-    ['input openers in attribute text', '<style>', '<b title="<input '.repeat(titleCandidateCopies),
+    ['input openers in attribute text', '<style>', size => '<b title="<input '.repeat(Math.ceil(size / 17)),
       '</style><input type=password value=test-titles>',
       '<b title="' + '<input[REDACTED]'.repeat(titleCandidateCopies), titleCandidateCopies],
-    ['cut-off srcdoc openers in script', '<script>', '<iframe srcdoc="<b title='.repeat(titleCandidateCopies),
+    ['cut-off srcdoc openers in script', '<script>', size => '<iframe srcdoc="<b title='.repeat(Math.ceil(size / 17)),
       '</script><input type=password value=test-openers>', '<iframe[REDACTED]'.repeat(titleCandidateCopies),
       titleCandidateCopies],
-    ['srcdoc ending inside a tag in script', '<script>', '<iframe srcdoc="<b title=">'.repeat(srcdocCandidateCopies),
+    ['srcdoc ending inside a tag in script', '<script>', size => '<iframe srcdoc="<b title=">'.repeat(Math.ceil(size / 26)),
       '</script><input type=password value=test-srcdocs>', '<iframe srcdoc="<b[REDACTED]">'.repeat(srcdocCandidateCopies),
       srcdocCandidateCopies],
-  ] as Array<[string, string, string, string, string?, number?]>)('redacts adversarial HTML with %s in under 500 ms of CPU time', (
-    shape, prefix, payload, suffix, maskedPayload = shape === 'large attribute' ? '[REDACTED]' : payload, payloadCount = 0,
+  ] as Array<[string, string, (size: number) => string, string, string?, number?]>)('redacts adversarial HTML with %s in linear CPU time', async (
+    shape, prefix, payload, suffix, maskedPayload = shape === 'large attribute' ? '[REDACTED]' : payload(1024 * 1024), payloadCount = 0,
   ) => {
-    const html = prefix + payload + suffix;
-    const start = process.cpuUsage();
+    const html = prefix + payload(1024 * 1024) + suffix;
     const { result, redact } = scanCheckpointHtml(html);
     if (shape === 'adjacent short spans') expect(redact('Bearer test-split').value).toBe('Bearer [REDACTED]');
-    expectCpuTimeBelow(start, 500);
+    // The tokenizer adds an attribute value character by character, so one long value costs more memory work.
+    await expectLinearCpuTime(size => {
+      const sized = prefix + payload(size) + suffix;
+      return () => scanCheckpointHtml(sized).redact('Bearer test-split');
+    }, shape === 'large attribute' ? 5 : undefined);
     const maskedSuffix = suffix.replace(/test-\w+/, '[REDACTED]');
     expect(result).toEqual({
       value: prefix + maskedPayload + maskedSuffix,
@@ -489,23 +494,26 @@ describe('checkpoints', () => {
     });
   });
 
-  it('rejects 1 MiB of repeated sensitive textarea openers in under 500 ms of CPU time', () => {
+  it('rejects 1 MiB of repeated sensitive textarea openers in linear CPU time', async () => {
     const opener = '<textarea name=otp>';
-    const html = '<style>' + opener.repeat(Math.ceil(1024 * 1024 / opener.length)) + '</style>';
-    const start = process.cpuUsage();
-    expect(() => scanCheckpointHtml(html)).toThrow('Checkpoint HTML has an ambiguous sensitive textarea body');
-    expectCpuTimeBelow(start, 500);
+    await expectLinearCpuTime(size => {
+      const html = '<style>' + opener.repeat(Math.ceil(size / opener.length)) + '</style>';
+      return () => expect(() => scanCheckpointHtml(html)).toThrow('Checkpoint HTML has an ambiguous sensitive textarea body');
+    });
   });
 
-  it('redacts 1 MiB of dense credential prefixes in under 500 ms of CPU time', () => {
+  it('redacts 1 MiB of dense credential prefixes in linear CPU time', async () => {
     const sourceSegment = 'Bearer a TOKEN=11 ';
     const destinationSegment = 'BuildBearer a BuildTOKEN=11 ';
     const sourceCopies = Math.ceil(1024 * 1024 / sourceSegment.length);
     const destinationCopies = Math.ceil(1024 * 1024 / destinationSegment.length);
-    const start = process.cpuUsage();
     const { result, redact } = scanCheckpointHtml(sourceSegment.repeat(sourceCopies));
     const destination = redact(destinationSegment.repeat(destinationCopies));
-    expectCpuTimeBelow(start, 500);
+    await expectLinearCpuTime(size => {
+      const source = sourceSegment.repeat(Math.ceil(size / sourceSegment.length));
+      const copy = destinationSegment.repeat(Math.ceil(size / destinationSegment.length));
+      return () => scanCheckpointHtml(source).redact(copy);
+    });
     expect(result).toEqual({
       value: 'Bearer [REDACTED] TOKEN=[REDACTED] '.repeat(sourceCopies), redactionCount: sourceCopies * 2,
     });
@@ -515,42 +523,56 @@ describe('checkpoints', () => {
     });
   });
 
-  it('redacts overlapping form values over 1 MiB in under 500 ms of CPU time', () => {
+  it('redacts overlapping form values over 1 MiB in linear CPU time', async () => {
     const repeated = 'a'.repeat(1024 * 1024);
     const overlapping = 'a'.repeat(64);
-    const start = process.cpuUsage();
     const redact = createCheckpointValueRedactor(new Set([`${overlapping}b`, 'a']));
     expect(redact(`${repeated}b`)).toEqual({
       value: `${repeated.slice(64)}[REDACTED]`, redactionCount: 1,
     });
-    expectCpuTimeBelow(start, 500);
+    await expectLinearCpuTime(size => {
+      const text = `${'a'.repeat(size)}b`;
+      return () => createCheckpointValueRedactor(new Set([`${overlapping}b`, 'a']))(text);
+    });
   });
 
-  it('finds an escaped value after 1 MiB of chunk boundary mismatches', () => {
+  it('finds an escaped value after 1 MiB of chunk boundary mismatches', async () => {
     const escaped = JSON.stringify(escapedBoundaryValue).slice(1, -1);
     const prefix = escapedBoundaryMismatch(escaped);
     const text = prefix + escaped;
     const matches: Array<{ start: number; end: number }> = [];
-    const start = process.cpuUsage();
     compileEscapedCheckpointPattern(escapedBoundaryValue)!(text, 0, text.length, matches);
-    expectCpuTimeBelow(start, 500);
+    await expectLinearCpuTime(size => {
+      const sized = escapedBoundaryMismatch(escaped, size) + escaped;
+      return () => compileEscapedCheckpointPattern(escapedBoundaryValue)!(sized, 0, sized.length, []);
+    }, undefined, 500);
     expect(matches).toEqual([{ start: prefix.length, end: text.length }]);
   });
 
-  it.each<[string, string, ((escaped: string) => string)?]>([
+  it.each<[string, string, ((escaped: string, size: number) => string)?]>([
     ['a 1 MiB backslash-heavy form value', 'a\\'],
     ['a 1 MiB plain letters form value', 'ab'],
     ['a 1 MiB control characters form value', '\u0001'],
     ['a 1 MiB mixed escapes form value', '\u0001\u001f"\\\t'],
     ['1 MiB of escaped chunk boundary mismatches', escapedBoundaryValue, escapedBoundaryMismatch],
-  ])('writes redacted checkpoints with %s in under 500 ms of CPU time', async (_, unit, mismatchPrefix) => {
-    const size = 1024 * 1024;
-    const value = mismatchPrefix ? unit : unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-    const attribute = value.replace(/"/g, '&quot;');
-    const escaped = JSON.stringify(value).slice(1, -1);
-    const prefix = 'Before ' + (mismatchPrefix?.(escaped) ?? '');
+  ])('writes redacted checkpoints with %s in linear CPU time', async (_, unit, mismatchPrefix) => {
     const input = '<input name="otp" value="';
     const suffix = '"><p>Public</p>';
+    const prepare = (size: number) => {
+      const value = mismatchPrefix ? unit : unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+      const attribute = value.replace(/"/g, '&quot;');
+      const escaped = JSON.stringify(value).slice(1, -1);
+      const prefix = 'Before ' + (mismatchPrefix?.(escaped, size) ?? '');
+      const capture = (store: ArtifactStore) => captureRedactedCheckpoint(store, {
+        domSnapshot: async () => ({ html: input + attribute + suffix }),
+        accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(
+          `- textbox "otp": ${value}\n- paragraph: Public`, [value], 0,
+        ),
+        layoutSnapshot: async () => recordCheckpointMetadataRedactions({ text: `${prefix}${escaped} Public` }, 0),
+      });
+      return { prefix, capture };
+    };
+    const { prefix, capture: captureWhole } = prepare(1024 * 1024);
     const artifactStore = await createArtifactStore();
     const writeArtifact = artifactStore.writeArtifact.bind(artifactStore);
     globalThis.gc?.();
@@ -561,16 +583,8 @@ describe('checkpoints', () => {
       bytesAtFirstWrite = usage.heapUsed - before.heapUsed + usage.arrayBuffers - before.arrayBuffers;
       return writeArtifact(...args);
     });
-    const start = process.cpuUsage();
-    const { capture, paths } = captureRedactedCheckpoint(artifactStore, {
-      domSnapshot: async () => ({ html: input + attribute + suffix }),
-      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(
-        `- textbox "otp": ${value}\n- paragraph: Public`, [value], 0,
-      ),
-      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ text: `${prefix}${escaped} Public` }, 0),
-    });
+    const { capture, paths } = captureWhole(artifactStore);
     await capture;
-    expectCpuTimeBelow(start, 500);
     expect(bytesAtFirstWrite).toBeLessThan(128 * 1024 * 1024);
     expect(await readCheckpointJson(projectRoot, paths.domPath)).toEqual({ html: input + '[REDACTED]' + suffix });
     expect(await readCheckpointJson(projectRoot, paths.axPath)).toEqual({
@@ -582,6 +596,11 @@ describe('checkpoints', () => {
       ['screenshot', undefined], ['dom', 1], ['ax', 1], ['layout', 1],
     ]);
     expect(manifest.redactionCount).toBe(3);
+    // The value of the mismatch row has a fixed length, so most of its work does not grow with the text.
+    await expectLinearCpuTime(size => {
+      const { capture: captureSized } = prepare(size);
+      return async () => captureSized(await createArtifactStore()).capture;
+    }, mismatchPrefix ? 1 : undefined, mismatchPrefix ? 500 : undefined);
   });
 
   it.each([1, 4])('preserves cap errors and removes partial artifacts for a %i-byte checkpoint allowance', async artifactCapBytes => {

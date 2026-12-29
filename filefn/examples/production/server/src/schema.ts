@@ -61,6 +61,7 @@ export const fileVersions = pgTable(
     fileId: text("file_id").notNull(),
     generationId: text("generation_id"),
     storageKey: text("storage_key").notNull(),
+    storageTarget: text("storage_target"),
     mimeType: text("mime_type").notNull(),
     size: integer("size").notNull(),
     checksumSha256Base64: text("checksum_sha256_base64"),

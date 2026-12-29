@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// Fails when the ownership manifests and the tree disagree. Public semantics: every tracked top-level directory
-// and root file must be listed in superfunctions.owners.json, and the next manifest must not be tracked. Next
-// semantics: an unlisted path is public-owned, so only superfunctions.owners.next.json entries are checked for
-// existence. In both, every release slug and Python project must be listed (in either manifest on next), its path
-// must be ownable and owned by the repository that publishes it, and every entry of the repository's own manifest
-// (superfunctions.owners.json on public, superfunctions.owners.next.json on next) must exist. In both, every job of
-// every workflow in .github/workflows outside SHARED_WORKFLOWS must carry the repository guard (D14); a reusable
-// workflow's jobs may carry REUSABLE_WORKFLOW_GUARD instead, and a shared workflow's job with a job-level uses: must
-// carry the guard unless it calls another shared workflow by its local path.
+// Fails when the ownership manifests and the tree disagree. Public semantics: every tracked top-level directory and
+// root file must be listed in superfunctions.owners.json, and neither the next manifest nor a
+// .depot/workflows/next-*.yml file may be tracked. Next semantics: an unlisted path is public-owned, so only
+// superfunctions.owners.next.json entries are checked for existence. In both, every release slug and Python project
+// must be listed (in either manifest on next), its path must be ownable and owned by the repository that publishes
+// it, and every entry of the repository's own manifest (superfunctions.owners.json on public,
+// superfunctions.owners.next.json on next) must exist. In both, every job of every workflow in .github/workflows
+// outside SHARED_WORKFLOWS must carry the repository guard (D14); a reusable workflow's jobs may carry
+// REUSABLE_WORKFLOW_GUARD instead, and a shared workflow's job with a job-level uses: must carry the guard unless
+// it calls another shared workflow by its local path.
 // Usage: node scripts/verify-owners.mjs [--repo public|next] [--root <checkout>]
 // Without --repo, OWNERS_REPO selects the semantics; without either, the checkout decides (next when
 // superfunctions.owners.next.json exists, public otherwise).
@@ -16,7 +17,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST, REPO_ROOT, REPOS, canonicalPythonName, loadOwners } from "./owners.mjs";
+import { NEXT_MANIFEST, OwnersError, PUBLIC_MANIFEST, REPO_ROOT, REPOS, canonicalPythonName, escapeControlCharacters, isNextWorkflow, loadOwners } from "./owners.mjs";
 import { gitBinary } from "./verify-package-lockfiles.mjs";
 
 export const RELEASE_FILES = Object.freeze({ public: "release-packages.json", next: "release-packages.next.json" });
@@ -863,6 +864,12 @@ export function findOwnershipErrors({ owners, repo, files, releases, python }) {
     errors.push(`${NEXT_MANIFEST}: exists only on next and must not be tracked in the public repository`);
   }
 
+  if (repo === "public") {
+    for (const file of files.filter((name) => isNextWorkflow(name)).sort(compareStrings)) {
+      errors.push(`${file}: next-*.yml Depot workflows are next-owned and must not be tracked in the public repository`);
+    }
+  }
+
   for (const dir of [...dirs].sort(compareStrings)) {
     if (repo === "public" && !publicManifest.paths.has(dir)) {
       errors.push(`${dir}/: top-level directory is not listed in ${PUBLIC_MANIFEST} paths`);
@@ -929,8 +936,30 @@ export function repoFromEnv(env = process.env) {
   return env.OWNERS_REPO;
 }
 
-/** Disagreements between a checkout's manifests and its tree; `repo` defaults to the checkout's semantics. */
-export function verifyOwners({ root = REPO_ROOT, repo } = {}) {
+/**
+ * One diagnostic as one CI log line. A tracked path may hold a line break or runner command syntax, and the runner
+ * reads `::command::` at the start of a line (after spaces) and `##[command]` anywhere in it, so both are escaped.
+ */
+function logLine(message) {
+  return escapeControlCharacters(message).replace(/^(\s*):(?=:)/, "$1\\u003a").replaceAll("##[", "#\\u0023[");
+}
+
+/**
+ * Disagreements between a checkout's manifests and its tree; `repo` defaults to the checkout's semantics. Messages,
+ * returned or thrown, are log lines: a failing test prints them to the CI log just as the command line does.
+ * findOwnershipErrors returns them unescaped.
+ */
+export function verifyOwners(options) {
+  try {
+    return findCheckoutErrors(options).map(logLine);
+  } catch (error) {
+    // A new error, because the original's stack and details repeat the unescaped text.
+    const message = logLine(error.message);
+    throw error instanceof OwnersError ? new OwnersError(error.code, message) : new Error(message);
+  }
+}
+
+function findCheckoutErrors({ root = REPO_ROOT, repo } = {}) {
   const owners = loadOwners({ root });
   repo ??= owners.defaultRepo;
   if (!REPOS.includes(repo)) throw new OwnersError("invalid-repo", `--repo must be "public" or "next", not ${JSON.stringify(repo)}`, { repo });
@@ -967,7 +996,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     options.repo ??= repoFromEnv();
     errors = verifyOwners(options);
   } catch (error) {
-    console.error(error instanceof OwnersError ? `error (${error.code}): ${error.message}` : `error: ${error.message}`);
+    console.error(logLine(error instanceof OwnersError ? `error (${error.code}): ${error.message}` : `error: ${error.message}`));
     process.exit(1);
   }
   if (errors.length > 0) {
