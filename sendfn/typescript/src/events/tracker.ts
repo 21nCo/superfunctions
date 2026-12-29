@@ -1,5 +1,5 @@
 import { SendfnDatabaseAdapter, FindEventParams } from '../database/adapter';
-import { CommunicationEvent, CreateEvent, QueryEventsParams } from '../types';
+import type { CommunicationEvent, CreateEvent, QueryEventsParams } from '../server-types';
 
 export class EventTracker {
   constructor(private adapter: SendfnDatabaseAdapter) {}
