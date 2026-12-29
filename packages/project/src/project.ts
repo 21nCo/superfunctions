@@ -35,12 +35,11 @@ export interface LoadProjectOptions {
   cwd: string;
 }
 
-function parseJson(text: string, file: string, allowEmpty = false): unknown {
-  const source = text.replace(/^\uFEFF/, '');
-  if (allowEmpty && source === '') return {};
+function parseJson(text: string, file: string, allowMalformed = false): unknown {
   try {
-    return JSON.parse(source);
-  } catch {
+    return JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch (error) {
+    if (allowMalformed && error instanceof SyntaxError) return {};
     throw new Error(`Cannot parse ${file}`);
   }
 }

@@ -285,7 +285,9 @@ async function readPnpmMemberDependencies(directory, physicalRoot, sections) {
       return Object.fromEntries(sections.map(section => [section, Object.fromEntries(
         entries(manifest?.[section]).flatMap(([dependency, spec]) => typeof spec === 'string' ? [[dependency, spec]] : []),
       )]));
-    } catch {
+    } catch (error) {
+      // The first present manifest owns this member, even when it cannot be parsed.
+      if (error instanceof SyntaxError || error instanceof YAMLParseError) return {};
       // A parser diagnostic can quote manifest contents.
       throw new Error(`Cannot parse ${file}`);
     }

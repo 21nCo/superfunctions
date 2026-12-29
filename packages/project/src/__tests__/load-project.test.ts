@@ -72,6 +72,8 @@ it('uses dependency metadata before the built-in map and classifies specs withou
       'legacy-library': '1.0.0',
       'named-library': '1.0.0',
       'structured-library': '1.0.0',
+      'init-only-library': '1.0.0',
+      'example-consumer': '1.0.0',
       '@filefn/client': '^1.0.0',
       '@iconfn/core': '^1.0.0',
       '@uifn/core': '^1.0.0',
@@ -85,6 +87,8 @@ it('uses dependency metadata before the built-in map and classifies specs withou
   await write('node_modules/legacy-library/package.json', { superfunctions: { namespace: 'queue', libraryNames: ['other'] } });
   await write('node_modules/named-library/package.json', { superfunctions: { libraryNames: ['middleware'] } });
   await write('node_modules/structured-library/package.json', { superfunctions: { fn: { name: 'tasks' } } });
+  await write('node_modules/init-only-library/package.json', { superfunctions: { initFunction: 'createExample' } });
+  await write('node_modules/example-consumer/package.json', { superfunctions: { uses: ['uifn'], schemaVersion: 1 } });
   await write('node_modules/@uifn/core/package.json', { superfunctions: { lint: {} } });
   await write('node_modules/authfn/package.json', { superfunctions: { fn: 'custom-auth' } });
   const project = await loadProject({ cwd });
@@ -95,6 +99,7 @@ it('uses dependency metadata before the built-in map and classifies specs withou
     queue: { sources: ['dependency'] },
     middleware: { sources: ['dependency'] },
     tasks: { sources: ['dependency'] },
+    'init-only-library': { sources: ['dependency'] },
     filefn: { sources: ['dependency'] },
     iconfn: { sources: ['dependency'] },
     uifn: { sources: ['dependency'] },
@@ -102,6 +107,7 @@ it('uses dependency metadata before the built-in map and classifies specs withou
   });
   expect(project.dependencies.map(({ name, source }) => [name, source.kind])).toEqual([
     ['example-library', 'npm'], ['legacy-library', 'npm'], ['named-library', 'npm'], ['structured-library', 'npm'],
+    ['init-only-library', 'npm'], ['example-consumer', 'npm'],
     ['@filefn/client', 'npm'], ['@iconfn/core', 'npm'], ['@uifn/core', 'npm'], ['@superfunctions/storage-s3', 'local'],
     ['ui-alias', 'alias'], ['authfn', 'npm'], ['unknownfn', 'npm'],
   ]);
@@ -211,6 +217,25 @@ it('reads a manifest with a byte order mark and tolerates empty Yarn members', a
   const project = await loadProject({ cwd });
   expect(project.dependencies.map(({ name }) => name)).toEqual(['authfn']);
   expect(project.scopes[1]).toMatchObject({ cwd: join(cwd, 'apps/web'), dependencies: [] });
+});
+
+it.each([
+  ['npm', 'package.json'], ['pnpm', 'package.json'], ['pnpm', 'package.json5'], ['pnpm', 'package.yaml'],
+])('keeps other %s members when a member has a malformed %s', async (manager, manifest) => {
+  await write('package.json', { workspaces: ['apps/*'] });
+  if (manager === 'pnpm') await write('pnpm-workspace.yaml', 'packages: ["apps/*"]\n');
+  await write(`apps/broken/${manifest}`, '{');
+  if (manager === 'pnpm' && manifest !== 'package.yaml') {
+    await write('apps/broken/package.yaml', 'dependencies:\n  datafn: 1.0\n');
+  }
+  await write('apps/web/package.json', { dependencies: { authfn: '1.0' } });
+
+  const project = await loadProject({ cwd });
+  expect(project.scopes.slice(1)).toMatchObject([
+    { cwd: join(cwd, 'apps/broken'), dependencies: [] },
+    { cwd: join(cwd, 'apps/web'), adoption: { authfn: { sources: ['dependency'] } } },
+  ]);
+  expect(project.dependencies.map(({ name }) => name)).toEqual(['authfn']);
 });
 
 it('classifies member declarations using the workspace catalog and reads the local-worktree lock', async () => {

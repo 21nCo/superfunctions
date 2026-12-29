@@ -98,11 +98,10 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
     if (!manifests.has(name)) manifests.set(name, await installedField(name));
     const field = manifests.get(name);
     const builtIn = builtInFn(target);
-    const fn = field
-      ? nonemptyString(field.fn) ?? nonemptyString(record(field.fn)?.name) ?? nonemptyString(field.namespace)
-        ?? strings(field.libraryNames).map(nonemptyString).find(Boolean) ?? builtIn ?? target
-      : builtIn;
-    return { fn, builtIn, initFunction: field?.initFunction };
+    const initFunction = nonemptyString(field?.initFunction);
+    const fn = nonemptyString(field?.fn) ?? nonemptyString(record(field?.fn)?.name) ?? nonemptyString(field?.namespace)
+      ?? strings(field?.libraryNames).map(nonemptyString).find(Boolean) ?? builtIn ?? (initFunction ? target : undefined);
+    return { fn, builtIn, initFunction };
   }
 
   function add(fn: string, source: AdoptionSource) {
