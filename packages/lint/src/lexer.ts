@@ -1,12 +1,9 @@
-/**
- * Splits source into code, strings and comments without parsing it. Text it cannot place, such as an
- * unterminated string or comment, stays code, so a misread adds matches rather than hiding them.
- */
-
 export interface Entry {
   value: string;
   /** Offset in the source. For a string, its first character after the quote. */
   index: number;
+  /** Source offsets when decoding changed the length or spelling. Includes the closing quote. */
+  offsets?: number[];
 }
 
 export interface Lexed {
@@ -16,25 +13,28 @@ export interface Lexed {
   code: string;
   /** String and template literals in source order. A substitution reads `${}` in the value. */
   strings: Entry[];
-  /** The parts of the source that hold script. */
   scripts: Range[];
 }
-
 type Range = readonly [start: number, end: number];
 
 const WORD = /[\w$\u0080-\uffff]/;
-// Words that an operand follows, so a slash or an adjoining quote after one starts a literal.
 const BEFORE_OPERAND = new Set(('as await case default delete do else export extends from import in instanceof new of ' +
   'return throw typeof void yield').split(' '));
 const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
 const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:\r\n|[^])[^'\\\r\n]*)*'/y;
 const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
-const MARKUP = /<!--|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
-const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', '\n': '', '\r\n': '' };
+const MARKUP = /<!--|<script(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/g;
+const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\n': '', '\r\n': '' };
 
-function cook(raw: string): string {
-  return raw.replace(/\\(\r\n|[^])/g, (_, char: string) => ESCAPES[char] ?? char);
+function cook(raw: string, start: number, offsets: number[]): string {
+  let value = '';
+  for (const { 0: text, 1: escape, index } of raw.matchAll(/\\(\r\n|[^])|[^]/g)) {
+    const char = escape === undefined ? text : ESCAPES[escape] ?? escape;
+    if (char) offsets.push(start + index);
+    value += char;
+  }
+  return value;
 }
 
 function blank(source: string, ranges: Range[]): string {
@@ -67,36 +67,47 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       if (comment < 0 || comments[comment][1] !== index) break;
       index = comments[comment][0];
     }
+    if (source[index - 1] === '!') {
+      index--;
+      while (index > start && /[ \t]/.test(source[index - 1])) index--;
+    }
     if (index <= start) return true;
     const previous = source[index - 1];
-    if (WORD.test(previous)) return BEFORE_OPERAND.has(wordBefore(index));
+    if (WORD.test(previous)) {
+      const word = wordBefore(index);
+      let before = index - word.length;
+      while (before > start && /\s/.test(source[before - 1])) before--;
+      return word !== 'from' && word !== 'as' && source[before - 1] !== '.' && BEFORE_OPERAND.has(word);
+    }
     if (previous === '>') return source[index - 2] === '=';
     if (previous === '+' || previous === '-') return source[index - 2] !== previous;
     return !')]}</\'"`'.includes(previous);
   }
 
-  /** Where the pattern's match at `index` ends, or -1 when it does not match before `end`. */
   function matchEnd(pattern: RegExp, index: number, end: number): number {
     pattern.lastIndex = index;
     return pattern.test(source) && pattern.lastIndex <= end ? pattern.lastIndex : -1;
   }
 
-  /** The closing backtick, or -1 when there is none. */
   function scanTemplate(open: number, end: number): number {
     let value = '';
+    const offsets: number[] = [];
     let chunk = open + 1;
     for (let index = chunk; index < end; index++) {
       const char = source[index];
       if (char === '\\') index++;
       else if (char === '`' || (char === '$' && source[index + 1] === '{')) {
-        value += cook(source.slice(chunk, index));
+        value += cook(source.slice(chunk, index), chunk, offsets);
         literals.push([chunk, index]);
         if (char === '`') {
-          strings.push({ value, index: open + 1 });
+          offsets.push(index);
+          strings.push({ value, index: open + 1, offsets });
           return index;
         }
+        offsets.push(index, index + 1);
         index = scanScript(index + 2, end, true);
         if (index === -1) return -1;
+        offsets.push(index);
         value += '${}';
         chunk = index + 1;
       }
@@ -104,7 +115,6 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     return -1;
   }
 
-  /** Reads script up to `end`, or up to the brace that closes a template substitution (-1 when there is none). */
   function scanScript(start: number, end: number, substitution = false): number {
     const special = /[/'"`{}]/g;
     let depth = 0;
@@ -129,7 +139,11 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
         const word = wordBefore(index);
         const close = word === '' || BEFORE_OPERAND.has(word) ? matchEnd(STRING, index, end) : -1;
         if (close === -1) continue;
-        strings.push({ value: cook(source.slice(index + 1, close - 1)), index: index + 1 });
+        const raw = source.slice(index + 1, close - 1);
+        const offsets = raw.includes('\\') ? [] as number[] : undefined;
+        const value = offsets ? cook(raw, index + 1, offsets) : raw;
+        offsets?.push(close - 1);
+        strings.push({ value, index: index + 1, offsets });
         literals.push([index + 1, close - 1]);
         index = close - 1;
       } else {
@@ -164,7 +178,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       if (open[0] === '<!--') {
         const close = source.indexOf('-->', end);
         if (close !== -1) comments.push([open.index, end = close + 3]);
-      } else {
+      } else if (!open[0].endsWith('/>')) {
         const length = source.slice(end).search(/<\/script/i);
         end = addScript(end, length === -1 ? source.length : end + length);
       }
@@ -173,9 +187,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
 
   function scanSql(): void {
     for (const { 0: token, index } of source.matchAll(SQL)) {
-      const end = index + token.length;
-      if (token[0] === '-' || token[0] === '/') comments.push([index, end]);
-      else if (token[0] === "'") literals.push([index + 1, end - 1]);
+      if (token[0] === '-' || token[0] === '/') comments.push([index, index + token.length]);
+      else if (token[0] === "'") literals.push([index + 1, index + token.length - 1]);
     }
   }
 

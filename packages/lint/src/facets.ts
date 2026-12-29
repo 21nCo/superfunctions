@@ -20,15 +20,14 @@ export interface LintFile {
 const MARKUP_FILE = /\.(?:svelte|vue|astro)$/;
 const TABLE_BUILDER = /(?:^|\.)(?:pgTable|sqliteTable|mysqlTable)$/;
 const SQL_IDENTIFIER = String.raw`"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|(?:\$\{\}|[\w$])+`;
-const CREATE_TABLE = new RegExp(String.raw`\bcreate\s+(?:\w+\s+){0,2}table\s+(?:if\s+not\s+exists\s+)?(?:` +
+const CREATE_TABLE = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(?:(?:global|local|temporary|temp|unlogged|virtual|foreign|external|transient|permanent|memory|cached)\s+){0,2}table\s+(?:if\s+not\s+exists\s+)?(?!if\s+not\s+exists\b)(?:` +
   String.raw`(?:${SQL_IDENTIFIER})\s*\.\s*)*(${SQL_IDENTIFIER})`, 'gi');
-const SQL_STATEMENT = /^\s*(?:select|insert|update|delete|create|alter|drop|truncate|merge|with)\s/i;
+const SQL_STATEMENT = /^\s*(?:select|insert|update|delete|create|alter|drop|truncate|merge|with)(?=\s|\()/i;
 const TOKEN = /\.{3}|\?\.|=>|#?[\w$\u0080-\uffff]+|\S/g;
 const NAME = /^#?[\w$\u0080-\uffff]/;
 const NOT_CALLED = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return', 'typeof', 'await',
-  'void', 'delete', 'throw', 'yield', 'case', 'in', 'of', 'new', 'import', 'super']);
+  'void', 'delete', 'throw', 'yield', 'case', 'in', 'new', 'import', 'super']);
 const BEFORE_METHOD = new Set('{ } ; , async get static public private protected abstract override'.split(' '));
-// SvelteKit, then the Next app and pages routers with Astro.
 const ROUTE_FILE = new RegExp([
   String.raw`(?:^|/)src/routes/(?:.*/)?\+(?:server|(?:page|layout)(?:@[^.]*)?(?:\.server)?)\.(?:[jt]s|svelte)$`,
   String.raw`(?:^|/)app/(?:.*/)?(?:route|page)\.[jt]sx?$`,
@@ -36,18 +35,15 @@ const ROUTE_FILE = new RegExp([
 ].join('|'));
 
 interface Call extends Entry {
-  /** Offset of the first argument. */
   argument: number;
 }
-
 interface References {
   imports: Entry[];
   calls: Call[];
 }
 
-/** `index` moved by `offset` when `value` is there. An escape or a substitution before it leaves the start of the string. */
-export function locate(source: string, index: number, offset: number, value: string): number {
-  return source.startsWith(value, index + offset) ? index + offset : index;
+export function locate(entry: Entry, offset: number): number {
+  return entry.offsets?.[offset] ?? entry.index + offset;
 }
 
 /** Reads imports and calls from tokens. JSX text that looks like a call counts as one. */
@@ -58,7 +54,6 @@ function readTokens({ code, strings }: Lexed): References {
   const imports: Entry[] = [];
   const calls: Call[] = [];
 
-  /** The token before the type arguments that end at `close`, or `close` when there are none. */
   function beforeGenerics(close: number): number {
     for (let index = close, depth = 0; index >= Math.max(0, close - 500); index--) {
       if (at(index) === '>' && at(index - 1) !== '=') depth++;
@@ -67,19 +62,32 @@ function readTokens({ code, strings }: Lexed): References {
     return close;
   }
 
-  /** The token after each closing parenthesis, by its opening one. */
-  const after = new Map<number, string>();
+  const parens = new Map<number, number>();
+  const forHeads = new Set<number>();
+  const ofOperators = new Set<number>();
   const opened: number[] = [];
   tokens.forEach(({ text }, index) => {
-    if (text === '(') opened.push(index);
-    else if (text === ')') after.set(opened.pop() ?? -1, at(index + 1));
+    if (text === '(') {
+      opened.push(index);
+      if (at(index - 1) === 'for' || (at(index - 1) === 'await' && at(index - 2) === 'for')) forHeads.add(index);
+    } else if (text === ')' && opened.length > 0) {
+      const open = opened.pop()!;
+      parens.set(open, index);
+      parens.set(index, open);
+    } else if (text === 'of') {
+      const open = opened.at(-1) ?? 0;
+      const prior = at(index - 1);
+      if ((NAME.test(prior) || prior === ']' || prior === '}') &&
+        !['const', 'let', 'var', 'await', 'in', 'instanceof', 'typeof', 'void', 'delete', 'yield', 'new'].includes(prior) &&
+        forHeads.delete(open)) ofOperators.add(index);
+    }
   });
-
   tokens.forEach((token, open) => {
     const literal = literals.get(token.index);
     const called = at(open - 1) === '(';
     const keyword = at(open - (called ? 2 : 1));
     if (literal && (keyword === 'import' || keyword === (called ? 'require' : 'from')) &&
+      (!called || [')', ','].includes(at(open + 2))) &&
       !['.', '?.'].includes(at(open - (called ? 3 : 2)))) imports.push(literal);
     if (token.text !== '(') return;
 
@@ -90,6 +98,13 @@ function readTokens({ code, strings }: Lexed): References {
     let last = index;
     for (;; index--) {
       while (at(index) === '!') index--;
+      const group = at(index) === ')' ? parens.get(index) : undefined;
+      if (group !== undefined && (!/[\w$)\].!?>\u0080-\uffff]$/.test(at(group - 1)) ||
+        (['return', 'throw', 'await', 'yield', 'case'].includes(at(group - 1)) && !['.', '?.'].includes(at(group - 2))))) {
+        let member = group + 1;
+        while (['.', '?.'].includes(at(member + 1)) && NAME.test(at(member + 2))) member += 2;
+        if (member + 1 === index || ['as', 'satisfies'].includes(at(member + 1))) index = member;
+      }
       if (!NAME.test(at(index))) {
         if (path.length > 0) path.unshift('*');
         break;
@@ -99,17 +114,20 @@ function readTokens({ code, strings }: Lexed): References {
       if (at(index - 1) !== '.' && at(index - 1) !== '?.') break;
       index--;
     }
-    if (path.length === 0 || (path.length === 1 && NOT_CALLED.has(path[0])) ||
+    if (path.length === 0 || (path.length === 1 && (NOT_CALLED.has(path[0]) || ofOperators.has(index))) ||
       at(index - 1) === 'function' || at(index - 1) === 'new') return;
-    // A method declaration has a body or a return type, and an async arrow function an arrow or a return type.
-    if (path.length === 1 && (after.get(open) === '{' ? at(index - 1) !== 'extends' : after.get(open) === ':' ?
-      BEFORE_METHOD.has(at(index - 1)) || (path[0] === 'async' && at(index - 1) !== '?') : path[0] === 'async' && after.get(open) === '=>')) return;
+    const close = parens.get(open);
+    const after = close === undefined ? '' : at(close + 1);
+    const before = at(index - 1);
+    const arrow = path[0] === 'async' && (after === '=>' ||
+      (after === ':' && ['', '=', '(', ',', '[', 'return', '=>'].includes(before)));
+    if (path.length === 1 && (arrow || (after === '{' && before !== 'extends') ||
+      (after === ':' && BEFORE_METHOD.has(before)))) return;
     calls.push({ value: path.join('.'), index: tokens[last].index, argument: tokens[open + 1]?.index ?? -1 });
   });
   return { imports, calls };
 }
 
-/** Reads imports and calls from the syntax tree of each script. */
 function parse(path: string, source: string, { scripts }: Lexed, typescript: SourceModule): References {
   const { findCalls, findImports, parseSourceFile, unwrapExpression } = typescript;
   // As TypeScript, so that JSDoc types in a JavaScript file are not imports.
@@ -118,8 +136,9 @@ function parse(path: string, source: string, { scripts }: Lexed, typescript: Sou
   const calls: Call[] = [];
 
   function member(expression: Node): string[] {
-    const node = unwrapExpression(expression) as Node & { name?: Node; expression?: Node; text?: string };
+    const node = unwrapExpression(expression) as Node & { name?: Node; expression?: Node };
     if (node.name && node.expression) return [...member(node.expression), node.name.getText()];
+    if ('keywordToken' in node && node.name?.getText() === 'meta') return ['import', 'meta'];
     return [NAME.test(node.getText()) && !node.getChildCount() ? node.getText() : '*'];
   }
 
@@ -129,7 +148,7 @@ function parse(path: string, source: string, { scripts }: Lexed, typescript: Sou
     for (const { expression, arguments: args } of findCalls(file) as CallExpression[]) {
       const callee = unwrapExpression(expression) as Node & { name?: Node };
       const value = member(callee).join('.');
-      if (value === '*' || NOT_CALLED.has(value)) continue;
+      if (value === '*' || value === 'import' || value === 'super') continue;
       calls.push({ value, index: start + (callee.name ?? callee).getStart(), argument: args[0] ? start + args[0].getStart() : -1 });
     }
   }
@@ -145,7 +164,6 @@ function createdTables(sql: string): Entry[] {
   });
 }
 
-/** Reads one file. Without `typescript`, imports and calls come from the lexer alone. */
 export function readFile(path: string, source: string, extra: Record<string, Facet> = {}, typescript?: SourceModule): LintFile {
   const isSql = path.endsWith('.sql');
   const lexed = lex(source, isSql ? 'sql' : MARKUP_FILE.test(path) ? 'markup' : 'script');
@@ -153,13 +171,11 @@ export function readFile(path: string, source: string, extra: Record<string, Fac
   let references: References | undefined;
 
   function readReferences(): References {
-    try {
-      if (typescript && !isSql) return parse(path, source, lexed, typescript);
-    } catch (error) {
-      // Code nested too deeply for the recursive parser still has its tokens.
+    if (isSql) return { imports: [], calls: [] };
+    if (typescript) try { return parse(path, source, lexed, typescript); } catch (error) {
       if (!(error instanceof RangeError)) throw error;
     }
-    return isSql ? { imports: [], calls: [] } : readTokens(lexed);
+    return readTokens(lexed);
   }
 
   const facets: Record<string, Facet> = {
@@ -168,13 +184,13 @@ export function readFile(path: string, source: string, extra: Record<string, Fac
     calls: () => (references ??= readReferences()).calls,
     strings: () => strings,
     sqlText: () => isSql ? [{ value: text, index: 0 }] : strings
-      .map(({ value, index }) => ({ value: lex(value, 'sql').text, index })).filter(({ value }) => SQL_STATEMENT.test(value)),
+      .map(entry => ({ ...entry, value: lex(entry.value, 'sql').text })).filter(({ value }) => SQL_STATEMENT.test(value)),
     sqlTables: () => {
       if (isSql) return createdTables(source);
       const built = (references ??= readReferences()).calls.filter(({ value }) => TABLE_BUILDER.test(value))
         .flatMap(({ argument }) => strings.find(({ index }) => index - 1 === argument) ?? []);
-      return [...built, ...strings.flatMap(({ value, index }) => createdTables(value)
-        .map(table => ({ value: table.value, index: locate(source, index, table.index, table.value) })))];
+      return [...built, ...strings.flatMap(entry => createdTables(entry.value)
+        .map(table => ({ value: table.value, index: locate(entry, table.index) })))];
     },
     routes: () => ROUTE_FILE.test(path) ? [{ value: path, index: 0 }] : [],
   };

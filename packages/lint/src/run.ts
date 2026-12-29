@@ -1,8 +1,7 @@
-import { constants } from 'node:fs';
-import { open, readlink, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join, relative, sep } from 'node:path';
-import { DEFAULT_EXCLUDE } from '@superfunctions/project/files';
+import { DEFAULT_EXCLUDE, readProjectSourceFile } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
 import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
@@ -30,30 +29,9 @@ export interface LintOptions {
 
 const PATTERNS = ['**/*.{ts,tsx,js,jsx,mjs,cjs,svelte,vue,astro,sql}'];
 const OUTPUT = DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern));
-// Darwin's O_NOFOLLOW_ANY from <sys/fcntl.h> protects each component of the canonical path.
-const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK |
-  (process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW ?? 0);
-
-async function readSource(path: string, rootPrefix: string) {
-  try {
-    const resolved = await realpath(path);
-    if (!resolved.startsWith(rootPrefix)) return undefined;
-    const file = await open(resolved, READ_FLAGS);
-    try {
-      if (!(await file.stat()).isFile()) return undefined;
-      // Verify the opened path on Linux in case an ancestor changed after realpath.
-      if (process.platform === 'linux' && !(await readlink(`/proc/self/fd/${file.fd}`)).startsWith(rootPrefix)) return undefined;
-      return await file.readFile('utf8');
-    } finally {
-      await file.close();
-    }
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
-    throw error;
-  }
-}
 
 function prepare(pack: Pack, rule: Rule) {
+  if (rule.check !== undefined && typeof rule.check !== 'function') throw new Error(`Pack ${pack.id} rule ${rule.id} needs a callable check`);
   if (!rule.match && !rule.check) throw new Error(`Rule ${rule.id} has neither match nor check`);
   try {
     if (rule.appliesWhen) satisfies([0, 0, 0], rule.appliesWhen.range);
@@ -86,13 +64,13 @@ export async function runLint({ project, packs, includeTests = false }: LintOpti
   const loaded = await loadSource();
   const typescript = loaded.status === 'loaded' ? loaded.source : undefined;
   const findings = new Map<string, Finding>();
-  const rootPrefix = join(await realpath(project.cwd), sep);
+  const root = await realpath(project.cwd);
 
   // Only directly inside a scope, because a route such as `app/tests` is not a test.
   const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
   for (const absolute of (await project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] })).sort()) {
     const path = relative(project.cwd, absolute).split(sep).join('/');
-    const source = await readSource(absolute, rootPrefix);
+    const source = await readProjectSourceFile(absolute, root);
     if (source === undefined) continue;
     const file = readFile(path, source, facets, typescript);
     const scopes = project.scopes.filter(({ cwd }) => cwd === project.cwd || absolute.startsWith(cwd + sep));

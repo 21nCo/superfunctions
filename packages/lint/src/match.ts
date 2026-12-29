@@ -20,9 +20,7 @@ export type Matcher =
   | { all: Matcher[] }
   | { not: Matcher };
 
-/** What matched, or null. */
 type Test = (file: LintFile) => { found: Entry[]; context?: boolean } | null;
-
 const FACETS: Record<string, [facet: string, flags: string]> = {
   importFrom: ['imports', ''], call: ['calls', ''], stringLiteral: ['strings', 'g'], sqlTable: ['sqlTables', 'i'],
   sqlText: ['sqlText', 'gi'], routeFile: ['routes', ''], fileMentions: ['text', 'gi'],
@@ -32,7 +30,6 @@ function wildcard(text: string, star: string): string {
   return text.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join(star);
 }
 
-/** Prepares a matcher once. It throws for an unknown kind or an invalid pattern. */
 export function compile(matcher: Matcher): Test {
   const [[kind, value], ...others] = Object.entries(matcher) as [string, unknown][];
   if (others.length > 0) throw new Error(`A matcher has one kind, not ${Object.keys(matcher).join(' and ')}`);
@@ -64,9 +61,8 @@ export function compile(matcher: Matcher): Test {
   const pattern = new RegExp(value, flags);
   return file => {
     const entries = facet === 'text' ? [{ value: file.text, index: 0 }] : file.facet(facet);
-    const wholeFile = facet === 'text' || (facet === 'sqlText' && file.path.endsWith('.sql'));
     const found = entries.flatMap(entry => [...entry.value.matchAll(pattern)]
-      .map(match => ({ value: match[0], index: wholeFile ? match.index : locate(file.source, entry.index, match.index, match[0]) })));
+      .map(match => ({ value: match[0], index: locate(entry, match.index) })));
     return found.length > 0 ? { found, context: facet === 'text' } : null;
   };
 }
