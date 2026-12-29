@@ -141,8 +141,9 @@ function maskJsonKeys(holder: Record<string, unknown>, names: ReadonlySet<string
     const normalizedAuthority = /^[\0- ]*(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key);
     const masked = normalizedAuthority ? redactUrl(key) : maskNested(key, 0);
     const scrubbed = xml?.scrub(masked) ?? masked;
+    const member = scrubbed === masked ? masked : maskNested(scrubbed, 0);
     // A renamed metadata key must not become a credential name on the next pass, even with a collision suffix.
-    const stable = scrubbed !== masked && (isParamName(scrubbed, names, true) || isParamName(`${scrubbed} (2)`, names, true)) ? REDACTED : scrubbed;
+    const stable = member !== masked && (isParamName(member, names, true) || isParamName(`${member} (2)`, names, true)) ? REDACTED : member;
     return [memberName(key, (text) => text === key ? stable : text, reserved, used), holder[key]] as const;
   });
   if (used.names.size === 0) return;

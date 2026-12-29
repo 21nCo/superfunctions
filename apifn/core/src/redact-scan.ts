@@ -355,12 +355,13 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
       const source = dangling ? text : value ?? "";
       cut.lastIndex = dangling ? at : 0;
       const cutMatch = cutAt < 0 && bare === undefined ? cut.exec(source) : null;
-      if (cutMatch && (dangling || cut.lastIndex < source.length)) {
+      // A quoted value's boundary is followed by its quote, so it cannot end a cut.
+      if (cutMatch && (cut.lastIndex < source.length || (dangling && !embedded))) {
         cutAt = dangling ? cut.lastIndex : end - source.length + cut.lastIndex;
         // A greater-than inside a quoted value is data. A marker after it cannot close the tag.
         unparsedCut = cutMatch[1] !== undefined && !cutMatch[1].endsWith("=>");
       }
-      if (cutAt < 0 && bare?.endsWith(REDACTED) && (at === text.length || isLineBreak(text.charCodeAt(at)))) {
+      if (cutAt < 0 && bare?.endsWith(REDACTED) && ((!embedded && at === text.length) || isLineBreak(text.charCodeAt(at)))) {
         cutAt = at;
         unparsedCut = bare !== REDACTED;
       }
@@ -383,10 +384,12 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
     const boundary = end ? close.lastIndex - 1 : cutAt >= 0 ? ~cutAt : tagEnd(text, dangling ? at - 1 : at);
     if (boundary === undefined || boundary < 0) {
       open = (boundary === undefined ? text.length : ~boundary) - 1;
-      if (unparsedCut) ranges.push([nameEnd, open + 1]);
+      const maskedValue = text.startsWith(REDACTED, at) && (!embedded || at + REDACTED.length === text.length);
+      const unfinished = cutAt < 0 && (values.length > 0 || (dangling && (!embedded || at < text.length))) && !maskedValue;
+      if (unparsedCut || (unfinished && (embedded || !confirmCut))) ranges.push([nameEnd, open + 1]);
       else if (confirmCut) {
         for (const range of values) if (confirmCut(local, range[0], range[1])) ranges.push(range);
-      } else if (cutAt < 0 && (values.length > 0 || (dangling && (!embedded || at < text.length))) && !text.startsWith(REDACTED, at)) ranges.push([nameEnd, open + 1]);
+      }
       continue;
     }
     open = boundary;
