@@ -418,7 +418,7 @@ runFilteredScoreSuite({
   name: "ElasticsearchAdapter",
   url: ES_URL,
   available: await engineAnswers(ES_URL),
-  create: (indexPrefix) => new ElasticsearchAdapter({ node: ES_URL, indexPrefix, requestTimeoutMs: 10_000 }),
+  create: (indexPrefix, declared) => new ElasticsearchAdapter({ node: ES_URL, indexPrefix, requestTimeoutMs: 10_000, ...declared }),
 });
 
 describe("ElasticsearchAdapter write versions", () => {

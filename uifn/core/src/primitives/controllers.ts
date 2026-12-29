@@ -75,19 +75,30 @@ function itemId(rootId: string, part: string, value: string | number): string {
 function staticPart(
   component: string,
   name: string,
-  getGeneratedProps: () => UIFnPartProps,
+  getGeneratedProps: (userProps?: UIFnPartProps) => UIFnPartProps,
   required?: UIFnRequiredPartProps
 ): StaticPart {
   return {
     name,
     getProps(userProps) {
-      return mergePartProps(getGeneratedProps(), userProps, {
+      return mergePartProps(getGeneratedProps(userProps), userProps, {
         component,
         part: name,
         required,
       });
     },
   };
+}
+
+/**
+ * Whether the caller names the part through `aria`, flat `aria-*` props, or
+ * native `attributes`. A blank `aria-label` names nothing.
+ */
+function hasCallerName(userProps: UIFnPartProps | undefined): boolean {
+  const flat = userProps as Readonly<Record<string, unknown>> | undefined;
+  const label = userProps?.aria?.label ?? flat?.['aria-label'] ?? userProps?.attributes?.['aria-label'];
+  const labelledby = userProps?.aria?.labelledby ?? flat?.['aria-labelledby'] ?? userProps?.attributes?.['aria-labelledby'];
+  return (labelledby ?? null) !== null || String(label ?? '').trim() !== '';
 }
 
 function createControllerFromRuntime<TState, TActions extends object, TParts extends object, TMeta = unknown>(
@@ -404,7 +415,7 @@ export function createScrollAreaController(
 ): ScrollAreaController {
   const resolvedEnv = createUIFnEnvironment(env);
   let dir = props.dir;
-  const machine = createScrollAreaRuntime(props, () => dir ?? resolvedEnv.getDirection());
+  const machine = createScrollAreaRuntime(props, () => dir ?? (resolvedEnv.direction === undefined ? undefined : resolvedEnv.getDirection()));
   // With neither a dir input nor an environment direction, the root has no dir attribute and follows the page.
   const rootDir = () => (dir ?? resolvedEnv.direction) === undefined ? undefined : machine.getState().dir;
   const { ids } = createControllerIds('ScrollArea', 'scroll-area', ['root', 'viewport', 'content', 'corner'] as const, env);
@@ -416,8 +427,7 @@ export function createScrollAreaController(
       () => ({
         role: 'presentation',
         id: ids.root,
-        // The value comes from the state, so the browser anchors the thumb and signs scrollLeft the way the thumb
-        // travels, also while a live prop is ahead of update().
+        // Keep inherited viewport direction intact unless a prop or the environment supplies it.
         attributes: rootDir() === undefined ? {} : { dir: rootDir() },
         data: {
           type: machine.getState().type,
@@ -491,7 +501,7 @@ export function createScrollAreaController(
         const state = axisState(axis);
         // translate percentages are relative to the thumb, so scale the track's free space by the thumb size.
         const travel = (state.thumbPositionPercent * (100 - state.thumbSizePercent)) / state.thumbSizePercent;
-        const inlineTravel = machine.getState().dir === 'rtl' ? -travel : travel;
+        const rtl = machine.getState().dir === 'rtl';
         return mergePartProps(
           {
             role: 'presentation',
@@ -503,7 +513,13 @@ export function createScrollAreaController(
             style:
               axis === 'vertical'
                 ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${travel}%)` }
-                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${inlineTravel}%)` },
+                // The track can inherit a different direction from the viewport.
+                : {
+                    width: `${state.thumbSizePercent}%`,
+                    marginLeft: rtl ? 'auto' : '0',
+                    marginRight: rtl ? '0' : 'auto',
+                    transform: `translateX(${rtl ? -travel : travel}%)`,
+                  },
             hidden: !state.visible,
           },
           userProps,
@@ -566,7 +582,7 @@ export function createSwitchController(
     control: staticPart(
       'Switch',
       'control',
-      () => {
+      (userProps) => {
         const state = machine.getState();
         return {
           role: 'switch',
@@ -577,6 +593,7 @@ export function createSwitchController(
             checked: state.ariaChecked,
             disabled: state.disabled,
             required: state.required,
+            labelledby: hasCallerName(userProps) ? undefined : ids.label,
           },
           data: {
             state: checkedState(state.checked),
@@ -609,7 +626,6 @@ export function createSwitchController(
       'label',
       () => ({
         id: ids.label,
-        attributes: { for: ids.control },
         data: { disabled: machine.getState().disabled },
       }),
       { id: true }

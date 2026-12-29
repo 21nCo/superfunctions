@@ -229,6 +229,7 @@ The first refusal ends the evaluation:
 | `verify` | `invalid_key`, `disabled_key`, `expired_key`, `revoked_key` | What AuthFn found. No policy is read. |
 | `request_limit` | `rate_limited` | The key is good, but AuthFn's `apiKeyAdmission` step refused the request (`rate_limited`). No policy is read. |
 | `quota` | `quota_exceeded` | The same for a used-up quota. AuthFn's code is `usage_exceeded`; the category is LogFn's name for it. |
+| `quota` | `operation_repeated` | An earlier request with the same operation key still holds its units or was counted. No policy is read. |
 | `verify` | `verification_unavailable` | The verification failed, or returned something else than AuthFn does. |
 | `permission` | `permission_denied` | The key's scopes do not cover the permission. A missing, empty or malformed list covers nothing. |
 | `permission` | `permission_unavailable` | The scope check failed, as AuthFn's does for a permission that is not one `<owner>:<action>`. |

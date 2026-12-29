@@ -33,6 +33,25 @@ class PythonReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 resolve("python-superfunctions-v0.1.1", root)
 
+    def test_logfn_is_a_release_target(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "logfn/python"
+            directory.mkdir(parents=True)
+            (directory / "pyproject.toml").write_text('[project]\nname="logfn"\nversion="0.1.0"\n')
+            self.assertEqual(
+                resolve("python-logfn-v0.1.0", root),
+                {"tag": "python-logfn-v0.1.0", "name": "logfn", "version": "0.1.0", "path": "logfn/python", "prerelease": False},
+            )
+            for tag in ["logfn-v0.1.0", "python-logfn-v0.0.1", "python-logfn-core-v0.1.0"]:
+                with self.subTest(tag=tag), self.assertRaises(ValueError):
+                    resolve(tag, root)
+
+    def test_logfn_version_is_newer_than_the_published_one(self):
+        check_version_policy({"name": "logfn", "version": "0.1.0"}, {"0.0.1": []})
+        with self.assertRaises(ValueError):
+            check_version_policy({"name": "logfn", "version": "0.0.1"}, {"0.0.1": []})
+
     def test_canonical_prerelease_version_policy(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

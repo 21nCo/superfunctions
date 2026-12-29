@@ -40,6 +40,8 @@ export interface AdapterCapabilities {
     isolation?: TransactionIsolation[];
     /** Honors explicit per-call transaction isolation options. */
     configurableIsolation?: boolean;
+    /** Native SQL and commit control on a Drizzle node-postgres pool. */
+    postgresTransaction?: boolean;
   };
 
   // Performance characteristics

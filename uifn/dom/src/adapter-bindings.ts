@@ -1,6 +1,6 @@
 import type { UIFnController } from '@uifn/core/controller';
 import { isUIFnFocusable } from './focusable';
-import { createUIFnRangeGestureDriverBinding, type UIFnRangeGestureDriver } from './gesture';
+import { createUIFnRangeGestureDriverBinding, uifnScrollAreaGestureDriver, type UIFnRangeGestureDriver } from './gesture';
 import {
   createUIFnMenuDomBinding,
   createUIFnNavigationMenuDomBinding,
@@ -8,6 +8,7 @@ import {
 } from './navigation';
 import { createUIFnOverlayDomBinding } from './overlay';
 import type { UIFnDomPlatform } from './platform';
+import { trackUIFnPointer } from './pointer';
 import { createUIFnPopupDomBinding } from './popup';
 import { queryUIFnSelector } from './selector';
 
@@ -38,6 +39,11 @@ export interface UIFnAdapterDomBindingContext<TBridge extends UIFnAdapterDomBrid
   readonly portalManagedExternally: boolean;
   /** True when the adapter can register compound children after the controller became active (Svelte). */
   readonly lateChildRegistration?: boolean;
+  /**
+   * True when the adapter lets ContextMenu content that the application composes scroll while it is taller
+   * than the viewport (React).
+   */
+  readonly contextMenuViewport?: boolean;
   /** Registers a created binding; the adapter destroys registered bindings in reverse order. */
   readonly add: (binding: UIFnAdapterDomBindingHandle) => void;
 }
@@ -87,7 +93,9 @@ export const uifnTourOverlayAdapterBinding: UIFnAdapterDomBinding = /* @__PURE__
   },
 );
 
-export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({ bridge, controller, platform, add, portalManagedExternally }) => {
+export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({
+  bridge, controller, platform, add, portalManagedExternally, contextMenuViewport,
+}) => {
   const trigger = bridge.getElement('trigger');
   const content = bridge.getElement('content');
   if (!controller || !trigger || !content) return;
@@ -100,6 +108,7 @@ export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({ bridge, controll
     positioner: () => bridge.getElement('positioner'),
     portalManagedExternally,
     getItemElement: (id) => bridge.getElement('item', id),
+    getSubmenuContentElement: contextMenuViewport ? (id) => bridge.getElement('submenuContent', id) : undefined,
   }));
 };
 
@@ -410,6 +419,338 @@ export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHea
         cancelReveal();
         releases.forEach((release) => release());
         root.style.removeProperty(parts.property);
+      },
+    });
+  };
+}
+
+export interface UIFnAdapterScrollViewportParts {
+  /** The part that scrolls. */
+  readonly viewport: string;
+  /** The many-part whose elements are the custom scrollbars. */
+  readonly scrollbar: string;
+}
+
+interface ScrollViewportState {
+  readonly status: string;
+  readonly dir: 'ltr' | 'rtl';
+  readonly scrollHideDelay: number;
+  readonly viewport: Readonly<Record<
+    'scrollTop' | 'scrollLeft' | 'scrollHeight' | 'scrollWidth' | 'clientHeight' | 'clientWidth',
+    number
+  >>;
+}
+
+const SCROLLBAR_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
+const NATIVE_SCROLLBARS = 'data-uifn-native-scrollbars';
+const CHECKING_SCROLLBARS = 'data-uifn-checking-scrollbars';
+
+/**
+ * Keeps custom scrollbars and the viewport they stand for in step: the viewport's sizes and scroll position go to
+ * the controller, and a position the controller sets itself (a thumb drag, a scrollbar key) scrolls the viewport.
+ */
+export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollViewportParts): UIFnAdapterDomBinding {
+  return ({ bridge, controller, platform, root, add }) => {
+    const viewport = bridge.getElement(parts.viewport);
+    if (!controller || !viewport) return;
+    const { scope } = platform;
+    const { window } = scope;
+    const actions = controller.actions as Record<
+      'setViewportMetrics' | 'onViewportScroll' | 'endInteraction',
+      (value?: unknown) => void
+    >;
+    const state = () => controller.getState() as unknown as ScrollViewportState;
+    let reading = false;
+    const report = (update: () => void): void => {
+      reading = true;
+      try { update(); } finally { reading = false; }
+    };
+
+    // The controller owns thumb direction. Only the viewport's CSS direction determines the sign of scrollLeft.
+    const readScrollLeft = (direction: string): number =>
+      Math.max(0, direction === 'rtl' ? -viewport.scrollLeft : viewport.scrollLeft);
+    let viewportDirection: string | undefined;
+    const measure = (): string | undefined => {
+      const { clientHeight, clientWidth } = viewport;
+      if (clientHeight === 0 && clientWidth === 0 && viewport.getClientRects().length === 0) {
+        // Keep the last metrics while there is no layout box and read the offset again when it returns.
+        viewportDirection = undefined;
+        return;
+      }
+      const { direction, overflowX, overflowY } = window.getComputedStyle(viewport);
+      const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
+      const metrics = {
+        clientHeight,
+        clientWidth,
+        // An axis nobody can scroll gets no bar, however much content it cuts off.
+        scrollHeight: scrolls(overflowY) ? viewport.scrollHeight : clientHeight,
+        scrollWidth: scrolls(overflowX) ? viewport.scrollWidth : clientWidth,
+      };
+      const known = state().viewport;
+      if (direction !== viewportDirection || (Object.keys(metrics) as Array<keyof typeof metrics>).some((key) => metrics[key] !== known[key])) {
+        viewportDirection = direction;
+        report(() => actions.setViewportMetrics({ ...metrics, direction, scrollTop: viewport.scrollTop, scrollLeft: readScrollLeft(direction) }));
+      }
+      return direction;
+    };
+
+    let cancelIdle = (): void => undefined;
+    const settle = (): void => {
+      cancelIdle();
+      if (state().status !== 'scrolling') return;
+      cancelIdle = scope.setTimeout(() => {
+        if (state().status === 'scrolling') actions.endInteraction();
+      }, state().scrollHideDelay);
+    };
+    const follow = (): boolean => {
+      const direction = measure();
+      if (direction === undefined) return false;
+      const left = readScrollLeft(direction);
+      const known = state().viewport;
+      // The browser rounds a position the controller set, so its echo can be off by less than a pixel.
+      if (Math.abs(viewport.scrollTop - known.scrollTop) >= 1 || Math.abs(left - known.scrollLeft) >= 1) {
+        report(() => actions.onViewportScroll({ top: viewport.scrollTop, left }));
+      }
+      settle();
+      return true;
+    };
+
+    const rendered = (element: Element): boolean => {
+      if (element.matches('[hidden], [data-uifn-unstyled="true"]')) return false;
+      const { width, height } = element.getBoundingClientRect();
+      const { opacity, visibility, pointerEvents } = window.getComputedStyle(element);
+      return width > 0 && height > 0 && opacity !== '0' && visibility === 'visible' && pointerEvents !== 'none';
+    };
+    const customBarsActive = () => !root.hasAttribute(NATIVE_SCROLLBARS) && rendered(root) && rendered(viewport);
+    const barFromPath = (path: EventTarget[]) => bridge.getElementEntries(parts.scrollbar)
+      .find(({ element }) => path.includes(element));
+    let disposed = false;
+    let cancelTrackDrag: (() => void) | undefined;
+    const onTrackPress = (event: PointerEvent): void => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      const path = event.composedPath();
+      const bar = barFromPath(path);
+      if (!bar || !customBarsActive() || !rendered(bar.element)) return;
+      const thumb = bridge.getElement('thumb', bar.value);
+      if (!thumb || path.includes(thumb) || !rendered(thumb) || !follow()) return;
+
+      event.preventDefault();
+      cancelTrackDrag?.();
+      bar.element.focus({ preventScroll: true });
+      if (disposed) return;
+      const context = {
+        actions,
+        element: thumb,
+        value: bar.value,
+        getState: () => controller.getState(),
+        now: () => scope.environment.now(),
+        centerOnPointer: true,
+      };
+      const { handle } = uifnScrollAreaGestureDriver;
+      // Keep a single finger's drag on the track from becoming a native pan.
+      const preventTouchPan = (moveEvent: TouchEvent) => {
+        if (moveEvent.cancelable && moveEvent.touches.length === 1 && customBarsActive()) moveEvent.preventDefault();
+      };
+      if (event.pointerType === 'touch') bar.element.addEventListener('touchmove', preventTouchPan, { passive: false });
+      const finish = (endEvent: PointerEvent, phase: 'end' | 'cancel') => {
+        bar.element.removeEventListener('touchmove', preventTouchPan);
+        cancelTrackDrag = undefined;
+        handle(context, endEvent, phase);
+      };
+      const tracker = trackUIFnPointer(scope, event, {
+        captureTarget: bar.element,
+        onMove(moveEvent) {
+          if (customBarsActive() && rendered(bar.element) && rendered(thumb)) handle(context, moveEvent, 'move');
+          else cancelTrackDrag?.();
+        },
+        onEnd: (endEvent) => finish(endEvent, 'end'),
+        onCancel: (cancelEvent) => finish(cancelEvent, 'cancel'),
+      });
+      cancelTrackDrag = () => {
+        tracker.destroy();
+        finish(event, 'cancel');
+      };
+      handle(context, event, 'start');
+    };
+    const onWheel = (event: WheelEvent): void => {
+      if (!event.cancelable || event.defaultPrevented || event.ctrlKey) return;
+      const path = event.composedPath();
+      if (path.includes(viewport)) return;
+      const surface = barFromPath(path)?.element ?? bridge.getElement('corner');
+      if (!surface || !path.includes(surface) || !customBarsActive() || !rendered(surface) || !follow()) return;
+
+      // Read the unit first, because some browsers use it to decide which units to expose for the deltas.
+      const mode = event.deltaMode;
+      let { deltaX, deltaY } = event;
+      if (event.shiftKey && deltaX === 0) [deltaX, deltaY] = [deltaY, 0];
+      if (mode === 1) {
+        const { lineHeight, fontSize } = window.getComputedStyle(viewport);
+        const line = Number.parseFloat(lineHeight) || Number.parseFloat(fontSize);
+        deltaX *= line;
+        deltaY *= line;
+      } else if (mode === 2) {
+        deltaX *= viewport.clientWidth;
+        deltaY *= viewport.clientHeight;
+      }
+      const { scrollTop: top, scrollLeft: left } = viewport;
+      const metrics = state().viewport;
+      if (metrics.scrollWidth <= metrics.clientWidth) deltaX = 0;
+      if (metrics.scrollHeight <= metrics.clientHeight) deltaY = 0;
+      if (deltaX === 0 && deltaY === 0) return;
+      viewport.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
+      if (viewport.scrollLeft !== left || viewport.scrollTop !== top) event.preventDefault();
+    };
+    let lastGutterFit: string | undefined;
+    const syncFallback = (allowGutterFit = false): void => {
+      const { viewport: metrics } = state();
+      // Unmask only the overlays for this read. Changing the viewport's gutters here can clamp its scroll offset.
+      const checking = root.hasAttribute(NATIVE_SCROLLBARS);
+      if (checking) root.setAttribute(CHECKING_SCROLLBARS, '');
+      const bars = bridge.getElementEntries(parts.scrollbar);
+      const usable = (axis: string) => bars.some(({ value, element }) => value === axis && element.parentElement === root
+        && rendered(element) && Array.from(element.children).some((thumb) =>
+          thumb.matches(`[data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="${axis}"]`) && rendered(thumb)));
+      const overflowsY = metrics.scrollHeight > metrics.clientHeight;
+      const overflowsX = metrics.scrollWidth > metrics.clientWidth;
+      let vertical = false;
+      let horizontal = false;
+      try {
+        vertical = overflowsY && usable('vertical');
+        horizontal = overflowsX && usable('horizontal');
+      } finally {
+        if (checking) root.removeAttribute(CHECKING_SCROLLBARS);
+      }
+      const fallback = (overflowsY && !vertical) || (overflowsX && !horizontal);
+      if (!fallback) lastGutterFit = undefined;
+
+      if (allowGutterFit && fallback && (vertical || horizontal)) {
+        const css = window.getComputedStyle(viewport);
+        if (css.scrollbarWidth === 'thin') {
+          // Borders are outside the client box, while the native gutters would disappear with custom bars.
+          const clientWidth = viewport.offsetWidth - Math.round(parseFloat(css.borderLeftWidth) + parseFloat(css.borderRightWidth));
+          const clientHeight = viewport.offsetHeight - Math.round(parseFloat(css.borderTopWidth) + parseFloat(css.borderBottomWidth));
+          const fits = (vertical || metrics.scrollHeight <= clientHeight)
+            && (horizontal || metrics.scrollWidth <= clientWidth);
+          const nativeLayout = [metrics.clientWidth, metrics.clientHeight, metrics.scrollWidth, metrics.scrollHeight].join(':');
+          // If content still overflows after reflow, keep the native bar for this layout instead of retrying.
+          if (fits && nativeLayout !== lastGutterFit) {
+            lastGutterFit = nativeLayout;
+            report(() => actions.setViewportMetrics({
+              ...metrics,
+              clientWidth: horizontal ? metrics.clientWidth : clientWidth,
+              clientHeight: vertical ? metrics.clientHeight : clientHeight,
+              direction: css.direction,
+              scrollTop: viewport.scrollTop,
+              scrollLeft: readScrollLeft(css.direction),
+            }));
+            root.toggleAttribute(NATIVE_SCROLLBARS, false);
+            return;
+          }
+        }
+      }
+      root.toggleAttribute(NATIVE_SCROLLBARS, fallback);
+    };
+
+    let cancelMeasure = (): void => undefined;
+    const measureSoon = (): void => {
+      cancelMeasure();
+      cancelMeasure = scope.requestAnimationFrame(() => {
+        if (follow()) syncFallback(true);
+      });
+    };
+    // A part can become unusable at the end of motion without changing its observed size.
+    const recheckAfterMotion = (event: Event): void => {
+      // Probing a native fallback can itself restart overlay transitions.
+      if (root.hasAttribute(NATIVE_SCROLLBARS) && (!('propertyName' in event) || event.propertyName !== 'opacity')) return;
+      const target = event.target;
+      if (bridge.getElementEntries(parts.scrollbar).some(({ element }) => element.parentElement === root && (
+        element === target || Array.from(element.children).some((child) => child === target
+          && child.matches('[data-uifn-component="scroll-area"][data-uifn-part="thumb"]'))
+      ))) measureSoon();
+    };
+    // One observer catches intrinsic descendant growth even inside a fixed-size Content box.
+    const Resize = (window as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    const resizeObserver = Resize ? new Resize(measureSoon) : null;
+    const resizeTree = (node: Node, operation: 'observe' | 'unobserve'): void => {
+      if (!resizeObserver || node.nodeType !== 1) return;
+      const element = node as Element;
+      resizeObserver[operation](element);
+      element.querySelectorAll('*').forEach((child) => resizeObserver[operation](child));
+    };
+
+    // A replacement viewport owns its initial offset, even when its dimensions match the old viewport.
+    measure();
+    resizeTree(root, 'observe');
+    measureSoon();
+    let { dir, viewport: { scrollTop, scrollLeft } } = state();
+    const unsubscribe = controller.subscribe(() => {
+      const next = state();
+      const target: ScrollToOptions = { behavior: 'instant' };
+      if (next.viewport.scrollTop !== scrollTop) target.top = next.viewport.scrollTop;
+      const movedHorizontally = next.viewport.scrollLeft !== scrollLeft;
+      if (next.dir !== dir) measureSoon();
+      ({ dir, viewport: { scrollTop, scrollLeft } } = next);
+      if (reading) return;
+      if (movedHorizontally) {
+        target.left = window.getComputedStyle(viewport).direction === 'rtl' ? -scrollLeft : scrollLeft;
+      }
+      if (target.top !== undefined || target.left !== undefined) viewport.scrollTo(target);
+      settle();
+    }, { emitInitial: false });
+
+    viewport.addEventListener('scroll', follow, { passive: true });
+    window.addEventListener('resize', measureSoon);
+    const motionEnds = ['transitionend', 'animationend'];
+    for (const type of motionEnds) root.addEventListener(type, recheckAfterMotion, true);
+    root.addEventListener('pointerdown', onTrackPress);
+    root.addEventListener('wheel', onWheel, { passive: false });
+    const releases = [
+      unsubscribe,
+      scope.track('listener', () => viewport.removeEventListener('scroll', follow), 'scroll-viewport'),
+      scope.track('listener', () => window.removeEventListener('resize', measureSoon), 'scroll-area-resize'),
+      scope.track('observer', () => resizeObserver?.disconnect(), 'scroll-area-layout'),
+      scope.track('listener', () => {
+        for (const type of motionEnds) root.removeEventListener(type, recheckAfterMotion, true);
+      }, 'scroll-area-motion'),
+      scope.track('listener', () => {
+        root.removeEventListener('pointerdown', onTrackPress);
+        root.removeEventListener('wheel', onWheel);
+      }, 'scroll-area-input'),
+      // The bar's own key handler ran before the event got here; without this the page scrolls along with it.
+      scope.on('keydown', (event) => {
+        const { altKey, ctrlKey, key, metaKey } = event as KeyboardEvent;
+        if (altKey || ctrlKey || metaKey || !SCROLLBAR_KEYS.has(key)) return;
+        if (bridge.getElementEntries(parts.scrollbar).some(({ element }) => element === event.target)) event.preventDefault();
+      }),
+      scope.observeMutation(root, (records) => {
+        for (const { removedNodes, addedNodes, type } of records) {
+          if (type !== 'childList') continue;
+          removedNodes.forEach((node) => resizeTree(node, 'unobserve'));
+          addedNodes.forEach((node) => resizeTree(node, 'observe'));
+        }
+        // Removing a track can restore the native bars through CSS before the scheduled measurement.
+        // Clear the remaining overlay in the same mutation callback so it cannot cover the native gutter.
+        if (records.some(({ target, type, removedNodes }) => (
+          target === root && type === 'childList' && removedNodes.length > 0
+        ))) syncFallback();
+        if (records.some(({ attributeName }) => attributeName !== NATIVE_SCROLLBARS && attributeName !== CHECKING_SCROLLBARS)) measureSoon();
+      }, { childList: true, characterData: true, attributes: true, subtree: true }, true),
+      // A stylesheet may hide or reveal a thumb without a mutation inside the area or a resize notification.
+      scope.observeMutation(scope.document.head, measureSoon, { childList: true, characterData: true, attributes: true, subtree: true }, true),
+    ];
+    // A selector on an ancestor can change a thumb's visibility without changing its box.
+    for (let ancestor = root.parentElement ?? (root.getRootNode() as ShadowRoot).host; ancestor;
+      ancestor = ancestor.parentElement ?? (ancestor.getRootNode() as ShadowRoot).host) {
+      releases.push(scope.observeMutation(ancestor, measureSoon, { attributes: true }, true));
+    }
+    add({
+      destroy() {
+        disposed = true;
+        cancelTrackDrag?.();
+        cancelIdle();
+        cancelMeasure();
+        root.removeAttribute(NATIVE_SCROLLBARS);
+        releases.forEach((release) => release());
       },
     });
   };
