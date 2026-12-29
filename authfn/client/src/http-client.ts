@@ -516,7 +516,9 @@ function passwordChangeDetails(code: string, details: unknown, secrets: readonly
  */
 function answerText(value: unknown, check: TextCheck, secrets: readonly string[]): string | undefined {
   const text = safeText(value, check, secrets);
-  return text === undefined || /xn--/i.test(text) || secrets.some((secret) => sharesText(text.toLowerCase(), secret.toLowerCase()))
+  // Upper case first: `\u00df` becomes `SS`, which lower case alone does not match.
+  const fold = (part: string) => part.toUpperCase().toLowerCase();
+  return text === undefined || /xn--/i.test(text) || secrets.some((secret) => sharesText(fold(text), fold(secret)))
     ? undefined
     : text;
 }
