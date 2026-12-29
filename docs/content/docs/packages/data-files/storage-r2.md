@@ -17,6 +17,8 @@ npm install @superfunctions/storage-r2
 
 Add an R2 bucket binding named `BUCKET` to the Worker and put a `hello.txt` object in that bucket.
 
+Use this example only for public content. The Worker serves `hello.txt` to anyone who can reach it, even if the bucket is private. To serve private objects, authenticate the caller and check their permission to read the requested object before opening the download stream.
+
 ```ts
 import { createR2StorageAdapter, type R2BucketBinding } from "@superfunctions/storage-r2";
 
