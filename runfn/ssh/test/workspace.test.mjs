@@ -295,6 +295,39 @@ test('reports tracked files through a searchable parent without listing permissi
   }
 });
 
+test('flushes shared workspace directories after their last update and before acknowledging', async (t) => {
+  const { src, apply, status } = await fixture(t);
+  const parent = join(src, 'dir');
+  await mkdir(parent, { mode: 0o700 });
+  const sourceInode = (await lstat(src)).ino;
+  const parentInode = (await lstat(parent)).ino;
+  const original = fs.open;
+  const flushed = [];
+  const hook = t.mock.method(fs, 'open', async (...args) => {
+    const handle = await original(...args);
+    const info = await handle.stat();
+    if (info.isDirectory() && (info.ino === parentInode || info.ino === sourceInode)) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        assert.deepEqual((await readdir(parent)).sort(), ['a', 'b', 'c']);
+        flushed.push(info.ino);
+        await sync();
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  const request = copy('test-flush', [], ['a', 'b', 'c'].map(name => file('dir/' + name, name)));
+  try {
+    assert.equal((await apply(request)).digest, request.digest);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(flushed, [parentInode, sourceInode]);
+  assert.equal((await status()).digest, request.digest);
+});
+
 test('refuses unsafe or unexpected source nodes before replacing any file', async (t) => {
   const cases = [
     ['symlink parent', ({ src, run }) => symlink(run, join(src, 'parent')), 'parent/file', 'PATH_OUTSIDE'],

@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, posix } from 'node:path';
 import { isOperationId } from './protocol.mts';
 import { checkDirectory, directoryChanged, linuxPathOnly, pinDirectory, sameDirectory } from './directory.mts';
 import {
@@ -197,7 +197,7 @@ async function writeJournal(layout: Layout, state: Journal): Promise<void> {
 // mutations, and the caller vouches for the private allocation and its ancestors.
 async function withSource<T>(layout: Layout, path: string,
   run: (target: SourcePath | undefined, check: () => void) => Promise<T>,
-  sync = false, beforeCreate?: () => void,
+  lastWrite?: ReadonlyMap<string, string>, beforeCreate?: () => void,
 ): Promise<T> {
   const segments = path.split('/');
   const walk = async (index: number, parent: string, check: () => void, key: string): Promise<T> => {
@@ -226,17 +226,16 @@ async function withSource<T>(layout: Layout, path: string,
     }
     checkNode(layout, stat, 'directory');
     layout.dirs.set(name, stat);
-    const dir = await pinDirectory(target, stat, sync ? readFlags : searchFlags);
+    const flush = lastWrite?.get(segments.slice(0, index + 1).join('/')) === path;
+    const dir = await pinDirectory(target, stat, flush ? readFlags : searchFlags);
     const verify = () => { check(); checkDirectory(target, stat); };
     try {
       const value = await walk(index + 1, dir.path, verify, String(stat.ino));
-      if (sync) { verify(); await dir.handle.sync(); }
+      if (flush) { verify(); await dir.handle.sync(); }
       return value;
     } finally { await dir.handle.close(); }
   };
-  const result = await walk(0, layout.src, layout.check, 'src');
-  if (sync) { layout.check(); await syncDirectory(layout.src); }
-  return result;
+  return walk(0, layout.src, layout.check, 'src');
 }
 
 async function observedEntry(
@@ -398,6 +397,13 @@ export function applyWorkspace(
         now.ctimeMs !== before.ctimeMs || now.mtimeMs !== before.mtimeMs ||
         now.size !== before.size || now.mode !== before.mode : now !== undefined) fail();
     };
+    // Keep the receipt behind every touched directory's last rename or unlink.
+    const lastWrite = new Map<string, string>();
+    for (const path of [...updates.map(({ entry }) => entry.path), ...request.deletes]) {
+      for (let parent = posix.dirname(path); parent !== '.'; parent = posix.dirname(parent)) {
+        lastWrite.set(parent, path);
+      }
+    }
     for (const [index, { entry }] of updates.entries()) {
       if (request.signal?.aborted) throw new RunFnError('ABORTED');
       const staged = join(layout.stage, String(index));
@@ -409,7 +415,7 @@ export function applyWorkspace(
           beforeMutation();
           await rename(staged, target!.path);
         }
-      }, true, beforeMutation);
+      }, lastWrite, beforeMutation);
     }
     for (const path of request.deletes) {
       if (request.signal?.aborted) throw new RunFnError('ABORTED');
@@ -417,12 +423,16 @@ export function applyWorkspace(
         await recheck(path, target);
         check();
         if (target?.stat) { beforeMutation(); await unlink(target.path); }
-      }, true);
+      }, lastWrite);
     }
 
     await verifyManifest(layout, intended.values(), request.digest);
     for (const path of request.deletes) {
       await withSource(layout, path, async (target) => { if (target?.stat) fail(); });
+    }
+    if (updates.length || request.deletes.length) {
+      layout.check();
+      await syncDirectory(layout.src);
     }
     if (updates.length > 0) await syncDirectory(layout.stage);
     if (request.signal?.aborted) throw new RunFnError('ABORTED');
