@@ -368,13 +368,17 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     const { status } = await initialize();
     if (status !== 200) problems.add(`the place of session ${index} is not free before the last parent close: ${status}`);
   }
-  await Promise.all(everySession.filter((index) => !targets.includes(index)).map(async (index) => {
+  const untargeted = everySession.filter((index) => !targets.includes(index));
+  await Promise.all(untargeted.map(async (index) => {
     const probe = ping(index).then(({ status }) => {
       if (status !== 200) problems.add(`untargeted session ${index} answers ${status} before the last parent close`);
     }, (error) => { problems.add(`untargeted session ${index} probe rejects: ${String(error)}`); });
     await settle([`untargeted session ${index} probe`, probe]);
-    if (hookRuns[index] !== 0) problems.add(`untargeted session ${index} hook ran ${hookRuns[index]} times before the last parent close`);
   }));
+  // Only now: one session could still close while the probe of another one waits.
+  for (const index of untargeted) {
+    if (hookRuns[index] !== 0) problems.add(`untargeted session ${index} hook ran ${hookRuns[index]} times before the last parent close`);
+  }
 
   await settle(["last parent close", server.close()]);
   await hooksFinish(() => everySession);
