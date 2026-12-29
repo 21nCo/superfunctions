@@ -3396,7 +3396,7 @@ describe('upload completion fencing (FILE-19)', () => {
 
     it('the expiry sweep leaves an old partly published session as it is without its policy, and finishes it once the policy is back', async () => {
       const { shared, app, staged } = await legacyCrashState({ status: 'completing' });
-      await setSession(shared, staged.uploadSessionId, { policy: 'test-removed-policy', expiresAt: new Date(Date.now() - 1000).toISOString() });
+      await setSession(shared, staged.uploadSessionId, { policy: 'test-removed-policy', expiresAt: new Date(Date.now() - 1000).toISOString(), uploadtarget: null });
       await app.fileFn.cleanupExpiredSessions();
       // Ending it as aborted would let a later sweep delete the object its file points at.
       expect(await rawSession(shared, staged.uploadSessionId)).toMatchObject({ status: 'completing' });
@@ -5755,7 +5755,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       const setSession = (data: Record<string, unknown>) => database.update({
         model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }], data, namespace: 'filefn',
       });
-      await setSession({ policy: POLICY });
+      await setSession({ policy: POLICY, ...(kind === 'finalized' ? { uploadtarget: null } : {}) });
       await expire(database, session.uploadSessionId);
       const deleted: Array<{ key: string; target?: string }> = [];
       const deleteObject = storageFixture.storage.deleteObject.bind(storageFixture.storage);
@@ -6034,7 +6034,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     const setPolicy = (policy: string) => database.update({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
-      data: { policy },
+      data: { policy, uploadtarget: null },
       namespace: 'filefn',
     });
     await setPolicy('test-removed-policy');
@@ -6094,7 +6094,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     await database.update({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-      data: { policy, expiresAt: new Date(Date.now() - 1000).toISOString() },
+      data: { policy, expiresAt: new Date(Date.now() - 1000).toISOString(), ...(policy === 'test-removed-policy' ? { uploadtarget: null } : {}) },
       namespace: 'filefn',
     });
     const abort = storageFixture.storage.abortMultipartUpload!;
@@ -6157,7 +6157,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     await database.update({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-      data: { policy: 'test-removed-policy' },
+      data: { policy: 'test-removed-policy', uploadtarget: null },
       namespace: 'filefn',
     });
     // An abort on the default target would succeed and prove nothing.
