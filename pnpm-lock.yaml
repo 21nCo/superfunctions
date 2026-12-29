@@ -175,7 +175,7 @@ overrides:
   undici@6.21.3: 6.29.2
   ioredis: 6.0.0
 
-packageExtensionsChecksum: sha256-nIhlMGAB8dlneU7Y/xb0j2FXcUSytjGMX+F6WCrGsCM=
+packageExtensionsChecksum: sha256-2zdIGlhahUMRcbDDKNPQYnHXHdk9x6xZPhZwb1/prh8=
 
 pnpmfileChecksum: sha256-iRZUKIt1zQN9X6Zl41UdWZwSIutcnyBsthu754gNXKk=
 
@@ -2651,6 +2651,9 @@ importers:
       '@typescript-eslint/parser':
         specifier: 8.47.0
         version: 8.47.0(eslint@9.39.1(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)
+      eslint:
+        specifier: 9.39.1
+        version: 9.39.1(jiti@2.7.0)(supports-color@10.2.2)
       tsup:
         specifier: ^8.5.0
         version: 8.5.1(jiti@2.7.0)(postcss@8.5.35)(supports-color@10.2.2)(tsx@4.21.0)(typescript@5.9.3)(yaml@2.8.3)
@@ -35179,6 +35182,7 @@ snapshots:
 
   miniflare@4.20251113.0:
     dependencies:
+      '@cloudflare/workers-types': 4.20251120.0
       '@cspotcode/source-map-support': 0.8.1
       acorn: 8.14.0
       acorn-walk: 8.3.2

@@ -107,6 +107,10 @@ overrides:
   "ioredis": "6.0.0"
 
 packageExtensions:
+  # Miniflare's declarations import these types, which npm hoists to the root.
+  'miniflare@4.20251113.0':
+    dependencies:
+      '@cloudflare/workers-types': 4.20251120.0
   # SolidStart's config imports Vinxi through the catalog's existing dependency.
   '@solidjs/start@1.0.11':
     dependencies:
