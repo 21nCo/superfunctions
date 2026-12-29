@@ -6,10 +6,10 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { RunFnError, validateWorkspacePath, type CopyOptions } from "@runfn/core";
 import { packFolder, unpackFolder } from "@runfn/core/archive";
+import { linuxPathOnly } from "./directory.mts";
 
 const maxFileBytes = 64 * 1024 * 1024;
 const frameBytes = 64 * 1024;
-export const linuxPathOnly = 0o10000000; // Linux O_PATH needs no read permission on the directory.
 
 export type FileOperation = "read" | "write" | "archiveUpload" | "archiveDownload";
 

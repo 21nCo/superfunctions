@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
 import { constants, createWriteStream, lstatSync, renameSync, type Stats } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, open, opendir, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, opendir, readdir, rm, rmdir, type FileHandle } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -298,7 +298,7 @@ function hasEmbeddedNul(field: Buffer): boolean {
   return nul >= 0 && nonzero(field.subarray(nul + 1));
 }
 
-async function extractArchive(source: ReadableStream<Uint8Array>, staging: string, limits: Limits): Promise<void> {
+async function extractArchive(source: ReadableStream<Uint8Array>, staging: string, limits: Limits, checkStage: () => void): Promise<void> {
   const bounds = new ArchiveBounds(limits);
   const maxWireBytes = archiveWireLimit(limits);
   const parser = extract({ highWaterMark: 1 });
@@ -370,8 +370,10 @@ async function extractArchive(source: ReadableStream<Uint8Array>, staging: strin
       bounds.add(path, directory, name);
       const destination = join(staging, path);
       processing = (async () => {
+        checkStage();
         await mkdir(directory ? destination : dirname(destination), { recursive: true, mode: DIRECTORY_MODE });
         checkAbort(stop.signal);
+        checkStage();
         if (directory) {
           entry.resume();
         } else {
@@ -386,6 +388,7 @@ async function extractArchive(source: ReadableStream<Uint8Array>, staging: strin
           }
           await pipeline(checkedChunks(), createWriteStream(destination, { flags: "wx", mode: FILE_MODE }),
             { signal: stop.signal });
+          checkStage();
           await chmod(destination, fileMode(header.mode));
         }
       })().then(() => { if (!failure) next(); }, refuse);
@@ -479,15 +482,42 @@ export async function unpackFolder(
 ): Promise<void> {
   if (!(source instanceof ReadableStream)) throw new RunFnError("INVALID_INPUT");
   let staging: string | undefined;
+  let handle: FileHandle | undefined;
+  let identity: Stats | undefined;
+  let parentIdentity: Stats | undefined;
+  let parent: string;
+  const check = (rollback = false) => {
+    const same = (path: string, expected?: Stats) => {
+      const actual = lstatSync(path, { throwIfNoEntry: false });
+      return actual?.isDirectory() && actual.dev === expected?.dev && actual.ino === expected?.ino;
+    };
+    const trusted = !rollback || !!handle || !process.getuid ||
+      (parentIdentity?.uid === process.getuid() && !(parentIdentity.mode & 0o022));
+    try { if (trusted && staging && same(staging, identity) && same(parent, parentIdentity)) return; } catch { /* Refuse. */ }
+    const error = new RunFnError("TRANSFER_FAILED");
+    error.message = "RunFn could not verify the archive staging directory. Files were left in place.";
+    throw error;
+  };
   try {
     const limits = optionsFor(localFolder, options);
     checkAbort(limits.signal);
     const target = resolve(localFolder);
     if (lstatSync(target, { throwIfNoEntry: false })) throw new RunFnError("TRANSFER_FAILED");
+    parent = `${dirname(target)}/.`;
+    parentIdentity = lstatSync(parent);
     staging = await mkdtemp(join(dirname(target), ".runfn-archive-"));
-    await extractArchive(source, staging, limits);
+    identity = lstatSync(staging);
+    if (process.platform === "linux") {
+      handle = await open(staging, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const actual = await handle.stat();
+      if (actual.ino !== identity.ino || actual.dev !== identity.dev) identity = undefined;
+    }
+    check();
+    const privateStage = handle ? `/proc/self/fd/${handle.fd}` : staging;
+    await extractArchive(source, privateStage, limits, check);
     checkAbort(limits.signal);
     // Keep the final check and rename in one turn for concurrent copies in this process.
+    check();
     if (lstatSync(target, { throwIfNoEntry: false })) throw new RunFnError("TRANSFER_FAILED");
     renameSync(staging, target);
     staging = undefined;
@@ -495,8 +525,18 @@ export async function unpackFolder(
     if (!source.locked) void source.cancel().catch(() => {});
     throw transferError(error);
   } finally {
-    if (staging) await rm(staging, { recursive: true, force: true }).catch(() => {
-      throw new RunFnError("TRANSFER_FAILED");
-    });
+    try {
+      if (staging) {
+        check(true);
+        const directory = handle ? `/proc/self/fd/${handle.fd}` : staging;
+        for (const name of await readdir(directory)) {
+          check(true);
+          await rm(join(directory, name), { recursive: true, force: true });
+        }
+        check(true);
+        await rmdir(staging);
+      }
+    } catch (error) { throw transferError(error); }
+    finally { await handle?.close(); }
   }
 }

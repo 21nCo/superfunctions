@@ -117,7 +117,7 @@ async function uploadHelper(connection: SshConnection) {
   return path;
 }
 
-type Reply<T> = { ok: true; value: T } | { ok: false; code: RunFnErrorCode; mayHaveRun?: boolean };
+type Reply<T> = { ok: true; value: T } | { ok: false; code: RunFnErrorCode; mayHaveRun?: boolean; providerCode?: string };
 
 export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
   if (options.mode !== "folder" || options.isolation !== "none") throw new RunFnError("UNSUPPORTED");
@@ -141,7 +141,8 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
       catch { throw failure(code, stderr); }
       if (!reply || (reply.ok !== true && reply.ok !== false)) throw failure(code, stderr);
       if (reply.ok === false) {
-        const error = new RunFnError(reply.code, { mayHaveRun: reply.mayHaveRun });
+        const providerCode = reply.providerCode === "DIRECTORY_CHANGED" ? reply.providerCode : undefined;
+        const error = new RunFnError(reply.code, { mayHaveRun: reply.mayHaveRun, providerCode });
         if (error.code !== reply.code || typeof reply.mayHaveRun !== "boolean") throw failure(code, stderr);
         throw error;
       }

@@ -44,3 +44,5 @@ The expiry guard retries when it cannot read the supervisor journal. A leased or
 A machine whose stop is unconfirmed stays listed until teardown completes, and you can stop it again or let the host finish it.
 
 Workspace apply checks each tracked file immediately before replacing or deleting it, so pause host-side edits during apply to avoid a save landing between the check and the filesystem change.
+
+Workspace apply, archive rollback and stop refuse changed or unverifiable directory identities and leave the affected files in place.

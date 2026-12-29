@@ -1,9 +1,10 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isOperationId } from './protocol.mts';
+import { checkDirectory, directoryChanged, pinDirectory, sameDirectory } from './directory.mts';
 import {
   describeWorkspaceFile, manifestDigest, prepareWorkspaceApply, RunFnError,
   type WorkspaceApplyOptions, type WorkspaceEntry, type WorkspaceStatus,
@@ -39,6 +40,9 @@ interface Layout {
   stage: string;
   uid: number;
   device: number;
+  check: () => void;
+  dirs: Map<string, Stats>;
+  openStage: () => Promise<void>;
 }
 
 interface SourcePath {
@@ -71,23 +75,40 @@ function checkNode(layout: Layout, stat: Stats, kind: 'directory' | 'file'): voi
   }
 }
 
-async function openLayout(allocationDir: string): Promise<Layout> {
+async function withLayout<T>(allocationDir: string, run: (layout: Layout) => Promise<T>,
+  allocationInfo?: Stats, checkParent = () => {},
+): Promise<T> {
   if (!isAbsolute(allocationDir)) throw new RunFnError('PATH_OUTSIDE');
-  const root = await lstat(allocationDir);
-  const src = join(allocationDir, 'src');
-  const run = join(allocationDir, 'run');
-  const layout = {
-    src, run, journal: join(run, 'workspace.json'), stage: join(run, 'transfer'),
-    uid: root.uid, device: root.dev,
+  const root = allocationInfo ?? await lstat(allocationDir);
+  const pinned: { path: string; info: Stats; handle: FileHandle }[] = [];
+  const track = async (path: string, info: Stats) => {
+    const dir = await pinDirectory(path, info, readFlags);
+    pinned.push({ path, info, handle: dir.handle });
+    return dir.path;
   };
-  checkNode(layout, root, 'directory');
-  checkNode(layout, await lstat(src), 'directory');
-  checkNode(layout, await lstat(run), 'directory');
-  return layout;
+  try {
+    const allocation = await track(allocationDir, root);
+    const src = join(allocation, 'src');
+    const runtime = join(allocation, 'run');
+    const [sourceInfo, runtimeInfo] = await Promise.all([lstat(src), lstat(runtime)]);
+    const work = await track(runtime, runtimeInfo);
+    const check = () => { checkParent(); for (const { path, info } of pinned) checkDirectory(path, info); };
+    const layout: Layout = { src: await track(src, sourceInfo), run: work, journal: join(work, 'workspace.json'),
+      stage: join(work, 'transfer'), uid: root.uid, device: root.dev, check, dirs: new Map(), async openStage() {
+        check();
+        if (!await statIfPresent(layout.stage)) await mkdir(layout.stage, { mode: 0o700 });
+        const info = await lstat(layout.stage);
+        checkNode(layout, info, 'directory');
+        layout.stage = await track(layout.stage, info);
+      } };
+    for (const info of [root, sourceInfo, runtimeInfo]) checkNode(layout, info, 'directory');
+    check();
+    return await run(layout);
+  } finally { await Promise.allSettled(pinned.map(({ handle }) => handle.close())); }
 }
 
 async function syncDirectory(path: string): Promise<void> {
-  const directory = await open(path, readFlags | constants.O_DIRECTORY);
+  const directory = await open(`${path}/.`, readFlags | constants.O_DIRECTORY);
   try {
     await directory.sync();
   } finally {
@@ -162,37 +183,53 @@ function isOperation(value: Operation | undefined): value is Operation {
 }
 
 async function writeJournal(layout: Layout, state: Journal): Promise<void> {
+  layout.check();
   const temporary = join(layout.run, 'workspace.json.tmp');
   await removeTemporaryFile(layout, temporary);
   await writeTemporaryFile(temporary, JSON.stringify(state));
+  layout.check();
   await rename(temporary, layout.journal);
   await syncDirectory(layout.run);
 }
 
 // Paths are validated by the core before walking them. The allocation lock serializes host
 // mutations, and the caller vouches for the private allocation and its ancestors.
-async function sourcePath(
-  layout: Layout, path: string, syncParents?: Set<string>, beforeCreate?: () => void,
-): Promise<SourcePath | undefined> {
+async function withSource<T>(layout: Layout, path: string,
+  run: (target: SourcePath | undefined, check: () => void) => Promise<T>,
+  sync = false, beforeCreate?: () => void,
+): Promise<T> {
   const segments = path.split('/');
-  let parent = layout.src;
-  for (const segment of segments.slice(0, -1)) {
-    syncParents?.add(parent);
-    parent = join(parent, segment);
-    let stat = await statIfPresent(parent);
+  const walk = async (index: number, parent: string, check: () => void, key: string): Promise<T> => {
+    const target = join(parent, segments[index]);
+    let stat = await statIfPresent(target);
+    if (index === segments.length - 1) {
+      if (stat) checkNode(layout, stat, 'file');
+      check();
+      return run({ path: target, stat }, check);
+    }
+    const name = `${key}/${segments[index]}`;
+    const expected = layout.dirs.get(name);
+    if (expected && !sameDirectory(stat, expected)) throw directoryChanged();
     if (!stat) {
-      if (!beforeCreate) return undefined;
+      if (!beforeCreate) return run(undefined, check);
+      check();
       beforeCreate();
-      await mkdir(parent, { mode: 0o700 });
-      stat = await lstat(parent);
+      await mkdir(target, { mode: 0o700 });
+      stat = await lstat(target);
     }
     checkNode(layout, stat, 'directory');
-  }
-  syncParents?.add(parent);
-  const target = join(parent, segments.at(-1)!);
-  const stat = await statIfPresent(target);
-  if (stat) checkNode(layout, stat, 'file');
-  return { path: target, stat };
+    layout.dirs.set(name, stat);
+    const dir = await pinDirectory(target, stat, readFlags);
+    const verify = () => { check(); checkDirectory(target, stat); };
+    try {
+      const value = await walk(index + 1, dir.path, verify, String(stat.ino));
+      if (sync) { verify(); await dir.handle.sync(); }
+      return value;
+    } finally { await dir.handle.close(); }
+  };
+  const result = await walk(0, layout.src, layout.check, 'src');
+  if (sync) { layout.check(); await syncDirectory(layout.src); }
+  return result;
 }
 
 async function observedEntry(
@@ -214,8 +251,7 @@ function sameFile(left: WorkspaceEntry | undefined, right: WorkspaceEntry | unde
 async function verifyManifest(layout: Layout, entries: Iterable<WorkspaceEntry>, digest: string): Promise<void> {
   const actual: WorkspaceEntry[] = [];
   for (const entry of entries) {
-    const source = await sourcePath(layout, entry.path);
-    const file = await observedEntry(layout, entry.path, source, [entry.size]);
+    const file = await withSource(layout, entry.path, source => observedEntry(layout, entry.path, source, [entry.size]));
     if (!file) fail();
     actual.push(file);
   }
@@ -226,23 +262,26 @@ async function safeResult<T>(run: () => Promise<T>, mayHaveRun: () => boolean = 
   try {
     return await run();
   } catch (error) {
-    if (mayHaveRun()) throw new RunFnError(error instanceof RunFnError ? error.code : 'TRANSFER_FAILED', { mayHaveRun: true });
+    if (mayHaveRun()) {
+      const failure = error instanceof RunFnError ? error : new RunFnError('TRANSFER_FAILED');
+      throw Object.assign(new RunFnError(failure.code, { mayHaveRun: true, providerCode: failure.providerCode }),
+        { message: failure.message });
+    }
     if (error instanceof RunFnError) throw error;
     return fail();
   }
 }
 
 /** Read the committed digest and any pending transfer under the caller's allocation lock. */
-export function workspaceStatus(allocationDir: string, bootId: string): Promise<WorkspaceStatus> {
-  return safeResult(async () => {
+export function workspaceStatus(allocationDir: string, bootId: string, expected?: Stats, checkParent?: () => void): Promise<WorkspaceStatus> {
+  return safeResult(() => withLayout(allocationDir, async (layout) => {
     if (!isIdentity(bootId)) throw new RunFnError('INVALID_INPUT');
-    const layout = await openLayout(allocationDir);
     const state = await readJournal(layout);
     if (state.pending) return { digest: state.digest, bootId, pendingOperationId: state.pending.id };
     await verifyManifest(layout, state.entries, state.digest);
     if (state.sequence > 0) await syncDirectory(layout.run);
     return { digest: state.digest, bootId };
-  });
+  }, expected, checkParent));
 }
 
 /**
@@ -251,10 +290,11 @@ export function workspaceStatus(allocationDir: string, bootId: string): Promise<
  */
 export function applyWorkspace(
   allocationDir: string, bootId: string, input: WorkspaceApplyOptions,
+  expected?: Stats, checkParent?: () => void,
 ): Promise<WorkspaceStatus> {
   let uncertain = false;
   const beforeMutation = () => { uncertain = true; };
-  return safeResult(async () => {
+  return safeResult(() => withLayout(allocationDir, async (layout) => {
     const request = prepareWorkspaceApply(input);
     if (!isIdentity(bootId) || !isOperationId(request.operationId)) throw new RunFnError('INVALID_INPUT');
     const updates = request.updates.map((file) => ({ file, entry: describeWorkspaceFile(file) }));
@@ -265,7 +305,6 @@ export function applyWorkspace(
         request.baseDigest, request.digest, manifestDigest(updates.map(({ entry }) => entry)), [...request.deletes].sort(),
       ])).digest('hex'),
     };
-    const layout = await openLayout(allocationDir);
     const state = await readJournal(layout);
     const receipt = state.receipts.find(({ id }) => id === operation.id);
     if (receipt && receipt.inputDigest !== operation.inputDigest) throw new RunFnError('INVALID_INPUT');
@@ -297,8 +336,7 @@ export function applyWorkspace(
       for (const path of new Set([...base.keys(), ...intended.keys()])) {
         const old = base.get(path);
         const next = intended.get(path);
-        const source = await sourcePath(layout, path);
-        const actual = await observedEntry(layout, path, source, [old?.size, next?.size]);
+        const actual = await withSource(layout, path, source => observedEntry(layout, path, source, [old?.size, next?.size]));
         if (!sameFile(actual, old) && !(pending.started && sameFile(actual, next))) fail();
         current.set(path, actual);
       }
@@ -307,13 +345,11 @@ export function applyWorkspace(
     await inspectCurrent();
     if (!state.pending) await writeJournal(layout, { ...state, pending });
 
-    let stage: Stats | undefined;
     if (updates.length > 0) {
-      if (!await statIfPresent(layout.stage)) await mkdir(layout.stage, { mode: 0o700 });
-      stage = await lstat(layout.stage);
-      checkNode(layout, stage, 'directory');
+      await layout.openStage();
       for (const [index, { file, entry }] of updates.entries()) {
         if (request.signal?.aborted) throw new RunFnError('ABORTED');
+        layout.check();
         const path = join(layout.stage, String(index));
         await removeTemporaryFile(layout, path);
         await writeTemporaryFile(path, file.bytes, file.executable);
@@ -332,10 +368,11 @@ export function applyWorkspace(
     const current = await inspectCurrent().catch(async (error: unknown) => {
       if (!state.pending) {
         try {
-          if (stage) {
-            const present = await lstat(layout.stage);
-            if (present.dev !== stage.dev || present.ino !== stage.ino) fail();
-            for (const index of updates.keys()) await removeTemporaryFile(layout, join(layout.stage, String(index)));
+          if (updates.length) {
+            for (const index of updates.keys()) {
+              layout.check();
+              await removeTemporaryFile(layout, join(layout.stage, String(index)));
+            }
             await syncDirectory(layout.stage);
           }
         } finally {
@@ -354,34 +391,32 @@ export function applyWorkspace(
         now.ctimeMs !== before.ctimeMs || now.mtimeMs !== before.mtimeMs ||
         now.size !== before.size || now.mode !== before.mode : now !== undefined) fail();
     };
-    const syncParents = new Set<string>();
     for (const [index, { entry }] of updates.entries()) {
       if (request.signal?.aborted) throw new RunFnError('ABORTED');
-      const target = (await sourcePath(layout, entry.path, syncParents, beforeMutation))!;
       const staged = join(layout.stage, String(index));
-      await recheck(entry.path, target);
-      if (sameFile(current.get(entry.path), entry)) await unlink(staged);
-      else {
-        beforeMutation();
-        await rename(staged, target.path);
-      }
+      await withSource(layout, entry.path, async (target, check) => {
+        await recheck(entry.path, target);
+        check();
+        if (sameFile(current.get(entry.path), entry)) await unlink(staged);
+        else {
+          beforeMutation();
+          await rename(staged, target!.path);
+        }
+      }, true, beforeMutation);
     }
     for (const path of request.deletes) {
       if (request.signal?.aborted) throw new RunFnError('ABORTED');
-      const target = await sourcePath(layout, path, syncParents);
-      await recheck(path, target);
-      if (target?.stat) {
-        beforeMutation();
-        await unlink(target.path);
-      }
+      await withSource(layout, path, async (target, check) => {
+        await recheck(path, target);
+        check();
+        if (target?.stat) { beforeMutation(); await unlink(target.path); }
+      }, true);
     }
 
     await verifyManifest(layout, intended.values(), request.digest);
     for (const path of request.deletes) {
-      if ((await sourcePath(layout, path))?.stat) fail();
+      await withSource(layout, path, async (target) => { if (target?.stat) fail(); });
     }
-    // A replay must flush parents even when the previous process already replaced a path.
-    for (const directory of [...syncParents].reverse()) await syncDirectory(directory);
     if (updates.length > 0) await syncDirectory(layout.stage);
     if (request.signal?.aborted) throw new RunFnError('ABORTED');
     const status = { digest: request.digest, bootId };
@@ -391,5 +426,5 @@ export function applyWorkspace(
       receipts: [...state.receipts, { ...operation, sequence, status }],
     });
     return status;
-  }, () => uncertain);
+  }, expected, checkParent), () => uncertain);
 }

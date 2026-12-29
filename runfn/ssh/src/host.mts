@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants, lstatSync } from "node:fs";
+import { constants, lstatSync, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { RunFnError, validateWorkspacePath } from "@runfn/core";
 import { createPeerValidator } from "./linux-peer.mts";
-import { linuxPathOnly, transferFile, type FileOperation } from "./file-transfer.mts";
+import { transferFile, type FileOperation } from "./file-transfer.mts";
+import { checkDirectory, directoryChanged, pinDirectory, sameDirectory } from "./directory.mts";
 import { isOperationId, mutatingRequests, workspaceApplyWireLimit } from "./protocol.mts";
 import {
   maxServicePlanBytes, parseService, serviceDigest, serviceDirectory, serviceOperation, superviseAllocation,
@@ -43,6 +44,7 @@ interface Allocation {
   state: "creating" | "active" | "stopping" | "stopped";
   keepFiles?: true;
   unitStopped?: true;
+  cleanupRefused?: true;
 }
 
 type Deadline = Pick<Allocation, "expiresAt" | "leaseExpiresAt">;
@@ -141,6 +143,15 @@ async function directory(path: string, privateOnly = true) {
     (privateOnly && (info.mode & 0o077) !== 0) || await realpath(path) !== path) {
     throw new RunFnError("PATH_OUTSIDE");
   }
+  return info;
+}
+
+async function underRoot<T>(id: string, run: (path: string, check: () => void) => Promise<T>): Promise<T> {
+  const info = await directory(root);
+  const parent = await pinDirectory(root, info);
+  const check = () => checkDirectory(root, info);
+  try { return await run(join(parent.path, id), check); }
+  finally { await parent.handle.close(); }
 }
 
 async function probe() {
@@ -249,28 +260,28 @@ async function markStopping(state: Allocation, keepFiles: boolean) {
   await writeJson(recordPath(state.id), state);
 }
 
-async function removeDirectory(path: string, parents: { path: string; dev: number; ino: number }[] = []) {
-  const handle = await open(path, linuxPathOnly | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR" && error.code !== "ELOOP") throw error;
-    });
-  if (!handle) return rm(path, { force: true });
+async function removeDirectory(path: string, parents: { path: string; info: Stats }[] = [], checkRoot = () => {}) {
+  const expected = lstatSync(path, { throwIfNoEntry: false });
+  if (!expected) return;
+  if (!expected.isDirectory()) throw directoryChanged("STOP_FAILED");
+  const { handle, path: directory } = await pinDirectory(path, expected);
   const depth = parents.length;
   try {
-    const { mode, dev, ino } = await handle.stat();
+    const { mode } = expected;
     // The open directory follows a rename, so files moved out of the allocation must be left alone.
-    parents.push({ path, dev, ino });
+    parents.push({ path, info: expected });
     const inPlace = () => parents.every((folder) => {
+      if (folder === parents[0]) checkRoot();
       const now = lstatSync(folder.path, { throwIfNoEntry: false });
-      return now?.dev === folder.dev && now.ino === folder.ino;
+      if (now && !sameDirectory(now, folder.info)) throw directoryChanged("STOP_FAILED");
+      return now !== undefined;
     });
     if (!inPlace()) return;
-    const directory = `/proc/self/fd/${handle.fd}`;
     if ((mode & 0o700) !== 0o700) await chmod(directory, (mode & 0o7777) | 0o700);
     for (const child of await readdir(directory, { withFileTypes: true })) {
       const entry = join(directory, child.name);
       if (!inPlace()) return;
-      if (child.isDirectory()) await removeDirectory(entry, parents);
+      if (child.isDirectory()) await removeDirectory(entry, parents, checkRoot);
       else await rm(entry, { force: true });
     }
     if (inPlace()) await rmdir(path);
@@ -309,6 +320,7 @@ async function stop(id: string, keepFiles = false) {
     return removeExpiry(id);
   }
   if (state.id !== id) throw new RunFnError("STOP_FAILED");
+  if (state.cleanupRefused) throw directoryChanged("STOP_FAILED");
   const retained = async () => {
     if (!state.keepFiles) return;
     const folder = allocationDir(id);
@@ -319,7 +331,10 @@ async function stop(id: string, keepFiles = false) {
     if (!info.isDirectory() || await realpath(folder) !== folder) throw new RunFnError("STOP_FAILED");
     return folder;
   };
-  if (state.state === "stopped") return retained();
+  if (state.state === "stopped") {
+    await removeExpiry(id);
+    return retained();
+  }
   await markStopping(state, keepFiles);
   if (!state.unitStopped) {
     await confirmSupervisorStopped(id);
@@ -332,17 +347,25 @@ async function stop(id: string, keepFiles = false) {
   const kept = await retained();
   const cleanup = state.keepFiles ? kept && join(kept, "run") : allocationDir(id);
   if (cleanup) {
-    const remove = () => rm(cleanup, { recursive: true, force: true });
-    await remove().catch(async (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EACCES" && error.code !== "ENAMETOOLONG") throw error;
-      await removeDirectory(cleanup);
+    await underRoot(id, async (path, check) => {
+      if (!state.keepFiles) return removeDirectory(path, [], check);
+      const allocation = await pinDirectory(path, await lstat(path));
+      try {
+        await removeDirectory(join(allocation.path, "run"), [{ path, info: await allocation.handle.stat() }], check);
+      } finally { await allocation.handle.close(); }
+    }).catch(async (error: unknown) => {
+      if (error instanceof RunFnError && error.providerCode === "DIRECTORY_CHANGED") {
+        await writeJson(recordPath(id), { ...state, cleanupRefused: true });
+        throw directoryChanged("STOP_FAILED");
+      }
+      throw error;
     });
     if (await lstat(cleanup).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     })) throw new RunFnError("STOP_FAILED");
   }
-  await removeExpiry(id);
   await writeJson(recordPath(id), { ...state, state: "stopped" });
+  await removeExpiry(id);
   return kept;
 }
 
@@ -651,13 +674,16 @@ async function action(name: string, input: Json) {
   }
   const id = validId(input.id);
   if (name === "expire") return expire(id);
+  const workspace = name === "workspaceStatus" || name === "workspaceApply";
+  const allocationInfo = workspace ? await lstat(allocationDir(id)).catch(() => undefined) : undefined;
   const state = await live(id, name === "get" ? "discovery" :
     name === "renew" || name === "extend" ? "deadlineChange" : "active");
   if (name === "get") return info(state);
+  if (workspace && !allocationInfo) throw directoryChanged();
   if (name === "extend" || name === "renew") return changeDeadline(state, input, name === "renew");
   if (name === "status") return serviceStatus(id);
   if (name === "logs") return await readJson<Json>(runtime(id, "logs.json")) ?? { records: [] };
-  if (name === "workspaceStatus") return workspaceStatus(allocationDir(id), await bootId());
+  if (name === "workspaceStatus") return underRoot(id, async (path, check) => workspaceStatus(path, await bootId(), allocationInfo, check));
   if (name === "workspaceApply") {
     const options = record(input.options);
     if (typeof options.operationId !== "string" || typeof options.baseDigest !== "string" ||
@@ -665,7 +691,7 @@ async function action(name: string, input: Json) {
       !options.deletes.every((path) => typeof path === "string") || !Array.isArray(options.updates)) {
       throw new RunFnError("INVALID_INPUT");
     }
-    return applyWorkspace(allocationDir(id), await bootId(), {
+    const request = {
       operationId: options.operationId, baseDigest: options.baseDigest, digest: options.digest, deletes: options.deletes,
       updates: options.updates.map((value) => {
         const update = record(value);
@@ -674,7 +700,8 @@ async function action(name: string, input: Json) {
         }
         return { path: update.path, executable: update.executable, bytes: Buffer.from(update.bytes, "base64") };
       }),
-    });
+    };
+    return underRoot(id, async (path, check) => applyWorkspace(path, await bootId(), request, allocationInfo, check));
   }
   if (name === "apply") {
     const plan = record(input.options);
@@ -727,7 +754,9 @@ async function main() {
     await directory(root);
     await directory(records);
     await withAllocationLock(id, async () => {
+      const verified = await lstat(allocationDir(id)).catch(() => undefined);
       let state = await live(id);
+      if (!verified) throw directoryChanged();
       const limits = record(JSON.parse(serializedOptions ?? "{}"));
       if (limits.signal !== undefined) throw new RunFnError("INVALID_INPUT");
       const transfer = new AbortController();
@@ -740,7 +769,13 @@ async function main() {
         }
       })().catch(() => transfer.abort());
       try {
-        await transferFile(join(allocationDir(id), "src"), verb as FileOperation, path, { ...limits, signal: transfer.signal });
+        await underRoot(id, async (allocationPath, check) => {
+          const allocation = await pinDirectory(allocationPath, verified);
+          try {
+            check();
+            await transferFile(join(allocation.path, "src"), verb as FileOperation, path, { ...limits, signal: transfer.signal });
+          } finally { await allocation.handle.close(); }
+        });
       } finally {
         transfer.abort();
         await watch;
@@ -821,7 +856,8 @@ try {
     process.stderr.write("RUNFN_FILE_ERROR " + failure.code + "\n");
     process.exitCode = 1;
   } else {
-    process.stdout.write(JSON.stringify({ ok: false, code: failure.code, mayHaveRun: failure.mayHaveRun }) + "\n");
+    process.stdout.write(JSON.stringify({ ok: false, code: failure.code, mayHaveRun: failure.mayHaveRun,
+      ...(failure.providerCode === "DIRECTORY_CHANGED" && { providerCode: failure.providerCode }) }) + "\n");
     if (["supervise", "expire", "expireLocked"].includes(name)) process.exitCode = 1;
   }
 }

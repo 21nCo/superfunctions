@@ -100,6 +100,54 @@ test("SSH stop settles an absent create operation and rejects a delayed create",
   assert.deepEqual(await readdir(join(fixture, ".runfn")), [".lock", "records"]);
 });
 
+test("SSH stop persists the terminal record before removing its timer", { skip: process.platform !== "linux" }, async (t) => {
+  const { fixture, request, activeAllocation, fakeSystemctl, units } = await hostFixture(t);
+  const { id } = await activeAllocation("test-stop-guard", { unitStopped: true });
+  const record = join(fixture, ".runfn", "records", id + ".json");
+  const timer = `runfn-expire-${id}.timer`;
+  await fakeSystemctl(`if [ "$2" = stop ] && [ "$3" = "${timer}" ]; then
+    grep -q '"state":"stopped"' "$HOME/.runfn/records/${id}.json" || exit 1
+    if [ ! -f "$HOME/test-guard-interrupted" ]; then touch "$HOME/test-guard-interrupted"; exit 1; fi
+  fi`);
+  await writeFile(join(units, timer), "test timer");
+  assert.equal((await request("stop", { id }, ["locked"])).ok, false);
+  assert.equal(JSON.parse(await readFile(record, "utf8")).state, "stopped");
+  assert.deepEqual(await request("stop", { id }, ["locked"]), { ok: true });
+  await assert.rejects(stat(join(units, timer)), { code: "ENOENT" });
+});
+
+test("SSH checks allocation and cleanup identities against the opened directories", { skip: process.platform !== "linux" }, async (t) => {
+  for (const action of ["read", "stop"]) await t.test(action, async (subtest) => {
+    const { request, start, activeAllocation, fakeSystemctl } = await hostFixture(subtest);
+    await fakeSystemctl("exit 0");
+    const { id, source } = await activeAllocation("test-changed-directory", { unitStopped: true });
+    await writeFile(join(source, "test-file"), "ordinary file");
+    const hook = `
+      import fs from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
+      const open = fs.open;
+      fs.open = async (path, ...args) => {
+        const handle = await open(path, ...args);
+        if (String(path).endsWith(${JSON.stringify('/' + id)})) {
+          const stat = handle.stat.bind(handle);
+          handle.stat = async () => { const value = await stat(); value.ino++; return value; };
+        }
+        return handle;
+      };
+      syncBuiltinESMExports();`;
+    const env = { NODE_OPTIONS: "--import data:text/javascript," + encodeURIComponent(hook) };
+    if (action === "stop") assert.equal((await request("stop", { id }, ["locked"], env)).ok, false);
+    else {
+      const child = start("transfer", [id, "read", "test-file"], env);
+      child.stdin.end();
+      const [bytes, [code]] = await Promise.all([buffer(child.stdout), once(child, "close")]);
+      assert.equal(code, 1);
+      assert.equal(bytes.length, 0);
+    }
+    assert.equal(await readFile(join(source, "test-file"), "utf8"), "ordinary file");
+  });
+});
+
 test("SSH confirms a collected command has ended and keeps the allocation", { skip: process.platform !== "linux" }, async (t) => {
   const { activeAllocation, fixture, request } = await hostFixture(t);
   const { id, run, source } = await activeAllocation("test-command-finished");

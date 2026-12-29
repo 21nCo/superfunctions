@@ -1,9 +1,11 @@
 import { Buffer } from "node:buffer";
+import fs from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { basename, join } from "node:path";
 import { pack, type Header } from "tar-stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { packFolder, unpackFolder, type CopyOptions } from "../archive.js";
 import { runfn, RunFnError } from "../index.js";
 import { createInMemoryAdapter } from "../testing.js";
@@ -57,6 +59,27 @@ describe("folder archives", () => {
 
   afterEach(async () => {
     await rm(scratch, { recursive: true, force: true });
+  });
+
+  it("leaves staging in place when rollback cannot confirm its identity", async () => {
+    const lstat = fs.lstatSync;
+    let checked = false;
+    const hook = vi.spyOn(fs, "lstatSync").mockImplementation(((path: string, options?: fs.StatOptions) => {
+      const result = lstat(path, options);
+      if (result && typeof path === "string" && basename(path).startsWith(".runfn-archive-")) {
+        if (checked) result.ino = Number(result.ino) + 1;
+        checked = true;
+      }
+      return result;
+    }) as typeof fs.lstatSync);
+    syncBuiltinESMExports();
+    try {
+      await expect(unpackFolder(download(Buffer.from("not an archive")), target)).rejects.toThrow(/left in place/i);
+      expect((await readdir(scratch)).some(name => name.startsWith(".runfn-archive-"))).toBe(true);
+    } finally {
+      hook.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   async function expectNoTarget(): Promise<void> {

@@ -155,7 +155,7 @@ test('preserves a host edit saved after inspecting a pending workspace change', 
     const open = fs.open;
     const hook = replaceDuringRead ? subtest.mock.method(fs, 'open', async (path, ...args) => {
       const handle = await open(path, ...args);
-      if (path === target && ++checks === 3) {
+      if (path.endsWith('/a') && ++checks === 3) {
         const readFile = handle.readFile.bind(handle);
         handle.readFile = async (...options) => {
           const replacement = join(src, 'editor-save');
@@ -166,7 +166,7 @@ test('preserves a host edit saved after inspecting a pending workspace change', 
       }
       return handle;
     }) : subtest.mock.method(fs, 'lstat', async (path, ...args) => {
-      if (path === target && ++checks === 3) await writeFile(target, 'own a');
+      if (path.endsWith('/a') && ++checks === 3) await writeFile(target, 'own a');
       return lstatOriginal(path, ...args);
     });
     syncBuiltinESMExports();
@@ -232,6 +232,27 @@ test('discards staging slots and rolls back the journal on a fresh preflight ref
   assert.deepEqual(await status(), { digest: digest(...base), bootId: boot });
   await apply(copy('smaller', base, [file('a', 'new a')]));
   assert.deepEqual(await readdir(stage), []);
+});
+
+test('refuses to apply through a workspace parent whose identity changes', async (t) => {
+  const { src, apply, read } = await fixture(t);
+  const base = [file('dir/a', 'old a')];
+  await apply(copy('initial', [], base));
+  const original = fs.lstat;
+  let inspected = 0;
+  const hook = t.mock.method(fs, 'lstat', async (path, ...options) => {
+    const stat = await original(path, ...options);
+    if (path.endsWith('/dir') && ++inspected > 1) stat.ino++;
+    return stat;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(apply(copy('edit', base, [file('dir/a', 'new a')])), { code: 'PATH_OUTSIDE' });
+    assert.equal(await read('dir/a'), 'old a');
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('refuses unsafe or unexpected source nodes before replacing any file', async (t) => {
