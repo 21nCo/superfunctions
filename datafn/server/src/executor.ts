@@ -30,7 +30,9 @@ export interface DatafnExecutor<TContext = unknown> {
   mutate<TResult = unknown>(payload: unknown, context?: TContext): Promise<TResult>;
   transact<TResult = unknown>(payload: unknown, context?: TContext): Promise<TResult>;
   search(
-    payload: CrossResourceSearchParams,
+    payload: CrossResourceSearchParams & {
+      metadata?: { includeTrashed?: boolean; includeArchived?: boolean; includeAncestorInactive?: boolean };
+    },
     context?: TContext,
   ): Promise<SearchResult>;
 }
