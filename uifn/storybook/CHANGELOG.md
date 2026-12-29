@@ -2,6 +2,7 @@
 
 ## 0.0.50
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - Update exact UIfn dependency pins for this release.
 
 ## 0.0.49

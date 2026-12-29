@@ -2,6 +2,7 @@
 
 ## 0.0.48
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - Badge accepts the `warning` and `info` variants.
 - Update exact UIfn dependency pins for this release.
 

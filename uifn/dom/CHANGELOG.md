@@ -2,6 +2,7 @@
 
 ## 0.0.48
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - A placed popup has `data-reference-hidden` and `data-escaped` only while they are true, without a value, like the other state attributes. They used to be `"true"` or `"false"` all the time: select `[data-escaped]` instead of `[data-escaped="true"]`.
 - Portals can read their default container from an environment of their own: `createUIFnPortal` takes `environment`, the overlay, popup and menu bindings take `portalEnvironment`, and `resolveUIFnPortalTarget` takes it as a third argument. The adapter bindings pass the `container` of a Positioner or Content part to the portal. An input-only popup stays in place unless it has a container. An environment that sets no default container leaves the scope's in force, and one that sets neither `mode` nor `warn` leaves the warnings to the scope. Adapter bindings that portal a popup say so in `popup`, for an adapter whose framework has to own that portal.
 - In development, a shadow root that holds styled popups without the UIfn stylesheet is reported once to the environment's `warn` as `UIFN_PORTAL_STYLESHEET_MISSING`. Headless parts, normal elements and a stylesheet that is still loading are not reported.

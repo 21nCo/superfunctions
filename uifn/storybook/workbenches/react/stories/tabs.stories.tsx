@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/Tabs",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"tabs","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"137561dfae563c1ae14781b79c84ab7872c7298448965f14c93e5bb08640a251","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"tabs","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"d76a2209dd815f04da9c78100e5ff811c8c474a25d3a207ea8eae8b86b4f4dcb","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

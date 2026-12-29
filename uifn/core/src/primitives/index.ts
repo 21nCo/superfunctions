@@ -321,8 +321,8 @@ export {
   type UIFnOverlayBaseState,
   type UIFnOverlayBaseActions,
 } from './overlay';
+export { createUIFnSelectionPrimitiveController } from './selection-typeahead';
 export {
-  createUIFnSelectionPrimitiveController,
   normalizeUIFnSelectionItems,
   type UIFnSelectionKey,
   type UIFnSelectionValue,

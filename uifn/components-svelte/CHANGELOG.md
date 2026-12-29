@@ -2,6 +2,7 @@
 
 ## 0.0.49
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.
 - Input and Textarea: typed text stays when another prop changes, a value the app takes away empties the field, and a form reset goes back to the `defaultValue`; see `@uifn/svelte` 0.0.46.
 - Add composed `Switch` and `SegmentGroup`: one tag each, with bindable `checked` and `value`, accessible names, keyboard use and form support.

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitBinary } from "./git-binary.mjs";
+
+export { gitBinary };
 
 // Root lock is the workspace install source of truth (.gitignore:
 // `**/package-lock.json` + `!/package-lock.json`). The ApiFn reusable workflow
@@ -15,19 +16,6 @@ export const ALLOWED_PACKAGE_LOCKFILES = [
   "botfn/bot-discord/package-lock.json",
   "searchfn/client/package-lock.json",
 ];
-
-const GIT_BINARIES = ["/usr/bin/git", "/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"];
-
-export function gitBinary() {
-  const candidates = [process.env.GIT_BINARY, ...GIT_BINARIES].filter(
-    (candidate) => typeof candidate === "string" && path.isAbsolute(candidate)
-  );
-  const binary = candidates.find((candidate) => existsSync(candidate));
-  if (!binary) {
-    throw new Error("git not found: set GIT_BINARY to an absolute path or install git in a standard directory");
-  }
-  return binary;
-}
 
 export function trackedPackageLockfiles(cwd = process.cwd()) {
   return execFileSync(gitBinary(), ["ls-files", "-z", "--", "package-lock.json", "**/package-lock.json"], {

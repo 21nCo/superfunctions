@@ -2,6 +2,7 @@
 
 ## 0.0.49
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.
 - Regenerate the catalog for this release.
 

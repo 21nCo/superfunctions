@@ -2,6 +2,7 @@
 
 ## 0.0.48
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
 - A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
