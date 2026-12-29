@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants, lstatSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
@@ -11,7 +11,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { RunFnError, validateWorkspacePath } from "@runfn/core";
 import { createPeerValidator } from "./linux-peer.mts";
 import { transferFile, type FileOperation } from "./file-transfer.mts";
-import { checkDirectory, directoryChanged, pinDirectory, sameDirectory } from "./directory.mts";
+import { checkDirectory, directoryChanged, linuxPathOnly, pinDirectory, sameDirectory } from "./directory.mts";
 import { isOperationId, mutatingRequests, workspaceApplyWireLimit } from "./protocol.mts";
 import {
   maxServicePlanBytes, parseService, serviceDigest, serviceDirectory, serviceOperation, superviseAllocation,
@@ -261,8 +261,7 @@ async function markStopping(state: Allocation, keepFiles: boolean) {
   await writeJson(recordPath(state.id), state);
 }
 
-async function removeDirectory(path: string | Buffer, parents: { path: string | Buffer; info: Stats }[] = [], checkRoot = () => {}) {
-  const expected = lstatSync(path, { throwIfNoEntry: false });
+async function confirmCleanupDirectory(path: string | Buffer, expected = lstatSync(path, { throwIfNoEntry: false })) {
   if (!expected) return;
   if (!expected.isDirectory()) throw directoryChanged("STOP_FAILED");
   const pinned = await pinDirectory(path, expected).catch((error: unknown) => {
@@ -270,36 +269,47 @@ async function removeDirectory(path: string | Buffer, parents: { path: string | 
       !lstatSync(path, { throwIfNoEntry: false })) return;
     throw error;
   });
-  if (!pinned) return;
-  const { handle, path: directory } = pinned;
+  return pinned?.handle.close().then(() => expected);
+}
+
+async function removeDirectory(path: string | Buffer, parents: { path: string | Buffer; info: Stats }[], checkRoot: () => void, known?: Stats) {
+  const expected = known ?? await confirmCleanupDirectory(path);
+  if (!expected) return;
   const depth = parents.length;
   try {
     const { mode } = expected;
     // The open directory follows a rename, so files moved out of the allocation must be left alone.
     parents.push({ path, info: expected });
-    const inPlace = () => parents.every((folder) => {
-      if (folder === parents[0]) checkRoot();
-      const now = lstatSync(folder.path, { throwIfNoEntry: false });
-      if (now && !sameDirectory(now, folder.info)) throw directoryChanged("STOP_FAILED");
-      return now !== undefined;
-    });
-    if (!inPlace()) return;
-    if ((mode & 0o700) !== 0o700) await chmod(directory, (mode & 0o7777) | 0o700);
-    const prefix = Buffer.concat([Buffer.from(directory), Buffer.from("/")]);
-    for (const child of await readdir(directory, { encoding: "buffer" })) {
-      const entry = Buffer.concat([prefix, child]);
-      if (!inPlace()) return;
-      if (lstatSync(entry, { throwIfNoEntry: false })?.isDirectory()) await removeDirectory(entry, parents, checkRoot);
-      else await unlink(entry).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
+    const inPlace = async <T>(visit: (entry: string | Buffer, directory: string) => Promise<T>) => {
+      const handles: number[] = [];
+      try {
+        checkRoot();
+        for (const folder of parents) {
+          const entry = Buffer.isBuffer(folder.path) ? Buffer.concat([Buffer.from(`/proc/self/fd/${handles[0]}/`), folder.path]) : folder.path;
+          const fd = openSync(entry, linuxPathOnly | constants.O_NOFOLLOW);
+          handles.push(fd);
+          if (!sameDirectory(fstatSync(fd), folder.info) || !sameDirectory(lstatSync(entry), folder.info)) throw directoryChanged("STOP_FAILED");
+          if (folder === parents[depth]) return await visit(entry, `/proc/self/fd/${fd}`);
+          if (handles.length === 2) closeSync(handles.shift()!);
+        }
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      finally { handles.forEach(closeSync); }
+    };
+    for (const child of await inPlace(async (_path, directory) => {
+      if ((mode & 0o700) !== 0o700) await chmod(directory, (mode & 0o7777) | 0o700);
+      return readdir(directory, { encoding: "buffer" });
+    }) ?? []) {
+      const info = await inPlace(async (_path, directory) => {
+        const entry = Buffer.concat([Buffer.from(directory + "/"), child]);
+        const info = lstatSync(entry, { throwIfNoEntry: false });
+        if (info?.isDirectory()) return confirmCleanupDirectory(entry, info);
+        await unlink(entry);
       });
+      if (info) await removeDirectory(child, parents, checkRoot, info);
     }
-    if (inPlace()) await rmdir(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
+    await inPlace((entry) => rmdir(entry));
   } finally {
     parents.length = depth;
-    await handle.close();
   }
 }
 
