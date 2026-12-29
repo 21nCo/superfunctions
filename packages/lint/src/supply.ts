@@ -239,12 +239,21 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     Object.values(adoption).some(({ sources }) => sources.includes('libraries')));
   const missingLibraries = new Map<string, Set<string>>();
   if (libraryScopes.length) {
-    const owners = await Promise.all(scopes.map(async ({ cwd, dependencies }) => ({
-      directory: await realpath(cwd).catch(() => undefined), dependencies,
-    })));
-    owners.sort((a, b) => (b.directory?.length ?? 0) - (a.directory?.length ?? 0));
+    const directories = await Promise.all(scopes.map(async ({ cwd, dependencies }) => {
+      const directory = await realpath(cwd).catch(() => undefined);
+      if (!directory || !contains(physicalRoot, directory)) return undefined;
+      if (dependencies.length === 0) {
+        // Nested configuration directories do not necessarily declare a package.
+        const manifests = await Promise.all(['package.json', 'package.json5', 'package.yaml']
+          .map(name => readProjectSourceFile(join(directory, name), physicalRoot)));
+        if (manifests.every(manifest => manifest === undefined)) return undefined;
+      }
+      return { directory, dependencies };
+    }));
+    const owners = directories.filter(owner => owner !== undefined)
+      .sort((a, b) => b.directory.length - a.directory.length);
     const dependenciesAt = (directory: string) =>
-      owners.find(owner => owner.directory && contains(owner.directory, directory))?.dependencies;
+      owners.find(owner => contains(owner.directory, directory))?.dependencies;
     for (const { cwd, config, dependencies } of libraryScopes) {
       const initializers: { fn: string; packageName: string; directory: string }[] = [];
       await inferAdoption({ cwd, config, dependencies, physicalRoot, dependenciesAt,

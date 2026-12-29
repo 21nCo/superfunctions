@@ -282,6 +282,19 @@ it.each([
   expect(await missing()).toEqual([]);
 });
 
+it('resolves an initializer alias through a nested config with no package manifest', async () => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'superfunctions.config.json': { libraries: ['apps/web/server/index.ts'] },
+    'apps/web/package.json': { dependencies: { 'auth-alias': 'npm:authfn@*' } },
+    'apps/web/server/superfunctions.config.json': {},
+    'apps/web/server/index.ts': "import { authfn } from 'auth-alias'; authfn({});",
+  });
+  expect(await lint()).toContainEqual(expect.objectContaining({
+    rule: 'superfunctions/declared-not-installed', match: 'authfn', severity: 'error',
+  }));
+});
+
 it('walks installed dependency edges to find a nested copy behind a generic dependency', async () => {
   await write({
     'package.json': { dependencies: { '@mcpfn/core': '^0.0', 'test-wrapper': '^1.0.0' } },
