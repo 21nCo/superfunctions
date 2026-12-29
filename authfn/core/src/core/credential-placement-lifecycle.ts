@@ -681,7 +681,7 @@ function accountRemovalRetirements(operationState?: Map<symbol, unknown>): Accou
   return retirements;
 }
 
-/** Retires up to four entries at a time and snapshots the confirmed hashes at the end of the wait. */
+/** Retires up to four entries at a time, continuing after the caller's wait ends. */
 async function retireWithinWait(
   placement: AuthFnResolvedCredentialPlacement,
   credentials: AuthFnStoredCredential[],
@@ -700,15 +700,13 @@ async function retireWithinWait(
   }
   if (live.length === 0) return settled;
   const clock = clockFrom(now);
-  let open = true;
   const retire = async () => {
     const attempts: Promise<void>[] = [];
     for (const credential of live) {
       const hash = credential.credentialHash;
-      while (open && inFlight.size >= ACCOUNT_REMOVAL_RETIREMENT_LIMIT && !inFlight.has(hash) && !confirmed.has(hash)) {
+      while (inFlight.size >= ACCOUNT_REMOVAL_RETIREMENT_LIMIT && !inFlight.has(hash) && !confirmed.has(hash)) {
         await Promise.race(inFlight.values()); // NOSONAR S9382: wait for a slot shared with the other phase
       }
-      if (!open) break;
       if (confirmed.has(hash)) continue;
       let attempt = inFlight.get(hash);
       if (!attempt) {
@@ -724,8 +722,7 @@ async function retireWithinWait(
     await Promise.all(attempts);
   };
   await settleWithin(retire(), AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
-  open = false;
-  // Running attempts keep their slots and can still confirm for a later hook.
+  // Snapshot the confirmations for this caller while the queue continues draining.
   for (const { credentialHash } of live) {
     if (confirmed.has(credentialHash)) settled.add(credentialHash);
   }

@@ -121,11 +121,11 @@ describe('credential placement edges', () => {
     await expect(index.put(indexEntry(item))).rejects.toMatchObject({ code: 'AUTHFN_CONFLICT' });
   });
 
-  it('keeps at most four retirements in flight and counts the ones that finish on time', async () => {
+  it.each([3, 4])('keeps four retirement slots and drains the queue with %i slow entries', async (slowCount) => {
     vi.useFakeTimers();
     const { index } = cell();
     const items = Array.from({ length: 6 }, (_, i) => credential(`test-key-${i}`));
-    const stalled = items.slice(0, 3).map((item) => item.credentialHash);
+    const stalled = items.slice(0, slowCount).map((item) => item.credentialHash);
     await Promise.all(items.map((item) => index.put(indexEntry(item))));
     let release!: () => void;
     const hold = new Promise<void>((resolve) => { release = resolve; });
@@ -151,7 +151,15 @@ describe('credential placement edges', () => {
     try {
       const retirement = retireAuthFnDeletedUserCredentials(placement, items[0].userId, items, now());
       await vi.advanceTimersByTimeAsync(AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
-      expect(await retirement).toEqual(new Set(items.slice(3).map((item) => item.credentialHash)));
+      const confirmed = await retirement;
+      const onTime = new Set(slowCount === 4 ? [] : items.slice(slowCount).map((item) => item.credentialHash));
+      expect(confirmed).toEqual(onTime);
+      expect(peak).toBe(4);
+
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const item of items) expect(await index.resolve(item.credentialHash)).toBeNull();
+      expect(confirmed).toEqual(onTime);
       expect(peak).toBe(4);
     } finally {
       release();
