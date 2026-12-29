@@ -8,7 +8,7 @@ export async function loadConfig<TConfig = unknown>(configPath: string): Promise
   const ext = path.extname(resolved);
   if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
     const mod = await import(pathToFileUrl(resolved));
-    return (mod.default ?? mod)?.adapter ? (mod.default ?? mod) as TConfig : (mod.default ?? mod).config ?? (mod.default ?? mod);
+    return unwrapProjectConfig(mod.default ?? mod) as TConfig;
   }
   if (ext === '.json') {
     const raw = fs.readFileSync(resolved, 'utf8');
@@ -19,6 +19,12 @@ export async function loadConfig<TConfig = unknown>(configPath: string): Promise
     throw new Error('TypeScript config is not supported at runtime. Use superfunctions.config.js or JSON, or precompile your TS config.');
   }
   throw new Error(`Unsupported config extension: ${ext}`);
+}
+
+/** Recognize the config wrapper accepted by the schema commands. */
+export function unwrapProjectConfig(value: unknown): unknown {
+  const candidate = value as { adapter?: unknown; config?: unknown } | null | undefined;
+  return candidate?.adapter ? value : candidate?.config ?? value;
 }
 
 export function ensureConfigPath(p?: string) {
