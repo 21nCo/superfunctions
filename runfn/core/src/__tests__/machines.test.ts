@@ -18,6 +18,21 @@ function setup(adapter = createInMemoryAdapter()) {
 }
 
 describe("machine lifecycle", () => {
+  it("rejects detached upload bytes before dispatching to the provider", async () => {
+    const memory = createInMemoryAdapter();
+    const upload = vi.fn(async () => {});
+    const { machines } = setup({ ...memory, upload, capabilities: { ...memory.capabilities, upload: true } });
+    const machine = await machines.create(options);
+    const bytes = new Uint8Array(1);
+    structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+    try {
+      await expect(machine.files.write("test-file", bytes)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      expect(upload).not.toHaveBeenCalled();
+    } finally {
+      await machine.stop();
+    }
+  });
+
   it("drops a lease already lapsed on attach so the next verified lease can be used", async () => {
     const memory = createInMemoryAdapter();
     const info = await memory.create({ maxLifeMs: 15_000, leaseMs: 6_000, idempotencyKey: "test-reattach" });

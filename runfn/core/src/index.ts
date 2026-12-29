@@ -421,9 +421,15 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
           if (!adapter.capabilities.upload || !adapter.upload) throw new RunFnError("UNSUPPORTED");
           const destination = path(target);
           if (!(source instanceof Uint8Array) && !(source instanceof ReadableStream)) throw new RunFnError("INVALID_INPUT");
-          const stream = source instanceof Uint8Array ? new ReadableStream<Uint8Array>({
-            start(controller) { controller.enqueue(Uint8Array.from(source)); controller.close(); },
-          }) : source;
+          let stream: ReadableStream<Uint8Array>;
+          if (source instanceof Uint8Array) {
+            let bytes: Uint8Array;
+            try { bytes = new Uint8Array(source); }
+            catch { throw new RunFnError("INVALID_INPUT"); }
+            stream = new ReadableStream<Uint8Array>({
+              start(controller) { controller.enqueue(bytes); controller.close(); },
+            });
+          } else stream = source;
           await onLive(() => adapter.upload!(info.id, destination, stream));
         },
         async read(source: string) {
