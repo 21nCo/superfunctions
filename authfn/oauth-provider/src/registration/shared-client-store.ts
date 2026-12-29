@@ -9,6 +9,7 @@ import {
 
 const KEY_PREFIX = 'authfn:oauth-provider:registered-client:';
 
+/** Throw from a shared store's `find` when a record exists but cannot be decoded or validated. */
 export class InvalidRegisteredClientError extends Error {}
 
 /** Checks stored metadata independently of the receiving region's redirect policy. */

@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   authFnOAuthProviderPlugin,
   createKVOAuthRegisteredClientStore,
+  InvalidRegisteredClientError,
+  type OAuthClientRegistrationConfig,
   type OAuthConsentInput,
   type OAuthProviderClient,
   type OAuthRegisteredClientStore
@@ -17,6 +19,35 @@ const CLIENT_NAME = 'Example OAuth Client';
 const CLIENT_ID = `ocd_${'0'.repeat(24)}`;
 const RESOURCE = 'https://api.example.com/mcp';
 const SCOPE = 'example:read';
+const AUTHORIZE_URL = `${ORIGIN}/auth/oauth/authorize`;
+
+function exampleReceiver(region: Provider, registration: OAuthClientRegistrationConfig) {
+  const consents: OAuthConsentInput[] = [];
+  const server = authfn({ scopes: { example: ['read'] }, plugins: [authFnOAuthProviderPlugin()] }).createServer({
+    database: region.database,
+    pluginRuntime: {
+      oauthProvider: {
+        clients: [],
+        resources: [{ resource: RESOURCE, scopes: [SCOPE] }],
+        registration,
+        now: region.now,
+        loginRequired: () => new Response('sign in', { status: 401 }),
+        consent: (input) => {
+          consents.push(input);
+          return new Response('consent page');
+        }
+      }
+    }
+  });
+  return {
+    server,
+    consents,
+    authorize(client: OAuthProviderClient) {
+      const query = region.authorizeQuery({ resource: RESOURCE, scope: SCOPE }, client);
+      return server.router.handle(new Request(`${AUTHORIZE_URL}?${query}`, { headers: { cookie: region.cookie } }));
+    }
+  };
+}
 
 function clientKey(clientId: string): string {
   return `authfn:oauth-provider:registered-client:${clientId}`;
@@ -50,33 +81,15 @@ describe('shared dynamic client registration', () => {
     const localClients = await first.database.findMany({ model: 'oauth_provider_clients', namespace: 'authfn' });
     expect(localClients).toHaveLength(storage === 'shared' ? 0 : 1);
 
+    const { server, consents, authorize } = exampleReceiver(second, registration);
     if (storage === 'regional') {
-      await expectUnknown(await second.getAuthorize(second.authorizeQuery({}, client)));
+      await expectUnknown(await authorize(client));
       return;
     }
-    const consents: OAuthConsentInput[] = [];
-    const receiver = authfn({ scopes: { example: ['read'] }, plugins: [authFnOAuthProviderPlugin()] }).createServer({
-      database: second.database,
-      pluginRuntime: {
-        oauthProvider: {
-          clients: [],
-          resources: [{ resource: RESOURCE, scopes: [SCOPE] }],
-          registration,
-          now: second.now,
-          loginRequired: () => new Response('sign in', { status: 401 }),
-          consent: (input) => {
-            consents.push(input);
-            return new Response('consent page');
-          }
-        }
-      }
-    });
-    const authorizeUrl = `${ORIGIN}/auth/oauth/authorize`;
-    const query = second.authorizeQuery({ resource: RESOURCE, scope: SCOPE }, client);
-    const consent = await receiver.router.handle(new Request(`${authorizeUrl}?${query}`, { headers: { cookie: second.cookie } }));
+    const consent = await authorize(client);
     expect(consent.status).toBe(200);
     expect(consents[0].client).toEqual({ clientId: client.clientId, name: CLIENT_NAME, trusted: false });
-    const approved = await receiver.router.handle(new Request(authorizeUrl, {
+    const approved = await server.router.handle(new Request(AUTHORIZE_URL, {
       method: 'POST',
       headers: { cookie: second.cookie, 'content-type': 'application/json', 'x-authfn-csrf': second.session.csrfToken },
       body: JSON.stringify({ ...consents[0].params, decision: 'approve' })
@@ -85,7 +98,7 @@ describe('shared dynamic client registration', () => {
     const { data } = await approved.json() as { data: { redirectTo: string } };
     const code = new URL(data.redirectTo).searchParams.get('code');
     expect(code).toBeTruthy();
-    const exchanged = await receiver.router.handle(new Request(`${ORIGIN}/auth/oauth/token`, {
+    const exchanged = await server.router.handle(new Request(`${ORIGIN}/auth/oauth/token`, {
       method: 'POST',
       body: new URLSearchParams({
         grant_type: 'authorization_code',
@@ -104,22 +117,28 @@ describe('shared dynamic client registration', () => {
   it('falls back to the local database for a previously registered client', async () => {
     const region = await setupProvider({ registration: { dynamic: true } });
     const client = await register(region);
-    const withSharedStore = region.instance({ clientStore: createKVOAuthRegisteredClientStore(createMemoryAtomicKVStore()) });
-    const response = await withSharedStore(`/auth/oauth/authorize?${region.authorizeQuery({}, client)}`, {
-      headers: { cookie: region.cookie }
-    });
+    const clientStore = createKVOAuthRegisteredClientStore(createMemoryAtomicKVStore());
+    const receiver = exampleReceiver(region, { clientStore });
+    const response = await receiver.authorize(client);
     expect(response.status).toBe(200);
-    expect(region.consents[0].client.clientId).toBe(client.clientId);
+    expect(receiver.consents[0].client.clientId).toBe(client.clientId);
 
-    const withUnavailableStore = region.instance({
+    const withDamagedRecord = exampleReceiver(region, {
+      clientStore: {
+        ...clientStore,
+        async find() { throw new InvalidRegisteredClientError('test record could not be decoded'); }
+      }
+    });
+    await expectUnknown(await withDamagedRecord.authorize(client));
+    expect(withDamagedRecord.consents).toHaveLength(0);
+
+    const withUnavailableStore = exampleReceiver(region, {
       clientStore: createKVOAuthRegisteredClientStore({
         ...createMemoryAtomicKVStore(),
         async get() { throw new Error('test store unavailable'); }
       })
     });
-    const failed = await withUnavailableStore(`/auth/oauth/authorize?${region.authorizeQuery({}, client)}`, {
-      headers: { cookie: region.cookie }
-    });
+    const failed = await withUnavailableStore.authorize(client);
     expect(failed.status).toBe(503);
     expect(await failed.json()).toMatchObject({ error: 'temporarily_unavailable' });
   });
