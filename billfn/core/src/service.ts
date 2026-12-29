@@ -1514,6 +1514,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         billingAccountId: billingAccount.id,
         planKey: plan.planKey,
         priceId: price.priceId,
+        providerProductId: price.providerProductId,
         provider: price.provider,
         status: 'pending',
         metadata,
@@ -8724,13 +8725,17 @@ function checkoutReferenceMatchesSession(
   const sessionPrice = resolvePlan(deps.catalog, session.planKey)?.prices.find(
     (price) => price.priceId === session.priceId && price.provider === provider
   );
+  if (!sessionPrice) {
+    return false;
+  }
   // The event must pay for the session's product, as the provider itself reported it; a price id from metadata
-  // proves nothing.
-  // The adapter's providerProductId may name the catalog price itself (see BillFnVerifiedBillingState).
+  // proves nothing. The product the session sold counts as well as the price's current one, because the catalog may
+  // have moved the price to another product since. Rows from before schema 11 have no sold product.
+  const products = providerReportedProducts(provider, state);
   return (
-    sessionPrice !== undefined &&
-    (providerReportedProducts(provider, state).includes(sessionPrice.providerProductId) ||
-      state.providerProductId === sessionPrice.priceId)
+    products.some((product) => product === session.providerProductId || product === sessionPrice.providerProductId) ||
+    // The adapter's providerProductId may name the catalog price itself (see BillFnVerifiedBillingState).
+    state.providerProductId === sessionPrice.priceId
   );
 }
 

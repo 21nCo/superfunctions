@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { createBillFn } from '../index.js';
-import type { BillFnCatalog, BillFnParsedWebhookEvent, BillFnProviderAdapter } from '../types.js';
+import { getSchema } from '../schema.js';
+import type {
+  BillFnCatalog,
+  BillFnCheckoutSession,
+  BillFnParsedWebhookEvent,
+  BillFnProviderAdapter,
+  BillFnSubscription
+} from '../types.js';
+import { setupRefundTest } from './refund-fixture.js';
 
 // A webhook that names a BillFn checkout session only through metadata the payer can set links to that session's
 // plan and billing account only when it pays for the session's product.
@@ -549,3 +557,71 @@ describe('product carts of other providers', () => {
   });
 });
 
+describe('checkout sessions opened before their price moved to another provider product', () => {
+  const SOLD = 'pdt_enterprise_month';
+  const CURRENT = 'pdt_enterprise_month_v2';
+
+  async function openThenMovePrice(metadata?: Record<string, string>, extraInput: Record<string, unknown> = {}) {
+    const moving = structuredClone(catalog);
+    const env = await setupRefundTest([], { catalog: moving });
+    const created = await env.billfn.createCheckout({
+      subject: ATTACKER, planKey: 'enterprise', provider: 'dodo', interval: 'month', metadata, ...extraInput
+    });
+    if (!created.ok) throw new Error('expected a checkout');
+    moving.plans[0]!.prices[0]!.providerProductId = CURRENT;
+    const { checkoutSessionId } = created.data.checkoutSession;
+    const pay = async (product: string) => {
+      await env.deliver([{
+        ...paidEvent(checkoutSessionId, product),
+        providerEventId: 'evt_moved_price',
+        type: 'subscription.active',
+        signatureVerified: true,
+        occurredAt: '2026-11-20T00:00:00.000Z',
+        checkoutReferenceSource: 'metadata'
+      }]);
+      return env.rows<BillFnSubscription>('subscriptions');
+    };
+    const patchSession = (data: Record<string, unknown>) => env.db.updateMany({
+      model: 'checkoutSessions', namespace: 'billfn',
+      where: [{ field: 'checkoutSessionId', operator: 'eq', value: checkoutSessionId }], data
+    });
+    const session = async () => (await env.rows<BillFnCheckoutSession>('checkoutSessions'))[0];
+    return { pay, patchSession, session };
+  }
+
+  it('stores the sold product in its own optional column', () => {
+    const table = getSchema().schemas.find(({ modelName }) => modelName === 'checkoutSessions');
+    expect(table?.fields.providerProductId).toEqual({ type: 'string', required: false });
+  });
+
+  it.each([['sold', SOLD], ['current', CURRENT]])('links a payment of the %s product', async (_label, product) => {
+    const env = await openThenMovePrice();
+
+    expect(await env.pay(product)).toEqual([
+      expect.objectContaining({
+        planKey: 'enterprise',
+        priceId: 'price_enterprise_month',
+        providerSubscriptionId: 'sub_paid',
+        currentPeriodStart: '2026-11-20T00:00:00.000Z',
+        currentPeriodEnd: '2026-12-20T00:00:00.000Z'
+      })
+    ]);
+    expect(await env.session()).toMatchObject({ providerProductId: SOLD, status: 'succeeded' });
+  });
+
+  it('does not link a payment of a product the caller named when opening the checkout', async () => {
+    const forged = { providerProductId: 'pdt_cheap_not_in_catalog' };
+    const env = await openThenMovePrice(forged, forged);
+
+    expect(await env.session()).toMatchObject({ providerProductId: SOLD, metadata: forged });
+    expect(await env.pay('pdt_cheap_not_in_catalog')).toEqual([]);
+  });
+
+  it.each([null, undefined])('does not take metadata of a session without a recorded product (%s) as that product', async (stored) => {
+    const env = await openThenMovePrice({ providerProductId: SOLD });
+    await env.patchSession({ providerProductId: stored });
+
+    expect((await env.session())?.providerProductId ?? null).toBeNull();
+    expect(await env.pay(SOLD)).toEqual([]);
+  });
+});

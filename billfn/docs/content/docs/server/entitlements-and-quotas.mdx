@@ -209,7 +209,7 @@ The answer is a reading, not a promise: other callers can use the room before yo
 
 The call never creates a billing account and never starts a refill. For a limit that refills, it shows the new period after a month ends, with only what was already counted in it. Like every meter read, it releases expired holds and completes a write that was interrupted. When that write is a reservation, completing it can store its refill.
 
-Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
+Reservation and recording methods are server APIs. Apply [schema version 11](/docs/reference/schema#schema-10-to-11-the-product-a-checkout-sold) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 
 ## Why This Matters
 
