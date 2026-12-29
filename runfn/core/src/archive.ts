@@ -485,14 +485,18 @@ export async function unpackFolder(
   let handle: FileHandle | undefined;
   let identity: Stats | undefined;
   let parentIdentity: Stats | undefined;
+  let failure: RunFnError | undefined;
   let parent: string;
   const check = (rollback = false) => {
     const same = (path: string, expected?: Stats) => {
       const actual = lstatSync(path, { throwIfNoEntry: false });
       return actual?.isDirectory() && actual.dev === expected?.dev && actual.ino === expected?.ino;
     };
-    const trusted = !rollback || !!handle || !process.getuid ||
-      (parentIdentity?.uid === process.getuid() && !(parentIdentity.mode & 0o022));
+    const uid = process.getuid?.();
+    const trusted = !rollback || !!handle || uid === undefined || (!!parentIdentity && (
+      (parentIdentity.uid === uid && !(parentIdentity.mode & 0o022)) ||
+      ((parentIdentity.uid === uid || parentIdentity.uid === 0) && !!(parentIdentity.mode & 0o1000))
+    ));
     try { if (trusted && staging && same(staging, identity) && same(parent, parentIdentity)) return; } catch { /* Refuse. */ }
     const error = new RunFnError("TRANSFER_FAILED");
     error.message = "RunFn could not verify the archive staging directory. Files were left in place.";
@@ -523,7 +527,7 @@ export async function unpackFolder(
     staging = undefined;
   } catch (error) {
     if (!source.locked) void source.cancel().catch(() => {});
-    throw transferError(error);
+    failure = transferError(error);
   } finally {
     try {
       if (staging) {
@@ -536,7 +540,14 @@ export async function unpackFolder(
         check(true);
         await rmdir(staging);
       }
-    } catch (error) { throw transferError(error); }
+    } catch (error) {
+      const rollback = transferError(error);
+      if (!failure) throw rollback;
+      const original = failure;
+      failure = new RunFnError(original.code, original);
+      failure.message = original.message + " " + rollback.message;
+    }
     finally { await handle?.close(); }
   }
+  if (failure) throw failure;
 }

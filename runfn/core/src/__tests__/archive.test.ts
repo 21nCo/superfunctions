@@ -61,20 +61,26 @@ describe("folder archives", () => {
     await rm(scratch, { recursive: true, force: true });
   });
 
-  it("leaves staging in place when rollback cannot confirm its identity", async () => {
+  it.each(["malformed", "aborted"] as const)("leaves staging in place when rollback cannot confirm its identity (%s)", async (reason) => {
+    const abort = reason === "aborted" ? new AbortController() : undefined;
     const lstat = fs.lstatSync;
     let checked = false;
     const hook = vi.spyOn(fs, "lstatSync").mockImplementation(((path: string, options?: fs.StatOptions) => {
       const result = lstat(path, options);
       if (result && typeof path === "string" && basename(path).startsWith(".runfn-archive-")) {
-        if (checked) result.ino = Number(result.ino) + 1;
+        if (checked && (!abort || abort.signal.aborted)) result.ino = Number(result.ino) + 1;
         checked = true;
       }
       return result;
     }) as typeof fs.lstatSync);
     syncBuiltinESMExports();
     try {
-      await expect(unpackFolder(download(Buffer.from("not an archive")), target)).rejects.toThrow(/left in place/i);
+      const input = abort
+        ? new ReadableStream<Uint8Array>({ pull() { abort.abort(); } }, { highWaterMark: 0 })
+        : download(Buffer.from("not an archive"));
+      const unpack = unpackFolder(input, target, { signal: abort?.signal });
+      await expect(unpack).rejects.toThrow(/left in place/i);
+      await expect(unpack).rejects.toMatchObject({ code: abort ? "ABORTED" : "TRANSFER_FAILED" });
       expect((await readdir(scratch)).some(name => name.startsWith(".runfn-archive-"))).toBe(true);
     } finally {
       hook.mockRestore();
@@ -85,6 +91,14 @@ describe("folder archives", () => {
   async function expectNoTarget(): Promise<void> {
     expect(await readdir(scratch)).toEqual(["source"]);
   }
+
+  it.skipIf(process.platform !== "darwin")("removes staging from a sticky shared directory after an abort", async () => {
+    await chmod(scratch, 0o1777);
+    const abort = new AbortController();
+    const waiting = new ReadableStream<Uint8Array>({ pull() { abort.abort(); } }, { highWaterMark: 0 });
+    await expect(unpackFolder(waiting, target, { signal: abort.signal })).rejects.toMatchObject({ code: "ABORTED" });
+    await expectNoTarget();
+  });
 
   it("round-trips bytes, portable names, an empty directory, and the execute bit", async () => {
     await mkdir(join(source, "nested", "empty"), { recursive: true });
