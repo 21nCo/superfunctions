@@ -11,11 +11,11 @@ const outputs = ['AGENTS.md', 'skill/SKILL.md', 'reviewfn-lens.json'];
 const intro = '# Fixture checklist\n\nReview apps that use the fixture package.\n\n';
 const item = '- Avoid unbatched reads. Pass one array. Look for separate calls.\n';
 
-function fixture(t, body = item) {
+function fixture(t, body = item, heading = intro) {
   const root = mkdtempSync(join(tmpdir(), 'function-checklists-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'datafn'));
-  writeFileSync(join(root, 'datafn/checklist.md'), intro + body);
+  writeFileSync(join(root, 'datafn/checklist.md'), heading + body);
   return root;
 }
 
@@ -63,6 +63,11 @@ test('a source over 60 lines is rejected', (t) => {
 test('a source over 12 items is rejected', (t) => {
   const root = fixture(t, item.repeat(13));
   assert.throws(() => run({ root }), /datafn\/checklist\.md: use 1 to 12 checklist items \(found 13\)/);
+});
+
+test('a plus bullet cannot be used as the purpose', (t) => {
+  const root = fixture(t, item.repeat(12), '# Fixture checklist\n\n+ An extra item.\n\n');
+  assert.throws(() => run({ root }), /datafn\/checklist\.md: start with a title \(# Title\) and a one-line purpose/);
 });
 
 test('nested list items are rejected', (t) => {

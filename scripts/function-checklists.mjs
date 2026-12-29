@@ -15,7 +15,7 @@ function renderChecklist({ source, id, version }, markdown) {
   if (lines.length > 60) throw new Error(`${source}: at most 60 lines (found ${lines.length})`);
 
   const [title, purpose, ...items] = lines.filter(line => line.trim());
-  if (!/^# \S/.test(title ?? '') || !/^\S/.test(purpose ?? '') || /^[#*-]|^\d+[.)] /.test(purpose)) {
+  if (!/^# \S/.test(title ?? '') || !/^\S/.test(purpose ?? '') || /^(?:[#*-]|\+(?:\s|$)|\d+[.)] )/.test(purpose)) {
     throw new Error(`${source}: start with a title (# Title) and a one-line purpose`);
   }
 
