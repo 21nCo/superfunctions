@@ -5677,15 +5677,15 @@ PUT /auth/api-keys/managed/key_1/rate-limit  null
 
 ### Enforcing it
 
-`createApiKeyRateLimitAdmission` makes an [admission step](#admit-each-request) that counts every request of a key and refuses the ones above its limit with `rate_limited`. It counts in a store that you pass. `createSqlAtomicKVStore` is one, in `@superfunctions/db` 0.4.0 and later; AuthFn's install command names 0.3.4, which does not have it. Install the newer one beside it under another name:
+`createApiKeyRateLimitAdmission` makes an [admission step](#admit-each-request) that counts every request of a key and refuses the ones above its limit with `rate_limited`. It counts in a store that you pass. `createSqlAtomicKVStore` is one, in `@superfunctions/db` 0.4.0 and later. Install the version that AuthFn uses:
 
 ```bash
-npm install sf-atomic-store@npm:@superfunctions/db@^0.4.0
+npm install @superfunctions/db@0.4.4
 ```
 
 ```ts
 import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
-import { createSqlAtomicKVStore } from 'sf-atomic-store/adapters/sql-kv';
+import { createSqlAtomicKVStore } from '@superfunctions/db/adapters/sql-kv';
 
 const apiKeyRateLimit = { maxLimit: 1000, minWindowSeconds: 60, default: { limit: 100, windowSeconds: 60 } };
 const atomicStore = createSqlAtomicKVStore({ dialect: 'postgres', query }); // query runs one statement with your driver
@@ -11331,11 +11331,13 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - The gateway's protected routes can check API keys. `createAuthFnGatewayKeyAdmission` in `@authfn/multi-region` makes an `admit` that verifies the key of each request once, in the gateway's process, and runs your `apiKeyAdmission` step, such as the one `createApiKeyRateLimitAdmission` makes, as part of that. A refused request never reaches the backend, and the key itself is removed from an admitted one. New error codes: `AUTHFN_API_KEY_DISABLED` and `AUTHFN_API_KEY_EXPIRED` (401), and `AUTHFN_USAGE_EXCEEDED` (429). For any `admit`, `AUTHFN_RATE_LIMITED` with `details.retryAfterSeconds` now sets the `Retry-After` header, and an answer can name request headers to remove with `dropHeaders`. See [API keys and rate limits](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits).
 - The gateway counts the usage of API keys. When the `apiKeyAdmission` of `createAuthFnGatewayKeyAdmission` is the step of `createApiKeyQuotaAdmission`, the usage reserved for a request is committed when the backend answers 2xx or 3xx and given back when it answers 4xx or 5xx, fails or times out. A client that leaves while the gateway waits for the backend is charged; on Cloudflare Workers this needs [two settings](../recipes/canonical-gateway-multi-region#usage-of-a-quota). A client names its operation in `Idempotency-Key`, or the header you set as `operationKeyHeader`, and a repeat is [not charged again](../recipes/canonical-gateway-multi-region#usage-of-a-quota) but gets `AUTHFN_CONFLICT` (409) while the first request holds its units or after it was counted. The backend gets that header unchanged; `operationKeyHeader: false` reads none. A failed settlement never changes the client's answer and emits the new event `authfn.routing.outcome_failed`. An `admit` of your own can return `onOutcome` to hear how its request ended, and until when the gateway waits. The `settle` of an `apiKeyAdmission` step gets a `deadline` as its fourth argument, which a function that wraps the quota step's `settle` must pass on. See [Usage of a quota](../recipes/canonical-gateway-multi-region#usage-of-a-quota).
 - `verifyApiKey` and `POST /auth/api-keys/verify` now refuse an answer of `apiKeyAdmission` that comes after 3 seconds also when the step blocked the process meanwhile. Before, such a late answer was accepted. The check fails with the retryable `AUTHFN_INTERNAL_ERROR`, as for any other late answer.
+- The AuthFn packages that use `@superfunctions/db` are built and tested with 0.4.4 instead of 0.3.4. AuthFn itself behaves as before. See the migration step below.
 
 ### Migration
 
 1. Every host of `@authfn/api-keys` adds five nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text), `enabled` (boolean; an integer on SQLite and D1), `rate_limit` and `rate_limit_window_seconds` (both integer), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` can leave plugin tables out and still record version 5, after which it reports the schema as up to date. Do not apply its output unless it adds the five columns; use your own migration tool instead. Existing keys need no backfill: they count as enabled and keep authenticating. A database that already ran an unreleased build with schema version 5 is reported as up to date, so add `rate_limit` and `rate_limit_window_seconds` to it with your own migration tool.
 2. A custom `schema` passed to `authFnApiKeyPlugin` gets the five columns added where it has none. Add the index to it yourself.
+3. If your app lists `@superfunctions/db` itself, set it to 0.4.4 with this release, so that your adapter and AuthFn use the same copy. No table changes. Two things can matter to your own code that uses the adapters on PostgreSQL: a unique conflict inside a Kysely or Drizzle transaction now throws `ConstraintViolationError`, and a serialization failure `SerializationFailureError`; and Kysely now applies the isolation level you pass to `transaction`. If you installed a newer `@superfunctions/db` under another name for `createSqlAtomicKVStore`, you can import it from `@superfunctions/db/adapters/sql-kv` instead.
 
 ## @authfn/oauth-provider 0.7.0
 

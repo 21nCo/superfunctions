@@ -306,15 +306,15 @@ PUT /auth/api-keys/managed/key_1/rate-limit  null
 
 ### Enforcing it
 
-`createApiKeyRateLimitAdmission` makes an [admission step](#admit-each-request) that counts every request of a key and refuses the ones above its limit with `rate_limited`. It counts in a store that you pass. `createSqlAtomicKVStore` is one, in `@superfunctions/db` 0.4.0 and later; AuthFn's install command names 0.3.4, which does not have it. Install the newer one beside it under another name:
+`createApiKeyRateLimitAdmission` makes an [admission step](#admit-each-request) that counts every request of a key and refuses the ones above its limit with `rate_limited`. It counts in a store that you pass. `createSqlAtomicKVStore` is one, in `@superfunctions/db` 0.4.0 and later. Install the version that AuthFn uses:
 
 ```bash
-npm install sf-atomic-store@npm:@superfunctions/db@^0.4.0
+npm install @superfunctions/db@0.4.4
 ```
 
 ```ts
 import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
-import { createSqlAtomicKVStore } from 'sf-atomic-store/adapters/sql-kv';
+import { createSqlAtomicKVStore } from '@superfunctions/db/adapters/sql-kv';
 
 const apiKeyRateLimit = { maxLimit: 1000, minWindowSeconds: 60, default: { limit: 100, windowSeconds: 60 } };
 const atomicStore = createSqlAtomicKVStore({ dialect: 'postgres', query }); // query runs one statement with your driver
