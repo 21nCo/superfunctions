@@ -3,6 +3,7 @@ import { render } from 'solid-js/web';
 import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
 import { ScrollAreaScenario } from './ScrollAreaScenario';
+import { SelectionArrowsScenario } from './SelectionArrowsScenario';
 import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
@@ -13,6 +14,7 @@ const toolbarScenarios = Object.entries(TOOLBAR_SCENARIOS).filter(([, options]) 
 const scenarios: Record<string, Component> = {
   'long-popups': LongPopupsScenario,
   'scroll-area': ScrollAreaScenario,
+  'selection-arrows': SelectionArrowsScenario,
   tabs: TabsScenario,
   typeahead: TypeaheadScenario,
   ...Object.fromEntries(toolbarScenarios.map(([name, options]) => [name, () => <ToolbarScenario {...options} />])),

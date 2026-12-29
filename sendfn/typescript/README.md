@@ -4,7 +4,7 @@
 
 SendFn (`sendfn`) is a unified communications platform that provides email, SMS, WhatsApp, and push notification capabilities. It follows the Superfunctions pattern, utilizing shared database and HTTP abstractions with a modular adapter system for providers.
 
-**Status:** stable. The package is 0.x, so the API can change between versions.
+**Status:** stable (0.1.0). The package is 0.x, so the API can change between versions.
 
 ## Features
 
@@ -42,12 +42,12 @@ versions for Node provider calls.
 | Apple Push (APNs) | `npm install apns2@^11` | 11.8.0 |
 | Firebase Cloud Messaging (FCM) | `npm install firebase-admin@^12` (or `@^14`, see below) | 12.7.0, packed 14.6.0 |
 
-`firebase-admin@^14` needs Node.js 22 or later and a `sendfn` release after 0.0.8 (or a source build).
+`firebase-admin@^14` needs Node.js 22 or later and `sendfn` 0.1.0 or later.
 On Node.js 20, or with `sendfn` 0.0.8, use `firebase-admin@^12`.
 
-`sendfn` 0.0.8 on npm installs its own `@aws-sdk/client-ses` 3, `apns2` 11, `firebase-admin` 12 and
-zod 3, and always uses those major versions. After 0.0.8, or built from source, they are optional
-peer dependencies: SendFn uses the versions you install.
+`sendfn` 0.0.8 installs its own provider SDKs, `@superfunctions/db` and Zod. In 0.1.0 and
+later, install the Node provider SDKs you use and install `@superfunctions/db` and Zod when
+using the database-backed client.
 
 The Node quick start below uses SES, APNs and Express. For that example, also
 install `@superfunctions/http-express@0.2.2` and `express`.
@@ -57,7 +57,7 @@ install `@superfunctions/http-express@0.2.2` and `express`.
 The schemas `sendfn` exports (such as `EmailTransactionSchema`) are zod v3 schemas in every release.
 What that means in a zod 4 project depends on the release.
 
-**After 0.0.8, or built from source:** the schemas come from `zod/v3` in the zod you install. zod 3.25
+**In 0.1.0 and later:** the schemas come from `zod/v3` in the zod you install. zod 3.25
 and later, including zod 4, ship that API.
 
 - Call `parse` and `safeParse` on them as usual. A failure is a v3 `ZodError`: for `instanceof`,
@@ -158,7 +158,7 @@ app.listen(3000);
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
 
-After 0.0.8, or built from source, every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
+In 0.1.0 and later, every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
 
 ## Configuration
 
@@ -166,8 +166,8 @@ After 0.0.8, or built from source, every route accepts request bodies up to `api
 interface SendfnConfig {
   database: Adapter;           // From @superfunctions/db
   emailProvider?: EmailProvider; // e.g., awsSesAdapter()
-  emailProviders?: EmailProvider[]; // Instead of emailProvider: tried in order, see "Email provider failover"; after 0.0.8
-  failoverOnUncertain?: boolean;    // default: false; after 0.0.8
+  emailProviders?: EmailProvider[]; // Instead of emailProvider: tried in order, see "Email provider failover"; since 0.1.0
+  failoverOnUncertain?: boolean;    // default: false; since 0.1.0
   smsProvider?: SmsProvider;     // e.g., consoleSmsAdapter()
   whatsappProvider?: WhatsAppProvider; // e.g., metaWhatsAppAdapter()
   email?: EmailConfig;         // Default settings (fromEmail, fromName)
@@ -184,14 +184,14 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
-    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB); after 0.0.8
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB); since 0.1.0
   };
 }
 ```
 
 ### Email provider failover
 
-After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules. `sendfn` 0.0.8 does not accept `emailProviders`: with that version, use a single `emailProvider`, as in "Sending email from a Cloudflare Worker" below.
+In 0.1.0 and later, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules. `sendfn` 0.0.8 does not accept `emailProviders`: with that version, use a single `emailProvider`, as in "Sending email from a Cloudflare Worker" below.
 
 In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
 

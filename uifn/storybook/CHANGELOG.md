@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.48
+## 0.0.50
 
 - Update exact UIfn dependency pins for the scroll-area scrollbars.
+
+## 0.0.49
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.48
+
+- Update generated stories for the refreshed registry catalog.
 
 ## 0.0.47
 

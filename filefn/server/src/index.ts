@@ -10,7 +10,8 @@ import { createPolicyRegistry, type Policy, type PolicyRegistryWithDefine } from
 import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEvent } from './events.js';
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
 import { createUploadSessionRoutes } from './upload-sessions/routes.js';
-import { createFileService, type Authorizer, type FileService } from './files/service.js';
+import { createFileDownloads, type DownloadMountFiles } from './download-headers.js';
+import { createFileServiceWithDownloadReader, type Authorizer, type FileService } from './files/service.js';
 import type { ListCursorKey } from './files/list-cursor.js';
 import { createFileRoutes } from './files/routes.js';
 import { createDeduplicationService } from './dedup/service.js';
@@ -27,7 +28,7 @@ import { createRouter, normalizeBasePath, stripBasePath, type FileFnRouter } fro
 import { createBackgroundScheduler, type FileFnRuntime } from './runtime.js';
 import type { AuthConfig } from './auth.js';
 import type { RateLimitClientKey } from './rate-limit-key.js';
-import { redactSecrets as redactLogContext, type Logger } from './observability/logger.js';
+import { redactSecrets as redactLogContext, reportError, type Logger } from './observability/logger.js';
 import { createFileFnObservability } from './metrics.js';
 
 export interface RateLimitCategory {
@@ -139,6 +140,8 @@ export interface FileFnConfig {
 /** Public domain services bound to the same schema, adapters, policies, and event emitter as FileFn's router. */
 export interface FileFnServices {
   files: FileService;
+  /** Version-aware downloads using the same storage, policies and access checks. */
+  downloads: DownloadMountFiles<FileProviderContext>;
   uploads: UploadSessionService;
   grants: GrantsService;
   shares: SharesService;
@@ -312,7 +315,7 @@ function startFileFn(
   const legacyGlobalRateLimit = Boolean(rateLimiter && !rateLimit);
 
   // Create file service first so we can use it for authorization checks
-  const fileService = createFileService({
+  const { files: fileService, readFileForDownload, readVersionForDownload } = createFileServiceWithDownloadReader({
     db: observedDb,
     storage: observedStorage,
     policies: policyRegistry,
@@ -415,6 +418,7 @@ function startFileFn(
     policies: policyRegistry,
     namespace,
     signedUrlTtlSeconds,
+    logger,
     options: { requireAuth: config.shares?.requireAuth, maxTtlSeconds: config.shares?.maxTtlSeconds },
   });
 
@@ -532,6 +536,14 @@ function startFileFn(
     events,
     services: {
       files: fileService,
+      downloads: createFileDownloads({
+        readFileForDownload,
+        readVersionForDownload,
+        storage: observedStorage,
+        policies: policyRegistry,
+        logger,
+        signedUrlTtlSeconds,
+      }),
       uploads: uploadService,
       grants: grantsService,
       shares: sharesService,
@@ -732,7 +744,8 @@ function fileFnLoggerFromObservability(logger: ObservationLogger | undefined): L
   return {
     info: (message, context) => logger.info?.(message, safe(context)),
     warn: (message, context) => logger.warn?.(message, safe(context)),
-    error: (message, context) => logger.error?.(message, safe(context)),
+    // A host may give only some levels: an error goes to the most severe one that works.
+    error: (message, context) => reportError(logger, message, safe(context)),
     debug: (message, context) => logger.debug?.(message, safe(context)),
   };
 }
@@ -781,4 +794,11 @@ export {
   contentDisposition,
   isInlineSafeContentType,
   signedDownloadConstraints,
+} from './download-headers.js';
+export type {
+  DownloadDescriptor,
+  DownloadMountDescriptor,
+  DownloadMountFileRecord,
+  DownloadMountFiles,
+  DownloadMountVersionRecord,
 } from './download-headers.js';

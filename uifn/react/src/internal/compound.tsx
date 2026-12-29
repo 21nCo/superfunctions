@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { projectControllerPartProps } from '@uifn/adapter-kit';
 import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import {
@@ -373,9 +374,7 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
       if (!generated) throw new TypeError(`${this.definition.name}.${part} is absent from the public static contract.`);
       return mergePartProps(generated as UIFnPartProps, userProps);
     }
-    const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
-    if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
-    return value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
+    return projectControllerPartProps(this.definition.name, this.current?.parts, part, value, userProps, this.definition.name === 'Switch');
   }
 
   registerElement(part: string, value: unknown, element: HTMLElement | null): void {

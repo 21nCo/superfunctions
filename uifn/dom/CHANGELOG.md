@@ -1,9 +1,17 @@
 # Changelog
 
-## 0.0.46
+## 0.0.48
 
 - Add `createUIFnScrollViewportAdapterBinding`: a scroll area's bars take their size from the viewport, their thumbs follow its scrolling, and dragging a thumb or pressing a scrollbar key scrolls it.
 - Update exact UIfn dependency pins for the scroll-area scrollbars.
+
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.46
+
+- Update exact UIfn pins for the Switch accessible name fix.
 
 ## 0.0.45
 
