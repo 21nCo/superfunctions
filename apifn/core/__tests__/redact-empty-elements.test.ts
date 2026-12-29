@@ -120,6 +120,29 @@ describe("empty XML elements", () => {
       .toBe(`${xml("password", `a="${REDACTED}"`)}${item} echo ${REDACTED}`);
   });
 
+  it.each(["<user note>", "<item echo note"])("masks an echo in %s", (text) => {
+    expect(redactText(`${xml("password", 'a="note"')} ${text}`))
+      .toBe(`${xml("password", `a="${REDACTED}"`)} ${text.replace("note", REDACTED)}`);
+  });
+
+  it("masks a complete quoted value that contains a line-ending marker", () => {
+    const input = xml("password", `note="token=${REDACTED}\n${fake("sample")}"`);
+    expect(redactText(input)).toBe(xml("password", `note="${REDACTED}"`));
+  });
+
+  it("masks later attributes after a marker on their own preceding line", () => {
+    const input = `<auth\n  password="${fake("inside")}"\n  user="alice"/>`;
+    expect(redactText(input)).toContain(`user="${REDACTED}"`);
+  });
+
+  it.each(["token: ", "heading\ntoken="])("keeps a keyword cut stable after %j", (prefix) => {
+    const input = `${xml("password", `title="${prefix}${fake("inside")}"`)}\nstatus "ok"`;
+    const out = redactText(input);
+    expect(out).toContain(`${REDACTED}\nstatus "ok"`);
+    expect(redactText(out)).toBe(out);
+    expect(() => createCredentialRegistry().collectResponse({ body: out })).not.toThrow();
+  });
+
   it("masks a short attribute inside a tag whose boundary was masked", () => {
     const input = `${xml("password", `note="x" token="${fake("xml")}"`)} echo x`;
     for (const emit of Object.values(emitters)) {
@@ -153,6 +176,11 @@ it("masks a slashless HTTPS address in a JSON key", () => {
 
 it("masks a single-slash HTTPS address in a JSON key", () => {
   const key = `https:/${fake("user")}:${fake("pass")}@${host}`;
+  expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
+});
+
+it("masks both authorities in a single-slash HTTPS address key", () => {
+  const key = `https:/${fake("user")}:${fake("pass")}@example.test//${fake("inner")}@inner.example.test`;
   expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
 });
 

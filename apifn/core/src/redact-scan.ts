@@ -317,7 +317,7 @@ const LITERALS: ReadonlyArray<readonly [string, string]> = [
 export function emptyElementAttributes(text: string, credential: (name: string) => boolean,
   confirmCut?: (name: string, start: number, end: number) => boolean): Array<[number, number, string?]> {
   const attribute = new RegExp(XML_ATTRIBUTE);
-  const cut = /[^\r\n<>]*[=>]\[REDACTED\](?=[\r\n]|$)/y;
+  const cut = /(?:[^\r\n<>]*>|[^<]*?(?:=>?|:|%3[aAdD]))[\t ]*\[REDACTED\](?=[\r\n]|$)/y;
   const close = /[\t\r\n ]*(\/?>)/y;
   const endTag = /[\t\r\n ]*>/y;
   const ranges: Array<[number, number, string?]> = [];
@@ -348,13 +348,13 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
       const end = at - (bare === undefined ? 1 : 0);
       const source = dangling ? text : value ?? "";
       cut.lastIndex = dangling ? at : 0;
-      if (bare === undefined && cut.test(source) && (dangling || cut.lastIndex < source.length)) cutAt = dangling ? cut.lastIndex : end - source.length + cut.lastIndex;
-      if (bare?.endsWith(REDACTED) && (at === text.length || isLineBreak(text.charCodeAt(at)))) cutAt = at;
-      if (dangling || cutAt >= 0) break;
+      if (cutAt < 0 && bare === undefined && cut.test(source) && (dangling || cut.lastIndex < source.length)) cutAt = dangling ? cut.lastIndex : end - source.length + cut.lastIndex;
+      if (cutAt < 0 && bare?.endsWith(REDACTED) && (at === text.length || isLineBreak(text.charCodeAt(at)))) cutAt = at;
+      if (dangling) break;
       if (value !== undefined) values.push([end - value.length, end, local]);
     }
     close.lastIndex = at;
-    const end = cutAt < 0 && !dangling ? close.exec(text) : null;
+    const end = !dangling ? close.exec(text) : null;
     const boundary = end ? close.lastIndex - 1 : cutAt >= 0 ? ~cutAt : tagEnd(text, dangling ? at - 1 : at);
     if (boundary === undefined || boundary < 0) {
       open = (boundary === undefined ? text.length : ~boundary) - 1;

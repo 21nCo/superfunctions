@@ -129,8 +129,8 @@ function maskAddressKeys(holder: Record<string, unknown>): void {
   if (!keys.some((key) => /[@%]|\[REDACTED\]$/.test(key))) return;
   const [reserved, used] = [new Set(keys), { names: new Set<string>(), n: 1 }];
   const entries = keys.map((key) => {
-    let masked = maskNested(key, 0);
-    if (masked === key && /^(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key)) masked = redactUrl(key);
+    const normalizedAuthority = /^(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key);
+    const masked = normalizedAuthority ? redactUrl(key) : maskNested(key, 0);
     return [memberName(key, (text) => text === key ? masked : text, reserved, used), holder[key]] as const;
   });
   if (used.names.size === 0) return;

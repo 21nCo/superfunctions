@@ -357,7 +357,7 @@ function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = fa
       attribute.lastIndex = end;
       for (let part; (part = attribute.exec(text)); ) {
         const start = part.index + part[0].search(/\S/);
-        yield [part[1], start, start + part[1].length];
+        if (part[0].includes("=")) yield [part[1], start, start + part[1].length];
         tags.lastIndex = attribute.lastIndex;
       }
       continue;
