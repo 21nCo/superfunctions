@@ -77,6 +77,7 @@ interface UploadSessionRecord {
   uploadMode: string;
   storageKey: string;
   storageUploadId: string | null;
+  uploadtarget?: string | null;
   completionVersionId?: string | null;
 }
 
@@ -407,6 +408,11 @@ function selectArtifactByKind(
 }
 
 export function createFileService(config: FileServiceConfig) {
+  return createFileServiceWithDownloadReader(config).files;
+}
+
+/** The FileService and its internal readers for downloads. */
+export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
   const {
     db,
     storage,
@@ -1124,14 +1130,19 @@ export function createFileService(config: FileServiceConfig) {
   }
 
   /** The file as stored, when the principal may read it. */
-  async function readFile(fileId: string, ctx: FileProviderContext): Promise<FileRecord> {
+  async function readFile(
+    fileId: string,
+    ctx: FileProviderContext,
+    options?: { requireExactId: boolean },
+  ): Promise<FileRecord> {
     const file = await db.findOne<FileRecord>({
       model: 'files',
       where: [{ field: 'fileId', operator: 'eq', value: fileId }],
       namespace,
     });
 
-    if (!file) {
+    // Database equality can be looser than the ID binding used for downloads.
+    if (!file || (options?.requireExactId && file.fileId !== fileId)) {
       throw errors.notFound('File');
     }
 
@@ -1150,6 +1161,19 @@ export function createFileService(config: FileServiceConfig) {
       throw errors.notFound('Version');
     }
     return version;
+  }
+
+  function readFileForDownload(fileId: string, ctx: FileProviderContext) {
+    return readFile(fileId, ctx, { requireExactId: true });
+  }
+
+  async function readVersionForDownload(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
+    const file = await readFileForDownload(fileId, ctx);
+    const targetVersionId = versionId === undefined ? file.currentVersionId : versionId;
+    if (!targetVersionId) throw errors.notFound('Version');
+    const version = await getVersionChecked(file, targetVersionId);
+    if (version.versionId !== targetVersionId || !version.storageKey) throw errors.notFound('Version');
+    return { file, version };
   }
 
   async function getArtifactDownloadUrl(
@@ -1202,7 +1226,7 @@ export function createFileService(config: FileServiceConfig) {
     db, storage, policies, quota, logger, namespace, databaseIdentity: config.databaseIdentity,
   });
 
-  return {
+  const files = {
     /**
      * Registers an object already in storage as a new file and version without
      * copying it, after a HEAD confirms it exists with the given size. A trusted
@@ -1585,16 +1609,15 @@ export function createFileService(config: FileServiceConfig) {
         const knownPolicy = policies?.get(session.policy);
         const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
         let released = true;
-        // Without its policy the upload's target is unknown: no abort is
-        // tried, and the row keeps the upload ID for the sweep. (A service
-        // built without a policy registry uses the default target throughout.)
-        if (session.storageUploadId && storage.abortMultipartUpload && policies && !knownPolicy) {
+        // A legacy upload with a missing policy keeps its upload ID for the
+        // sweep. A service built without a registry retains its default.
+        if (session.storageUploadId && storage.abortMultipartUpload && session.uploadtarget == null && policies && !knownPolicy) {
           released = false;
         } else if (session.storageUploadId && storage.abortMultipartUpload) {
           try {
             await storage.abortMultipartUpload({
               key: session.storageKey,
-              target: sessionStorageTarget,
+              target: session.uploadtarget ?? sessionStorageTarget,
               uploadId: session.storageUploadId,
             });
           } catch (error) {
@@ -1925,6 +1948,8 @@ export function createFileService(config: FileServiceConfig) {
       return this.getDownloadUrl(fileId, versionId, ctx);
     },
   };
+
+  return { files, readFileForDownload, readVersionForDownload };
 }
 
 export type FileService = ReturnType<typeof createFileService>;

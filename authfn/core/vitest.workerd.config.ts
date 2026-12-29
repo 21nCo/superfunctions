@@ -8,9 +8,11 @@ import nodeConfig from './vitest.config.js';
  */
 export default defineWorkersConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
+  plugins: nodeConfig.plugins,
   resolve: nodeConfig.resolve,
   test: {
     include: ['src/__tests__/workerd/**/*.test.ts'],
+    globalSetup: ['./src/__tests__/workerd/slow-backend.ts'],
     testTimeout: 60_000,
     poolOptions: {
       workers: {
@@ -18,7 +20,7 @@ export default defineWorkersConfig({
         singleWorker: true,
         miniflare: {
           compatibilityDate: '2025-11-13',
-          compatibilityFlags: ['nodejs_compat'],
+          compatibilityFlags: ['nodejs_compat', 'enable_request_signal'],
           d1Databases: ['DB']
         }
       }

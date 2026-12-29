@@ -2,7 +2,8 @@
 import { env } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/d1';
 import { authFnSqliteSchema } from '../sqlite/fixture.js';
-import { describeAuthFnSqliteConformance } from '../sqlite/suite.js';
+import { describeAuthFnSqliteConformance, type SqliteHarness } from '../sqlite/suite.js';
+import { describeApiKeyUsageHandles } from '../sqlite/usage-handle-suite.js';
 
 declare module 'cloudflare:test' {
   interface ProvidedEnv {
@@ -10,7 +11,7 @@ declare module 'cloudflare:test' {
   }
 }
 
-describeAuthFnSqliteConformance('Cloudflare D1 (workerd)', async () => {
+async function open(): Promise<SqliteHarness> {
   // isolatedStorage gives every test an empty D1 database, so close() has nothing to drop.
   return {
     db: drizzle(env.DB, { schema: authFnSqliteSchema }),
@@ -22,4 +23,7 @@ describeAuthFnSqliteConformance('Cloudflare D1 (workerd)', async () => {
     },
     close() {}
   };
-});
+}
+
+describeAuthFnSqliteConformance('Cloudflare D1 (workerd)', open);
+describeApiKeyUsageHandles('Cloudflare D1 (workerd)', open);
