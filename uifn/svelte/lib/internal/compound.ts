@@ -740,7 +740,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           continue;
         }
         // A Portal part, or the Positioner or Content that a popup binding portals itself.
-        if (element.parentNode && element.hasAttribute('data-uifn-portal-id')) detachedTops.add(element.getRootNode());
+        if (element === this.getElement('portal') || (element.parentNode && element.hasAttribute('data-uifn-portal-id'))) detachedTops.add(element.getRootNode());
       }
       for (const top of detachedTops) roots.add(indexDetachedIds(top));
       this.idReferenceRoots = roots.size > 0 ? [...roots] : null;
@@ -843,7 +843,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       this.domCommitQueued = false;
       if (this.destroyed || epoch !== this.domRefreshEpoch) return;
       this.domBindings.forEach((binding) => {
-        // Gesture handles require update arguments; controller-
+        // Portal and gesture handles require update arguments; controller-
         // subscribed focus, overlay, and navigation bindings expose update().
         if (binding.update?.length === 0) binding.update();
       });
@@ -898,6 +898,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           environment: this.environment,
           restoreOnDestroy: true,
         });
+        if (!portal.mounted) record.element.remove();
         portals.push(portal);
         bindings.push({
           update() { if (!portal.mounted) portal.update({}); },

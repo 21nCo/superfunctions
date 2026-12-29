@@ -53,6 +53,37 @@ it.each(['opens in the late target', 'cleans up while waiting'])('mounts a close
   }
 });
 
+it('keeps an opened dialog out of the document until its container is ready', async () => {
+  let target: HTMLElement | null = null;
+  const { rerender } = render(DialogHarness, { container: () => target });
+  const host = document.body.appendChild(document.createElement('div'));
+  try {
+    await settle();
+    const trigger = screen.getByRole('button', { name: 'Edit' });
+    trigger.focus();
+    await fireEvent.click(trigger);
+    await settle();
+    expect(screen.getByTestId('open').textContent).toBe('open');
+    expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
+    expect(document.querySelector('[data-scope="dialog"][data-part="backdrop"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    target = host;
+    await rerender({ title: 'Edit account' });
+    await settle();
+    const dialog = screen.getByRole('dialog', { name: 'Edit account' });
+    expect(host.contains(dialog)).toBe(true);
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await settle();
+    expect(screen.getByTestId('open').textContent).toBe('closed');
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    cleanup();
+    host.remove();
+  }
+});
+
 describe('composed Dialog and Menu custom triggers', () => {
   const entry = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/dialog-menu-ssr-entry.ts');
   const { renderSsr, hydrateStrict } = useSsrHarness(entry, 'renderDialogMenu', Harness);
