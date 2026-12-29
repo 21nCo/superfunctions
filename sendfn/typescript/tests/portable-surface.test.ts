@@ -1,12 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'tsup';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 import * as internal from 'sendfn/internal';
 import * as root from '../src';
 import { ValidationError } from 'sendfn/errors';
+import tsupConfig from '../tsup.config';
 
 const packageDir = fileURLToPath(new URL('../', import.meta.url));
 const config = ts.readConfigFile(packageDir + 'tsconfig.json', ts.sys.readFile);
@@ -88,29 +92,47 @@ it('declares both runtime and type entry points for sendfn/internal', () => {
   expect(manifest.typesVersions['*'].internal).toEqual(['dist/internal.d.ts']);
 });
 
-// Run after npm run build with SENDFN_TEST_BUILT=1. The source checks also run from a clean checkout.
-it.runIf(process.env.SENDFN_TEST_BUILT === '1').each([
-  {
-    format: 'module', mode: ts.ModuleKind.ESNext, consumer: 'consumer.mts', declaration: 'internal.d.mts',
-    load: "import * as internal from 'sendfn/internal';",
-  },
-  {
-    format: 'commonjs', mode: ts.ModuleKind.CommonJS, consumer: 'consumer.cts', declaration: 'internal.d.ts',
-    load: "const internal = require('sendfn/internal');",
-  },
-])('resolves the built internal runtime and declarations in $format mode', ({ format, mode, consumer, declaration, load }) => {
-  const stdout = execFileSync(process.execPath, [
-    `--input-type=${format}`, '--eval', `${load} console.log(JSON.stringify(Object.keys(internal).sort()));`,
-  ], { cwd: packageDir, encoding: 'utf8', timeout: 10_000 });
-  expect(JSON.parse(stdout)).toEqual(internalValues);
+it('resolves the built internal runtime and declarations in ESM and CommonJS', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'sendfn-internal-')));
+  try {
+    copyFileSync(join(packageDir, 'package.json'), join(directory, 'package.json'));
+    const outDir = join(directory, 'dist');
+    // Use the real build entries and options without touching the workspace's dist directory.
+    for (const config of [tsupConfig].flat()) {
+      if (typeof config !== 'object' || !config.entry || Array.isArray(config.entry)) continue;
+      const entry = Object.fromEntries(Object.entries(config.entry)
+        .filter(([name]) => name === 'internal' || name === 'errors'));
+      if (Object.keys(entry).length > 0) {
+        await build({ ...config, entry, config: false, outDir, silent: true });
+      }
+    }
 
-  const { resolvedModule } = ts.resolveModuleName(
-    'sendfn/internal', packageDir + consumer,
-    { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext },
-    ts.sys, undefined, undefined, mode,
-  );
-  expect(resolvedModule?.resolvedFileName).toBe(packageDir + 'dist/' + declaration);
-}, 15_000);
+    for (const { format, mode, consumer, declaration, load } of [
+      {
+        format: 'module', mode: ts.ModuleKind.ESNext, consumer: 'consumer.mts', declaration: 'internal.d.mts',
+        load: "import * as internal from 'sendfn/internal';",
+      },
+      {
+        format: 'commonjs', mode: ts.ModuleKind.CommonJS, consumer: 'consumer.cts', declaration: 'internal.d.ts',
+        load: "const internal = require('sendfn/internal');",
+      },
+    ]) {
+      const stdout = execFileSync(process.execPath, [
+        `--input-type=${format}`, '--eval', `${load} console.log(JSON.stringify(Object.keys(internal).sort()));`,
+      ], { cwd: directory, encoding: 'utf8', timeout: 10_000 });
+      expect(JSON.parse(stdout), format).toEqual(internalValues);
+
+      const { resolvedModule } = ts.resolveModuleName(
+        'sendfn/internal', join(directory, consumer),
+        { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext },
+        ts.sys, undefined, undefined, mode,
+      );
+      expect(resolvedModule?.resolvedFileName, format).toBe(join(outDir, declaration));
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 60_000);
 
 it('preserves the root runtime and TypeScript export names', () => {
   expect(Object.keys(root).sort()).toEqual(rootValues.sort());
