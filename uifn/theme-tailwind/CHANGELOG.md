@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.22
+
+- Add `themeToTailwind4Css` to expose UIfn tokens as Tailwind v4 utilities backed by runtime CSS variables.
+
 ## 0.0.21
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.

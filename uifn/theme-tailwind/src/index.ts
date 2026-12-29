@@ -2,8 +2,10 @@ import { buttonTailwindClasses } from '@uifn/recipes';
 import { cssVariableName } from '@uifn/tokens';
 import selectorParser from 'postcss-selector-parser';
 import { BUTTON_SIZES, semanticColorTokens, tailwindRecipeClasses } from './contract';
+import { FOCUS_RING_COLOR } from './tailwind4';
 
 export * from './manifest';
+export { themeToTailwind4Css } from './tailwind4';
 
 export type TailwindErrorCode = 'UIFN_TAILWIND_DYNAMIC_CLASS_UNSAFE';
 
@@ -73,7 +75,7 @@ function createSemanticColorMap(): Record<string, string> {
   const colors = Object.fromEntries(
     semanticColorTokens.map(({ name, path }) => [name, `var(${cssVariableName(path)})`]),
   );
-  colors['uifn-focus-ring'] = 'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))';
+  colors['uifn-focus-ring'] = FOCUS_RING_COLOR;
   return colors;
 }
 

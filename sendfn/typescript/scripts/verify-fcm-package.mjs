@@ -9,7 +9,11 @@ const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const npm = process.env.SENDFN_NPM_CLI;
 const runNpm = (args, cwd) => execFileSync(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, { cwd, encoding: 'utf8', timeout: 240000 });
 const versions = (process.env.SENDFN_FIREBASE_VERSIONS ?? '12.7.0,14.6.0').split(',');
-const packages = ['sendfn/typescript', 'packages/db', 'packages/http', 'packages/delivery', 'packages/observability'];
+// Dependencies first, so each package builds against fresh declarations.
+const packages = ['packages/observability', 'packages/db', 'packages/http', 'packages/delivery', 'sendfn/typescript'];
+
+// The packs below skip lifecycle scripts, so build here or a stale dist would be verified.
+for (const path of packages) runNpm(['run', 'build'], join(root, path));
 
 for (const version of versions) {
   const temporary = mkdtempSync(join(tmpdir(), 'sendfn-fcm-consumer-'));
@@ -30,13 +34,19 @@ for (const version of versions) {
       const key = ${JSON.stringify(privateKey)};
       const provider = fcmAdapter({ projectId: 'test-project', serviceAccountKey: { projectId: 'test-project', clientEmail: 'test@test-project.iam.example', privateKey: key } });
       const messaging = provider.app.messaging();
+      assert.equal(typeof messaging.sendEachForMulticast, 'function', 'firebase-admin no longer has sendEachForMulticast');
       const sent = [];
       messaging.sendEachForMulticast = async (message) => { sent.push(message.tokens.length); return { successCount: message.tokens.length, failureCount: 0, responses: message.tokens.map(() => ({ success: true })) }; };
       const response = await provider.sendPush({ deviceTokens: ['tok-1', 'tok-2'], title: 'Hello', body: 'World' });
       assert.equal(response.successCount, 2);
       assert.deepEqual(sent, [2]);
+      // Firebase unregisters an app before its services stop, so a retry must still finish the deletion.
+      let stops = 0;
+      messaging.app.ensureService_('failing-once', () => ({ delete: async () => { if (++stops === 1) throw new Error('test-stop-failure'); } }));
+      await assert.rejects(provider.close(), /test-stop-failure/);
       await provider.close();
       await provider.close();
+      assert.equal(stops, 2);
     `;
     for (const [extension, imports] of [
       ['mjs', "import assert from 'node:assert/strict';import { fcmAdapter } from 'sendfn/adapters/fcm';"],

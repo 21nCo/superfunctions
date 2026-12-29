@@ -163,8 +163,9 @@ by `subscriptionId`, otherwise the account's subscription that holds a named
 the active one. Only then does it call `refunds.authorize` with the request, the
 subject, and the exact target: `billingAccountId`, `subscriptionId`,
 `providerSubscriptionId`, `providerChargeId`, `mode` (default `full`),
-`amount` (minor units of `currency`), `currency` (the subscription's catalog
-price currency, the one BillFn records the refund in) and `reason`. When the subscription has no charge id, Apple refunds
+`amount` (minor units of `currency`), `currency` (that of the price the charge
+paid, or of the subscription's present price when BillFn does not know the paid
+one or it has left the catalog; BillFn records the refund in it) and `reason`. When the subscription has no charge id, Apple refunds
 by its subscription reference (it revokes the original transaction); Dodo
 needs a charge id and answers `400 BILLFN_VALIDATION_ERROR` without one, even
 after the hook approved. Anything
@@ -642,6 +643,12 @@ const billfn = createBillFn({
   },
 });
 ```
+
+## Billing Account IDs
+
+BillFn compares billing account IDs exactly, character for character: `acme`, `ACME` and `acme ` are three IDs. Give every text column of the BillFn tables a type and collation that compare the same way and return the text unchanged. One column is not enough: `billingAccountId` and the `id` of other tables hold the account ID too. PostgreSQL `text` and SQLite, including D1, do so by default. MySQL's default collations ignore case and accents, and some ignore trailing spaces; use a binary collation such as `utf8mb4_0900_bin` there.
+
+If the database finds an account under another spelling, BillFn treats that account as not found. A call that would create the missing account, such as `createCheckout`, `reserveUsage` or `recordUsage`, throws `BILLFN_CONFLICT` and writes nothing. Change all these columns together and keep BillFn stopped until the last one is done. If only `billingAccounts.id` compares exactly, the second account can be created, but its lookups in the other tables can still return rows of the first.
 
 ## Subject Precedence
 

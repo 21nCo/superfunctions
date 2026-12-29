@@ -55,15 +55,20 @@ function evidenceLocation(evidence: Evidence): string {
   return evidence.sourceExclusionReason ? `${location}; source exclusion: ${escape(evidence.sourceExclusionReason)}` : location;
 }
 
+/** One line per item, and a blank line for a hole in the array. */
+function* itemLines<T>(items: readonly T[], line: (item: T) => string): Generator<string> {
+  for (let index = 0; index < items.length; index++) yield index in items ? line(items[index]) : "";
+}
+
 /**
  * One nested line per cited evidence ID (a finding's own, or its verification's, which backs the verdict and the
  * on-base label), resolved against the report's evidence, so an unanchored finding can still be located.
  */
-function* evidenceLines(ids: string[], evidence: Map<string, Evidence>): Generator<string> {
-  for (const id of ids) {
+function evidenceLines(ids: string[], evidence: Map<string, Evidence>): Generator<string> {
+  return itemLines(ids, id => {
     const item = evidence.get(id);
-    yield item ? `    - ${escape(id)} (${item.kind}): ${escape(item.description)}; ${evidenceLocation(item)}` : `    - ${escape(id)}: not in this report's evidence`;
-  }
+    return item ? `    - ${escape(id)} (${item.kind}): ${escape(item.description)}; ${evidenceLocation(item)}` : `    - ${escape(id)}: not in this report's evidence`;
+  });
 }
 
 function* findingLines(finding: PanelFinding, evidence: Map<string, Evidence>): Generator<string> {
@@ -149,7 +154,7 @@ export function* panelMarkdownLines(report: PanelReport): Generator<string> {
   ];
   if (report.coverageReasons.length) {
     yield* ["## Coverage limits", ""];
-    for (const reason of report.coverageReasons) yield `- ${escape(reason)}`;
+    yield* itemLines(report.coverageReasons, reason => `- ${escape(reason)}`);
     yield "";
   }
   yield* ["## Slots", "", "| Slot | Stage | Lens | Harness | Model | Terminal | Reason |", "| --- | --- | --- | --- | --- | --- | --- |"];

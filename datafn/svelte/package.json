@@ -1,6 +1,6 @@
 {
   "name": "@datafn/svelte",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "Svelte adapter for DataFn signals",
   "main": "./dist/index.cjs",
@@ -28,7 +28,13 @@
     "vitest": "^1.0.0"
   },
   "peerDependencies": {
+    "@datafn/client": ">=0.2.2 <1.0.0",
     "svelte": "^3.0.0 || ^4.0.0 || ^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@datafn/client": {
+      "optional": true
+    }
   },
   "files": [
     "dist"

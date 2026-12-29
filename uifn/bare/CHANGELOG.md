@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.0.49
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
+## 0.0.48
+
+- Align the front door with the arrow-key focus fixes in @uifn/core.
+
+## 0.0.47
+
+- Keep the UIfn front door, Core and Registry aligned for the Switch accessible name fix.
+
+## 0.0.46
+
+- Keep the UIfn front door, Core and Registry aligned for the touch text size of fields.
+
+## 0.0.45
+
+- Keep the UIfn front door, Core and Registry aligned for the React context menu viewport update.
+- Keep the UIfn front door, Core and Registry aligned for the composed Svelte form controls.
+
+## 0.0.44
+
+- Keep the UIfn front door, Core and Registry aligned at 0.0.44.
+- Run `@uifn/registry` 0.0.44, which keeps rollback of a failed project write inside the project and reports the paths it could not restore.
+
+## 0.0.43
+
+- Align the front door with the controlled Toast list in @uifn/core.
+- Align the front door with the scroll-area thumb fix in @uifn/core.
+- Keep the UIfn front door, Core and Registry aligned for the styled card state fixes.
+
 ## 0.0.42
 
 - Keep the UIfn front door, Core and Registry aligned for the switched-off elevation shadow fix.

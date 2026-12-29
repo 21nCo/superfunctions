@@ -89,3 +89,33 @@ hostfn server info ubuntu@my-server.com
       Status: online
       Memory: 85MB  CPU: 2%  Uptime: 3d 12h
 ```
+
+---
+
+### `hostfn server identity <host>`
+
+Checks the identity of a server and prints the value that automatic deploys need. It does not sign in, so it works before your SSH key is set up on the server.
+
+```bash
+hostfn server identity ubuntu@my-server.com
+```
+
+If HostFn has not connected to the server before, it shows the fingerprint and asks whether it is your server.
+
+#### Example Output
+
+```
+  Server Identity
+
+  ✔ Identity confirmed
+
+  Server        my-server.com
+  Port          22
+  Kind of key   ssh-ed25519
+  Fingerprint   SHA256:<43 characters>
+
+  For automatic deploys, add this line to HOSTFN_KNOWN_HOSTS:
+  my-server.com ssh-ed25519 <the server's public key>
+```
+
+See [Server Identity in CI/CD](/docs/documentation/deployment/ci-cd#server-identity) for where to store it.

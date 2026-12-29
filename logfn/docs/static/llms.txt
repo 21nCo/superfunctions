@@ -4,7 +4,7 @@
 
 ## Documentation
 
-- [Entry points](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/entry-points.md) — LogFn's package entry points: the root, browser and server entries and the shared redaction vectors.
+- [Entry points](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/entry-points.md) — LogFn's package entry points: the root, browser and server entries and the shared conformance files.
 - [LogFn](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/index.md) — Structured logs for browser and server, with redaction and sampling.
 - [Logger](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/logger.md) — Create a logger, log at each level, add child loggers and flush pending sink calls.
 - [Other stages](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/other-stages.md) — Pipeline stages for adding context, sampling by level and attaching request ids.

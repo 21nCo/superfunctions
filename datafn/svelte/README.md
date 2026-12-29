@@ -274,7 +274,7 @@ Handle all states for a polished UX:
 5. When the last subscriber unsubscribes (component destroyed), the signal subscription is cleaned up
 
 This means:
-- **Lazy**: No data is fetched until a component subscribes
+- **Follows on demand**: A table signal reads its data when it is made; the store follows it only while the store has subscribers. To make the signal only then, pass a function that returns it
 - **Shared**: Multiple components using the same signal share a single cached query
 - **Auto-updating**: Mutations to the underlying resource trigger automatic signal refresh
 

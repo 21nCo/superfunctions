@@ -61,6 +61,12 @@ type NodeKind = keyof typeof createNode;
 /** A primitive, a reference to the object numbered `r`, or one to the long text numbered `s`. */
 export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
 type PropKey = string | number;
+type StagedIndexOp = ["P", number, number, TransportValue] | ["D", number, number];
+export type PendingArrayEdits = Map<number, StagedIndexOp[]>;
+type ArrayShrinkRevisions = ReadonlyMap<unknown[], symbol>;
+
+// Replaying a shortening can move a concurrent append into the original index range.
+const lastArrayShrink = new WeakMap<unknown[], symbol>();
 
 /** One step that builds or changes the object numbered by its second item, or the text for `t`. */
 export type TransportOp =
@@ -73,11 +79,17 @@ export type TransportOp =
   | ["x", number, PropKey]
   /** Sets an array's length, or only grows it to at least that length. */
   | ["l" | "g", number, number]
+  /** Stages indexed changes until the closing index or length operation. */
+  | StagedIndexOp
+  /** Removes the range [new length, original length) along with its staged index edits. */
+  | ["S", number, number, number]
   /** Sets a URL's address or a date's time. */
   | ["u", number, TransportValue]
   | ["d", number, number]
   /** Sets a Map entry in place, or at the end. */
   | ["M" | "J", number, TransportValue, TransportValue]
+  /** Replaces an existing Map entry in place, or moves it to the end, unless it is gone. */
+  | ["m" | "j", number, TransportValue, TransportValue]
   /** Adds a Set member in place, or at the end. */
   | ["a" | "A", number, TransportValue]
   /** Deletes a Map entry or a Set member. */
@@ -90,8 +102,8 @@ export type TransportOp =
  * (t)ext, a (k)ey, a (l)ength, a (n)umber or a (v)alue.
  */
 const OP_PARTS = new Map<unknown, string>(Object.entries({
-  n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", u: "iv", d: "in",
-  M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
+  n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", P: "iiv", D: "ii", S: "ill", u: "iv", d: "in",
+  M: "ivv", J: "ivv", m: "ivv", j: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
 }));
 
 /** Whether a part can number a slot, so that it is an array index and never the name of another property. */
@@ -101,6 +113,7 @@ const isLength = (part: unknown): part is number => typeof part === "number" && 
 
 type UrlPart = "href" | "protocol" | "searchParams";
 const urlGetter = (part: UrlPart) => Reflect.getOwnPropertyDescriptor(URL.prototype, part)?.get;
+const readTime = Date.prototype.getTime;
 /** As they were when this module loaded, so that a later replacement is never run. */
 const URL_GETTERS = { href: urlGetter("href"), protocol: urlGetter("protocol"), searchParams: urlGetter("searchParams") };
 
@@ -276,6 +289,7 @@ function canReadAddress(url: object): boolean {
 
 /** Longest property name, and longest piece of a text, in one operation. */
 const MAX_PIECE_CHARS = 64 * 1024;
+const fitsPropertyName = (key: PropKey): boolean => typeof key === "number" || key.length <= MAX_PIECE_CHARS;
 /** Longer text is sent ahead in pieces. Two texts of this length, or one and a name, fit one operation. */
 const MAX_INLINE_CHARS = 32 * 1024;
 /** Most steps that send nothing, such as gaps in an array, before the caller gets a turn. */
@@ -440,19 +454,20 @@ const NOT_CARRIED = -1;
 /** Whether a value could not be carried, told from its encoding so that no object is looked through again. */
 const isLost = (value: unknown, encoded: TransportValue) => encoded === undefined && value !== undefined;
 
-/** The value of an own property, undefined for an accessor, which is never run, and whether it is enumerable. */
-const readOwn = (node: object, key: PropKey): { value?: unknown; enumerable?: boolean } | undefined => {
-  const found = Reflect.getOwnPropertyDescriptor(node, key);
-  return found && { value: found.value, enumerable: found.enumerable };
-};
+const readOwn = (node: object, key: PropKey) => Reflect.getOwnPropertyDescriptor(node, key);
 
-/**
- * The operations that rebuild everything under `roots`, and undefined for a step that sends nothing.
- * Collects the live objects by number in `live`, and returns the encoded roots.
- */
-function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generator<TransportOp | undefined, TransportValue[]> {
+// Keep traversal lazy so each entry is charged before visiting the next one.
+const readMapEntries = Map.prototype.entries;
+const readSetValues = Set.prototype.values;
+const nextMapEntry = readMapEntries.call(new Map()).next;
+const nextSetValue = readSetValues.call(new Set()).next;
+
+/** Encodes graph values and their new nodes, keeping the numbers already assigned to live objects. */
+function createGraphEncoder(live: object[], meter: Meter, collectingEdits = false) {
   /** The number of every object looked at so far, so that none is looked through again. */
   const ids = new Map<object, number>();
+  const firstNew = live.length;
+  for (let id = 0; id < firstNew; id++) ids.set(live[id], id);
   const kinds: (NodeKind | "empty")[] = [];
   /** What has to arrive before the next operation: the objects and texts that it refers to. */
   const pending: TransportOp[] = [];
@@ -476,7 +491,7 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
     kinds.push(kind);
     pending.push(["n", id, kind === "empty" ? "object" : kind]);
     // Read at once: after a turn the caller may have replaced what reading the address would run.
-    if (kind === "url") pending.push(["u", id, encodeText(readUrl(object, "href"))]);
+    if (kind === "url" && !collectingEdits) pending.push(["u", id, encodeText(readUrl(object, "href"))]);
     return id;
   };
 
@@ -488,7 +503,10 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
     if (typeof value === "string") return encodeText(value);
     if (typeof value === "bigint") {
       const bytes = bigintBytes(value);
-      if (bytes > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
+      if (bytes > TRANSPORT_CHUNK_BYTES) {
+        if (collectingEdits) return undefined;
+        throw opTooLarge();
+      }
       meter.spend(bytes);
       return value;
     }
@@ -512,25 +530,40 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
     return undefined;
   };
 
-  function* describe(id: number, node: object, kind: NodeKind | "empty"): Generator<TransportOp | undefined, void> {
+  function* describe(id: number, onLost?: () => void): Generator<TransportOp | undefined, void> {
+    const node = live[id];
+    const kind = kinds[id - firstNew];
+    const encodeMember = onLost ? (value: unknown) => {
+      const encoded = encode(value);
+      if (isLost(value, encoded)) onLost();
+      return encoded;
+    } : encode;
     if (kind === "date") {
       meter.spend(DOUBLE_BYTES);
-      return yield ["d", id, Date.prototype.getTime.call(node)];
+      return yield ["d", id, readTime.call(node)];
     }
-    // A URL's address went with it.
-    if (kind === "url" || kind === "empty") return;
+    if (kind === "url") {
+      // In the input stream the address already went with the declaration.
+      if (collectingEdits) yield ["u", id, encodeText(readUrl(node, "href"))];
+      return;
+    }
+    if (kind === "empty") return;
     // A key or member that cannot be carried is left out: as undefined it could replace a real one.
     if (kind === "map") {
-      for (const [key, value] of Map.prototype.entries.call(node)) {
-        const encoded = encode(key);
-        yield isLost(key, encoded) ? undefined : ["M", id, encoded, encode(value)];
+      const entries = readMapEntries.call(node);
+      for (let entry = nextMapEntry.call(entries); !entry.done; entry = nextMapEntry.call(entries)) {
+        const key = entry.value[0];
+        const value = entry.value[1];
+        const encoded = encodeMember(key);
+        yield isLost(key, encoded) ? undefined : ["M", id, encoded, encodeMember(value)];
       }
       return;
     }
     if (kind === "set") {
-      for (const member of Set.prototype.values.call(node)) {
-        const encoded = encode(member);
-        yield isLost(member, encoded) ? undefined : ["a", id, encoded];
+      const values = readSetValues.call(node);
+      for (let member = nextSetValue.call(values); !member.done; member = nextSetValue.call(values)) {
+        const encoded = encodeMember(member.value);
+        yield isLost(member.value, encoded) ? undefined : ["a", id, encoded];
       }
       return;
     }
@@ -541,7 +574,9 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
       yield ["l", id, length];
       for (let index = 0; index < length; index++) {
         const item = readOwn(node, index);
-        yield item?.enumerable ? ["p", id, index, encode(item.value)] : undefined;
+        // A newly assigned array carries every own index value, including hidden ones.
+        if (item && onLost && !("value" in item)) onLost();
+        yield item && (onLost || item.enumerable) ? ["p", id, index, encodeMember(item.value)] : undefined;
       }
     }
     const names = Object.keys(node);
@@ -554,13 +589,29 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
         yield undefined;
         continue;
       }
-      if (names[at].length > MAX_PIECE_CHARS) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
+      if (!fitsPropertyName(names[at])) {
+        if (!onLost) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
+        onLost();
+        return;
+      }
+      if (onLost && !("value" in property)) onLost();
       const [name, bytes] = measureText(names[at]);
       meter.spend(bytes + 3);
-      yield ["p", id, name, encode(property.value)];
+      yield ["p", id, name, encodeMember(property.value)];
     }
   }
 
+  return { encode, encodeText, describe, pending };
+}
+
+/**
+ * The operations that rebuild everything under `roots`, and undefined for a step that sends nothing.
+ * Collects the live objects by number in `live`, and returns the encoded roots.
+ */
+function* describeGraph(
+  roots: unknown[], live: object[], meter: Meter, arrayShrinkRevisions: Map<unknown[], symbol>,
+): Generator<TransportOp | undefined, TransportValue[]> {
+  const { encode, encodeText, describe, pending } = createGraphEncoder(live, meter);
   // The roots travel together in one message of the caller's, so their texts are always sent ahead.
   const encoded = Array.from({ length: roots.length }, (_, index) => {
     const root = readOwn(roots, index)?.value;
@@ -569,7 +620,12 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
   if (MESSAGE_OVERHEAD_BYTES + partsBytes(encoded) > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
   yield* pending.splice(0);
   for (let id = 0; id < live.length; id++) {
-    for (const op of describe(id, live[id], kinds[id])) {
+    const node = live[id];
+    if (Array.isArray(node)) {
+      const revision = lastArrayShrink.get(node);
+      if (revision !== undefined) arrayShrinkRevisions.set(node, revision);
+    }
+    for (const op of describe(id)) {
       if (pending.length) yield* pending.splice(0);
       yield op;
     }
@@ -580,7 +636,7 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
 /**
  * Sends the live values in `roots` and everything they hold as messages for `applyTransportOps`, without
  * copying them first. Returns the roots for `resolveTransportValue`, which fit one message, and the live
- * objects by number. An object that is reached more than once arrives once.
+ * objects by number and their array shortening revisions for replay. An object that is reached more than once arrives once.
  *
  * Waits for `turn` after every message, and after much work with nothing to send, so that the caller can
  * stop at a deadline by throwing there. Rejects with a RangeError once the values, or the messages as they are
@@ -597,9 +653,10 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
  */
 export async function encodeGraph(
   roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,
-): Promise<{ roots: TransportValue[]; live: object[] }> {
+): Promise<{ roots: TransportValue[]; live: object[]; arrayShrinkRevisions: ArrayShrinkRevisions }> {
   const live: object[] = [];
-  const steps = describeGraph(roots, live, createMeter("Script input"));
+  const arrayShrinkRevisions = new Map<unknown[], symbol>();
+  const steps = describeGraph(roots, live, createMeter("Script input"), arrayShrinkRevisions);
   const sent = createMeter("Script input");
   const chargeMessage = (content: unknown) => sent.spend(serialize(content).byteLength + MESSAGE_OVERHEAD_BYTES);
   let step = steps.next();
@@ -618,7 +675,7 @@ export async function encodeGraph(
     await turn();
   }
   chargeMessage(step.value);
-  return { roots: step.value, live };
+  return { roots: step.value, live, arrayShrinkRevisions };
 }
 
 const notValid = () => new TypeError("Script transport operation is not valid");
@@ -677,6 +734,59 @@ function setLength(target: unknown[], length: unknown, fixedEnds: FixedEnds): bo
   return canShrink(target, length, fixedEnds) && Reflect.set(target, "length", length);
 }
 
+/** Plans the entire shortening before touching the live array. Own descriptors preserve holes and avoid getters. */
+function shrinkArray(
+  target: unknown[], to: number, from: number, edits: StagedIndexOp[],
+  resolve: (value: TransportValue) => unknown, fixedEnds: FixedEnds, revisions?: ArrayShrinkRevisions,
+): boolean {
+  if (to >= from) throw notValid();
+  const removed = from - to;
+  const liveLength = target.length;
+  const length = liveLength - removed;
+  const extensible = Object.isExtensible(target);
+  const changes = new Map<number, PropertyDescriptor | undefined>();
+  // A prior shortening may already have shifted the append into the range this edit would remove.
+  let allowed = liveLength >= from
+    && lastArrayShrink.get(target) === revisions?.get(target)
+    && canShrink(target, to, fixedEnds);
+  for (const edit of edits) {
+    const index = edit[2];
+    if (index >= to) throw notValid();
+    const current = readOwn(target, index);
+    if (edit[0] === "P") {
+      const value = resolve(edit[3]);
+      if (current ? current.writable !== true : !extensible) allowed = false;
+      changes.set(index, current ? { value } : { value, enumerable: true, writable: true, configurable: true });
+    } else {
+      if (current?.configurable === false) allowed = false;
+      changes.set(index, undefined);
+    }
+  }
+  if (!allowed || readOwn(target, "length")?.writable === false) return false;
+
+  if (liveLength > from) {
+    const names = Object.getOwnPropertyNames(target);
+    const items = countItems(names);
+    for (let i = 0; i < items; i++) {
+      const index = Number(names[i]);
+      if (index >= from) {
+        const destination = index - removed;
+        if (!extensible && !readOwn(target, destination)) return false;
+        changes.set(destination, readOwn(target, index));
+      }
+      // An old entry whose replacement is a hole must disappear even below the final length.
+      if (index >= to && index < length && !readOwn(target, index + removed)) changes.set(index, undefined);
+    }
+  }
+  for (const [index, descriptor] of changes) {
+    if (descriptor) Reflect.defineProperty(target, index, descriptor);
+    else Reflect.deleteProperty(target, index);
+  }
+  Reflect.set(target, "length", length);
+  lastArrayShrink.set(target, Symbol());
+  return true;
+}
+
 /** Defines a new property, or assigns an existing writable data property so its attributes stay. */
 function defineValue(target: object, key: PropKey, value: unknown, fixedEnds: FixedEnds): boolean {
   if (key === "length" && Array.isArray(target)) return setLength(target, value, fixedEnds);
@@ -705,9 +815,10 @@ function setHref(target: URL, href: unknown): boolean {
 
 function applyToMap(target: Map<unknown, unknown>, op: TransportOp, resolve: (value: TransportValue) => unknown): void {
   const { get, set, has, delete: remove } = Map.prototype;
-  if (op[0] === "M" || op[0] === "J") {
+  if (op[0] === "M" || op[0] === "J" || op[0] === "m" || op[0] === "j") {
     const [key, value] = [resolve(op[2]), resolve(op[3])];
-    if (op[0] === "J") remove.call(target, key);
+    if ((op[0] === "m" || op[0] === "j") && !has.call(target, key)) return;
+    if (op[0] === "J" || op[0] === "j") remove.call(target, key);
     set.call(target, key, value);
   } else if (op[0] === "X") remove.call(target, resolve(op[2]));
   else if (op[0] === "K") {
@@ -727,18 +838,55 @@ function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: Tran
   if (op[0] === "a" || op[0] === "A" || (op[0] === "K" && present)) add.call(target, value);
 }
 
+const isIndexedArrayEdit = (op: TransportOp) =>
+  op[0] === "S" || op[0] === "P" || op[0] === "D" || op[0] === "g"
+  || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
+
+const defaultPendingArrayEdits = new WeakMap<string[][], PendingArrayEdits>();
+
 /**
- * Builds or updates `objects` in place. `objects` and `texts` carry over from one message to the next.
- * An operation that a read-only target refuses is counted and passed to `onRefused`, and the rest still
+ * Builds or updates `objects` in place. Pass the same `objects` and `texts` across edit frames.
+ * Staged edits follow `texts` unless you pass your own `pendingArrays` across frames.
+ * Without either table, leaving edits staged at the end of the call throws.
+ * Pass the input graph's `arrayShrinkRevisions` to refuse stale indexed edits after a shortening.
+ * Without revisions, any further shortening of the same array is refused.
+ * Indexed edits apply together at the closing operation, even when they span frames.
+ * An operation that a target refuses is counted and passed to `onRefused`, and the rest still
  * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
  * target, refers to something that never arrived, creates an object twice or adds to a text already used, throws.
  */
 export function applyTransportOps(
-  objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
+  objects: object[], ops: TransportOp[], texts?: string[][], onRefused?: (target: object, op: TransportOp) => void,
+  pendingArrays?: PendingArrayEdits, arrayShrinkRevisions?: ArrayShrinkRevisions,
 ): number {
-  const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
+  const hasFrameState = texts !== undefined || pendingArrays !== undefined;
+  const textTable = texts ?? [];
+  pendingArrays ??= defaultPendingArrayEdits.get(textTable);
+  const resolve = (value: TransportValue) => resolveTransportValue(objects, value, textTable);
   const fixedEnds: FixedEnds = new Map();
   let refused = 0;
+  const refuse = (target: object, op: TransportOp) => {
+    refused += 1;
+    onRefused?.(target, op);
+  };
+  const apply = (target: object, op: TransportOp) => {
+    let applied = true;
+    if (arrayShrinkRevisions && Array.isArray(target) && isIndexedArrayEdit(op)
+      && lastArrayShrink.get(target) !== arrayShrinkRevisions.get(target)) {
+      // An indexed write or delete could now address an append moved by the earlier shortening.
+      if (op[0] === "p") resolve(op[3]);
+      applied = false;
+    } else if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
+    else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
+    else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
+      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2], fixedEnds);
+    } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
+    else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
+    else if (types.isMap(target)) applyToMap(target, op, resolve);
+    else if (types.isSet(target)) applyToSet(target, op, resolve);
+    else throw notValid();
+    if (!applied) refuse(target, op);
+  };
   for (const given of ops) {
     const op = readOp(given);
     if (op[0] === "n") {
@@ -748,26 +896,367 @@ export function applyTransportOps(
       continue;
     }
     if (op[0] === "t") {
-      const pieces = Object.hasOwn(texts, op[1]) ? texts[op[1]] : (texts[op[1]] = []);
+      const pieces = Object.hasOwn(textTable, op[1]) ? textTable[op[1]] : (textTable[op[1]] = []);
       if (Object.isFrozen(pieces)) throw notValid();
       pieces.push(op[2]);
       continue;
     }
     const target = readSlot(objects, op[1]);
-    let applied = true;
-    if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
-    else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
-    else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
-      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2], fixedEnds);
-    } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
-    else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
-    else if (types.isMap(target)) applyToMap(target, op, resolve);
-    else if (types.isSet(target)) applyToSet(target, op, resolve);
-    else throw notValid();
-    if (!applied) {
-      refused += 1;
-      onRefused?.(target, op);
+    if (op[0] === "P" || op[0] === "D") {
+      if (!Array.isArray(target)) throw notValid();
+      if (!pendingArrays) {
+        pendingArrays = new Map();
+        if (hasFrameState) defaultPendingArrayEdits.set(textTable, pendingArrays);
+      }
+      const pending = pendingArrays.get(op[1]);
+      if (pending) pending.push(op);
+      else pendingArrays.set(op[1], [op]);
+      continue;
+    }
+    if (Array.isArray(target) && isIndexedArrayEdit(op)) {
+      const edits = pendingArrays?.get(op[1]);
+      pendingArrays?.delete(op[1]);
+      if (op[0] === "S") {
+        if (!shrinkArray(target, op[2], op[3], edits ?? [], resolve, fixedEnds, arrayShrinkRevisions)) {
+          refuse(target, op);
+        }
+        continue;
+      }
+      if (edits) for (const edit of edits) {
+        apply(target, edit[0] === "P" ? ["p", edit[1], edit[2], edit[3]] : ["x", edit[1], edit[2]]);
+      }
+    }
+    apply(target, op);
+  }
+  if (!hasFrameState && pendingArrays?.size) throw new TypeError("Incomplete array changes in script edits");
+  return refused;
+}
+
+const UNREADABLE = Symbol("value cannot be carried back");
+const mapSize = readOwn(Map.prototype, "size")!.get!;
+const setSize = readOwn(Set.prototype, "size")!.get!;
+const { forEach: eachMapEntry, set: setMapEntry } = Map.prototype;
+const { forEach: eachSetMember, add: addSetMember } = Set.prototype;
+
+interface Snapshot {
+  props?: Map<PropKey, unknown>;
+  length?: number;
+  hiddenItems?: Set<number>;
+  entries?: Map<unknown, unknown>;
+  members?: Set<unknown>;
+  scalar?: ["url", string | typeof UNREADABLE] | ["date", number];
+}
+
+function snapshot(node: object, kind: NodeKind | "empty" | undefined, scan: Meter): Snapshot {
+  if (kind === "map") {
+    scan.reserve(8 * mapSize.call(node));
+    const entries = new Map<unknown, unknown>();
+    eachMapEntry.call(node, (value, key) => {
+      scan.spend(8);
+      setMapEntry.call(entries, key, value);
+    });
+    return { entries };
+  }
+  if (kind === "set") {
+    scan.reserve(8 * setSize.call(node));
+    const members = new Set<unknown>();
+    eachSetMember.call(node, (value) => {
+      scan.spend(8);
+      addSetMember.call(members, value);
+    });
+    return { members };
+  }
+  if (kind === "date") return { scalar: ["date", readTime.call(node)] };
+  if (kind === "url") return { scalar: ["url", canReadAddress(node) ? readUrl(node, "href") : UNREADABLE] };
+  if (!kind) return {};
+
+  const length = Array.isArray(node) ? node.length : undefined;
+  scan.spend(length ?? 0);
+  // Indexed data can be hidden. Named properties still follow the enumerable-property policy.
+  const keys = length === undefined ? Object.keys(node) : Object.getOwnPropertyNames(node);
+  scan.spend(4 * (length === undefined ? keys.length : keys.length - 1));
+  const firstNamed = length === undefined ? 0 : countItems(keys);
+  const props = new Map<PropKey, unknown>();
+  let hiddenItems: Set<number> | undefined;
+  for (let index = 0; index < keys.length; index++) {
+    const key = index < firstNamed ? Number(keys[index]) : keys[index];
+    const property = readOwn(node, key);
+    if (property && (index < firstNamed || property.enumerable)) {
+      if (typeof key === "number" && !property.enumerable) (hiddenItems ??= new Set()).add(key);
+      props.set(key, "value" in property ? property.value : UNREADABLE);
     }
   }
-  return refused;
+  return { props, length, hiddenItems };
+}
+
+type SnapshotCollection = Map<unknown, unknown> | Set<unknown>;
+
+export interface CollectionRemovals {
+  readonly original: ReadonlyMap<unknown, unknown> | ReadonlySet<unknown>;
+  keys?: Set<unknown>;
+  cleared: boolean;
+}
+
+function eachCollectionKey(collection: SnapshotCollection, visit: (key: unknown) => void): void {
+  if (types.isMap(collection)) eachMapEntry.call(collection, (_, key) => visit(key));
+  else eachSetMember.call(collection, visit);
+}
+
+/** New and reinserted keys follow the longest leading run that keeps its original relative order. */
+function appended(now: SnapshotCollection, before: SnapshotCollection, removed?: CollectionRemovals): unknown[] {
+  const positions = new Map<unknown, number>();
+  eachCollectionKey(before, (key) => positions.set(key, positions.size));
+  const moved: unknown[] = [];
+  let previous = -1;
+  eachCollectionKey(now, (key) => {
+    const at = positions.get(key);
+    if (moved.length || at === undefined || at < previous || removed?.cleared || removed?.keys?.has(key)) moved.push(key);
+    else previous = at;
+  });
+  return moved;
+}
+
+type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp | undefined) => void;
+
+/** Compares snapshots so that unchanged entries keep their live values and order. */
+function collectChanges(
+  id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit, tracked?: CollectionRemovals,
+): boolean {
+  if (before.props && now.props) {
+    const base = before.props;
+    const next = now.props;
+    const oldLength = before.length;
+    const length = now.length;
+    const shrinking = oldLength !== undefined && length !== undefined && length < oldLength;
+    let hiddenValueChanged = false;
+    let replacedIndexWithAccessor = false;
+    eachMapEntry.call(next, (value, key: PropKey) => {
+      const existed = base.has(key);
+      const valueChanged = !existed || !Object.is(base.get(key), value);
+      const newlyHidden = typeof key === "number" && existed && now.hiddenItems?.has(key)
+        && !before.hiddenItems?.has(key);
+      if (newlyHidden || valueChanged) {
+        const replacedWithAccessor = value === UNREADABLE && existed;
+        if (typeof key === "number" && valueChanged) {
+          if (replacedWithAccessor) replacedIndexWithAccessor = true;
+          else if (newlyHidden) hiddenValueChanged = true;
+        }
+        emit((encode) => {
+          if (!fitsPropertyName(key)) return undefined;
+          if (newlyHidden || replacedWithAccessor) return undefined;
+          return ["p", id, key, encode(value)];
+        });
+      }
+    });
+    eachMapEntry.call(base, (_, key: PropKey) => {
+      if (next.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) return;
+      emit((encode) => {
+        if (!fitsPropertyName(key)) return undefined;
+        if (readOwn(node, key)) return ["p", id, key, encode(UNREADABLE)];
+        return ["x", id, key];
+      });
+    });
+    if (oldLength !== undefined && length !== undefined && oldLength !== length) {
+      emit(() => shrinking ? ["S", id, length, oldLength] : ["g", id, length]);
+      // An accessor can conceal the only index moved by either a growth or a shortening.
+      return hiddenValueChanged || replacedIndexWithAccessor;
+    }
+  } else if (before.entries && now.entries) {
+    const base = before.entries;
+    const next = now.entries;
+    const appendedKeys = appended(next, base, tracked);
+    const moved = new Set(appendedKeys);
+    eachMapEntry.call(base, (_, key) => {
+      if (!next.has(key)) emit((encode) => ["X", id, encode(key)]);
+    });
+    eachMapEntry.call(next, (value, key) => {
+      if (!moved.has(key) && !Object.is(base.get(key), value)) {
+        emit((encode) => [tracked ? "m" : "M", id, encode(key), encode(value)]);
+      }
+    });
+    for (const key of appendedKeys) {
+      const value = next.get(key);
+      const existed = base.has(key);
+      if (existed && Object.is(base.get(key), value)) emit((encode) => ["K", id, encode(key)]);
+      else emit((encode) => [existed ? "j" : "J", id, encode(key), encode(value)]);
+    }
+  } else if (before.members && now.members) {
+    const base = before.members;
+    const next = now.members;
+    eachSetMember.call(base, (item) => {
+      if (!next.has(item)) emit((encode) => ["r", id, encode(item)]);
+    });
+    for (const item of appended(next, base, tracked)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
+  } else if (before.scalar && now.scalar && !Object.is(before.scalar[1], now.scalar[1])) {
+    const [kind, value] = now.scalar;
+    if (kind === "date") emit(() => ["d", id, value]);
+    else emit((encode) => ["u", id, encode(value)]);
+  }
+  return false;
+}
+
+export interface CollectedEdits {
+  edits: TransportOp[];
+  /** Edits left out because a name or value could not be carried back. */
+  skipped: number;
+}
+
+/**
+ * Records what a worker received and returns a collector for the edits it makes to those objects.
+ * When tracking removals, an in-place Map edit only applies if the caller still has the entry.
+ * Throws a RangeError when the snapshot, scan, staged operations or outgoing messages exceed their budget.
+ */
+export function snapshotGraph(
+  objects: object[], only?: object, removals?: WeakMap<object, CollectionRemovals>,
+): () => CollectedEdits {
+  const firstNew = objects.length;
+  const initialScan = createMeter("Script edit snapshot");
+  initialScan.spend(8 * firstNew);
+  const kinds = objects.map((node) => !only || node === only ? kindOf(node) : undefined);
+  const before = objects.map((node, id) => {
+    const initial = snapshot(node, kinds[id], initialScan);
+    const original = initial.entries ?? initial.members;
+    if (original) removals?.set(node, { original, cleared: false });
+    return initial;
+  });
+
+  return () => {
+    const live = objects.slice(0, firstNew);
+    const meter = createMeter("Script edit data");
+    const scan = createMeter("Script edit scan");
+    // Charge staging even when some of its operations will be left out.
+    const storage = createMeter("Script edit operation storage", 3 * MAX_TRANSPORT_BYTES);
+    const graph = createGraphEncoder(live, meter, true);
+    const declarations: TransportOp[] = [];
+    const changes: TransportOp[] = [];
+    const drainDeclarations = () => {
+      for (const op of graph.pending) {
+        storage.spend(partsBytes(op));
+        declarations.push(op);
+      }
+      graph.pending.length = 0;
+    };
+    const stage = (op: TransportOp): boolean => {
+      const size = partsBytes(op);
+      if (size + MESSAGE_OVERHEAD_BYTES > TRANSPORT_CHUNK_BYTES) return false;
+      storage.spend(size);
+      return true;
+    };
+
+    const resizedArrays = new Set<number>();
+    const incompleteResizes = new Set<number>();
+    let skipped = 0;
+    const skip = (op: TransportOp) => {
+      skipped++;
+      if (resizedArrays.has(op[1]) && isIndexedArrayEdit(op)) incompleteResizes.add(op[1]);
+    };
+    const emit: EmitEdit = (build) => {
+      let lost = false;
+      const op = build((value) => {
+        const encoded = graph.encode(value);
+        if (isLost(value, encoded)) lost = true;
+        return encoded;
+      });
+      if (!op) {
+        skipped++;
+        return;
+      }
+      drainDeclarations();
+      if (lost || !stage(op)) skip(op);
+      else changes.push(op);
+    };
+    for (let id = 0; id < firstNew; id++) {
+      if (kinds[id]) {
+        scan.spend(8);
+        const node = live[id];
+        const now = snapshot(node, kinds[id], scan);
+        if (now.length !== before[id].length) resizedArrays.add(id);
+        if (collectChanges(id, node, before[id], now, emit, removals?.get(node))) incompleteResizes.add(id);
+      }
+    }
+
+    // A new node can reach an unsupported value through several owners or a cycle.
+    const invalid = new Set<number>();
+    const parents = new Map<number, Set<number>>();
+    const contents = new Map<number, TransportOp[]>();
+    const newReference = (part: TransportValue): part is { r: number } =>
+      part !== null && typeof part === "object" && "r" in part && part.r >= firstNew;
+    for (let id = firstNew; id < live.length; id++) {
+      const ops: TransportOp[] = [];
+      contents.set(id, ops);
+      for (const op of graph.describe(id, () => invalid.add(id))) {
+        drainDeclarations();
+        if (invalid.has(id)) break;
+        if (!op) continue;
+        if (!stage(op)) {
+          invalid.add(id);
+          break;
+        }
+        ops.push(op);
+        for (const part of op) {
+          if (!newReference(part)) continue;
+          const owners = parents.get(part.r);
+          if (owners) owners.add(id);
+          else parents.set(part.r, new Set([id]));
+        }
+      }
+    }
+    eachSetMember.call(invalid, (id: number) => {
+      const owners = parents.get(id);
+      if (owners) eachSetMember.call(owners, (owner: number) => invalid.add(owner));
+    });
+
+    const usedObjects = new Set<number>();
+    const usedTexts = new Set<number>();
+    const markReferences = (op: TransportOp) => {
+      for (const part of op) {
+        if (newReference(part)) usedObjects.add(part.r);
+        else if (part !== null && typeof part === "object" && "s" in part) usedTexts.add(part.s);
+      }
+    };
+    const valid = changes.filter((op) => {
+      if (op.some((part) => newReference(part) && invalid.has(part.r))) {
+        skip(op);
+        return false;
+      }
+      return true;
+    });
+    // A resize can move indexed values. Sending only part of it can leave gaps or duplicate entries.
+    // With an unchanged length, the snapshots represent separate index edits.
+    const supported = valid.filter((op) => {
+      if (incompleteResizes.has(op[1]) && isIndexedArrayEdit(op)) {
+        skipped++;
+        return false;
+      }
+      markReferences(op);
+      return true;
+    });
+    // Keep indexed edits together across frames. The last index or length operation closes the
+    // group, so a concurrent shortening can invalidate the entire group before any write runs.
+    const closingArrays = new Set<number>();
+    for (let index = supported.length - 1; index >= 0; index--) {
+      const op = supported[index];
+      const id = op[1];
+      if (kinds[id] !== "array" || !isIndexedArrayEdit(op)) continue;
+      if (closingArrays.has(id)) {
+        if (op[0] === "p" && typeof op[2] === "number") supported[index] = ["P", id, op[2], op[3]];
+        if (op[0] === "x" && typeof op[2] === "number") supported[index] = ["D", id, op[2]];
+      } else closingArrays.add(id);
+    }
+    // Only send new nodes and text pieces reached by a supported change.
+    const properties: TransportOp[] = [];
+    eachSetMember.call(usedObjects, (id: number) => {
+      for (const op of contents.get(id)!) {
+        markReferences(op);
+        properties.push(op);
+      }
+    });
+    const edits = declarations.filter((op) => op[0] === "n" ? usedObjects.has(op[1]) : op[0] === "t" && usedTexts.has(op[1]));
+    for (const op of properties) edits.push(op);
+    for (const op of supported) edits.push(op);
+
+    const sent = createMeter("Script edit data");
+    for (const ops of chunkOps(edits)) sent.spend(serialize(ops).byteLength + MESSAGE_OVERHEAD_BYTES);
+    return { edits, skipped };
+  };
 }

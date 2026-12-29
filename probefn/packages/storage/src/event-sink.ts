@@ -54,7 +54,7 @@ export class NdjsonEventSink {
 
   public async append(event: JsonValue | JsonObject | object): Promise<AppendEventResult> {
     // Snapshot the payload when called, before waiting behind another append.
-    const payload = `${JSON.stringify(redactSensitiveData(event).value)}\n`;
+    const payload = `${JSON.stringify(redactSensitiveData(event, { keepProbefnIds: false }).value)}\n`;
     const operation = this.appendQueue.then(() => this.appendPayload(payload));
     this.appendQueue = operation.then(() => undefined, () => undefined);
     return operation;

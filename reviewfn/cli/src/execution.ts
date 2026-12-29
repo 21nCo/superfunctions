@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import { isolatedGitEnvironment, sha256, redactDisplayText, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "@superfunctions/reviewfn-core";
+import { collectRunSecrets, isolatedGitEnvironment, sha256, redactRetainedLog, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "@superfunctions/reviewfn-core";
 
 // This image is resolved to a digest before executing any repository command.
 export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
@@ -114,6 +114,7 @@ interface GateExecutionRequest {
   attemptId: string;
   policy: ReviewPolicy;
   signal?: AbortSignal;
+  secrets?: readonly string[];
 }
 
 type GateExecutionFailure =
@@ -203,6 +204,11 @@ async function closeArchive(input: Pick<FileHandle, "close">, cleanup: Execution
   } catch {
     cleanup.archive = "failed";
   }
+}
+
+/** The values to hide in a stored log: the caller's, and the credential values of this process's environment. */
+function logSecrets(secrets: unknown): string[] {
+  return [...(Array.isArray(secrets) ? secrets.filter((s): s is string => typeof s === "string") : []), ...collectRunSecrets(process.env)];
 }
 
 /** Docker is mandatory. No fallback to same-user host execution is permitted. */
@@ -352,8 +358,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   }
 
   /** Run one approved gate for the selected attempt. Pass the live receipt to the verifier before rendering it. */
-  public async runGate({ root, commit, gate, runId, attemptId, policy, signal }: GateExecutionRequest): Promise<GateExecutionReceipt> {
+  public async runGate({ root, commit, gate, runId, attemptId, policy, signal, secrets }: GateExecutionRequest): Promise<GateExecutionReceipt> {
     const argv = Object.freeze(Array.isArray(gate.argv) ? [...gate.argv] : []);
+    const runSecrets = logSecrets(secrets);
     const binding = { kind: "live-gate-receipt" as const, gateId: gate.id, runId, attemptId, commit, argv };
     const cleanup: ExecutionCleanup = {};
     const failed = (terminal: GateExecutionFailure): GateExecutionReceipt => ({
@@ -382,9 +389,15 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       if (cleanup.container || cleanup.archive) {
         return failed({ status: "crashed", reason: "cleanup", exitCode: capture.exitCode });
       }
-      const stdout = await this.retainGateLog("test-stdout", capture.stdout, policy);
+      const stdoutText = redactRetainedLog(capture.stdout, runSecrets);
+      const stderrText = redactRetainedLog(capture.stderr, runSecrets);
+      if (stdoutText === undefined || stderrText === undefined ||
+          Buffer.byteLength(stdoutText) + Buffer.byteLength(stderrText) > policy.limits.maxOutputBytes) {
+        return failed({ status: "output-limited" });
+      }
+      const stdout = await this.retainGateLog("test-stdout", stdoutText, policy);
       if (signal?.aborted) return canceled();
-      const stderr = await this.retainGateLog("test-stderr", capture.stderr, policy);
+      const stderr = await this.retainGateLog("test-stderr", stderrText, policy);
       if (signal?.aborted) return canceled();
       return { ...binding, terminal: { status: "completed", exitCode: capture.exitCode }, stdout, stderr };
     } catch (error) {
@@ -396,17 +409,17 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     }
   }
 
-  private async retainGateLog(kind: "test-stdout" | "test-stderr", raw: string, policy: ReviewPolicy) {
-    const text = redactDisplayText(raw);
+  private async retainGateLog(kind: "test-stdout" | "test-stderr", text: string, policy: ReviewPolicy) {
     const digest = sha256(text);
     const stored = await this.artifacts?.put(kind, text, policy.retention.testLogDays);
     if (!stored || stored.digest !== digest || stored.id !== `${kind}-${digest}`) throw new Error("Unable to retain gate log.");
     return { id: stored.id, digest };
   }
 
-  public async run(root: string, headCommit: string, commands: string[][], policy: ReviewPolicy, signal?: AbortSignal): Promise<TestReceipt[]> {
+  public async run(root: string, headCommit: string, commands: string[][], policy: ReviewPolicy, signal?: AbortSignal, secrets?: readonly string[]): Promise<TestReceipt[]> {
     if (!commands.length || signal?.aborted) return [];
     if (!/^[a-f0-9]{40,64}$/i.test(headCommit)) throw new Error("Execution requires an immutable commit hash.");
+    const runSecrets = logSecrets(secrets);
     return this.withArchive(root, headCommit, signal, async (archive, image) => {
       const receipts: TestReceipt[] = [];
       const deadline = Date.now() + policy.limits.testTimeoutMs;
@@ -421,11 +434,16 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         const canceled = interrupted?.status === "canceled";
         const setupFailed = !archiveReady && (!interrupted || interrupted.status === "crashed");
         const exitCode = archiveReady && !interrupted && !cleanup.container && !cleanup.archive ? result.exitCode : null;
-        const stdout = archiveReady ? redactText(result.stdout, []) : "";
-        const stderr = archiveReady ? redactText(result.stderr.slice(TEST_READY.length), []) : "";
+        const limitations = [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`];
+        const redactLog = (stream: "stdout" | "stderr", text: string) => {
+          const redacted = archiveReady ? redactRetainedLog(text, runSecrets) : "";
+          if (redacted === undefined) limitations.push(`Test ${stream} was masked in full because it has too many places to mask.`);
+          return redacted ?? "[REDACTED]";
+        };
+        const stdout = redactLog("stdout", result.stdout);
+        const stderr = redactLog("stderr", result.stderr.slice(TEST_READY.length));
         const stdoutArtifact = archiveReady ? await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays) : undefined;
         const stderrArtifact = archiveReady ? await this.artifacts?.put("test-stderr", stderr, policy.retention.testLogDays) : undefined;
-        const limitations = [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`];
         if (setupFailed) limitations.push("Isolated test setup failed before archive delivery was confirmed.");
         if (result.outputLimited) limitations.push("Command exceeded output budget.");
         if (result.timedOut) limitations.push("Test batch deadline exhausted.");

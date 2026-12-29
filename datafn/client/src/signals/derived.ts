@@ -1,7 +1,35 @@
 import type { DatafnError, DatafnSignal } from "@datafn/core";
 
 /** A signal that passes cancelIdleWait() on to the reads behind it. */
-export type IdleCancellableSignal<TValue> = DatafnSignal<TValue> & { cancelIdleWait(): void };
+export type IdleCancellableSignal<TValue> = DatafnSignal<TValue> & {
+  cancelIdleWait(): void;
+  readonly valueDropped?: boolean;
+  readonly namespaceChanges?: number;
+  readonly timezoneKey?: string;
+};
+
+/**
+ * Whether the signal let go of its value because the client changed its
+ * namespace or the timezone of the query's dates, and has no new one yet.
+ * There is nothing to derive from it then.
+ */
+export function isValueDropped(signal: DatafnSignal<any> | null): boolean {
+  return (signal as { valueDropped?: boolean } | null)?.valueDropped === true;
+}
+
+/**
+ * Names the timezones the dates behind a signal are read in; "" without dates.
+ * Undefined while one is not known. A signal that does not tell, such as one
+ * of a stored value, reads no dates.
+ */
+export function timezoneKeyOf(signal: DatafnSignal<any> | null): string | undefined {
+  return signal && !("timezoneKey" in signal) ? "" : (signal as { timezoneKey?: string } | null)?.timezoneKey;
+}
+
+/** Tells whether an app's function changed the namespace or a timezone while it ran. */
+function namespaceChanges(...signals: readonly DatafnSignal<any>[]): number {
+  return signals.reduce((sum, signal) => sum + ((signal as any).namespaceChanges ?? 0), 0);
+}
 
 /**
  * Cancels the rate-limit wait of a signal's read when no one follows the
@@ -25,18 +53,24 @@ export function mapSignal<TSource, TValue>(
 ): DatafnSignal<TValue> {
   let lastValue: TValue | undefined;
   let currentError: DatafnError | null = null;
+  const map = (value: TSource): TValue =>
+    value === undefined && isValueDropped(source) ? (undefined as TValue) : mapper(value);
 
   const signal: BatchSignal<TValue> = {
     forwardsStaleTime: true,
     get(): TValue {
-      const value = source.get();
-      lastValue = mapper(value);
-      return lastValue;
+      const changes = namespaceChanges(source);
+      const value = map(source.get());
+      lastValue = changes === namespaceChanges(source) ? value : undefined;
+      return lastValue as TValue;
     },
     subscribe(handler: (value: TValue) => void, staleTimeMs?: number): () => void {
       return (source as QuerySubscription<TSource>).subscribe((value) => {
         try {
-          lastValue = mapper(value);
+          const changes = namespaceChanges(source);
+          const mapped = map(value);
+          if (changes !== namespaceChanges(source)) return;
+          lastValue = mapped;
           currentError = null;
           handler(lastValue);
         } catch (error: any) {
@@ -65,6 +99,15 @@ export function mapSignal<TSource, TValue>(
     },
     cancelIdleWait(): void {
       cancelIdleWait(source);
+    },
+    get valueDropped(): boolean {
+      return isValueDropped(source);
+    },
+    get namespaceChanges(): number {
+      return namespaceChanges(source);
+    },
+    get timezoneKey(): string | undefined {
+      return timezoneKeyOf(source);
     },
   };
   return signal;
@@ -112,8 +155,10 @@ export function combineSignals<TValue>(
   const signal: BatchSignal<TValue> = {
     forwardsStaleTime: true,
     get(): TValue {
-      lastValue = compute();
-      return lastValue;
+      const changes = namespaceChanges(...sources);
+      const value = signal.valueDropped ? undefined : compute();
+      lastValue = changes === namespaceChanges(...sources) ? value : undefined;
+      return lastValue as TValue;
     },
     subscribe(handler: (value: TValue) => void, staleTimeMs?: number): () => void {
       if (disposed) return () => {};
@@ -121,14 +166,21 @@ export function combineSignals<TValue>(
       let pending = false;
       let hasEmitted = false;
       let previousValue: TValue | undefined;
+      let lastChanges = -1;
       const flush = () => {
         pending = false;
         if (!subscriptionActive || disposed) return;
         try {
-          const nextValue = compute();
+          const dropped = signal.valueDropped === true;
+          const changes = namespaceChanges(...sources);
+          if (dropped && lastChanges === changes && signal.loading) return;
+          const nextValue = dropped ? (undefined as TValue) : compute();
           currentError = null;
-          if (hasEmitted && options.equals?.(previousValue, nextValue)) return;
-          hasEmitted = true;
+          // Values of two namespaces are not compared.
+          if (!dropped && hasEmitted && lastChanges === changes && options.equals?.(previousValue, nextValue)) return;
+          if (changes !== namespaceChanges(...sources)) return;
+          lastChanges = changes;
+          hasEmitted = !dropped;
           previousValue = nextValue;
           lastValue = nextValue;
           handler(nextValue);
@@ -144,7 +196,9 @@ export function combineSignals<TValue>(
       const scheduleEmit = () => {
         // Sources replaying their values while being subscribed are covered
         // by the first emit below.
-        if (subscribing || pending) return;
+        if (subscribing) return;
+        if (signal.valueDropped) return flush();
+        if (pending) return;
         pending = true;
         queueMicrotask(flush);
       };
@@ -185,6 +239,17 @@ export function combineSignals<TValue>(
     },
     cancelIdleWait(): void {
       sources.forEach(cancelIdleWait);
+    },
+    get valueDropped(): boolean {
+      return sources.some(isValueDropped);
+    },
+    get namespaceChanges(): number {
+      return namespaceChanges(...sources);
+    },
+    get timezoneKey(): string | undefined {
+      const keys = sources.map(timezoneKeyOf);
+      if (keys.includes(undefined)) return undefined;
+      return keys.some(Boolean) ? JSON.stringify(keys) : "";
     },
   };
   return signal;

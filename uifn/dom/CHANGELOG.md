@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.0.48
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.46
+
+- Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.45
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
+## 0.0.44
+
+- Let context menu content that the application composes scroll while it is taller than the viewport, keep its open flyout outside the scrolling area, and reveal the row a keyboard move highlights without scrolling the page.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
+## 0.0.43
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
+
+## 0.0.42
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Dragging a scroll-area thumb keeps the grabbed point under the pointer, also in RTL. The position used to be measured against the moving thumb itself, so it jumped. The thumb stays with the pointer when its track or content changes size during a drag.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
 ## 0.0.41
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.

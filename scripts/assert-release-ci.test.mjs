@@ -102,7 +102,25 @@ test('public: a push run that skipped the package jobs does not count until all 
   assert.match((await gate(unnamed, { created_at: '2026-12-22T10:00:00Z' })).message, /succeeded on a{40}/);
   for (const created_at of ['2026-12-24T10:00:00Z', undefined]) await refuses(gate(unnamed, { created_at }), 'missing', 'ran without the package jobs');
   for (const unreadable of [{ total_count: 0, jobs: [] }, { total_count: 101, jobs: jobsOf('success').jobs }, {}]) await refuses(gate(unreadable), 'api-error', 'no complete jobs list');
-  assert.match(readFileSync(path.join(import.meta.dirname, '../.github/workflows/ci.yml'), 'utf8'), new RegExp(`^ {4}name: ${FULL_RUN_JOB}$`, 'm'));
+  // The name comes from the parts Plan writes. A push of the whole tree gets exactly one, with this name.
+  const workflow = readFileSync(path.join(import.meta.dirname, '../.github/workflows/ci.yml'), 'utf8');
+  assert.match(workflow, /^ {2}javascript:\n {4}name: \$\{\{ matrix\.part\.name \}\}\n(?: {4}.*\n)*? {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}part: \$\{\{ fromJson\(needs\.plan\.outputs\.js_parts\) \}\}$/m);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  const revision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8', env });
+  assert.equal(revision.status, 0, revision.stderr);
+  const head = revision.stdout.trim();
+  writeFileSync(path.join(root, 'event.json'), JSON.stringify({ before: head }));
+  const planned = spawnSync(process.execPath, ['scripts/ci-plan.mjs'], {
+    cwd: path.join(import.meta.dirname, '..'),
+    encoding: 'utf8',
+    env: { ...env, CI_PLAN_MODE: 'full', GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: path.join(root, 'event.json'), GITHUB_OUTPUT: path.join(root, 'outputs'), GITHUB_STEP_SUMMARY: '' },
+  });
+  assert.equal(planned.status, 0, planned.stderr);
+  const parts = JSON.parse(/^js_parts<<__CI_EOF__\n(.*)\n__CI_EOF__$/m.exec(readFileSync(path.join(root, 'outputs'), 'utf8'))[1]);
+  assert.deepEqual(parts.map(part => part.name), [FULL_RUN_JOB]);
+  // GitHub can show a skipped matrix job under its unevaluated name: such a push did not run the package jobs either.
+  const unevaluated = { total_count: 2, jobs: [{ name: '${{ matrix.part.name }}', conclusion: 'skipped' }, { name: 'JavaScript', conclusion: 'success' }] };
+  await refuses(gate(unevaluated, { created_at: '2026-12-30T10:00:00Z' }), 'missing', 'ran without the package jobs');
 });
 
 test('public: a failed, in-progress, missing or other-commit CI run is refused', async t => {

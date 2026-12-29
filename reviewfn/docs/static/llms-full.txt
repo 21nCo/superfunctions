@@ -42,7 +42,7 @@ The first release is advisory. It does not edit code, push, merge, or declare a 
 
 The detailed [configuration](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/configuration.md), [report schema](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/report-schema.md), [GitHub Action](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/github-action.md) and [evaluation](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md) pages cover the full contracts.
 
-**Status:** 0.1.3 on npm (`@superfunctions/reviewfn-cli` and the other `@superfunctions/reviewfn-*` packages; the unscoped `reviewfn` package runs the CLI with `npx reviewfn`). It is pre-1.0 and advisory only: the configuration and report formats are versioned, but the packages can change between minor releases. There is no Python package.
+**Status:** beta, 0.1.3 on npm (`@superfunctions/reviewfn-cli` and the other `@superfunctions/reviewfn-*` packages; the unscoped `reviewfn` package runs the CLI with `npx reviewfn`). It is pre-1.0 and advisory only: the configuration and report formats are versioned, but the packages can change between minor releases. There is no Python package.
 
 ---
 

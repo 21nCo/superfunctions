@@ -7,7 +7,7 @@ description: Self-hosted, framework-agnostic file uploads, storage, and processi
 
 **FileFn** is a self-hosted file kernel you mount on the stack you already have. Configure storage and a database adapter, mount the router on your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs.
 
-**Status:** pre-1.0. `@filefn/server` is 0.7.5 and `@filefn/client` 0.4.3 on npm, and every FileFn package is 0.x, so minor releases can change the API. You need both: the client talks to a FileFn server you run. The Python package is alpha, and PyPI has `filefn` 0.2.1, behind the 0.3 source these docs describe. The Swift packages have no tagged release yet: you install them from the repository's `dev` branch.
+**Status:** beta, pre-1.0. `@filefn/server` is 0.7.5 and `@filefn/client` 0.4.3 on npm, and every FileFn package is 0.x, so minor releases can change the API. You need both: the client talks to a FileFn server you run. The Python package is alpha, and PyPI has `filefn` 0.2.1, behind the 0.3 source these docs describe. The Swift packages have no tagged release yet: you install them from the repository's `dev` branch.
 
 It is intentionally _unopinionated_ where it matters and _opinionated_ where it pays off:
 
@@ -48,14 +48,14 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 
 | SDK | Package | Server / Client | Status |
 | --- | --- | --- | --- |
-| Server kernel (Node) | `@filefn/server` | Server | 0.7, pre-1.0 |
-| Browser client | `@filefn/client` | Browser, Node, Bun, Deno | 0.4, pre-1.0 |
+| Server kernel (Node) | `@filefn/server` | Server | 0.7, beta |
+| Browser client | `@filefn/client` | Browser, Node, Bun, Deno | 0.4, beta |
 | Python kernel | `filefn` (PyPI) | FastAPI, Flask, Starlette | Alpha; PyPI 0.2.1 is behind these docs |
 | Swift client | `FileFnClient` (SwiftPM) | iOS, macOS — bearer + native handoff | No tagged release; install from `dev` |
 | SwiftUI helpers | `FileFnSwiftUI` (SwiftPM) | iOS, macOS | No tagged release; install from `dev` |
 | WKWebView bridge | `FileFnWebViewBridgeHost` + `@filefn/swift-bridge` | iOS, macOS, JS | `@filefn/swift-bridge` 0.0.2; Swift side from `dev` |
-| Processing | `@filefn/processing` | Server | 0.4, pre-1.0 |
-| Viewer | `@filefn/viewer` | Browser, Node | 0.1, pre-1.0 |
+| Processing | `@filefn/processing` | Server | 0.4, beta |
+| Viewer | `@filefn/viewer` | Browser, Node | 0.1, beta |
 
 ## How is this different from…
 

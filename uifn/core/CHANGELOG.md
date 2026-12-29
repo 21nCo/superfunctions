@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.0.49
+
+- Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
+- Honor the environment locale for selection typeahead and filtering when the component has no locale.
+- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press.
+- Space with Control, Alt or Meta leaves the selection and typed prefix intact in Select and Listbox. Ctrl+Space alone toggles the focused option in a multi-select Listbox.
+
+## 0.0.48
+
+- Listbox: the arrow keys, Home and End move focus with the highlight, so the keyboard reaches every item and the item scrolls into view. CheckboxGroup, SegmentGroup and ToggleGroup do the same.
+- RadioGroup and SegmentGroup: an arrow key moves focus to the next enabled item and chooses it, as in a native radio group, and reports the new value once. All four arrow keys work whatever the orientation. A read-only group moves focus only. Home and End move focus without choosing.
+- Focus follows the replacement radio when the app refreshes the items after an arrow choice, including inside a shadow root.
+- These keys no longer scroll the page as well, and with Control, Alt or Meta held they are left to the browser.
+- Typing in a Listbox moves focus only while the list is still enabled and not destroyed after the highlight moves.
+
+## 0.0.47
+
+- `Switch.Control` carries `aria-labelledby` naming the `Switch.Label` part, so the label's text names the `role="switch"` control. An explicit `aria-label` or `aria-labelledby` on the control wins. `Switch.Label`, which renders as a `span`, no longer carries a `for`.
+
+## 0.0.46
+
+- Release version alignment with the touch text size of fields.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls.
+- Select, Combobox and RadioGroup keep a value that the app supplies together with new `items`, also when the old choice is no longer in the list.
+
+## 0.0.44
+
+- Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.
+
+## 0.0.43
+
+- Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and a toast added through `actions.add` is left alone when its id was never in the list. A removed toast that was still queued is dismissed the same way, without being shown.
+- Toast keeps every toast that is added from a store subscriber, and a slot freed by a removed toast goes to the queue before a toast added from `onRemove`. Content or a duration changed from a subscriber or `onAnnounce` is kept.
+- Toast ignores the fields an app keeps on a `toasts` entry for itself, such as an undo callback, when the list changes after creation. A queued toast is announced with the politeness of the newest list, also when a store subscriber frees its slot during the update, and a toast added again after its id leaves the list is announced once for the new record.
+- A `toasts` change that leaves a toast's duration as it is keeps its running timer, so new text does not keep the toast open longer. No timer starts when `onAnnounce` destroys the controller.
+- The scroll-area thumb reaches both ends of its track: its `transform` now scales the scroll position by the space the thumb leaves free, where it used to stop after one thumb length.
+- In an RTL scroll area the horizontal thumb travels from the right edge to the left, and the negative `scrollLeft` a browser reports is accepted. `state.viewport.scrollLeft` holds the distance from the inline start.
+- The scroll-area root now renders a `dir` attribute when `dir` or the environment's `direction` is set, so the thumb starts at the edge the direction calls for even inside a page of the other direction. With neither set there is no attribute and the content follows the page, as before. ArrowLeft and ArrowRight move an RTL horizontal thumb the way they point.
+- Changing `dir` on a mounted scroll area now changes the thumb, scroll offsets, arrow keys and root attribute together. The scroll position keeps its distance from the inline start. Removing `dir` returns all of them to the environment's direction; without one the attribute goes too and the thumb uses `ltr`, as in an area that never had a `dir`. Inside an RTL page, set `dir` or the environment's `direction`.
+- An environment made with `createUIFnEnvironment` keeps the configured `direction` as an optional property, so a component can tell it from the default that `getDirection()` returns.
+- Align the Core version with the UIfn front door and Registry for the styled card state fixes.
+
 ## 0.0.42
 
 - Keep the UIfn front door, Core and Registry aligned for the switched-off elevation shadow fix.

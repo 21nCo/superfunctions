@@ -1,6 +1,7 @@
 import {
   PROVIDER_LIST_REQUEST,
   readErrorField,
+  requestFailureClass,
   type EmailFailureClass,
   type EmailProvider,
   type EmailProviderCapabilities,
@@ -65,31 +66,6 @@ function responseFailureClass(status: number, name: unknown): EmailFailureClass 
   if (status >= 500) return OUTAGE_ERROR_NAMES.has(name) ? 'failover' : 'uncertain';
   if (CREDENTIAL_ERROR_NAMES.has(name) || status === 401 || status === 429) return 'failover';
   return 'never';
-}
-
-/**
- * Only a connection that was never made proves the message was not sent.
- * Workers `fetch` gives no error code, so its connection failures stay `uncertain`.
- */
-function requestFailureClass(error: unknown): EmailFailureClass {
-  try {
-    const cause = (error as { cause?: unknown } | null | undefined)?.cause;
-    return isConnectFailure(error) || isConnectFailure(cause) ? 'failover' : 'uncertain';
-  } catch {
-    // An error that cannot be read proves nothing about the connection.
-    return 'uncertain';
-  }
-}
-
-function isConnectFailure(error: unknown): boolean {
-  const { code, syscall, errors } = (error ?? {}) as { code?: unknown; syscall?: unknown; errors?: unknown };
-  // Node reports one error per address it tried, for example IPv6 unreachable and IPv4 refused.
-  if (Array.isArray(errors) && errors.length > 0) {
-    return errors.some(isConnectFailure) &&
-      errors.every((entry) => entry?.syscall === 'connect' || isConnectFailure(entry));
-  }
-  return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' ||
-    code === 'UND_ERR_CONNECT_TIMEOUT' || (code === 'ETIMEDOUT' && syscall === 'connect');
 }
 
 export class ResendAdapter implements EmailProvider {

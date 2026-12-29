@@ -160,7 +160,7 @@ describe('styled presentation contract', () => {
     // Both rules come after the generic part radius and the card's nested-panel radius, so they win.
     expect(sourceStyles.indexOf('[data-uifn-part="caption"])) {\n    border-radius: 0;'))
       .toBeGreaterThan(sourceStyles.indexOf(':where([data-uifn-component][data-uifn-part]) {\n    --uifn-component-panel-radius'));
-    const footer = ':where([data-uifn-component="card"][data-uifn-part="root"] > [data-uifn-component="card"][data-uifn-part="footer"]) {\n    border-radius: 0;';
+    const footer = ':where([data-uifn-component="card"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]) > [data-uifn-component="card"][data-uifn-part="footer"]) {\n    border-radius: 0;';
     expect(sourceStyles.indexOf(footer)).toBeGreaterThan(sourceStyles.indexOf('[data-uifn-part="content"], [data-uifn-part="footer"])) {\n    --uifn-nested-panel-radius'));
   });
 

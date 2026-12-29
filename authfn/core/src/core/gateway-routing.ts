@@ -33,6 +33,7 @@ import {
   getOAuthBodyPolicy
 } from '../http/body-limit.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
+import { createProtectedRouteHandler, type AuthFnGatewayProtectedRoutesOptions } from './gateway-protected-routes.js';
 
 const ASSERTION_HEADER = 'x-authfn-routing-assertion';
 const MISMATCH_HEADER = 'x-authfn-routing-mismatch';
@@ -208,6 +209,12 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
    * routes keep their defaults.
    */
   resourceRoutes?: AuthFnGatewayResourceRoutes;
+  /**
+   * Host routes the gateway sends to a backend at a configured URL, only when `admit` admits the
+   * request. They need no identity placement and carry no routing assertion or caller headers.
+   * AuthFn's own routes come first, then these, then `resourceRoutes`.
+   */
+  protectedRoutes?: AuthFnGatewayProtectedRoutesOptions;
   /** OAuth provider operations served by the regional cells, for ingress error formatting. */
   oauthBodyErrorOperations?: readonly ('oauthRegister' | 'oauthDeviceAuthorization')[];
   assertionTtlSeconds?: number;
@@ -515,12 +522,21 @@ export function createAuthFnCanonicalGateway<TTarget>(
     }
     validateMaxBodyBytes(resourceMaxBodyBytes, 'resource');
   }
+  validateMaxBodyBytes(options.protectedRoutes?.maxBodyBytes ?? AUTHFN_MAX_BODY_BYTES, 'protected route');
+  const handleProtected = options.protectedRoutes === undefined ? null : createProtectedRouteHandler(
+    options.protectedRoutes,
+    { basePath, publicAuthority, emit: (request, type, metadata) => emit(options, request, type, metadata) }
+  );
   const cache = new Map<string, CachedPlacement>();
 
+  function isAuthFnPath(request: Request, pathname: string): boolean {
+    return pathname === basePath || pathname.startsWith(`${basePath}/`)
+      // Global routes (discovery, region lookup) skip the cell's assertion checks, so they stay global.
+      || classifyAuthFnRoute(request, basePath).scope === 'global';
+  }
+
   function classifyResource(request: Request, pathname: string): AuthFnRouteClassification | null {
-    if (!resourceRoutes || pathname === basePath || pathname.startsWith(`${basePath}/`)) return null;
-    // Global routes (discovery, region lookup) skip the cell's assertion checks, so they stay global.
-    if (classifyAuthFnRoute(request, basePath).scope === 'global') return null;
+    if (!resourceRoutes || isAuthFnPath(request, pathname)) return null;
     const label = resourceRoutes.classify(request);
     if (typeof label !== 'string' || !label.trim()) return null;
     return { scope: 'identity', family: 'resource', resource: label.trim().slice(0, MAX_RESOURCE_LABEL_LENGTH) };
@@ -890,6 +906,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
       const url = new URL(request.url);
       if (url.origin !== publicAuthority) {
         return jsonError(request, new AuthFnValidationError('AuthFn gateway accepts only its public authority'));
+      }
+      if (handleProtected && !isAuthFnPath(request, url.pathname)) {
+        const response = handleProtected(request, url.pathname);
+        if (response) return response;
       }
       let resource: AuthFnRouteClassification | null;
       try {
@@ -1689,7 +1709,7 @@ async function createRequestAssertion(
     requestMac: keyedRequestBinding(secret, {
       nonce: base.nonce,
       method: base.method,
-      pathAndQuery: keyedRequestTarget(request),
+      pathAndQuery: requestPathAndQuery(request),
       bodyDigest
     }).toString('base64url')
   };
@@ -1729,7 +1749,7 @@ async function validateRequestAssertion(
     const expected = keyedRequestBinding(secret, {
       nonce: assertion.nonce,
       method: request.method,
-      pathAndQuery: keyedRequestTarget(request),
+      pathAndQuery: requestPathAndQuery(request),
       bodyDigest
     });
     const actual = Buffer.from(assertion.requestMac, 'base64url');
@@ -1975,10 +1995,6 @@ async function requestBodyDigest(request: Request): Promise<Buffer> {
  * The path and query the keyed binding covers: exactly the WHATWG serialization a Fetch request
  * holds and the router matches. A Python gateway forwards the same form.
  */
-function keyedRequestTarget(request: Request): string {
-  return requestPathAndQuery(request);
-}
-
 function requestPathAndQuery(request: Request): string {
   const url = new URL(request.url);
   return `${url.pathname}${url.search}`;

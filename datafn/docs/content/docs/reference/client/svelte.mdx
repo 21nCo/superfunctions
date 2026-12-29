@@ -78,7 +78,7 @@ type ToSvelteStoreOptions<T> = {
 | `defer` | Delay signal creation/subscription. Only valid on the factory overloads. See [`DeferredSubscription`](#deferredsubscription). |
 | `equals` | Custom equality on `data`. Suppresses store updates (and duplicate synchronous emissions) when the value is unchanged. |
 
-Even without `equals`, the store suppresses a duplicate **synchronous** emission so subscribers receive a single initial value.
+While a store opens, a subscriber receives a single initial value; a later refresh can give the same contents again. The exception is a store that starts with `defer`, or whose `clientRef` gives a client while the store is open: it can give the first value of its signal twice when that value is an array or a new object on each read. An `equals` that compares the contents prevents this, unless `loading`, `refreshing` or another part of the state changed in between.
 
 ---
 

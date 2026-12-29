@@ -524,6 +524,28 @@ export function describeAuthFnSqliteConformance(
       expect((await call('POST', `/api-keys/${keyId}/enable`, { cookies, csrf })).status).toBe(409);
     });
 
+    it('lets one of several concurrent rotations of an API key win and retires the old key on request', async () => {
+      const { cookies, csrf } = await signUp('owner@example.com');
+      const { keyId, secret } = await createKey({ cookies, csrf } as SignedIn);
+      const answers = await Promise.all(Array.from({ length: 4 }, () =>
+        call('POST', `/api-keys/${keyId}/rotate`, { cookies, csrf })));
+      expect(answers.map(({ status }) => status).sort()).toEqual([201, 409, 409, 409]);
+      const { data: rotated } = answers.find(({ status }) => status === 201)!.body;
+      const { keys } = (await call('GET', '/api-keys', { cookies })).body.data;
+      expect(keys).toHaveLength(2);
+      expect(keys).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: keyId, status: 'active', replacedByKeyId: rotated.keyId }),
+        expect.objectContaining({ id: rotated.keyId, status: 'active', replacesKeyId: keyId, scopes: ['bookmarks:read'] })
+      ]));
+      for (const working of [secret, rotated.secret]) {
+        await expect(auth.provider.authenticate(bearerRequest(working))).resolves.toMatchObject({ type: 'api-key' });
+      }
+
+      await call('DELETE', `/api-keys/${keyId}`, { cookies, csrf });
+      await expect(auth.provider.authenticate(bearerRequest(secret))).rejects.toMatchObject({ code: 'AUTHFN_API_KEY_REVOKED' });
+      await expect(auth.provider.authenticate(bearerRequest(rotated.secret))).resolves.toMatchObject({ type: 'api-key' });
+    });
+
     it('stops accepting an API key at its stored expiry', async () => {
       const signedIn = await signUp('owner@example.com');
       const expiresAt = new Date(Date.now() + 60_000);

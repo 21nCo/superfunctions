@@ -1,12 +1,6 @@
-import Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
-import { authFnApiKeyPlugin, type ApiKeyPluginConfig } from '@authfn/api-keys';
-import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
-import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
+import { describe, expect, it } from 'vitest';
 import {
   authenticateApiKey,
-  createApiKey,
   findApiKeyById,
   getApiKey,
   revokeApiKeyById,
@@ -15,74 +9,14 @@ import {
   type ApiKeyReadScope,
   type UpdateApiKeyInput
 } from '../core/api-keys.js';
-import { createInMemoryAuthFnPlacementDirectory } from '../core/gateway-routing.js';
-import { createAuthFnPlacementContextIssuer } from '../core/placement-context.js';
-import { createUser } from '../core/users.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
-import { signInToApiKeys } from './api-key-helpers.js';
-import { authFnSqliteSchema, migrationStatements } from './sqlite/fixture.js';
-import { createTestServer } from './test-server.js';
+import { aroundNextWrite, createDatabase, NOW, setup, signInToApiKeys, type TestDatabase } from './api-key-helpers.js';
 
-const NOW = new Date('2026-12-01T00:00:00.000Z');
 const DAY = 86_400_000;
 const NOT_FOUND = { code: 'AUTHFN_NOT_FOUND', status: 404 };
 const INVALID = { code: 'AUTHFN_VALIDATION_ERROR', status: 400 };
 const CONFLICT = { code: 'AUTHFN_CONFLICT', status: 409 };
 const REVOKED = { code: 'AUTHFN_API_KEY_REVOKED' };
-
-type TestDatabase = AuthFnRuntimeConfig['database'];
-type Setup = Awaited<ReturnType<typeof setup>>;
-
-const open: Database.Database[] = [];
-afterEach(() => open.splice(0).forEach((sqlite) => sqlite.close()));
-
-function createDatabase(kind: 'memory' | 'sqlite'): TestDatabase {
-  if (kind === 'memory') return memoryAdapter({ debug: false });
-  const sqlite = new Database(':memory:');
-  open.push(sqlite);
-  migrationStatements.forEach((statement) => sqlite.exec(statement));
-  return drizzleAdapter({ db: drizzle(sqlite, { schema: authFnSqliteSchema }), dialect: 'sqlite' });
-}
-
-async function setup(options: { database?: TestDatabase; plugin?: ApiKeyPluginConfig } = {}) {
-  const clock = { value: NOW.getTime() };
-  const now = () => new Date(clock.value);
-  const events: Array<Record<string, any>> = [];
-  const config: AuthFnRuntimeConfig = {
-    database: options.database ?? createDatabase('memory'),
-    namespace: 'authfn',
-    scopes: { docs: ['read', 'write'] },
-    plugins: [authFnApiKeyPlugin(options.plugin)],
-    pluginRuntime: { apiKey: { now } },
-    observability: { events: { emit: async (event: Record<string, any>) => { events.push(event); } } } as never
-  };
-  const ada = await createUser(config, { primaryEmail: 'ada@example.com' });
-  const bob = await createUser(config, { primaryEmail: 'bob@example.com' });
-  const issue = (userId: string | null, expiresAt?: Date) => createApiKey(
-    config,
-    { userId, name: 'test-key', scopes: ['docs:read'], metadata: { team: 'one' }, expiresAt },
-    { now }
-  );
-  const auth = createTestServer(config);
-  const authenticate = (secret: string) => auth.provider.authenticate(
-    new Request('https://account.example.com/demo', { headers: { authorization: `Bearer ${secret}` } })
-  );
-  const issuer = createAuthFnPlacementContextIssuer({
-    config,
-    regionId: 'test-region',
-    placementDirectory: createInMemoryAuthFnPlacementDirectory([{
-      identityKey: ada.id, regionId: 'test-region', epoch: 1, state: 'active', updatedAt: NOW.toISOString()
-    }]),
-    identityKeyForUserId: (userId) => userId,
-    publicAuthority: 'https://account.example.com',
-    audiences: ['test-audience'],
-    subjectSecret: 'test-subject-secret-with-enough-length'
-  });
-  const derive = (secret: string) => issuer.derive(
-    new Request('https://account.example.com/demo', { headers: { authorization: `Bearer ${secret}` } })
-  );
-  return { config, clock, events, ada, bob, issue, authenticate, derive };
-}
 
 /** Every change of a key, called with a scope. */
 const actions: Array<[string, (config: AuthFnRuntimeConfig, scope: ApiKeyReadScope, keyId: string) => Promise<unknown>]> = [
@@ -91,32 +25,14 @@ const actions: Array<[string, (config: AuthFnRuntimeConfig, scope: ApiKeyReadSco
   ['enable', (config, scope, keyId) => setApiKeyEnabled(config, scope, keyId, true)]
 ];
 
-/** The same changes, and revocation, as requests. */
+/** The same changes, revocation and rotation, as requests. */
 const requests: Array<[string, string, RequestInit]> = [
   ['update', '', { method: 'PATCH', body: JSON.stringify({ name: 'changed' }) }],
   ['disable', '/disable', { method: 'POST' }],
   ['enable', '/enable', { method: 'POST' }],
-  ['revoke', '', { method: 'DELETE' }]
+  ['revoke', '', { method: 'DELETE' }],
+  ['rotate', '/rotate', { method: 'POST' }]
 ];
-
-/** Runs `effect` right before or after the next write, as a concurrent request could. */
-function aroundNextWrite({ config }: Setup, when: 'before' | 'after', effect: () => Promise<unknown>): AuthFnRuntimeConfig {
-  let pending = true;
-  const database = new Proxy(config.database, {
-    get(target, property) {
-      if (property !== 'update' && property !== 'updateMany') return Reflect.get(target, property);
-      return async (params: Parameters<TestDatabase['update']>[0]) => {
-        const run = pending;
-        pending = false;
-        if (run && when === 'before') await effect();
-        const result = await target[property](params);
-        if (run && when === 'after') await effect();
-        return result;
-      };
-    }
-  });
-  return { ...config, database };
-}
 
 describe('api key management scope', () => {
   it.each(actions)('refuses to %s a foreign, unowned, missing or malformed key alike', async (_name, act) => {

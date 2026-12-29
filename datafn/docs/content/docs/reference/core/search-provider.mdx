@@ -77,7 +77,7 @@ updateIndices(params: {
 }): Promise<void>;
 ```
 
-Called by DataFn after mutations to keep the search index current.
+DataFn calls this after `insert`, `merge`, `replace`, `trash`, `restore`, `archive`, `unarchive` and `delete`. In a `transact`, it updates the records those steps write, including records written by a delete's relation policy or another cascade. `relate`, `modifyRelation` and `unrelate` do not update search, either in a `transact` request or as single mutations.
 
 | Param | Type | Description |
 | --- | --- | --- |
@@ -91,7 +91,11 @@ With server revisions enabled, use the revision in `revisions[id]` to order writ
 
 Search refreshes for legacy records with no stored revision use revision `0`.
 
-With server revisions disabled, DataFn omits the `revisions` map and adds no server `revision` field to records. An application field named `revision` still carries its stored value.
+With server revisions disabled, updates after a single mutation omit the `revisions` map. Updates after a `transact` request still carry the stored revision in `revisions[id]` when available. DataFn adds no server `revision` field to records in either case. An application field named `revision` still carries its stored value.
+
+An update without a revision applies in arrival order and keeps the latest revision you have stored. With or without server revisions, DataFn also omits the revision after a `transact` step that stored a record but could not raise its revision.
+
+After each `transact` update, DataFn reads the record's stored state again. If the stored state changed, it sends that state, up to three more times. It omits the revision on a repeat when the stored revision stayed the same, and on every subsequent repeat for that record in the same request. If the record is still changing then, DataFn logs a warning that names it, and search can stay behind until the next edit of that record.
 
 Use `createMemorySearchProvider()` from `@datafn/server/testing` to exercise revision ordering in tests. It uses `revisions[id]` to reject older or duplicate writes and retains delete revisions for the life of the provider instance.
 

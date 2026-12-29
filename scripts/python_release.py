@@ -24,6 +24,7 @@ TARGETS = {
     "billfn": "billfn/python",
     "datafn": "datafn/python",
     "filefn": "filefn/python",
+    "logfn": "logfn/python",
     "plugfn": "plugfn/python",
     "searchfn": "searchfn/python",
     "sendfn": "sendfn/python",

@@ -13,6 +13,7 @@ import {
   relationTargetEndpoint,
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
+import { createClientError } from "../errors.js";
 import { KV_SET_MUTATION_ID_PREFIX } from "../kv.js";
 import { isRateLimitCode, snapshotReadPayload } from "../remote/rate-limit-retry.js";
 import type { DatafnSignalOptions } from "./options.js";
@@ -29,6 +30,7 @@ export type QuerySignalInternalOptions = {
 };
 
 type QuerySignal<T> = DatafnSignal<T> & {
+  followTimezones(): boolean;
   markChanged(): void;
   setReturnStaleTime(staleTimeMs?: number, defaultStaleTimeMs?: number): void;
 };
@@ -58,6 +60,7 @@ function scheduleAfterFrame(run: () => void): void {
  * An abort of `signal` cancels a wait before the query is sent again, and
  * `onWait` is called when such a wait starts. `preparedQuery`, the query an
  * earlier try reported, is run as it is, without the plugins' hooks.
+ * `onDatesRead` tells before dates are read whether storage alone gives them.
  */
 export type ObservedQueryRunner = (
   query: unknown,
@@ -65,6 +68,7 @@ export type ObservedQueryRunner = (
   signal?: AbortSignal,
   onWait?: () => void,
   preparedQuery?: unknown,
+  onDatesRead?: (fromStorage: boolean) => void,
 ) => Promise<unknown>;
 
 /** What a signal's read returns when its rate-limit wait was cancelled. */
@@ -72,6 +76,23 @@ const READ_CANCELLED = Symbol("read cancelled");
 
 /** Abort reason for a wait that ends because storage can now serve the read. */
 const STORAGE_READY = "storage-ready";
+
+/** Abort reason for a read whose dates now count in another timezone. */
+export const TIMEZONE_CHANGED = "timezone-changed";
+
+/** The timezones the dates of a signal's query are read in. */
+export type SignalTimezones = {
+  /**
+   * Names them for one or more queries, read from storage or by the server;
+   * undefined while they are not known. With `alsoUnfinished`, those known
+   * while the recorded timezone changes still load count too.
+   */
+  keyOf(queries: readonly unknown[], fromStorage: boolean, alsoUnfinished: boolean): string | undefined;
+  /** Whether a query waits for the recorded timezone changes before it is sent to the server. */
+  waitsForChanges(query: unknown): boolean;
+  /** Lets the client find the signals whose timezones have changed. */
+  follow(): void;
+};
 
 function toDatafnError(error: any): DatafnError {
   return {
@@ -104,6 +125,8 @@ export class SignalRegistry {
    * @param clientLifetime Aborted when the client is destroyed.
    * @param canReadLocally Whether storage, not the server, now serves a
    *   query the plugins produced.
+   * @param timezones The timezones of the dates in a query. Without it, a
+   *   signal keeps its value when they change.
    */
   constructor(
     client: any,
@@ -113,6 +136,7 @@ export class SignalRegistry {
     observedQuery?: ObservedQueryRunner,
     clientLifetime?: AbortSignal,
     canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
+    private timezones?: SignalTimezones,
     private defaultStaleTimeMs?: number,
   ) {
     this.client = client;
@@ -157,6 +181,7 @@ export class SignalRegistry {
       this.observedQuery,
       this.clientLifetime,
       this.canReadLocally,
+      this.timezones,
       () => this.pendingWrites > 0,
     );
     if (internal?.refreshOnReturn) {
@@ -164,6 +189,15 @@ export class SignalRegistry {
     }
     this.signals.set(key, signal);
     return signal;
+  }
+
+  /**
+   * Disposes the signals whose dates are now read in another timezone, so the
+   * next getSignal() reads anew. Tells whether there were any, or a signal
+   * that did not know its timezones before does now.
+   */
+  followTimezones(): boolean {
+    return Array.from(this.signals.values()).filter((signal) => signal.followTimezones()).length > 0;
   }
 
   /**
@@ -643,6 +677,7 @@ function createQuerySignal<T>(
   observedQuery?: ObservedQueryRunner,
   clientLifetime?: AbortSignal,
   canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
+  timezones?: SignalTimezones,
   writePending?: () => boolean,
 ): QuerySignal<T> {
   const countValue = internal?.value === "count";
@@ -657,6 +692,28 @@ function createQuerySignal<T>(
   let currentError: DatafnError | null = null;
   const resource = fullQuery.resource;
   let disposed = false;
+  // The caller's query and the one the plugins made of it, with the timezones
+  // its dates were read in. A change of them outdates the signal for good.
+  // Empty until the plugins have made theirs.
+  let datedQueries: unknown[] = [];
+  // One key for each of them: the plugins' query may name its timezone while
+  // that of the caller's is not known.
+  let timezoneKeys: Array<string | undefined> = [];
+  // Whether storage gives the dates, maybe while the timezone changes still
+  // load. Such a read does not settle the timezones.
+  let hasLocalDates = false;
+  let areTimezonesSettled = false;
+  // A query sent without waiting for the changes follows those in storage from the start.
+  const readTimezoneKeys = () => datedQueries.map((query) => {
+    const waits = !hasLocalDates && !!timezones?.waitsForChanges(query);
+    return timezones?.keyOf([query], !waits, !waits);
+  });
+  // Not while storage, which gives the key of such a query, lacks a change of the server.
+  const readTimezonesSettled = () => {
+    const key = timezones?.keyOf(datedQueries.slice(-1), hasLocalDates, false);
+    return key !== undefined && key === readTimezoneKeys()[datedQueries.length - 1];
+  };
+  let outdated = false;
   // One controller per running read; aborting it cancels a rate-limit wait.
   // The value is the query the plugins produced, once they have.
   const runningReads = new Map<AbortController, unknown>();
@@ -688,6 +745,10 @@ function createQuerySignal<T>(
         return await observedQuery(
           query,
           (effectiveQuery) => {
+            // A plugin may name another timezone than for the value shown.
+            if (queryHooks.length > 0) datedQueries = [fullQuery, effectiveQuery];
+            timezones?.follow();
+            if (outdated) throw createClientError("DFQL_ABORTED", "Read aborted", { path: "signal" });
             runningReads.set(read, effectiveQuery);
             observeQuery?.(effectiveQuery);
           },
@@ -696,6 +757,12 @@ function createQuerySignal<T>(
             waitedSinceSettled = true;
           },
           preparedQuery,
+          (fromStorage) => {
+            if (hasLocalDates === fromStorage) return;
+            hasLocalDates = fromStorage;
+            // The rows to come are of the other history, so there is nothing to compare yet.
+            timezoneKeys = [];
+          },
         );
       } catch (error: any) {
         const stopped = disposed || clientLifetime?.aborted;
@@ -760,7 +827,7 @@ function createQuerySignal<T>(
 
     try {
       const result = await runFullQuery();
-      if (result === READ_CANCELLED) {
+      if (result === READ_CANCELLED || outdated) {
         // The next subscriber reads again; one that just arrived is waiting.
         queuedRefresh = !disposed && !clientLifetime?.aborted && subscribers.size > 0;
         return;
@@ -841,6 +908,11 @@ function createQuerySignal<T>(
     (plugin) => Array.isArray(plugin?.runsOn) && plugin.runsOn.includes("client"),
   );
   const queryHooks = clientPlugins.filter((plugin) => typeof plugin.beforeQuery === "function");
+  if (queryHooks.length === 0) {
+    datedQueries = [fullQuery];
+    timezoneKeys = readTimezoneKeys();
+    areTimezonesSettled = readTimezonesSettled();
+  }
   const baseMembershipFields = clientPlugins.some(
     (plugin) => typeof plugin.afterQuery === "function",
   )
@@ -1313,7 +1385,7 @@ function createQuerySignal<T>(
      * was written since; see LiveSignal.
      */
     isFresh(staleTimeMs: number): boolean {
-      if (lastReadAt === undefined || currentError !== null) return false;
+      if (disposed || lastReadAt === undefined || currentError !== null) return false;
       if (staleWhileIdle || signal.hasReadInvalidation()) return false;
       const age = Date.now() - lastReadAt;
       // A clock set back says nothing about the age.
@@ -1331,6 +1403,36 @@ function createQuerySignal<T>(
 
     setReturnStaleTime(staleTimeMs?: number, defaultStaleTimeMs?: number): void {
       returnStaleTimeMs = staleTimeMs ?? returnStaleTimeMs ?? defaultStaleTimeMs;
+    },
+
+    /** See timezoneKeyOf() in derived.ts. */
+    get timezoneKey(): string | undefined {
+      if (!areTimezonesSettled) return undefined;
+      const effectiveKey = timezoneKeys[timezoneKeys.length - 1];
+      if (timezoneKeys.length < 2 || effectiveKey === undefined) return effectiveKey;
+      return timezoneKeys.some(Boolean) ? JSON.stringify(timezoneKeys) : "";
+    },
+
+    /** Whether the timezones changed, when the signal is of no use any more, or became known. */
+    followTimezones(): boolean {
+      const next = readTimezoneKeys();
+      if (!timezoneKeys.some((key, index) => key !== undefined && key !== next[index])) {
+        const wereSettled = areTimezonesSettled;
+        areTimezonesSettled = readTimezonesSettled();
+        const isNew = areTimezonesSettled !== wereSettled || next.some((key, index) => key !== timezoneKeys[index]);
+        timezoneKeys = next;
+        return isNew;
+      }
+      outdated = true;
+      for (const read of runningReads.keys()) read.abort(TIMEZONE_CHANGED);
+      signal.dispose();
+      currentValue = undefined;
+      return true;
+    },
+
+    /** See isValueDropped() in derived.ts. */
+    get valueDropped(): boolean {
+      return outdated;
     },
 
     /** See cancelIdleWait() in derived.ts. */

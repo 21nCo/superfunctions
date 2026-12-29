@@ -28,10 +28,16 @@ export interface RunManifest {
   };
 }
 
+export const CHECKPOINT_REDACTION_VERSION = 1;
+
 export interface CheckpointArtifact {
   kind: 'screenshot' | 'dom' | 'ax' | 'layout' | 'styles' | 'trace' | 'video';
   path: string;
   sha256: string;
+  /** Number of substitutions in this text artifact. Older manifests omit it. */
+  redactionCount?: number;
+  /** Identifies text entries whose digest and count come from the redacted write payload. */
+  redactionVersion?: typeof CHECKPOINT_REDACTION_VERSION;
 }
 
 export interface CheckpointManifest {
@@ -48,6 +54,8 @@ export interface CheckpointManifest {
   };
   unstable?: boolean;
   artifacts: CheckpointArtifact[];
+  /** Total substitutions across the checkpoint's text snapshots. */
+  redactionCount?: number;
   createdAt: string;
 }
 

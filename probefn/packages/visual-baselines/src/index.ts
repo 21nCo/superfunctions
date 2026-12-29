@@ -133,6 +133,7 @@ export async function compareBaseline(
     baselineLayoutPath: baselineEntry.artifacts.layoutPath,
     currentLayoutPath,
     diffPath,
+    currentCheckpointRedacted: (currentCheckpoint.manifest.redactionCount ?? 0) > 0,
   });
 
   if (findings.length === 0 && pixelDiff.pixelDiffPercent > 0) {

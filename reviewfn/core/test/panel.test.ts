@@ -5,7 +5,7 @@ import {
   DEFAULT_POLICY, PANEL_PRIORITY_SEVERITY, PANEL_VALIDATION_CODES, credentialFingerprint, derivePanelVerdict, harnessOutputSchema, lensOutputSchema, panelFindingSchema, stableStringify, strictProviderSchema, unsupportedOutputSchema, validateStructuredOutput,
   harnessProfileIssues, validateHarnessProfile, panelPolicyDigest, panelPolicySchema, panelReportSchema, panelStructureIssues, sameSlotIdentity, serializeChangeHunks, sha256, slotCollapseTargets, slotIdentityKey, slotIdentitySchema, slotRunSchema,
   validatePanelFinding, validatePanelPolicy, validatePanelReport as validateWithOptions, validateReport, validateSlotIdentity, validateSlotRun,
-  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter,
+  type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter, type TestReceipt,
 } from "../src/index.js";
 import { trusted as trustedGates } from "./fixtures/rev37-gates.mjs";
 
@@ -506,6 +506,117 @@ describe("panel claims are verified like 0.1 claims", () => {
     expect((await validatePanelReport(tampered, policy, { ...options, artifacts: store })).issues).toEqual([expect.objectContaining({ code: "REVIEWFN_PANEL_FINDING_INVALID", path: "/findings/0/basis" })]);
     const stale = reproduced(report => { report.gateReceipts[0].commit = mergeBase; });
     expect(codes((await validatePanelReport(stale, policy, { ...options, artifacts: store })).issues)).toEqual(["REVIEWFN_PANEL_FINDING_INVALID"]);
+  });
+
+  it("rests evidence only on gate receipts whose copies agree", async () => {
+    const store = new MemoryStore();
+    const stdout = await store.put("test-stdout", "FAIL empty input");
+    const stderr = await store.put("test-stderr", "");
+    const receipt = (extra: Partial<TestReceipt> = {}): TestReceipt => ({ id: "T1", command: ["npm", "test"], cwd: ".", commit: head, startedAt: "s", finishedAt: "f", runtimeMs: 1, exitCode: 1, signal: null, timedOut: false, canceled: false, stdoutArtifact: stdout.id, stderrArtifact: stderr.id, stdoutDigest: stdout.digest, stderrDigest: stderr.digest, limitations: [], ...extra });
+    const check = async (gateReceipts: TestReceipt[], tests: TestReceipt[], receiptId = "T1") => {
+      const value = mutate(panelReport(), report => {
+        report.gateReceipts = gateReceipts;
+        report.requirementsReport!.tests = tests;
+        report.evidence.push({ id: "T-E1", kind: "test", description: "the failing gate", receiptId });
+        Object.assign(report.findings[0], { basis: "reproduced", evidenceIds: ["E1", "T-E1"] });
+      });
+      return (await validatePanelReport(value, policy, { ...options, artifacts: store })).issues.map(issue => `${issue.code} ${issue.path}`).sort();
+    };
+    const unsupported = ["REVIEWFN_PANEL_FINDING_INVALID /evidence/3/receiptId", "REVIEWFN_PANEL_FINDING_INVALID /findings/0/basis"];
+    const conflict = (index: number) => `REVIEWFN_PANEL_FINDING_INVALID /gateReceipts/${index}/id`;
+
+    expect(await check([receipt(), receipt({ id: "T2", exitCode: 0 })], [receipt()])).toEqual([]);
+    // The commands match in every case; another outcome, or a copy from another commit, still conflicts.
+    expect(await check([receipt()], [receipt({ exitCode: 0 })])).toEqual([...unsupported, conflict(0)]);
+    expect(await check([receipt(), receipt({ exitCode: 0 })], [])).toEqual([...unsupported, conflict(0), conflict(1)]);
+    expect(await check([receipt(), receipt({ commit: mergeBase })], [])).toEqual([...unsupported, conflict(0), conflict(1)]);
+    // An identical second entry contradicts nothing, but it leaves no single receipt to cite.
+    expect(await check([receipt(), receipt()], [])).toEqual(unsupported);
+    // A conflict fails the report even when no finding cites the receipt, and evidence never falls back to another gate.
+    expect(await check([receipt(), receipt({ id: "T2" })], [receipt({ id: "T2", exitCode: 0 })])).toEqual([conflict(1)]);
+    expect(await check([receipt({ id: "T2" })], [receipt()])).toEqual(unsupported);
+  });
+
+  it("rejects conflicting receipt copies that only the requirements report holds", async () => {
+    const store = new MemoryStore();
+    const stdout = await store.put("test-stdout", "FAIL empty input");
+    const stderr = await store.put("test-stderr", "");
+    const receipt = (exitCode: number): TestReceipt => ({ id: "T1", command: ["npm", "test"], cwd: ".", commit: head, startedAt: "s", finishedAt: "f", runtimeMs: 1, exitCode, signal: null, timedOut: false, canceled: false, stdoutArtifact: stdout.id, stderrArtifact: stderr.id, stdoutDigest: stdout.digest, stderrDigest: stderr.digest, limitations: [] });
+    const check = async (gateReceipts: TestReceipt[], tests: TestReceipt[], cite: (report: ReviewReport) => void) => {
+      const value = mutate(panelReport(), report => {
+        report.gateReceipts = gateReceipts;
+        report.requirementsReport!.tests = tests;
+        report.requirementsReport!.evidence.push({ id: "T-E1", kind: "test", description: "the cited test", receiptId: "T1" });
+        cite(report.requirementsReport!);
+      });
+      return (await validatePanelReport(value, policy, { ...options, artifacts: store })).issues;
+    };
+    const implemented = (report: ReviewReport) => { report.assessments[0].evidenceIds = ["T-E1"]; };
+    const reproduced = (report: ReviewReport) => {
+      const { origins: _origins, disposition: _disposition, ruleIds: _ruleIds, confidence: _confidence, ...base } = finding("f-embedded", { severity: "low", basis: "reproduced", evidenceIds: ["T-E1"] });
+      report.findings.push(base as ReviewReport["findings"][number]);
+    };
+    const conflicts = [0, 1].map(index => `/requirementsReport/tests/${index}/id`);
+    const paths = (issues: Array<{ path: string }>) => issues.map(issue => issue.path).filter(path => path.endsWith("/id"));
+
+    // One receipt, or two copies that agree, supports either claim.
+    for (const tests of [[receipt(0)], [receipt(0), receipt(0)]]) for (const cite of [implemented, reproduced]) expect(await check([], tests, cite)).toEqual([]);
+    for (const tests of [[receipt(0), receipt(1)], [receipt(1), receipt(0)]]) {
+      const assessment = await check([], tests, implemented);
+      expect(paths(assessment)).toEqual(conflicts);
+      expect(assessment.map(issue => issue.message)).toContain("Assessment R1 claims implemented without reviewed-head implementation evidence.");
+      const reproduction = await check([], tests, reproduced);
+      expect(paths(reproduction)).toEqual(conflicts);
+      expect(reproduction.map(issue => issue.message)).toContain("Finding f-embedded claims reproduction without a completed test receipt and verified retained logs.");
+    }
+    // A copy that conflicts with a gate receipt supports nothing in the requirements report either.
+    const crossed = await check([receipt(1)], [receipt(0)], implemented);
+    expect(paths(crossed)).toEqual(["/gateReceipts/0/id"]);
+    expect(crossed.map(issue => issue.message)).toContain("Evidence T-E1 references no reviewed test receipt.");
+  });
+
+  it("reports an empty position in a receipt list instead of throwing", async () => {
+    const sparse = () => { const receipts: TestReceipt[] = []; receipts.length = 1; return receipts; };
+    const gates = panelReport();
+    gates.gateReceipts = sparse();
+    const embedded = panelReport();
+    embedded.requirementsReport!.tests = sparse();
+    for (const [value, path] of [[gates, "/gateReceipts/0"], [embedded, "/requirementsReport/tests/0"]] as const) {
+      const { valid, issues } = await validatePanelReport(value, policy, options);
+      expect(valid).toBe(false);
+      expect(issues.map(issue => `${issue.code} ${issue.path}`)).toEqual([`REVIEWFN_PANEL_SCHEMA ${path}`]);
+    }
+  });
+
+  it("reports only the first empty position of a very long sparse list", async () => {
+    const report = panelReport();
+    report.gateReceipts = [];
+    report.gateReceipts.length = 100_000_000;
+    const { valid, issues } = await validatePanelReport(report, policy, options);
+    expect(valid).toBe(false);
+    expect(issues.map(issue => `${issue.code} ${issue.path}`)).toEqual(["REVIEWFN_PANEL_SCHEMA /gateReceipts/0"]);
+  });
+
+  it("reports a list with replaced array methods instead of throwing", async () => {
+    for (const member of ["entries", "map", "forEach", Symbol.iterator]) {
+      for (const field of ["gateReceipts", "evidence", "findings", "slots"] as const) {
+        const report = panelReport();
+        Object.defineProperty(report[field], member, { value: null });
+        const { valid, issues } = await validatePanelReport(report, policy, options);
+        expect(valid).toBe(false);
+        expect(issues.map(issue => `${issue.code} ${issue.path}`)).toEqual([`REVIEWFN_PANEL_SCHEMA /${field}`]);
+      }
+    }
+  });
+
+  it("finds duplicate items without calling the list's own methods", () => {
+    class Unusable<T> extends Array<T> {
+      override entries(): never { throw new Error("unexpected call"); }
+      override map(): never { throw new Error("unexpected call"); }
+    }
+    const voided = (voidReasons: unknown) => validateSlotRun({ ...panelReport().slotRuns[2], voidReasons }).issues.filter(issue => issue.path.startsWith("/voidReasons"));
+    expect(voided(Unusable.from(["model_mismatch"]))).toEqual([]);
+    expect(voided(Unusable.from(["model_mismatch", "model_mismatch"])).map(issue => issue.message)).toEqual(["must not contain duplicate items."]);
   });
 
   it("fails closed on code anchors without source control, and still checks their commit", async () => {

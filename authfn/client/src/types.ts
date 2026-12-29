@@ -122,10 +122,17 @@ export interface AuthFnApiKeyRecord {
   userId?: string | null;
   name?: string | null;
   externalIdentity?: string | null;
+  role?: 'customer' | 'root';
+  /** What a root key covers; null for a customer key. */
+  rootScope?: { type: 'tenant'; userId: string | null; externalIdentity: string } | { type: 'installation' } | null;
   /** Leading characters of the secret, for telling keys apart; null on older keys. */
   displayPrefix?: string | null;
   enabled?: boolean;
   status?: 'active' | 'disabled' | 'expired' | 'revoked';
+  /** The key this one replaces, after a rotation. */
+  replacesKeyId?: string | null;
+  /** The key that replaces this one, after a rotation. */
+  replacedByKeyId?: string | null;
   scopes?: string[] | null;
   metadata?: Record<string, unknown> | null;
   expiresAt?: Date | string | null;
@@ -198,8 +205,11 @@ export interface AuthFnClient {
    * `signal` aborts the request; an aborted request, while its bearer token
    * resolves or before or after the response headers arrived, settles as a
    * retryable `AUTHFN_NETWORK_ERROR` without waiting further. With
-   * `sessionReuse`, a check other callers share goes on without this one, and
-   * `fresh` sends a new request instead of using an earlier answer or check.
+   * `sessionReuse`, aborting while waiting for a shared check leaves it running
+   * for its existing callers. Later calls skip it while it is still pending.
+   * Without a signal, a caller waits as long as its check takes.
+   * `fresh: true` sends a new request, and `invalidateSession()` makes the next
+   * call start a new check.
    */
   getSession(input?: { signal?: AbortSignal; fresh?: boolean }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   getAccountDetails(): Promise<AuthFnAccountDetailsEnvelope | AuthFnErrorEnvelope>;
@@ -244,6 +254,24 @@ export interface AuthFnClient {
   completePasswordReset(input: {
     email: string;
     code: string;
+    newPassword: string;
+  }): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
+  /**
+   * Changes the password of the signed-in account. The account's other
+   * sessions end; this one stays.
+   *
+   * No text of the server's error is passed on, since it could repeat a
+   * password: tell errors apart by `code`, for example
+   * `AUTHFN_INVALID_CREDENTIALS` (the current password is wrong),
+   * `AUTHFN_SESSION_EXPIRED`, `AUTHFN_VALIDATION_ERROR` (the new password was
+   * refused; `details` can hold `field`, `minLength`, `maxBytes` and
+   * `exposureCount`) or `AUTHFN_NOT_IMPLEMENTED` (not available on the
+   * server's database). It carries no web address: `AUTHFN_REGION_MISMATCH`
+   * names the region at most. After an `AUTHFN_NETWORK_ERROR`, or with
+   * `details.passwordMayHaveChanged`, the new password may already be active.
+   */
+  changePassword?(input: {
+    currentPassword: string;
     newPassword: string;
   }): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
   startSocialSignIn(input: {
@@ -379,6 +407,11 @@ export interface AuthFnRegionalClientOptions {
 /** The built-in clients always provide the social handoff exchange. */
 export interface AuthFnSocialHandoffClient {
   exchangeSocialHandoff: NonNullable<AuthFnClient['exchangeSocialHandoff']>;
+}
+
+/** The built-in clients always provide the signed-in password change. */
+export interface AuthFnPasswordChangeClient {
+  changePassword: NonNullable<AuthFnClient['changePassword']>;
 }
 
 /**

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apifn/README.md",
+        "$TURBO_ROOT$/apifn/docs/content/docs/reference/overview.md",
+        "$TURBO_ROOT$/apifn/examples/ci-cd/github-actions.yml",
+        "$TURBO_ROOT$/apifn/*/package.json",
+        "$TURBO_ROOT$/apifn/python/pyproject.toml",
+        "$TURBO_ROOT$/.github/workflows/apifn-api-check.yml",
+        "$TURBO_ROOT$/.github/apifn-cli-install/package.json",
+        "$TURBO_ROOT$/.github/apifn-cli-install/package-lock.json"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apifn/README.md",
+        "$TURBO_ROOT$/apifn/docs/content/docs/reference/overview.md",
+        "$TURBO_ROOT$/apifn/examples/ci-cd/github-actions.yml",
+        "$TURBO_ROOT$/apifn/*/package.json",
+        "$TURBO_ROOT$/apifn/python/pyproject.toml",
+        "$TURBO_ROOT$/.github/workflows/apifn-api-check.yml",
+        "$TURBO_ROOT$/.github/apifn-cli-install/package.json",
+        "$TURBO_ROOT$/.github/apifn-cli-install/package-lock.json"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apifn/README.md",
+        "$TURBO_ROOT$/apifn/docs/content/docs/reference/overview.md",
+        "$TURBO_ROOT$/apifn/examples/ci-cd/github-actions.yml",
+        "$TURBO_ROOT$/apifn/*/package.json",
+        "$TURBO_ROOT$/apifn/python/pyproject.toml",
+        "$TURBO_ROOT$/.github/workflows/apifn-api-check.yml",
+        "$TURBO_ROOT$/.github/apifn-cli-install/package.json",
+        "$TURBO_ROOT$/.github/apifn-cli-install/package-lock.json"
+      ]
+    }
+  }
+}

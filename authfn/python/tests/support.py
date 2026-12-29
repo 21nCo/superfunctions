@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from copy import deepcopy
 from typing import Any, Dict, List, Optional
 
 TESTS_DIR = os.path.dirname(__file__)
@@ -27,6 +28,14 @@ from superfunctions.http import RouteContext
 class InMemoryDatabaseAdapter:
     def __init__(self) -> None:
         self.storage: Dict[str, List[Dict[str, Any]]] = {}
+
+    async def transaction(self, callback: Any) -> Any:
+        snapshot = deepcopy(self.storage)
+        try:
+            return await callback(self)
+        except BaseException:
+            self.storage = snapshot
+            raise
 
     async def find_one(
         self,

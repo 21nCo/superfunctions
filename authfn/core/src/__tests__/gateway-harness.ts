@@ -9,7 +9,7 @@ import type { AuthFnIdentityPlacement, AuthFnRoutingKeyring } from '../plugin-ty
 
 export const AUTHORITY = 'https://account.example.com';
 export const ASSERTION_HEADER = 'x-authfn-routing-assertion';
-const keyring: AuthFnRoutingKeyring = {
+export const keyring: AuthFnRoutingKeyring = {
   active: { keyId: 'routing-test', secret: 'test-routing-secret-with-enough-entropy' }
 };
 

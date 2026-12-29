@@ -1,9 +1,10 @@
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { createRouter, type Router } from '@superfunctions/http';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
-import { authenticateApiKey, createApiKey, listApiKeysForUser, revokeApiKeyById, setApiKeyEnabled, updateApiKey } from '../core/api-keys.js';
+import { authenticateApiKey, createApiKey, issueRootApiKey, listApiKeysForUser, revokeApiKeyById, rotateApiKey, setApiKeyEnabled, updateApiKey } from '../core/api-keys.js';
 import { deleteAccountForUser } from '../core/account.js';
 import { removePreVerificationAccess } from '../core/account-claim.js';
 import { issueSessionCookies } from '../core/cookies.js';
@@ -479,6 +480,32 @@ describe('AuthFn API key credential placements', () => {
     expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
   });
 
+  it('routes a rotated key next to the old one until the old one is retired', async () => {
+    const harness = createHarness();
+    const { config } = harness.cell('us-east-1');
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const scope = { userId: ada.id };
+    const now = harness.clock.now;
+    const old = await createApiKey(config, { userId: ada.id, name: 'routed' }, { now });
+    const put = vi.spyOn(harness.index, 'put');
+    const settled = await Promise.allSettled([1, 2].map(() => rotateApiKey(config, scope, old.keyId, {}, { now })));
+    const [rotated] = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+    expect(settled.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+
+    expect((await harness.call(old.secret)).body.keyId).toBe(old.keyId);
+    expect((await harness.call(rotated!.secret)).body.keyId).toBe(rotated!.keyId);
+    // Of the entries both rotations wrote, only the stored key's still routes.
+    const indexed = [...new Set(put.mock.calls.map(([entry]) => entry.credentialHash))];
+    const routed = [];
+    for (const hash of indexed) if (await harness.index.resolve(hash)) routed.push(hash);
+    expect(indexed).toHaveLength(2);
+    expect(routed).toEqual([hashAuthFnCredential(rotated!.secret)]);
+
+    await revokeApiKeyById(config, old.keyId, { userId: ada.id, now });
+    expect(await harness.call(old.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+    expect((await harness.call(rotated!.secret)).status).toBe(200);
+  });
+
   it('reports a failed retirement as retryable once the revocation has committed', async () => {
     let retireFails = true;
     const harness = createHarness({
@@ -572,7 +599,7 @@ describe('AuthFn API key credential placements', () => {
       return create(args);
     }) as typeof database.create;
     await expect(bounded(() => createApiKey(us.config, { userId: ada.id, name: 'unstored' }, { now: harness.clock.now })))
-      .rejects.toThrow('api key write failed');
+      .rejects.toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR', message: 'The API key could not be stored' });
     database.create = create;
 
     // One stalled entry does not starve the next: only it is left for a retry.
@@ -814,6 +841,44 @@ describe('AuthFn API key credential placements', () => {
     for (const [key, owner] of [[adaKey, ada], [carolKey, carol]] as const) {
       expect(await harness.index.resolve(key.record.secretHash)).toMatchObject({ identityKey: idOf(owner.id) });
     }
+  });
+
+  it('never routes a root key and removes its row with its owner', async () => {
+    const harness = createHarness();
+    const us = harness.cell('us-east-1');
+    const now = harness.clock.now;
+    const issueFor = async (email: string) => {
+      const user = await harness.placeUser('us-east-1', email);
+      const rootScope = { type: 'tenant', userId: user.id, externalIdentity: 'org_one' } as const;
+      return { user, root: await issueRootApiKey(us.config, { userId: user.id }, { name: 'root', rootScope }, { now }) };
+    };
+    const ada = await issueFor('ada@example.com');
+    const bob = await issueFor('bob@example.com');
+    const rotated = await rotateApiKey(us.config, { userId: ada.user.id }, ada.root.keyId, {}, { now });
+    for (const { secret, record } of [ada.root, rotated]) {
+      expect(await harness.call(secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+      expect(await harness.index.resolve(record.secretHash)).toBeNull();
+    }
+    await revokeApiKeyById(us.config, ada.root.keyId, { now });
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now }))
+      .toEqual({ indexed: 0, unchanged: 0, retired: 0, conflicts: 0, removed: 0, skipped: { 'unowned:api_key': 2, 'revoked:api_key': 1 } });
+
+    expect((await onTestClock(now(), () => deleteAccountForUser(us.config, {}, { user: ada.user }))).counts)
+      .toMatchObject({ apiKeys: 2, users: 1 });
+    // A row whose owner went without it: the next backfill deletes it.
+    await us.config.database.deleteMany({ model: 'users', where: [{ field: 'id', operator: 'eq', value: bob.user.id }], namespace: 'authfn' });
+    for (const method of ['findOne', 'deleteMany'] as const) {
+      const fail = async (args: { model: string; where: unknown }) => {
+        if (args.model === 'api_keys') throw new Error(JSON.stringify(args.where));
+        return null;
+      };
+      const failing = { ...us.config, database: { ...us.config.database, [method]: fail } as never };
+      const error = await backfillAuthFnCredentialPlacements(failing, { now }).then(() => null, (thrown) => thrown);
+      expect(error).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
+      expect(inspect(error, { depth: 9 })).not.toContain(bob.root.record.secretHash);
+    }
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now })).toMatchObject({ removed: 1, skipped: { 'orphaned:api_key': 1 } });
+    expect(await us.config.database.findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toEqual([]);
   });
 
   it('keeps a deleted owner\'s key row until the cell\'s own index no longer routes it', async () => {

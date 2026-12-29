@@ -5,9 +5,20 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/catalog/generated/catalog.json"
+        "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
+        "$TURBO_ROOT$/uifn/examples/svelte-workbench/**",
+        "!$TURBO_ROOT$/uifn/examples/svelte-workbench/dist/**",
+        "!$TURBO_ROOT$/uifn/examples/svelte-workbench/node_modules/**"
       ],
       "outputs": ["dist/**", "src/catalog-accessibility.generated.ts"]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/examples/svelte-workbench/**",
+        "!$TURBO_ROOT$/uifn/examples/svelte-workbench/dist/**",
+        "!$TURBO_ROOT$/uifn/examples/svelte-workbench/node_modules/**"
+      ]
     }
   }
 }

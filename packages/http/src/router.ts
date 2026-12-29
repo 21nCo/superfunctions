@@ -13,12 +13,30 @@ import type {
 import { compilePattern, matchPath, normalizePath, joinPaths, type CompiledPattern } from './path-matcher.js';
 import { createRouteContext, mergeContexts } from './context.js';
 import { executeMiddlewareChain, combineMiddleware } from './middleware.js';
-import { RouterError, NotFoundError, MethodNotAllowedError } from './errors.js';
+import { BadRequestError, RouterError, NotFoundError, MethodNotAllowedError } from './errors.js';
+
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 
 interface CompiledRouteEntry<TContext> {
   route: Route<TContext>;
   compiledPattern: CompiledPattern;
   fullPath: string;
+}
+
+class InvalidPathEncodingError extends BadRequestError {
+  constructor() {
+    super('Invalid path encoding', 'INVALID_PATH_ENCODING');
+  }
+}
+
+function matchRoutePath<TContext>(entry: CompiledRouteEntry<TContext>, path: string) {
+  const decodeParams = entry.route.decodeParams;
+  try {
+    return matchPath(entry.compiledPattern, path, decodeParams);
+  } catch (error) {
+    if (error instanceof URIError) throw new InvalidPathEncodingError();
+    throw error;
+  }
 }
 
 /**
@@ -34,13 +52,10 @@ export function createRouter<TContext = any>(
     onError,
     onRouteMiss,
     basePath = '/',
-    maxBodyBytes,
+    maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
   } = options;
 
-  if (
-    maxBodyBytes !== undefined &&
-    (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0)
-  ) {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0) {
     throw new RangeError('maxBodyBytes must be a non-negative integer');
   }
 
@@ -57,7 +72,11 @@ export function createRouter<TContext = any>(
   /**
    * Match a route by method and path
    */
-  function match(method: string, path: string): MatchedRoute<TContext> | null {
+  function match(
+    method: string,
+    path: string,
+    requestLookup = false,
+  ): MatchedRoute<TContext> | null {
     const normalizedPath = normalizePath(path);
 
     for (const entry of compiledRoutes) {
@@ -65,7 +84,9 @@ export function createRouter<TContext = any>(
         continue;
       }
 
-      const pathMatch = matchPath(entry.compiledPattern, normalizedPath, entry.route.decodeParams);
+      const pathMatch = requestLookup
+        ? matchRoutePath(entry, normalizedPath)
+        : matchPath(entry.compiledPattern, normalizedPath, entry.route.decodeParams);
       if (pathMatch.matched) {
         return {
           route: entry.route,
@@ -85,7 +106,7 @@ export function createRouter<TContext = any>(
     const normalizedPath = normalizePath(path);
     const methods = new Set<string>();
     for (const entry of compiledRoutes) {
-      if (matchPath(entry.compiledPattern, normalizedPath, entry.route.decodeParams).matched) {
+      if (matchRoutePath(entry, normalizedPath).matched) {
         methods.add(entry.route.method);
       }
     }
@@ -165,8 +186,7 @@ export function createRouter<TContext = any>(
       const path = url.pathname;
       const method = request.method;
 
-      // Try to match a route
-      const matched = match(method, path);
+      const matched = match(method, path, true);
 
       if (!matched) {
         // Distinguish an unknown path (404) from a known path invoked with an
@@ -218,6 +238,8 @@ export function createRouter<TContext = any>(
 
       return response;
     } catch (error) {
+      // Keep request decoding failures out of the server error hook.
+      if (error instanceof InvalidPathEncodingError) return error.toResponse();
       return handleError(error, request);
     }
   }
@@ -255,7 +277,7 @@ export function createRouter<TContext = any>(
     getRoutes,
     addRoute,
     use,
-    match,
+    match: (method, path) => match(method, path),
     handler: handle, // Alias for convenience
   };
 

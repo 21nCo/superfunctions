@@ -7,6 +7,7 @@ import type {
 } from './types.js';
 
 export const PRICE_KIND_METADATA_KEY = 'billfnPriceKind';
+export const PURCHASED_AT_METADATA_KEY = 'billfnPurchasedAt';
 
 export function storedPriceKind(subscription: BillFnSubscription): BillingPriceKind | undefined {
   const kind = subscription.metadata?.[PRICE_KIND_METADATA_KEY];
