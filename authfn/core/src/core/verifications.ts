@@ -30,10 +30,12 @@ import { emitAuthEvent, eventRequestId } from './observability.js';
 import {
   assertValidCsrf,
   authenticateAccountRequest,
+  endSessionsForUser,
   getCookieSessionState,
   hashSecret,
   revokeSessionsForUser
 } from './sessions.js';
+import { supportsTransactions } from './transactions.js';
 import { removePendingTwoFactorChallenges, removePreVerificationAccess } from './account-claim.js';
 import {
   createUser,
@@ -654,6 +656,8 @@ export async function completeResetPassword(
   assertPasswordWithinLimits(input.newPassword);
   const email = normalizeEmail(input.email);
   const runtime = input.request ? await resolveEnvironment(config, input.request) : undefined;
+  // The prepared update writes to the database this names when it runs.
+  const credentialConfig = { ...config };
   let updatePassword: Awaited<ReturnType<typeof preparePasswordCredentialUpdate>> | undefined;
   const challenge = await verifyOtpChallengeBeforeConsume(config, {}, runtimeOptions, {
     request: input.request,
@@ -661,7 +665,7 @@ export async function completeResetPassword(
     email,
     code: input.code
   }, async (user) => {
-    updatePassword = await preparePasswordCredentialUpdate(config, {
+    updatePassword = await preparePasswordCredentialUpdate(credentialConfig, {
       userId: user.id,
       password: input.newPassword
     }, {
@@ -680,7 +684,42 @@ export async function completeResetPassword(
     });
   }
 
-  await updatePassword();
+  const savePassword = updatePassword;
+  if (user.emailVerifiedAt && supportsTransactions(config)) {
+    const { configurableIsolation, isolation } = config.database.capabilities.transactions;
+    // Each statement has to see what others committed before it, whatever the database's default is.
+    const options = configurableIsolation && isolation?.includes('read_committed') ? { isolationLevel: 'read_committed' as const } : undefined;
+    let started = false;
+    try {
+      await config.database.transaction(async (trx) => {
+        started = true;
+        const step = { ...config, database: trx as unknown as AuthFnRuntimeConfig['database'] };
+        credentialConfig.database = step.database;
+        // The first statement is a write, to the row of the code just used. The row keeps every value,
+        // and the code stays used even when a lagging replica answered the read of its row.
+        await step.database.updateMany({
+          model: 'otp_challenges',
+          where: [{ field: 'id', operator: 'eq', value: challenge.challenge.id }],
+          data: { consumedAt: challenge.challenge.consumedAt ?? resolveNow(runtimeOptions) },
+          namespace: namespace(config)
+        });
+        await savePassword();
+        await removePendingTwoFactorChallenges(step, user.id);
+        await endSessionsForUser(step, user.id);
+      }, options);
+      // Once more, now that the new password is visible to everyone: where the transaction kept reading
+      // from one snapshot, it missed a sign-in that was saved while it ran. Without a transaction the
+      // same two steps below already run after the password is saved.
+      await removePendingTwoFactorChallenges(config, user.id);
+      await endSessionsForUser(config, user.id);
+      return { passwordUpdated: true };
+    } catch (error) {
+      // Some drivers refuse transactions that their adapter says it supports.
+      if (started) throw error;
+    }
+  }
+
+  await savePassword();
   // Whoever reset the password proved control of the mailbox. Sessions and
   // unfinished two-factor sign-ins that began before the reset (possibly by
   // someone who knew the old password) stop working. On an account whose
