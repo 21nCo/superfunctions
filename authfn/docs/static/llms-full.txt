@@ -12502,7 +12502,7 @@ do {
 
 ## Changing the password
 
-`changePassword` is available from `@authfn/client` 0.6.3. It replaces the password of the signed-in account. The account's other sessions end, this one stays. The regional client sends it to its current region.
+`changePassword` needs `@authfn/client` 0.6.3 or later, and on the server the [Password plugin](../plugins/password) of `@authfn/password` 0.3.5 or later. It replaces the password of the signed-in account. The account's other sessions end, this one stays. The regional client sends it to its current region.
 
 ```ts
 const result = await client.changePassword({ currentPassword, newPassword });
@@ -12513,7 +12513,7 @@ if (result.ok) {
   showWrongCurrentPassword();
 } else if (result.error.code === 'AUTHFN_VALIDATION_ERROR') {
   showNewPasswordRefused(result.error.details); // field, minLength, maxBytes, exposureCount
-} else if (result.error.code === 'AUTHFN_NETWORK_ERROR' || result.error.details?.passwordMayHaveChanged) {
+} else if (result.error.code === 'AUTHFN_NETWORK_ERROR' || result.error.code === 'AUTHFN_INTERNAL_ERROR') {
   askToSignInWithTheNewPassword();
 }
 ```
@@ -12532,7 +12532,7 @@ A success holds only `{ passwordUpdated: true }`. Tell errors apart by `code`:
 | `AUTHFN_INTERNAL_ERROR` | The server failed, or its answer could not be passed on. | `passwordMayHaveChanged` |
 | `AUTHFN_NETWORK_ERROR` | No answer was read. | |
 
-- After `AUTHFN_NETWORK_ERROR`, or with `details.passwordMayHaveChanged`, the new password may already be active. Let the user sign in with it before you offer another try.
+- After `AUTHFN_NETWORK_ERROR` or `AUTHFN_INTERNAL_ERROR` the new password may already be active, also without `details.passwordMayHaveChanged`. Let the user sign in with it before you offer another try.
 - No text of the server's error is passed on, because it could repeat a password. An error carries no web address either. `regionId` stays only when it is plain letters, digits and `. _ : -`, without `xn--`, and repeats no password, whatever the letter case. The `onRequestMetric` metric follows the same rule for the region.
 - A redirect is never followed, so the passwords are not sent on. It is `AUTHFN_REDIRECT_REQUIRES_NAVIGATION`.
 
