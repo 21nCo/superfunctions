@@ -198,6 +198,14 @@ it("masks both authorities in a single-slash HTTPS address key", () => {
   expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
 });
 
+it.each(["", "/"])("masks a space-prefixed HTTPS address key with %j after the scheme", (slash) => {
+  const key = ` https:${slash}${fake("user")}:${fake("pass")}@${host}`;
+  const expected = { [`https://${host}`]: 1 };
+  expect(redactJsonValue({ [key]: 1 })).toEqual(expected);
+  expect(JSON.parse(redactBody(JSON.stringify({ [key]: 1 }))!)).toEqual(expected);
+  expect(redactJsonValue(expected)).toEqual(expected);
+});
+
 it("masks sign-in data through a literal question mark before an encoded @", () => {
   const input = address("left?right", encodeURIComponent("@"));
   const expected = `${outer}${REDACTED}%40${host}`;
