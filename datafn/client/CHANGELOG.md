@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+Patch release of `@datafn/client` only.
+
+### Fixed
+
+- Key-value calls stay with the client they were made on.
+- `kv.getOrSeed` now rejects when its save is refused; before, it returned the default as if it had been saved.
+
 ## 0.2.2
 
 Patch release of `@datafn/client` only.

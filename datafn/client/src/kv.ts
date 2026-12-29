@@ -69,7 +69,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
     return next;
   }
 
-  return {
+  const kv: DatafnKvApi = {
     async get<T = unknown>(key: string): Promise<T | null> {
       if (typeof key !== "string") {
         throw new Error("Invalid KV key: must be string");
@@ -219,7 +219,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       const executeMutation = async () => {
         // Get existing value
-        const existing = await this.get<Record<string, unknown>>(key);
+        const existing = await kv.get<Record<string, unknown>>(key);
 
         // Validate existing value is an object
         if (
@@ -284,7 +284,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             params.debounceMs,
             async (mutation) => {
               // Validate existing value is an object (before mutation)
-              const existing = await this.get<Record<string, unknown>>(key);
+              const existing = await kv.get<Record<string, unknown>>(key);
               
               if (
                 existing !== null &&
@@ -397,7 +397,8 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       }
 
       // Record doesn't exist, seed with defaults
-      await this.set(key, defaults);
+      const result = await kv.set(key, defaults);
+      if (!result.ok) throw result.error;
       return defaults;
     },
 
@@ -459,4 +460,5 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       return transformedSignal;
     },
   };
+  return kv;
 }
