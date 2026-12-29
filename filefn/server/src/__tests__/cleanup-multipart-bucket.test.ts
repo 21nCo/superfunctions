@@ -295,6 +295,17 @@ describe('multipart cleanup across storage targets', () => {
     expect(second.remove).not.toHaveBeenCalled();
   });
 
+  it('signs a multipart part on the saved target after a policy move', async () => {
+    const { app, first, second, key, uploadSessionId, move } = await setup();
+    move();
+    await expect(app.signUploadPart({ uploadSessionId, partNumber: 1, contentLength: body.length }, owner))
+      .resolves.toMatchObject({ url: 'https://uploads.test/part' });
+    expect(first.storage.signMultipartUploadPartUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      key, uploadId, partNumber: 1, constraints: { contentLength: body.length },
+    }));
+    expect(second.storage.signMultipartUploadPartUrl).not.toHaveBeenCalled();
+  });
+
   it('continues multipart completion on the saved target after a policy move', async () => {
     const { first, second, key, read, move, complete } = await setup();
     move();
