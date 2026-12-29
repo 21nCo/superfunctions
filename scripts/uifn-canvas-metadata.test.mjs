@@ -103,6 +103,7 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
     'uifn/catalog/generated/anatomy-types.json',
     'uifn/catalog/generated/catalog.json',
     'uifn/components/src/styles.css',
+    'uifn/recipes/src/component.ts',
     ...['components', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`),
     recipesPath,
     catalogPath,
@@ -163,11 +164,12 @@ function registryCheckout(t) {
   const directory = temporaryDirectory(t);
   const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
   const copy = (relative) => cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
-  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', ...manifests]) copy(relative);
+  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/recipes/src/component.ts', ...manifests]) copy(relative);
   const file = path.join(directory, catalogPath);
   const manifestPath = (name) => path.join(directory, `uifn/${name}/package.json`);
   const manifest = (name) => JSON.parse(readFileSync(manifestPath(name), 'utf8'));
   return {
+    directory,
     file,
     copy,
     written: (relative) => readFileSync(path.join(directory, relative)),
@@ -422,7 +424,7 @@ test('styled Svelte parts pass bindings through once their package asks for them
   const directory = temporaryDirectory(t);
   const manifestPath = 'uifn/components-svelte/package.json';
   const partPath = 'uifn/components-svelte/src/generated/checkbox/CheckboxRoot.svelte';
-  for (const relative of ['uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/svelte/lib/generated', manifestPath]) {
+  for (const relative of ['uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/recipes/src/component.ts', 'uifn/svelte/lib/generated', manifestPath]) {
     cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
   }
   const manifest = JSON.parse(read(manifestPath));
@@ -436,4 +438,28 @@ test('styled Svelte parts pass bindings through once their package asks for them
   assert.match(bound, /    checked = \$bindable\(\),\n    ref = \$bindable\(\),\n    class: className/);
   assert.match(bound, /Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'checked' \| 'ref'> & \{/);
   assert.match(bound, / bind:checked bind:ref=\{\(\) => ref \?\? null, \(next\) => \{ ref = next; \}\} class=/);
+});
+
+test('Badge recipe generation reads quoted tones and rejects unsupported declarations', (t) => {
+  const { directory } = registryCheckout(t);
+  const recipe = path.join(directory, 'uifn/recipes/src/component.ts');
+  const variant = 'export type BadgeRecipeVariant = ComponentRecipeVariant';
+  const props = 'export type BadgeRecipeProps = ComponentRecipeProps<BadgeRecipeVariant>;';
+  const badge = (source) => {
+    writeFileSync(recipe, source);
+    return readCanonicalPrimitives(directory).primitives.find(({ id }) => id === 'badge').badgeRecipe;
+  };
+  assert.deepEqual(badge(`${variant} | "warning" | 'info';\n${props}`).tones, ['warning', 'info']);
+  assert.throws(() => badge(`${variant};\n${props}`), /Expected BadgeRecipeVariant .* literal tones/);
+  assert.throws(() => badge(`${variant} | 'warning';\nexport interface BadgeRecipeProps {}`), /Expected BadgeRecipeProps to alias/);
+});
+
+test('styled Svelte generation rejects an unsupported given binding', (t) => {
+  const { directory } = signedCheckout(t);
+  writeFileSync(path.join(directory, 'uifn/components-svelte/package.json'), '{"uifn":{"bindings":true}}');
+  writeFileSync(path.join(directory, 'uifn/svelte/lib/generated/textarea/Root.svelte'), `<script>
+  let { value = $bindable(), value: /* app value */ given, ...rest } = $props();
+  const runtimeProps = $derived({ ...rest, value: given ?? undefined, });
+</script>\n`);
+  assert.throws(() => createStyledDelivery(directory), /Unsupported Svelte binding for textarea\.root\.value/);
 });

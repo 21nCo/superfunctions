@@ -11,6 +11,7 @@
         "$TURBO_ROOT$/scripts/uifn-delivery-generator.mjs",
         "$TURBO_ROOT$/scripts/uifn-component-fixtures.mjs",
         "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/recipes/src/component.ts",
         "$TURBO_ROOT$/uifn/registry/generated/catalog.json",
         "$TURBO_ROOT$/uifn/docs/reference/styling-hooks.md"
       ]

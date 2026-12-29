@@ -189,8 +189,12 @@ function wantsSvelteBindings(root) {
 function svelteBindableProps(root, primitive, part) {
   const source = readFileSync(path.join(root, `uifn/svelte/lib/generated/${primitive.id}/${pascal(part.id)}.svelte`), 'utf8');
   return [...source.matchAll(/([A-Za-z]\w*) = \$bindable\(/g)].map(([, name]) => {
-    if (!source.includes(` ${name}: given,`)) return { name };
-    return { name, given: source.includes(`given == null ? undefined : ${name}`) ? `given == null ? given : ${name}` : 'given' };
+    if (!new RegExp(`\\b${name}\\s*:[^,}]*\\bgiven\\b`).test(source)) return { name };
+    if (source.includes(` ${name}: given,`)) {
+      if (source.includes(` ${name}: given == null ? undefined : ${name},`)) return { name, given: `given == null ? given : ${name}` };
+      if (source.includes(` ${name}: given ?? undefined,`)) return { name, given: 'given' };
+    }
+    throw new Error(`Unsupported Svelte binding for ${primitive.id}.${part.id}.${name}: cannot read the given value`);
   });
 }
 
@@ -644,11 +648,14 @@ export const STYLED_PART_COUNT = STYLED_COMPONENT_CATALOG.reduce((count, primiti
 
 function readBadgeRecipe(root) {
   const source = readFileSync(path.join(root, 'uifn/recipes/src/component.ts'), 'utf8');
-  const variant = /^export type BadgeRecipeVariant = ComponentRecipeVariant([^;]*);/m.exec(source);
+  const variant = /^export type BadgeRecipeVariant\s*=\s*ComponentRecipeVariant((?:\s*\|\s*(?:'[\w-]+'|"[\w-]+"))+)\s*;/m.exec(source);
+  const props = /^export type BadgeRecipeProps\s*=\s*ComponentRecipeProps\s*<\s*BadgeRecipeVariant\s*>\s*;/m.test(source);
+  if (!variant && /\bBadgeRecipeVariant\b/.test(source)) throw new Error('Expected BadgeRecipeVariant to extend ComponentRecipeVariant with literal tones');
+  if (!props && /\bBadgeRecipeProps\b/.test(source)) throw new Error('Expected BadgeRecipeProps to alias ComponentRecipeProps<BadgeRecipeVariant>');
   return {
-    tones: [...(variant?.[1] ?? '').matchAll(/'([^']+)'/g)].map(([, tone]) => tone),
+    tones: [...(variant?.[1] ?? '').matchAll(/['"]([\w-]+)['"]/g)].map(([, tone]) => tone),
     variantType: variant ? 'BadgeRecipeVariant' : 'ComponentRecipeVariant',
-    propsType: /^export type BadgeRecipeProps\b/m.test(source) ? 'BadgeRecipeProps' : 'ComponentRecipeProps',
+    propsType: props ? 'BadgeRecipeProps' : 'ComponentRecipeProps',
   };
 }
 
