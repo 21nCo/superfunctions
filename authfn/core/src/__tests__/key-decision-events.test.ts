@@ -425,12 +425,24 @@ it('hands the event over after the last write and outside the time of the gatewa
 
 it('does not compare an ID that is too long to be passed on', async () => {
   const { config, root, events } = await open();
-  const start = performance.now();
-  // Comparing every part of the one with all of the other takes seconds.
-  await verifyApiKey(config, root, '0000000f'.repeat(200_000), { now, requestId: '0'.repeat(50_000) });
-  expect(performance.now() - start).toBeLessThan(1_000);
+  const secret = '0000000f'.repeat(200);
+  const searched = vi.fn();
+  const { includes } = String.prototype;
+  const spy = vi.spyOn(String.prototype, 'includes').mockImplementation(function (this: string, ...args) {
+    if (this.length === secret.length) searched();
+    return includes.apply(this, args);
+  });
+  try {
+    for (const requestId of ['0'.repeat(36), '0'.repeat(37)]) {
+      await verifyApiKey(config, root, secret, { now, requestId });
+      // Once for each part of the ID that is short enough.
+      expect(searched).toHaveBeenCalledTimes(29);
+    }
+  } finally {
+    spy.mockRestore();
+  }
   expectValid(events);
-  expect(events).toHaveLength(1);
+  expect(events).toHaveLength(2);
 });
 
 it('reports a key that is no text', async () => {
