@@ -6,6 +6,7 @@
  * - All 14 blocks of `apifn/core/__tests__/logfn-boundary.test.ts`.
  */
 import { WITHHELD } from "../../../../../apifn/core/src/redact.js";
+import { READ_CAP } from "../../../../../apifn/core/src/header-map.js";
 import { fake, type RedactionCase } from "../schema.js";
 import {
   ACCESS, AUTH, GET, H, JSON_TYPE, KEYED, MARK,
@@ -284,19 +285,33 @@ function splitReportCases(): RedactionCase[] {
     payloadMatch: { method, request_name: WITHHELD },
   }));
   const absentCaller = [r8V, "echo ", "p/"];
-  const rejectedListShapes = (lengths: unknown[]) => lengths.flatMap((length) => {
-    const hasFirstSlot = length === 1.5;
-    const overBudget = length === Number.POSITIVE_INFINITY || length === 2 ** 32;
-    const resultShape = (field: string, first: unknown) => ({
-      resultsLength: 2,
-      fields: { [`results.0.${field}`]: overBudget ? WITHHELD : hasFirstSlot ? [first] : [], "results.1.error": WITHHELD },
+  const rejectedListShapes = (lengths: unknown[], populated: boolean) => lengths.flatMap((length) => {
+    const capped = length === Number.POSITIVE_INFINITY || length === 2 ** 32;
+    const count = capped ? READ_CAP : length === 1.5 ? 1 : 0;
+    const first = populated && count > 0;
+    const second = populated && capped;
+    const listFields = (path: string, item0: unknown, item1: unknown): Record<string, unknown> => ({
+      [`${path}.length`]: count,
+      ...(first ? { [`${path}.0`]: item0 } : {}),
+      ...(second ? { [`${path}.1`]: item1 } : {}),
     });
+    const resultShape = (field: string, item0: unknown, item1: unknown) => ({
+      resultsLength: 2,
+      fields: { ...listFields(`results.0.${field}`, item0, item1), "results.1.error": WITHHELD },
+    });
+    const withheldHop = { status: 302, url: WITHHELD, location: WITHHELD };
     return [
-      hasFirstSlot ? { resultsLength: 1, fields: { "results.0.request.url": WITHHELD } } : { resultsLength: 0 },
-      resultShape("warnings", WITHHELD),
-      resultShape("attempts", { attempt: 1 }),
-      resultShape("assertions", { passed: true }),
-      {},
+      {
+        resultsLength: count,
+        fields: {
+          ...(first ? { "results.0.request.url": WITHHELD } : {}),
+          ...(second ? { "results.1.request.url": WITHHELD, "results.1.request.headers.authorization": WITHHELD } : {}),
+        },
+      },
+      resultShape("warnings", WITHHELD, WITHHELD),
+      resultShape("attempts", { attempt: 1 }, { attempt: 2 }),
+      resultShape("assertions", { passed: true }, { passed: false }),
+      { fields: listFields("response.redirects", withheldHop, withheldHop) },
       {},
     ];
   });
@@ -482,9 +497,9 @@ function splitReportCases(): RedactionCase[] {
         },
       }),
     reportRow(1068, "untrusted-length-no-throw", "a list with length 2**32 or throwing valueOf returns a report with nothing echoed", "apifn.collectThenScrub",
-      { build: buildUntrustedLengths }, [r7V], { options: { report: true, complete: false, absent: [r7V], reportShape: rejectedListShapes([2 ** 32, undefined]) } }),
+      { build: buildUntrustedLengths }, [r7V], { options: { report: true, complete: false, absent: [r7V], reportShape: rejectedListShapes([2 ** 32, undefined], false) } }),
     reportRow(1135, "non-integer-lengths-no-throw", "a list with non-integer or out-of-range length returns a report with nothing echoed", "apifn.collectThenScrub",
-      { build: buildInvalidRangeLengths }, [r8V], { options: { report: true, complete: false, absent: [r8V], reportShape: rejectedListShapes(badLengths) } }),
+      { build: buildInvalidRangeLengths }, [r8V], { options: { report: true, complete: false, absent: [r8V], reportShape: rejectedListShapes(badLengths, true) } }),
     reportRow(1140, "integer-length-guard", "guard: an integer length in range is complete and every slot is read", "apifn.collectThenScrub",
       { build: buildValidRangeGuard }, [r8V],
       { safe: ["a"], options: { report: true, complete: true, reportShape: { resultsLength: 2, fields: { "results.0.name": "a", "results.1.error": echoOf(MARK) } } } }),

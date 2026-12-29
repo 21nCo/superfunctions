@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { WITHHELD } from "../../../../apifn/core/src/redact.js";
+import { READ_CAP } from "../../../../apifn/core/src/header-map.js";
+import * as redactors from "../../../../apifn/core/src/redact.js";
 import { allCases } from "./cases/index.js";
 import { apifnFamilyPart2Cases } from "./cases/apifn-families-part2.js";
 import { ACCESS, apifnFamilyCases, workInputs } from "./cases/apifn-families.js";
@@ -11,6 +12,8 @@ import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
 import { apifnDriver, runSourceCheck } from "./drivers/apifn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
 import { buildInput, fake, validateManifest } from "./schema.js";
+
+const { WITHHELD } = redactors;
 
 /**
  * The two capture cases that read `https:alice:V@host` against a base, where a WHATWG parser sees no userinfo, and
@@ -266,6 +269,44 @@ describe("ApiFn corpus cases", () => {
   });
 
   const replayCase = (id: string) => apifnCases.find((testCase) => testCase.id === `apifn/${id}`)!;
+
+  it.each([
+    ["2130-candidate-parse-work-url", "redactUrl"],
+    ["2130-candidate-parse-work-location", "redactHeaders"],
+    ["3176-round23-view-work-url", "redactUrl"],
+    ["3176-round23-view-work-location", "redactHeaders"],
+    ["3176-round23-view-work-referer", "redactHeaders"],
+  ] as const)("measures the large work input of %s through public %s", async (id, entry) => {
+    const testCase = replayCase(`families/${id}`);
+    const work = workInputs.get(testCase.id)!;
+    const [largeInput] = work.at(work.sizes[1]) as unknown[];
+    const spy = vi.spyOn(redactors, entry);
+    try {
+      const run = await apifnDriver.run(testCase, buildInput(testCase));
+      expect(spy.mock.calls.some(([input]) => JSON.stringify(input) === JSON.stringify(largeInput))).toBe(true);
+      expect(run.details?.linear).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps readable results and redirect hops when a report list length is incomplete", async () => {
+    const testCase = replayCase("report/1135-non-integer-lengths-no-throw");
+    const inputs = buildInput(testCase) as unknown[];
+    const run = await apifnDriver.run(testCase, [inputs[36], inputs[42], inputs[16]]);
+    const [infinite, oversized, fractional] = run.value as Array<{
+      results?: unknown[];
+      response?: { redirects?: unknown[] };
+    }>;
+    for (const report of [infinite, oversized]) {
+      expect.soft(report?.results).toHaveLength(READ_CAP);
+      expect.soft(report?.results?.slice(0, 2)).toMatchObject([
+        { request: { url: WITHHELD } },
+        { request: { url: WITHHELD, headers: { authorization: WITHHELD } } },
+      ]);
+    }
+    expect(fractional?.response?.redirects).toEqual([{ status: 302, url: WITHHELD, location: WITHHELD }]);
+  });
 
   it("preserves bounded malformed result slots and distinguishes warnings, attempts, and assertions", async () => {
     const untrusted = replayCase("report/1068-untrusted-length-no-throw");

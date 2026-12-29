@@ -392,10 +392,14 @@ function safeSnapshot(node: unknown, onFault: () => void, budget: { left: number
   }
   if (isArr) {
     const len = listLength(node);
-    if ((!len.complete && !boundedList) || len.count > Math.min(budget.left, READ_CAP)) { onFault(); return undefined; }
-    if (!len.complete) onFault();
-    budget.left -= len.count;
-    const copy: unknown[] = [];
+    const overBudget = len.count > budget.left;
+    if (!len.complete || overBudget) {
+      onFault();
+      if (!boundedList) return undefined;
+    }
+    // The outer report list uses the reader's own slot cap. The budget still applies to copied members.
+    if (!boundedList) budget.left -= len.count;
+    const copy: unknown[] = new Array(len.count);
     copies.set(node, copy);
     for (let i = 0; i < len.count; i += 1) {
       let item: unknown;
@@ -403,10 +407,10 @@ function safeSnapshot(node: unknown, onFault: () => void, budget: { left: number
         item = (node as Record<number, unknown>)[i];
       } catch {
         onFault();
-        copy.push(undefined);
+        if (!boundedList) copy[i] = undefined;
         continue;
       }
-      copy.push(safeSnapshot(item, onFault, budget, copies));
+      if (item !== undefined || !boundedList) copy[i] = safeSnapshot(item, onFault, budget, copies);
     }
     return copy;
   }
@@ -448,6 +452,7 @@ const REPORT_RESULT_LISTS = ["warnings", "attempts", "assertions"] as const;
 
 interface ExchangeSnapshots {
   resolvedRequestUrl?: string;
+  boundedRedirects?: unknown[];
   requestDetails?: unknown;
   hasRequestDetails?: boolean;
   responseDetails?: unknown;
@@ -562,6 +567,20 @@ function collectExchange(
       if (!len.complete || len.count > 100_000) {
         fault();
         attempt(() => registry.collectResponse({ ...withBase, redirects: undefined }));
+        if (report && Array.isArray(redirectsVal)) {
+          const hops = new Array<unknown>(len.count);
+          for (let i = 0; i < hops.length; i += 1) {
+            try {
+              const hop = redirectsVal[i];
+              if (hop === undefined) continue;
+              hops[i] = safeSnapshot(hop, fault, budget, copies);
+              if (hops[i] !== undefined) attempt(() => registry.collectResponse({ redirects: [hops[i]] }));
+            } catch {
+              fault();
+            }
+          }
+          if (snapshots) snapshots.boundedRedirects = hops;
+        }
       } else {
         const before = complete;
         attempt(() => registry.collectResponse(withBase));
@@ -628,7 +647,8 @@ function collectExchange(
       if (value === undefined) continue;
       const snap = safeSnapshot(value, fault, budget, copies, true);
       if (snapshots) (snapshots.resultLists ??= {})[field] = snap;
-      collectSnap(snap);
+      if (Array.isArray(snap) && snap.length > 100_000) snap.forEach(collectSnap);
+      else collectSnap(snap);
     }
   } else {
     collectSnap(exchange.assertions);
@@ -937,8 +957,8 @@ function collectThenScrub(
   const mainSnapshots: ExchangeSnapshots = {};
   let complete = collectExchange(exchange, registry, budget, report, mainSnapshots);
   // Drive collection and emission from the same `exchange.results` list, preserving slot count on unreadable slots.
-  type ResultSlot = { unreadable: true } | { unreadable: false; exchange: Exchange; snapshots: ExchangeSnapshots };
-  let resultSlots: ResultSlot[] | undefined;
+  type ResultSlot = { exchange: Exchange; snapshots: ExchangeSnapshots };
+  let resultSlots: Array<ResultSlot | undefined> | undefined;
   if (exchange.results !== undefined) {
     resultSlots = [];
     if (exchange.results === null || typeof exchange.results !== "object") {
@@ -947,15 +967,15 @@ function collectThenScrub(
       let isArr = false;
       try { isArr = Array.isArray(exchange.results); } catch { complete = false; }
       const len = isArr ? listLength(exchange.results) : { count: 0, complete: false };
-      if (!len.complete || len.count > 100_000) complete = false;
-      if (len.count <= 100_000 && (len.complete || report)) {
+      if (!len.complete || (!report && len.count > 100_000)) complete = false;
+      if (report || (len.complete && len.count <= 100_000)) {
         for (let i = 0; i < len.count; i += 1) {
           let item: unknown;
           try {
             item = (exchange.results as Record<number, unknown>)[i];
           } catch {
             complete = false;
-            resultSlots.push({ unreadable: true });
+            resultSlots.push(undefined);
             continue;
           }
           if (item && typeof item === "object") {
@@ -963,15 +983,15 @@ function collectThenScrub(
             try { Reflect.ownKeys(item); } catch { readableObj = false; }
             if (!readableObj) {
               complete = false;
-              resultSlots.push({ unreadable: true });
+              resultSlots.push(undefined);
               continue;
             }
             const slotSnaps: ExchangeSnapshots = {};
             if (!collectExchange(item as Exchange, registry, budget, report, slotSnaps)) complete = false;
-            resultSlots.push({ unreadable: false, exchange: item as Exchange, snapshots: slotSnaps });
+            resultSlots.push({ exchange: item as Exchange, snapshots: slotSnaps });
           } else {
             complete = false;
-            resultSlots.push({ unreadable: true });
+            resultSlots.push(undefined);
           }
         }
       }
@@ -1000,7 +1020,7 @@ function collectThenScrub(
   };
   const withheld = report && (
     !complete || options.provenanceIncomplete === true || hasIncompleteSide(exchange)
-    || (resultSlots ?? []).some((slot) => !slot.unreadable && hasIncompleteSide(slot.exchange))
+    || (resultSlots ?? []).some((slot) => slot !== undefined && hasIncompleteSide(slot.exchange))
   );
   const ctx = contextOf({ registry, redactHeaders: names });
   if (exchange.jsonBodyReplay) {
@@ -1011,9 +1031,10 @@ function collectThenScrub(
   }
   const base = emitExchange(exchange, registry, ctx, withheld, options.bodyLimit, mainSnapshots);
   if (resultSlots !== undefined) {
-    base.results = resultSlots.map((slot) => (
-      slot.unreadable ? { withheld: WITHHELD } : emitExchange(slot.exchange, registry, ctx, withheld, options.bodyLimit, slot.snapshots)
-    ));
+    const unreadable = { withheld: WITHHELD };
+    base.results = resultSlots.map((slot) => slot
+      ? emitExchange(slot.exchange, registry, ctx, withheld, options.bodyLimit, slot.snapshots)
+      : unreadable);
   }
   // In report mode, verify runs after full report emission (matching frozen block 552 and 873).
   if (report && exchange.verify) verified = exchange.verify();
@@ -1054,6 +1075,17 @@ function emitExchange(
   };
   const safeRedirects = (() => {
     if (!response) return undefined;
+    if (snapshots?.boundedRedirects) {
+      const unreadable = { url: undefined, location: WITHHELD };
+      return Array.from(snapshots.boundedRedirects, (hop) => {
+        if (!isPlainRecord(hop)) return unreadable;
+        return {
+          ...(typeof hop.status === "number" ? { status: hop.status } : {}),
+          url: link(hop.url),
+          location: WITHHELD,
+        };
+      });
+    }
     let raw: unknown;
     try { raw = response.redirects; } catch { return undefined; }
     if (!Array.isArray(raw)) return undefined;
@@ -1120,7 +1152,7 @@ function emitExchange(
     const lists = snapshots?.resultLists;
     if (!lists || !Object.hasOwn(lists, field)) continue;
     const list = lists[field];
-    out[field] = Array.isArray(list) ? list.map((item: unknown) => {
+    out[field] = Array.isArray(list) ? Array.from(list, (item: unknown) => {
       if (withheld && isPlainRecord(item)) {
         if (field === "attempts" && typeof item.attempt === "number") return { attempt: item.attempt };
         if (field === "assertions" && typeof item.passed === "boolean") return { passed: item.passed };
@@ -1592,7 +1624,7 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
 }
 
 /** The redactor operation a work block times, its setup done here, outside the timing. */
-function operation(testCase: RedactionCase, input: unknown, options: ApiFnOptions, only: Work["only"]): () => void {
+function operation(testCase: RedactionCase, input: unknown, options: ApiFnOptions, work: Work): () => void {
   const names = options.redactHeaders ?? [];
   const known = testCase.context?.knownSecrets ?? [];
   if (testCase.entry === "apifn.registry") {
@@ -1602,25 +1634,27 @@ function operation(testCase: RedactionCase, input: unknown, options: ApiFnOption
   const registry = known.length || testCase.entry === "apifn.collectThenScrub" ? registryOf(names, known) : undefined;
   if (testCase.entry === "apifn.collectThenScrub") {
     const exchange = input as Exchange;
-    if (!only) return () => void collectThenScrub(exchange, registry!, names, options.report, options);
+    if (!work.only) return () => void collectThenScrub(exchange, registry!, names, options.report, options);
     return () => {
       try {
-        if (only === "request") registry!.collectRequest(exchange.request!);
+        if (work.only === "request") registry!.collectRequest(exchange.request!);
         else registry!.collectResponse(exchange.response!);
       } catch {
         // Incomplete by contract; only the time matters here.
       }
     };
   }
+  if (work.publicRedactor || testCase.entry === "apifn.redactText") {
+    return () => void redactDirect(testCase.entry, input, options, registry);
+  }
   const emit = emitter(testCase.entry, options);
-  if (testCase.entry === "apifn.redactText") return () => void redactText(input as string, { redactHeaders: names, registry });
   return () => void emit(input, contextOf({ redactHeaders: names, registry }));
 }
 
 /** Deterministic URL-parse character count (L2130). */
 function urlChars(testCase: RedactionCase, options: ApiFnOptions, work: Work): boolean {
   const count = (row: unknown): number => {
-    const run = operation(testCase, row, options, work.only);
+    const run = operation(testCase, row, options, work);
     const Original = globalThis.URL;
     let chars = 0;
     globalThis.URL = class extends Original {
@@ -1639,7 +1673,7 @@ function urlChars(testCase: RedactionCase, options: ApiFnOptions, work: Work): b
 /** Deterministic View character count (L3176). */
 function viewChars(testCase: RedactionCase, options: ApiFnOptions, work: Work): boolean {
   const measure = (row: unknown): { chars: number; over: boolean } => {
-    const run = operation(testCase, row, options, work.only);
+    const run = operation(testCase, row, options, work);
     const url = typeof row === "string" ? row : typeof (row as Record<string, unknown>).location === "string"
       ? (row as { location: string }).location : typeof (row as Record<string, unknown>).referer === "string"
         ? (row as { referer: string }).referer : String((row as Exchange).request?.url ?? "");
@@ -1697,9 +1731,9 @@ function linear(testCase: RedactionCase, options: ApiFnOptions, work: Work): boo
   if (work.mode === "url-chars") return urlChars(testCase, options, work);
   if (work.mode === "view-chars") return viewChars(testCase, options, work);
   if (work.mode === "batch-ratio") return batchRatio(options, work);
-  const { sizes: [small, big], at, only, minBaseMs = 0.05, maxRatio = 24 } = work;
+  const { sizes: [small, big], at, minBaseMs = 0.05, maxRatio = 24 } = work;
   const elapsed = (input: unknown): number => {
-    const run = operation(testCase, input, options, only);
+    const run = operation(testCase, input, options, work);
     const started = performance.now();
     run();
     return performance.now() - started;
@@ -1713,11 +1747,7 @@ function linear(testCase: RedactionCase, options: ApiFnOptions, work: Work): boo
   return each(at(small)).every((row, i) => scales(row, larger[i]));
 }
 
-/**
- * The ApiFn report redactor in `@apifn/core` (`apifn/core/src/redact.ts` on dev, `linear/api-60` at `93b96d34b`
- * with the API-80 repairs; unreleased, since `@apifn/core` 0.3.0 has no redaction), and the collection runner's own redactor
- * (`@apifn/collections` 0.0.8, unchanged on dev).
- */
+/** The ApiFn core redactor and the collection runner's own redactor, both loaded from dev's sources. */
 export const apifnDriver: Driver = {
   product: "apifn",
   mode: "redact",

@@ -24,6 +24,8 @@ export interface Extra {
   times?: "request" | "response";
   /** How the work block measures scaling (default `"time"`). */
   workMode?: Work["mode"];
+  /** The source measures the public redactor, including its final pass. */
+  workPublic?: boolean;
   /** For `"url-chars"`: plain baseline input at the larger size. */
   workPlain?: (n: number) => unknown;
   /** For `"batch-ratio"`: reference registry input to compare against. */
@@ -42,6 +44,7 @@ export interface Work {
   at: (n: number) => unknown;
   only?: "request" | "response";
   mode?: "time" | "url-chars" | "view-chars" | "batch-ratio";
+  publicRedactor?: boolean;
   plain?: (n: number) => unknown;
   reference?: () => unknown;
   minBaseMs?: number;
@@ -67,6 +70,7 @@ export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
     if (extra.work) {
       workInputs.set(id, {
         sizes: extra.work, at: input as Work["at"], only: extra.times,
+        publicRedactor: extra.workPublic,
         mode: extra.workMode, plain: extra.workPlain, reference: extra.workReference, minBaseMs: extra.workMinBaseMs, maxRatio: extra.workMaxRatio,
       });
       checks.push("linear");
