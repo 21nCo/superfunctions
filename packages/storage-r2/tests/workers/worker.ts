@@ -9,19 +9,20 @@
  * POST /binding    exercises the adapter through a native R2 binding.
  */
 import { runConformanceTests } from '@superfunctions/storage';
-import { createR2StorageAdapter, type R2BucketBinding } from '@superfunctions/storage-r2';
-import { presignUrl } from '../../src/sigv4.js';
+import { createR2StorageAdapter, type R2CheckedWriteBinding } from '@superfunctions/storage-r2';
+import { presignUrl, sha256Hex } from '../../src/sigv4.js';
+import { checkBindingStreamFailures } from '../binding-stream-failures.js';
 
 interface Env {
-  BUCKET: R2BucketBinding;
+  BUCKET: R2CheckedWriteBinding;
   S3_ENDPOINT?: string;
   S3_BUCKET?: string;
   S3_ACCESS_KEY_ID?: string;
   S3_SECRET_ACCESS_KEY?: string;
 }
 
-async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
-  const storage = createR2StorageAdapter({ binding });
+async function bindingRoundtrip(binding: R2CheckedWriteBinding): Promise<Response> {
+  const storage = createR2StorageAdapter({ binding, checkedWrites: true });
   const conformance = await runConformanceTests(storage);
   const key = 'binding/hello world + %.txt';
   const encoder = new TextEncoder();
@@ -38,6 +39,9 @@ async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
   const stat = await storage.statObject({ key });
   const full = await read(key);
   const range = await read(key, { start: 6, endInclusive: 7 });
+  const firstBytes = await read(key, { start: 0, endInclusive: 1 });
+  const suffix = await read(key, { start: 10, endInclusive: 12 });
+  const outOfRange = await read(key, { start: 14, endInclusive: 15 }).then(() => false, () => true);
 
   const partSize = 5 * 1024 * 1024;
   const firstPart = new Uint8Array(partSize).fill(97);
@@ -54,6 +58,27 @@ async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
   const acrossParts = await read(largeKey, { start: partSize - 2, endInclusive: partSize + 1 });
   await storage.deleteObject({ key: largeKey });
 
+  const proxy = storage.proxyMultipart!;
+  const { uploadId } = await proxy.begin(largeKey);
+  const last = await proxy.putPart(largeKey, uploadId, 2, new Response(lastPart).body!, lastPart.length);
+  const first = await proxy.putPart(largeKey, uploadId, 1, new Response(firstPart).body!, partSize);
+  await proxy.complete(largeKey, uploadId, [first, last]);
+  const resumed = await read(largeKey, { start: partSize - 1, endInclusive: partSize + 2 });
+  await storage.deleteObject({ key: largeKey });
+
+  const checkedKey = 'checked/object';
+  const sha256 = await sha256Hex('abc');
+  const create = () => storage.putObject!({
+    key: checkedKey, body: new Response('abc').body!, bytes: 3, sha256, ifAbsent: true,
+  });
+  await create();
+  const conflict = await create().catch(errorCode);
+  const checked = await storage.getObject!({ key: checkedKey });
+  const checkedBody = await new Response(checked.body).text();
+  const statDigest = (await storage.statObject({ key: checkedKey })).sha256;
+  const listed = await storage.listObjects!({ prefix: 'checked/' });
+  await storage.deleteObject({ key: checkedKey });
+
   const emptyKey = `${key}.empty`;
   await write(emptyKey, []);
   const empty = await read(emptyKey);
@@ -65,7 +90,56 @@ async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
   const missingStat = await storage.statObject({ key }).catch(errorCode);
   const missingDownload = await read(key).catch(errorCode);
 
-  return Response.json({ conformance, stat, full, range, afterAbort, large, acrossParts, empty, emptySize, missingStat, missingDownload });
+  return Response.json({
+    conformance, stat, full, range, afterAbort, large, acrossParts, empty, emptySize, missingStat, missingDownload,
+    firstBytes, suffix, outOfRange, resumed, conflict, checkedBody,
+    storedDigest: checked.sha256 === sha256 && statDigest === sha256, listed,
+  });
+}
+
+async function checkedWriteLength(binding: R2CheckedWriteBinding): Promise<Response> {
+  const storage = createR2StorageAdapter({ binding, checkedWrites: true });
+  const encoder = new TextEncoder();
+  const put = (key: string, bytes: number, chunks: string[], ifAbsent = false) => {
+    let index = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (index === chunks.length) {
+          controller.close();
+          return;
+        }
+        // Let workerd process the declared bytes before the later chunk arrives.
+        if (index > 0) await new Promise((resolve) => setTimeout(resolve, 50));
+        controller.enqueue(encoder.encode(chunks[index++]));
+      },
+    });
+    return storage.putObject!({ key, body, bytes, ifAbsent });
+  };
+  const existing = 'write-length/existing';
+  const missing = 'write-length/missing';
+  const errorCode = (error: { code?: string }) => error.code ?? 'unknown';
+  await put(existing, 8, ['original']);
+  const overlong = await put(existing, 5, ['abcde', 'fg']).catch(errorCode);
+  const short = await put(existing, 5, ['abc']).catch(errorCode);
+  const original = await new Response(await storage.openDownloadStream!({ key: existing })).text();
+  const zeroOverlong = await put(missing, 0, ['extra'], true).catch(errorCode);
+  const missingKey = await storage.statObject({ key: missing }).then(
+    () => 'present', (error: { Key?: string }) => error.Key,
+  );
+  const empty = await put('write-length/empty', 0, ['', ''], true);
+  return Response.json({ overlong, short, original, zeroOverlong, missingKey, emptySize: empty.size });
+}
+
+async function bindingStreamFailures(binding: R2CheckedWriteBinding): Promise<Response> {
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled++; };
+  addEventListener('unhandledrejection', onUnhandled);
+  try {
+    const result = await checkBindingStreamFailures(binding);
+    return Response.json({ ...result, unhandled });
+  } finally {
+    removeEventListener('unhandledrejection', onUnhandled);
+  }
 }
 
 async function vector(): Promise<Response> {
@@ -168,6 +242,8 @@ export default {
       if (request.method === 'GET' && pathname === '/vector') return await vector();
       if (request.method === 'POST' && pathname === '/roundtrip') return await roundtrip(env);
       if (request.method === 'POST' && pathname === '/binding') return await bindingRoundtrip(env.BUCKET);
+      if (request.method === 'POST' && pathname === '/checked-write-length') return await checkedWriteLength(env.BUCKET);
+      if (request.method === 'POST' && pathname === '/binding-stream-failures') return await bindingStreamFailures(env.BUCKET);
       return new Response('not found', { status: 404 });
     } catch (error) {
       return new Response(error instanceof Error ? `${error.name}: ${error.message}` : String(error), { status: 500 });
