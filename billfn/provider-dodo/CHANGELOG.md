@@ -7,6 +7,7 @@
   one-time purchases with their paid time dates them only from this proof, so upgrade both packages together. A payment
   named at checkout verification that was made through another checkout carries no proof, and neither does a payment or
   an event of a subscription.
+- Requires `@superfunctions/webhooks` 0.1.2 or later in the 0.1.x line, which needs a patched `undici` (6.29.1 or later).
 
 ## 0.10.2
 
