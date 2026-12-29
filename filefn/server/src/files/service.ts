@@ -1622,8 +1622,10 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         const knownPolicy = policies?.get(session.policy);
         const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
         let released = true;
-        // A legacy upload with a missing policy keeps its upload ID for the
-        // sweep. A service built without a registry retains its default.
+        // A legacy upload whose policy is missing from the registry is not
+        // aborted. A service built without a registry tries the default target,
+        // but only the saved target or the session's policy tells which target
+        // to trust when it answers that the upload does not exist.
         if (session.storageUploadId && storage.abortMultipartUpload && session.uploadtarget == null && policies && !knownPolicy) {
           released = false;
         } else if (session.storageUploadId && storage.abortMultipartUpload) {
@@ -1634,10 +1636,14 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
               uploadId: session.storageUploadId,
             });
           } catch (error) {
-            released = isUploadAbsent(error, session.storageUploadId);
+            released = (session.uploadtarget != null || knownPolicy !== undefined) && isUploadAbsent(error, session.storageUploadId);
           }
         }
-        if (!released || (session.completionVersionId && (session.uploadMode !== 'proxy' || session.completionClaim))) {
+        // Without its policy, a proxy upload's part objects have no known target.
+        const partsUnplaced = session.uploadMode === 'proxy' && !!policies && !knownPolicy;
+        const keepForSweep = !released || partsUnplaced ||
+          (session.uploadMode === 'proxy' ? !!session.completionClaim : !!session.completionVersionId);
+        if (keepForSweep) {
           await db.updateMany({
             model: 'uploadSessions',
             where: [
@@ -1648,6 +1654,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
             namespace,
           });
         }
+        if (partsUnplaced) continue;
 
         const parts = await db.findMany<UploadPartRecord>({
           model: 'uploadParts',
