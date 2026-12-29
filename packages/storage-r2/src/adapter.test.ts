@@ -31,12 +31,14 @@ const BASE: R2StorageConfig = {
   secretAccessKey: 'test-secret-key',
 };
 
+type R2BindingMultipartComplete = Awaited<ReturnType<R2BucketBinding['createMultipartUpload']>>['complete'];
+
 function recordingBinding() {
   const uploaded = new Date('2025-01-01T12:00:00Z');
   const object = { size: 2, httpEtag: '"test-etag"', uploaded, httpMetadata: { contentType: 'text/plain' } };
   const multipart = {
     uploadPart: vi.fn(async (partNumber: number) => ({ partNumber, etag: 'test-part-etag' })),
-    complete: vi.fn(async () => object),
+    complete: vi.fn<R2BindingMultipartComplete>(async () => object),
     abort: vi.fn(async () => {}),
   };
   const binding = {
@@ -103,6 +105,10 @@ describe('@superfunctions/storage-r2', () => {
         signedUploadUrls: true,
         signedDownloadUrls: true,
         multipart: true,
+        proxyMultipart: false,
+        storedChecksums: false,
+        conditionalWrites: false,
+        listObjects: false,
         proxyStreamingUpload: false,
         proxyStreamingDownload: true,
       });
@@ -157,6 +163,10 @@ describe('@superfunctions/storage-r2', () => {
         signedUploadUrls: false,
         signedDownloadUrls: false,
         multipart: false,
+        proxyMultipart: false,
+        storedChecksums: false,
+        conditionalWrites: false,
+        listObjects: false,
         proxyStreamingUpload: true,
         proxyStreamingDownload: true,
       });
@@ -264,6 +274,74 @@ describe('@superfunctions/storage-r2', () => {
       expect(multipart.abort).toHaveBeenCalledTimes(1);
       expect(binding.put).not.toHaveBeenCalled();
       expect(binding.delete).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no object', undefined, {}],
+      ['undefined size', { size: undefined }, {}],
+      ['unusable metadata', { size: NaN, httpEtag: 5, uploaded: new Date(NaN), checksums: { sha256: 'invalid' } }, {}],
+      ['other valid metadata', {
+        httpEtag: '"test-etag"',
+        uploaded: new Date('2025-01-01T12:00:00Z'),
+        checksums: { sha256: new ArrayBuffer(32) },
+      }, { etag: '"test-etag"', lastModifiedAt: '2025-01-01T12:00:00.000Z', sha256: '00'.repeat(32) }],
+    ])('returns verified upload details from a legacy multipart completion with %s', async (_label, completion, metadata) => {
+      const { binding, multipart } = recordingBinding();
+      multipart.complete.mockResolvedValueOnce(completion);
+      const storage = createR2StorageAdapter({ binding });
+      const bytes = 5 * 1024 * 1024 + 1;
+      const body = new Response(new Uint8Array(bytes)).body!;
+
+      await expect(storage.putObject!({ key: 'test-object', body, bytes, contentType: 'text/plain' }))
+        .resolves.toEqual({ key: 'test-object', size: bytes, contentType: 'text/plain', ...metadata });
+      expect(multipart.complete).toHaveBeenCalledOnce();
+      expect(binding.head).not.toHaveBeenCalled();
+    });
+
+    it('reports the verified bytes when the input changes during multipart completion', async () => {
+      const { binding, multipart } = recordingBinding();
+      const storage = createR2StorageAdapter({ binding });
+      const bytes = 5 * 1024 * 1024 + 1;
+      const input = { key: 'test-object', body: new Response(new Uint8Array(bytes)).body!, bytes };
+      let finish!: (result: unknown) => void;
+      const completion = new Promise<unknown>((resolve) => { finish = resolve; });
+      const started = new Promise<void>((resolve) => {
+        multipart.complete.mockImplementationOnce(() => {
+          resolve();
+          return completion;
+        });
+      });
+
+      const result = storage.putObject!(input);
+      await started;
+      input.bytes = 0;
+      finish({ size: undefined });
+      await expect(result).resolves.toMatchObject({ size: bytes });
+    });
+
+    it('waits for multipart abort when the source fails during a part upload', async () => {
+      const { binding, multipart } = recordingBinding();
+      const storage = createR2StorageAdapter({ binding });
+      const bytes = 10 * 1024 * 1024 + 1;
+      const error = new Error('source failed');
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(bytes));
+          multipart.uploadPart.mockImplementationOnce(async (partNumber) => {
+            controller.error(error);
+            return { partNumber, etag: 'test-part-etag' };
+          });
+        },
+      });
+      let aborted = false;
+      multipart.abort.mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        aborted = true;
+      });
+
+      await expect(storage.putObject!({ key: 'test-object', body, bytes })).rejects.toBe(error);
+      expect(aborted).toBe(true);
+      expect(multipart.complete).not.toHaveBeenCalled();
     });
   });
 
