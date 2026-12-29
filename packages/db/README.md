@@ -861,6 +861,8 @@ CREATE INDEX IF NOT EXISTS sf_kv_sweep_idx
 
 The same statement is exported as `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` from
 `@superfunctions/db/adapters/sql-kv`. The sweep also works without the index.
+The store checks the database encoding on its first sweep. UTF-8 databases
+use indexable key ranges. Other encodings use a literal prefix comparison.
 
 ```typescript
 const deleted = await atomicStore.sweepExpired({ prefix: 'ratelimit-epoch:', limit: 500 });

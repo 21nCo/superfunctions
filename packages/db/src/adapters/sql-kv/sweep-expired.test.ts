@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
+import Database from 'better-sqlite3';
 import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectionString, createPool } from '../../../test-support/postgres-fixture.js';
-import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL, SQL_ATOMIC_KV_SWEEP_INDEX_DDL, type SqlAtomicKVQuery } from './index.js';
-import { verifySweepBatches, verifySweepValidation } from './sweep-expired.fixture.mjs';
+import * as sqlKv from './index.js';
+import type { SqlAtomicKVQuery } from './index.js';
+import { registerSqliteSweepTests, verifySweepBatches, verifySweepValidation } from './sweep-expired.fixture.mjs';
+
+const { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL, SQL_ATOMIC_KV_SWEEP_INDEX_DDL } = sqlKv;
+
+describe('SQL KV expiry sweep on SQLite', () => {
+  registerSqliteSweepTests(it, () => new Database(':memory:'), sqlKv);
+});
 
 describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
   const schema = `sf_kv_sweep_${randomUUID().replaceAll('-', '')}`;
@@ -96,11 +104,43 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
     expect(await sweepStore.sweepExpired({ prefix: 'race:', limit: 10 })).toBe(0);
   });
 
+  it('drains overlapping multi-row batches without counting rows twice', async () => {
+    for (let i = 0; i < 4; i++) {
+      await writer.query(`INSERT INTO sf_kv (key, value, expires_at)
+        SELECT 'overlap:nested:' || i, 'stale', 0 FROM generate_series(1, 100) i`);
+      const [wide, nested] = await Promise.all([
+        writerStore.sweepExpired({ prefix: 'overlap:', limit: 10 }),
+        sweepStore.sweepExpired({ prefix: 'overlap:nested:', limit: 100 }),
+      ]);
+      expect(wide).toBeLessThanOrEqual(10);
+      expect(wide + nested).toBe(100);
+    }
+  });
+
+  it('matches a Latin-1 prefix whose Unicode successor is not representable', async () => {
+    const database = `sf_kv_latin1_${randomUUID().replaceAll('-', '')}`;
+    await writer.query(`CREATE DATABASE ${database} TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'`);
+    const latinPool = createPool(database);
+    try {
+      await latinPool.query(SQL_ATOMIC_KV_DDL.postgres);
+      await latinPool.query("INSERT INTO sf_kv (key, value, expires_at) VALUES ('ÿ:match', 'test', 0), ('y:other', 'test', 0)");
+      const store = createSqlAtomicKVStore({
+        dialect: 'postgres', query: async (sql, params) => (await latinPool.query(sql, params)).rows,
+      });
+      expect(await store.sweepExpired({ prefix: 'ÿ', limit: 10 })).toBe(1);
+      expect((await latinPool.query('SELECT key FROM sf_kv')).rows).toEqual([{ key: 'y:other' }]);
+    } finally {
+      await latinPool.end();
+      await writer.query(`DROP DATABASE ${database}`);
+    }
+  });
+
   it('bounds the indexed candidate selection on a mixed table', async () => {
     await writer.query(`INSERT INTO sf_kv (key, value, expires_at)
       SELECT 'rl:other:' || i, 'expired', 0 FROM generate_series(1, 25000) i
-      UNION ALL SELECT 'rl:live:' || i, 'live', 4102444800000 FROM generate_series(1, 25000) i;
-      INSERT INTO sf_kv (key, value, expires_at) VALUES ('rl:target:1', 'expired', 0)`);
+      UNION ALL SELECT 'rl:live:' || i, 'live', 4102444800000 FROM generate_series(1, 25000) i
+      UNION ALL SELECT 'rl:target:expired:' || i, 'expired', 0 FROM generate_series(1, 5000) i
+      UNION ALL SELECT 'rl:target:live:' || i, 'live', 4102444800000 FROM generate_series(1, 1000) i`);
     for (let i = 0; i < 2; i++) {
       await writer.query(SQL_ATOMIC_KV_DDL.postgres);
       await writer.query(SQL_ATOMIC_KV_SWEEP_INDEX_DDL);
@@ -109,16 +149,20 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
     const explainStore = createSqlAtomicKVStore({
       dialect: 'postgres',
       async query(sql, params) {
+        if (params.length === 0) return sweepQuery(sql, params);
         const { rows } = await sweeper.query('EXPLAIN (ANALYZE, BUFFERS) ' + sql, params);
         const plan = rows.map((row) => row['QUERY PLAN']).join('\n');
         console.log(plan);
         expect(plan).toMatch(/Index Only Scan using sf_kv_sweep_idx/);
         expect(plan).toMatch(/Index Cond: .*key >= .*key < .*expires_at <= /);
+        expect(plan).toMatch(/LockRows/);
+        expect(plan).not.toMatch(/Seq Scan on sf_kv/);
         return [];
       },
     });
-    await explainStore.sweepExpired({ prefix: 'rl:target:', limit: 10 });
-    const { rows } = await writer.query("SELECT count(*)::int AS count FROM sf_kv WHERE key LIKE 'rl:%'");
-    expect(rows[0].count).toBe(50000);
+    await explainStore.sweepExpired({ prefix: 'rl:target:', limit: 1000 });
+    const { rows } = await writer.query(`SELECT count(*)::int AS count FROM sf_kv
+      WHERE key LIKE 'rl:target:expired:%' OR key LIKE 'rl:other:%'`);
+    expect(rows[0].count).toBe(29000);
   });
 });

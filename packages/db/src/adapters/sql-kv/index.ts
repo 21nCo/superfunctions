@@ -86,7 +86,7 @@ const validCounter: Record<SqlDialect, string> = {
     AND (${counterDigits}) NOT GLOB '*[^0-9]*'`,
 };
 
-/** Postgres and SQLite/D1 atomic KV store with one statement per operation. */
+/** Postgres and SQLite/D1 KV store with atomic writes. */
 export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptions): SqlAtomicKVStore {
   function param(index: number): string {
     return dialect === 'postgres' ? `$${index}` : `?${index}`;
@@ -97,6 +97,11 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
   const alive = `(sf_kv.expires_at IS NULL OR sf_kv.expires_at > ${now})`;
   const expired = `expires_at <= ${now}`;
   const insert = `INSERT INTO sf_kv (key, value, expires_at) VALUES (${param(1)}, ${param(2)}, ${ttl})`;
+  const encodingSql = dialect === 'postgres'
+    ? "SELECT current_setting('server_encoding') AS value"
+    : "SELECT hex(CAST('a' AS BLOB)) AS value";
+  const utf8Encoding = dialect === 'postgres' ? 'UTF8' : '61';
+  let usesUtf8: boolean | undefined;
 
   // RETURNING on Postgres 16 and SQLite sees the written row. Remember the
   // predicate in that row so a conflict can return both its result and the
@@ -173,16 +178,28 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
       // Drivers may replace lone surrogates, and PostgreSQL text cannot store NUL.
       if (/[\uD800-\uDFFF]/u.test(prefix) || (dialect === 'postgres' && prefix.includes('\0'))) return 0;
 
-      const end = prefixEnd(prefix);
-      const upperBound = end === undefined ? '' : ` AND key < ${param(3)}`;
+      // The Unicode range assumes UTF-8 byte order. Other encodings use their
+      // engine's literal prefix function without binding a synthetic upper key.
+      usesUtf8 ??= (await query(encodingSql, []))[0]?.value === utf8Encoding;
+      const end = usesUtf8 ? prefixEnd(prefix) : undefined;
+      const keyMatches = usesUtf8
+        ? `key >= ${param(1)}${end === undefined ? '' : ` AND key < ${param(3)}`}`
+        : dialect === 'postgres' ? `starts_with(key, ${param(1)})` : `instr(key, ${param(1)}) = 1`;
+      // Pin the bounded keys in key order so overlapping sweeps acquire their
+      // locks in the same order. SQLite serializes the writes itself.
+      const lockKeys = dialect === 'postgres' ? `, locked AS MATERIALIZED (
+          SELECT key FROM sf_kv WHERE ${keyMatches} AND key IN (SELECT key FROM candidates)
+          ORDER BY key FOR UPDATE
+        )` : '';
+      const batch = dialect === 'postgres' ? 'locked' : 'candidates';
       // Order candidates by both index columns so PostgreSQL can plan an
       // index-only read. The delete rechecks expiry after a concurrent writer.
       const rows = await query(`WITH candidates AS MATERIALIZED (
           SELECT key FROM sf_kv
-          WHERE key >= ${param(1)}${upperBound} AND ${expired}
+          WHERE ${keyMatches} AND ${expired}
           ORDER BY key, expires_at LIMIT ${param(2)}
-        )
-        DELETE FROM sf_kv WHERE ${expired} AND key IN (SELECT key FROM candidates)
+        )${lockKeys}
+        DELETE FROM sf_kv WHERE ${keyMatches} AND ${expired} AND key IN (SELECT key FROM ${batch})
         RETURNING '1' AS value`, end === undefined ? [prefix, limit] : [prefix, limit, end]);
       return rows.length;
     },
