@@ -646,6 +646,13 @@ table or tag to identify its entries. The table list clears entries
 configured for automatic invalidation. Clear entries that opt out through
 your cache directly. Without a configured cache, the options are optional.
 
+Among raw statements, only `postgresTransaction(tx).query` with declared
+tables clears Drizzle cache entries. `tx.rawSql` and raw statements through
+`pg.drizzle.execute()` do not. If you use a cache, send raw writes through
+`postgresTransaction(tx).query` where the adapter advertises that capability.
+Elsewhere, clear the affected entries through your cache directly after the
+write is committed.
+
 `commitDeadlineMs` is absolute Unix time in milliseconds. It bounds the wait
 for COMMIT. Pool acquisition, callback work and individual statements need
 their own timeouts. An abort during the callback is checked again before
@@ -724,7 +731,7 @@ const adapter = kyselyAdapter({
 
 ### Raw SQL
 
-`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
+`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined. With a Drizzle cache, see [Native PostgreSQL transactions](#native-postgresql-transactions) for raw writes that clear it.
 
 ```typescript
 const rows = await adapter.rawSql!.query(

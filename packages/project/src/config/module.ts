@@ -26,6 +26,7 @@ export interface LoadedConfigModule<TValue = unknown>
 
 const SUPPORTED_CONFIG_EXTENSIONS = new Set([
   '.ts',
+  '.mts',
   '.js',
   '.mjs',
   '.cjs',
@@ -76,12 +77,12 @@ async function importConfigModule(
     return { default: JSON.parse(raw) as unknown };
   }
 
-  if (extension === '.ts') {
+  if (extension === '.ts' || extension === '.mts') {
     const jitiImport = await import('jiti');
     const createJiti = jitiImport.default || jitiImport;
     const loader = createJiti(path.dirname(resolvedPath), {
       interopDefault: false,
-      extensions: ['.ts', '.js', '.mjs', '.cjs', '.json'],
+      extensions: ['.ts', '.mts', '.js', '.mjs', '.cjs', '.json'],
     });
 
     return (await loader.import(resolvedPath)) as Record<string, unknown>;
