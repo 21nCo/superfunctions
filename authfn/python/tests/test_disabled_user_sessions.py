@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -5,13 +6,20 @@ import pytest
 
 from .support import InMemoryDatabaseAdapter, TestRequest, build_context
 from .test_sessions import _cookie_header, _csrf_value, _route
-from .test_social_oauth import _test_oauth_key, build_google_fetcher
+from .test_social_oauth import EventRecorder, _test_oauth_key, build_google_fetcher
 
 # isort: split
-from authfn import AuthFnConfig, authfn_two_factor_plugin, create_authfn
+from authfn import (
+    AuthFnConfig,
+    AuthFnHooks,
+    SessionRevokedError,
+    authfn_two_factor_plugin,
+    create_authfn,
+)
 from authfn.http import issue_session
 from authfn.plugins.social_oauth import (
     SocialOAuthPluginConfig,
+    SocialOAuthService,
     SocialProviderConfig,
     authfn_social_oauth_plugin,
 )
@@ -32,6 +40,21 @@ def database():
         }
     ]
     return db
+
+
+@pytest.fixture
+def google_social():
+    return SocialOAuthPluginConfig(
+        encryption_key_resolver=_test_oauth_key,
+        fetcher=build_google_fetcher(),
+        providers={
+            "google": SocialProviderConfig(
+                client_id="test-google-client",
+                client_secret="test-google-secret",
+                link_by_verified_email=True,
+            )
+        },
+    )
 
 
 async def _call(auth, method, path, *, route_path=None, params=None, **request_kwargs):
@@ -128,31 +151,33 @@ async def test_disabled_user_can_sign_out_with_csrf(database, all_sessions):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [False, True], ids=["verified-email", "already-linked"])
 @pytest.mark.parametrize("enrolled", [False, True], ids=["session", "two-factor"])
-async def test_social_callback_checks_disabled_user_before_session_or_challenge(database, enrolled):
+async def test_social_callback_checks_disabled_user_before_session_or_challenge(
+    database, google_social, enrolled, linked
+):
     user = database.storage["users"][0]
+    if linked:
+        service = SocialOAuthService(AuthFnConfig(database=database), google_social)
+        started = await service.start("google")
+        await service.handle_callback("google", code="test-code", state=started["stateId"])
+
     user["metadata"]["disabled"] = True
     if enrolled:
         database.storage["two_factor_enrollments"] = [
             {"userId": USER_ID, "confirmedAt": user["emailVerifiedAt"]}
         ]
-    social = SocialOAuthPluginConfig(
-        encryption_key_resolver=_test_oauth_key,
-        fetcher=build_google_fetcher(),
-        providers={
-            "google": SocialProviderConfig(
-                client_id="test-google-client",
-                client_secret="test-google-secret",
-                link_by_verified_email=True,
-            )
-        },
-    )
+    events = EventRecorder()
     auth = create_authfn(
         AuthFnConfig(
             database=database,
-            plugins=[authfn_social_oauth_plugin(social), authfn_two_factor_plugin()],
+            plugins=[authfn_social_oauth_plugin(google_social), authfn_two_factor_plugin()],
+            observability={"emit": events.emit},
         )
     )
+    accounts_before = deepcopy(database.storage.get("oauth_accounts", []))
+    tokens_before = deepcopy(database.storage.get("oauth_tokens", []))
+    assert len(accounts_before) == len(tokens_before) == int(linked)
 
     async def callback():
         started = await _call(auth, "POST", "/auth/social/start", body={"provider": "google"})
@@ -173,10 +198,14 @@ async def test_social_callback_checks_disabled_user_before_session_or_challenge(
     assert not refused.cookies
     assert not database.storage.get("sessions")
     assert not database.storage.get("two_factor_challenges")
+    assert database.storage.get("oauth_accounts", []) == accounts_before
+    assert database.storage.get("oauth_tokens", []) == tokens_before
+    assert "authfn.oauth.completed" not in {event["type"] for event in events.events}
 
     user["metadata"]["disabled"] = False
 
     allowed = await callback()
+    assert "authfn.oauth.completed" in {event["type"] for event in events.events}
     if enrolled:
         assert allowed.status == 401
         assert allowed.body["error"]["code"] == "AUTHFN_2FA_REQUIRED"
@@ -187,3 +216,19 @@ async def test_social_callback_checks_disabled_user_before_session_or_challenge(
         assert allowed.status == 200
         assert allowed.cookies
         assert [row["userId"] for row in database.storage["sessions"]] == [USER_ID]
+
+
+@pytest.mark.asyncio
+async def test_social_callback_refuses_a_user_disabled_by_the_creation_hook(google_social):
+    def disable_user(_context, user):
+        return {**user, "metadata": {**user["metadata"], "disabled": True}}
+
+    db = InMemoryDatabaseAdapter()
+    config = AuthFnConfig(database=db, hooks=AuthFnHooks(before_user_create=disable_user))
+    service = SocialOAuthService(config, google_social)
+    started = await service.start("google")
+
+    with pytest.raises(SessionRevokedError, match="User is disabled"):
+        await service.handle_callback("google", code="test-code", state=started["stateId"])
+
+    assert not any(db.storage.get(model) for model in ("users", "oauth_accounts", "oauth_tokens"))
