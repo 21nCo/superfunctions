@@ -1,9 +1,12 @@
 # Changelog
 
+## 0.0.52
+
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.51
 
 - Update exact UIfn dependency pins for the scroll-area scrollbars.
-- Update exact UIfn dependency pins for this release.
 
 ## 0.0.50
 

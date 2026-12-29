@@ -41,7 +41,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/adapter-kit": "0.0.49",
+    "@uifn/adapter-kit": "0.0.50",
     "@uifn/core": "0.0.51",
     "@uifn/dom": "0.0.50"
   },
