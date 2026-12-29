@@ -60,6 +60,8 @@
         .find((element) => element.getAttribute(name) === marker) ?? null;
       if (next === control) return;
       control = next;
+      // A button without a type would also submit the form around it.
+      if (name === 'data-uifn-trigger-control' && control?.localName === 'button' && !control.hasAttribute('type')) control.setAttribute('type', 'button');
       owner.registerElement('trigger', undefined, control);
     };
     register();

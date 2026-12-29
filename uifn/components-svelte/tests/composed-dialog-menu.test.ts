@@ -8,6 +8,7 @@ import { serverContainer, useSsrHarness } from '../../svelte/tests/ssr-support';
 import { settle } from '../../svelte/tests/typing-support';
 import DialogHarness from './fixtures/DialogHarness.svelte';
 import Harness from './fixtures/DialogMenuHarness.svelte';
+import TypelessTriggerHarness from './fixtures/TypelessTriggerHarness.svelte';
 
 afterEach(() => cleanup());
 
@@ -182,4 +183,14 @@ it.each(['click', 'Enter', 'modified click', 'middle click'])('selects a native 
   await settle();
   expect(onSelect).toHaveBeenCalledExactlyOnceWith('guide', expect.objectContaining({ href: '#guide' }));
   expect(menuButton().getAttribute('aria-expanded')).toBe('false');
+});
+
+it.each([['dialog', 'Edit'], ['menu', 'Actions']])('opens the %s from a button without a type and does not submit its form', async (role, name) => {
+  const onsubmit = vi.fn((event: SubmitEvent) => event.preventDefault());
+  render(TypelessTriggerHarness, { onsubmit });
+  await settle();
+  await fireEvent.click(screen.getByRole('button', { name }));
+  await settle();
+  expect(screen.getByRole(role)).toBeTruthy();
+  expect(onsubmit).not.toHaveBeenCalled();
 });
