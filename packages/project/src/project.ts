@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import { inferAdoption, type AdoptionInference } from './adoption.js';
 import { findConfig } from './config/find.js';
 import { unwrapProjectConfig } from './config/load.js';
@@ -45,7 +45,7 @@ function parseJson(text: string, file: string, allowMalformed = false): unknown 
 }
 
 async function readProjectConfig(file: string, root: string): Promise<unknown> {
-  if (file.endsWith('.json')) {
+  if (extname(file).toLowerCase() === '.json') {
     const text = await readMetadataFile(file, { root });
     return text === undefined ? null : parseJson(text, file);
   }

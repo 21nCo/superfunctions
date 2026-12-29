@@ -14,7 +14,9 @@ const knownFns = new Set([
   'cmsfn', 'docsfn', 'probefn', 'userfn', 'plugfn', 'reviewfn', 'iconfn',
 ]);
 const knownInits = new Map(Object.entries({
-  authfn: ['authfn'], datafn: ['dataFn', 'datafn'], filefn: ['createFileFn', 'filefn'],
+  authfn: ['authfn'], datafn: ['dataFn', 'datafn', 'createDatafnServer'], filefn: ['createFileFn', 'filefn'],
+  mcpfn: ['defineMcpFnServer', 'createMcpFnServer'], billfn: ['createBillFn'],
+  memoryfn: ['memoryfn'], langfn: ['langfn'],
   searchfn: ['searchFn'], secfn: ['createSecFnServer'], sendfn: ['sendFn', 'sendfn', 'createSendFn'],
   uifn: ['uiFn'], plugfn: ['plugFn'], hostfn: ['hostFn'], iconfn: ['iconFn'],
 }));
@@ -24,7 +26,11 @@ function builtInFn(name: string): string | undefined {
   if (name === 'superfunctions' || knownFns.has(name)) return name;
   if (!name.startsWith('@') || !packageName.test(name)) return undefined;
   const [scope, pkg] = name.slice(1).split('/');
-  if (scope === 'superfunctions') return pkg.startsWith('storage') ? 'filefn' : pkg;
+  if (scope === 'superfunctions') {
+    if (pkg.startsWith('storage')) return 'filefn';
+    const [prefix] = pkg.split('-', 1);
+    return knownFns.has(prefix) ? prefix : pkg;
+  }
   if (knownFns.has(scope)) return scope;
   return undefined;
 }

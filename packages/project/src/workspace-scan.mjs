@@ -336,29 +336,30 @@ async function readModernYarn(root, physicalRoot, packageManager) {
   return { manifest };
 }
 
-/** @param {string} directory */
-async function memberPatterns(directory) {
+/** @param {string} directory @param {boolean} allowMalformed */
+async function memberPatterns(directory, allowMalformed) {
   const file = join(directory, 'package.json');
   const source = await readFromCaller(file);
   if (source === undefined) return undefined;
   try {
     return packageWorkspaceDeclaration(source, true).patterns;
-  } catch {
+  } catch (error) {
+    if (allowMalformed && error instanceof SyntaxError) return [];
     // The path can be a link to a private file, and the parser's message quotes the source.
     throw new Error(`Cannot parse ${file}`);
   }
 }
 
 /** Yarn also reads the workspaces that each member declares, relative to that member.
- * @param {string} root @param {string} physicalRoot @param {string[]} rootPatterns */
-async function yarnWorkspaceDirectories(root, physicalRoot, rootPatterns) {
+ * @param {string} root @param {string} physicalRoot @param {string[]} rootPatterns @param {boolean} allowMalformed */
+async function yarnWorkspaceDirectories(root, physicalRoot, rootPatterns, allowMalformed) {
   /** @type {DirectoryBoundary} */
   const insideBoundary = (directory, physical) => insideRoot(root, directory) && insideRoot(physicalRoot, physical);
   // Each directory maps to its real path and those of the members that led to it, so that a symlink cycle ends.
   const found = new Map([[root, [physicalRoot]]]);
   // The loop also visits the members that it adds.
   for (const [directory, ancestors] of found) {
-    const patterns = directory === root ? rootPatterns : await memberPatterns(directory);
+    const patterns = directory === root ? rootPatterns : await memberPatterns(directory, allowMalformed);
     if (patterns === undefined) {
       found.delete(directory);
       continue;
@@ -392,14 +393,20 @@ async function readDeclaration({ root, physicalRoot, yaml, json, manifestSection
     }
     return { ...workspaces, memberDependencies };
   }
-  const { packageManager, patterns } = packageWorkspaceDeclaration(json ?? '{}');
+  let declaration;
+  try {
+    declaration = packageWorkspaceDeclaration(json ?? '{}');
+  } catch {
+    throw new Error(`Cannot parse ${join(root, 'package.json')}`);
+  }
+  const { packageManager, patterns } = declaration;
   if (physicalRoot !== undefined) {
     const yarn = await readModernYarn(root, physicalRoot, packageManager);
     if (yarn) {
       const { manifest } = yarn;
       return {
         patterns,
-        directories: await yarnWorkspaceDirectories(root, physicalRoot, patterns),
+        directories: await yarnWorkspaceDirectories(root, physicalRoot, patterns, manifestSections !== undefined),
         catalogs: readCatalogs(manifest, true),
         unnamedYarnCatalog: catalog(manifest?.catalog, true),
       };

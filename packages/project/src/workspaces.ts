@@ -32,7 +32,7 @@ export async function readWorkspaces(cwd: string): Promise<Workspaces> {
   return scanWorkspaces(cwd, SCAN_DEADLINE_MS);
 }
 
-/** @internal Collect pnpm member dependencies in the bounded workspace child. */
+/** @internal Collect pnpm dependencies and keep malformed Yarn members as leaf scopes. */
 export function readWorkspacesWithDependencies(cwd: string, manifestSections: readonly DependencySection[]): Promise<WorkspaceScan> {
   return scanWorkspaces(cwd, SCAN_DEADLINE_MS, manifestSections);
 }

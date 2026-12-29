@@ -2,7 +2,8 @@ import { cp, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from '
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as configDiscovery from '../config/find.js';
 import { loadProject } from '../index.js';
 
 const golden = fileURLToPath(new URL('../../../cli/src/__tests__/golden/fixtures/', import.meta.url));
@@ -113,6 +114,35 @@ it('uses dependency metadata before the built-in map and classifies specs withou
   ]);
 });
 
+it('groups prefixed Superfunctions packages by their known function', async () => {
+  await write('package.json', { dependencies: {
+    '@superfunctions/botfn-discord-core': '1.0.0',
+    '@superfunctions/botfn-slack-core': '1.0.0',
+    '@superfunctions/reviewfn-core': '1.0.0',
+    '@superfunctions/http-hono': '1.0.0',
+  } });
+
+  expect((await loadProject({ cwd })).adoption).toEqual({
+    botfn: { sources: ['dependency'] },
+    reviewfn: { sources: ['dependency'] },
+    'http-hono': { sources: ['dependency'] },
+  });
+});
+
+it.each([
+  ['@mcpfn/core', 'defineMcpFnServer', 'mcpfn'],
+  ['@mcpfn/core', 'createMcpFnServer', 'mcpfn'],
+  ['@billfn/core', 'createBillFn', 'billfn'],
+  ['@datafn/server', 'createDatafnServer', 'datafn'],
+  ['@memoryfn/core', 'memoryfn', 'memoryfn'],
+  ['langfn', 'langfn', 'langfn'],
+])('records %s %s as a library initializer', async (pkg, init, fn) => {
+  await write('superfunctions.config.json', { libraries: ['src/server.ts'] });
+  await write('src/server.ts', `import { ${init} } from '${pkg}'; ${init}({});`);
+
+  expect((await loadProject({ cwd })).adoption).toEqual({ [fn]: { sources: ['libraries'] } });
+});
+
 it('matches aliased imports and ignores shadowed and unrelated calls', async () => {
   await write('package.json', { dependencies: { authfn: '^1.0.0' } });
   await write('superfunctions.config.json', {
@@ -210,6 +240,20 @@ it('ignores a discovered JSON config that points outside the inspected project',
   expect(project.adoption).toEqual({});
 });
 
+it('applies the JSON config size limit to mixed-case extensions returned by discovery', async () => {
+  const file = 'app/superfunctions.config.Json';
+  await write(file, '{}'.padEnd(5 * 1024 * 1024 + 1));
+  const discovery = vi.spyOn(configDiscovery, 'findConfig').mockResolvedValueOnce({
+    configPath: null,
+    nested: [join(cwd, file)],
+  });
+  try {
+    await expect(loadProject({ cwd })).rejects.toThrow('File exceeds the supported size of 5 MB');
+  } finally {
+    discovery.mockRestore();
+  }
+});
+
 it('reads a manifest with a byte order mark and tolerates empty Yarn members', async () => {
   await write('package.json', '\uFEFF{"packageManager":"yarn@4.0.0","workspaces":["apps/*"],"dependencies":{"authfn":"^1.0.0"}}');
   await write('apps/web/package.json', '');
@@ -220,9 +264,13 @@ it('reads a manifest with a byte order mark and tolerates empty Yarn members', a
 });
 
 it.each([
-  ['npm', 'package.json'], ['pnpm', 'package.json'], ['pnpm', 'package.json5'], ['pnpm', 'package.yaml'],
+  ['npm', 'package.json'], ['yarn', 'package.json'],
+  ['pnpm', 'package.json'], ['pnpm', 'package.json5'], ['pnpm', 'package.yaml'],
 ])('keeps other %s members when a member has a malformed %s', async (manager, manifest) => {
-  await write('package.json', { workspaces: ['apps/*'] });
+  await write('package.json', {
+    workspaces: ['apps/*'],
+    ...(manager === 'yarn' && { packageManager: 'yarn@4.0.0' }),
+  });
   if (manager === 'pnpm') await write('pnpm-workspace.yaml', 'packages: ["apps/*"]\n');
   await write(`apps/broken/${manifest}`, '{');
   if (manager === 'pnpm' && manifest !== 'package.yaml') {
@@ -236,6 +284,14 @@ it.each([
     { cwd: join(cwd, 'apps/web'), adoption: { authfn: { sources: ['dependency'] } } },
   ]);
   expect(project.dependencies.map(({ name }) => name)).toEqual(['authfn']);
+});
+
+it('names a malformed root manifest without quoting its contents', async () => {
+  await write('package.json', 'invalid fixture JSON');
+
+  await expect(loadProject({ cwd })).rejects.toMatchObject({
+    message: `Cannot parse ${join(cwd, 'package.json')}`,
+  });
 });
 
 it('classifies member declarations using the workspace catalog and reads the local-worktree lock', async () => {
