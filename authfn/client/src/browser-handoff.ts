@@ -198,8 +198,10 @@ export type AuthFnBrowserHandoffResult =
 export interface AuthFnBrowserHandoff {
   /** A store failure throws `AuthFnBrowserHandoffStorageError`, never the store's own error. */
   begin(input: AuthFnBrowserHandoffBeginInput): Promise<AuthFnBrowserHandoffBeginResult>;
-  /** Completes the handoff named by a callback URL (usually `location.href`). Never throws for callback or store content. */
-  complete(callbackUrl: string | URL): Promise<AuthFnBrowserHandoffResult>;
+  /** Completes the handoff named by a callback URL (usually `location.href`). Never throws for callback or store content.
+   * When an expected ID is supplied, a return naming another handoff is treated as `not-callback` before reading the store.
+   */
+  complete(callbackUrl: string | URL, expectedHandoffId?: string): Promise<AuthFnBrowserHandoffResult>;
   /**
    * Retires a pending handoff, for example when the user closes the sign-in.
    * Throws `AuthFnBrowserHandoffStorageError` only if the store could neither
@@ -519,7 +521,7 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       };
     },
 
-    async complete(callbackUrl) {
+    async complete(callbackUrl, expectedHandoffId) {
       let url: URL;
       try {
         url = new URL(String(callbackUrl));
@@ -528,6 +530,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       }
       const fragment = new URLSearchParams(url.hash.startsWith('#') ? url.hash.slice(1) : url.hash);
       const handoffIdValues = fragment.getAll(HANDOFF_ID_PARAM);
+      if (expectedHandoffId !== undefined && !handoffIdValues.includes(expectedHandoffId)) {
+        return { status: 'not-callback' };
+      }
       const looksLikeHandoff = fragment.has(CODE_PARAM)
         || fragment.has(MODE_PARAM)
         || url.searchParams.has('auth_error')
