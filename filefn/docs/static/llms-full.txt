@@ -3007,6 +3007,8 @@ FileFn records the target of each uploaded or imported version. A replacement ca
 
 Versions stored before [schema version 3](../reference/schema#upgrade-to-schema-version-3) keep following the file policy while their target is null. Before changing a policy's target, fill in the old target for those versions wherever you know where their objects are stored. Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
 
+New multipart sessions also record the target where the upload started. Keep that target configured until the upload finishes and FileFn can clean up its session. See [expiry cleanup](../sdk/server#expired-upload-sessions).
+
 ## How the adapter sees it
 
 The storage adapter's `put(key, payload, { target })` and `getSignedUrl(key, { target })` both receive the resolved `target`. It's up to the adapter to map `"durable"` to a particular bucket, prefix, or storage class. Adapters that don't need targeting can ignore the field — they'll just see one bucket.
@@ -8919,6 +8921,7 @@ Use `canWriteFile` for a forced run. Without it a trigger for a stored file is r
 
 ## 0.9.0
 
+- **Breaking (schema version 3, multipart uploads):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `uploadtarget` to `filefn_upload_sessions`. Multipart cleanup uses the original bucket even after the policy moves or is removed. Older sessions use a confirmed policy target or stay recorded for a later cleanup. An owner abort of an older upload whose policy is missing no longer tries the default bucket. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
 - **Breaking (schema version 3, file version storage):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `storageTarget` on `filefn_file_versions`. Downloads, processing, deduplication and deletion use the target recorded when each version was uploaded or imported. Older rows with a null target follow the file policy. Deduplication reuses equal content only when the object is in the upload's store. A version whose recorded target is missing returns `500 FILEFN_STORAGE_TARGET_NOT_CONFIGURED` on download, and file deletion stops until that target is configured again. The server log names the target. When a version is processed again after its policy's artifact target changed, the object in the earlier target stays recorded. FileFn now writes an error to the next lower level of a host logger that has no working `error` method.
 - **Breaking (schema version 3):** FileFn server 0.9.0 requires the [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) before serving traffic: a nullable `scopedIdempotencyKey` column on the upload sessions table and its unique index. New sessions store their idempotency key there, so a key stored by an earlier server never blocks or answers another caller's key, and a retry of an upload from 0.6 or earlier finds its session even when the key looks like a hashed one, unless a 0.7 or 0.8 server already started another session for it. Keys of earlier servers still replay for their own owner and tenant until their session expires. Stop all older servers before the first 0.9.0 server takes uploads, and stop all 0.9.0 servers before an older one starts again, so uploads pause during the change. If both run at the same time, a file can end up pointing to a version that no longer exists, and a retry that reaches an older server starts a second session.
 - **Breaking (schema version 3, proxy uploads):** The same upgrade adds the nullable `completionStitchBuckets` column. Each proxy completion records its bucket before writing, so cleanup can find the stitch after a policy moves or goes away. A retake records the first plain stitch in the new column, so the earlier claim format still lists only the suffixed stitches. A stitch written through an unidentifiable adapter default is cleaned up by the call that wrote it. If that cleanup fails, a later sweep keeps its record and logs the unresolved target.
@@ -9635,6 +9638,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `totalParts` | number | |
 | `storageKey` | string | Computed from policy. |
 | `storageUploadId` | string? | Adapter-specific multipart id. |
+| `uploadtarget` | string? | The bucket where FileFn started a multipart upload. Null on legacy and proxy sessions. See [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
 | `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.9.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
@@ -9677,7 +9681,7 @@ On the move to `publishing`, the `completionPublication` journal also records th
 
 `@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
 
-The migration also adds nullable `storageTarget` on `filefn_file_versions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the `storageTarget` statement for your database and update the adapter bindings before starting the new server.
+The migration also adds nullable `storageTarget` on `filefn_file_versions` and nullable `uploadtarget` on `filefn_upload_sessions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
 
 The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
 
@@ -9685,6 +9689,7 @@ The statements are for the default namespace, with columns named as FileFn decla
 BEGIN;
 ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "scopedIdempotencyKey" TEXT;
 ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "completionStitchBuckets" JSONB;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS uploadtarget TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "generationId" TEXT;
@@ -9698,6 +9703,7 @@ On SQLite and D1 (`ADD COLUMN` has no `IF NOT EXISTS` there, so run it once):
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN "scopedIdempotencyKey" TEXT;
 ALTER TABLE filefn_upload_sessions ADD COLUMN "completionStitchBuckets" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN uploadtarget TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN "generationId" TEXT;
@@ -9710,6 +9716,7 @@ On MySQL:
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN scopedIdempotencyKey VARCHAR(80) NULL;
 ALTER TABLE filefn_upload_sessions ADD COLUMN completionStitchBuckets JSON NULL;
+ALTER TABLE filefn_upload_sessions ADD COLUMN uploadtarget TEXT NULL;
 CREATE UNIQUE INDEX filefn_sessions_scoped_idem_idx ON filefn_upload_sessions (scopedIdempotencyKey);
 ALTER TABLE filefn_files ADD COLUMN generationId VARCHAR(80) NULL;
 ALTER TABLE filefn_file_versions ADD COLUMN generationId VARCHAR(80) NULL;
@@ -9720,6 +9727,8 @@ ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
 Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
 
 Include `storageTarget` in the regenerated definitions and leave it null on existing rows. Before moving a policy to another target, fill in the old target on versions with a null column wherever you know where their bytes are stored. Otherwise those versions follow the policy. Rolling back needs no schema change. The older server ignores `storageTarget` and reads replacements from the file policy's target again.
+
+Include `uploadtarget` in the regenerated definitions. FileFn uses the saved bucket to abort a multipart upload and check and delete its unpublished object. A legacy session with a null column uses the policy’s current bucket. If FileFn cannot confirm that bucket, it keeps the session and logs a warning. Before rolling back, keep the older server away from multipart sessions whose policies moved until the current server has cleaned them up.
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
@@ -10597,7 +10606,13 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it. Proxy completions record each attempt's
+target answers `NoSuchUpload` for it. FileFn saves the bucket when it starts a
+multipart upload. The sweep uses that bucket to abort the upload and check and
+delete its final object after a policy moves or is removed. Deleting a file
+also aborts its open multipart sessions in their saved buckets. Keep those
+targets configured until cleanup finishes.
+
+Proxy completions record each attempt's
 bucket in `completionStitchBuckets` before writing. The publication can also
 record buckets by unused object key in `unusedKeyTargets`. The sweep uses those
 buckets even if the policy has changed or been removed. When a record says the
@@ -10609,8 +10624,8 @@ if an earlier server already removed the part rows for its publication, the
 sweep can recover only unused stitches with a saved bucket name. It leaves
 the other unused keys in the publication even if the policy target is known.
 
-For temporary proxy parts, other upload objects, and the remaining legacy
-stitches without a saved bucket, the sweep uses the policy's target when it
+For temporary proxy parts, legacy multipart sessions, and stitches without a
+saved bucket, the sweep uses the policy's target when it
 can confirm it. It skips deletes and aborts when the policy is missing or changed
 target while the sweep ran, or another policy moved onto or off that target
 meanwhile. It keeps the session and its part rows for the next sweep, logs one
@@ -10618,11 +10633,12 @@ warning with the session ID and the policy name, and never uses the default
 target for a missing policy. A policy that moved before the sweep started is not
 detected. An unfinished session kept because its target could not be confirmed is ended as
 aborted, so a stale completion claim does not hold up deleting its file; a
-refused one stays refused. One that an earlier FileFn left partly published
-is finished from its version row. If that row is missing, the session stays as it
-is, since its file may use the object, and deleting that file can answer `409`
-until the policy is back. Deleting a file likewise aborts nothing for a session
-without its policy. An expired multipart session's
+refused one stays refused. FileFn can finish a partly published session from
+its version row. If the version row is missing, FileFn needs a saved bucket or a
+confirmed policy target to verify the object. Until then, the session stays as
+it is, since its file may use the object, and deleting that file can answer
+`409`. When deleting a file, FileFn also leaves an upload ID for the sweep if
+the session lacks both a saved bucket and its policy. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that
 references the object keeps it), and a failed delete keeps the session unless
