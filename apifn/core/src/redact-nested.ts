@@ -28,7 +28,7 @@ function region(view: View, start: number, inner = true, queryAt = -1): Region {
   const at = view.text.lastIndexOf("@");
   const text = at < start ? "" : view.text.slice(start, at);
   // An encoded @ can still end the sign-in data after a written ? or #.
-  const encodedAt = at < start && queryAt > start && /^[^:/\\]*:(?!\d+$)[^/\\]*$/.test(view.text.slice(start, queryAt)) ? view.text.lastIndexOf("%40") : -1;
+  const encodedAt = at < start && queryAt > start && /^[^:/\\]*:/.test(view.text.slice(start, queryAt)) ? view.text.lastIndexOf("%40") : -1;
   const endOfSignIn = Math.max(at, encodedAt >= queryAt ? encodedAt : -1);
   // A name the engine cut at its : or @ (name[REDACTED]) has no @ left: it ends where the text does.
   const cut = at < start && /^[^\\/?#]+\[REDACTED\]$/.test(view.text.slice(start));

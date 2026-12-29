@@ -234,6 +234,19 @@ it("masks sign-in data through a literal question mark before an encoded @", () 
   expect(redactText(`see ${input}`)).toBe(`see ${expected}`);
 });
 
+it.each(["left/right", "123", "123left", "123/right"])("masks an inner password of the form %j before a question mark and encoded @", (password) => {
+  const input = `${outer}${fake("user")}:${password}?tail${encodeURIComponent("@")}${host}`;
+  const expected = `${outer}${REDACTED}%40${host}`;
+  expect(redactUrl(input)).toBe(expected);
+  expect(redactText(input)).toBe(expected);
+  expect(redactUrl(expected)).toBe(expected);
+});
+
+it("masks an inner host with a port before an encoded @ in the query", () => {
+  const input = `${outer}inner.example.test:8443?email=${encodeURIComponent("help@example.test")}`;
+  expect(redactUrl(input)).toBe(`${outer}${REDACTED}%40example.test`);
+});
+
 it("keeps an encoded email delimiter in an ordinary query", () => {
   const query = `?email=${encodeURIComponent("help@example.test")}`;
   expect(redactUrl(`${outer}${host}${query}`)).toBe(`${outer}${host}${query}`);
