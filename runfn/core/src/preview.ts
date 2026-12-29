@@ -157,22 +157,26 @@ export function previewHandles(context: PreviewContext) {
   const ports: Machine["ports"] = {
     async forward(options) {
       if (!capabilities.privateForward || !adapter.forward) throw new RunFnError("UNSUPPORTED");
-      if (!validPort(options.port) || (options.signal !== undefined && !(options.signal instanceof AbortSignal))) {
+      const { port, signal } = readOptions(options, ["port", "signal"]);
+      if (!validPort(port) || (signal !== undefined && !(signal instanceof AbortSignal))) {
         throw new RunFnError("INVALID_INPUT");
       }
-      if (options.signal?.aborted) throw new RunFnError("ABORTED");
+      if (signal?.aborted) throw new RunFnError("ABORTED");
       const before = currentSecrets();
-      const handle = await invoke(() => adapter.forward!(id, options), before);
+      const handle = await invoke(() => adapter.forward!(id, { port, signal }), before);
+      const closed = handle?.closed;
+      if (closed instanceof Promise) void closed.catch(() => {});
       const close = () => cleanup(() => handle.close(), before);
-      if (handle.host !== "127.0.0.1" || !validPort(handle.port) || !(handle.closed instanceof Promise) ||
+      const localPort = handle?.port;
+      if (handle?.host !== "127.0.0.1" || !validPort(localPort) || !(closed instanceof Promise) ||
         typeof handle.close !== "function") {
-        if (typeof handle.close === "function") await close();
+        if (typeof handle?.close === "function") await close();
         throw new RunFnError("PROVIDER_UNAVAILABLE");
       }
       let closing: Promise<void> | undefined;
       const forward = Object.freeze<PortForward>({
-        host: "127.0.0.1", port: handle.port,
-        closed: handle.closed.catch((error: unknown) => { throw providerError(error, refreshedSecrets(before)); }),
+        host: "127.0.0.1", port: localPort,
+        closed: closed.catch((error: unknown) => { throw providerError(error, refreshedSecrets(before)); }),
         close: () => closing ??= close().catch((error: unknown) => {
           closing = undefined;
           throw error;

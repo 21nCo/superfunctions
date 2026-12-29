@@ -460,8 +460,12 @@ class Launch {
     this.sockets.add(upstream);
     upstream.pause();
     const close = () => { client.destroy(); upstream.destroy(); };
-    client.once("close", close);
-    upstream.once("close", () => { this.sockets.delete(upstream); close(); });
+    const drained = (socket: Socket) => socket.readableEnded && socket.writableFinished;
+    client.once("close", hadError => { if (hadError || !drained(client)) close(); });
+    upstream.once("close", hadError => {
+      this.sockets.delete(upstream);
+      if (hadError || !drained(upstream)) close();
+    });
     upstream.on("error", close);
     void this.prove(upstream, listener).then(verified => {
       if (!verified || !this.live() || client.destroyed || upstream.destroyed) {

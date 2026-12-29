@@ -368,6 +368,21 @@ test("pipes only the verified connection and revokes pending proof and streams o
   await assert.rejects(readFile(first.socketPath), { code: "ENOENT" });
 });
 
+test("leaves the client's queued output to drain after clean upstream closure", testOptions, async t => {
+  const f = await fixture(t);
+  await f.write("service.json", service(1));
+  f.begin();
+  await f.status(status => status.state === "running");
+  const client = new FakeSocket();
+  f.relays[0].accept(client);
+  const [upstream] = await until(() => client.pipes, pipes => pipes.length);
+  upstream.readableEnded = true;
+  upstream.writableFinished = true;
+  upstream.destroy();
+  assert.equal(client.destroyed, false);
+  client.destroy();
+});
+
 test("rejects an occupied port before spawn and a surviving unit member before replacement", testOptions, async t => {
   const occupied = await fixture(t);
   occupied.hostListener("test-foreign-listener");

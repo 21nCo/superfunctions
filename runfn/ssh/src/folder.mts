@@ -10,7 +10,7 @@ import { RunFnError, type AdapterExecOptions, type CopyOptions, type RunFnAdapte
   type ServiceLog, type ServiceStatus } from "@runfn/core";
 import { createSshConnection, type SshConnection, type SshTarget } from "./connection.mts";
 import { encodeFile, type FileOperation } from "./file-transfer.mts";
-import { openSshForward } from "./forward.mts";
+import { openSshForward, type SshForward } from "./forward.mts";
 import { mutatingRequests } from "./protocol.mts";
 
 export interface FolderOptions extends SshTarget {
@@ -159,6 +159,9 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
       return connection.open(["node", helper, "transfer", id, verb, path, JSON.stringify(limits)],
         signal ? AbortSignal.any([signal, timeout]) : timeout);
     }
+    const shutdown = new AbortController();
+    const forwards = new Set<Promise<SshForward>>();
+    let closing: Promise<void> | undefined;
     return {
       name: options.name ?? "ssh",
       secrets: [],
@@ -168,7 +171,11 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
         deadline: true, renew: true, exec: true, persistent: true, privateForward: true, supervisedService: true, workspaceApply: true,
         upload: true, download: true, archiveUpload: true, archiveDownload: true,
       },
-      close: () => connection.close(),
+      close: () => closing ??= (async () => {
+        shutdown.abort();
+        await Promise.allSettled([...forwards].map(async opening => (await opening).close()));
+        await connection.close();
+      })(),
       create: (input, signal) => request("create", input, signal),
       async get(id) {
         try { return await request("get", { id }); }
@@ -224,14 +231,20 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
         id,
         options: { ...options, updates: updates.map((file) => ({ ...file, bytes: Buffer.from(file.bytes).toString("base64") })) },
       }, signal),
-      async forward(id, { port, signal }) {
-        const status = await request<ServiceStatus & { socketPath?: string }>("status", { id }, signal);
-        const directory = posix.join(posix.dirname(posix.dirname(helper)), ".runfn", id, "run");
-        if (status.state !== "running" || status.port !== port || !status.socketPath ||
-          posix.dirname(status.socketPath) !== directory || !/^s-[A-Za-z0-9_-]{22}$/.test(posix.basename(status.socketPath))) {
-          throw new RunFnError("NOT_FOUND");
-        }
-        return openSshForward(connection, status.socketPath, signal);
+      forward(id, { port, signal }) {
+        const stopped = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
+        const opening = request<ServiceStatus & { socketPath?: string }>("status", { id }, stopped).then(status => {
+          const directory = posix.join(posix.dirname(posix.dirname(helper)), ".runfn", id, "run");
+          if (status.state !== "running" || status.port !== port || !status.socketPath ||
+            posix.dirname(status.socketPath) !== directory || !/^s-[A-Za-z0-9_-]{22}$/.test(posix.basename(status.socketPath))) {
+            throw new RunFnError("NOT_FOUND");
+          }
+          return openSshForward(connection, status.socketPath, stopped);
+        });
+        forwards.add(opening);
+        const forget = () => { forwards.delete(opening); };
+        void opening.then(forward => { void forward.closed.then(forget); }, forget);
+        return opening;
       },
     };
   } catch (error) {

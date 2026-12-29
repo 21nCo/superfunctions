@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { connect } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import { connect, createServer } from "node:net";
+import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import test from "node:test";
 import { openSshForward } from "../dist/forward.mjs";
@@ -39,6 +41,36 @@ test("returns a reply after the client half-closes, like the supervisor relay", 
   } finally {
     await forward.close();
     await finished;
+  }
+});
+
+test("accepts the client's remaining input after the service ends its output", { timeout: 5_000 }, async () => {
+  const folder = await mkdtemp("/tmp/runfn-forward-");
+  const endpoint = join(folder, "service.sock");
+  const server = createServer({ allowHalfOpen: true });
+  const received = once(server, "connection").then(([socket]) => {
+    socket.end("test reply");
+    return text(socket);
+  });
+  server.listen(endpoint);
+  await once(server, "listening");
+  let childClosed;
+  const forward = await openSshForward({ open(args) {
+    const child = spawn(process.execPath, args.slice(1));
+    childClosed = once(child, "close");
+    return child;
+  } }, endpoint);
+  const client = connect({ port: forward.port, host: forward.host, allowHalfOpen: true, signal: AbortSignal.timeout(2_000) });
+  try {
+    assert.equal(await text(client), "test reply");
+    client.end("test request");
+    assert.equal(await received, "test request");
+  } finally {
+    client.destroy();
+    await forward.close();
+    await childClosed;
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, { recursive: true, force: true });
   }
 });
 

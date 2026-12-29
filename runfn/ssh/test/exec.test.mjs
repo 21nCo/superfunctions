@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -51,7 +53,11 @@ else if (command.startsWith("'node' '-e' ")) {
     setInterval(() => {}, 1000);
   } else setInterval(() => {}, 1000);
 } else if (command.endsWith("'status'")) {
-  setInterval(() => {}, 1000);
+  const { id } = JSON.parse(fs.readFileSync(0, "utf8"));
+  if (id === "test-live-forward") process.stdout.write(JSON.stringify({ ok: true, value: {
+    state: "running", port: 8080, socketPath: "/test-home/.runfn/" + id + "/run/s-" + "a".repeat(22),
+  } }));
+  else setInterval(() => {}, 1000);
 } else if (command.endsWith("'logs'")) {
   const { id } = JSON.parse(fs.readFileSync(0, "utf8"));
   if (id === "test-pending-logs") setInterval(() => {}, 1000);
@@ -236,4 +242,20 @@ else if (command.startsWith("'node' '-e' ")) {
   } finally {
     deadline.abort();
   }
+
+  await t.test("closes idle and in-flight forwards with the adapter", async () => {
+    const forward = await adapter.forward("test-live-forward", { port: 8080 });
+    const abort = new AbortController();
+    const opening = assert.rejects(adapter.forward(id, { port: 8080, signal: abort.signal }), { code: "ABORTED" });
+    const deadline = AbortSignal.timeout(2_000);
+    try {
+      await adapter.close();
+      await Promise.race([Promise.all([opening, forward.closed]), delay(3_000, undefined, { signal: deadline })]);
+      const socket = connect(forward.port, forward.host);
+      await assert.rejects(once(socket, "connect"), { code: "ECONNREFUSED" });
+    } finally {
+      abort.abort();
+      await Promise.all([opening, forward.close()]);
+    }
+  });
 });

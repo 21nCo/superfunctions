@@ -213,6 +213,43 @@ it.each(["extend", "pause", "resume"] as const)("handles an in-flight forward re
   }
 });
 
+it("rejects an invalid forward whose settlement rejects during cleanup", async () => {
+  const memory = createInMemoryAdapter();
+  const closed = deferred<void>();
+  const close = vi.fn(async () => {
+    closed.reject(new Error("test forward closed"));
+    await Promise.resolve();
+  });
+  const run = runfn({ providers: [{
+    ...memory, capabilities: { ...memory.capabilities, privateForward: true },
+    forward: async () => ({ host: "127.0.0.1", port: 0, closed: closed.promise, close }),
+  }] });
+  const machine = await run.machines.create(lifetime);
+  try {
+    await expect(machine.ports.forward({ port: 3000 })).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    await machine.stop();
+  }
+});
+
+it("does not dispatch forwarding options that change when read", async () => {
+  const memory = createInMemoryAdapter();
+  const forward = vi.fn(async (_id: string, { port }: { port: number }) => ({
+    host: "127.0.0.1" as const, port, closed: Promise.resolve(), close: async () => {},
+  }));
+  const machine = await runfn({ providers: [{
+    ...memory, capabilities: { ...memory.capabilities, privateForward: true }, forward,
+  }] }).machines.create(lifetime);
+  try {
+    let port = 3000;
+    await expect(machine.ports.forward({ get port() { return port++; } })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(forward).not.toHaveBeenCalled();
+  } finally {
+    await machine.stop();
+  }
+});
+
 it("never returns a public port URL without explicit consent", async () => {
   const adapter = createInMemoryAdapter({ optionalFeatures: true });
   const exposePort = vi.fn(adapter.portUrl!);

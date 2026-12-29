@@ -14,7 +14,7 @@ export interface SshForward {
 const connectionReset = 3;
 const relay = `
 const net = require("node:net");
-const upstream = net.connect({ path: process.argv[1] });
+const upstream = net.connect({ path: process.argv[1], allowHalfOpen: true });
 let connected = false;
 upstream.once("connect", () => { connected = true; });
 upstream.once("error", (error) => {
@@ -22,7 +22,8 @@ upstream.once("error", (error) => {
   process.exit(endpointLost ? 1 : ${connectionReset});
 });
 process.stdout.once("error", () => upstream.destroy());
-upstream.pipe(process.stdout);
+upstream.pipe(process.stdout, { end: false });
+upstream.once("end", () => { process.stdout.end(); process.stderr.end(); });
 process.stdin.pipe(upstream);
 `;
 
@@ -51,7 +52,7 @@ export async function openSshForward(
     child.stderr.resume();
     let cancelled = false;
     let upstreamEnded = false;
-    child.stdout.once("end", () => { upstreamEnded = true; });
+    child.stdout.once("end", () => { upstreamEnded = true; socket.end(); });
     child.once("error", () => { if (!cancelled) void close(); });
     child.once("close", (code) => {
       if (cancelled) return;
