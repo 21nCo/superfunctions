@@ -2,6 +2,7 @@
 
 ## 0.0.48
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - Add `createUIFnScrollViewportAdapterBinding`: a scroll area's bars take their size from the viewport, their thumbs follow its scrolling, and dragging a thumb or pressing a scrollbar key scrolls it.
 - Update exact UIfn dependency pins for the scroll-area scrollbars.
 

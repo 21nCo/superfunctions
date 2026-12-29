@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.10
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
 ## 0.1.0-experimental.9
 
 - Update dependency pins for the arrow-key focus fixes in @uifn/core.

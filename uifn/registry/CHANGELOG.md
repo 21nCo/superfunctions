@@ -2,6 +2,7 @@
 
 ## 0.0.49
 
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 - Regenerate the catalog for the scroll-area scrollbars.
 
 ## 0.0.48
