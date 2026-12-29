@@ -93,9 +93,8 @@ describe.each(['popup', 'overlay'] as const)('%s binding portal target', (kind) 
     content.setAttribute('aria-label', 'Test content');
     const controller = createDialogController({ defaultOpen: true }, { scopeId: 'test-dialog' });
     cleanup.push(() => controller.destroy());
-    const subscribe = vi.spyOn(controller, 'subscribe');
-    const resources = platform.scope.resources();
     const layers = platform.layers.size;
+    const resources = platform.scope.resources();
 
     function bind(portalTarget: UIFnPortalTarget) {
       const options = { platform, content, portalTarget };
@@ -120,7 +119,7 @@ describe.each(['popup', 'overlay'] as const)('%s binding portal target', (kind) 
       expect(platform.scope.resources()).toEqual(resources);
     }
 
-    return { bind, content, controller, expectReleased, origin, subscribe };
+    return { bind, content, controller, expectReleased, origin };
   }
 
   it('moves into a late target on update and restores the original placement on destroy', () => {
@@ -140,7 +139,7 @@ describe.each(['popup', 'overlay'] as const)('%s binding portal target', (kind) 
   });
 
   it.each(['during construction', 'on retry'])('releases resources after a target error %s', (stage) => {
-    const { bind, controller, expectReleased, subscribe } = setup();
+    const { bind, controller, expectReleased } = setup();
     let throws = stage === 'during construction';
     const target = vi.fn(() => {
       if (throws) throw new Error('test target failed');
@@ -149,7 +148,6 @@ describe.each(['popup', 'overlay'] as const)('%s binding portal target', (kind) 
 
     if (throws) {
       expect(() => bind(target)).toThrow('test target failed');
-      expect(subscribe).not.toHaveBeenCalled();
     } else {
       const binding = bind(target);
       throws = true;

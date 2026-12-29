@@ -128,7 +128,7 @@ function accessibleNameEvidence(content: HTMLElement) {
 export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>(
   options: UIFnOverlayDomBindingOptions<TState>,
 ): UIFnOverlayDomBinding {
-  const { platform, controller } = options;
+  const { platform, controller, parent } = options;
   const { scope } = platform;
   scope.assertAlive('create overlay DOM binding');
   let destroyed = false;
@@ -205,7 +205,6 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     if (triggerElement) layer.addBranch(triggerElement);
 
     portalNode = options.portalNode ?? floating();
-    const parent = options.parent;
     if (portalNode && policy.portal && !options.portalManagedExternally) {
       portal = createUIFnDeferredPortal(scope, {
         id: state().ids.portalId,
