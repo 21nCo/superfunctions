@@ -228,3 +228,72 @@ describe('Space during typeahead', () => {
     select.destroy();
   });
 });
+
+describe.each([
+  ['nothing typed', ''],
+  ['a prefix with no Space continuation', 'b'],
+] as const)('modified Space with %s', (_scenario, prefix) => {
+  const items = ['Apple', 'Banana'];
+  const env = { scopeId: 'space-shortcuts', now: () => 1_000 };
+  const modifiers = [
+    ['Control', { ctrlKey: true }],
+    ['Alt', { altKey: true }],
+    ['Meta', { metaKey: true }],
+    ['Control+Shift', { ctrlKey: true, shiftKey: true }],
+    ['Control+AltGraph', { ctrlKey: true, altKey: true, altGraph: true }],
+  ] as const;
+
+  it.each(modifiers)('leaves %s+Space uncancelled without choosing in Select', (_name, modifier) => {
+    const select = createSelectController({ items, defaultOpen: true, defaultValue: 'Apple' }, env);
+    if (prefix) press(select.parts.trigger.getProps(), prefix);
+    for (const part of [select.parts.trigger.getProps(), select.parts.item.getProps('Banana')]) {
+      expect(press(part, ' ', modifier)).not.toHaveBeenCalled();
+      expect(select.state.value).toBe('Apple');
+      expect(select.state.open).toBe(true);
+    }
+    expect(select.actions.handleKeyDown(' ', 'Banana', { type: 'keydown', ...modifier })).toBe('Banana');
+    expect(select.state.value).toBe('Apple');
+    expect(select.state.open).toBe(true);
+    select.destroy();
+  });
+
+  it.each(modifiers)('allows %s+Space to toggle only on a multi-select Listbox item with Control alone', (name, modifier) => {
+    for (const multiple of [false, true]) {
+      const initialValue = multiple ? ['Apple'] : 'Apple';
+      const listbox = createListboxController({ items, multiple, defaultValue: initialValue }, env);
+      listbox.actions.highlightItem('Banana');
+      if (prefix) press(listbox.parts.item.getProps('Banana'), prefix);
+      expect(listbox.actions.handleKeyDown(' ', 'Banana', { type: 'keydown', ...modifier })).toBe('Banana');
+      expect(listbox.state.value).toEqual(initialValue);
+      expect(press(listbox.parts.item.getProps('Banana'), ' ', modifier)).not.toHaveBeenCalled();
+      expect(listbox.state.value).toEqual(multiple && name === 'Control' ? ['Apple', 'Banana'] : initialValue);
+      listbox.destroy();
+    }
+  });
+});
+
+it('ignores the native button click from modified Space and still accepts a pointer click', () => {
+  const select = createSelectController({ items: ['Apple', 'Banana'], defaultOpen: true }, { scopeId: 'native-select' });
+  const currentTarget = { tagName: 'BUTTON' };
+  const trigger = select.parts.trigger.getProps();
+  expect(press(trigger, ' ', { ctrlKey: true, currentTarget })).not.toHaveBeenCalled();
+  trigger.on?.click?.({ type: 'click', currentTarget });
+  expect(select.state.open).toBe(true);
+  press(trigger, ' ', { altKey: true, currentTarget });
+  trigger.on?.pointerdown?.({ type: 'pointerdown', currentTarget });
+  trigger.on?.click?.({ type: 'click', currentTarget });
+  expect(select.state.open).toBe(false);
+  select.destroy();
+});
+
+it('toggles a multi-select Listbox button once when Ctrl+Space also synthesizes a click', () => {
+  const listbox = createListboxController({
+    items: ['Apple', 'Banana'], multiple: true, defaultValue: ['Apple'],
+  }, { scopeId: 'native-listbox' });
+  const currentTarget = { tagName: 'BUTTON' };
+  const item = listbox.parts.item.getProps('Banana');
+  expect(press(item, ' ', { ctrlKey: true, currentTarget })).not.toHaveBeenCalled();
+  item.on?.click?.({ type: 'click', currentTarget });
+  expect(listbox.state.value).toEqual(['Apple', 'Banana']);
+  listbox.destroy();
+});

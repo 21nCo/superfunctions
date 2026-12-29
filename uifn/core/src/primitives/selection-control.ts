@@ -171,7 +171,7 @@ export interface UIFnSelectionActions<TItem = UIFnSelectionItemInput> {
   clear(modality?: UIFnInputModality): void;
   focusItem(key: string | null): void;
   highlightItem(key: string | null): void;
-  handleKeyDown(key: string, currentKey?: string | null): string | null;
+  handleKeyDown(key: string, currentKey?: string | null, event?: UIFnPartEvent): string | null;
   setItems(items: readonly TItem[]): void;
   setOptions(items: readonly TItem[]): void;
   registerItem(item: TItem): () => void;
@@ -861,10 +861,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (config.closeOnSelect && mode === 'single') actions.setOpen(false);
   };
 
-  const handleKeyDown = (key: string, currentKey = getState().focusedItem, event?: UIFnPartEvent) => {
+  const handleKeyDown = (key: string, currentKey = getState().focusedItem, event?: UIFnPartEvent, itemPart?: string) => {
     const state = getState();
     if (state.composing) return currentKey ?? null;
-    const typed = typeahead?.handleKeyDown(key, currentKey ?? null, event);
+    const typed = typeahead?.handleKeyDown(key, currentKey ?? null, event, itemPart);
     if (typed !== undefined) return typed;
     if (key === 'Enter' || key === ' ') {
       typeahead?.reset();
@@ -1258,8 +1258,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           : undefined,
       },
       on: {
-        click: () => actions.setOpen(!getState().open),
-        blur: typeahead?.clearAlt,
+        click: (event) => {
+          if (!typeahead?.ignoreClick(event)) actions.setOpen(!getState().open);
+        },
+        pointerdown: typeahead?.clearNativeSpace,
+        blur: typeahead?.blur,
         keydown: (event) => {
           const key = event?.key ?? '';
           const current = getState();
@@ -1337,8 +1340,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || itemDisabled,
       },
       on: {
-        blur: config.itemRole === 'radio' ? (event) => focusFor(key)?.blurred(event) : typeahead?.clearAlt,
+        pointerdown: typeahead?.clearNativeSpace,
+        blur: config.itemRole === 'radio' ? (event) => focusFor(key)?.blurred(event) : typeahead?.blur,
         click: (event) => {
+          if (typeahead?.ignoreClick(event)) return;
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input
           // from toggling a second time after the controller has committed.
@@ -1350,7 +1355,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         keydown: (event) => {
           // The button's native click would repeat the activation handled here.
           if ((labelledChoice || config.itemRole === 'radio') && (event?.key === ' ' || event?.key === 'Enter')) event.preventDefault?.();
-          if (!typeahead?.handleEvent(event, key, part) && !moveEvent(event, key, part)) handleKeyDown(event?.key ?? '', key, event);
+          if (!typeahead?.handleEvent(event, key, part) && !moveEvent(event, key, part)) handleKeyDown(event?.key ?? '', key, event, part);
         },
       },
     };

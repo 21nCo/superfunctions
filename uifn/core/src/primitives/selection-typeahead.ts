@@ -61,6 +61,9 @@ function createSelectionTypeahead(
     && (key === ' ' ? continuesSearch() : isUIFnPrintableKey(key));
   const modifiedSpace = (key: string, event?: UIFnPartEvent): boolean =>
     key === ' ' && Boolean(event?.ctrlKey || event?.altKey || event?.metaKey);
+  // Leave the shortcut uncancelled and keep the prefix. Control+Space alone can toggle a multi-select Listbox item.
+  const ignoresModifiedSpace = (event?: UIFnPartEvent, itemPart?: string): boolean =>
+    imeKey(event) || !(controlSpaceToggles && itemPart && event?.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey);
   const moveByTyping = (key: string, currentKey: string | null): string | null => {
     const match = typeaheadMatch(key, currentKey);
     if (match === null) return currentKey;
@@ -70,23 +73,35 @@ function createSelectionTypeahead(
 
   let altHeld = false;
   const clearAlt = () => { altHeld = false; };
+  let nativeSpaceTarget: unknown;
+  const clearNativeSpace = () => { nativeSpaceTarget = undefined; };
   return {
     reset() { typeahead = EMPTY_UIFN_TYPEAHEAD; },
-    clearAlt,
-    handleKeyDown(key: string, currentKey: string | null, event?: UIFnPartEvent) {
-      if (!modifiedSpace(key, event) && typesAhead(key)) return moveByTyping(key, currentKey);
+    blur() { clearAlt(); clearNativeSpace(); },
+    clearNativeSpace,
+    ignoreClick(event?: UIFnPartEvent): boolean {
+      if (!nativeSpaceTarget || event?.currentTarget !== nativeSpaceTarget) return false;
+      clearNativeSpace();
+      return true;
+    },
+    handleKeyDown(key: string, currentKey: string | null, event?: UIFnPartEvent, itemPart?: string) {
+      if (modifiedSpace(key, event)) return ignoresModifiedSpace(event, itemPart) ? currentKey : undefined;
+      if (typesAhead(key)) return moveByTyping(key, currentKey);
     },
     // Cancel a typed key so page shortcuts do not run. At an item, focus moves to the match at once.
     handleEvent(event: UIFnPartEvent | undefined, currentKey: string | null, itemPart?: string): boolean {
       const key = event?.key ?? '';
       if (key === 'Alt') altHeld = true;
       else if (key === 'AltGraph' || !event?.altKey) clearAlt();
+      if (key === ' ' || key === 'Enter') clearNativeSpace();
+      if (modifiedSpace(key, event)) {
+        // Native buttons click on Space release even with modifiers. The click may arrive without those modifiers.
+        const target = event?.currentTarget as { tagName?: string } | undefined;
+        if (target?.tagName === 'BUTTON') nativeSpaceTarget = target;
+        return ignoresModifiedSpace(event, itemPart);
+      }
       if (!typesAhead(key)) return false;
       if (imeKey(event)) return true;
-      // Leave the shortcut uncancelled and keep the prefix. Control+Space on a multi-select Listbox item toggles it.
-      if (modifiedSpace(key, event)) {
-        return !(controlSpaceToggles && itemPart && event?.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey);
-      }
       if (modifiedKey(event, altHeld)) return true;
       event?.preventDefault?.();
       const next = moveByTyping(key, currentKey);
