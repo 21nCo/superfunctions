@@ -85,7 +85,7 @@ registration: {
 
 ### Share dynamic registrations across regions
 
-Configure every region of the app with the same shared client store so a client can register in one region and start authorization in another. This shares client registration records. Authorization codes and tokens still belong to the region that issued them.
+Configure every region of the app with the same shared client store so a client can register in one region and start authorization in another. This shares client registration records. Authorization codes and tokens still belong to the region that issued them; [a gateway can find that region](#one-public-address-for-several-regions).
 
 ```ts
 import { createKVOAuthRegisteredClientStore } from '@authfn/oauth-provider';
@@ -99,6 +99,10 @@ const registration = {
 Pass `registration` in `pluginRuntime.oauthProvider`. The helper accepts a `ConditionalKVStoreAdapter` from `@superfunctions/db`, writes with `setIfAbsent` and keeps registrations without expiry in a dedicated key range. Use an adapter scoped to this app whose reads see completed writes immediately. You can also supply your own `OAuthRegisteredClientStore` with the same consistency and create-if-absent guarantees.
 
 New dynamic registrations use the shared store. If a client is absent there, the region looks in its own `oauth_provider_clients` table so earlier registrations keep working where they were created. A shared read or write that fails or takes more than three seconds returns HTTP 503 `temporarily_unavailable`. Redirect policy still applies in each region. Registration limits count per region because they use the region's database.
+
+## One public address for several regions
+
+A cell with `credentialPlacement` also writes each authorization code to the index before it returns the code. When that write fails, the authorization endpoint answers `temporarily_unavailable` (HTTP 503) without a code. A gateway with `createAuthFnOAuthRequestIdentityResolver` from `@authfn/multi-region` can then send a token or revocation request to the user's region. The region still checks every code and token, and a used one still ends its grant there. The device flow is not covered: a token request with a device code gets `unsupported_grant_type`. See [OAuth sign-in across regions](https://authfn.dev/docs/recipes/canonical-gateway-multi-region#oauth-sign-in-across-regions) for the setup, the answers of the gateway and the public address of a region.
 
 ## Device authorization (CLI login)
 

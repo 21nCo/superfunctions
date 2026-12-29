@@ -32,6 +32,11 @@ import {
   assertAuthRequestBodyLimit,
   getOAuthBodyPolicy
 } from '../http/body-limit.js';
+import {
+  matchOAuthCredentialEndpoint,
+  readOAuthCredential,
+  type OAuthCredentialEndpoint
+} from './credential-placement.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import { createProtectedRouteHandler, type AuthFnGatewayProtectedRoutesOptions } from './gateway-protected-routes.js';
 
@@ -217,6 +222,12 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
   protectedRoutes?: AuthFnGatewayProtectedRoutesOptions;
   /** OAuth provider operations served by the regional cells, for ingress error formatting. */
   oauthBodyErrorOperations?: readonly ('oauthRegister' | 'oauthDeviceAuthorization')[];
+  /**
+   * Answers OAuth token and revocation requests that have no region in the OAuth format instead
+   * of the AuthFn envelope. Use it with `createAuthFnOAuthRequestIdentityResolver`; any grant but
+   * `authorization_code` and `refresh_token` gets `unsupported_grant_type`. Defaults to false.
+   */
+  oauthCredentialErrors?: boolean;
   assertionTtlSeconds?: number;
   /**
    * How the routing assertion binds the forwarded method, path, query, and body.
@@ -535,6 +546,11 @@ export function createAuthFnCanonicalGateway<TTarget>(
       || classifyAuthFnRoute(request, basePath).scope === 'global';
   }
 
+  /** The endpoint of a token or revocation request that is answered in the OAuth format. */
+  function oauthEndpointOf(request: Request): OAuthCredentialEndpoint | null {
+    return options.oauthCredentialErrors ? matchOAuthCredentialEndpoint(request, basePath) : null;
+  }
+
   function classifyResource(request: Request, pathname: string): AuthFnRouteClassification | null {
     if (!resourceRoutes || isAuthFnPath(request, pathname)) return null;
     const label = resourceRoutes.classify(request);
@@ -842,6 +858,11 @@ export function createAuthFnCanonicalGateway<TTarget>(
           ? fail(new AuthFnRoutingCellUnavailableError(), true)
           : fail(cellRefusalError(inactive));
       }
+      // A placement that ended while it was cached here answers as an uncached one does.
+      if (oauthEndpointOf(ingress) && ['absent', 'moving', 'unavailable'].includes(inactive)) {
+        cancelBody(response.body);
+        return fail(cellRefusalError(inactive));
+      }
     }
     const mismatchToken = response.headers.get(MISMATCH_HEADER);
     const resourceFamily = classification.family === 'resource';
@@ -919,6 +940,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
         return jsonError(request, error);
       }
       const classification = resource ?? classifyAuthFnRoute(request, basePath);
+      const oauthEndpoint = oauthEndpointOf(request);
+      let invalidGrant = 'Authorization code is invalid';
       try {
         let resourceIdentity: RoutedGatewayIdentity | null = null;
         let resourcePlacement: AuthFnIdentityPlacement | null = null;
@@ -998,8 +1021,21 @@ export function createAuthFnCanonicalGateway<TTarget>(
         if (resourceIdentity) {
           normalizedIdentity = resourceIdentity;
         } else {
-          const identity = await options.resolveIdentity(sanitizedRequest.clone(), classification);
+          const resolve = async () => options.resolveIdentity(sanitizedRequest.clone(), classification);
+          let identity: AuthFnGatewayIdentity | null;
+          if (oauthEndpoint) {
+            const { parameter } = await readOAuthCredential(sanitizedRequest.clone(), oauthEndpoint);
+            if (parameter === 'refresh_token') invalidGrant = 'Refresh token is invalid';
+            const read = await boundedPlacementRead(resolve, request.signal, Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS);
+            if (!read.settled) {
+              throw read.reason === 'aborted' ? canceledBodyError() : new AuthFnPlacementDirectoryUnavailableError();
+            }
+            identity = read.value;
+          } else {
+            identity = await resolve();
+          }
           if (!identity?.identityKey?.trim()) {
+            if (oauthEndpoint) throw new AuthFnRegionNotFoundError('Credential has no region');
             return jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
           }
           const identityKey = identity.identityKey.trim();
@@ -1016,7 +1052,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
         // Failures answer with the client's request; resource failures settle against the directory.
         const fail = resource
           ? (error: unknown, dispatched?: boolean) => settleResourceFailure(request, routedIdentityKey, error, { dispatched })
-          : (error: unknown) => jsonError(request, error);
+          : (error: unknown) => oauthEndpoint
+            ? oauthCredentialError(request, oauthEndpoint, invalidGrant, error)
+            : jsonError(request, error);
         return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail, request);
       } catch (error) {
         const code = readErrorCode(error);
@@ -1037,6 +1075,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         if (resource) cancelBody(request.body);
         // An identity without an active placement looks like an unknown credential.
         if (resource && code === 'AUTHFN_REGION_NOT_FOUND') return resourceChallenge(request);
+        if (oauthEndpoint) return oauthCredentialError(request, oauthEndpoint, invalidGrant, error);
         return resource ? resourceError(request, error) : jsonError(request, error);
       }
     },
@@ -1099,19 +1138,41 @@ async function checkGatewayBody(
     ) {
       throw error;
     }
-    return Response.json({
-      error: oauth.errorCode,
-      error_description: error.status === 413 ? oauth.sizeError : error.message
-    }, {
-      status: 400,
-      headers: {
-        'cache-control': 'no-store',
-        pragma: 'no-cache',
-        'x-request-id': resolveRequestId(request)
-      }
-    });
+    return oauthErrorJson(request, 400, oauth.errorCode, error.status === 413 ? oauth.sizeError : error.message);
   }
   return undefined;
+}
+
+function oauthErrorJson(request: Request, status: number, error: string, description: string): Response {
+  const headers = { 'cache-control': 'no-store', pragma: 'no-cache', 'x-request-id': resolveRequestId(request) };
+  return Response.json({ error, error_description: description }, { status, headers });
+}
+
+/**
+ * The OAuth answer (RFC 6749 5.2, RFC 7009 2.2) to a token or revocation request that ran in no
+ * region. Any other failure, such as an unreachable cell, keeps the AuthFn envelope.
+ */
+function oauthCredentialError(
+  request: Request,
+  endpoint: OAuthCredentialEndpoint,
+  invalidGrant: string,
+  error: unknown
+): Response {
+  const { code, message, details } = toAuthFnError(error);
+  if (code === 'AUTHFN_REGION_NOT_FOUND') {
+    if (endpoint === '/oauth/token') return oauthErrorJson(request, 400, 'invalid_grant', invalidGrant);
+    const headers = { 'cache-control': 'no-store', 'x-request-id': resolveRequestId(request) };
+    return new Response(null, { status: 200, headers });
+  }
+  if (code === 'AUTHFN_VALIDATION_ERROR') {
+    const unsupported = details?.reason === 'unsupported_grant_type';
+    return oauthErrorJson(request, 400, unsupported ? 'unsupported_grant_type' : 'invalid_request', message);
+  }
+  if (code === 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' || code === 'AUTHFN_PLACEMENT_MOVING') {
+    const description = 'The authorization server is temporarily unavailable; try again later';
+    return oauthErrorJson(request, 503, 'temporarily_unavailable', description);
+  }
+  return jsonError(request, error);
 }
 
 export interface AuthFnCellPlacementMiddlewareOptions {

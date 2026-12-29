@@ -407,6 +407,7 @@ export async function createGrantWithCode(
   }
 ): Promise<{ grantId: string; code: string }> {
   const { redirectUri, codeChallenge, now, ...shared } = input;
+  const placement = placementOf(store); // A misconfigured placement fails before any write.
   const grant = await createGrant(store, { ...shared, now });
 
   const code = createSecret('oac');
@@ -422,6 +423,11 @@ export async function createGrantWithCode(
     createdAt: now
   };
   await insertForUser(store, MODELS.codes, record);
+  // Before the code is returned, so a gateway can route its exchange to this region.
+  if (placement) {
+    const { codeHash: credentialHash, userId, expiresAt } = record;
+    await indexAuthFnCredentialPlacement(placement, { credentialHash, userId, expiresAt });
+  }
   return { grantId: grant.id, code };
 }
 
