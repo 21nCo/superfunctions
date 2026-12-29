@@ -15,6 +15,7 @@ const appOrigin = 'https://app.example.test';
 const returnTo = `${appOrigin}/onboarding`;
 const providerUrl = 'https://provider.example.test/authorize';
 const requestId = 'test-request';
+const socialStartResponse = () => Response.json({ ok: true, requestId, data: { redirectTo: providerUrl } });
 const credentials = { email: 'test-user@example.test', password: 'test-password' };
 const session = {
   id: 'test-session', type: 'session', actorId: 'test-user', actorType: 'user',
@@ -40,15 +41,19 @@ function setup() {
   const newStore = () => createAuthFnSignUpStore(client, { onOnboarding, social });
   const store = newStore();
 
-  async function startSocial() {
-    store.selectProvider('google');
-    fetch.mockResolvedValueOnce(Response.json({ ok: true, requestId, data: { redirectTo: providerUrl } }));
-    await store.startSocialSignIn();
+  function requestedCallback() {
     const [, request] = fetch.mock.lastCall!;
     return new URL(JSON.parse(String(request?.body)).returnTo);
   }
 
-  return { store, fetch, exchange, handoff, onRedirect, onHandoff, onOnboarding, newStore, startSocial };
+  async function startSocial() {
+    store.selectProvider('google');
+    fetch.mockResolvedValueOnce(socialStartResponse());
+    await store.startSocialSignIn();
+    return requestedCallback();
+  }
+
+  return { store, fetch, exchange, handoff, onRedirect, onHandoff, onOnboarding, newStore, startSocial, requestedCallback };
 }
 
 function addHandoffCode(url: URL) {
@@ -61,8 +66,12 @@ function addHandoffCode(url: URL) {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }
 
 describe('AuthFn sign-up and social store', () => {
@@ -110,6 +119,19 @@ describe('AuthFn sign-up and social store', () => {
     expect(onOnboarding).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['AUTHFN_ACCOUNT_ALREADY_EXISTS', 'account-conflict'],
+    ['AUTHFN_EMAIL_NOT_VERIFIED', 'email-not-verified']
+  ])('maps %s to the actionable sign-up error', async (code, error) => {
+    const { store, fetch, onOnboarding } = setup();
+    fetch.mockResolvedValueOnce(Response.json({
+      ok: false, requestId, error: { code, message: 'Test sign-up error', retryable: false }
+    }, { status: 403 }));
+    await store.submitPassword(credentials);
+    expect(get(store)).toMatchObject({ step: 'password', pending: false, error });
+    expect(onOnboarding).not.toHaveBeenCalled();
+  });
+
   it('selects configured providers and retires a cancelled handoff', async () => {
     const { store, fetch, exchange, onRedirect, onHandoff, onOnboarding, newStore, startSocial } = setup();
     const snapshots: AuthFnSignUpState[] = [];
@@ -153,6 +175,108 @@ describe('AuthFn sign-up and social store', () => {
     expect(get(store)).toMatchObject({ step: 'awaiting-handoff', error: null });
   });
 
+  it('cancels while the handoff is being created and retires it before it can start', async () => {
+    const { store, handoff, fetch, exchange, onRedirect } = setup();
+    const begun = await handoff.begin({ returnTo });
+    const creating = deferred<void>();
+    const finishCreation = deferred<Awaited<ReturnType<typeof handoff.begin>>>();
+    vi.spyOn(handoff, 'begin').mockImplementationOnce(() => {
+      creating.resolve();
+      return finishCreation.promise;
+    });
+    store.selectProvider('google');
+    const start = store.startSocialSignIn();
+    await creating.promise;
+    const cancel = store.cancelSocialHandoff();
+    finishCreation.resolve(begun);
+    await Promise.all([start, cancel]);
+    expect(get(store)).toMatchObject({ step: 'handoff-cancelled', pending: false });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(onRedirect).not.toHaveBeenCalled();
+    expect(await handoff.complete(addHandoffCode(new URL(begun.start.returnTo)))).toMatchObject({
+      status: 'failed', reason: 'already-used'
+    });
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('cancels an in-flight start and ignores its response after a fresh attempt', async () => {
+    const { store, fetch, exchange, handoff, onRedirect, requestedCallback, startSocial } = setup();
+    const requested = deferred<void>();
+    const response = deferred<Response>();
+    fetch.mockImplementationOnce(() => {
+      requested.resolve();
+      return response.promise;
+    });
+    store.selectProvider('google');
+    const start = store.startSocialSignIn();
+    await requested.promise;
+    const cancelled = addHandoffCode(requestedCallback());
+    await store.cancelSocialHandoff();
+    expect(get(store)).toMatchObject({ step: 'handoff-cancelled', pending: false });
+    expect(await handoff.complete(cancelled)).toMatchObject({ status: 'failed', reason: 'already-used' });
+
+    await startSocial();
+    response.resolve(socialStartResponse());
+    await start;
+    expect(onRedirect).toHaveBeenCalledExactlyOnceWith(providerUrl);
+    expect(get(store)).toMatchObject({ step: 'awaiting-handoff', pending: false });
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('onboards a matching return before the redirect callback settles', async () => {
+    const { store, onRedirect, requestedCallback, onOnboarding, startSocial } = setup();
+    onRedirect.mockImplementationOnce(async () => {
+      await store.completeSocialHandoff(addHandoffCode(requestedCallback()));
+      throw new Error('test-late-navigation-error');
+    });
+    await startSocial();
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
+    expect(get(store)).toMatchObject({ step: 'signed-up', pending: false, error: null });
+  });
+
+  it('retires the handoff while the app redirect is still settling', async () => {
+    const { store, onRedirect, exchange, handoff, startSocial } = setup();
+    const navigating = deferred<void>();
+    const finishNavigation = deferred<void>();
+    onRedirect.mockImplementationOnce(() => {
+      navigating.resolve();
+      return finishNavigation.promise;
+    });
+    const start = startSocial();
+    await navigating.promise;
+    await store.cancelSocialHandoff();
+    finishNavigation.resolve();
+    const callback = addHandoffCode(await start);
+    expect(get(store)).toMatchObject({ step: 'handoff-cancelled', pending: false });
+    expect(await handoff.complete(callback)).toMatchObject({ status: 'failed', reason: 'already-used' });
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('retires a failed redirect after a concurrent return leaves the handoff usable', async () => {
+    const { store, handoff, onRedirect, onHandoff, requestedCallback, startSocial } = setup();
+    const navigating = deferred<void>();
+    const finishNavigation = deferred<void>();
+    const finishCallback = deferred<void>();
+    onRedirect.mockImplementationOnce(() => {
+      navigating.resolve();
+      return finishNavigation.promise;
+    });
+    onHandoff.mockReturnValueOnce(finishCallback.promise);
+    const start = startSocial();
+    await navigating.promise;
+    const callback = addHandoffCode(requestedCallback());
+    const foreign = new URL(callback);
+    foreign.hostname = 'other.example.test';
+    const complete = store.completeSocialHandoff(foreign);
+    finishNavigation.reject(new Error('test-navigation-error'));
+    await start;
+    finishCallback.resolve();
+    await complete;
+    expect(onHandoff).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', reason: 'origin-mismatch' }));
+    expect(get(store)).toMatchObject({ step: 'provider-selected', pending: false, error: 'redirect-failed' });
+    expect(await handoff.complete(callback)).toMatchObject({ status: 'failed', reason: 'already-used' });
+  });
+
   it('ignores another handoff while one is pending and lets the correct return onboard', async () => {
     const { store, exchange, handoff, onHandoff, onOnboarding, startSocial } = setup();
     const callback = addHandoffCode(await startSocial());
@@ -181,6 +305,40 @@ describe('AuthFn sign-up and social store', () => {
     expect(get(store)).toMatchObject({ step: 'awaiting-handoff', error: 'handoff-failed' });
     await store.completeSocialHandoff(callback);
     expect(onOnboarding).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a pending handoff when malformed input is rejected before claiming it', async () => {
+    const { store, onOnboarding, startSocial } = setup();
+    const callback = addHandoffCode(await startSocial());
+    await store.completeSocialHandoff('test-invalid-url');
+    expect(get(store)).toMatchObject({ step: 'awaiting-handoff', error: 'handoff-failed' });
+    await store.completeSocialHandoff(callback);
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlocks a consumed handoff after provider denial and lets the user retry', async () => {
+    const { store, onHandoff, onOnboarding, exchange, startSocial } = setup();
+    const denied = await startSocial();
+    denied.searchParams.set('auth_error', 'test-provider-denied');
+    await store.completeSocialHandoff(denied);
+    expect(onHandoff).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', reason: 'provider-error' }));
+    expect(get(store)).toMatchObject({ step: 'provider-selected', pending: false, error: 'handoff-failed' });
+
+    const retry = addHandoffCode(await startSocial());
+    await store.completeSocialHandoff(retry);
+    expect(exchange).toHaveBeenCalledTimes(1);
+    expect(onOnboarding).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the app in control after a second-factor return in the starting model', async () => {
+    const { store, startSocial } = setup();
+    const callback = await startSocial();
+    callback.search = new URLSearchParams({
+      authfnCode: 'AUTHFN_2FA_REQUIRED', challengeId: 'test-challenge', primaryMethod: 'oauth-google'
+    }).toString();
+    await store.completeSocialHandoff(callback);
+    store.selectProvider(null);
+    expect(get(store)).toEqual({ step: 'two-factor-required', provider: null, pending: false, error: null });
   });
 
   it('hands a second-factor return to the app without onboarding or showing challenge details', async () => {

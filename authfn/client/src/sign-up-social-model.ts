@@ -1,4 +1,4 @@
-import type { AuthFnBrowserHandoff, AuthFnBrowserHandoffResult } from './browser-handoff.js';
+import type { AuthFnBrowserHandoff, AuthFnBrowserHandoffBeginResult, AuthFnBrowserHandoffResult } from './browser-handoff.js';
 import type { AuthFnClient, AuthFnSession, AuthFnSocialProviderId } from './types.js';
 
 export type AuthFnSignUpClient = Pick<AuthFnClient, 'signUpWithPassword'>;
@@ -6,7 +6,7 @@ type PasswordInput = Omit<Parameters<AuthFnSignUpClient['signUpWithPassword']>[0
 type HandoffResult = Exclude<AuthFnBrowserHandoffResult, { status: 'not-callback' }>;
 
 export type AuthFnSignUpError = 'invalid-email' | 'missing-password' | 'invalid-sign-up-details'
-  | 'account-conflict' | 'rate-limited' | 'provider-unavailable' | 'request-failed'
+  | 'account-conflict' | 'email-not-verified' | 'rate-limited' | 'provider-unavailable' | 'request-failed'
   | 'redirect-failed' | 'handoff-failed' | 'handoff-callback-failed' | 'onboarding-failed';
 
 export interface AuthFnSignUpState {
@@ -55,6 +55,8 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
   const listeners = new Set<(state: AuthFnSignUpState) => void>();
   const notifications: AuthFnSignUpState[] = [];
   let handoffId: string | undefined;
+  let starting: Promise<AuthFnBrowserHandoffBeginResult> | undefined;
+  let navigation: { id: string; failed: boolean } | undefined;
   let state: AuthFnSignUpState = Object.freeze({ step: 'password', provider: null, pending: false, error: null });
 
   function publish(update: Partial<AuthFnSignUpState>): void {
@@ -111,7 +113,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
       return () => listeners.delete(listener);
     },
     selectProvider(provider) {
-      if (state.pending || state.step === 'signed-up' || handoffId) return;
+      if (state.pending || state.step === 'signed-up' || state.step === 'two-factor-required' || handoffId) return;
       if (provider !== null && !providers.has(provider)) return publish({ error: 'provider-unavailable' });
       publish({ step: provider ? 'provider-selected' : 'password', provider, error: null });
     },
@@ -131,30 +133,67 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
     async startSocialSignIn() {
       const { provider, pending, step } = state;
       if (!social || !provider || pending || (step !== 'provider-selected' && step !== 'handoff-cancelled')) return;
-      await run(async () => {
-        const begun = await social.handoff.begin({ returnTo: social.returnTo, regionId: social.regionId });
+      // Cancellation can take ownership before begin returns an ID.
+      const attempt = Promise.resolve().then(() => social.handoff.begin({
+        returnTo: social.returnTo,
+        regionId: social.regionId
+      }));
+      starting = attempt;
+      publish({ pending: true, error: null });
+      let redirectTo: URL | undefined;
+      let error: AuthFnSignUpError = 'request-failed';
+      try {
+        const begun = await attempt;
+        if (starting !== attempt) return;
         handoffId = begun.handoffId;
-        let redirectTo: URL;
-        try {
-          const result = await social.startSocialSignIn({ provider, ...begun.start });
-          if (!result.ok) return retireHandoff(signUpError(result.error.code));
-          redirectTo = new URL(result.data.redirectTo);
-          if (!['https:', 'http:'].includes(redirectTo.protocol) || redirectTo.username || redirectTo.password) {
-            return retireHandoff('request-failed');
-          }
-        } catch {
-          return retireHandoff('request-failed');
+        const result = await social.startSocialSignIn({ provider, ...begun.start });
+        if (result.ok) {
+          const url = new URL(result.data.redirectTo);
+          if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) redirectTo = url;
+        } else {
+          error = signUpError(result.error.code);
         }
-        try {
-          await social.onRedirect(redirectTo.href);
-          return { step: 'awaiting-handoff' };
-        } catch {
-          return retireHandoff('redirect-failed');
+      } catch {
+        // Setup, transport and invalid redirect URLs use the same fixed error.
+      }
+      if (starting !== attempt) return;
+      starting = undefined;
+      if (!redirectTo || !handoffId) {
+        const update = handoffId ? await retireHandoff(error) : { error };
+        publish({ ...update, pending: false });
+        return;
+      }
+
+      const redirect = { id: handoffId, failed: false };
+      navigation = redirect;
+      // Same-page returns and cancellation can run while the app navigates.
+      publish({ step: 'awaiting-handoff', pending: false });
+      try {
+        if (navigation === redirect) await social.onRedirect(redirectTo.href);
+      } catch {
+        if (navigation !== redirect || handoffId !== redirect.id) return;
+        if (state.pending) {
+          // Callback processing owns the handoff until its result is known.
+          redirect.failed = true;
+        } else {
+          await run(() => retireHandoff('redirect-failed'));
         }
-      });
+      } finally {
+        if (navigation === redirect && !redirect.failed) navigation = undefined;
+      }
     },
     async cancelSocialHandoff() {
-      if (!state.pending && handoffId) await run(() => retireHandoff(null));
+      const attempt = starting;
+      if (!attempt && (state.pending || !handoffId)) return;
+      starting = undefined;
+      navigation = undefined;
+      await run(async () => {
+        if (!handoffId && attempt) {
+          const begun = await attempt.catch(() => undefined);
+          handoffId = begun?.handoffId;
+        }
+        return handoffId ? retireHandoff(null) : { step: 'handoff-cancelled' };
+      });
     },
     async completeSocialHandoff(callbackUrl) {
       const { pending, step, error } = state;
@@ -163,20 +202,30 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
         const result = await social.handoff.complete(callbackUrl, handoffId);
         if (result.status === 'not-callback') return { error };
 
-        let nextStep: AuthFnSignUpState['step'] = step;
-        if (result.status === 'completed') nextStep = 'signed-up';
-        if (result.status === 'two-factor-required') nextStep = 'two-factor-required';
-        if (result.status !== 'failed') handoffId = undefined;
+        let update: Partial<AuthFnSignUpState> = {};
+        if (result.status === 'completed') {
+          update = { step: 'signed-up' };
+        } else if (result.status === 'two-factor-required') {
+          update = { step: 'two-factor-required', provider: null };
+        } else if (handoffId && result.handoffId === handoffId && result.reason !== 'origin-mismatch') {
+          // Failures before accessing the record carry no ID. Origin
+          // mismatches also leave the record available for the real return.
+          update = { step: 'provider-selected' };
+        }
+        if (update.step) handoffId = undefined;
         try {
           await social.onHandoff(result);
         } catch {
-          return { step: nextStep, error: 'handoff-callback-failed' };
+          return { ...update, error: 'handoff-callback-failed' };
         }
-        // A failed callback may come from the wrong origin. Leave any pending
-        // handoff available for the real return or explicit cancellation.
-        if (result.status === 'failed') return { error: 'handoff-failed' };
-        return result.status === 'completed' ? onboard(result.session) : { step: nextStep };
+        if (result.status === 'failed') return { ...update, error: 'handoff-failed' };
+        return result.status === 'completed' ? onboard(result.session) : update;
       });
+      if (navigation?.failed && !state.pending) {
+        const { id } = navigation;
+        navigation = undefined;
+        if (handoffId === id) await run(() => retireHandoff('redirect-failed'));
+      }
     }
   };
 }
@@ -184,7 +233,9 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
 function signUpError(code: string): AuthFnSignUpError {
   switch (code) {
     case 'AUTHFN_VALIDATION_ERROR': return 'invalid-sign-up-details';
-    case 'AUTHFN_CONFLICT': return 'account-conflict';
+    case 'AUTHFN_CONFLICT':
+    case 'AUTHFN_ACCOUNT_ALREADY_EXISTS': return 'account-conflict';
+    case 'AUTHFN_EMAIL_NOT_VERIFIED': return 'email-not-verified';
     case 'AUTHFN_RATE_LIMITED': return 'rate-limited';
     default: return 'request-failed';
   }
