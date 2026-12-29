@@ -9,7 +9,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { RunFnError, type AdapterExecOptions, type CopyOptions, type RunFnAdapter, type RunFnErrorCode,
   type ServiceLog, type ServiceStatus } from "@runfn/core";
 import { createSshConnection, type SshConnection, type SshTarget } from "./connection.mts";
-import { encodeFile, fileChunks, type FileOperation } from "./file-transfer.mts";
+import { encodeFile, type FileOperation } from "./file-transfer.mts";
 import { openSshForward } from "./forward.mts";
 import { mutatingRequests } from "./protocol.mts";
 
@@ -190,10 +190,10 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
       renew: (id, deadline) => request("renew", { id, deadline }),
       extend: (id, input) => request("extend", { ...input, id }),
       exec: (id, request) => execRemote(connection, helper, id, request),
-      upload: (id, path, bytes) => transmit(startTransfer(id, "write", path), bytes, encodeFile),
+      upload: (id, path, bytes) => transmit(startTransfer(id, "write", path), bytes),
       async download(id, path) { return receive(startTransfer(id, "read", path)); },
       archiveUpload: (id, path, bytes, options) =>
-        transmit(startTransfer(id, "archiveUpload", path, options), bytes, fileChunks, options?.signal),
+        transmit(startTransfer(id, "archiveUpload", path, options), bytes, options?.signal, true),
       async archiveDownload(id, path, options) { return receive(startTransfer(id, "archiveDownload", path, options)); },
       applyService: (id, options) => request("apply", { id, options }),
       serviceStatus: (id) => request("status", { id }),
@@ -240,28 +240,31 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
   }
 }
 
-function fileFailure(stderr: string): RunFnError {
+function fileFailure(stderr: string, fallback = new RunFnError("TRANSFER_FAILED")): RunFnError {
   const match = /(?:^|\n)RUNFN_FILE_ERROR (PATH_OUTSIDE|INVALID_INPUT|NOT_FOUND|PROVIDER_BUSY|TRANSFER_FAILED)(?:\n|$)/.exec(stderr);
   if (match) return new RunFnError(match[1] as RunFnErrorCode);
   const connection = connectionFailure(null, stderr, false);
   if (connection.code === "HOST_KEY_MISMATCH" || connection.code === "AUTH_FAILED") return connection;
-  return new RunFnError("TRANSFER_FAILED");
+  return fallback;
 }
 
 async function transmit(
   child: ChildProcessWithoutNullStreams,
   source: ReadableStream<Uint8Array>,
-  chunks: (source: ReadableStream<Uint8Array>, signal: AbortSignal) => AsyncIterable<Uint8Array>,
   signal?: AbortSignal,
+  archive = false,
 ) {
   const closed = new AbortController();
   const stopped = signal ? AbortSignal.any([signal, closed.signal]) : closed.signal;
   const result = collect(child).finally(() => closed.abort());
-  const [write, reply] = await Promise.allSettled([pipeline(Readable.from(chunks(source, stopped)), child.stdin), result]);
-  if (signal?.aborted) throw new RunFnError("ABORTED");
-  if (reply.status === "rejected") throw new RunFnError("TRANSFER_FAILED");
-  if (reply.value.code !== 0) throw fileFailure(reply.value.stderr);
-  if (write.status === "rejected") throw new RunFnError("TRANSFER_FAILED");
+  let mayHaveCommitted = false;
+  const frames = encodeFile(source, stopped, () => { mayHaveCommitted = true; }, archive);
+  const [write, reply] = await Promise.allSettled([pipeline(Readable.from(frames), child.stdin), result]);
+  if (write.status === "fulfilled" && reply.status === "fulfilled" && reply.value.code === 0) return;
+  const failure = mayHaveCommitted
+    ? new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true })
+    : new RunFnError(signal?.aborted ? "ABORTED" : "TRANSFER_FAILED");
+  throw reply.status === "fulfilled" ? fileFailure(reply.value.stderr, failure) : failure;
 }
 
 function receive(child: ChildProcessWithoutNullStreams): ReadableStream<Uint8Array> {

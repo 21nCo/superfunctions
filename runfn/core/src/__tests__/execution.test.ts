@@ -310,6 +310,21 @@ describe("execution cancellation", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(["onStart", "onStdout", "onStderr", "final output"] as const)("handles a rejected %s callback", async (callback) => {
+    const final = callback === "final output";
+    const context = setup(async (adapter) => {
+      adapter.onStart?.();
+      adapter.onStdout?.(Buffer.from(final ? "test-fixture-" : "ordinary output"));
+      adapter.onStderr?.(Buffer.from("ordinary error"));
+      return { exitCode: 0 };
+    });
+    if (final) context.containsSecret = secretMatcher(["test-fixture-key"]);
+    const fail = vi.fn(async () => { throw new Error("test callback detail"); });
+    await expect(execute(context, "test-command", { ...options, [final ? "onStdout" : callback]: fail }))
+      .rejects.toThrow("RunFn execution callback failed.");
+    expect(fail).toHaveBeenCalledOnce();
+  });
+
   it("withholds a detected provider credential before calling a stream callback", async () => {
     const key = "test-provider-key";
     const onStdout = vi.fn();

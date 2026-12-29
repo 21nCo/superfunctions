@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runfn } from "@runfn/core";
+import { packFolder } from "@runfn/core/archive";
 import { ssh } from "../dist/folder.mjs";
 
 test("SSH reports a lost start as unknown and cancels only a confirmed command", { timeout: 10_000 }, async (t) => {
@@ -73,12 +74,19 @@ else if (command.startsWith("'node' '-e' ")) {
   if (input.command === "test-slow-stop") setTimeout(reply, 1350);
   else reply();
 } else if (command.includes("'archiveUpload'")) {
-  process.stdin.once("data", () => fs.writeFileSync(trace + ".upload", ""));
+  if (command.includes("'test-lost-upload'")) {
+    fs.readFileSync(0);
+    process.exit(255);
+  }
+  process.stdin.once("data", () => { process.stdin.pause(); fs.writeFileSync(trace + ".upload", ""); });
   setInterval(() => {}, 1000);
 } else if (command.includes("'transfer'")) {
   if (command.includes("'test-busy'")) {
     process.stderr.write("RUNFN_FILE_ERROR PROVIDER_BUSY\\n");
     process.exitCode = 1;
+  } else if (command.includes("'test-lost-upload'")) {
+    fs.readFileSync(0);
+    process.exit(255);
   } else process.stdin.once("data", () => setTimeout(() => process.exit(255), 100));
 } else process.exit(1);
 `, { mode: 0o700 });
@@ -177,7 +185,7 @@ else if (command.startsWith("'node' '-e' ")) {
   await t.test("reports caller-aborted copyIn as ABORTED like copyOut", async () => {
     const local = join(directory, "upload");
     await mkdir(local);
-    await writeFile(join(local, "test-file"), "test file");
+    await writeFile(join(local, "test-file"), Buffer.alloc(1024 * 1024));
     const { machines } = runfn({ providers: [adapter] });
     const machine = await machines.attach({ provider: adapter.name, id });
     const abort = new AbortController();
@@ -199,6 +207,16 @@ else if (command.startsWith("'node' '-e' ")) {
     const source = await adapter.download(id, "test-busy");
     await assert.rejects(new Response(source).arrayBuffer(), { code: "PROVIDER_BUSY" });
   });
+
+  for (const verb of ["upload", "archiveUpload"]) {
+    await t.test("reports uncertainty after a complete " + verb + " loses its acknowledgement", async () => {
+      const source = verb === "archiveUpload" ? await packFolder(join(directory, "upload")) : new ReadableStream({ start(controller) {
+        controller.enqueue(Uint8Array.of(65));
+        controller.close();
+      } });
+      await assert.rejects(adapter[verb](id, "test-lost-upload", source), { code: "RESULT_UNKNOWN", mayHaveRun: true });
+    });
+  }
 
   let cancelled = false;
   const stalled = new ReadableStream({

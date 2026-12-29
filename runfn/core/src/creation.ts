@@ -13,7 +13,7 @@ export async function createWithReplay<T>(create: () => Promise<T>): Promise<T> 
       const diagnostic = replayError instanceof RunFnError && replayError.code === "RESULT_UNKNOWN" &&
         replayError.retryAfterMs !== undefined ? replayError : error;
       throw new RunFnError("RESULT_UNKNOWN", {
-        mayHaveRun: error.mayHaveRun,
+        mayHaveRun: error.mayHaveRun || (replayError instanceof RunFnError && replayError.mayHaveRun),
         providerCode: diagnostic.providerCode,
         requestId: diagnostic.requestId,
         retryAfterMs: diagnostic.retryAfterMs,

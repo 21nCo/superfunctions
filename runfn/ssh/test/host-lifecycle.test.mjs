@@ -13,6 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { packFolder, unpackFolder } from "@runfn/core/archive";
 import { manifestDigest } from "@runfn/core";
+import { encodeFile } from "../dist/file-transfer.mjs";
 
 async function hostFixture(t) {
   const fixture = await realpath(await mkdtemp(join(tmpdir(), "runfn-host-lifecycle-")));
@@ -658,7 +659,7 @@ test("SSH transfers keep using the opened parent when a workspace folder is repl
       const archiveSource = verb === "archiveDownload" ? join(parent, leaf) : join(fixture, "archive");
       await mkdir(archiveSource);
       await writeFile(join(archiveSource, "file"), "inside");
-      if (verb === "archiveUpload") input = await buffer(await packFolder(archiveSource));
+      if (verb === "archiveUpload") input = await buffer(encodeFile(await packFolder(archiveSource), AbortSignal.timeout(5000)));
     } else {
       await writeFile(join(parent, leaf), "inside");
       await writeFile(join(sibling, leaf), "other");

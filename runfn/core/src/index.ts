@@ -272,6 +272,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
         if (state.phase !== observed) {
           if (!state.persistent) state.expiresAt = Math.min(state.expiresAt, info.expiresAt);
           state.phase = observed;
+          state.revision++;
           if (observed === "paused") closeForwards(state);
           beginLease(state, info, adapter);
         } else if (info.leaseExpiresAt !== undefined) {
@@ -461,7 +462,10 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
           const confirmed = await invoke(() => adapter.extend!(info.id, { operationId, maxLifeMs }), before);
           if (current.closed) throw new RunFnError("MACHINE_LOST");
           const now = Date.now();
-          if (!positiveInteger(confirmed) || confirmed <= now) throw new RunFnError("RESULT_UNKNOWN", { operationId });
+          if (!positiveInteger(confirmed) || confirmed <= now) {
+            const error = new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
+            throw refreshedSecrets(before)(operationId) ? error : Object.assign(error, { operationId });
+          }
           if (current.expiresAt <= now) closeForwards(current);
           current.expiresAt = Math.max(current.expiresAt, confirmed);
           return current.expiresAt;

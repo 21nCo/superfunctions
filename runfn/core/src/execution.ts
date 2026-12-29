@@ -193,6 +193,21 @@ export async function execute(context: ExecutionContext, command: ExecCommand, o
     else timeout = setTimeout(setDeadlineTimer, Math.min(Math.ceil(remaining), MAX_TIMER_MS));
   }
 
+  const callbackError = () => new Error("RunFn execution callback failed.");
+  let flushCallbackFailed = false;
+  function callCallback<Args extends unknown[]>(callback: ((...args: Args) => void) | undefined, ...args: Args) {
+    try {
+      const result = callback?.(...args);
+      if (result !== undefined) void Promise.resolve(result).catch(() => {
+        if (closed) flushCallbackFailed = true;
+        else cancel("callback");
+      });
+    } catch {
+      if (closed) throw callbackError();
+      cancel("callback");
+    }
+  }
+
   function deliver(
     stream: ReturnType<typeof captureStream>,
     callback: ((text: string) => void) | undefined,
@@ -218,12 +233,7 @@ export async function execute(context: ExecutionContext, command: ExecCommand, o
       cancel("unsafeOutput");
       return;
     }
-    try {
-      callback?.(text);
-    } catch {
-      if (closed) throw new Error("RunFn execution callback failed.");
-      cancel("callback");
-    }
+    callCallback(callback, text);
   }
 
   const subscription = signal && addAbortListener(signal, () => cancel("aborted"));
@@ -246,11 +256,7 @@ export async function execute(context: ExecutionContext, command: ExecCommand, o
               cancel("timeout");
               return;
             }
-            try {
-              onStart?.();
-            } catch {
-              cancel("callback");
-            }
+            callCallback(onStart);
           },
           onStdout: (bytes) => deliver(stdout, onStdout, bytes),
           onStderr: (bytes) => deliver(stderr, onStderr, bytes),
@@ -280,10 +286,13 @@ export async function execute(context: ExecutionContext, command: ExecCommand, o
     }
   }
 
-  if (cancellation === "callback") throw new Error("RunFn execution callback failed.");
+  if (cancellation === "callback") throw callbackError();
   if (cancellation === "unsafeOutput") throw new RunFnError("PROVIDER_UNAVAILABLE", { mayHaveRun: true });
   deliver(stdout, onStdout);
   deliver(stderr, onStderr);
+  // Observe immediately rejected flush callbacks without waiting for callback work to finish.
+  await Promise.resolve();
+  if (flushCallbackFailed) throw callbackError();
   if (containsSecret(stdout.text) || containsSecret(stderr.text)) {
     throw new RunFnError("PROVIDER_UNAVAILABLE", { mayHaveRun: true });
   }

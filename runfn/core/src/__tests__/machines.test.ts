@@ -233,6 +233,9 @@ describe("machine lifecycle", () => {
         await expect(outcome).resolves.toMatchObject({ code: ending === "stopped" ? "MACHINE_LOST" : "RESULT_UNKNOWN" });
         await expect(exec()).rejects.toMatchObject({ code: "MACHINE_LOST" });
         if (ending === "unconfirmed") {
+          await expect(outcome).resolves.toMatchObject({
+            mayHaveRun: true, operationId: "test-extension", message: "The RunFn operation result is unknown.",
+          });
           const fresh = await machines.attach(machine);
           await expect(exec(fresh)).resolves.toMatchObject({ reason: "exited" });
           await fresh.stop();
@@ -676,6 +679,40 @@ describe("machine lifecycle", () => {
     expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1][0]).toBe(create.mock.calls[0][0]);
     expect(await machines.list()).toHaveLength(1);
+  });
+
+  it("reports uncertainty from the replay even if the first create could not have run", async () => {
+    const create = vi.fn()
+      .mockRejectedValueOnce(new RunFnError("RESULT_UNKNOWN"))
+      .mockRejectedValueOnce(new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true }));
+    const { machines } = setup({ ...createInMemoryAdapter(), create });
+    const operationId = "test-create-replay";
+    await expect(machines.create({ ...options, operationId })).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", mayHaveRun: true, operationId, message: expect.stringContaining("Retry the create"),
+    });
+    expect(create.mock.calls[1][0]).toBe(create.mock.calls[0][0]);
+  });
+
+  it("keeps the phase from a newer attach when an earlier reply arrives late", async () => {
+    const memory = createInMemoryAdapter({ optionalFeatures: true });
+    const get = vi.fn(memory.get);
+    const { machines } = setup({ ...memory, get });
+    const machine = await machines.create({ ...options, lifetime: "persistent" });
+    await memory.pause!(machine.id, machine.expiresAt);
+    const paused = await memory.get(machine.id);
+    expect((await machines.attach(machine)).state).toBe("paused");
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    get.mockImplementationOnce(async () => { await gate; return paused; });
+    const attaching = machines.attach(machine);
+    try {
+      await memory.resume!(machine.id, machine.expiresAt);
+      expect((await machines.attach(machine)).state).toBe("running");
+    } finally {
+      finish();
+      try { expect((await attaching).state).toBe("running"); }
+      finally { await machine.stop(); }
+    }
   });
 
   it("refuses a duplicate provider, missing limits and unknown providers without an adapter call", async () => {

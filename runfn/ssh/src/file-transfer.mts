@@ -36,10 +36,12 @@ export async function* fileChunks(source: ReadableStream<Uint8Array>, signal?: A
   }
 }
 
-export async function* encodeFile(source: ReadableStream<Uint8Array>, signal: AbortSignal) {
+export async function* encodeFile(
+  source: ReadableStream<Uint8Array>, signal: AbortSignal, onTerminator?: () => void, archive = false,
+) {
   let total = 0;
   for await (const value of fileChunks(source, signal)) {
-    if ((total += value.length) > maxFileBytes) throw new RunFnError("TRANSFER_FAILED");
+    if (!archive && (total += value.length) > maxFileBytes) throw new RunFnError("TRANSFER_FAILED");
     for (let offset = 0; offset < value.length; offset += frameBytes) {
       const frame = value.subarray(offset, offset + frameBytes);
       const size = Buffer.alloc(4);
@@ -48,10 +50,11 @@ export async function* encodeFile(source: ReadableStream<Uint8Array>, signal: Ab
       yield frame;
     }
   }
+  onTerminator?.();
   yield Buffer.alloc(4);
 }
 
-async function* decodeFile(source: AsyncIterable<Buffer>) {
+async function* decodeFile(source: AsyncIterable<Buffer>, maxBytes = maxFileBytes) {
   const header = Buffer.alloc(4);
   let head = 0;
   let remaining = 0;
@@ -70,7 +73,7 @@ async function* decodeFile(source: AsyncIterable<Buffer>) {
         head = 0;
         remaining = header.readUInt32BE();
         if (remaining === 0) complete = true;
-        if (remaining > frameBytes || total + remaining > maxFileBytes) throw new RunFnError("TRANSFER_FAILED");
+        if (remaining > frameBytes || total + remaining > maxBytes) throw new RunFnError("TRANSFER_FAILED");
       } else {
         const take = Math.min(remaining, chunk.length - offset);
         yield chunk.subarray(offset, offset + take);
@@ -114,7 +117,9 @@ export async function transferFile(root: string, verb: FileOperation, path: stri
 
 async function transferBelowParent(destination: string, verb: FileOperation, options: CopyOptions) {
   if (verb === "archiveUpload") {
-    await unpackFolder(Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>, destination, options);
+    // The archive reader enforces its own limits. The terminator distinguishes complete input from a dropped SSH stream.
+    const archive = Readable.from(decodeFile(process.stdin, Infinity));
+    await unpackFolder(Readable.toWeb(archive) as ReadableStream<Uint8Array>, destination, options);
     return;
   }
   if (verb === "archiveDownload") {
