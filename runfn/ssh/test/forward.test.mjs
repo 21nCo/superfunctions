@@ -62,7 +62,11 @@ test("accepts the client's remaining input after the service ends its output", {
   } }, endpoint);
   const client = connect({ port: forward.port, host: forward.host, allowHalfOpen: true, signal: AbortSignal.timeout(2_000) });
   try {
-    assert.equal(await text(client), "test reply");
+    const response = [];
+    client.on("data", chunk => response.push(chunk));
+    await once(client, "end");
+    assert.equal(Buffer.concat(response).toString(), "test reply");
+    assert.equal(client.writableEnded, false);
     client.end("test request");
     assert.equal(await received, "test request");
   } finally {
