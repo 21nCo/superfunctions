@@ -1087,7 +1087,7 @@ authApp.createServer({
 });
 ```
 
-`emailProviders` needs a `sendfn` release after 0.0.8, or a build from source. With 0.0.8, set one provider instead: `emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL })`.
+`emailProviders` requires `sendfn` 0.1.0 or later. With 0.0.8, set one provider instead: `emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL })`.
 
 ## When the fallback is used
 
