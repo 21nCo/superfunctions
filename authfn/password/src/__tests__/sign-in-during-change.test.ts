@@ -358,6 +358,27 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
         }
       );
 
+      // The reset does not depend on the default. The other one does: the database may refuse it after it waited for the reset.
+      describe.runIf(dialect === 'postgres')('where repeatable read is the default of the database', () => {
+        const besideReset = (run: (options: { account: Awaited<ReturnType<typeof createVerifiedAccount>>; hooks: DatabaseHooks; settled: typeof settled; answers: number[] }) => Promise<void>) =>
+          withSettings('-c default_transaction_isolation=repeatable\\ read', async (repeatable) => {
+            const account = await createVerifiedAccount(repeatable, { emailOtpPlugin: await loadEmailOtpPlugin() });
+            expect((await account.requestSignInCode()).status).toBe(200);
+            await run({ account, hooks, settled, answers: [200, 401, 500, 503] });
+            expect(await account.activeSessions()).toEqual([]);
+          });
+
+        // An email code still signs in once the reset has ended the sessions.
+        it.each(DURING_RESET_CASES.filter(({ other, step }) => other !== 'an email code sign-in' || step !== 'commits'))(
+          'resets the password beside $other that $does right before the reset $step',
+          async (options) => { await besideReset((beside) => expectBothFinishDuringReset({ ...options, ...beside })); }
+        );
+
+        it.each(BEFORE_RESET_CASES)('resets the password when it starts as $other $point', async (options) => {
+          await besideReset((beside) => expectBothFinishBeforeReset({ ...options, ...beside }));
+        });
+      });
+
       it.each(OLD_PASSWORD_CASES)(
         'ends an old-password sign-in that $signInStep when the reset $until (stored password: $storedPassword, second factor: $secondFactor)',
         async (options) => { await expectOldPasswordEnds({ ...options, database, hooks, settled }); }
