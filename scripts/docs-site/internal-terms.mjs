@@ -93,7 +93,7 @@ export function findInternalTerms(text, { site } = {}) {
       if (reported.has(rule.id)) continue;
       // This site uses the public product name, the exact lowercase npm name and its source folder.
       const match = site === "superfunctions" && rule.id === "super-console"
-        ? [...line.matchAll(/(?:@[\w.-]+\/)?[\w-]+(?:\.[\w-]+)*/g)]
+        ? [...line.matchAll(/(?:@[\w.-]+\/)?[\w-]+(?:\.+[\w-]+)*/g)]
           .find(([name]) => name !== "superconsole" && /superconsole/i.test(name))
         : rule.pattern.exec(line);
       if (!match) continue;

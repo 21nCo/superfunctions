@@ -21,4 +21,4 @@ Run the two steps with an in-memory AuthFn server. [Getting started](/docs/getti
 
 ## Tools have their own setup
 
-CliFn is a toolkit for building CLIs, IconFn provides icons, and ExtFn helps build editor extensions. These use their own entry points and setup. Check the function index for their docs. [Functions](/docs/functions)
+CliFn is a toolkit for building CLIs, IconFn provides icons, and ExtFn helps build browser extensions. These use their own entry points and setup. Check the function index for their docs. [Functions](/docs/functions)

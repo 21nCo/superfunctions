@@ -131,7 +131,7 @@ test("only the Superfunctions site can use the lowercase superconsole package na
   }
   for (const name of [
     "SuperConsole", "Superconsole", "SUPERCONSOLE", "superconsole-internal", "internal-superconsole",
-    "superconsole.internal", "superconsole_internal", "@example/superconsole",
+    "superconsole.internal", "superconsole..internal", "superconsole_internal", "@example/superconsole",
   ]) {
     assert.deepEqual(matches(`Open ${name}.`, "superfunctions"), [["super-console", name]]);
     // The allowed name earlier on the line does not hide a wrong one after it.
