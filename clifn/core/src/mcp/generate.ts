@@ -145,6 +145,16 @@ function printable(text: string): string {
     .join("");
 }
 
+/** The message the runner's text mode prints for a thrown value; it prints `undefined` as an unknown failure. */
+function printableFailure(error: unknown): string | undefined {
+  try {
+    const message: unknown = error instanceof Error ? error.message || error.name : error;
+    return typeof message === "string" ? printable(message) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function inputError(message: string): McpCommandError {
   return new McpCommandError("CLIFN_MCP_INVALID_INPUT", message);
 }
@@ -215,8 +225,9 @@ interface Presentation {
 
 /** Turns a tool result into the run's result: its data, printed in text mode, and a note for each image. */
 async function present(tool: McpToolLike, result: unknown, to: Presentation): Promise<RunnerActionResult> {
+  const name = to.json ? tool.name : terminalSafe(tool.name);
   if (!isObject(result)) {
-    throw new McpCommandError("CLIFN_MCP_INVALID_RESULT", `${terminalSafe(tool.name)} returned no result object`);
+    throw new McpCommandError("CLIFN_MCP_INVALID_RESULT", `${name} returned no result object`);
   }
   const blocks = Array.isArray(result.content) ? result.content.filter(isObject) : [];
   const text = blocks
@@ -225,7 +236,7 @@ async function present(tool: McpToolLike, result: unknown, to: Presentation): Pr
     .join("\n");
   if (result.isError === true) {
     const message = to.json ? text : printable(text);
-    throw new McpCommandError("CLIFN_MCP_TOOL_ERROR", message.trim() === "" ? `${terminalSafe(tool.name)} reported an error` : message);
+    throw new McpCommandError("CLIFN_MCP_TOOL_ERROR", message.trim() === "" ? `${name} reported an error` : message);
   }
 
   const diagnostics: Diagnostic[] = [];
@@ -315,7 +326,7 @@ async function runTool(
       } catch (error) {
         failure.thrown = true;
         failure.error = error;
-        throw error;
+        throw json ? error : printableFailure(error);
       }
     },
     undefined,
@@ -327,7 +338,7 @@ async function runTool(
 
 function addCommand(parent: McpProgram, plan: ToolPlan, options: CommandsFromMcpRegistryOptions): McpProgram {
   const command = parent.command(plan.path.at(-1) as string);
-  command.description(plan.tool.description ?? plan.tool.title ?? "");
+  command.description(printable(plan.tool.description ?? plan.tool.title ?? ""));
   // The action refuses operands itself, as a named usage error, whatever the host's allowExcessArguments says.
   command.allowExcessArguments?.(true);
   addOptions(command, plan.options);

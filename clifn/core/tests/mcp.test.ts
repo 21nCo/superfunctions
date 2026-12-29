@@ -273,6 +273,38 @@ describe("commandsFromMcpRegistry: commands and options", () => {
     expect(help).toContain("--input <source>");
   });
 
+  describe("control characters from the registry", () => {
+    const control = String.fromCharCode(0x9b);
+    const paint = (properties: Record<string, unknown>, description = "Paint one item."): Harness =>
+      harness({ tools: [{ name: "paint", description, inputSchema: { type: "object", properties } }] });
+
+    it("are visible in the descriptions of the help text", () => {
+      const h = paint(
+        { tone: { type: "string", description: `The${control}tone.` }, [`json${control}`]: { type: "string" } },
+        `Paint\none${control}item.`
+      );
+      const help = h.commands[0].helpInformation();
+      expect(help).toContain("Paint\none\\x9bitem.");
+      expect(help).toContain("The\\x9btone.");
+      expect(help).toContain("The only way to set: json\\x9b.");
+      expect(help).not.toContain(control);
+    });
+
+    it("are visible in the choices of the help text", () => {
+      const help = paint({ tone: { type: "string", enum: ["dark", `red${control}`] } }).commands[0].helpInformation();
+      expect(help).toContain('"dark", "red\\\\x9b"');
+      expect(help).not.toContain(control);
+    });
+
+    it("are visible in the error for a value outside the choices", async () => {
+      const h = paint({ tone: { type: "string", enum: ["dark", `red${control}`] } });
+      expect(await h.refused("paint", "--tone", "blue")).toBe("commander.invalidArgument");
+      expect(h.stderr.join("")).toContain("Allowed choices are dark, red\\x9b.");
+      expect(await h.run("paint", "--tone", `red${control}`)).toBe(0);
+      expect(h.calls).toEqual([{ name: "paint", args: { tone: `red${control}` } }]);
+    });
+  });
+
   it("parses each option by its schema type", async () => {
     const h = harness();
     const code = await h.run(
@@ -646,6 +678,39 @@ describe("commandsFromMcpRegistry: results", () => {
     expect(await h.run("delete-item", "--id", "item-1")).toBe(1);
     expect(h.stderr.join("")).toContain(`delete\\x1b[31m_item ${message}`);
     expect(h.stderr.join("")).not.toContain(name);
+    expect(await h.run("delete-item", "--id", "item-1", "--json")).toBe(1);
+    expect(h.document()).toMatchObject({ ok: false, error: { message: `${name} ${message}` } });
+  });
+
+  it("makes control characters in a thrown error visible in text mode only", async () => {
+    const message = `line one\n${String.fromCharCode(27)}[31mline two`;
+    const respond = (): never => {
+      throw Object.assign(new Error(message), { code: "REGISTRY_DOWN", exitCode: 7 });
+    };
+    const text = harness({ respond });
+    expect(await text.run("delete-item", "--id", "item-1")).toBe(7);
+    expect(text.stderr.join("")).toBe("[x] line one\n\\x1b[31mline two\n");
+
+    const json = harness({ respond });
+    expect(await json.run("delete-item", "--id", "item-1", "--json")).toBe(7);
+    expect(json.document()).toEqual({ ok: false, error: { code: "REGISTRY_DOWN", message } });
+  });
+
+  it("reports a thrown error whose message cannot be read", async () => {
+    const respond = (): never => {
+      throw Object.defineProperty(Object.assign(new Error(), { code: "REGISTRY_DOWN", exitCode: 7 }), "message", {
+        get: () => {
+          throw new Error(String.fromCharCode(27));
+        },
+      });
+    };
+    const text = harness({ respond });
+    expect(await text.run("delete-item", "--id", "item-1")).toBe(7);
+    expect(text.stderr.join("")).toBe("[x] Unknown runner failure\n");
+
+    const json = harness({ respond });
+    expect(await json.run("delete-item", "--id", "item-1", "--json")).toBe(7);
+    expect(json.document()).toMatchObject({ ok: false, error: { code: "REGISTRY_DOWN" } });
   });
 
   const withImages = (): McpCallResultLike => ({

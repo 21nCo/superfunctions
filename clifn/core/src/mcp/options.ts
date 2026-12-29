@@ -1,5 +1,6 @@
 import { optionOverwritesCommandMember, type OpenApiProgram } from "../openapi/generate.js";
 import { isObject, ownField, parseQueryValue, type QueryParameter } from "../openapi/params.js";
+import { terminalSafe } from "../openapi/problems.js";
 
 type ScalarKind = "string" | "integer" | "number" | "boolean";
 
@@ -97,14 +98,13 @@ function optionDescription(schema: Record<string, unknown>, option: Pick<ToolOpt
   const description = ownField(schema, "description");
   const fallback = ownField(schema, "default");
   const scalarDefault = ["string", "number", "boolean"].includes(typeof fallback);
-  return [
+  const parts = [
     typeof description === "string" ? description.replace(/\s+/g, " ").trim() : "",
     option.repeatable ? "(repeatable)" : "",
     option.required ? "(required)" : "",
     scalarDefault ? `(default: ${JSON.stringify(fallback)})` : "",
-  ]
-    .filter((part) => part !== "")
-    .join(" ");
+  ];
+  return terminalSafe(parts.filter((part) => part !== "").join(" "));
 }
 
 /** Plans one flag per top-level property of the tool's input schema. `claimed` holds the flags already taken. */
@@ -158,13 +158,15 @@ function parseValue(option: ToolOption, text: string, previous: unknown): unknow
   if (option.kind === "boolean" && text !== "true" && text !== "false") {
     throw invalidValue(`Expected true or false, got ${JSON.stringify(text)}.`);
   }
+  if (option.choices !== undefined && !option.choices.includes(text)) {
+    throw invalidValue(`Allowed choices are ${option.choices.map(terminalSafe).join(", ")}.`);
+  }
   const parameter: QueryParameter = {
     name: option.property,
     flag: option.flag,
     attribute: option.attribute,
     type: option.kind,
     required: option.required,
-    choices: option.choices,
   };
   return parseQueryValue(parameter, text);
 }
@@ -180,7 +182,7 @@ export function addOptions(command: OpenApiProgram, plan: ToolOptions): void {
     const added = command.createOption(`--${option.flag} ${placeholder(option)}`, option.description);
     if (option.choices !== undefined) {
       // For the help text; the parser below checks the value itself.
-      added.choices(option.choices);
+      added.choices(option.choices.map(terminalSafe));
     }
     // commander passes the value kept so far as a second argument, which a repeatable flag appends to.
     added.argParser((text: string, ...rest: unknown[]) => {
@@ -192,7 +194,7 @@ export function addOptions(command: OpenApiProgram, plan: ToolOptions): void {
     });
     command.addOption(added);
   }
-  const only = plan.inputOnly.length > 0 ? ` The only way to set: ${plan.inputOnly.join(", ")}.` : "";
+  const only = plan.inputOnly.length > 0 ? ` The only way to set: ${terminalSafe(plan.inputOnly.join(", "))}.` : "";
   command.addOption(
     command.createOption(
       "--input <source>",
