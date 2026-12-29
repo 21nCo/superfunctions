@@ -130,26 +130,60 @@ it("replays shared edits once and respects live removals before replay", async (
   }
 });
 
-it("restores collection prototype methods in both worker realms when the script throws", async () => {
+it("replaces a Map value in place only if its entry still exists", async () => {
+  const body = collections();
+  const { result, assertionResults } = run(`
+    const { map } = res.json();
+    map.set("first", 10);
+    map.set("middle", 20);
+    map.set("new", 50);
+    cookies.get("test-caller-change");
+  `, body, () => {
+    body.map.delete("first");
+    body.map.set("live", 4);
+  });
+
+  await expect(result).resolves.toEqual({});
+  expect(assertionResults).toEqual([]);
+  expect([...body.map]).toEqual([["middle", 20], ["last", 3], ["live", 4], ["new", 50]]);
+});
+
+it.each([
+  { change: "none", code: "", throws: true },
+  {
+    change: "read-only VM methods",
+    code: `
+      Object.defineProperty(Set.prototype, "delete", { writable: false });
+      Object.defineProperty(Set.prototype, "clear", { writable: false });
+    `,
+    throws: true,
+  },
+  { change: "a frozen VM prototype", code: "Object.freeze(Set.prototype);", throws: false },
+])("cleans up collection instrumentation after $change", async ({ change, code, throws }) => {
   const entry = await workerUrl.getScriptWorkerUrl();
+  const frozenSet = change === "a frozen VM prototype";
   const wrapper = `
     import assert from "node:assert/strict";
     import vm from "node:vm";
     const prototypes = [];
-    const remember = (prototype) => prototypes.push([prototype, prototype.delete, prototype.clear]);
+    const descriptors = (prototype) => ["delete", "clear"].map(
+      (method) => Object.getOwnPropertyDescriptor(prototype, method),
+    );
+    const remember = (prototype) => prototypes.push([prototype, descriptors(prototype)]);
     remember(Map.prototype);
     remember(Set.prototype);
     const createContext = vm.createContext;
     vm.createContext = (...args) => {
       const context = createContext(...args);
-      vm.runInContext("[Map.prototype, Set.prototype]", context).forEach(remember);
+      const [map, set] = vm.runInContext("[Map.prototype, Set.prototype]", context);
+      remember(map);
+      if (!${frozenSet}) remember(set);
       return context;
     };
     process.once("beforeExit", () => {
-      assert.equal(prototypes.length, 4);
-      for (const [prototype, deleteEntry, clear] of prototypes) {
-        assert.equal(prototype.delete, deleteEntry);
-        assert.equal(prototype.clear, clear);
+      assert.equal(prototypes.length, ${frozenSet ? 3 : 4});
+      for (const [prototype, original] of prototypes) {
+        assert.deepEqual(descriptors(prototype), original);
       }
     });
     await import(${JSON.stringify(entry)});
@@ -158,14 +192,19 @@ it("restores collection prototype methods in both worker realms when the script 
     `data:text/javascript;base64,${Buffer.from(wrapper).toString("base64")}`,
   );
   try {
+    const body = collections();
     const { result, assertionResults } = run(`
       const { map, set } = res.json();
       map.delete("last");
       Set.prototype.clear.call(set);
-      throw new Error("test script failure");
-    `, collections());
-    await expect(result).resolves.toEqual({ error: { message: "Test script failed: Error: test script failure" } });
+      ${code}
+      ${throws ? `throw new Error("test script failure");` : "expect(set.size).to.equal(0);"}
+    `, body);
+    await expect(result).resolves.toEqual(throws ? { error: { message: "Test script failed: Error: test script failure" } } : {});
     expect(assertionResults).toHaveLength(1);
+    expect(assertionResults[0]?.passed).toBe(!throws);
+    expect([...body.map.keys()]).toEqual(["first", "middle"]);
+    expect(body.set.size).toBe(0);
     expect(url).toHaveBeenCalledOnce();
   } finally {
     url.mockRestore();

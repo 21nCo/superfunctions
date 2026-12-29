@@ -119,8 +119,22 @@ async function trackCollectionRemovals<T>(
   removals: WeakMap<object, CollectionRemovals>,
   runScript: (configure: ConfigureCollections) => Promise<T>,
 ): Promise<T> {
+  const restore: Array<() => void> = [];
   const instrument = (prototype: CollectionPrototype) => {
     const { delete: deleteEntry, clear } = prototype;
+    const descriptors = {
+      delete: Object.getOwnPropertyDescriptor(prototype, "delete")!,
+      clear: Object.getOwnPropertyDescriptor(prototype, "clear")!,
+    };
+    restore.push(() => {
+      for (const [method, descriptor] of Object.entries(descriptors)) {
+        // A script can seal or freeze its prototype. Restore what is still writable
+        // without interrupting cleanup or replacing the result from this one-shot worker.
+        if (!Reflect.defineProperty(prototype, method, descriptor)) {
+          Reflect.defineProperty(prototype, method, { value: descriptor.value });
+        }
+      }
+    });
     prototype.delete = function (this: object, key: unknown) {
       const deleted = deleteEntry.call(this, key);
       const removed = deleted ? removals.get(this) : undefined;
@@ -135,17 +149,15 @@ async function trackCollectionRemovals<T>(
         removed.keys = undefined;
       }
     };
-    return () => {
-      prototype.delete = deleteEntry;
-      prototype.clear = clear;
-    };
   };
 
-  const restore = [instrument(Map.prototype), instrument(Set.prototype)];
   try {
+    instrument(Map.prototype);
+    instrument(Set.prototype);
     return await runScript((map, set) => {
       // Explicit prototype calls in the script use the VM's own intrinsics.
-      restore.push(instrument(map), instrument(set));
+      instrument(map);
+      instrument(set);
     });
   } finally {
     for (const restorePrototype of restore.reverse()) restorePrototype();

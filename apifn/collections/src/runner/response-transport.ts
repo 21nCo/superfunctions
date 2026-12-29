@@ -88,8 +88,8 @@ export type TransportOp =
   | ["d", number, number]
   /** Sets a Map entry in place, or at the end. */
   | ["M" | "J", number, TransportValue, TransportValue]
-  /** Replaces and moves an existing Map entry, unless it is gone. */
-  | ["j", number, TransportValue, TransportValue]
+  /** Replaces an existing Map entry in place, or moves it to the end, unless it is gone. */
+  | ["m" | "j", number, TransportValue, TransportValue]
   /** Adds a Set member in place, or at the end. */
   | ["a" | "A", number, TransportValue]
   /** Deletes a Map entry or a Set member. */
@@ -103,7 +103,7 @@ export type TransportOp =
  */
 const OP_PARTS = new Map<unknown, string>(Object.entries({
   n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", P: "iiv", D: "ii", S: "ill", u: "iv", d: "in",
-  M: "ivv", J: "ivv", j: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
+  M: "ivv", J: "ivv", m: "ivv", j: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
 }));
 
 /** Whether a part can number a slot, so that it is an array index and never the name of another property. */
@@ -815,9 +815,10 @@ function setHref(target: URL, href: unknown): boolean {
 
 function applyToMap(target: Map<unknown, unknown>, op: TransportOp, resolve: (value: TransportValue) => unknown): void {
   const { get, set, has, delete: remove } = Map.prototype;
-  if (op[0] === "M" || op[0] === "J" || op[0] === "j") {
+  if (op[0] === "M" || op[0] === "J" || op[0] === "m" || op[0] === "j") {
     const [key, value] = [resolve(op[2]), resolve(op[3])];
-    if (op[0] !== "M" && !remove.call(target, key) && op[0] === "j") return;
+    if ((op[0] === "m" || op[0] === "j") && !has.call(target, key)) return;
+    if (op[0] === "J" || op[0] === "j") remove.call(target, key);
     set.call(target, key, value);
   } else if (op[0] === "X") remove.call(target, resolve(op[2]));
   else if (op[0] === "K") {
@@ -1019,7 +1020,7 @@ type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => Transpor
 
 /** Compares snapshots so that unchanged entries keep their live values and order. */
 function collectChanges(
-  id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit, removed?: CollectionRemovals,
+  id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit, tracked?: CollectionRemovals,
 ): boolean {
   if (before.props && now.props) {
     const base = before.props;
@@ -1063,13 +1064,15 @@ function collectChanges(
   } else if (before.entries && now.entries) {
     const base = before.entries;
     const next = now.entries;
-    const appendedKeys = appended(next, base, removed);
+    const appendedKeys = appended(next, base, tracked);
     const moved = new Set(appendedKeys);
     eachMapEntry.call(base, (_, key) => {
       if (!next.has(key)) emit((encode) => ["X", id, encode(key)]);
     });
     eachMapEntry.call(next, (value, key) => {
-      if (!moved.has(key) && !Object.is(base.get(key), value)) emit((encode) => ["M", id, encode(key), encode(value)]);
+      if (!moved.has(key) && !Object.is(base.get(key), value)) {
+        emit((encode) => [tracked ? "m" : "M", id, encode(key), encode(value)]);
+      }
     });
     for (const key of appendedKeys) {
       const value = next.get(key);
@@ -1083,7 +1086,7 @@ function collectChanges(
     eachSetMember.call(base, (item) => {
       if (!next.has(item)) emit((encode) => ["r", id, encode(item)]);
     });
-    for (const item of appended(next, base, removed)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
+    for (const item of appended(next, base, tracked)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
   } else if (before.scalar && now.scalar && !Object.is(before.scalar[1], now.scalar[1])) {
     const [kind, value] = now.scalar;
     if (kind === "date") emit(() => ["d", id, value]);
@@ -1100,6 +1103,7 @@ export interface CollectedEdits {
 
 /**
  * Records what a worker received and returns a collector for the edits it makes to those objects.
+ * When tracking removals, an in-place Map edit only applies if the caller still has the entry.
  * Throws a RangeError when the snapshot, scan, staged operations or outgoing messages exceed their budget.
  */
 export function snapshotGraph(
