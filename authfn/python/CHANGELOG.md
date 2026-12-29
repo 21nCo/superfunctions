@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - If you use the password, email OTP, or two-factor plugin with a custom database adapter, add `transaction()` with rollback on error and `update_many` for conditional writes to the adapter (checked at startup), and add `update_many` for conditional writes to its transaction adapter (checked on first use). Both versions of `update_many` must return the number of rows that matched the condition, regardless of whether their values changed. Successful completion now updates the user's `updatedAt`.
 
+### Fixed
+- When a two-factor sign-in challenge has expired or was already used, `POST /auth/2fa/challenge` names it in the error's details (`challengeId`), as the TypeScript server does. A client can then tell it from a wrong code, which has the same error code (`AUTHFN_2FA_INVALID_CODE`) and names no challenge ([AUTH-180](https://linear.app/21n/issue/AUTH-180)).
+
 ## [0.3.1]
 
 ### Security
