@@ -11,7 +11,7 @@ import {
   AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
   authFnRetirementRecordIndexId,
   awaitAuthFnPlacementDeadline,
-  indexAuthFnCredentialPlacement,
+  indexAuthFnCredentialPlacements,
   retireAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
   retireAuthFnDeletedUserCredentials,
@@ -822,7 +822,7 @@ export interface StagedTokens {
  * the loser's rows inert. If the response is lost after the claim, a retry is
  * a replay, which revokes the grant (RFC 6749 4.1.2).
  *
- * On a cell with credential placement, both tokens are indexed after they are
+ * On a cell with credential placement, both tokens are indexed concurrently after they are
  * staged and before the claim: an index failure throws before the commit
  * point, leaving the source unspent and the staged rows inert. An entry
  * never makes a token valid: the cell still requires the committed claim.
@@ -869,8 +869,7 @@ export async function stageTokens(
   await insertForUser(store, MODELS.tokens, refresh);
   const placement = placementOf(store);
   if (placement) {
-    await indexAuthFnCredentialPlacement(placement, tokenCredential(access));
-    await indexAuthFnCredentialPlacement(placement, tokenCredential(refresh));
+    await indexAuthFnCredentialPlacements(placement, [tokenCredential(access), tokenCredential(refresh)]);
   }
   return {
     tokens: { accessToken, refreshToken, accessTokenExpiresIn: OAUTH_ACCESS_TOKEN_TTL_SECONDS, scopes },
