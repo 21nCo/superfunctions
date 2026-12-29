@@ -5,6 +5,7 @@
  */
 
 import { isWordCode } from "./redact-automaton.js";
+import { REDACTED } from "./redact-keys.js";
 
 /** How far back an opener or a multipart boundary is looked for. */
 export const SCAN_BACK_LIMIT = 16_384;
@@ -303,6 +304,7 @@ export function trimUrlToken(token: string): string {
 }
 
 const isNameChar = (c: string): boolean => /[\p{L}\p{M}\p{N}\p{Cs}_.:\u00B7-]/u.test(c);
+export const XML_ATTRIBUTE = /[\t\r\n ]+([^\s<>=/'"]+)(?:[\t\r\n ]*=[\t\r\n ]*(?:"([^"]*)"|'([^']*)'|((?:[^\s<>/'"]|\/(?!>))+)|(["'])))?/y;
 
 /** Content an element's close is never read inside: a comment, a CDATA section, a processing instruction. */
 const LITERALS: ReadonlyArray<readonly [string, string]> = [
@@ -311,7 +313,67 @@ const LITERALS: ReadonlyArray<readonly [string, string]> = [
   ["<?", "?>"],
 ];
 
-/** The end of the tag whose name ends at j: the index of its > outside quoted values, or -1 at a < outside quotes; undefined while a quote is open. */
+/** Attribute values in self-closing or empty elements with a credential local name. */
+export function emptyElementAttributes(text: string, credential: (name: string) => boolean,
+  confirmCut?: (name: string, start: number, end: number) => boolean): Array<[number, number, string?]> {
+  const attribute = new RegExp(XML_ATTRIBUTE);
+  const cut = /(?:[^\r\n<>]*>|[^<]*?(?:=>?|:|%3[aAdD]))[\t ]*\[REDACTED\](?=[\r\n]|$)/y;
+  const close = /[\t\r\n ]*(\/?>)/y;
+  const endTag = /[\t\r\n ]*>/y;
+  const ranges: Array<[number, number, string?]> = [];
+  for (let open = text.indexOf("<"); open >= 0; open = text.indexOf("<", open + 1)) {
+    const literal = LITERALS.find(([start]) => text.startsWith(start, open));
+    if (literal) {
+      const end = text.indexOf(literal[1], open + literal[0].length);
+      if (end < 0) break;
+      open = end + literal[1].length - 1;
+      continue;
+    }
+    let at = open + 1;
+    while (at < text.length && isNameChar(text[at])) at += 1;
+    if (at === open + 1) continue;
+    const name = text.slice(open + 1, at);
+    const local = name.slice(name.lastIndexOf(":") + 1);
+    if (!credential(local)) { open = at - 1; continue; }
+    const nameEnd = at;
+    const values: Array<[number, number, string]> = [];
+    let dangling = false;
+    let cutAt = -1;
+    attribute.lastIndex = at;
+    for (let match; (match = attribute.exec(text)); ) {
+      at = attribute.lastIndex;
+      const [, , double, single, bare, quote] = match;
+      dangling = quote !== undefined;
+      const value = double ?? single ?? bare;
+      const end = at - (bare === undefined ? 1 : 0);
+      const source = dangling ? text : value ?? "";
+      cut.lastIndex = dangling ? at : 0;
+      if (cutAt < 0 && bare === undefined && cut.test(source) && (dangling || cut.lastIndex < source.length)) cutAt = dangling ? cut.lastIndex : end - source.length + cut.lastIndex;
+      if (cutAt < 0 && bare?.endsWith(REDACTED) && (at === text.length || isLineBreak(text.charCodeAt(at)))) cutAt = at;
+      if (dangling) break;
+      if (value !== undefined) values.push([end - value.length, end, local]);
+    }
+    close.lastIndex = at;
+    const end = !dangling ? close.exec(text) : null;
+    const boundary = end ? close.lastIndex - 1 : cutAt >= 0 ? ~cutAt : tagEnd(text, dangling ? at - 1 : at);
+    if (boundary === undefined || boundary < 0) {
+      open = (boundary === undefined ? text.length : ~boundary) - 1;
+      if (confirmCut) {
+        for (const range of values) if (confirmCut(local, range[0], range[1])) ranges.push(range);
+      } else if (cutAt < 0 && (dangling || values.length > 0) && !text.startsWith(REDACTED, at)) ranges.push([nameEnd, open + 1]);
+      continue;
+    }
+    open = boundary;
+    const closing = `</${name}`;
+    endTag.lastIndex = open + 1 + closing.length;
+    if (text[open - 1] !== "/" && !(text.startsWith(closing, open + 1) && endTag.test(text))) continue;
+    if (end) for (const range of values) ranges.push(range);
+    else if (!confirmCut) ranges.push([nameEnd, open]);
+  }
+  return ranges;
+}
+
+/** The index of > outside quoted values, the complement of the index of < outside quotes, or undefined at end of text. */
 function tagEnd(window: string, j: number): number | undefined {
   let quote = "";
   for (let k = j; k < window.length; k += 1) {
@@ -319,7 +381,7 @@ function tagEnd(window: string, j: number): number | undefined {
     if (quote !== "") quote = c === quote ? "" : quote;
     else if (c === '"' || c === "'") quote = c;
     else if (c === ">") return k;
-    else if (c === "<") return -1;
+    else if (c === "<") return ~k;
   }
   return undefined;
 }
