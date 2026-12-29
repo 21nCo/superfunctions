@@ -1,6 +1,6 @@
 import { defaultCookieAccessor, readCsrfToken } from './cookies.js';
 import { isRegionId } from './region-id.js';
-import { collectBodyStrings, outlastsDecoding, repeatsSecret, safeErrorCode, safeText, sharesText, type TextCheck } from './secret-text.js';
+import { collectBodyStrings, repeatsSecret, safeLabel, safeText, sharesText, type TextCheck } from './secret-text.js';
 import type { AuthFnClientOptions, AuthFnClientRequestMetric, AuthFnErrorEnvelope } from './types.js';
 
 interface RequestOptions {
@@ -9,28 +9,22 @@ interface RequestOptions {
   body?: unknown;
   csrf?: boolean;
   /**
-   * The body carries secrets (a handoff code and verifier, or passwords). The
+   * The body carries one-time secrets (a handoff code and verifier). The
    * body is serialized once, before anything is awaited, and its strings
    * are the secrets. Everything the request reports then passes through
    * `redactSensitive`: no response text, error message, stack or cause
    * reaches `onRequestMetric` or the returned error envelope.
+   * `'password-change'`: the secrets are the two passwords, and only what
+   * `PASSWORD_CHANGE` lists is reported.
    */
-  sensitiveBody?: SensitiveBody;
+  sensitiveBody?: boolean | 'password-change';
   /** Aborts the request; an aborted request settles as a transport error. */
   signal?: AbortSignal;
 }
 
-interface SensitiveBody {
-  /** Fixed error codes specific to this operation. */
-  errorCodes: readonly string[];
-  /** Fixed field names this operation reports in validation errors. */
-  validationFields: readonly string[];
-  /** A success is rebuilt from this flag when the server sets it to true. */
-  confirmedBy?: string;
-}
-
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const DURATION_PATTERN = /^\d{1,9}(\.\d{1,6})?$/;
 const COUNT_PATTERN = /^\d{1,9}$/;
 const NETWORK_ERROR_CODE = 'AUTHFN_NETWORK_ERROR';
@@ -41,14 +35,13 @@ const PLACEHOLDER_ORIGIN = 'https://authfn.invalid';
 /** Up to 2048 characters, none of them whitespace or control characters (`new URL` drops some). */
 const URL_TEXT_PATTERN = /^[^\s\u0000-\u001f\u007f-\u009f]{1,2048}$/;
 const ISO_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
-/** What a kept detail must be: checked text, a fixed field name, a boolean or a whole number. */
-type DetailRule = TextCheck | 'validationField' | 'boolean' | 'count';
+/** The request fields the social handoff exchange reports in a validation error. */
+const EXCHANGE_VALIDATION_FIELDS: ReadonlySet<string> = new Set(['code', 'verifier', 'userId']);
 /**
  * The error details current hosts act on, per code, each kept only when it
- * has its shape and shares no text with the body. Fixed validation field
- * names defined by the request's operation may share text with the body.
+ * has its shape and shares no text with the body; all others are dropped.
  */
-const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, DetailRule>>>> = {
+const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, TextCheck | 'boolean'>>>> = {
   AUTHFN_REGION_MISMATCH: {
     regionId: isRegionId,
     authority: isAbsoluteHttpUrl,
@@ -57,13 +50,41 @@ const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, Detail
   },
   AUTHFN_RATE_LIMITED: { resetAt: isIsoTimestamp },
   AUTHFN_REDIRECT_REQUIRES_NAVIGATION: { redirectTo: isNavigationTarget },
-  AUTHFN_VALIDATION_ERROR: {
-    field: 'validationField',
-    minLength: 'count',
-    maxBytes: 'count',
-    exposureCount: 'count'
-  },
-  AUTHFN_INTERNAL_ERROR: { passwordMayHaveChanged: 'boolean' }
+  AUTHFN_VALIDATION_ERROR: { field: (value) => EXCHANGE_VALIDATION_FIELDS.has(value) }
+};
+/**
+ * What a password change reports. An error carries no web address, and a
+ * region name only when it is plain (`isPlainRegionId`): either can spell a
+ * password in a form that comparing the text does not find.
+ */
+const PASSWORD_CHANGE = {
+  /** The client's and the route's own codes, kept even when a password is part of their text. */
+  errorCodes: [
+    'AUTHFN_NETWORK_ERROR',
+    'AUTHFN_INTERNAL_ERROR',
+    'AUTHFN_REDIRECT_REQUIRES_NAVIGATION',
+    'AUTHFN_REGION_MISMATCH',
+    'AUTHFN_RATE_LIMITED',
+    'AUTHFN_VALIDATION_ERROR',
+    'AUTHFN_INVALID_CREDENTIALS',
+    'AUTHFN_UNAUTHENTICATED',
+    'AUTHFN_SESSION_EXPIRED',
+    'AUTHFN_SESSION_REVOKED',
+    'AUTHFN_CSRF_INVALID',
+    'AUTHFN_NOT_IMPLEMENTED'
+  ] as readonly unknown[],
+  /** The details kept per code: checked text, a boolean, a whole number or one of the fixed names listed. */
+  details: {
+    AUTHFN_REGION_MISMATCH: { regionId: isPlainRegionId, continueLocally: 'boolean' },
+    AUTHFN_RATE_LIMITED: { resetAt: isIsoTimestamp },
+    AUTHFN_VALIDATION_ERROR: {
+      field: ['currentPassword', 'newPassword', 'password'],
+      minLength: 'count',
+      maxBytes: 'count',
+      exposureCount: 'count'
+    },
+    AUTHFN_INTERNAL_ERROR: { passwordMayHaveChanged: 'boolean' }
+  } as Readonly<Record<string, Readonly<Record<string, ((value: string) => boolean) | 'boolean' | 'count' | readonly unknown[]>>>>
 };
 /**
  * The metric header fields a sensitive request may report, each only when
@@ -297,6 +318,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
    * `redactSensitive` lets through.
    */
   const sendSensitive = async <T>(request: RequestOptions): Promise<T | AuthFnErrorEnvelope> => {
+    const passwordChange = request.sensitiveBody === 'password-change';
     let body: string | undefined;
     let secrets: string[];
     try {
@@ -314,7 +336,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         status = metric.status;
         requestId = metric.requestId;
         try {
-          options.onRequestMetric?.(redactSensitive.metric(metric, secrets));
+          options.onRequestMetric?.(redactSensitive.metric(metric, secrets, passwordChange));
         } catch {
           // A failing metric hook must not turn an issued session into an error.
         }
@@ -331,7 +353,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       secrets,
       transportFailed,
       absoluteUrl(`${baseUrl}${request.path}`),
-      request.sensitiveBody
+      passwordChange
     ) as T | AuthFnErrorEnvelope;
   };
 
@@ -360,17 +382,22 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
  * any other result becomes an error envelope with a code that matches the
  * error code pattern, a fixed message, `details: { status }` and a safe
  * request id, plus the few details `KEPT_ERROR_DETAILS` lists for its code.
- * Known error codes and fixed validation field names can share text with
- * the body. Response-supplied text such as region IDs still gets checked.
- * A success the request names a flag for (`confirmedBy`) is that flag alone.
- * Any other success envelope with any string (other than its request id) that
+ * An error code or detail equal to one of the client's fixed public labels
+ * (`safeLabel`) is that label, not a reflection of the body.
+ * A success envelope with any string (other than its request id) that
  * repeats the body is not passed on: it becomes that error envelope too.
+ * A password change reports what `PASSWORD_CHANGE` lists instead, and its
+ * success is the confirmation alone.
  * A request that failed before
  * its response was read (fetch threw, or the body stream failed) is
  * `AUTHFN_NETWORK_ERROR` with the fixed transport message.
  */
 const redactSensitive = {
-  metric(metric: AuthFnClientRequestMetric, secrets: readonly string[]): AuthFnClientRequestMetric {
+  metric(
+    metric: AuthFnClientRequestMetric,
+    secrets: readonly string[],
+    passwordChange = false
+  ): AuthFnClientRequestMetric {
     const safe: AuthFnClientRequestMetric = {
       method: metric.method,
       path: metric.path,
@@ -381,7 +408,7 @@ const redactSensitive = {
     };
     for (const [field, check] of Object.entries(SENSITIVE_METRIC_FIELDS)) {
       const value = safeText(metric[field as keyof typeof SENSITIVE_METRIC_FIELDS], check, secrets);
-      if (value !== undefined) {
+      if (value !== undefined && !(passwordChange && field === 'accountRegion' && !isPlainRegionId(value))) {
         safe[field as keyof typeof SENSITIVE_METRIC_FIELDS] = value;
       }
     }
@@ -397,19 +424,18 @@ const redactSensitive = {
     secrets: readonly string[],
     transportFailed = false,
     requestUrl?: string,
-    sensitiveBody?: SensitiveBody
+    passwordChange = false
   ): unknown {
     const candidate = (typeof result === 'object' && result !== null ? result : {}) as {
       ok?: unknown;
-      data?: Record<string, unknown> | null;
+      data?: { passwordUpdated?: unknown } | null;
       requestId?: unknown;
       error?: { code?: unknown; retryable?: unknown; details?: unknown };
     };
     const requestId = safeText(candidate.requestId, REQUEST_ID_PATTERN, secrets) ?? 'authfn-redacted';
-    const confirmedBy = sensitiveBody?.confirmedBy;
-    if (candidate.ok === true && confirmedBy !== undefined) {
-      if (candidate.data?.[confirmedBy] === true) {
-        return { ok: true, data: { [confirmedBy]: true }, requestId };
+    if (candidate.ok === true && passwordChange) {
+      if (candidate.data?.passwordUpdated === true) {
+        return { ok: true, data: { passwordUpdated: true }, requestId };
       }
     } else if (candidate.ok === true) {
       // The request id is replaced on its own; any other string that repeats
@@ -422,7 +448,9 @@ const redactSensitive = {
     const error = candidate.ok !== true && typeof candidate.error === 'object' && candidate.error !== null
       ? candidate.error
       : {};
-    const code = safeErrorCode(error.code, secrets, sensitiveBody?.errorCodes) ?? 'AUTHFN_INTERNAL_ERROR';
+    const code = (passwordChange
+      ? safeText(error.code, ERROR_CODE_PATTERN, PASSWORD_CHANGE.errorCodes.includes(error.code) ? [] : secrets)
+      : safeLabel(error.code, ERROR_CODE_PATTERN, secrets)) ?? 'AUTHFN_INTERNAL_ERROR';
     return {
       ok: false,
       error: {
@@ -431,7 +459,9 @@ const redactSensitive = {
         retryable: typeof error.retryable === 'boolean' ? error.retryable : status === undefined || status >= 500,
         details: {
           ...(status === undefined ? {} : { status }),
-          ...keptDetails(code, error.details, secrets, requestUrl, sensitiveBody?.validationFields ?? [])
+          ...(passwordChange
+            ? passwordChangeDetails(code, error.details, secrets)
+            : keptDetails(code, error.details, secrets, requestUrl))
         }
       },
       requestId
@@ -440,43 +470,55 @@ const redactSensitive = {
 };
 
 /**
- * The details of `KEPT_ERROR_DETAILS[code]` that pass their rules. A
- * navigation target is judged against `requestUrl`,
+ * The details of `KEPT_ERROR_DETAILS[code]` that have their shape and share
+ * no text with `secrets`. A navigation target is judged against `requestUrl`,
  * the URL the request was sent to.
  */
 function keptDetails(
   code: string,
   details: unknown,
   secrets: readonly string[],
-  requestUrl: string | undefined,
-  validationFields: readonly string[]
+  requestUrl: string | undefined
 ): Record<string, unknown> {
   const fields = Object.hasOwn(KEPT_ERROR_DETAILS, code) ? KEPT_ERROR_DETAILS[code]! : {};
   const kept: Record<string, unknown> = {};
   for (const [field, rule] of Object.entries(fields)) {
-    const check: DetailRule = rule === isNavigationTarget
+    const check: TextCheck | 'boolean' = rule === isNavigationTarget
       ? (value: string) => isNavigationTarget(value, requestUrl)
       : rule;
     const value = details && typeof details === 'object' && Object.hasOwn(details, field)
       ? (details as Record<string, unknown>)[field]
       : undefined;
-    if (check === 'validationField') {
-      if (typeof value === 'string' && validationFields.includes(value)) {
-        kept[field] = value;
-      }
-      continue;
-    }
     const keep = check === 'boolean'
       ? typeof value === 'boolean'
-      : check === 'count'
-        ? Number.isSafeInteger(value) && safeText(String(value), COUNT_PATTERN, secrets) !== undefined
-        : safeText(value, check, secrets) !== undefined
-          && !((rule === isAbsoluteHttpUrl || rule === isNavigationTarget) && parsedUrlSharesText(value as string, secrets));
+      : safeLabel(value, check, secrets) !== undefined
+        && !((rule === isAbsoluteHttpUrl || rule === isNavigationTarget) && parsedUrlSharesText(value as string, secrets));
     if (keep) {
       kept[field] = value;
     }
   }
   return kept;
+}
+
+/** The details `PASSWORD_CHANGE` lists for `code` that pass their rules. */
+function passwordChangeDetails(code: string, details: unknown, secrets: readonly string[]): Record<string, unknown> {
+  const given = new Map(Object.entries(details && typeof details === 'object' ? details : {}));
+  return Object.fromEntries(Object.entries(PASSWORD_CHANGE.details[code] ?? {}).flatMap(([field, rule]) => {
+    const value: unknown = given.get(field);
+    const keep = typeof rule === 'function'
+      ? safeText(value, rule, secrets) !== undefined
+      : rule === 'boolean'
+        ? typeof value === 'boolean'
+        : rule === 'count'
+          ? Number.isSafeInteger(value) && safeText(String(value), COUNT_PATTERN, secrets) !== undefined
+          : rule.includes(value);
+    return keep ? [[field, value]] : [];
+  }));
+}
+
+/** A region id in plain letters, digits and `. _ : -`, with no coded host name (`xn--`) in it. */
+function isPlainRegionId(value: string): boolean {
+  return isRegionId(value) && /^[A-Za-z0-9._:-]+$/.test(value) && !/xn--/i.test(value);
 }
 
 /**
@@ -545,16 +587,12 @@ function absoluteUrl(url: string): string | undefined {
 }
 
 /**
- * Whether a URL shares text with `secrets`: its original and rebuilt forms
- * (which can carry nested form data), its query and fragment parameters,
- * and its hostname (lowercased and IDNA-mapped) against the lowercased
- * secrets. A value that does not parse, or is encoded in more layers than
- * the check decodes, counts as sharing.
+ * Whether the URL as `new URL` rebuilds it shares text with `secrets`: its
+ * href, and its hostname (lowercased and IDNA-mapped, so upper case, fullwidth
+ * letters or an ignored soft hyphen can spell a secret) against the
+ * lowercased secrets. A value that does not parse counts as sharing.
  */
 function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean {
-  if (outlastsDecoding(value)) {
-    return true;
-  }
   let url: URL;
   let relative = false;
   try {
@@ -569,23 +607,12 @@ function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean
       return true;
     }
   }
-  const parametersShareText = [url.searchParams, new URLSearchParams(url.hash.slice(1))].some((parameters) => {
-    let found = false;
-    parameters.forEach((parameter, key) => {
-      found ||= secrets.some((secret) => sharesText(key, secret, true) || sharesText(parameter, secret, true));
-    });
-    return found;
-  });
-  if (parametersShareText) {
-    return true;
+  // Text the placeholder base adds is not the response's, so it is not compared.
+  if (relative && url.origin === PLACEHOLDER_ORIGIN) {
+    const rest = url.href.slice(url.origin.length);
+    return secrets.some((secret) => sharesText(rest, secret));
   }
-  const hasPlaceholderOrigin = relative && url.origin === PLACEHOLDER_ORIGIN;
-  const href = hasPlaceholderOrigin ? url.href.slice(url.origin.length) : url.href;
-  return secrets.some((secret) =>
-    sharesText(value, secret, true)
-    || (href !== value && sharesText(href, secret, true))
-    || (!hasPlaceholderOrigin && sharesText(url.hostname, secret.toLowerCase()))
-  );
+  return secrets.some((secret) => sharesText(url.href, secret) || sharesText(url.hostname, secret.toLowerCase()));
 }
 
 /**

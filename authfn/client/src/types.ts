@@ -266,7 +266,8 @@ export interface AuthFnClient {
    * `AUTHFN_SESSION_EXPIRED`, `AUTHFN_VALIDATION_ERROR` (the new password was
    * refused; `details` can hold `field`, `minLength`, `maxBytes` and
    * `exposureCount`) or `AUTHFN_NOT_IMPLEMENTED` (not available on the
-   * server's database). After an `AUTHFN_NETWORK_ERROR`, or with
+   * server's database). It carries no web address: `AUTHFN_REGION_MISMATCH`
+   * names the region at most. After an `AUTHFN_NETWORK_ERROR`, or with
    * `details.passwordMayHaveChanged`, the new password may already be active.
    */
   changePassword?(input: {
