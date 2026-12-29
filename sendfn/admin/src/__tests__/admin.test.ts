@@ -1,3 +1,7 @@
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import {
@@ -8,7 +12,7 @@ import {
   type AdminOperationContext,
   validateAdminValue,
 } from "@superfunctions/admin";
-import { consoleSmsAdapter, sendfn, type PushProvider, type SendfnClient } from "sendfn";
+import { consoleSmsAdapter, sendfn, ValidationError, type PushProvider, type SendfnClient } from "sendfn";
 import {
   createSendFnDomainAdminAdapter,
   sendFnAdminCapability,
@@ -292,5 +296,37 @@ describe("@sendfn/admin", () => {
       ok: false,
       error: { code: "forbidden", status: 403 },
     });
+  });
+
+  it("keeps the code of an error from a second copy of sendfn", async () => {
+    const require = createRequire(import.meta.url);
+    const directory = mkdtempSync(join(tmpdir(), "sendfn-second-copy-"));
+    try {
+      const file = join(directory, "errors.cjs");
+      copyFileSync(require.resolve("sendfn/errors"), file);
+      const copy = require(file) as typeof import("sendfn/errors");
+      const error = new copy.ValidationError("`limit` is too high", { details: { limit: 5 }, retryable: true });
+      expect(error).not.toBeInstanceOf(ValidationError);
+
+      const { client, dispatch } = dispatcher();
+      vi.spyOn(client, "listTemplates").mockRejectedValue(error);
+      expect(await dispatch.dispatch({ operationId: "sendfn.templates.list", input: {}, context: context() }))
+        .toMatchObject({
+          ok: false,
+          error: { code: "invalid_argument", message: "`limit` is too high", details: { limit: 5 }, retryable: true },
+        });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("reports an error without a SendFn code as internal", async () => {
+    const { client, dispatch } = dispatcher();
+    vi.spyOn(client, "listTemplates").mockRejectedValue(
+      Object.assign(new Error("private cause"), { code: "ECONNRESET" }),
+    );
+    const result = await dispatch.dispatch({ operationId: "sendfn.templates.list", input: {}, context: context() });
+    expect(result).toMatchObject({ ok: false, error: { code: "internal", retryable: false } });
+    expect(JSON.stringify(result)).not.toContain("private cause");
   });
 });
