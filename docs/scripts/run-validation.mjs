@@ -28,7 +28,7 @@ if (task === "build") {
     .filter((file) => file.endsWith(".test.mjs"))
     .sort()
     .map((file) => `tests/${file}`);
-  const testStatus = runNode(["--test", ...siteTests, "scripts/check-package-coverage.test.mjs"]);
+  const testStatus = runNode(["--test", ...siteTests, "scripts/check-package-coverage.test.mjs", ...args]);
   const reportStatus = reportCoverage();
   process.exitCode = testStatus || reportStatus;
 } else {

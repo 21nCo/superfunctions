@@ -64,7 +64,7 @@ For example `Repository: 21nCo/superfunctions, base branch dev` or `Repository: 
 
 ## Shared package documentation
 
-A change to a shared package's public API must update its reference page under `docs/content/docs/packages/` in the same pull request. Each page identifies its package in frontmatter. Run `npm run check:package-coverage --workspace @superfunctions/docs` to check coverage. The docs test task reports missing pages and function entries while the package pages are being added.
+A change to a shared package's public API must update its reference page under `docs/content/docs/packages/` in the same pull request. Each page identifies its package in frontmatter. The checker finds shared package manifests before registration. To count a page, it requires a public release entry for npm or a public ownership entry for PyPI, just as the site build does. Run `npm run check:package-coverage --workspace @superfunctions/docs` to check coverage. The docs test task reports missing pages and function entries while the package pages are being added.
 
 ## Function server setup
 

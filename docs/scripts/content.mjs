@@ -32,8 +32,9 @@ export async function readPublicOwners(root = repoRoot) {
 }
 
 /** The release packages the public repository publishes. */
-export async function readPublicReleases(owners) {
-  return JSON.parse(await read("release-packages.json")).filter(({ slug }) => owners.releases.has(slug));
+export async function readPublicReleases(owners, root = repoRoot) {
+  const releases = JSON.parse(await readFile(join(root, "release-packages.json"), "utf8"));
+  return releases.filter(({ slug }) => owners.releases.has(slug));
 }
 
 export async function readSharedPackageDirectories(root = repoRoot) {
@@ -208,22 +209,30 @@ function releaseLabel({ url, version, tag, prerelease, noLatest, placeholder }) 
   return version === null ? "Not published" : `[${version}](${url})`;
 }
 
+export function requirePackageRegistration(name, registry, { releases, publicPython }) {
+  if (registry === "npm") {
+    const release = releases.find((entry) => entry.name === name);
+    if (!release) throw new Error(`Unknown workspace package ${name}`);
+    return release;
+  }
+  if (registry !== "pypi" || !publicPython.has(pythonKey(name))) {
+    throw new Error(`Unknown package ${name} on ${registry}`);
+  }
+}
+
 function packageRenderer({ releases, publicPython, readManifest, fetchRegistry }) {
   const lookups = new Map();
   return function facts(name, registry) {
     const key = packageKey(name, registry);
     if (!lookups.has(key)) lookups.set(key, (async () => {
+      const release = requirePackageRegistration(name, registry, { releases, publicPython });
       let exports = [];
       if (registry === "npm") {
-        const release = releases.find((entry) => entry.name === name);
-        if (!release) throw new Error(`Unknown workspace package ${name}`);
         const manifest = await readManifest(release.path);
         if (manifest.name !== name) throw new Error(`Package manifest does not match ${name}`);
         exports = Object.entries(exportEntries(manifest.exports ?? manifest.main))
           .filter(([, target]) => literalTargets(target).length > 0)
           .map(([entry]) => entry === "." ? name : `${name}/${entry.slice(2)}`);
-      } else if (registry !== "pypi" || !publicPython.has(pythonKey(name))) {
-        throw new Error(`Unknown package ${name} on ${registry}`);
       }
       return { exports, release: await registryRelease(registry, name, fetchRegistry) };
     })());
@@ -250,6 +259,7 @@ export function readPackagePage(path, text) {
   if (typeof name !== "string" || !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(name)) {
     throw new Error(`Invalid package name in ${path}`);
   }
+  if (registry !== "npm" && registry !== "pypi") throw new Error(`Invalid package registry in ${path}`);
   if (!page.content.includes("<!-- package-facts -->")) throw new Error(`Missing package facts marker in ${path}`);
   return { name, registry, frontmatter, body: page.content };
 }

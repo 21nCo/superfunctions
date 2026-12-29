@@ -13,9 +13,11 @@ import {
   readOptionalText,
   readPackagePage,
   readPublicOwners,
+  readPublicReleases,
   readSharedPackageDirectories,
   readSharedPythonName,
   readStatuses,
+  requirePackageRegistration,
 } from "./content.mjs";
 
 // Discover manifests even before their packages have entries in the public release list.
@@ -45,28 +47,37 @@ export async function checkPackageCoverage(root = repoRoot, products = docsProdu
     readSharedManifests(root),
   ]);
 
+  const registrations = { releases: await readPublicReleases(owners, root), publicPython: owners.python };
   const documented = new Set();
-  for (const [path, text] of Object.entries(content)) {
+  const invalidPages = [];
+  for (const path of Object.keys(content).sort()) {
     if (!/^packages\/.*\.mdx?$/.test(path)) continue;
-    const page = readPackagePage(path, text);
-    if (page) documented.add(packageKey(page.name, page.registry));
+    try {
+      const page = readPackagePage(path, content[path]);
+      if (!page) continue;
+      requirePackageRegistration(page.name, page.registry, registrations);
+      documented.add(packageKey(page.name, page.registry));
+    } catch (error) {
+      invalidPages.push({ path, message: error.message });
+    }
   }
   const missingPackages = packages.filter(({ name, registry }) => !documented.has(packageKey(name, registry)));
 
   const sites = publicFunctionSites(products, owners.paths);
   const functions = hasFunctionDirectory(content) ? buildFunctionIndex(readStatuses(readme), sites) : [];
   const missingFunctions = missingFunctionRows(new Set(functions.map(({ slug }) => slug)), sites).sort();
-  const ok = missingPackages.length === 0 && missingFunctions.length === 0;
-  return { ok, missingPackages, missingFunctions };
+  const ok = missingPackages.length === 0 && missingFunctions.length === 0 && invalidPages.length === 0;
+  return { ok, missingPackages, missingFunctions, invalidPages };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values: { report } } = parseArgs({ options: { report: { type: "boolean" } } });
-  const { ok, missingPackages, missingFunctions } = await checkPackageCoverage();
+  const { ok, missingPackages, missingFunctions, invalidPages } = await checkPackageCoverage();
   const gaps = [
+    ...invalidPages.map(({ path, message }) => `Invalid package page: ${path}: ${message}`),
     ...missingPackages.map(({ path, name, registry }) => `Missing package page: ${path} (${name}, ${registry})`),
     ...missingFunctions.map((slug) => `Missing function directory entry: ${slug}`),
   ];
   console.log(ok ? "Package pages and function directory are complete." : gaps.join("\n"));
-  if (!ok && !report) process.exitCode = 1;
+  if (invalidPages.length || (!ok && !report)) process.exitCode = 1;
 }
