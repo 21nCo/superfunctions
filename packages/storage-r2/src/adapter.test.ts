@@ -31,12 +31,14 @@ const BASE: R2StorageConfig = {
   secretAccessKey: 'test-secret-key',
 };
 
+type R2BindingMultipartComplete = Awaited<ReturnType<R2BucketBinding['createMultipartUpload']>>['complete'];
+
 function recordingBinding() {
   const uploaded = new Date('2025-01-01T12:00:00Z');
   const object = { size: 2, httpEtag: '"test-etag"', uploaded, httpMetadata: { contentType: 'text/plain' } };
   const multipart = {
     uploadPart: vi.fn(async (partNumber: number) => ({ partNumber, etag: 'test-part-etag' })),
-    complete: vi.fn(async (): Promise<typeof object | void> => object),
+    complete: vi.fn<R2BindingMultipartComplete>(async () => object),
     abort: vi.fn(async () => {}),
   };
   const binding = {
@@ -274,15 +276,24 @@ describe('@superfunctions/storage-r2', () => {
       expect(binding.delete).not.toHaveBeenCalled();
     });
 
-    it('returns the verified upload length if legacy multipart completion has no metadata', async () => {
+    it.each([
+      ['no object', undefined, {}],
+      ['undefined size', { size: undefined }, {}],
+      ['unusable metadata', { size: NaN, httpEtag: 5, uploaded: new Date(NaN), checksums: { sha256: 'invalid' } }, {}],
+      ['other valid metadata', {
+        httpEtag: '"test-etag"',
+        uploaded: new Date('2025-01-01T12:00:00Z'),
+        checksums: { sha256: new ArrayBuffer(32) },
+      }, { etag: '"test-etag"', lastModifiedAt: '2025-01-01T12:00:00.000Z', sha256: '00'.repeat(32) }],
+    ])('returns verified upload details from a legacy multipart completion with %s', async (_label, completion, metadata) => {
       const { binding, multipart } = recordingBinding();
-      multipart.complete.mockResolvedValueOnce(undefined);
+      multipart.complete.mockResolvedValueOnce(completion);
       const storage = createR2StorageAdapter({ binding });
       const bytes = 5 * 1024 * 1024 + 1;
       const body = new Response(new Uint8Array(bytes)).body!;
 
       await expect(storage.putObject!({ key: 'test-object', body, bytes, contentType: 'text/plain' }))
-        .resolves.toEqual({ key: 'test-object', size: bytes, contentType: 'text/plain' });
+        .resolves.toEqual({ key: 'test-object', size: bytes, contentType: 'text/plain', ...metadata });
       expect(multipart.complete).toHaveBeenCalledOnce();
       expect(binding.head).not.toHaveBeenCalled();
     });

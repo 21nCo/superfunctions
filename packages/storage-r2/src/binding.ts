@@ -190,9 +190,20 @@ export async function putBindingObject(
       await write?.catch(() => {});
       throw error;
     }
-    return stored && typeof stored === 'object' && 'size' in stored
-      ? bindingStat(key, stored as R2BindingObject)
-      : { key, size: input.bytes, contentType };
+    // Legacy multipart completion may succeed without an R2 object. The
+    // stream has already verified the byte count and metadata is optional.
+    const object = stored && typeof stored === 'object' ? stored as Partial<R2BindingObject> : undefined;
+    const { size, httpEtag, uploaded, checksums, httpMetadata } = object ?? {};
+    const storedSha256 = checksums?.sha256;
+    const storedContentType = httpMetadata?.contentType;
+    return {
+      key,
+      size: typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 ? size : input.bytes,
+      contentType: typeof storedContentType === 'string' ? storedContentType : contentType,
+      etag: typeof httpEtag === 'string' ? httpEtag : undefined,
+      lastModifiedAt: uploaded instanceof Date && Number.isFinite(uploaded.getTime()) ? uploaded.toISOString() : undefined,
+      ...(storedSha256 instanceof ArrayBuffer && storedSha256.byteLength === 32 && { sha256: toHex(storedSha256) }),
+    };
   }
   if (sha256 !== undefined && (typeof sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(sha256))) {
     throw createStorageError('Expected a hex SHA-256 digest', 'STORAGE_CHECKSUM_INVALID');
