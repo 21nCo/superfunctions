@@ -1,0 +1,117 @@
+import { applyTransportOps, snapshotGraph, type PendingArrayShrinks } from "../src/runner/response-transport.js";
+
+it.each([
+  ["without an append", [], [1, 2]],
+  ["with one appended entry", [5], [1, 2, 5]],
+  ["with multiple appended entries", [5, 6], [1, 2, 5, 6]],
+])("replays a shortening %s", (_name, appended, expected) => {
+  const worker = [1, 2, 3, 4];
+  const live = [...worker];
+  const collect = snapshotGraph([worker]);
+  worker.length = 2;
+  live.push(...appended);
+
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(0);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(live).toStrictEqual(expected);
+});
+
+it("preserves a hole and an own accessor in the appended suffix without invoking the accessor", () => {
+  const worker = [1, 2, 3, 4];
+  const live = [...worker];
+  const collect = snapshotGraph([worker]);
+  const get = vi.fn(() => 6);
+  Object.defineProperty(live, 5, { get, configurable: true });
+  const original = Object.getOwnPropertyDescriptor(live, 5);
+  worker.length = 2;
+
+  expect(applyTransportOps([live], collect().edits)).toBe(0);
+  expect(live).toHaveLength(4);
+  expect(Object.hasOwn(live, 2)).toBe(false);
+  expect(Object.getOwnPropertyDescriptor(live, 3)).toEqual(original);
+  expect(get).not.toHaveBeenCalled();
+});
+
+it.each(["property", "index"] as const)("skips a %s made hidden or replaced with an accessor", (kind) => {
+  const make = () => kind === "index" ? ["hidden", "accessor", "same"] : { a: "hidden", b: "accessor", c: "same" };
+  const [hidden, accessor, same] = kind === "index" ? ["0", "1", "2"] : ["a", "b", "c"];
+  const worker = make();
+  const live = make();
+  const collect = snapshotGraph([worker]);
+  const get = vi.fn(() => "getter value");
+  Object.defineProperty(worker, hidden, { enumerable: false, value: "changed" });
+  Object.defineProperty(worker, same, { enumerable: false });
+  Object.defineProperty(worker, accessor, { get });
+
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(3);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(Object.getOwnPropertyDescriptors(live)).toEqual(Object.getOwnPropertyDescriptors(make()));
+  expect(get).not.toHaveBeenCalled();
+});
+
+it("replays growth, a property deletion, and edits to distinct indices", () => {
+  const live = [1, 2];
+  const first = [1, 2];
+  const second = [1, 2];
+  const workerProps = { drop: true } as { drop?: boolean };
+  const liveProps = { ...workerProps, keep: true };
+  const collectFirst = snapshotGraph([first, workerProps]);
+  const collectSecond = snapshotGraph([second]);
+  first[0] = 10;
+  first[4] = 5;
+  delete workerProps.drop;
+  second[1] = 20;
+
+  expect(applyTransportOps([live, liveProps], collectFirst().edits)).toBe(0);
+  expect(applyTransportOps([live], collectSecond().edits)).toBe(0);
+  expect(live).toStrictEqual([10, 20, , , 5]);
+  expect(liveProps).toEqual({ keep: true });
+});
+
+it.each([
+  ["sealed", (array: number[]) => Object.seal(array)],
+  ["fixed length", (array: number[]) => Object.defineProperty(array, "length", { writable: false })],
+])("keeps all index values when a %s array refuses shortening across frames", (_name, lock) => {
+  const worker = [1, 2, 3, 4];
+  const live = lock([...worker]);
+  const liveProps = { changed: false };
+  const workerProps = { ...liveProps };
+  const collect = snapshotGraph([worker, workerProps]);
+  worker.shift();
+  workerProps.changed = true;
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(0);
+  expect(edits.length).toBeGreaterThan(2);
+
+  const objects = [live, liveProps];
+  const shrinks: PendingArrayShrinks = new Map();
+  const refused = vi.fn();
+  let count = 0;
+  // A frame boundary can appear between any two operations.
+  for (const op of edits) count += applyTransportOps(objects, structuredClone([op]), [], refused, shrinks);
+  expect(shrinks.size).toBe(0);
+  expect(count).toBe(1);
+  expect(refused).toHaveBeenCalledExactlyOnceWith(live, expect.any(Array));
+  expect(live).toStrictEqual([1, 2, 3, 4]);
+  expect(liveProps.changed).toBe(true);
+});
+
+it("applies the moved indices and preserves appends when the shortened array accepts the edits", () => {
+  const worker = [1, 2, 3, 4];
+  const live = [...worker];
+  const collect = snapshotGraph([worker]);
+  worker.shift();
+  delete worker[1];
+
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(0);
+  const objects = [live];
+  const shrinks: PendingArrayShrinks = new Map();
+  expect(applyTransportOps(objects, edits.slice(0, 1), [], undefined, shrinks)).toBe(0);
+  expect(live).toStrictEqual([1, 2, 3, 4]);
+  live.push(5);
+  expect(applyTransportOps(objects, edits.slice(1), [], undefined, shrinks)).toBe(0);
+  expect(live).toStrictEqual([2, , 4, 5]);
+});

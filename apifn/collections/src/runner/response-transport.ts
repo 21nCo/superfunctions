@@ -61,6 +61,8 @@ type NodeKind = keyof typeof createNode;
 /** A primitive, a reference to the object numbered `r`, or one to the long text numbered `s`. */
 export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
 type PropKey = string | number;
+type ShrinkIndexOp = ["P", number, number, TransportValue] | ["D", number, number];
+export type PendingArrayShrinks = Map<number, ShrinkIndexOp[]>;
 
 /** One step that builds or changes the object numbered by its second item, or the text for `t`. */
 export type TransportOp =
@@ -73,6 +75,9 @@ export type TransportOp =
   | ["x", number, PropKey]
   /** Sets an array's length, or only grows it to at least that length. */
   | ["l" | "g", number, number]
+  /** Stages indexed changes for a shortening, then removes the range [new length, original length). */
+  | ShrinkIndexOp
+  | ["S", number, number, number]
   /** Sets a URL's address or a date's time. */
   | ["u", number, TransportValue]
   | ["d", number, number]
@@ -90,7 +95,7 @@ export type TransportOp =
  * (t)ext, a (k)ey, a (l)ength, a (n)umber or a (v)alue.
  */
 const OP_PARTS = new Map<unknown, string>(Object.entries({
-  n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", u: "iv", d: "in",
+  n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", P: "iiv", D: "ii", S: "ill", u: "iv", d: "in",
   M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
 }));
 
@@ -714,6 +719,56 @@ function setLength(target: unknown[], length: unknown, fixedEnds: FixedEnds): bo
   return canShrink(target, length, fixedEnds) && Reflect.set(target, "length", length);
 }
 
+/** Plans the entire shortening before touching the live array. Own descriptors preserve holes and avoid getters. */
+function shrinkArray(
+  target: unknown[], to: number, from: number, edits: ShrinkIndexOp[],
+  resolve: (value: TransportValue) => unknown, fixedEnds: FixedEnds,
+): boolean {
+  if (to >= from) throw notValid();
+  const removed = from - to;
+  const liveLength = target.length;
+  let length = liveLength > from ? liveLength - removed : Math.min(liveLength, to);
+  const extensible = Object.isExtensible(target);
+  const changes = new Map<number, PropertyDescriptor | undefined>();
+  let allowed = canShrink(target, to, fixedEnds);
+  for (const edit of edits) {
+    const index = edit[2];
+    if (index >= to) throw notValid();
+    const current = readOwn(target, index);
+    if (edit[0] === "P") {
+      const value = resolve(edit[3]);
+      if (current ? current.writable !== true : !extensible) allowed = false;
+      changes.set(index, current ? { value } : { value, enumerable: true, writable: true, configurable: true });
+      length = Math.max(length, index + 1);
+    } else {
+      if (current?.configurable === false) allowed = false;
+      changes.set(index, undefined);
+    }
+  }
+  if (!allowed || (length !== liveLength && readOwn(target, "length")?.writable === false)) return false;
+
+  if (liveLength > from) {
+    const names = Object.getOwnPropertyNames(target);
+    const items = countItems(names);
+    for (let i = 0; i < items; i++) {
+      const index = Number(names[i]);
+      if (index >= from) {
+        const destination = index - removed;
+        if (!extensible && !readOwn(target, destination)) return false;
+        changes.set(destination, readOwn(target, index));
+      }
+      // An old entry whose replacement is a hole must disappear even below the final length.
+      if (index >= to && index < length && !readOwn(target, index + removed)) changes.set(index, undefined);
+    }
+  }
+  for (const [index, descriptor] of changes) {
+    if (descriptor) Reflect.defineProperty(target, index, descriptor);
+    else Reflect.deleteProperty(target, index);
+  }
+  if (length !== liveLength) Reflect.set(target, "length", length);
+  return true;
+}
+
 /** Defines a new property, or assigns an existing writable data property so its attributes stay. */
 function defineValue(target: object, key: PropKey, value: unknown, fixedEnds: FixedEnds): boolean {
   if (key === "length" && Array.isArray(target)) return setLength(target, value, fixedEnds);
@@ -765,13 +820,15 @@ function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: Tran
 }
 
 /**
- * Builds or updates `objects` in place. `objects` and `texts` carry over from one message to the next.
+ * Builds or updates `objects` in place. Pass the same `objects`, `texts` and `shrinks` across edit frames.
+ * A shortening and its indexed edits apply together at the closing operation.
  * An operation that a read-only target refuses is counted and passed to `onRefused`, and the rest still
  * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
  * target, refers to something that never arrived, creates an object twice or adds to a text already used, throws.
  */
 export function applyTransportOps(
   objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
+  shrinks: PendingArrayShrinks = new Map(),
 ): number {
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
   const fixedEnds: FixedEnds = new Map();
@@ -792,7 +849,18 @@ export function applyTransportOps(
     }
     const target = readSlot(objects, op[1]);
     let applied = true;
-    if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
+    if (op[0] === "P" || op[0] === "D") {
+      if (!Array.isArray(target)) throw notValid();
+      const pending = shrinks.get(op[1]);
+      if (pending) pending.push(op);
+      else shrinks.set(op[1], [op]);
+      continue;
+    }
+    if (op[0] === "S" && Array.isArray(target)) {
+      const edits = shrinks.get(op[1]) ?? [];
+      shrinks.delete(op[1]);
+      applied = shrinkArray(target, op[2], op[3], edits, resolve, fixedEnds);
+    } else if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
     else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
     else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
       if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2], fixedEnds);
@@ -818,6 +886,7 @@ const { forEach: eachSetMember, add: addSetMember } = Set.prototype;
 interface Snapshot {
   props?: Map<PropKey, unknown>;
   length?: number;
+  hiddenItems?: Set<number>;
   entries?: Map<unknown, unknown>;
   members?: Set<unknown>;
   scalar?: ["url", string | typeof UNREADABLE] | ["date", number];
@@ -853,14 +922,16 @@ function snapshot(node: object, kind: NodeKind | "empty" | undefined, scan: Mete
   scan.spend(4 * (length === undefined ? keys.length : keys.length - 1));
   const firstNamed = length === undefined ? 0 : countItems(keys);
   const props = new Map<PropKey, unknown>();
+  let hiddenItems: Set<number> | undefined;
   for (let index = 0; index < keys.length; index++) {
     const key = index < firstNamed ? Number(keys[index]) : keys[index];
     const property = readOwn(node, key);
     if (property && (index < firstNamed || property.enumerable)) {
+      if (typeof key === "number" && !property.enumerable) (hiddenItems ??= new Set()).add(key);
       props.set(key, "value" in property ? property.value : UNREADABLE);
     }
   }
-  return { props, length };
+  return { props, length, hiddenItems };
 }
 
 type SnapshotCollection = Map<unknown, unknown> | Set<unknown>;
@@ -887,29 +958,38 @@ function appended(now: SnapshotCollection, before: SnapshotCollection): unknown[
 type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp | undefined) => void;
 
 const isIndexedArrayEdit = (op: TransportOp) =>
-  op[0] === "l" || op[0] === "g" || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
+  op[0] === "S" || op[0] === "P" || op[0] === "D" || op[0] === "g"
+  || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
 
 /** Compares snapshots so that unchanged entries keep their live values and order. */
 function collectChanges(id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit): void {
   if (before.props && now.props) {
     const base = before.props;
     const next = now.props;
+    const oldLength = before.length;
+    const length = now.length;
+    const shrinking = oldLength !== undefined && length !== undefined && length < oldLength;
     eachMapEntry.call(next, (value, key: PropKey) => {
-      if (!base.has(key) || !Object.is(base.get(key), value)) {
-        emit((encode) => fitsPropertyName(key) ? ["p", id, key, encode(value)] : undefined);
+      const newlyHidden = typeof key === "number" && now.hiddenItems?.has(key)
+        && base.has(key) && !before.hiddenItems?.has(key);
+      if (newlyHidden || !base.has(key) || !Object.is(base.get(key), value)) {
+        emit((encode) => {
+          if (!fitsPropertyName(key)) return undefined;
+          const part = encode(newlyHidden ? UNREADABLE : value);
+          return shrinking && typeof key === "number" ? ["P", id, key, part] : ["p", id, key, part];
+        });
       }
     });
     eachMapEntry.call(base, (_, key: PropKey) => {
       if (next.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) return;
       emit((encode) => {
         if (!fitsPropertyName(key)) return undefined;
-        return readOwn(node, key) ? ["p", id, key, encode(UNREADABLE)] : ["x", id, key];
+        if (readOwn(node, key)) return ["p", id, key, encode(UNREADABLE)];
+        return shrinking && typeof key === "number" ? ["D", id, key] : ["x", id, key];
       });
     });
-    const oldLength = before.length;
-    const length = now.length;
     if (oldLength !== undefined && length !== undefined && oldLength !== length) {
-      emit(() => [length < oldLength ? "l" : "g", id, length]);
+      emit(() => shrinking ? ["S", id, length, oldLength] : ["g", id, length]);
     }
   } else if (before.entries && now.entries) {
     const base = before.entries;
