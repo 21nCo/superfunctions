@@ -25,7 +25,7 @@ import '@uifn/components/styles/input.css';
 import '@uifn/components/styles/badge.css';
 ```
 
-Choose one approach. The split files can appear in any order. Keep them together where you would load the complete stylesheet, especially when other CSS uses the same layers.
+Choose one approach. Load `base.css` first, then load the component stylesheets in any order. Keep them together where you would load the complete stylesheet, especially when other CSS uses the same layers.
 
 The four imports above total about 36 kB (4.5 kB gzipped). Adding `textarea`, `select`, `checkbox`, `dialog`, `menu`, `tooltip`, `switch`, `segment-group` and `file-upload` brings that to about 104 kB. That’s 51% of the complete stylesheet before compression and 38% after gzip at level 9 on the concatenated files.
 
