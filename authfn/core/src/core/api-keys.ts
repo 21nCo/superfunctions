@@ -1304,6 +1304,8 @@ async function checkApiKeyInRootScope(
   const warm = known && wasJustUsed(known.lastUsedAt, options?.now?.() ?? new Date())
     ? await checkKnownApiKey(config, secretHash, known, options, covers, within).catch(() => null)
     : null;
+  // A gateway's clock throws once its time is over: no full check then.
+  if (known && !warm) clock();
   // Outside that catch: a failed admission must not lead to a second one.
   const answer = warm && await admit?.(warm.record, clock);
   const checked = !warm ? await check()
@@ -1327,6 +1329,13 @@ async function askApiKeyPolicy(
   record: AuthFnApiKeyRecord,
   clock: () => Date
 ): Promise<RefusedApiKeyCheck | null> {
+  const readRefusedStatus = (): RefusedApiKeyCheck | null => {
+    const status = readApiKeyStatus(record, clock());
+    return status === 'active' ? null : { code: status, record };
+  };
+  // Reading the owner can take a while.
+  const refused = readRefusedStatus();
+  if (refused) return refused;
   const mayGoOn = await askInTime(async () => {
     const key = describeVerifiedKey(record);
     const { allowed, category }: { allowed: unknown; category?: unknown } = await policy({
@@ -1338,9 +1347,7 @@ async function askApiKeyPolicy(
     if (!allowed && typeof category === 'string' && category.endsWith('_unavailable')) throw new Error('The policy could not decide');
     return allowed;
   }, 'The API key policy could not be checked');
-  const status = readApiKeyStatus(record, clock());
-  if (status !== 'active') return { code: status, record };
-  return mayGoOn ? null : { code: 'policy_denied', record };
+  return readRefusedStatus() ?? (mayGoOn ? null : { code: 'policy_denied', record });
 }
 
 /**
