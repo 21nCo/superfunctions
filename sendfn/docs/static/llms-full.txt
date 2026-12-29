@@ -490,7 +490,7 @@ choose (AWS SES, Resend, Meta WhatsApp, APNS and FCM). It records each send and 
 events in your database, keeps an email suppression list, and can expose an HTTP API. SMS has
 only a console adapter for development.
 
-**Status:** stable (`sendfn` 0.1.0). It is pre-1.0, so the API can change between versions.
+**Status:** stable (`sendfn` 0.1.1). It is pre-1.0, so the API can change between versions.
 The Python package (`sendfn` 0.0.1 on PyPI) is alpha: it is older than the TypeScript one and has
 fewer features; see [Python SDK](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/python.md).
 
@@ -777,7 +777,7 @@ list and events.
 
 
 - [TypeScript](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md): configuration, channel calls, the HTTP router, SES
-  webhooks and the database models, for `sendfn` 0.1.0.
+  webhooks and the database models, for `sendfn` 0.1.1.
 - [Python](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md): installation extras, configuration, templates, the
   suppression list and events, for `sendfn` 0.0.1 on PyPI.
 
@@ -1002,10 +1002,10 @@ MIT License - see LICENSE file for details.
 <!-- page:docs:reference/typescript.md path:/docs/reference/typescript -->
 # TypeScript SDK reference
 
-> Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.1.0.
+> Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.1.1.
 
 
-Reference for `sendfn` 0.1.0, the TypeScript SDK. It sends email, WhatsApp and push through
+Reference for `sendfn` 0.1.1, the TypeScript SDK. It sends email, WhatsApp and push through
 providers you configure, stores records through a `@superfunctions/db` adapter, and can expose
 an HTTP router. SMS has only a console adapter for development.
 

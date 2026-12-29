@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- The optional `@superfunctions/db` peer also accepts `^0.6.0`. The supported ranges are `^0.3.4`, `^0.4.3`, `^0.5.0` and `^0.6.0`.
+
 ## 0.1.0
 
 ### Upgrade from 0.0.8
