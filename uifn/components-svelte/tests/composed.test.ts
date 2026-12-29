@@ -318,16 +318,26 @@ describe('composed Tabs', () => {
 });
 
 describe('composed Tooltip', () => {
-  it('describes the trigger in its own root after portalling', async () => {
+  it.each([false, true])('describes the trigger in its own root after portalling (custom: %s)', async (custom) => {
     const host = document.body.appendChild(document.createElement('div'));
     const container = host.attachShadow({ mode: 'open' });
-    const { unmount } = render(TooltipHarness, { open: true, container });
+    const description = 'test-copy-target test-copy-format';
+    const props = { custom, description, container };
+    const { unmount, rerender } = render(TooltipHarness, { ...props, open: true });
     try {
       await settle();
       const trigger = screen.getByRole('button', { name: 'Copy link' });
-      const id = trigger.getAttribute('aria-describedby') ?? '';
-      expect(container.querySelector('[role="tooltip"]')?.id).toBe(id);
-      expect(document.getElementById(id)?.textContent).toBe('Copy project link');
+      expect(trigger.hasAttribute('data-testid')).toBe(custom);
+      const id = container.querySelector('[role="tooltip"]')!.id;
+      expect(trigger.getAttribute('aria-describedby')).toBe(`${description} ${id}`);
+      expect(screen.getByRole('button', { description: 'Project link Plain text Copy project link' })).toBe(trigger);
+      await rerender({ ...props, open: true, text: 'Copy team link' });
+      await settle();
+      expect(screen.getByRole('button', { description: 'Project link Plain text Copy team link' })).toBe(trigger);
+      await rerender({ ...props, open: false });
+      await settle();
+      expect(trigger.getAttribute('aria-describedby')).toBe(description);
+      expect(document.getElementById(id)).toBeNull();
     } finally {
       unmount();
       host.remove();

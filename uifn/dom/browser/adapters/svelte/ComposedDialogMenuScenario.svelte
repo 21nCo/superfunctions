@@ -11,16 +11,24 @@
   let selections = $state<string[]>([]);
   let placement = $state<ComposedMenuProps['placement']>('bottom-start');
   let dir = $state('ltr');
+  let crossRoot = $state(false);
+  let shadowHost: HTMLDivElement;
+  let shadow = $state<ShadowRoot>();
 
   onMount(() => {
     const sheet = document.createElement('style');
     sheet.textContent = styles;
     document.head.append(sheet);
+    const target = shadowHost.attachShadow({ mode: 'open' });
+    target.append(sheet.cloneNode(true));
+    shadow = target;
     return () => sheet.remove();
   });
 </script>
 
 <div id="popups"></div>
+<div id="shadow-popups" bind:this={shadowHost}></div>
+<label><input type="checkbox" bind:checked={crossRoot} />Use a shadow root for the menu</label>
 <select aria-label="Placement" bind:value={placement}>
   {#each ['bottom-start', 'bottom-end', 'top-start', 'top-end'] as option}
     <option>{option}</option>
@@ -36,10 +44,20 @@
   {/snippet}
 </Dialog>
 <div id="stage" style="position: fixed; inset-inline-start: 45%; inset-block-start: 50%">
-  <Menu {items} {placement} {dir} container="#popups" onSelect={(value) => selections.push(value)}>
+  <Menu {items} {placement} {dir} container={crossRoot ? shadow : '#popups'} onSelect={(value) => selections.push(value)}>
     {#snippet triggerControl(props)}
-      <button type="button" {...props}>Actions</button>
+      <button type="button" {...props}>
+        <span class="wide-label">Actions</span><span class="narrow-label">Menu</span>
+      </button>
     {/snippet}
   </Menu>
 </div>
 <output data-scenario-value>{selections.join(', ')}</output>
+
+<style>
+  .narrow-label { display: none; }
+  @media (max-width: 700px) {
+    .wide-label { display: none; }
+    .narrow-label { display: inline; }
+  }
+</style>

@@ -112,7 +112,12 @@
     // Portals move the existing nodes after render. Observe their departure and changes to the trigger text.
     const observer = new MutationObserver(syncLabel);
     syncLabel();
-    return () => observer.disconnect();
+    const view = origin.ownerDocument.defaultView;
+    view?.addEventListener('resize', syncLabel);
+    return () => {
+      observer.disconnect();
+      view?.removeEventListener('resize', syncLabel);
+    };
   });
 
   // The menu reports each click, Enter or Space that activates an enabled item once.

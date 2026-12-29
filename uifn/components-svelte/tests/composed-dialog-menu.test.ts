@@ -2,9 +2,11 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { acquireUIFnDomPlatformForAdapter } from '@uifn/dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serverContainer, useSsrHarness } from '../../svelte/tests/ssr-support';
 import { settle } from '../../svelte/tests/typing-support';
+import DialogHarness from './fixtures/DialogHarness.svelte';
 import Harness from './fixtures/DialogMenuHarness.svelte';
 
 afterEach(() => cleanup());
@@ -12,6 +14,39 @@ afterEach(() => cleanup());
 const popups = () => document.getElementById('popups')!;
 const menuButton = () => screen.getByRole('button', { name: 'Actions' });
 const item = (name: string) => screen.getByRole('menuitem', { name });
+
+it.each(['opens in the late target', 'cleans up while waiting'])('mounts a closed dialog with an unset target and %s', async (outcome) => {
+  const lease = acquireUIFnDomPlatformForAdapter({ root: document });
+  const resources = lease.platform.scope.resources();
+  let target: HTMLElement | null = null;
+  const container = vi.fn(() => target);
+  const { unmount, container: origin } = render(DialogHarness, { container });
+  const host = document.body.appendChild(document.createElement('div'));
+  try {
+    await settle();
+    expect(container).toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.querySelector('[data-uifn-portal-id]')).toBeNull();
+    if (outcome === 'opens in the late target') {
+      target = host;
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      await settle();
+      expect(host.contains(screen.getByRole('dialog', { name: 'Edit profile' }))).toBe(true);
+    }
+    unmount();
+    target = host;
+    const resolutions = container.mock.calls.length;
+    await settle();
+    expect(container).toHaveBeenCalledTimes(resolutions);
+    expect(host.childNodes).toHaveLength(0);
+    expect(origin.childNodes).toHaveLength(0);
+    expect(lease.platform.scope.resources()).toEqual(resources);
+  } finally {
+    cleanup();
+    host.remove();
+    lease.release();
+  }
+});
 
 describe('composed Dialog and Menu custom triggers', () => {
   const entry = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/dialog-menu-ssr-entry.ts');

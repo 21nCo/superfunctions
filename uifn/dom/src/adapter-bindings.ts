@@ -12,6 +12,8 @@ import { createUIFnPopupDomBinding } from './popup';
 import type { UIFnPortalEnvironment, UIFnPortalTarget } from './portal';
 import { queryUIFnSelector } from './selector';
 
+export { createUIFnDeferredPortal as createUIFnPortalForAdapter } from './portal';
+
 // The DOM wiring the headless adapters (@uifn/react, @uifn/svelte, @uifn/solid) install for a mounted primitive.
 // Each generated definition lists the installers its primitive needs, with that primitive's parts and state keys
 // as arguments, so an installer never branches on a primitive name and a one-primitive app bundles only the

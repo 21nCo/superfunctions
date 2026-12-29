@@ -842,7 +842,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       this.domCommitQueued = false;
       if (this.destroyed || epoch !== this.domRefreshEpoch) return;
       this.domBindings.forEach((binding) => {
-        // Portal and gesture handles require update arguments; controller-
+        // Gesture handles require update arguments; controller-
         // subscribed focus, overlay, and navigation bindings expose update().
         if (binding.update?.length === 0) binding.update();
       });
@@ -875,7 +875,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (this.destroyed || (this.definition.kind === 'interactive-controller' && !this.live)) return;
     const root = this.getElement(this.definition.rootPart);
     if (!root || !this.domMount) return;
-    const { acquireUIFnDomPlatform, createUIFnNativeFormResetBinding, createUIFnPortal } = this.domMount;
+    const { acquireUIFnDomPlatform, createUIFnNativeFormResetBinding, createUIFnPortalForAdapter } = this.domMount;
     const lease = acquireUIFnDomPlatform({ root: root.ownerDocument });
     const bindings: SvelteDomBinding[] = [];
     const controller = this.current;
@@ -889,13 +889,17 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       }
       for (const [key, record] of this.elements) {
         if (!key.startsWith('portal:')) continue;
-        bindings.push(createUIFnPortal(lease.platform.scope, {
+        const portal = createUIFnPortalForAdapter(lease.platform.scope, {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
           environment: this.environment,
           restoreOnDestroy: true,
-        }));
+        });
+        bindings.push({
+          update() { if (!portal.mounted) portal.update({}); },
+          destroy: portal.destroy,
+        });
       }
       const portalManagedExternally = this.getElement('portal') !== null;
       for (const install of this.definition.domBindings ?? []) {

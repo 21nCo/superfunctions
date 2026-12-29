@@ -27,6 +27,20 @@ test('custom buttons open the portaled dialog and menu from the keyboard and tak
   }
 });
 
+test('names a cross-root menu after a media query changes the trigger text', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.getByLabel('Use a shadow root for the menu').check();
+  await trigger(page).press('Enter');
+  const menu = page.locator('#shadow-popups').getByRole('menu');
+  await expect(menu).toHaveAccessibleName('Actions');
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect(menu).toHaveAccessibleName('Menu');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await trigger(page).press('Enter');
+  await expect(menu).toHaveAccessibleName('Actions');
+});
+
 for (const activation of ['click', 'Enter', 'modifier', 'middle']) {
   test(`a menu link navigates once on ${activation}`, async ({ page }) => {
     const { guide, selections } = await openMenu(page);
