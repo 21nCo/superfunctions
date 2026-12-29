@@ -51,3 +51,20 @@ test('arrow keys choose named icons, Tab returns to the choice, and reset restor
   await expect(alerts).not.toBeChecked();
   expect(await sent()).toEqual([['view', 'list']]);
 });
+
+test('a cancelled native reset leaves surrounding and external switches checked', async ({ page }) => {
+  const alerts = page.getByRole('switch', { name: 'Alerts', exact: true });
+  const external = page.getByRole('switch', { name: 'Reminders' });
+  await alerts.click();
+  await external.click();
+  await page.getByRole('checkbox', { name: 'Cancel resets' }).check();
+  const reset = page.getByRole('button', { name: 'Reset' });
+  await reset.click();
+  await expect(alerts).toBeChecked();
+  await expect(external).toBeChecked();
+  await expect(page.getByTestId('changes')).toHaveText('[true]');
+  await page.getByRole('checkbox', { name: 'Cancel resets' }).uncheck();
+  await reset.click();
+  await expect(alerts).not.toBeChecked();
+  await expect(external).not.toBeChecked();
+});

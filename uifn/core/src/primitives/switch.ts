@@ -1,5 +1,6 @@
 import { createStateChannel } from '../internal/runtime/state-channel';
 import { createUIFnError, type UIFnError } from '../errors';
+import { K } from '../aria/keys';
 import { createControlledValue } from '../internal/runtime/controlled';
 import { type ChangeMeta } from './shared';
 
@@ -146,8 +147,17 @@ export function createSwitchRuntime(props: SwitchProps): SwitchRuntime {
         inputModality: 'pointer',
       });
     },
-    handleKeyDown() {
-      // The control is a button. Its native click activates both Space and Enter.
+    handleKeyDown(key) {
+      if (key !== K.SPACE || !ensureEnabled()) return;
+      const state = store.getState();
+      const nextChecked = !state.checked;
+      emitChecked(nextChecked, {
+        source: 'user',
+        reason: 'keyboard-toggle',
+        previousValue: state.checked,
+        nextValue: nextChecked,
+        inputModality: 'keyboard',
+      });
     },
     syncChecked(checked) {
       const state = store.getState();

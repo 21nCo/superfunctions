@@ -8,11 +8,23 @@ describe('Switch button activation', () => {
     const control = controller.parts.control;
     expect(control.getProps().attributes?.type).toBe('button');
     const preventDefault = vi.fn();
-    control.getProps().on?.keydown?.({ type: 'keydown', key, preventDefault });
+    control.getProps().on?.keydown?.({ type: 'keydown', key, preventDefault, currentTarget: { tagName: 'BUTTON' } });
     // A button clicks on Enter or on release of Space unless keydown was cancelled.
     if (!preventDefault.mock.calls.length) control.getProps().on?.click?.({ type: 'click' });
     expect(onCheckedChange.mock.calls).toEqual([[true]]);
     expect(controller.getState().checked).toBe(true);
+    controller.destroy();
+  });
+
+  it('activates a focusable non-button on Space with no native click', () => {
+    const onCheckedChange = vi.fn();
+    const controller = createSwitchController({ onCheckedChange }, { scopeId: 'test-switch' });
+    const preventDefault = vi.fn();
+    controller.parts.control.getProps().on?.keydown?.({
+      type: 'keydown', key: ' ', preventDefault, currentTarget: { tagName: 'DIV' },
+    });
+    expect(onCheckedChange.mock.calls).toEqual([[true]]);
+    expect(preventDefault).toHaveBeenCalledOnce();
     controller.destroy();
   });
 

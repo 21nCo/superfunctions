@@ -65,14 +65,31 @@
     const input = field;
     if (!(input instanceof HTMLInputElement)) return;
     const root = input.getRootNode();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
     const reset = (event: Event) => {
       if (event.target !== input.form) return;
-      queueMicrotask(() => {
+      const finish = () => {
         if (field === input && !event.defaultPrevented && checked !== defaultChecked) change(defaultChecked);
+      };
+      queueMicrotask(() => {
+        if (field !== input) return;
+        if (event.eventPhase === Event.NONE) {
+          finish();
+          return;
+        }
+        // A real reset click can run microtasks between listeners.
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          finish();
+        });
+        timers.add(timer);
       });
     };
     root.addEventListener('reset', reset, true);
-    return () => root.removeEventListener('reset', reset, true);
+    return () => {
+      root.removeEventListener('reset', reset, true);
+      timers.forEach((timer) => clearTimeout(timer));
+    };
   });
 </script>
 

@@ -1,3 +1,4 @@
+import { K } from '../aria/keys';
 import { createUIFnController, type UIFnController } from '../controller';
 import {
   createUIFnEnvironment,
@@ -597,7 +598,15 @@ export function createSwitchController(
           disabled: state.disabled,
           on: {
             click: () => machine.actions.toggle(),
-            keydown: (event) => machine.actions.handleKeyDown(keyFromEvent(event?.key)),
+            keydown: (event) => {
+              const key = keyFromEvent(event?.key);
+              if (key !== K.SPACE || event?.defaultPrevented) return;
+              const target = event?.currentTarget;
+              // Buttons already turn Space into a click.
+              if (typeof target === 'object' && target && 'tagName' in target && target.tagName === 'BUTTON') return;
+              event?.preventDefault?.();
+              machine.actions.handleKeyDown(key);
+            },
           },
         };
       },

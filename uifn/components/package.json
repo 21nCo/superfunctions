@@ -19,7 +19,7 @@
     "prebuild": "npm run clean",
     "build": "tsup src/index.ts --format esm,cjs --dts --clean && node scripts/split-styles.mjs",
     "predev": "npm run clean",
-    "dev": "tsup src/index.ts --format esm,cjs --dts --clean --watch",
+    "dev": "tsup src/index.ts --format esm,cjs --dts --clean --watch --onSuccess \"node scripts/split-styles.mjs\"",
     "test": "vitest run --config vitest.config.mts",
     "lint": "tsc --noEmit -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",

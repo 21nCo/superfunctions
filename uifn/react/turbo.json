@@ -59,6 +59,7 @@
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
         "$TURBO_ROOT$/uifn/evidence/generated/phase-11/phase-11-react-compounds.json",
         "$TURBO_ROOT$/uifn/evidence/generated/phase-14/phase-14-public-vectors.json",
+        "$TURBO_ROOT$/uifn/parity/src/menu-select-cases.ts",
         "$TURBO_ROOT$/uifn/parity/src/trace.mjs",
         "$TURBO_ROOT$/uifn/parity/src/trace.d.mts",
         "$TURBO_ROOT$/uifn/catalog/src/styling-hooks.mjs",
