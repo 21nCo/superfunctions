@@ -78,28 +78,35 @@ export const EmailTransactionSchema = z.object({
 
 export type EmailTransaction = z.infer<typeof EmailTransactionSchema>;
 
-function createTextTransactionShape() {
-  return {
-    id: z.string().uuid(),
-    userId: z.string(),
-    to: z.string(),
-    message: z.string(),
-    provider: z.string(),
-    providerMessageId: z.string().nullable(),
-    status: z.enum(['pending', 'sent', 'delivered', 'failed']),
-    sentAt: z.date().nullable(),
-    metadata: z.record(z.any()).default({}),
-    createdAt: z.date(),
-    updatedAt: z.date(),
-  };
-}
-
-export const SmsTransactionSchema = z.object(createTextTransactionShape());
+export const SmsTransactionSchema = z.object({
+  id: z.string().uuid(),
+  userId: z.string(),
+  to: z.string(),
+  message: z.string(),
+  provider: z.string(),
+  providerMessageId: z.string().nullable(),
+  status: z.enum(['pending', 'sent', 'delivered', 'failed']),
+  sentAt: z.date().nullable(),
+  metadata: z.record(z.any()).default({}),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+});
 
 export type SmsTransaction = z.infer<typeof SmsTransactionSchema>;
 
-export const WhatsAppTransactionSchema =
-  z.object(createTextTransactionShape()) satisfies z.ZodType<EdgeWhatsAppTransaction, z.ZodTypeDef, unknown>;
+export const WhatsAppTransactionSchema = z.object({
+  id: z.string().uuid(),
+  userId: z.string(),
+  to: z.string(),
+  message: z.string(),
+  provider: z.string(),
+  providerMessageId: z.string().nullable(),
+  status: z.enum(['pending', 'sent', 'delivered', 'failed']),
+  sentAt: z.date().nullable(),
+  metadata: z.record(z.any()).default({}),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+}) satisfies z.ZodType<EdgeWhatsAppTransaction, z.ZodTypeDef, unknown>;
 
 export type WhatsAppTransaction = z.infer<typeof WhatsAppTransactionSchema>;
 
