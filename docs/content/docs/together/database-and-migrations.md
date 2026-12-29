@@ -1,0 +1,50 @@
+---
+title: Database and migrations
+description: Trace a request to the database and plan schema changes for the functions your app uses.
+---
+
+A function defines the tables its features need. Your application supplies a database and is responsible for bringing its schema up to date. If you enable a plugin that adds tables, include that plugin in the configuration you use to generate migrations.
+
+## From request to rows
+
+| Step | What it does |
+| --- | --- |
+| Framework adapter | Passes the incoming request to the function's router and sends back its response. |
+| Router and service | Match the route, validate input and check whether the caller can act on the resource before reading or writing it. |
+| Database adapter | Implements the data operations the function calls using the database connection, schema and dialect the application selected. |
+| Database | Stores the rows and enforces constraints such as uniqueness and foreign keys. |
+
+A shared connection can serve more than one function. Keep each function's namespace and schema mapping consistent across CLI configuration and server startup. Treat the function's tables as part of its API contract. Use the function's service API for writes that must preserve its invariants.
+
+## Find who owns the migration
+
+| Schema owner | How to change it |
+| --- | --- |
+| App declaration with a common schema, such as AuthFn | Use the configured declaration to discover the schema. Generate and apply a migration through your project's supported database tooling. |
+| Function or helper with its own migrations | Follow its migration instructions. For example, the database queue adapter has its own `migrate()` method and shipped SQL files. |
+| Your application's tables | Manage them with your application's migration tool. Keep any dependencies on function-owned tables in mind when ordering changes. |
+| Server that owns no tables | There is no function schema to migrate. Provision the services its setup guide calls for. |
+
+Here is an AuthFn declaration with no sign-in plugins. Importing the module or inspecting its schema needs no database connection. Enable the same plugins here that you intend to run so tooling sees their tables too.
+
+```ts
+import { authfn } from "authfn";
+
+export const authApp = authfn({ namespace: "authfn", plugins: [] });
+const { version, schemas } = authApp.getSchema();
+
+console.log("AuthFn schema version:", version, "tables:", schemas.length);
+```
+
+Save the sample as `src/auth.ts` for the CLI example below. The [common pattern](/docs/common-pattern) shows where the runtime database connection comes in.
+
+## Generate, review and apply
+
+1. **Configure the CLI and ORM.** Install [the Superfunctions CLI](https://github.com/21nCo/superfunctions/tree/dev/packages/cli#for-downstream-users-using-superfunctions-libraries), set the dialect to match the destination and point the Superfunctions config at your function initialization files. The CLI guide describes which inputs each command reads.
+2. **Generate the schema or migration.** For a Drizzle project using PostgreSQL, `npx superfunctions generate-schema --adapter drizzle --dialect postgres` writes ORM definitions. With a configured development database, `npx superfunctions generate-migration --dry-run` previews migration changes. Schema definitions describe the desired tables. Applying a migration changes the database.
+3. **Read and exercise the migration.** Review the SQL, schema version tracking and any data backfill. Apply it to a clean database and to a copy at the previous deployed schema version. Check that the existing and updated servers can overlap during a rolling deployment.
+4. **Apply once and verify.** Run the supported migration command as a deployment step before servers need the new schema. Give that step the privileges it needs and verify the schema version afterwards. Keep breaking changes in separate steps when old code still needs the original columns.
+
+Match the adapter to the function and its runtime. Some capabilities require SQL features or an atomic store that a basic key-value adapter cannot provide. The in-memory setup in [Getting started](/docs/getting-started) is useful for checking the request path. A durable database is needed for data that must survive a restart.
+
+Next, trace [how requests are handled](/docs/together/requests-sign-in-and-errors) or work through the [production checklist](/docs/together/going-to-production).
