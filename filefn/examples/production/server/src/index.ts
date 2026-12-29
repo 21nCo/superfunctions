@@ -214,6 +214,7 @@ async function bootstrap() {
       total_parts INTEGER NOT NULL,
       storage_key TEXT NOT NULL,
       storage_upload_id TEXT,
+      uploadtarget TEXT,
       owner_id TEXT NOT NULL,
       tenant_id TEXT,
       idempotency_key TEXT,

@@ -23,6 +23,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `totalParts` | number | |
 | `storageKey` | string | Computed from policy. |
 | `storageUploadId` | string? | Adapter-specific multipart id. |
+| `uploadtarget` | string? | The bucket where FileFn started a multipart upload. Null on legacy and proxy sessions. See [Upgrade to schema version 4](#upgrade-to-schema-version-4). |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
 | `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.9.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
@@ -60,6 +61,16 @@ Indexes:
 - `(expiresAt)` for sweepers.
 
 On the move to `publishing`, the `completionPublication` journal also records the verified `storageTarget` when known. A resumed completion uses that value even if the policy target has changed.
+
+### Upgrade to schema version 4
+
+Pause uploads and stop older servers before upgrading. Apply the version 3 changes below first if the database still needs them. Then add one nullable column to the existing upload sessions table and leave existing rows untouched. Use the host migration tool or apply the statement below for the default namespace on PostgreSQL, SQLite, D1 or MySQL.
+
+```sql
+ALTER TABLE filefn_upload_sessions ADD COLUMN uploadtarget TEXT;
+```
+
+Regenerate the host's Drizzle or Prisma bindings and record schema version 4 if the host tracks schema versions. FileFn uses the saved bucket to abort the multipart upload and check and delete its unpublished object. A legacy session with a null column uses the policy's current bucket. If FileFn cannot confirm that policy target, it keeps the session and logs a warning. Before rolling back, keep the older server away from multipart sessions whose policies moved until the current server has cleaned them up.
 
 ### Upgrade to schema version 3
 
