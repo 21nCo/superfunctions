@@ -745,7 +745,7 @@ function shrinkArray(
   const changes = new Map<number, PropertyDescriptor | undefined>();
   // A prior shortening may already have shifted the append into the range this edit would remove.
   let allowed = liveLength >= from
-    && (!revisions || lastArrayShrink.get(target) === revisions.get(target))
+    && lastArrayShrink.get(target) === revisions?.get(target)
     && canShrink(target, to, fixedEnds);
   for (const edit of edits) {
     const index = edit[2];
@@ -839,23 +839,27 @@ const isIndexedArrayEdit = (op: TransportOp) =>
   op[0] === "S" || op[0] === "P" || op[0] === "D" || op[0] === "g"
   || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
 
-const defaultPendingArrayEdits = new WeakMap<object[], PendingArrayEdits>();
+const defaultPendingArrayEdits = new WeakMap<string[][], PendingArrayEdits>();
 
 /**
  * Builds or updates `objects` in place. Pass the same `objects` and `texts` across edit frames.
- * Staged edits follow `objects` unless you pass your own `pendingArrays` across frames.
+ * Staged edits follow `texts` unless you pass your own `pendingArrays` across frames.
+ * Without either table, leaving edits staged at the end of the call throws.
  * Pass the input graph's `arrayShrinkRevisions` to refuse stale indexed edits after a shortening.
+ * Without revisions, any further shortening of the same array is refused.
  * Indexed edits apply together at the closing operation, even when they span frames.
  * An operation that a target refuses is counted and passed to `onRefused`, and the rest still
  * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
  * target, refers to something that never arrived, creates an object twice or adds to a text already used, throws.
  */
 export function applyTransportOps(
-  objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
+  objects: object[], ops: TransportOp[], texts?: string[][], onRefused?: (target: object, op: TransportOp) => void,
   pendingArrays?: PendingArrayEdits, arrayShrinkRevisions?: ArrayShrinkRevisions,
 ): number {
-  pendingArrays ??= defaultPendingArrayEdits.get(objects);
-  const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
+  const hasFrameState = texts !== undefined || pendingArrays !== undefined;
+  const textTable = texts ?? [];
+  pendingArrays ??= defaultPendingArrayEdits.get(textTable);
+  const resolve = (value: TransportValue) => resolveTransportValue(objects, value, textTable);
   const fixedEnds: FixedEnds = new Map();
   let refused = 0;
   const refuse = (target: object, op: TransportOp) => {
@@ -889,7 +893,7 @@ export function applyTransportOps(
       continue;
     }
     if (op[0] === "t") {
-      const pieces = Object.hasOwn(texts, op[1]) ? texts[op[1]] : (texts[op[1]] = []);
+      const pieces = Object.hasOwn(textTable, op[1]) ? textTable[op[1]] : (textTable[op[1]] = []);
       if (Object.isFrozen(pieces)) throw notValid();
       pieces.push(op[2]);
       continue;
@@ -899,7 +903,7 @@ export function applyTransportOps(
       if (!Array.isArray(target)) throw notValid();
       if (!pendingArrays) {
         pendingArrays = new Map();
-        defaultPendingArrayEdits.set(objects, pendingArrays);
+        if (hasFrameState) defaultPendingArrayEdits.set(textTable, pendingArrays);
       }
       const pending = pendingArrays.get(op[1]);
       if (pending) pending.push(op);
@@ -921,6 +925,7 @@ export function applyTransportOps(
     }
     apply(target, op);
   }
+  if (!hasFrameState && pendingArrays?.size) throw new TypeError("Incomplete array changes in script edits");
   return refused;
 }
 

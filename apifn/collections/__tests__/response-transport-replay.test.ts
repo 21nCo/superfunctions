@@ -17,15 +17,15 @@ it.each([
   expect(live).toStrictEqual(expected);
 });
 
-it("replays successive fresh shortenings without a revision map", () => {
+it("refuses a second shortening without a revision map even after a fresh snapshot", () => {
   const live = [1, 2, 3, 4];
-  for (const expected of [[1, 2, 3], [1, 2]]) {
+  for (const refused of [0, 1]) {
     const worker = [...live];
     const collect = snapshotGraph([worker]);
     worker.pop();
 
-    expect(applyTransportOps([live], collect().edits)).toBe(0);
-    expect(live).toStrictEqual(expected);
+    expect(applyTransportOps([live], collect().edits)).toBe(refused);
+    expect(live).toStrictEqual([1, 2, 3]);
   }
 });
 
@@ -179,6 +179,25 @@ it.each(["grow", "reorder", "shorten"] as const)("replays a framed %s without an
   const texts: string[][] = [];
   for (const frame of frames) expect(applyTransportOps(objects, frame, texts)).toBe(0);
   expect(live).toStrictEqual(worker);
+});
+
+it("keeps staged edits separate for streams that share an object table", () => {
+  const live = [1, 2, 3];
+  const objects = [live];
+  const firstTexts: string[][] = [];
+  const secondTexts: string[][] = [];
+  expect(applyTransportOps(objects, [["P", 0, 0, 10]], firstTexts)).toBe(0);
+  expect(applyTransportOps(objects, [["p", 0, 1, 20]], secondTexts)).toBe(0);
+  expect(live).toStrictEqual([1, 20, 3]);
+
+  expect(applyTransportOps(objects, [["p", 0, 2, 30]], firstTexts)).toBe(0);
+  expect(live).toStrictEqual([10, 20, 30]);
+});
+
+it("throws if a call without a texts table or pending map leaves edits staged", () => {
+  const live = [1, 2];
+  expect(() => applyTransportOps([live], [["P", 0, 0, 10]])).toThrow("Incomplete array changes in script edits");
+  expect(live).toStrictEqual([1, 2]);
 });
 
 it.each(["write", "delete", "resize"] as const)("refuses a stale indexed %s after shortening relocates an append", async (edit) => {
