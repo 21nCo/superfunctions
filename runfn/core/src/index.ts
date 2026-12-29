@@ -62,6 +62,7 @@ interface LocalMachine {
   phase: MachineState | "unknown";
   transition?: { kind: "extend" | "pause" | "resume"; pending: Promise<unknown> };
   revision: number;
+  lastAttach?: number;
   forwards: Set<PortForward>;
   expiryTimer?: ReturnType<typeof setTimeout>;
   stopping?: Promise<void>;
@@ -71,6 +72,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
   const providers = configure(options);
   const local = new Map<string, LocalMachine>();
   const firstReads = new Map<string, { pending: number }>();
+  let attachSequence = 0;
 
   function text(value: unknown, containsSecret: SecretCheck, code: RunFnErrorCode = "INVALID_INPUT"): string {
     if (typeof value !== "string" || value.length === 0 || containsSecret(value)) throw new RunFnError(code);
@@ -248,15 +250,17 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
     else lease.lost.addEventListener("abort", forget, { once: true });
   }
 
-  function handle(info: MachineInfo, adapter: RunFnAdapter, attach?: { state?: LocalMachine; revision?: number },
+  function handle(info: MachineInfo, adapter: RunFnAdapter, attach?: { state?: LocalMachine; revision: number; sequence: number },
     persistent = info.persistent === true): Machine {
     const refKey = key(info);
     let state = local.get(refKey);
     const observed = info.state ?? "running";
     if (attach && (state?.closed || (attach.state && attach.state !== state))) throw new RunFnError("MACHINE_LOST");
-    const stale = !!attach && !!state && (state.transition || attach.state !== state || attach.revision !== state.revision);
+    const stale = !!attach && !!state && (state.transition || attach.revision !== state.revision ||
+      (attach.state === undefined && state.lastAttach === undefined) || attach.sequence < (state.lastAttach ?? 0));
     if (!state) {
       state = { expiresAt: info.expiresAt, closed: false, phase: observed, revision: 0, forwards: new Set() };
+      state.lastAttach = attach?.sequence;
       state.persistent = adapter.capabilities.persistent === true && persistent;
       local.set(refKey, state);
       beginLease(state, info, adapter);
@@ -269,10 +273,10 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
         scheduleLocalExpiry(refKey, state);
       }
       if (!stale) {
+        state.lastAttach = attach.sequence;
         if (state.phase !== observed) {
           if (!state.persistent) state.expiresAt = Math.min(state.expiresAt, info.expiresAt);
           state.phase = observed;
-          state.revision++;
           if (observed === "paused") closeForwards(state);
           beginLease(state, info, adapter);
         } else if (info.leaseExpiresAt !== undefined) {
@@ -638,7 +642,8 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
         const { provider, adapter, id } = resolveRef(ref, before);
         const refKey = key({ provider, id });
         const state = local.get(refKey);
-        const revision = state?.revision;
+        const revision = state?.revision ?? 0;
+        const sequence = ++attachSequence;
         const read = state ? undefined : firstReads.get(refKey) ?? { pending: 0 };
         if (read) {
           read.pending++;
@@ -648,7 +653,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
           const result = await invoke(() => adapter.get(id), before);
           if (result === null) throw new RunFnError("NOT_FOUND");
           if (read && firstReads.get(refKey) !== read) throw new RunFnError("MACHINE_LOST");
-          return handle(describe(provider, result, refreshedSecrets(before), id), adapter, { state, revision });
+          return handle(describe(provider, result, refreshedSecrets(before), id), adapter, { state, revision, sequence });
         } finally {
           if (read && --read.pending === 0 && firstReads.get(refKey) === read) firstReads.delete(refKey);
         }

@@ -715,6 +715,33 @@ describe("machine lifecycle", () => {
     }
   });
 
+  it("applies a newer attach after an earlier reply changes the phase", async () => {
+    const memory = createInMemoryAdapter({ optionalFeatures: true });
+    const get = vi.fn(memory.get);
+    const { machines } = setup({ ...memory, get });
+    const machine = await machines.create({ ...options, lifetime: "persistent" });
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    const firstGate = new Promise<void>(resolve => { finishFirst = resolve; });
+    const secondGate = new Promise<void>(resolve => { finishSecond = resolve; });
+    try {
+      const paused = await memory.pause!(machine.id, machine.expiresAt);
+      get.mockImplementationOnce(async () => { await firstGate; return paused; });
+      const first = machines.attach(machine);
+      const running = await memory.resume!(machine.id, machine.expiresAt);
+      get.mockImplementationOnce(async () => { await secondGate; return running; });
+      const second = machines.attach(machine);
+      finishFirst();
+      expect((await first).state).toBe("paused");
+      finishSecond();
+      expect((await second).state).toBe("running");
+    } finally {
+      finishFirst();
+      finishSecond();
+      await machine.stop();
+    }
+  });
+
   it("refuses a duplicate provider, missing limits and unknown providers without an adapter call", async () => {
     const create = vi.fn();
     const adapter = createInMemoryAdapter({ scripts: { create } });
