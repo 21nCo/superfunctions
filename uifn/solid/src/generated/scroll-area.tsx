@@ -1,6 +1,6 @@
 import { createContext, type JSX } from 'solid-js';
 import { createScrollAreaController, type ScrollAreaProps, type ScrollAreaController } from '@uifn/core/primitives/scroll-area';
-import { createUIFnRangeGestureAdapterBinding, uifnScrollAreaGestureDriver } from '@uifn/dom';
+import { createUIFnRangeGestureAdapterBinding, createUIFnScrollViewportAdapterBinding, uifnScrollAreaGestureDriver } from '@uifn/dom';
 import {
   createSolidPrimitiveInstanceId,
   SolidPrimitivePart,
@@ -20,7 +20,7 @@ export const ScrollAreaDefinition: SolidPrimitiveDefinition<ScrollAreaProps> = {
   inputNames: ["type","scrollHideDelay","orientation","dir"],
   context: ScrollAreaContext,
   createController: createScrollAreaController as never,
-  domBindings: [/* @__PURE__ */ createUIFnRangeGestureAdapterBinding(uifnScrollAreaGestureDriver, {"entries":["thumb"]})],
+  domBindings: [/* @__PURE__ */ createUIFnRangeGestureAdapterBinding(uifnScrollAreaGestureDriver, {"entries":["thumb"]}), /* @__PURE__ */ createUIFnScrollViewportAdapterBinding({"viewport":"viewport","scrollbar":"scrollbar"})],
 };
 
 function ScrollAreaRootElement(props: JSX.IntrinsicElements['div']): JSX.Element {
