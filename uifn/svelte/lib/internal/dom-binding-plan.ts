@@ -9,7 +9,8 @@ export type SvelteDomBindingKind =
   | 'navigationMenuDomBinding'
   | 'rovingFocusDomBinding'
   | 'rangeGestureDomBinding'
-  | 'stickyHeaderDomBinding';
+  | 'stickyHeaderDomBinding'
+  | 'scrollViewportDomBinding';
 
 export interface SvelteDomBindingSpec {
   readonly installer: SvelteDomBindingKind;
@@ -63,6 +64,9 @@ export const POPUP: Readonly<Record<string, Readonly<Record<string, unknown>>>> 
 export const STICKY_HEADER: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   Table: { header: 'header', property: '--uifn-table-header-rendered-size' },
 };
+export const SCROLL_VIEWPORT: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  ScrollArea: { viewport: 'viewport', scrollbar: 'scrollbar' },
+};
 
 function described(installer: SvelteDomBindingKind, factory: string, descriptor: string | Readonly<Record<string, unknown>>): SvelteDomBindingSpec {
   return typeof descriptor === 'string' ? { installer, factory, target: descriptor } : { installer, factory, descriptor };
@@ -83,5 +87,6 @@ export function svelteDomBindingSpecs(target: { readonly name: string; readonly 
     specs.push({ ...described('rangeGestureDomBinding', 'createUIFnRangeGestureAdapterBinding', RANGE_GESTURE[name]), driver: `uifn${name}GestureDriver` });
   }
   if (STICKY_HEADER[name]) specs.push(described('stickyHeaderDomBinding', 'createUIFnStickyHeaderAdapterBinding', STICKY_HEADER[name]));
+  if (SCROLL_VIEWPORT[name]) specs.push(described('scrollViewportDomBinding', 'createUIFnScrollViewportAdapterBinding', SCROLL_VIEWPORT[name]));
   return specs;
 }
