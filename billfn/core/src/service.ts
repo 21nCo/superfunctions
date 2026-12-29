@@ -333,6 +333,7 @@ type ApplyVerificationStateInput = {
   committedAt?: string;
   /** The applied provider event, which keys its lifecycle billing event so a redelivery or replay records it once. */
   providerEventId?: string;
+  providerEventType?: string;
   /** Keeps an open mutation window; the caller closes it once this write's effects are recorded. */
   keepMutationWindow?: boolean;
   /**
@@ -4654,6 +4655,16 @@ async function applyVerificationState(
         message: 'The provider record names a reference another subscription holds'
       });
     }
+    // Dodo maps a payment without a single subscription id as a standalone purchase.
+    // It supplies no subscription state. Check the current row again after a lost write.
+    if (
+      (baseSubscription?.provider ?? input.price?.provider) === 'dodo' &&
+      input.providerEventType === 'payment.succeeded' &&
+      !input.state.providerSubscriptionId &&
+      ((baseSubscription && knownPriceKind(deps, baseSubscription)) ?? input.price?.kind) === 'subscription'
+    ) {
+      return null;
+    }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
@@ -7550,7 +7561,8 @@ async function applyParsedWebhookEvent(
   }
   if (subscription && retired && requiredReference) {
     const applied = await applyVerificationState(deps, {
-      billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation
+      billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt,
+      providerEventId: event.providerEventId, providerEventType: event.type, partialRevocation
     });
     // A skipped Apple revocation may follow a saved state whose snapshot write failed.
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
@@ -7585,6 +7597,7 @@ async function applyParsedWebhookEvent(
     occurredAt: event.occurredAt,
     // The provider event keys its lifecycle entry, so a delivery and a replay of it record it once.
     providerEventId: event.providerEventId,
+    providerEventType: event.type,
     partialRevocation
   });
   if (!applied) {
@@ -7768,7 +7781,8 @@ async function bootstrapSubscriptionFromWebhookEvent(
     price: input.price,
     state: input.state,
     occurredAt: event.occurredAt,
-    providerEventId: event.providerEventId
+    providerEventId: event.providerEventId,
+    providerEventType: event.type
   });
   deps.metrics.track('webhook.subscription.bootstrapped', {
     provider: providerName,

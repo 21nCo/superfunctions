@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Dodo `payment.succeeded` webhook that names no single subscription keeps
+  renewal and access intact for a subscription price and emits no cancellation.
+  One-time purchases still accept these payments.
 - Billing account IDs are compared exactly, also when the database ignores case,
   accents or trailing spaces. An account stored under another spelling counts as
   not found, so its plan, usage and quota no longer reach a caller who asked for
