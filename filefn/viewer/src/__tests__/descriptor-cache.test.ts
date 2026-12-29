@@ -31,6 +31,31 @@ async function load(input: ScopedRequest): Promise<LoaderResponse> {
   return { descriptor: render(input) };
 }
 
+function loaderAnswer() {
+  return {
+    descriptor: {
+      ...render(request),
+      source: { mode: 'original' as const, url: '/files/example.png', headers: { accept: 'image/png' } },
+      warnings: ['example warning'],
+    },
+    authenticatedScope: {
+      authority: 'example-service', principalId: 'principal_test', tenantId: 'tenant_test', sessionGeneration: 1,
+    },
+    expiresAt: new Date('2030-01-01T00:00:00Z'),
+    ttlMs: 1000,
+  };
+}
+
+class ExampleRecord {
+  constructor(fields: object) { Object.assign(this, fields); }
+}
+
+/** Rebuilds every plain object in `value`, innermost first. */
+function mapObjects(value: unknown, change: (value: object) => object): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || value instanceof Date) return value;
+  return change(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapObjects(item, change)])));
+}
+
 function createTestCache(policy: CachePolicy, loader: typeof load) {
   const entries = new Map<string, RenderDescriptor>();
   const wrapped = policy.wrapLoader(loader);
@@ -222,15 +247,15 @@ describe('scoped viewer descriptor resolution', () => {
   });
 
   it.each(['/files/example.png', 'https://example.test/file.png', 'http://example.test/file.png'])(
-    'validates and stores the same snapshot of the source URL %s', async (url) => {
+    'stores a copy of the source with the valid URL %s', async (url) => {
       const { resolve, resolver } = setup();
-      const readUrl = vi.fn(() => url);
-      const source = { mode: 'original' as const, get url() { return readUrl(); } };
+      const source = { mode: 'original' as const, url };
       resolve.mockResolvedValueOnce({ descriptor: { ...render(request), source } });
 
       expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
+      source.url = 'blob:example-local';
       expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
-      expect(readUrl).toHaveBeenCalledOnce();
+      expect(resolve).toHaveBeenCalledOnce();
       resolver.dispose();
     },
   );
@@ -258,68 +283,102 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
-  it('stores the checked snapshot when the wrapper and descriptor getters change', async () => {
+  it('keeps the checked copy when the host changes the descriptor afterwards', async () => {
     const { cache, resolve, resolver } = setup();
-    const valid = render(request);
-    const wrong = render({ ...request, fileId: 'file_other' });
-    const readFile = vi.fn(() => wrong.fileId).mockReturnValueOnce(valid.fileId);
-    const descriptor = { ...valid, get fileId() { return readFile(); } };
-    const readDescriptor = vi.fn(() => wrong).mockReturnValueOnce(descriptor);
-    resolve.mockResolvedValueOnce({ get descriptor() { return readDescriptor(); } });
+    const { descriptor } = loaderAnswer();
+    resolve.mockResolvedValueOnce({ descriptor });
 
-    expect(await resolver.resolve(request)).toEqual(valid);
-    expect(await resolver.resolve(request)).toEqual(valid);
+    expect(await resolver.resolve(request)).toEqual(loaderAnswer().descriptor);
+    descriptor.fileId = 'file_other';
+    descriptor.source.url = 'blob:example-local';
+    descriptor.source.headers.accept = 'text/html';
+    descriptor.warnings.push('late warning');
+    expect(await resolver.resolve(request)).toEqual(loaderAnswer().descriptor);
     expect(cache.size).toBe(1);
-    expect(readDescriptor).toHaveBeenCalledOnce();
-    expect(readFile).toHaveBeenCalledOnce();
     expect(resolve).toHaveBeenCalledOnce();
     resolver.dispose();
   });
 
-  it('leaves the cache empty when a changing getter first returns a mismatch', async () => {
+  it.each([
+    'descriptor', 'authenticatedScope', 'expiresAt', 'ttlMs', 'authenticatedScope.principalId',
+    'descriptor.fileId', 'descriptor.source', 'descriptor.source.url', 'descriptor.source.headers.accept',
+    'descriptor.warnings.0',
+  ])('refuses a getter at %s before cache admission and accepts a valid retry', async (path) => {
     const { cache, resolve, resolver } = setup();
-    const valid = render(request);
-    const readDescriptor = vi.fn(() => valid)
-      .mockReturnValueOnce(render({ ...request, versionId: 'ver_second' }));
-    resolve.mockResolvedValueOnce({ get descriptor() { return readDescriptor(); } });
+    const response = loaderAnswer();
+    const keys = path.split('.');
+    const last = keys.pop()!;
+    const holder = keys.reduce<object>((value, key) => Reflect.get(value, key), response);
+    const value = Reflect.get(holder, last);
+    const read = vi.fn(() => value);
+    Object.defineProperty(holder, last, { get: read });
+    resolve.mockResolvedValueOnce(response);
 
-    await expect(resolver.resolve(request)).rejects.toThrow('does not match the requested file, version or intent');
+    const pending = resolver.resolve(request);
+    await expect(pending).rejects.toBeInstanceOf(TypeError);
+    await expect(pending).rejects.toThrow(`"${last}" is a getter`);
+    expect(read).not.toHaveBeenCalled();
     expect(cache.size).toBe(0);
-    expect(readDescriptor).toHaveBeenCalledOnce();
-    expect(await resolver.resolve(request)).toEqual(valid);
+    expect(await resolver.resolve(request)).toEqual(render(request));
     expect(resolve).toHaveBeenCalledTimes(2);
     resolver.dispose();
   });
 
-  it('passes through ordinary reads of the loader metadata and preserves its own keys', async () => {
+  it.each(['authority', 'principalId', 'tenantId', 'sessionGeneration'])(
+    'refuses a scope that inherits %s instead of dropping it', async (key) => {
+      const { policy, resolver } = setup();
+      const { [key]: inherited, ...own } = loaderAnswer().authenticatedScope as Record<string, unknown>;
+      const authenticatedScope = Object.assign(Object.create({ [key]: inherited }), own);
+      const wrapped = policy.wrapLoader(() => ({ ...loaderAnswer(), authenticatedScope }));
+
+      await expect(wrapped(request)).rejects.toThrow(`"${key}" as an own field of its scope`);
+      resolver.dispose();
+    },
+  );
+
+  it('copies the loader metadata and preserves its own keys', async () => {
     const { policy, resolver } = setup();
-    const readBinding = vi.fn(() => ({ principalId: 'principal_test' }));
-    const expiresAt = new Date('2030-01-01T00:00:00Z');
-    const response = {
-      descriptor: render(request),
-      get authenticatedScope() { return readBinding.call(this); },
-      expiresAt,
-      ttlMs: 1000,
-    };
+    const response = loaderAnswer();
     Object.defineProperty(response, 'authenticatedScope', { enumerable: false });
-    const readMetadata = vi.fn(Reflect.get);
-    const original = new Proxy(response, {
-      get: readMetadata,
-    });
-    const wrapped = policy.wrapLoader(() => original);
+    const wrapped = policy.wrapLoader(() => response);
 
     const result = await wrapped(request);
-    expect(Reflect.ownKeys(result)).toEqual(Reflect.ownKeys(original));
-    expect(Object.keys(result)).toEqual(Object.keys(original));
-    expect(result.descriptor).toEqual(render(request));
-    expect(result.authenticatedScope).toEqual({ principalId: 'principal_test' });
-    expect(result.expiresAt).toBe(expiresAt);
+    response.authenticatedScope.principalId = 'principal_other';
+    response.expiresAt.setTime(0);
+    expect(Reflect.ownKeys(result)).toEqual(Reflect.ownKeys(response));
+    expect(Object.keys(result)).toEqual(Object.keys(response));
+    expect(result.authenticatedScope).toEqual(loaderAnswer().authenticatedScope);
+    expect(result.expiresAt).toEqual(loaderAnswer().expiresAt);
     expect(result.ttlMs).toBe(1000);
-    expect(readBinding).toHaveBeenCalledOnce();
-    expect(readBinding.mock.contexts[0]).toBe(original);
-    for (const key of ['authenticatedScope', 'expiresAt', 'ttlMs']) {
-      expect(readMetadata).toHaveBeenCalledWith(response, key, original);
-    }
+    resolver.dispose();
+  });
+
+  it.each([
+    { name: 'decoded JSON', shape: (answer: object) => JSON.parse(JSON.stringify(answer)) },
+    { name: 'frozen objects', shape: (answer: object) => mapObjects(answer, Object.freeze) },
+    {
+      name: 'objects without a prototype',
+      shape: (answer: object) => mapObjects(answer, (value) => Object.assign(Object.create(null), value)),
+    },
+    {
+      name: 'class instances with own fields',
+      shape: ({ descriptor, authenticatedScope, ...rest }: ReturnType<typeof loaderAnswer>) =>
+        new ExampleRecord({ ...rest, descriptor: new ExampleRecord(descriptor), authenticatedScope: new ExampleRecord(authenticatedScope) }),
+    },
+  ])('accepts a loader that returns $name', async ({ name, shape }) => {
+    const { cache, policy, resolve, resolver } = setup();
+    const answer = loaderAnswer();
+    const response = shape(answer);
+    resolve.mockResolvedValueOnce(response);
+
+    expect(await resolver.resolve(request)).toEqual(answer.descriptor);
+    expect(await resolver.resolve(request)).toEqual(answer.descriptor);
+    expect(cache.size).toBe(1);
+    expect(resolve).toHaveBeenCalledOnce();
+    const result = await policy.wrapLoader(() => response)(request);
+    expect({ ...result.authenticatedScope }).toEqual(answer.authenticatedScope);
+    expect(result.expiresAt).toEqual(name === 'decoded JSON' ? answer.expiresAt.toISOString() : answer.expiresAt);
+    expect(result.ttlMs).toBe(answer.ttlMs);
     resolver.dispose();
   });
 
@@ -359,6 +418,24 @@ describe('scoped viewer descriptor resolution', () => {
     await expect(resolver.resolve(input)).rejects.toMatchObject(disposed);
     await expect(resolveViewerSource({ resolver, ...input })).rejects.toMatchObject(disposed);
     expect(client.resolveRenderable).toHaveBeenCalledTimes(2);
+    expect(cache.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each(['fileId', 'versionId', 'intent', 'preferLocal'].flatMap((field) => [
+    { field, path: 'client' }, { field, path: 'guest' }, { field, path: 'cache' },
+  ]))('starts no $path request when reading $field disposes the resolver', async ({ field, path }) => {
+    const fixture = setup();
+    const { cache, client } = fixture;
+    const resolver = path === 'client' ? createViewerResolver(client) : fixture.resolver;
+    if (path === 'guest') cache.setScope(null);
+    const input = { ...request, preferLocal: false };
+    const value = Reflect.get(input, field);
+    const read = vi.fn(() => { resolver.dispose(); return value; });
+    Object.defineProperty(input, field, { get: read });
+
+    await expect(resolver.resolve(input)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_DISPOSED' });
+    expect(read).toHaveBeenCalledOnce();
+    expect(client.resolveRenderable).not.toHaveBeenCalled();
     expect(cache.resolve).not.toHaveBeenCalled();
   });
 

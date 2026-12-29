@@ -75,8 +75,9 @@ export interface ViewerResolverOptions {
    * Opts into a dedicated FileFn descriptor cache for this resolver. Pass the supplied
    * `validate` and `shouldCache` callbacks to `createDownloadDescriptorCache`. Use
    * `resolve: wrapLoader(load)` so the cache checks file, pinned version and intent before
-   * storing the result. The host selects the authenticated scope and verifies the response's
-   * scope in `load`. Call the resolver's `dispose()` when the viewer is torn down.
+   * storing the result. The answer of `load` must hold plain data fields: a getter in it, its
+   * scope or its descriptor is refused. The host selects the authenticated scope and verifies the
+   * response's scope in `load`. Call the resolver's `dispose()` when the viewer is torn down.
    * Requests without an active scope use the client directly.
    */
   createDescriptorCache?: (policy: {
@@ -144,8 +145,34 @@ function validateRemoteDescriptor(value: unknown): RenderDescriptor {
   return { ...descriptor, source };
 }
 
-function isScopedViewerRequest(input: RenderRequest): input is RenderRequest & ScopedViewerRequest {
-  return input.intent === 'preview' || input.intent === 'download';
+/** Reads each own field once. A getter could give the check and the cache different answers. */
+function readDataFields(value: object): Record<PropertyKey, PropertyDescriptor> {
+  const fields: Record<PropertyKey, PropertyDescriptor> = Object.getOwnPropertyDescriptors(value);
+  const getter = Reflect.ownKeys(fields).find((key) => !('value' in fields[key]));
+  if (getter === undefined) return fields;
+  throw new TypeError(`A scoped viewer loader must return plain data fields, but "${String(getter)}" is a getter`);
+}
+
+/** Copies nested data. Prototypes are kept, so that the cache still refuses class instances. */
+function copyData<T>(value: T, seen = new Map<unknown, unknown>()): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date) return new Date(Date.prototype.getTime.call(value)) as T;
+  if (seen.has(value)) return seen.get(value) as T;
+  const fields = readDataFields(value);
+  const copy = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value));
+  seen.set(value, copy);
+  for (const key of Reflect.ownKeys(fields)) fields[key].value = copyData(fields[key].value, seen);
+  return Object.defineProperties(copy, fields);
+}
+
+function copyScope(scope: unknown): unknown {
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return scope;
+  const fields = readDataFields(scope);
+  // The cache also reads inherited fields. Dropping one here would weaken its scope comparison.
+  const inherited = ['authority', 'principalId', 'tenantId', 'sessionGeneration']
+    .find((key) => !Object.hasOwn(fields, key) && key in scope);
+  if (inherited === undefined) return Object.defineProperties(Object.create(null), fields);
+  throw new TypeError(`A scoped viewer loader must return "${inherited}" as an own field of its scope`);
 }
 
 function checkDescriptorRequest(descriptor: RenderDescriptor, request: ScopedViewerRequest): void {
@@ -163,8 +190,8 @@ export function createViewerResolver(
     validate: validateRemoteDescriptor,
     shouldCache: (descriptor) => descriptor.state === 'ready' && descriptor.source.mode !== 'placeholder',
     wrapLoader: (load) => async (request) => {
-      const response = await load(request);
-      const keys = Reflect.ownKeys(response);
+      const fields = readDataFields(await load(request));
+      const keys = Reflect.ownKeys(fields);
       if (keys.some((key) => key !== 'descriptor' && key !== 'authenticatedScope' &&
           key !== 'expiresAt' && key !== 'ttlMs')) {
         throw new TypeError('A scoped viewer loader returned an unexpected own field');
@@ -172,14 +199,12 @@ export function createViewerResolver(
       if (!keys.includes('descriptor')) {
         throw new TypeError('A scoped viewer loader must return its own descriptor field');
       }
-      const descriptor = { ...response.descriptor };
+      const descriptor = { ...copyData(fields.descriptor.value) };
       checkDescriptorRequest(descriptor, request);
-      // Read metadata on the original receiver and return only data fields.
-      const fields = Object.fromEntries(keys.map((key) => [key, {
-        value: key === 'descriptor' ? descriptor : Reflect.get(response, key),
-        enumerable: Object.getOwnPropertyDescriptor(response, key)?.enumerable ?? false,
-      }]));
-      return Object.defineProperties(Object.create(null), fields) as typeof response;
+      fields.descriptor.value = descriptor;
+      if (fields.authenticatedScope) fields.authenticatedScope.value = copyScope(fields.authenticatedScope.value);
+      if (fields.expiresAt) fields.expiresAt.value = copyData(fields.expiresAt.value);
+      return Object.defineProperties(Object.create(null), fields);
     },
   });
   let disposed = false;
@@ -191,21 +216,23 @@ export function createViewerResolver(
     }
   }
   function begin(input: RenderRequest): ViewerResolution {
+    // Reading a field can run host code that disposes the resolver, so read before the check.
+    const { fileId, versionId, intent, preferLocal } = input;
     assertActive();
+    const direct = { fileId, versionId, intent, preferLocal };
     const activeCache = cache;
-    if (!activeCache || !isScopedViewerRequest(input)) {
-      return { descriptor: client.resolveRenderable(input), checkDelivery: assertActive };
+    if (!activeCache || (intent !== 'preview' && intent !== 'download')) {
+      return { descriptor: client.resolveRenderable(direct), checkDelivery: assertActive };
     }
 
     // The scope read can advance the generation, so sample it after polling.
     const hasScope = activeCache.getActiveScope() !== null;
     assertActive();
     const generation = activeCache.generation;
-    const { fileId, versionId, intent } = input;
     // The client can fall back to a remote descriptor even when it prefers a local file.
-    const request = hasScope && !input.preferLocal ? { fileId, versionId, intent } : null;
+    const request = hasScope && !preferLocal ? { fileId, versionId, intent } : null;
     return {
-      descriptor: request ? activeCache.resolve(request) : client.resolveRenderable(input),
+      descriptor: request ? activeCache.resolve(request) : client.resolveRenderable(direct),
       checkDelivery(descriptor) {
         if (request) checkDescriptorRequest(descriptor, request);
         assertActive();
