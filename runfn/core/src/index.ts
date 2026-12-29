@@ -264,7 +264,8 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
     let state = local.get(refKey);
     const observed = info.state ?? "running";
     if (attach && (state?.closed || (attach.state && attach.state !== state))) throw new RunFnError("MACHINE_LOST");
-    const superseded = sequence < (state?.lastObservation ?? 0);
+    const stale = !!state && (sequence < (state.lastObservation ?? 0) || state.closed || !!state.transition ||
+      (attach ? attach.revision !== state.revision : state.revision > createRevision || state.phase !== observed));
     if (!state) {
       state = { expiresAt: info.expiresAt, closed: false, phase: observed, revision: 0, forwards: new Set() };
       state.lastObservation = sequence;
@@ -273,7 +274,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
       beginLease(state, info, adapter);
     } else if (!attach) {
       state.persistent = adapter.capabilities.persistent === true && persistent;
-      if (!superseded && !state.closed && !state.transition && state.revision <= createRevision && state.phase === observed) {
+      if (!stale) {
         state.lastObservation = sequence;
         refreshLease(state, info.leaseExpiresAt);
       }
@@ -283,7 +284,7 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
         state.expiresAt = info.expiresAt;
         scheduleLocalExpiry(refKey, state);
       }
-      if (!superseded && !state.transition && attach.revision === state.revision) {
+      if (!stale) {
         state.lastObservation = sequence;
         if (state.phase !== observed) {
           if (!state.persistent) state.expiresAt = Math.min(state.expiresAt, info.expiresAt);

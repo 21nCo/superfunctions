@@ -617,12 +617,19 @@ test("SSH keep-files stop only returns the retained directory across helper runs
   const { activeAllocation, fakeSystemctl, fixture, request } = await hostFixture(t);
   await fakeSystemctl("exit 0");
   const operationId = "test-finished-keep-files";
-  const { source } = await activeAllocation(operationId, { request: { idempotencyKey: operationId }, unitStopped: true });
+  const { id, source } = await activeAllocation(operationId, { request: { idempotencyKey: operationId }, unitStopped: true });
   const folder = join(source, "..");
   const target = { operationId, keepFiles: true };
   const retained = { ok: true, value: folder };
   assert.deepEqual(await request("stop", target), retained);
   assert.deepEqual(await request("stop", target), retained);
+  const record = join(fixture, ".runfn", "records", id + ".json");
+  const finished = await readFile(record, "utf8");
+  const { retained: _identity, ...legacy } = JSON.parse(finished);
+  await writeFile(record, JSON.stringify(legacy));
+  assert.deepEqual(await request("stop", { id }), { ok: true });
+  assert.equal((await request("stop", target)).providerCode, "DIRECTORY_CHANGED");
+  await writeFile(record, finished);
   await rename(folder, join(fixture, "saved"));
   await mkdir(folder, { mode: 0o700 });
   assert.deepEqual(await request("stop", target), {

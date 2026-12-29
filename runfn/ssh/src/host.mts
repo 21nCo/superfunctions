@@ -380,7 +380,7 @@ async function stopInRoot(id: string, keepFiles: boolean, allocation: string, ch
   const folder = allocationDir(id);
   if (state.state === "stopped") {
     await removeExpiry(id);
-    if (!state.keepFiles) return;
+    if (!state.keepFiles || (!keepFiles && !state.retained)) return;
   }
   if (state.cleanupRefused || state.state === "stopped") {
     const identity = state.cleanupRefused ?? state.retained;
