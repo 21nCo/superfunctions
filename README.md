@@ -61,6 +61,7 @@
 | extFn | alpha | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
 | [apiFn](./apifn) | beta | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
 | [devFn](./devfn/README.md) | stable | Runs each worktree's local stack on its own ports and URLs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@devfn/cli) |
+| runFn | alpha | Create, list, reattach to, and stop machines through provider adapters.<br><br>**Packages:** `runfn`, `@runfn/core` (unreleased) |
 | [probeFn](./probefn/README.md) | beta | Browser evidence for coding agents and people: drive local web apps, inspect what happens at runtime, and detect visual regressions.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@probefn/cli) |
 | cliFn | alpha | Build Node.js CLIs with structured output, shell completion and update notices. |
 | catchFn | alpha | Collect console, network and error evidence in browsers and Node, with redaction. |

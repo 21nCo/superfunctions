@@ -5,6 +5,8 @@
  */
 
 import { isWordCode } from "./redact-automaton.js";
+import { REDACTED } from "./redact-keys.js";
+import { MARKERS } from "./redact-syntax.js";
 
 /** How far back an opener or a multipart boundary is looked for. */
 export const SCAN_BACK_LIMIT = 16_384;
@@ -303,6 +305,7 @@ export function trimUrlToken(token: string): string {
 }
 
 const isNameChar = (c: string): boolean => /[\p{L}\p{M}\p{N}\p{Cs}_.:\u00B7-]/u.test(c);
+export const XML_ATTRIBUTE = /[\t\r\n ]+([^\s<>=/'"]+)(?:[\t\r\n ]*=[\t\r\n ]*(?:"([^"]*)"|'([^']*)'|((?:[^\s<>/'"]|\/(?!>))+)|(["'])))?/y;
 
 /** Content an element's close is never read inside: a comment, a CDATA section, a processing instruction. */
 const LITERALS: ReadonlyArray<readonly [string, string]> = [
@@ -311,7 +314,97 @@ const LITERALS: ReadonlyArray<readonly [string, string]> = [
   ["<?", "?>"],
 ];
 
-/** The end of the tag whose name ends at j: the index of its > outside quoted values, or -1 at a < outside quotes; undefined while a quote is open. */
+/** Attribute values in self-closing or empty elements with a credential local name. */
+export function emptyElementAttributes(text: string, credential: (name: string) => boolean,
+  confirmCut?: (name: string, start: number, end: number) => boolean, embedded = false): Array<[number, number, string?]> {
+  const attribute = new RegExp(XML_ATTRIBUTE);
+  const cut = /(?:([^\r\n<>]*>)|[^<]*?(?:=>?|:|%3[aAdD]))[\t ]*\[REDACTED\](?=[\r\n]|$)/y;
+  const close = /[\t\r\n ]*(\/?>)/y;
+  const endTag = /[\t\r\n ]*>/y;
+  const ranges: Array<[number, number, string?]> = [];
+  for (let open = text.indexOf("<"); open >= 0; open = text.indexOf("<", open + 1)) {
+    const literal = LITERALS.find(([start]) => text.startsWith(start, open));
+    if (literal) {
+      const end = text.indexOf(literal[1], open + literal[0].length);
+      if (end < 0) break;
+      open = end + literal[1].length - 1;
+      continue;
+    }
+    let at = open + 1;
+    while (at < text.length && isNameChar(text[at])) at += 1;
+    if (at === open + 1) continue;
+    const name = text.slice(open + 1, at);
+    const local = name.slice(name.lastIndexOf(":") + 1);
+    const sensitive = credential(local);
+    const nameEnd = at;
+    const values: Array<[number, number, string]> = [];
+    let dangling = false;
+    let cutAt = -1;
+    let unparsedCut = false;
+    attribute.lastIndex = at;
+    for (let match; (match = attribute.exec(text)); ) {
+      at = attribute.lastIndex;
+      const [, , double, single, bare, quote] = match;
+      dangling = quote !== undefined;
+      const value = double ?? single ?? bare;
+      const end = at - (bare === undefined ? 1 : 0);
+      if (!sensitive) {
+        if (dangling) break;
+        if (value?.includes("<")) values.push([end - value.length, end, local]);
+        continue;
+      }
+      const source = dangling ? text : value ?? "";
+      cut.lastIndex = dangling ? at : 0;
+      const cutMatch = cutAt < 0 && bare === undefined ? cut.exec(source) : null;
+      // A quoted value's boundary is followed by its quote, so it cannot end a cut.
+      if (cutMatch && (cut.lastIndex < source.length || (dangling && !embedded))) {
+        cutAt = dangling ? cut.lastIndex : end - source.length + cut.lastIndex;
+        // A greater-than inside a quoted value is data. A marker after it cannot close the tag.
+        unparsedCut = cutMatch[1] !== undefined && !cutMatch[1].endsWith("=>");
+      }
+      if (cutAt < 0 && bare?.endsWith(REDACTED) && ((!embedded && at === text.length) || isLineBreak(text.charCodeAt(at)))) {
+        cutAt = at;
+        unparsedCut = bare !== REDACTED;
+      }
+      if (dangling) break;
+      if (value !== undefined) values.push([end - value.length, end, local]);
+    }
+    close.lastIndex = at;
+    const end = !dangling ? close.exec(text) : null;
+    if (!sensitive) {
+      open = end ? close.lastIndex - 1 : nameEnd - 1;
+      // Read XML in a quoted value inside that value's bounds. Each nesting level loses one kind of quote.
+      if (end) for (const [start, stop] of values) {
+        const confirm = confirmCut && ((name: string, from: number, to: number) => confirmCut(name, start + from, start + to));
+        for (const [from, to, name] of emptyElementAttributes(text.slice(start, stop), credential, confirm, true)) {
+          ranges.push([start + from, start + to, name]);
+        }
+      }
+      continue;
+    }
+    const boundary = end ? close.lastIndex - 1 : cutAt >= 0 ? ~cutAt : tagEnd(text, dangling ? at - 1 : at);
+    if (boundary === undefined || boundary < 0) {
+      open = (boundary === undefined ? text.length : ~boundary) - 1;
+      const maskedValue = text.startsWith(REDACTED, at) && (!embedded || (at + REDACTED.length === text.length
+        && values.every(([from, to]) => MARKERS.includes(text.slice(from, to)))));
+      const unfinished = cutAt < 0 && (values.length > 0 || (dangling && (!embedded || at < text.length))) && !maskedValue;
+      if (unparsedCut || (unfinished && (embedded || !confirmCut))) ranges.push([nameEnd, open + 1]);
+      else if (confirmCut) {
+        for (const range of values) if (confirmCut(local, range[0], range[1])) ranges.push(range);
+      }
+      continue;
+    }
+    open = boundary;
+    const closing = `</${name}`;
+    endTag.lastIndex = open + 1 + closing.length;
+    if (text[open - 1] !== "/" && !(text.startsWith(closing, open + 1) && endTag.test(text))) continue;
+    if (end) for (const range of values) ranges.push(range);
+    else if (!confirmCut) ranges.push([nameEnd, open]);
+  }
+  return ranges;
+}
+
+/** The index of > outside quoted values, the complement of the index of < outside quotes, or undefined at end of text. */
 function tagEnd(window: string, j: number): number | undefined {
   let quote = "";
   for (let k = j; k < window.length; k += 1) {
@@ -319,7 +412,7 @@ function tagEnd(window: string, j: number): number | undefined {
     if (quote !== "") quote = c === quote ? "" : quote;
     else if (c === '"' || c === "'") quote = c;
     else if (c === ">") return k;
-    else if (c === "<") return -1;
+    else if (c === "<") return ~k;
   }
   return undefined;
 }

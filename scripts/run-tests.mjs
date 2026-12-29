@@ -1,6 +1,10 @@
 import { spawnSync } from "node:child_process";
 
 const args = process.argv.slice(2);
+const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
+const workspaceFilters = nodeMajor < 20 || (nodeMajor === 20 && nodeMinor < 19)
+  ? ["--filter=!./runfn/*"]
+  : [];
 
 const isFileFnServerContractRun =
   args.length === 2 &&
@@ -19,7 +23,7 @@ const command = isFileFnServerContractRun
         "filefn/server/tests/client-contract.test.ts",
       ],
     ]
-  : ["pnpm", ["exec", "turbo", "run", "test", "--", ...args]];
+  : ["pnpm", ["exec", "turbo", "run", "test", ...workspaceFilters, "--", ...args]];
 
 const result = spawnSync(command[0], command[1], {
   stdio: "inherit",

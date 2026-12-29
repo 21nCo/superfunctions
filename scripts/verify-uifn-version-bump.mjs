@@ -24,6 +24,7 @@ const CHECK_INPUTS = [
   "scripts/verify-uifn-version-bump.mjs",
   "scripts/verify-uifn-version-bump.test.mjs",
   "scripts/verify-package-lockfiles.mjs",
+  "scripts/git-binary.mjs",
   ".github/workflows/ci.yml",
   ".github/workflows/uifn-version-bump-retarget.yml",
 ];

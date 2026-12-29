@@ -28,7 +28,12 @@ const GROUPS = {
 type GroupName = keyof typeof GROUPS;
 
 /** A group whose items record focus. Keys go to the item that has focus, as in a browser. */
-function setup(name: GroupName, inputs: Parameters<typeof createListboxController>[0] = {}, nativeDisabled: readonly string[] = []) {
+function setup(
+  name: GroupName,
+  inputs: Parameters<typeof createListboxController>[0] = {},
+  nativeDisabled: readonly string[] = [],
+  sharedId?: readonly [alternate: string, original: string],
+) {
   const { create, part } = GROUPS[name];
   const props = { items: FRUITS, defaultValue: name === 'CheckboxGroup' ? ['apple'] : 'apple', ...inputs };
   const controller = (create as typeof createListboxController)(props, { scopeId: 'arrows' });
@@ -36,7 +41,7 @@ function setup(name: GroupName, inputs: Parameters<typeof createListboxControlle
   const focused: string[] = ['apple'];
   const keys = (props.items as typeof FRUITS).map(({ id }) => id);
   const elements = () => keys.map((key) => ({
-    id: item(key).id,
+    id: item(sharedId?.[0] === key ? sharedId[1] : key).id,
     getAttribute: () => nativeDisabled.includes(key) ? `custom-${key}` : key,
     matches: (selector: string) => selector === ':disabled' && nativeDisabled.includes(key),
     focus: () => { focused.push(key); },
@@ -49,6 +54,7 @@ function setup(name: GroupName, inputs: Parameters<typeof createListboxControlle
   };
   return {
     controller,
+    elements,
     item,
     focused,
     press(key: string, event: Partial<UIFnPartEvent> = {}) {
@@ -477,10 +483,11 @@ it.each(['Listbox', 'ToggleGroup', 'CheckboxGroup'] as const)('the arrow keys ch
 });
 
 it.each(['ArrowDown', 'b'])('%s focuses the reached item when a disabled item shares its id', (key) => {
-  const { controller, focused, item, press } = setup('Listbox', {
+  const { controller, elements, focused, press } = setup('Listbox', {
     items: [FRUITS[0], { id: 'BANANA', textValue: 'Other', disabled: true }, FRUITS[1]],
-  }, ['BANANA']);
-  expect(item('BANANA').id).toBe(item('banana').id);
+  }, ['BANANA'], ['BANANA', 'banana']);
+  const [, disabled, target] = elements();
+  expect(disabled!.id).toBe(target!.id);
   press(key);
   expect(focused).toEqual(['apple', 'banana']);
   controller.destroy();
