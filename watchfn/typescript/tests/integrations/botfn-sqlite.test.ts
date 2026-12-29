@@ -21,7 +21,7 @@ afterEach(async () => {
 it("declares an optional database peer with reliable Kysely affected-row counts", () => {
   const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   expect(manifest).toMatchObject({
-    peerDependencies: { "@superfunctions/db": "^0.3.3 || ^0.4.0 || ^0.5.0" },
+    peerDependencies: { "@superfunctions/db": "^0.3.3 || ^0.4.0 || ^0.5.0 || ^0.6.0" },
     peerDependenciesMeta: { "@superfunctions/db": { optional: true } },
   });
 });
