@@ -107,6 +107,7 @@ export const GET = `${H}/`;
 export type Exchange = {
   url?: string;
   name?: string;
+  path?: string;
   method?: unknown;
   status?: unknown;
   duration?: unknown;
@@ -125,6 +126,7 @@ export type Exchange = {
   secondEcho?: string;
   emit?: string;
   emitValue?: unknown;
+  jsonBodyReplay?: { side: "request" | "response"; build: () => unknown };
   controls?: Exchange[];
   prepare?: (registry: { collectRequest: (r: Record<string, unknown>) => void; collectResponse: (r: Record<string, unknown>) => void }) => Partial<Exchange>;
   verify?: () => boolean;

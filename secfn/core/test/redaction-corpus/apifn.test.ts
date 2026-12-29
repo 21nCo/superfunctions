@@ -10,7 +10,7 @@ import { apifnReportCases, SPLIT_FAMILIES_SOURCE, SPLIT_LOGFN_SOURCE } from "./c
 import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
 import { apifnDriver, runSourceCheck } from "./drivers/apifn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
-import { fake, validateManifest } from "./schema.js";
+import { buildInput, fake, validateManifest } from "./schema.js";
 
 /**
  * The two capture cases that read `https:alice:V@host` against a base, where a WHATWG parser sees no userinfo, and
@@ -263,6 +263,96 @@ describe("ApiFn corpus cases", () => {
     const seqs232 = (c232.input as Array<{ events: unknown[] }>).map((row) => JSON.stringify(row.events));
     expect(seqs232).toHaveLength(11);
     expect(new Set(seqs232).size).toBe(11);
+  });
+
+  const replayCase = (id: string) => apifnCases.find((testCase) => testCase.id === `apifn/${id}`)!;
+
+  it("replays malformed result lists and checks the exact result slots of the integer-length guard", async () => {
+    for (const id of ["report/1068-untrusted-length-no-throw", "report/1135-non-integer-lengths-no-throw"]) {
+      const testCase = replayCase(id);
+      const out = await apifnDriver.run(testCase, buildInput(testCase));
+      expect(out.details).toMatchObject({ complete: true, reportShape: true });
+      expect((out.value as unknown[])[0]).toMatchObject({ results: [] });
+    }
+    const guard = replayCase("report/1140-integer-length-guard");
+    const input = buildInput(guard) as { results: Array<{ name?: string; error?: string }> };
+    expect((await apifnDriver.run(guard, input)).details?.reportShape).toBe(true);
+    input.results[0]!.name = "wrong";
+    expect((await apifnDriver.run(guard, input)).details?.reportShape).toBe(false);
+    input.results[0]!.name = "a";
+    input.results[1]!.error = "wrong";
+    expect((await apifnDriver.run(guard, input)).details?.reportShape).toBe(false);
+  });
+
+  it("withholds both results in the report and LogFn sinks for all three provenance losses", async () => {
+    for (const id of ["report/1167-lost-provenance-caller-fields", "report/1167-lost-provenance-logfn"]) {
+      const testCase = replayCase(id);
+      const out = await apifnDriver.run(testCase, buildInput(testCase));
+      const sinkCheck = id.endsWith("logfn") ? "lifecycleCheck" : "withheld";
+      expect(out.value).toHaveLength(3);
+      expect(out.details).toMatchObject({ absent: true, complete: true, [sinkCheck]: true });
+    }
+  });
+
+  it("uses buffered diagnostics when completion cannot read the report and preserves its readable counts", async () => {
+    const testCase = replayCase("logfn-boundary/0189-unreadable-report-withholds-buffered");
+    const out = await apifnDriver.run(testCase, buildInput(testCase));
+    expect(out.details).toMatchObject({ complete: true, lifecycleCheck: true });
+    for (const row of out.value as Array<{ events: unknown[] }>) {
+      expect(row.events).toContainEqual(expect.objectContaining({
+        event: "collection_request_diagnostics", message: WITHHELD, payload: expect.objectContaining({ request_name: WITHHELD }),
+      }));
+    }
+    const readable = await apifnDriver.run(testCase, {
+      events: [{ op: "complete", reportMeta: { results: [{ name: "from report", status: "passed" }] } }],
+    });
+    expect(readable.value).toMatchObject([{ events: expect.arrayContaining([
+      expect.objectContaining({ event: "collection_request_result", payload: expect.objectContaining({ request_name: "from report" }) }),
+    ]) }]);
+  });
+
+  it("checks callback fields separately for configured, sequential, and abandoned runs", async () => {
+    for (const [id, event] of [
+      ["logfn-boundary/0232-overlapping-redact-headers-masked", "requestStart"],
+      ["logfn-boundary/0232-sequential-redact-headers-kept", "requestStart"],
+      ["logfn-boundary/0244-abandoned-run-does-not-withhold", "complete"],
+    ] as const) {
+      const testCase = replayCase(id);
+      const input = structuredClone(testCase.input);
+      const row = (Array.isArray(input) ? input[0] : input) as {
+        events: Array<{ op: string; item?: { path?: string }; results?: Array<{ name?: string }> }>;
+      };
+      expect((await apifnDriver.run(testCase, input)).details?.lifecycleCheck).toBe(true);
+      const changed = row.events.find((entry) => entry.op === event)!;
+      if (event === "requestStart") changed.item!.path = "wrong path";
+      else changed.results![0]!.name = "wrong name";
+      expect((await apifnDriver.run(testCase, input)).details?.lifecycleCheck).toBe(false);
+    }
+  });
+
+  it("emits one JSON body after collection and only builds a fallback on failure", async () => {
+    const testCase = replayCase("families/2750-json-container-snapshot");
+    const out = await apifnDriver.run(testCase, buildInput(testCase));
+    expect(out.details).toMatchObject({ absent: true, expected: true, eitherCompleteOrEchoed: true });
+    expect(out.value).toEqual(expect.arrayContaining([expect.objectContaining({ emitted: expect.objectContaining({ note: "safe sibling" }) })]));
+    for (const row of out.value as Array<Record<string, unknown>>) {
+      expect(row.request ?? row.response).toBeUndefined();
+    }
+    const build = () => ({ note: "safe sibling" });
+    const run = (body: object) => apifnDriver.run(testCase, { response: { body }, jsonBodyReplay: { side: "response", build } });
+    expect((await run({ note: "wrong sibling" })).value).toMatchObject([{ emitted: { note: "wrong sibling" } }]);
+    const broken = { get item() { throw new Error("unreadable"); } };
+    expect((await run(broken)).value).toMatchObject([{ emitted: { note: "safe sibling" } }]);
+  });
+
+  it("anchors the credential attribute at the start of all three XML carriers", async () => {
+    for (const carrier of ["text", "xml", "plain"]) {
+      const testCase = replayCase(`families/2490-xml-start-tag-cred-${carrier}`);
+      const input = [...testCase.input as string[]];
+      expect((await apifnDriver.run(testCase, input)).details?.matches).toBe(true);
+      input[0] = `leading text ${input[0]}`;
+      expect((await apifnDriver.run(testCase, input)).details?.matches).toBe(false);
+    }
   });
 
   it("checks API-71 per-row userinfo parts, XML tail/idempotence, shared JSON read-count/sibling, and exact kept counts", async () => {

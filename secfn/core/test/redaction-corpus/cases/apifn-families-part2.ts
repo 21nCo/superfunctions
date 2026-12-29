@@ -321,6 +321,7 @@ function rounds18To20(): RedactionCase[] {
           })))));
   const tagCred = tagRows.filter((r) => !r.safe);
   const tagSafe = tagRows.filter((r) => r.safe);
+  const tagStarts = tagCred.map(({ prefix }) => `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
 
   const vals18 = [val("r18", "hidden"), ["test", "value+key=="].join("/"), ["test", "value_key~1"].join(".")];
   const hex = (c: string): string => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`;
@@ -441,11 +442,14 @@ function rounds18To20(): RedactionCase[] {
   const snapNormal = snapCombos.filter((c) => c.pert !== "throws");
   const snapThrows = snapCombos.filter((c) => c.pert === "throws");
   const makeSnapExchanges = (list: typeof snapCombos, withEcho: boolean): Exchange[] => list.map(({ shape, pert, carrier }) => {
-    const body = carrier === "list" ? { list: [buildSnap(shape, pert, snapV)], note: "safe sibling" } : { item: buildSnap(shape, pert, snapV), note: "safe sibling" };
-    const emitValue = carrier === "list" ? { list: [buildSnap(shape, pert, snapV)], note: "safe sibling" } : { item: buildSnap(shape, pert, snapV), note: "safe sibling" };
+    const build = () => carrier === "list"
+      ? { list: [buildSnap(shape, pert, snapV)], note: "safe sibling" }
+      : { item: buildSnap(shape, pert, snapV), note: "safe sibling" };
+    const body = build();
+    const side = carrier === "request" ? "request" : "response";
     return {
       ...(carrier === "request" ? { request: { url: `${H}/t`, headers: JSON_TYPE, body } } : { response: { headers: JSON_TYPE, body } }),
-      ...(withEcho ? { emitValue, echo: echoOf(snapV) } : {}),
+      ...(withEcho ? { jsonBodyReplay: { side, build }, echo: echoOf(snapV) } : {}),
     };
   });
 
@@ -459,11 +463,11 @@ function rounds18To20(): RedactionCase[] {
 
   return [
     row(2490, "xml-start-tag-cred-text", "round 18: a key in any start tag is read (redactText)", "apifn.redactText",
-      tagCred.map((r) => r.input), [attrV], { options: { stable: true, keeps: tagCred.map((r) => r.prefix), absent: [">x<"] } }),
+      tagCred.map((r) => r.input), [attrV], { options: { stable: true, matches: tagStarts, absent: [">x<"] } }),
     row(2490, "xml-start-tag-cred-xml", "round 18: a key in any start tag is read (xml body)", "apifn.redactBody",
-      tagCred.map((r) => r.input), [attrV], { options: { contentType: XML_CT, stable: true, keeps: tagCred.map((r) => r.prefix), absent: [">x<"] } }),
+      tagCred.map((r) => r.input), [attrV], { options: { contentType: XML_CT, stable: true, matches: tagStarts, absent: [">x<"] } }),
     row(2490, "xml-start-tag-cred-plain", "round 18: a key in any start tag is read (text body)", "apifn.redactBody",
-      tagCred.map((r) => r.input), [attrV], { options: { contentType: TEXT_CT, stable: true, keeps: tagCred.map((r) => r.prefix), absent: [">x<"] } }),
+      tagCred.map((r) => r.input), [attrV], { options: { contentType: TEXT_CT, stable: true, matches: tagStarts, absent: [">x<"] } }),
     row(2490, "xml-start-tag-safe", "round 18: non-credential attribute keeps start tag and close tag (redactText)", "apifn.redactText",
       tagSafe.map((r) => r.input), [], { safe: [attrV], options: { stable: true, expected: tagSafe.map((r) => r.expected!) } }),
     row(2490, "xml-start-tag-safe-xml", "round 18: non-credential attribute keeps start tag and close tag (xml body)", "apifn.redactBody",
@@ -507,7 +511,7 @@ function rounds18To20(): RedactionCase[] {
       { build: buildPairSlot }, [slotV], { options: { complete: false, echoed: [`echo ${MARK}`] } }),
     row(2750, "json-container-snapshot", "round 20: one snapshot per JSON container (capture and emission)", "apifn.collectThenScrub",
       { build: () => makeSnapExchanges(snapNormal, true) }, [snapV],
-      { safe: ["safe sibling"], options: { eitherCompleteOrEchoed: true, keeps: all(snapNormal, "safe sibling") } }),
+      { safe: ["safe sibling"], options: { eitherCompleteOrEchoed: true, absent: [snapV], shown: all(snapNormal, "emitted.note"), expected: all(snapNormal, "safe sibling") } }),
     row(2750, "json-container-snapshot-throws", "round 20: one snapshot per JSON container (throwing getter)", "apifn.collectThenScrub",
       { build: () => makeSnapExchanges(snapThrows, false) }, [],
       { safe: ["safe sibling"], options: { complete: false } }),

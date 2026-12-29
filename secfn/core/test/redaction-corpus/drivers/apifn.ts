@@ -116,6 +116,7 @@ interface TargetCheckSpec {
 interface ReportShapeSpec {
   resultsLength?: number;
   resultStatuses?: string[];
+  fields?: Record<string, unknown>;
   summaryEquals?: unknown;
   durationEquals?: number;
   undefinedPaths?: string[];
@@ -126,6 +127,7 @@ interface LifecycleEventExpectation {
   event: string;
   message?: string;
   payloadMatch?: Record<string, unknown>;
+  payloadEquals?: Record<string, unknown>;
 }
 
 interface LifecycleCheckSpec {
@@ -169,6 +171,7 @@ interface ReportMeta {
 interface Exchange {
   url?: string;
   name?: string;
+  path?: string;
   method?: unknown;
   status?: unknown;
   duration?: unknown;
@@ -180,6 +183,8 @@ interface Exchange {
   emit?: string;
   /** A parsed value emitted through `walkJson` after collection (e.g. a fresh copy after a getter throw). */
   emitValue?: unknown;
+  /** Emit the collected body alone, rebuilding it only if collection failed. */
+  jsonBodyReplay?: { side: "request" | "response"; build: () => unknown };
   /** Direct-member exchanges on the same side, each collected into a registry of its own, for `details.parity`. */
   controls?: Exchange[];
   /** Diagnostic values, collected and emitted as response data. */
@@ -467,7 +472,7 @@ function collectExchange(
   rawExchange: Exchange, registry: CredentialRegistry, budget: { left: number }, report = false, snapshots?: ExchangeSnapshots,
 ): boolean {
   const exchange = rawExchange.prepare ? { ...rawExchange, ...rawExchange.prepare(registry) } : rawExchange;
-  const { url, request, response, diagnostics = [], named = [], reportMeta, siblingError, assertions, name: resName, error: resError } = exchange;
+  const { url, request, response, diagnostics = [], named = [], reportMeta, siblingError, assertions, name: resName, path: resPath, error: resError } = exchange;
   let complete = true;
   const fault = () => { complete = false; };
   const attempt = (work: () => void): void => {
@@ -616,6 +621,7 @@ function collectExchange(
     collectSnap(snap);
   }
   if (resName !== undefined) attempt(() => registry.collectResponse({ body: [resName] }));
+  if (resPath !== undefined) attempt(() => registry.collectResponse({ body: [resPath] }));
   if (resError !== undefined) attempt(() => registry.collectResponse({ body: [resError] }));
   if (reportMeta) {
     // Snapshot duration and summary first so numeric counts are captured before large sibling members exhaust the budget.
@@ -653,15 +659,6 @@ function collectExchange(
         } else {
           safeCollectNode(rawMeta, registry, fault, budget);
         }
-      }
-    }
-    if (Reflect.has(reportMeta, "results")) {
-      let rawResults: unknown;
-      let ok = true;
-      try { rawResults = reportMeta.results; } catch { fault(); ok = false; }
-      if (ok && rawResults !== undefined) {
-        if (report) collectSnap(safeSnapshot(rawResults, fault, budget, copies));
-        else safeCollectNode(rawResults, registry, fault, budget);
       }
     }
     for (const extra of reportMeta.extra ?? []) {
@@ -801,14 +798,30 @@ function runLogfnLifecycle(
     const budget = { left: 100_000 };
     const metaSnaps: ExchangeSnapshots = {};
     const resSnaps: ExchangeSnapshots[] = [];
-    const targetResults = ev.results !== undefined ? ev.results : (openRuns <= 1 ? streamed : []);
+    let targetResults = ev.results ?? (openRuns <= 1 ? streamed : []);
+    if (ev.results === undefined && ev.reportMeta) {
+      try {
+        const results = ev.reportMeta.results;
+        if (Array.isArray(results)) {
+          let readable = true;
+          const items = safeList(results, READ_CAP, () => { readable = false; });
+          if (readable && items.every((item) => item !== null && typeof item === "object")) {
+            targetResults = items as Exchange[];
+          } else {
+            runComplete = false;
+          }
+        }
+      } catch {
+        runComplete = false;
+      }
+    }
     for (const ex of targetResults) {
       const snap: ExchangeSnapshots = {};
       if (!collectExchange(ex, activeRegistry, budget, report, snap)) runComplete = false;
       resSnaps.push(snap);
     }
     if (ev.reportMeta) {
-      if (!collectExchange({ reportMeta: ev.reportMeta }, activeRegistry, budget, report, metaSnaps)) runComplete = false;
+      if (!collectExchange({ reportMeta: ev.reportMeta }, activeRegistry, budget, true, metaSnaps)) runComplete = false;
     }
     const withheld = report && (!runComplete || options.provenanceIncomplete === true);
     const ctx = contextOf({ registry: activeRegistry, redactHeaders: activeNames });
@@ -862,15 +875,8 @@ function runLogfnLifecycle(
       }
       if (ev.reportMeta) {
         infoCalls += 1;
-        const summaryOut = emitSummary(
-          metaSnaps.summary ?? ev.reportMeta.summary,
-          metaSnaps.hasSummary ?? Reflect.has(ev.reportMeta, "summary"),
-          ctx,
-          withheld,
-        );
-        const durationOut = typeof (metaSnaps.duration ?? ev.reportMeta.duration) === "number"
-          ? (metaSnaps.duration ?? ev.reportMeta.duration)
-          : undefined;
+        const summaryOut = emitSummary(metaSnaps.summary, metaSnaps.hasSummary === true, ctx, withheld);
+        const durationOut = typeof metaSnaps.duration === "number" ? metaSnaps.duration : undefined;
         emitted.push({
           level: "info",
           event: "collection_run_complete",
@@ -985,6 +991,12 @@ function collectThenScrub(
     || (resultSlots ?? []).some((slot) => !slot.unreadable && hasIncompleteSide(slot.exchange))
   );
   const ctx = contextOf({ registry, redactHeaders: names });
+  if (exchange.jsonBodyReplay) {
+    const { side, build } = exchange.jsonBodyReplay;
+    const selected = complete ? exchange[side]?.body : build();
+    const echo = complete && exchange.echo !== undefined ? registry.scrub(exchange.echo) : undefined;
+    return { complete, verified, emitted: walkJson(selected, ctx), echo };
+  }
   const base = emitExchange(exchange, registry, ctx, withheld, options.bodyLimit, mainSnapshots);
   if (resultSlots !== undefined) {
     base.results = resultSlots.map((slot) => (
@@ -1086,6 +1098,9 @@ function emitExchange(
     sibling: siblingError === undefined ? undefined : { error: diagnostic(siblingError) },
     echo: echo === undefined ? undefined : registry.scrub(echo),
     ...(secondEcho === undefined ? {} : { secondEcho: registry.scrub(secondEcho) }),
+    ...(exchange.name === undefined ? {} : { name: diagnostic(exchange.name) }),
+    ...(exchange.path === undefined ? {} : { path: diagnostic(exchange.path) }),
+    ...(exchange.error === undefined ? {} : { error: diagnostic(exchange.error) }),
     ...(exchange.status === undefined ? {} : { status: exchange.status }),
     ...(exchange.scrubUrl === undefined ? {} : { scrubbedUrl: registry.scrub(urlIn(exchange.scrubUrl.ref, ctx, exchange.scrubUrl.base)) }),
   };
@@ -1226,6 +1241,7 @@ function checkReportShape(out: unknown, spec: ReportShapeSpec): boolean {
     const statuses = results.map((item) => (item as { status?: unknown } | undefined)?.status);
     if (!isDeepStrictEqual(statuses, spec.resultStatuses)) return false;
   }
+  if (spec.fields && !Object.entries(spec.fields).every(([path, expected]) => isDeepStrictEqual(fieldAt(out, path), expected))) return false;
   if (spec.summaryEquals !== undefined && !isDeepStrictEqual(fieldAt(out, "reportMeta.summary"), spec.summaryEquals)) return false;
   if (spec.durationEquals !== undefined && fieldAt(out, "reportMeta.duration") !== spec.durationEquals) return false;
   if (spec.undefinedPaths !== undefined && !spec.undefinedPaths.every((path) => fieldAt(out, path) === undefined)) return false;
@@ -1326,6 +1342,7 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
         const matched = spec.hasEvent.every((want) => evs.some((got) => {
           if (got.level !== want.level || got.event !== want.event) return false;
           if (want.message !== undefined && got.message !== want.message) return false;
+          if (want.payloadEquals !== undefined && !isDeepStrictEqual(got.payload, want.payloadEquals)) return false;
           if (want.payloadMatch !== undefined) {
             const payload = got.payload ?? {};
             for (const [k, v] of Object.entries(want.payloadMatch)) {
