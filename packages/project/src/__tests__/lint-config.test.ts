@@ -53,6 +53,15 @@ describe('validateLintConfig', () => {
     expect(validateLintConfig(input)).toContainEqual({ path, message: expect.any(String) });
   });
 
+  it('validates exception entries even when the array overrides entries()', () => {
+    const exceptions = Object.assign([{ ...config.exceptions[0], issue: undefined }], {
+      entries: () => [].entries(),
+    });
+    expect(validateLintConfig({ exceptions })).toEqual([
+      { path: '/lint/exceptions/0/issue', message: expect.any(String) },
+    ]);
+  });
+
   it('names unknown keys and reports errors together', () => {
     expect(validateLintConfig({
       packz: [],

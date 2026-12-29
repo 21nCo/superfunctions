@@ -73,7 +73,9 @@ export function validateLintConfig(value: unknown): LintConfigError[] {
         errors.push({ path, message: 'Expected an array.' });
         return;
       }
-      for (const [index, entry] of input.entries()) item(entry, `${path}/${index}`);
+      for (let index = 0; index < input.length; index++) {
+        item(input[index], `${path}/${index}`);
+      }
     };
   }
 
