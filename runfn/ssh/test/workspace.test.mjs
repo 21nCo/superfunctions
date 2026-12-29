@@ -9,8 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { describeWorkspaceFile, manifestDigest } from '@runfn/core';
-import { workspaceApplyWireLimit } from '../src/protocol.mts';
-import { applyWorkspace, workspaceStatus } from '../src/workspace.mts';
+import { workspaceApplyWireLimit } from '../dist/protocol.mjs';
+import { applyWorkspace, workspaceStatus } from '../dist/workspace.mjs';
 
 const boot = 'test-boot';
 const reboot = 'test-reboot';
@@ -261,7 +261,7 @@ test('refuses unsafe or unexpected source nodes before replacing any file', asyn
     ['symlink leaf', ({ src, run }) => symlink(join(run, 'workspace.json'), join(src, 'link')), 'link', 'PATH_OUTSIDE'],
     ['hard link', ({ src }) => link(join(src, 'a'), join(src, 'hard')), 'hard', 'PATH_OUTSIDE'],
     ['directory leaf', ({ src }) => mkdir(join(src, 'directory')), 'directory', 'PATH_OUTSIDE'],
-    ['preexisting file', ({ src }) => writeFile(join(src, 'extra'), 'extra'), 'extra', 'TRANSFER_FAILED'],
+    ['preexisting file', ({ src }) => writeFile(join(src, 'extra'), 'extra', { mode: 0o600 }), 'extra', 'TRANSFER_FAILED'],
     ['writable parent', async ({ src }) => {
       const parent = join(src, 'writable');
       await mkdir(parent);

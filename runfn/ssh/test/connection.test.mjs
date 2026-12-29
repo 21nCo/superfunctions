@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
-import { createSshConnection } from "../src/connection.mts";
+import { createSshConnection } from "../dist/connection.mjs";
 
 const run = promisify(execFile);
 

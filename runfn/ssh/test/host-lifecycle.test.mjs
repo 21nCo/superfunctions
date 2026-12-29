@@ -623,8 +623,8 @@ test("SSH enforces the file byte limit during a read of a growing file", { skip:
   const max = 64 * 1024 * 1024;
   await writeFile(file, "");
   await truncate(file, max / 2);
-  const module = new URL("../src/file-transfer.mts", import.meta.url);
-  const transfer = spawn(process.execPath, ["--experimental-transform-types", "--input-type=module", "-e",
+  const module = new URL("../dist/file-transfer.mjs", import.meta.url);
+  const transfer = spawn(process.execPath, ["--input-type=module", "-e",
     `import { transferFile } from ${JSON.stringify(module.href)}; await transferFile(process.argv[1], "read", "sample.bin", {});`,
     source], { stdio: ["ignore", "pipe", "ignore"], signal: AbortSignal.timeout(8_000) });
   const closed = once(transfer, "close");
@@ -665,8 +665,8 @@ test("SSH transfers keep using the opened parent when a workspace folder is repl
       await writeFile(join(sibling, leaf), "other");
       if (verb === "write") input = Buffer.from([0, 0, 0, 1, 65, 0, 0, 0, 0]);
     }
-    const module = new URL("../src/file-transfer.mts", import.meta.url);
-    const child = spawn(process.execPath, ["--experimental-transform-types", "--input-type=module", "-e", `
+    const module = new URL("../dist/file-transfer.mjs", import.meta.url);
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
       import fs from "node:fs/promises";
       import { basename } from "node:path";
       import { syncBuiltinESMExports } from "node:module";

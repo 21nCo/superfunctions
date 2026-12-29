@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { createAllocationSupervisor, linuxListener, parseService } from "../src/supervisor.mts";
+import { createAllocationSupervisor, linuxListener, parseService } from "../dist/supervisor.mjs";
 
 const startTime = 1_800_000_000_000;
 const port = 8080;

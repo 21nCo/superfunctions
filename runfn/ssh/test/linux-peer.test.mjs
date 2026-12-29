@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { endianness } from 'node:os';
 import { test } from 'node:test';
-import { createPeerValidator } from '../src/linux-peer.mts';
+import { createPeerValidator } from '../dist/linux-peer.mjs';
 
 const cgroup = '/user.slice/user-1000.slice/user@1000.service/app.slice/runfn-test.service';
 const cgroupProcs = `/sys/fs/cgroup${cgroup}/cgroup.procs`;
