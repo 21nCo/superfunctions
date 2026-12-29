@@ -8,6 +8,7 @@ const STANDARD_PREFIX_LIMIT = 64;
 const ARMOR = /-----(BEGIN|END) (([A-Z0-9 ]*)PRIVATE KEY(?: BLOCK)?)(?=-----)/g;
 
 type Header = { start: number; standard: boolean; end?: number };
+type LabelState = { pending: Header[]; markerEnd: number };
 
 /** Pair PEM and PGP armor by label, closing the most recent header of each label first. */
 export function privateKeySpans(
@@ -18,22 +19,34 @@ export function privateKeySpans(
   // Each label search stops at the first character outside the label alphabet, which excludes dashes.
   work.step(text.length);
   const headers: Header[] = [];
-  const open = new Map<string, Header[]>();
-  let headerEnd = 0;
+  const labels = new Map<string, LabelState>();
+  let lastHeaderEnd = 0;
   for (const { 0: marker, 1: kind, 2: label, 3: prefix, index } of text.matchAll(ARMOR)) {
     work.step();
     const end = index + marker.length + DASHES;
-    const pending = open.get(label);
+    const standard = prefix.length <= STANDARD_PREFIX_LIMIT;
+    const useLabelBoundary = preserveStandardTruncation && standard;
+    let state = labels.get(label);
     if (kind === "BEGIN") {
-      const header = { start: index, standard: prefix.length <= STANDARD_PREFIX_LIMIT };
+      lastHeaderEnd = end;
+      // Inside an open standard block, an accepted marker consumes its own closing dashes.
+      // Once the block closes, a new header can start on those dashes.
+      if (useLabelBoundary && state?.pending.length && index < state.markerEnd) continue;
+      if (!state) {
+        state = { pending: [], markerEnd: 0 };
+        labels.set(label, state);
+      }
+      const header = { start: index, standard };
       headers.push(header);
-      if (pending) pending.push(header);
-      else open.set(label, [header]);
-      headerEnd = end;
-    } else if (index >= headerEnd) {
-      // A footer sharing the preceding header's dashes cannot close a block.
-      const header = pending?.pop();
-      if (header) header.end = end;
+      state.pending.push(header);
+      state.markerEnd = end;
+    } else if (state && index >= (useLabelBoundary ? state.markerEnd : lastHeaderEnd)) {
+      // In the shared redactor, only a marker of this standard label can consume its footer's dashes.
+      const header = state.pending.pop();
+      if (header) {
+        header.end = end;
+        state.markerEnd = end;
+      }
     }
   }
 

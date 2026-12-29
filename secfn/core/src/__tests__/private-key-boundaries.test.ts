@@ -59,6 +59,41 @@ describe.each([
     });
 
     it.each([
+      {
+        order: "two nested footers share dashes",
+        armor: [header("RSA"), "test-nested-body", footer("RSA").slice(0, -5) + footer("RSA")],
+        sharedEscapedSpans: 1,
+      },
+      {
+        order: "a different-label header shares dashes with the first matching footer",
+        armor: [header("EC").slice(0, -5) + footer("RSA"), header("OPENSSH"), "test-inner-body", footer("RSA")],
+        sharedEscapedSpans: 2,
+      },
+      {
+        order: "a same-label header shares dashes with an inner footer",
+        armor: [
+          header("RSA"), footer("RSA").slice(0, -5) + header("RSA"), footer("RSA"),
+          header("OPENSSH"), "test-inner-body", footer("RSA"),
+        ],
+        sharedEscapedSpans: 2,
+      },
+    ])("preserves truncation coverage when $order", ({ armor, sharedEscapedSpans }) => {
+      const block = [header("RSA"), ...armor];
+      const tail = "test-truncated-body-tail";
+      const shared = Array<string>(separator === "\n" ? block.length + 1 : sharedEscapedSpans)
+        .fill(marker).join(separator);
+      const expected = keepTextAfterCoveringFooter ? masked(block.length, separator) + separator + tail : shared;
+      expect(redact([...block, tail].join(separator))).toBe(expected);
+    });
+
+    it("masks adjacent same-label blocks when a top-level footer shares the next header's dashes", () => {
+      const blocks = [
+        header("RSA"), "test-first-body", footer("RSA").slice(0, -5) + header("RSA"), "test-second-body", footer("RSA"),
+      ];
+      expect(redact([...blocks, safeSuffix].join(separator))).toBe(masked(blocks.length, separator) + separator + safeSuffix);
+    });
+
+    it.each([
       { order: "long then standard", names: [longName, "RSA"] },
       { order: "standard then long", names: ["RSA", longName] },
       { order: "RSA then EC", names: ["RSA", "EC"] },
