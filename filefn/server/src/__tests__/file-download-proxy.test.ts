@@ -37,6 +37,7 @@ describe('Proxy Download', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockDb.findOne.mockReset();
   });
 
   it('getDownloadUrl returns proxy URL when signed URLs unsupported', async () => {
@@ -77,11 +78,16 @@ describe('Proxy Download', () => {
     const partial = { range: `bytes=${start}-${endInclusive}` };
     const wholeStorageRead = { key: 'k1', target: DEFAULT_STORAGE_TARGET };
 
-    function stubVersion(versionId = 'v1', versionChecksum: string | null = checksum, storageTarget?: string) {
+    function stubVersion(
+      versionId = 'v1',
+      versionChecksum: string | null = checksum,
+      storageTarget?: string,
+      versionFileId = 'f1',
+    ) {
       mockDb.findOne
         .mockResolvedValueOnce({ fileId: 'f1', currentVersionId: 'v1', name: 'sample.html' })
         .mockResolvedValueOnce({
-          fileId: 'f1', versionId, storageKey: versionId === 'v1' ? 'k1' : 'k2',
+          fileId: versionFileId, versionId, storageKey: versionId === 'v1' ? 'k1' : 'k2',
           mimeType: 'text/html', size, checksumSha256Base64: versionChecksum, storageTarget,
         });
       mockStorage.openDownloadStream.mockImplementation(async ({ range }) => {
@@ -148,6 +154,28 @@ describe('Proxy Download', () => {
       expect(res.headers.get('content-length')).toBe('0');
       expect(await res.text()).toBe('');
       expect(mockStorage.openDownloadStream).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'the file ID is not exact', fileId: 'F1', versionFileId: 'f1' },
+      { label: 'the version belongs to another file', fileId: 'f1', versionFileId: 'f2' },
+    ])('returns 404 before opening a range when $label', async ({ fileId, versionFileId }) => {
+      stubVersion('v2', checksum, undefined, versionFileId);
+      const req = new Request(`http://localhost/proxy/files/${fileId}/versions/v2/download`, { headers: partial });
+      const res = await routes.proxyDownloadFile(req, fileId, 'v2');
+
+      expect(res.status).toBe(404);
+      expect(mockStorage.openDownloadStream).not.toHaveBeenCalled();
+    });
+
+    it('identifies the file and resolved current version on a 206', async () => {
+      stubVersion();
+      const req = new Request('http://localhost/proxy/files/f1/download', { headers: partial });
+      const res = await routes.proxyDownloadFile(req, 'f1');
+
+      expect(res.status).toBe(206);
+      expect(res.headers.get('x-filefn-file-id')).toBe('f1');
+      expect(res.headers.get('x-filefn-version-id')).toBe('v1');
     });
 
     it('denies an unauthorized range request before opening storage', async () => {

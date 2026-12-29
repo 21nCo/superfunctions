@@ -261,6 +261,8 @@ export function createFileRoutes(ctx: FileRouteContext) {
         if (etag) headers.ETag = etag;
 
         if (plan.status === 416) return new Response(null, { status: plan.status, headers });
+        headers['X-FileFn-File-Id'] = download.fileId;
+        headers['X-FileFn-Version-Id'] = download.versionId;
         const range = plan.status === 206 ? { start: plan.start, endInclusive: plan.endInclusive } : undefined;
         const stream = await download.openStream(range);
         return new Response(stream, { status: plan.status, headers });

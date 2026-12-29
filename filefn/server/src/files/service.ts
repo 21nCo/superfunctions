@@ -407,6 +407,11 @@ function selectArtifactByKind(
 }
 
 export function createFileService(config: FileServiceConfig) {
+  return createFileServiceWithDownloadReader(config).files;
+}
+
+/** The FileService and its internal readers for downloads. */
+export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
   const {
     db,
     storage,
@@ -1124,14 +1129,19 @@ export function createFileService(config: FileServiceConfig) {
   }
 
   /** The file as stored, when the principal may read it. */
-  async function readFile(fileId: string, ctx: FileProviderContext): Promise<FileRecord> {
+  async function readFile(
+    fileId: string,
+    ctx: FileProviderContext,
+    options?: { requireExactId: boolean },
+  ): Promise<FileRecord> {
     const file = await db.findOne<FileRecord>({
       model: 'files',
       where: [{ field: 'fileId', operator: 'eq', value: fileId }],
       namespace,
     });
 
-    if (!file) {
+    // Database equality can be looser than the ID binding used for downloads.
+    if (!file || (options?.requireExactId && file.fileId !== fileId)) {
       throw errors.notFound('File');
     }
 
@@ -1152,21 +1162,34 @@ export function createFileService(config: FileServiceConfig) {
     return version;
   }
 
+  function readFileForDownload(fileId: string, ctx: FileProviderContext) {
+    return readFile(fileId, ctx, { requireExactId: true });
+  }
+
+  async function readVersionForDownload(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
+    const file = await readFileForDownload(fileId, ctx);
+    const targetVersionId = versionId === undefined ? file.currentVersionId : versionId;
+    if (!targetVersionId) throw errors.notFound('Version');
+    const version = await getVersionChecked(file, targetVersionId);
+    if (version.versionId !== targetVersionId || !version.storageKey) throw errors.notFound('Version');
+    return { file, version };
+  }
+
   /** Authorizes a download and resolves its version before opening any bytes. */
   async function prepareDownloadStream(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
-    const file = await readFile(fileId, ctx);
-    const targetVersionId = versionId || file.currentVersionId;
-    const version = await getVersionChecked(file, targetVersionId);
+    const { file, version } = await readVersionForDownload(fileId, versionId, ctx);
     const storageTarget = requireVersionStorageTarget(storage, version, policies?.get(file.policy), logger);
 
     const checksum = version.checksumSha256Base64;
     return {
+      fileId: file.fileId,
+      versionId: version.versionId,
       contentType: version.mimeType,
       size: version.size,
       fileName: file.name,
       etag: checksum && /^[A-Za-z0-9+/]{43}=$/.test(checksum) ? `"sha256-${checksum}"` : '',
       openStream(range?: { start: number; endInclusive: number }): Promise<ReadableStream> {
-        if (!storage.openDownloadStream) {
+        if (!storage.openDownloadStream || getStorageCapabilities(storage, storageTarget).proxyStreamingDownload === false) {
           throw new Error('Storage adapter does not support streaming');
         }
         const input = { key: version.storageKey, target: storageTarget };
@@ -1225,7 +1248,7 @@ export function createFileService(config: FileServiceConfig) {
     db, storage, policies, quota, logger, namespace, databaseIdentity: config.databaseIdentity,
   });
 
-  return {
+  const files = {
     /**
      * Registers an object already in storage as a new file and version without
      * copying it, after a HEAD confirms it exists with the given size. A trusted
@@ -1936,6 +1959,8 @@ export function createFileService(config: FileServiceConfig) {
       return this.getDownloadUrl(fileId, versionId, ctx);
     },
   };
+
+  return { files, readFileForDownload, readVersionForDownload };
 }
 
 export type FileService = ReturnType<typeof createFileService>;

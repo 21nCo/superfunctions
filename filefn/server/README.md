@@ -88,6 +88,7 @@ The proxy GET routes for a file's current or named version advertise `Accept-Ran
 `Range: bytes=0-499`, `bytes=500-`, or `bytes=-500` reads just that slice from storage and returns `206`.
 An unsatisfiable range returns an empty `416` with `Content-Range: bytes */<size>`. Malformed ranges,
 other units, and requests for several ranges get a whole-file `200`.
+The `X-FileFn-File-Id` and `X-FileFn-Version-Id` headers identify the file and version served by a `200` or `206`.
 
 FileFn sends an `ETag` when the version has a recorded SHA-256 checksum. Send that tag in `If-Range`
 to resume the same representation. When `If-Range` is present, FileFn sends the whole file unless the
