@@ -406,7 +406,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     : config.booleanAlias === 'pressed' ? (inputs.defaultPressed ? 'on' : null) : inputs.defaultValue;
   const defaultKeys = normalizeSelectionValue(aliasDefault, mode);
   const runtime = createUIFnEnvironment(env);
-  const locale = inputs.locale ?? (runtime.locale === undefined ? 'en' : runtime.getLocale());
+  const resolveLocale = (override?: string) => override ?? (runtime.locale === undefined ? 'en' : runtime.getLocale());
+  const locale = resolveLocale(inputs.locale);
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
   const ids = createIds(config, runtime, () => items);
@@ -1496,18 +1497,20 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         if (torndown) return;
       }
       if (next.disabled !== undefined) intrinsicDisabled = next.disabled;
+      const localeChanged = 'locale' in next;
       const patchable: Partial<UIFnSelectionState> = {
         ...(next.disabled !== undefined ? { disabled: intrinsicDisabled || fieldsetDisabled } : {}),
         // A settled value went out with its `nullable`; a second write would undo what a subscriber set in answer.
         ...(next.nullable !== undefined && !valueSettled ? { nullable: next.nullable } : {}),
+        ...(localeChanged ? { locale: resolveLocale(next.locale) } : {}),
       };
-      for (const key of ['readOnly', 'required', 'orientation', 'direction', 'locale', 'name', 'form', 'placeholder'] as const) {
+      for (const key of ['readOnly', 'required', 'orientation', 'direction', 'name', 'form', 'placeholder'] as const) {
         if (next[key] !== undefined) Object.assign(patchable, { [key]: next[key] });
       }
       // Reading this update's inputs can itself destroy the controller (a getter that disposes its owner).
       if (torndown) return;
       // A new filter or locale can hide the focused option; focus moves to one the list still shows, in the same update.
-      const moved = filterChanged || next.locale !== undefined
+      const moved = filterChanged || localeChanged
         ? repairedFocus(getQueuedState().inputValue, { ...getQueuedState(), ...patchable })
         : {};
       // The app's filter can itself destroy the controller during that repair; it is not called again after that.

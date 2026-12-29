@@ -4,7 +4,8 @@
 
 - Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
 - Honor the environment locale for selection typeahead and filtering when the component has no locale.
-- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press and let modified Space activate a selection while typeahead is active.
+- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press.
+- Ctrl+Space toggles the focused option in a multi-select Listbox during typeahead. Space with Control, Alt or Meta never extends the typed prefix.
 
 ## 0.0.48
 

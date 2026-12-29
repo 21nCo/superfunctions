@@ -85,7 +85,7 @@ function createSelectionTypeahead(
       if (imeKey(event)) return true;
       // Leave the shortcut uncancelled and keep the prefix. Control+Space on a multi-select Listbox item toggles it.
       if (modifiedSpace(key, event)) {
-        return !(controlSpaceToggles && itemPart && event?.ctrlKey && !event.altKey && !event.metaKey);
+        return !(controlSpaceToggles && itemPart && event?.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey);
       }
       if (modifiedKey(event, altHeld)) return true;
       event?.preventDefault?.();

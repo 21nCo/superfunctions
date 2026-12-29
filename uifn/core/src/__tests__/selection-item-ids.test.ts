@@ -136,6 +136,31 @@ describe.each([
   });
 });
 
+it('uses the environment for typing after an update removes the component locale', () => {
+  const select = createSelectController({ items: cities, locale: 'en' }, resolvedCityEnvironment);
+  select.update({ placeholder: 'Choose a city' });
+  expect(select.state.locale).toBe('en');
+  select.update({ locale: undefined });
+  expect(select.state.locale).toBe('tr');
+  press(select.parts.trigger.getProps(), 'ı');
+  expect(select.state.highlightedItem).toBe('isparta');
+  select.destroy();
+});
+
+it.each([
+  ['Combobox', createComboboxController],
+  ['Command', createCommandController],
+] as const)('%s repairs its filter and focus when an update removes the component locale', (_name, create) => {
+  const controller = create({ items: cities, locale: 'tr', defaultInputValue: 'ı' }, { scopeId: 'cities' });
+  expect(controller.state.focusedItem).toBe('isparta');
+  controller.update({ locale: undefined });
+  expect(controller.state.locale).toBe('en');
+  expect(controller.state.visibleItems).toEqual([]);
+  expect(controller.state.focusedItem).toBeNull();
+  expect(controller.state.highlightedItem).toBeNull();
+  controller.destroy();
+});
+
 it('keeps the selection default when a resolved environment has no configured locale', () => {
   const env = createUIFnEnvironment({ scopeId: 'cities' });
   const select = createSelectController({ items: cities }, env);
@@ -148,6 +173,7 @@ describe('Space during typeahead', () => {
   const items = ['Apple', 'New York', 'New Jersey'];
   const env = { scopeId: 'cities', now: () => 1_000 };
   const shortcuts = [
+    ['Control+Shift', { ctrlKey: true, shiftKey: true }],
     ['Alt', { altKey: true }],
     ['Meta', { metaKey: true }],
     ['Control+AltGraph', { ctrlKey: true, altKey: true, altGraph: true }],
@@ -174,10 +200,13 @@ describe('Space during typeahead', () => {
     expect(listbox.state.value).toEqual(selected);
     if (name === 'no modifier') {
       expect(prevented).toHaveBeenCalledOnce();
-      press(item(), 'j');
-      expect(listbox.state.highlightedItem).toBe('New Jersey');
     } else {
       expect(prevented).not.toHaveBeenCalled();
+      if (name !== 'Control') expect(press(item(), ' ')).toHaveBeenCalledOnce();
+    }
+    if (name !== 'Control') {
+      press(item(), 'j');
+      expect(listbox.state.highlightedItem).toBe('New Jersey');
     }
     listbox.destroy();
   });
