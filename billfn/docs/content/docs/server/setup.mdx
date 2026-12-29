@@ -32,6 +32,7 @@ type BillFnConfig = {
     allowedReturnOrigins?: string[];
     allowAnyReturnUrl?: boolean;
     allowClientCustomer?: boolean;
+    singleOpenCheckout?: { ttlMs: number };
     isPriceEligible?: (input: {
       billingAccountId: string;
       planKey: string;
@@ -150,6 +151,28 @@ apply. For trusted callers, `checkout.allowClientCustomer: true` lets a
 supplied request `customer` take precedence over `auth.resolveCustomer`.
 The `customer` object contains any caller-supplied billing address. Host code
 can supply a billing address directly with `billfn.createCheckout()`.
+
+### One open checkout per account
+
+Set `checkout.singleOpenCheckout: { ttlMs: 15 * 60_000 }` to reserve one checkout
+per billing account, across providers, plans and prices. Dodo accepts whole
+minutes from 15 to 1440 and starts counting when it creates the session. Use a
+short duration so a customer who changes their mind can try another price
+soon. They can follow the existing link or wait for it to expire.
+
+While the reservation holds, a second request returns HTTP 409 with
+`BILLFN_CHECKOUT_NOT_AVAILABLE` and `details.reason: "checkout_open"`.
+`details.checkoutSessionId` identifies the reserved checkout and
+`details.checkoutUrl` gives its link once available. A completed purchase or a
+terminal checkout failure frees the reservation. A declined Dodo payment can
+still be retried on the same link, so its reservation holds until expiry or
+completion. Subscription changes use the existing subscription directly.
+
+BillFn forwards the expiry to adapters that support it. A payment can still
+settle after expiry, including one already in progress or made through an
+adapter that cannot expire a link. BillFn records the purchase and access as
+usual and writes one `checkout.paid_after_expiry` billing event for that checkout.
+Any refund is a separate host decision.
 
 ## Refunds Through the Router
 

@@ -74,6 +74,7 @@ import type {
   BillFnImportSubscriptionRequest,
   BillFnImportSubscriptionResponse,
   BillFnPriceDefinition,
+  BillFnProviderCheckoutResult,
   BillFnProviderOperationResult,
   BillFnProviderRefundResult,
   BillFnProviderAdapter,
@@ -488,6 +489,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   const resolveBillingAccount = config.billingAccountResolver ?? createDefaultBillingAccountResolver();
   const metrics = createNamespacedEmitter('billfn', config.metrics ?? createMetricsEmitter());
   const regionId = config.region?.id;
+  const checkoutTtl = config.checkout?.singleOpenCheckout?.ttlMs;
+  if (config.checkout?.singleOpenCheckout !== undefined) {
+    validateCheckoutTtl(checkoutTtl, now(), config.providers ?? {});
+  }
 
   const deps: ServiceDeps = {
     db: config.db,
@@ -1506,8 +1511,14 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         typeof price.trialDays === 'number' && Number.isSafeInteger(price.trialDays) && price.trialDays > 0;
       const applyTrial = hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
       const checkoutSessionId = deps.generateId('chk');
-      const timestamp = toIsoString(deps.now());
+      const startedAt = deps.now();
+      const timestamp = toIsoString(startedAt);
       const metadata = withRegionMetadata(input.metadata, regionId);
+      const reservation = checkoutTtl === undefined ? undefined : {
+        checkoutSessionId,
+        expiresAt: checkoutExpiry(startedAt, checkoutTtl)
+      };
+      if (reservation) await reserveCheckout(deps, billingAccount, reservation);
 
       const created = await createCheckoutSessionRecord(deps, {
         checkoutSessionId,
@@ -1516,6 +1527,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         priceId: price.priceId,
         provider: price.provider,
         status: 'pending',
+        ...(reservation ? { expiresAt: reservation.expiresAt } : {}),
         metadata,
         createdAt: timestamp,
         updatedAt: timestamp
@@ -1532,20 +1544,31 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         });
       }
 
-      const providerResult = await provider.createCheckout({
+      if (reservation) await requireCheckoutReservation(deps, created, reservation);
+      const providerInput = {
         checkoutSessionId,
         billingAccount,
         plan,
         price,
         ...(managesCatalogTrials ? { applyTrial } : {}),
+        ...(reservation && provider.capabilities.checkoutExpiry && checkoutTtl !== undefined
+          ? { expiry: { expiresAt: reservation.expiresAt, ttlMs: checkoutTtl } }
+          : {}),
         metadata,
         customer: input.customer,
         returnUrl: input.returnUrl,
         successUrl: input.successUrl,
         cancelUrl: input.cancelUrl
-      });
+      };
+      let providerResult: BillFnProviderCheckoutResult;
+      try {
+        providerResult = await provider.createCheckout(providerInput);
+      } catch (error) {
+        if (reservation) await failReservedCheckout(deps, created);
+        throw error;
+      }
 
-      const checkoutSession = await updateCheckoutSession(deps, checkoutSessionId, {
+      const patch: Partial<BillFnCheckoutSession> = {
         providerCheckoutId: providerResult.providerCheckoutId,
         providerSubscriptionId: providerResult.providerSubscriptionId,
         providerChargeId: providerResult.providerChargeId,
@@ -1554,7 +1577,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         clientAction: providerResult.clientAction,
         metadata: mergeJson(created.metadata, providerResult.raw),
         updatedAt: timestamp
-      });
+      };
+      const checkoutSession = reservation
+        ? await writeReservedCheckoutResult(
+            deps, created, patch, reservation, provider.capabilities.checkoutExpiry?.relative ? checkoutTtl : undefined
+          )
+        : await updateCheckoutSession(deps, checkoutSessionId, patch);
 
       deps.metrics.track('checkout.created', {
         provider: input.provider,
@@ -3872,6 +3900,166 @@ async function updateCheckoutSession(
   });
 }
 
+type CheckoutReservation = Pick<BillFnCheckoutSession, 'checkoutSessionId'> & { expiresAt: string };
+
+function validateCheckoutTtl(ttlMs: number | undefined, now: Date, providers: ServiceDeps['providers']) {
+  if (typeof ttlMs !== 'number' || !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
+    throw createBillFnError({
+      code: 'BILLFN_VALIDATION_ERROR',
+      message: 'checkout.singleOpenCheckout.ttlMs must be a positive safe integer'
+    });
+  }
+  checkoutExpiry(now, ttlMs);
+  for (const provider of Object.values(providers)) {
+    const expiry = provider?.capabilities.checkoutExpiry;
+    if (expiry && (ttlMs < expiry.minMs || ttlMs > expiry.maxMs || ttlMs % expiry.stepMs !== 0)) {
+      throw createBillFnError({
+        code: 'BILLFN_VALIDATION_ERROR',
+        message: `checkout.singleOpenCheckout.ttlMs must be a multiple of ${expiry.stepMs} between ${expiry.minMs} and ${expiry.maxMs} for ${provider.provider}`
+      });
+    }
+  }
+}
+
+function checkoutExpiry(now: Date, ttlMs: number) {
+  const expiresAt = new Date(now.getTime() + ttlMs);
+  if (!Number.isFinite(expiresAt.getTime())) {
+    throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'Checkout expiry is outside the supported date range' });
+  }
+  return expiresAt.toISOString();
+}
+
+function readCheckoutReservation(stored: string | null | undefined): CheckoutReservation | undefined {
+  return stored ? JSON.parse(stored) as CheckoutReservation : undefined;
+}
+
+/** Compare a single nullable string so admission uses the same atomic write on each database adapter. */
+async function swapCheckoutReservation(
+  deps: ServiceDeps,
+  billingAccountId: string,
+  expected: string | null | undefined,
+  next: CheckoutReservation | null
+) {
+  const count = await deps.db.updateMany({
+    model: TABLES.billingAccounts,
+    where: [
+      { field: 'id', operator: 'eq', value: billingAccountId },
+      { field: 'checkoutReservation', operator: 'eq', value: expected ?? null }
+    ],
+    data: { checkoutReservation: next && JSON.stringify(next) },
+    namespace: deps.namespace
+  });
+  return count === 1;
+}
+
+function checkoutReservationChanged() {
+  return createBillFnError({ code: 'BILLFN_CONFLICT', message: 'The checkout reservation changed', retryable: true });
+}
+
+async function reserveCheckout(deps: ServiceDeps, billingAccount: BillFnBillingAccount, reservation: CheckoutReservation) {
+  for (let attempt = 0; attempt < CHECKOUT_WRITE_ATTEMPTS; attempt += 1) {
+    const current = await getBillingAccountById(deps, billingAccount.id);
+    if (!current) throw checkoutReservationChanged();
+    const held = readCheckoutReservation(current.checkoutReservation);
+    if (held && Date.parse(held.expiresAt) > deps.now().getTime()) {
+      const checkout = await getCheckoutSession(deps, held.checkoutSessionId);
+      const url = checkout?.billingAccountId === current.id ? checkout.checkoutUrl : undefined;
+      throw createBillFnError({
+        code: 'BILLFN_CHECKOUT_NOT_AVAILABLE',
+        message: 'The billing account already has an open checkout',
+        details: {
+          reason: 'checkout_open',
+          checkoutSessionId: held.checkoutSessionId,
+          ...(url ? { checkoutUrl: url } : {})
+        }
+      });
+    }
+    if (await swapCheckoutReservation(deps, current.id, current.checkoutReservation, reservation)) {
+      if (held) await finishPendingCheckout(deps, current.id, held.checkoutSessionId, 'expired');
+      return;
+    }
+  }
+  throw checkoutReservationChanged();
+}
+
+async function finishPendingCheckout(
+  deps: ServiceDeps,
+  billingAccountId: string,
+  checkoutSessionId: string,
+  status: 'expired' | 'failed'
+) {
+  return deps.db.updateMany({
+    model: TABLES.checkoutSessions,
+    where: [
+      { field: 'checkoutSessionId', operator: 'eq', value: checkoutSessionId },
+      { field: 'billingAccountId', operator: 'eq', value: billingAccountId },
+      { field: 'status', operator: 'in', value: status === 'expired' ? ['pending', 'requires_action', 'failed'] : ['pending'] }
+    ],
+    data: { status, updatedAt: toIsoString(deps.now()) },
+    namespace: deps.namespace
+  });
+}
+
+async function requireCheckoutReservation(deps: ServiceDeps, checkout: BillFnCheckoutSession, reservation: CheckoutReservation) {
+  const account = await getBillingAccountById(deps, checkout.billingAccountId);
+  const stored = account?.checkoutReservation;
+  if (!stored || stored !== JSON.stringify(reservation) || Date.parse(reservation.expiresAt) <= deps.now().getTime()) {
+    throw checkoutReservationChanged();
+  }
+  return stored;
+}
+
+async function releaseCheckoutReservation(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
+  for (let attempt = 0; attempt < CHECKOUT_WRITE_ATTEMPTS; attempt += 1) {
+    const account = await getBillingAccountById(deps, checkout.billingAccountId);
+    const stored = account?.checkoutReservation;
+    if (readCheckoutReservation(stored)?.checkoutSessionId !== checkout.checkoutSessionId ||
+      await swapCheckoutReservation(deps, checkout.billingAccountId, stored, null)) return;
+  }
+  throw checkoutReservationChanged();
+}
+
+async function failReservedCheckout(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
+  if (await finishPendingCheckout(deps, checkout.billingAccountId, checkout.checkoutSessionId, 'failed')) {
+    await releaseCheckoutReservation(deps, checkout);
+  }
+}
+
+async function writeReservedCheckoutResult(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  patch: Partial<BillFnCheckoutSession>,
+  reservation: CheckoutReservation,
+  relativeTtl: number | undefined
+) {
+  // Dodo starts counting at creation. The receipt time bounds that instant from above.
+  // Keep the link private until its entire payable lifetime is covered by this reservation.
+  const current = await getCheckoutSession(deps, checkout.checkoutSessionId);
+  if (current && current.status !== 'pending') return current;
+  const stored = await requireCheckoutReservation(deps, checkout, reservation);
+  if (relativeTtl !== undefined && (patch.checkoutUrl || patch.clientAction)) {
+    const expiresAt = checkoutExpiry(deps.now(), relativeTtl);
+    if (expiresAt !== reservation.expiresAt &&
+      !await swapCheckoutReservation(deps, checkout.billingAccountId, stored, { ...reservation, expiresAt })) {
+      throw checkoutReservationChanged();
+    }
+    patch.expiresAt = expiresAt;
+  }
+  await deps.db.updateMany({
+    model: TABLES.checkoutSessions,
+    where: [
+      { field: 'checkoutSessionId', operator: 'eq', value: checkout.checkoutSessionId },
+      { field: 'status', operator: 'eq', value: 'pending' }
+    ],
+    data: patch,
+    namespace: deps.namespace
+  });
+  const saved = await getCheckoutSession(deps, checkout.checkoutSessionId);
+  if (!saved) throw checkoutReservationChanged();
+  if (saved.status === 'failed' || saved.status === 'expired') await releaseCheckoutReservation(deps, saved);
+  return saved;
+}
+
 async function hasUsedTrial(deps: ServiceDeps, billingAccountId: string, family: string): Promise<boolean> {
   const accountFilter = { field: 'billingAccountId', operator: 'eq' as const, value: billingAccountId };
   const subscriptions = (await deps.db.findMany<BillFnSubscription>({
@@ -3929,16 +4117,18 @@ async function writeCheckoutSessionState(
   for (let attempt = 0; stored && attempt < CHECKOUT_WRITE_ATTEMPTS; attempt += 1) {
     const current: BillFnCheckoutSession = stored;
     const patch: Partial<BillFnCheckoutSession> = {
-      status: state.checkoutStatus,
+      status: current.expiresAt && current.status === 'succeeded' ? current.status : state.checkoutStatus,
       providerSubscriptionId: state.providerSubscriptionId ?? current.providerSubscriptionId,
       providerChargeId: state.providerChargeId ?? current.providerChargeId,
       updatedAt: timestamp,
       metadata: mergeJson(current.metadata, state.raw)
     };
-    if (patch.status !== 'succeeded' || current.status === 'succeeded') {
+    if (!current.expiresAt && (patch.status !== 'succeeded' || current.status === 'succeeded')) {
       return updateCheckoutSession(deps, current.checkoutSessionId, patch);
     }
-    const events = [checkoutCompletedEvent(current, subscription)];
+    const events = patch.status === 'succeeded' && current.status !== 'succeeded'
+      ? [checkoutCompletedEvent(current, subscription)]
+      : [];
     const applied = await writeWithLifecycleEvents(deps, events, current, async (db, marker) => {
       const updated = await db.updateMany({
         model: TABLES.checkoutSessions,
@@ -4877,10 +5067,17 @@ async function applyVerificationState(
 
   let checkoutSession = input.checkoutSession;
   if (input.checkoutSession) {
+    await recordLateCheckoutPayment(deps, input.checkoutSession, subscription, input, timestamp);
     checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, input.state, subscription, timestamp);
   }
 
   const entitlements = await projectSubscriptionEntitlements(deps, input.billingAccount.id);
+  if (checkoutSession?.expiresAt && (
+    checkoutSession.status === 'succeeded' || checkoutSession.status === 'expired' ||
+    (checkoutSession.status === 'failed' && !deps.providers[checkoutSession.provider]?.capabilities.checkoutRetriesPayment)
+  )) {
+    await releaseCheckoutReservation(deps, checkoutSession);
+  }
   if (!recordLifecycle) {
     return {
       checkoutSession: checkoutSession ?? input.checkoutSession,
@@ -4916,6 +5113,32 @@ async function applyVerificationState(
     entitlements,
     providerStateRaced
   };
+}
+
+async function recordLateCheckoutPayment(
+  deps: ServiceDeps,
+  checkout: BillFnCheckoutSession,
+  subscription: BillFnSubscription,
+  input: ApplyVerificationStateInput | RetiredPriceStateInput,
+  timestamp: string
+) {
+  const occurredAt = input.occurredAt ?? timestamp;
+  if (!checkout.expiresAt || checkout.status === 'succeeded' || input.state.checkoutStatus !== 'succeeded' ||
+    Date.parse(occurredAt) < Date.parse(checkout.expiresAt)) return;
+  if (input.state.subscriptionStatus !== 'active' && !provesPayment(checkout.billingAccountId, input.state)) return;
+  await recordBillingEvent(deps, {
+    id: `evt_checkout_paid_after_expiry_${checkout.checkoutSessionId}`,
+    billingAccountId: checkout.billingAccountId,
+    type: 'checkout.paid_after_expiry',
+    payload: {
+      checkoutSessionId: checkout.checkoutSessionId,
+      subscriptionId: subscription.id,
+      provider: checkout.provider,
+      expiresAt: checkout.expiresAt,
+      occurredAt
+    },
+    createdAt: timestamp
+  });
 }
 
 type SubscriptionIdentity = Pick<BillFnSubscription, 'id' | 'billingAccountId' | 'createdAt'>;

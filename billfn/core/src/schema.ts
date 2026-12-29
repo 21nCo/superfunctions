@@ -13,6 +13,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       ownerId: { type: 'string', required: true },
       currency: { type: 'string', required: false },
       region: { type: 'string', required: false },
+      checkoutReservation: { type: 'string', required: false },
       metadata: { type: 'json', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
@@ -64,6 +65,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       providerChargeId: { type: 'string', required: false },
       status: { type: 'string', required: true },
       checkoutUrl: { type: 'string', required: false },
+      expiresAt: { type: 'string', required: false },
       clientAction: { type: 'json', required: false },
       metadata: { type: 'json', required: false },
       lifecycleEventIds: { type: 'string', required: false },
@@ -417,7 +419,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
   ];
 
   return {
-    version: 10,
+    version: 11,
     schemas
   };
 }

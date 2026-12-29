@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `10` with eighteen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `11` with eighteen table definitions.
 
 ## Tables
 
@@ -61,9 +61,19 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `10`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `11`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 10 to 11 (one open checkout)
+
+Add the nullable string columns `checkoutReservation` to `billingAccounts` and
+`expiresAt` to `checkoutSessions`, and update the ORM mappings before deploying
+this version. The account field stores one checkout ID and its deadline as an
+encoded object so BillFn can compare and replace the reservation atomically.
+The session field retains its expiry for later payment verification. Existing
+rows need no backfill. Upgrade every process that handles checkout before
+enabling [one open checkout](/docs/server/setup#one-open-checkout-per-account).
 
 ### Schema 9 to 10 (limits that refill)
 
