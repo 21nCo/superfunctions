@@ -12,7 +12,7 @@
 ### Fixed
 
 - In browsers, all open `keepalive` requests of `sinkHttp` on a page share one limit of 60,000 bytes; a body that does not fit is sent without `keepalive`.
-- `attachFlushHooks` prints a fixed message when a flush fails, without the error.
+- `attachFlushHooks` prints a fixed message when a flush fails on a visibility change, without the error.
 
 ## 0.2.0
 
