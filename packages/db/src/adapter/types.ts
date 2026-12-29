@@ -36,7 +36,13 @@ export interface Adapter {
   count(params: CountParams): Promise<number>;
 
   // Transaction support
-  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: { isolationLevel: TransactionIsolation }): Promise<R>;
+  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: {
+    isolationLevel: TransactionIsolation;
+    /** Unix time in milliseconds. Requires capabilities.transactions.postgresTransaction. */
+    commitDeadlineMs?: number;
+    /** Checked before and during COMMIT. Requires capabilities.transactions.postgresTransaction. */
+    signal?: AbortSignal;
+  }): Promise<R>;
 
   // Lifecycle management
   initialize(): Promise<void>;
@@ -369,7 +375,7 @@ export interface AdapterFactoryConfig {
   adapterName?: string;
 
   // Capabilities (optional, defaults provided)
-  capabilities?: Partial<AdapterCapabilities>;
+  capabilities?: Partial<Adapter['capabilities']>;
 
   // Type support
   supportsJSON?: boolean;
