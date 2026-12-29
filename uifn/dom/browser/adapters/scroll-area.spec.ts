@@ -37,6 +37,14 @@ const position = (viewport: Locator) => viewport.evaluate((node) => ({ top: Math
 const COMPONENT_STYLES = readFileSync(join(__dirname, '../../../components/styles.css'), 'utf8');
 const FALLBACK = 'data-uifn-native-scrollbars';
 
+test.use({
+  launchOptions: async ({ browserName }, use) => {
+    await use(browserName === 'chromium'
+      ? { ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--disable-features=OverlayScrollbar'] }
+      : {});
+  },
+});
+
 async function addComponentStyles(page: Page, width = 'scrollbar-width') {
   // These headless fixtures use the same markers the styled wrappers supply in the workbench.
   await page.locator('[data-part]').evaluateAll((parts) => {
@@ -139,7 +147,6 @@ for (const framework of ADAPTER_FRAMEWORKS) {
 
 test.describe('ScrollArea with space-taking native scrollbars', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'Use Chromium with the headless scrollbar flag disabled');
-  test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--disable-features=OverlayScrollbar'] } });
 
   for (const framework of ADAPTER_FRAMEWORKS) {
     test(`${framework} uses a vertical replacement when only the native gutter causes horizontal overflow`, async ({ page }) => {
