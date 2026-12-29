@@ -45,7 +45,7 @@ const PRIMITIVE_ENTRY_EXTRAS = Object.freeze({
   menubar: MENU_ITEM_SELECT,
 });
 
-// The runtime contains common helpers and overlay policy, separate from primitive implementations.
+// The runtime contains common helpers, overlay policy and the selection controller, separate from primitive implementations.
 // Leave star-exported algorithms in the bundle so esbuild can resolve and prune the algorithms barrel.
 const sharedRuntime = {
   errors: 'src/errors.ts',
@@ -60,6 +60,7 @@ const sharedRuntime = {
   'state-channel': 'src/internal/runtime/state-channel.ts',
   overlay: 'src/primitives/overlay.ts',
   'static-contract': 'src/primitives/static-contract.ts',
+  'selection-control': 'src/primitives/selection-control.ts',
 };
 
 const sharedPublicEntries = {

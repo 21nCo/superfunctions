@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { build } from 'esbuild';
 import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { writePrimitiveEntries } from '../scripts/build.mjs';
@@ -72,6 +73,24 @@ test.each(['errors', 'controller', 'environment', 'parts', 'primitives/overlay']
     const shared = path.resolve(path.dirname(file), fileName);
     expect(path.dirname(shared)).toBe(path.join(root, 'primitive-runtime'));
     expect(Object.keys(await import(shared)).sort()).toEqual(Object.keys(await import(`./${entry}`)).sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('a bundle with Select, Checkbox and RadioGroup holds the selection code once', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uifn-core-entry-test-'));
+  try {
+    await writePrimitiveEntries(root);
+    const contents = ['select', 'checkbox', 'radio-group']
+      .map((entry) => `export * from './primitive-entries/${entry}.mjs';`).join('\n');
+    const { outputFiles: [{ text }] } = await build({
+      stdin: { contents, resolveDir: root }, bundle: true, format: 'esm', write: false, logLevel: 'silent',
+    });
+    for (const factory of ['createSelectController', 'createCheckboxController', 'createRadioGroupController']) {
+      expect(text.match(new RegExp(`\\bfunction ${factory}\\(`, 'g')), factory).toHaveLength(1);
+    }
+    expect(text.match(/\bfunction normalizeUIFnSelectionItems\w*\(/g)).toHaveLength(1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
