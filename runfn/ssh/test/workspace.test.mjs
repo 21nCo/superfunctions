@@ -280,6 +280,21 @@ test('refuses to report a digest read through a parent moved during status', { s
   assert.equal(await read('dir/item'), 'other file');
 });
 
+test('reports tracked files through a searchable parent without listing permission', {
+  skip: process.platform !== 'linux' || process.getuid?.() === 0,
+}, async (t) => {
+  const { src, apply, status } = await fixture(t);
+  const initial = copy('initial', [], [file('dir/item', 'tracked file')]);
+  await apply(initial);
+  const parent = join(src, 'dir');
+  await chmod(parent, 0o100);
+  try {
+    assert.deepEqual(await status(), { digest: initial.digest, bootId: boot });
+  } finally {
+    await chmod(parent, 0o700);
+  }
+});
+
 test('refuses unsafe or unexpected source nodes before replacing any file', async (t) => {
   const cases = [
     ['symlink parent', ({ src, run }) => symlink(run, join(src, 'parent')), 'parent/file', 'PATH_OUTSIDE'],

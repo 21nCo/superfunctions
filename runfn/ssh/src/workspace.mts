@@ -4,7 +4,7 @@ import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isOperationId } from './protocol.mts';
-import { checkDirectory, directoryChanged, pinDirectory, sameDirectory } from './directory.mts';
+import { checkDirectory, directoryChanged, linuxPathOnly, pinDirectory, sameDirectory } from './directory.mts';
 import {
   describeWorkspaceFile, manifestDigest, prepareWorkspaceApply, RunFnError,
   type WorkspaceApplyOptions, type WorkspaceEntry, type WorkspaceStatus,
@@ -54,6 +54,7 @@ const identity = /^[A-Za-z0-9._:-]{1,128}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const emptyDigest = manifestDigest([]);
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const searchFlags = process.platform === 'linux' ? linuxPathOnly : readFlags;
 
 function fail(): never {
   throw new RunFnError('TRANSFER_FAILED');
@@ -82,7 +83,7 @@ async function withLayout<T>(allocationDir: string, run: (layout: Layout) => Pro
   const root = allocationInfo ?? await lstat(allocationDir);
   const pinned: { path: string; info: Stats; handle: FileHandle }[] = [];
   const track = async (path: string, info: Stats) => {
-    const dir = await pinDirectory(path, info, readFlags);
+    const dir = await pinDirectory(path, info, searchFlags);
     pinned.push({ path, info, handle: dir.handle });
     return dir.path;
   };
@@ -225,7 +226,7 @@ async function withSource<T>(layout: Layout, path: string,
     }
     checkNode(layout, stat, 'directory');
     layout.dirs.set(name, stat);
-    const dir = await pinDirectory(target, stat, readFlags);
+    const dir = await pinDirectory(target, stat, sync ? readFlags : searchFlags);
     const verify = () => { check(); checkDirectory(target, stat); };
     try {
       const value = await walk(index + 1, dir.path, verify, String(stat.ino));
