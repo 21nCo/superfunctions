@@ -105,9 +105,12 @@ overrides:
   "undici@6.21.3": "6.29.2"
   "ioredis": "6.0.0"
 
-# Next.js uses the React types without declaring them. Without this it finds the root's version 19,
-# also in an app that uses the React 18 types.
 packageExtensions:
+  # Input rules import the model at runtime without declaring it.
+  'prosemirror-inputrules@1.7.0':
+    dependencies:
+      prosemirror-model: 1.25.11
+  # Next.js otherwise resolves the root React 19 types even in apps that use React 18 types.
   next:
     peerDependencies:
       '@types/react': '*'

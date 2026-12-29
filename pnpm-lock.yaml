@@ -175,7 +175,7 @@ overrides:
   undici@6.21.3: 6.29.2
   ioredis: 6.0.0
 
-packageExtensionsChecksum: sha256-VVg1VasBC3HByyU75ae/Td85SZtGC4jiKZghoge+BNQ=
+packageExtensionsChecksum: sha256-4zwPWVpH84oSJrvtAyVTqrWy5/1P2ufUiDZ9DL+0keY=
 
 pnpmfileChecksum: sha256-iRZUKIt1zQN9X6Zl41UdWZwSIutcnyBsthu754gNXKk=
 
@@ -4386,9 +4386,18 @@ importers:
       '@vitest/coverage-v8':
         specifier: 4.1.12
         version: 4.1.12(vitest@4.1.12)
+      '@vitest/expect':
+        specifier: 4.1.12
+        version: 4.1.12
+      '@vitest/spy':
+        specifier: 4.1.12
+        version: 4.1.12
       '@vitest/ui':
         specifier: 4.1.12
         version: 4.1.12(vitest@4.1.12)
+      '@vitest/utils':
+        specifier: 4.1.12
+        version: 4.1.12
       postcss:
         specifier: 8.5.34
         version: 8.5.34
@@ -8687,6 +8696,12 @@ importers:
       '@uifn/components':
         specifier: 0.0.32
         version: link:../components
+      '@uifn/core':
+        specifier: 0.0.46
+        version: link:../core
+      '@uifn/dom':
+        specifier: 0.0.45
+        version: link:../dom
       '@uifn/recipes':
         specifier: 0.0.18
         version: link:../recipes
@@ -35849,6 +35864,7 @@ snapshots:
 
   prosemirror-inputrules@1.7.0:
     dependencies:
+      prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.0
 

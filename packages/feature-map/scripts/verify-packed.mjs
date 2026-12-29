@@ -1,15 +1,21 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 
-const npmCli = process.env.npm_execpath;
-if (!npmCli) throw new Error("Run packed verification through npm test.");
-
 function npm(args, cwd = process.cwd()) {
-  return execFileSync(process.execPath, [npmCli, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const options = { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] };
+  const npmCli = process.env.npm_execpath;
+  if (npmCli && isAbsolute(npmCli) && basename(npmCli) === "npm-cli.js") {
+    return execFileSync(process.execPath, [npmCli, ...args], options);
+  }
+  if (process.platform === "win32") {
+    const bundledNpm = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+    return execFileSync(process.execPath, [bundledNpm, ...args], options);
+  }
+  return execFileSync("npm", args, options);
 }
 
 const temporary = mkdtempSync(join(tmpdir(), "feature-map-packed-"));

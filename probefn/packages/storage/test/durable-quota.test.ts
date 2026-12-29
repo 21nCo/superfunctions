@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, writeFile, mkdir, symlink, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,7 +115,7 @@ it('admits external trace output with registry reservation and cleans scratch on
 });
 
 const childFixture = fileURLToPath(new URL('./fixtures/quota-child.ts', import.meta.url));
-const jiti = fileURLToPath(new URL('../../../../node_modules/jiti/lib/jiti-cli.mjs', import.meta.url));
+const jiti = path.join(path.dirname(createRequire(import.meta.url).resolve('jiti')), 'jiti-cli.mjs');
 function child(directory: string, mode: string, name = '') {
   const processHandle = spawn(process.execPath, [jiti, childFixture, directory, mode, name], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
