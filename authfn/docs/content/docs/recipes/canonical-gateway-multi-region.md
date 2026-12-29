@@ -348,7 +348,7 @@ The gateway learns that the client left from the abort signal of the `Request` y
 **On Cloudflare Workers**, two settings let the gateway notice a client that leaves and still count its usage:
 
 1. The compatibility date 2026-11-17 or later, or the flag `enable_request_signal`. The [signal of the request](https://developers.cloudflare.com/workers/runtime-apis/request/) then tells the gateway that the client left.
-2. [`ctx.waitUntil`](https://developers.cloudflare.com/workers/runtime-apis/context/) around the gateway's answer, which keeps the Worker running until the usage is settled:
+2. [`ctx.waitUntil`](https://developers.cloudflare.com/workers/runtime-apis/context/) around the gateway's answer, which keeps the Worker running while the gateway settles the usage. The gateway waits at most 3 seconds for that; Cloudflare can stop a write that is still under way then:
 
 ```ts
 export default {
