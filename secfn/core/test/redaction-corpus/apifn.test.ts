@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 
 import { WITHHELD } from "../../../../apifn/core/src/redact.js";
 import { allCases } from "./cases/index.js";
+import { apifnFamilyPart2Cases } from "./cases/apifn-families-part2.js";
 import { apifnFamilyCases } from "./cases/apifn-families.js";
+import { apifnReportCases, SPLIT_FAMILIES_SOURCE, SPLIT_LOGFN_SOURCE } from "./cases/apifn-report.js";
 import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
 import { apifnDriver } from "./drivers/apifn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
@@ -97,6 +99,55 @@ describe("ApiFn corpus cases", () => {
       const source = readFileSync(new URL(`../../../../apifn/core/src/${file}`, import.meta.url), "utf8");
       expect(source, file).not.toMatch(/isExchangeBody|exchangeIn|OAUTH_EXCHANGE_KEYS/);
     }
+  });
+
+  it("has a case for every redact-families block of lines 1957 to 3196 but the two source checks", () => {
+    // Block starts in apifn/core/__tests__/redact-families.test.ts at 93b96d34b, lines 1957 to 3196 (43 blocks).
+    const blocks = [
+      2007, 2030, 2053, 2073, 2094, 2130, 2140, 2162, 2176, 2197,
+      2202, 2241, 2256, 2273, 2313, 2320, 2339, 2355, 2402, 2424,
+      2430, 2455, 2490, 2551, 2568, 2591, 2653, 2665, 2685, 2750,
+      2770, 2865, 2868, 2920, 2923, 2981, 2985, 3039, 3042, 3085,
+      3099, 3176, 3191,
+    ];
+    const covered = new Set(apifnFamilyPart2Cases.map((testCase) => Number(testCase.id.split("/")[2]!.split("-")[0])));
+    expect(blocks).toHaveLength(43);
+    const uncovered = blocks.filter((start, index) => ![...covered].some((line) => line >= start && line < (blocks[index + 1] ?? 3197)));
+    expect(uncovered).toEqual([2197, 2202]);
+  });
+
+  it("has no compensator left and never scrubs inside URL readers below the entry wrappers", () => {
+    const code = readFileSync(new URL("../../../../apifn/core/src/redact.ts", import.meta.url), "utf8");
+    for (const name of ["wholeRef", "masksOf", "inPlace", "united", "scrubPiece", "spansIn", "unitePieces", "encodePiece", "relativeIn"]) {
+      expect(code, name).not.toMatch(new RegExp(`\\b${name}\\b`));
+    }
+    const body = (name: string): string => {
+      const start = code.indexOf(`function ${name}(`);
+      return code.slice(start, code.indexOf("\n}\n", start));
+    };
+    for (const name of ["redactPiece", "redactParams", "redactPathParam", "redactMatrix", "redactOpaquePath", "redactSegments", "segmentRef", "redactComponent", "redactRef", "readUrl", "resolved", "emit"]) {
+      const text = body(name);
+      expect(text.length, name).toBeGreaterThan(0);
+      expect(text, name).not.toMatch(/\.scrub\(|\bspans\(/);
+    }
+    expect(body("redactSegments").slice("function redactSegments(".length)).not.toMatch(/\bredactSegments\(/);
+  });
+
+  it("has a case for every unique split-reference report block and every logfn-boundary block", () => {
+    const reportBlocks = [
+      138, 184, 193, 281, 295, 438, 445, 452, 544, 552,
+      631, 648, 660, 818, 828, 838, 848, 861, 873, 1017,
+      1028, 1048, 1068, 1135, 1140, 1167,
+    ];
+    const logfnBlocks = [34, 52, 63, 79, 91, 116, 127, 155, 168, 189, 199, 232, 244, 257];
+    const reportCovered = new Set(
+      apifnReportCases.filter((c) => c.origin.source === SPLIT_FAMILIES_SOURCE).map((c) => Number(c.id.split("/")[2]!.split("-")[0])),
+    );
+    const logfnCovered = new Set(
+      apifnReportCases.filter((c) => c.origin.source === SPLIT_LOGFN_SOURCE).map((c) => Number(c.id.split("/")[2]!.split("-")[0])),
+    );
+    expect(reportBlocks.filter((line) => !reportCovered.has(line))).toEqual([]);
+    expect(logfnBlocks.filter((line) => !logfnCovered.has(line))).toEqual([]);
   });
 
   it("runs a parsed value through redactJsonValue with its configured names, a root array as one value", async () => {

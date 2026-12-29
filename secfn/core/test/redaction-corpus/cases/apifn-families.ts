@@ -3,88 +3,132 @@
  * own tables: a batch holds the block's rows, each redacted on its own. A case ID starts with the block's source line.
  * A block that needs several registries or options is split into several cases with the same line.
  */
-import { fake, type CaseContext, type CaseEntry, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
+import { fake, type CaseContext, type CaseEntry, type CaseOrigin, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
 
 export const FAMILIES_SOURCE = "apifn:redact-families.test.ts";
 const ORIGIN = {
   source: FAMILIES_SOURCE, repository: "21nCo/superfunctions", ref: "linear/api-60@93b96d34b",
   file: "apifn/core/__tests__/redact-families.test.ts",
 } as const;
-const MARK = "[REDACTED]";
+export const MARK = "[REDACTED]";
 
-interface Extra {
+export interface Extra {
   /** Options of the driver run; `keeps` lists per input what its output holds, `expected` what each output is. */
   options?: Record<string, unknown>;
   /** Values registered before the run. */
   register?: string[];
   safe?: SafeSpec[];
-  /** A work block: the source's two sizes, eight times apart; `input` then builds the rows at a size, the case's at the smaller. */
+  /** A work block: the source's two sizes; `input` then builds the rows at a size, the case's at the smaller. */
   work?: [number, number];
   /** A work block whose source times one collector alone. */
   times?: "request" | "response";
+  /** How the work block measures scaling (default `"time"`). */
+  workMode?: Work["mode"];
+  /** For `"url-chars"`: plain baseline input at the larger size. */
+  workPlain?: (n: number) => unknown;
+  /** For `"batch-ratio"`: reference registry input to compare against. */
+  workReference?: () => unknown;
+  /** Minimum denominator in ms for timing-based work checks (default 0.05; source uses 1 for rounds 16-17). */
+  workMinBaseMs?: number;
 }
 
-/** A work block's rows at any size: the driver times each row at both sizes (`details.linear`). */
-export interface Work { sizes: [number, number]; at: (n: number) => unknown; only?: "request" | "response" }
+/** A work block's rows at any size: the driver checks scaling across both sizes (`details.linear`). */
+export interface Work {
+  sizes: [number, number];
+  at: (n: number) => unknown;
+  only?: "request" | "response";
+  mode?: "time" | "url-chars" | "view-chars" | "batch-ratio";
+  plain?: (n: number) => unknown;
+  reference?: () => unknown;
+  minBaseMs?: number;
+}
 export const workInputs = new Map<string, Work>();
 
-function row(line: number, name: string, test: string, entry: CaseEntry, input: unknown, hidden: HiddenSpec[], extra: Extra = {}): RedactionCase {
-  const id = `apifn/families/${String(line).padStart(4, "0")}-${name}`;
-  const context: CaseContext = {
-    ...(extra.register ? { knownSecrets: extra.register } : {}),
-    options: { provenance: false, ...extra.options },
-  };
-  const checks = ["expected", "keeps", "absent", "unchanged", "stable", "parses", "segments", "sameCount", "member", "complete", "parity", "echoed", "matches", "withheld"].filter((key) => extra.options?.[key] !== undefined);
-  if (extra.work) {
-    workInputs.set(id, { sizes: extra.work, at: input as Work["at"], only: extra.times });
-    checks.push("linear");
-  }
-  const [small] = extra.work ?? [];
-  return {
-    id, origin: { ...ORIGIN, test }, status: "intended", product: "apifn",
-    entry, context, input: small === undefined ? input : { build: () => (input as Work["at"])(small) }, hidden, safe: extra.safe ?? [],
-    ...(checks.length ? { expect: Object.fromEntries(checks.map((key) => [key, true])) } : {}),
+const CHECK_KEYS = [
+  "expected", "keeps", "absent", "unchanged", "stable", "parses", "segments", "sameCount", "member",
+  "complete", "parity", "echoed", "matches", "withheld", "levels", "finalUrlThrows", "eitherCompleteOrEchoed", "verified",
+] as const;
+
+export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
+  return function buildRow(line: number, name: string, test: string, entry: CaseEntry, input: unknown, hidden: HiddenSpec[], extra: Extra = {}): RedactionCase {
+    const id = `${prefix}/${String(line).padStart(4, "0")}-${name}`;
+    const context: CaseContext = {
+      ...(extra.register ? { knownSecrets: extra.register } : {}),
+      options: { provenance: false, ...extra.options },
+    };
+    const checks: string[] = CHECK_KEYS.filter((key) => extra.options?.[key] !== undefined);
+    if (extra.work) {
+      workInputs.set(id, {
+        sizes: extra.work, at: input as Work["at"], only: extra.times,
+        mode: extra.workMode, plain: extra.workPlain, reference: extra.workReference, minBaseMs: extra.workMinBaseMs,
+      });
+      checks.push("linear");
+    }
+    const [small] = extra.work ?? [];
+    return {
+      id, origin: { ...origin, test }, status: "intended", product: "apifn",
+      entry, context, input: small === undefined ? input : { build: () => (input as Work["at"])(small) }, hidden, safe: extra.safe ?? [],
+      ...(checks.length ? { expect: Object.fromEntries(checks.map((key) => [key, true])) } : {}),
+    };
   };
 }
 
-const word = (...parts: string[]): string => parts.join("-");
-const val = (...parts: string[]): string => fake("test-", parts.join("-"), "-value");
-const product = <A, B>(a: readonly A[], b: readonly B[]): Array<[A, B]> => a.flatMap((x) => b.map((y): [A, B] => [x, y]));
-const replaceFirst = (text: string, from: string, to: string): string => {
+export const row = makeRow("apifn/families", ORIGIN);
+
+export const word = (...parts: string[]): string => parts.join("-");
+export const val = (...parts: string[]): string => fake("test-", parts.join("-"), "-value");
+export const product = <A, B>(a: readonly A[], b: readonly B[]): Array<[A, B]> => a.flatMap((x) => b.map((y): [A, B] => [x, y]));
+export const replaceFirst = (text: string, from: string, to: string): string => {
   const at = text.indexOf(from);
   return at < 0 ? text : text.slice(0, at) + to + text.slice(at + from.length);
 };
-const encode = encodeURIComponent;
-const ACCESS = ["access", "token"].join("_");
-const SECRET = ["client", "secret"].join("_");
-const AUTH = ["author", "ization"].join("");
-const JSON_TYPE = { "content-type": "application/json" };
-const FORM = "application/x-www-form-urlencoded";
+export const encode = encodeURIComponent;
+export const ACCESS = ["access", "token"].join("_");
+export const SECRET = ["client", "secret"].join("_");
+export const AUTH = ["author", "ization"].join("");
+export const JSON_TYPE = { "content-type": "application/json" };
+export const FORM = "application/x-www-form-urlencoded";
 /** A keyed path segment head, built at runtime so the file commits no credential assignment. */
-const KEYED = fake("tok", "en=");
-const H = "https://h.example.test";
-const GET = `${H}/`;
+export const KEYED = fake("tok", "en=");
+export const H = "https://h.example.test";
+export const GET = `${H}/`;
 
 /** A URL at each report position, as an exchange to collect and then scrub, with a later echo of `value`. */
-type Exchange = { url?: string; request?: Record<string, unknown>; response?: Record<string, unknown>; diagnostics?: unknown[]; siblingError?: string; echo?: string; emit?: string; controls?: Exchange[] };
-const echoOf = (value: string): string => `echo ${value}`;
-const request = (url: string, more: Record<string, unknown> = {}): Exchange => ({ request: { url, headers: {}, ...more } });
-const response = (more: Record<string, unknown>, url = GET): Exchange => ({ request: { url, headers: {} }, response: { headers: {}, body: "", ...more } });
-const post = (body: unknown, url = `${H}/t`): Exchange => ({ request: { url, headers: JSON_TYPE, body } });
-type Position = (url: string) => Exchange;
-const REQUEST_URL: Position = (url) => request(url);
-const RESULT_URL: Position = (url) => ({ url });
-const LOCATION: Position = (url) => response({ headers: { location: url } });
-const HOP_LOCATION: Position = (url) => response({ redirects: [{ status: 302, url: `${H}/a`, location: url }] });
-const HOP_URL: Position = (url) => response({ redirects: [{ status: 302, url, location: "/next" }] });
-const FOUR = [REQUEST_URL, RESULT_URL, LOCATION, HOP_LOCATION];
-const collected = (value: string, exchanges: Exchange[]): Exchange[] => exchanges.map((exchange) => ({ ...exchange, echo: echoOf(value) }));
+export type Exchange = {
+  url?: string;
+  request?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+  diagnostics?: unknown[];
+  named?: Array<Record<string, unknown>>;
+  reportMeta?: Record<string, unknown>;
+  results?: Exchange[];
+  runs?: Array<Record<string, unknown>>;
+  siblingError?: string;
+  echo?: string;
+  emit?: string;
+  emitValue?: unknown;
+  controls?: Exchange[];
+  prepare?: (registry: { collectRequest: (r: Record<string, unknown>) => void; collectResponse: (r: Record<string, unknown>) => void }) => Partial<Exchange>;
+  verify?: () => boolean;
+};
+export const echoOf = (value: string): string => `echo ${value}`;
+export const request = (url: string, more: Record<string, unknown> = {}): Exchange => ({ request: { url, headers: {}, ...more } });
+export const response = (more: Record<string, unknown>, url = GET): Exchange => ({ request: { url, headers: {} }, response: { headers: {}, body: "", ...more } });
+export const post = (body: unknown, url = `${H}/t`): Exchange => ({ request: { url, headers: JSON_TYPE, body } });
+export type Position = (url: string) => Exchange;
+export const REQUEST_URL: Position = (url) => request(url);
+export const RESULT_URL: Position = (url) => ({ url });
+export const LOCATION: Position = (url) => response({ headers: { location: url } });
+export const HOP_LOCATION: Position = (url) => response({ redirects: [{ status: 302, url: `${H}/a`, location: url }] });
+export const HOP_URL: Position = (url) => response({ redirects: [{ status: 302, url, location: "/next" }] });
+export const FOUR = [REQUEST_URL, RESULT_URL, LOCATION, HOP_LOCATION];
+export const collected = (value: string, exchanges: Exchange[]): Exchange[] => exchanges.map((exchange) => ({ ...exchange, echo: echoOf(value) }));
 /** Exchanges whose registry then scrubs an echo of `value`; the source collects into a bare registry. */
-const captured = (line: number, name: string, test: string, value: string, exchanges: Exchange[], extra: Extra & { hidden?: string[] } = {}) =>
+export const captured = (line: number, name: string, test: string, value: string, exchanges: Exchange[], extra: Extra & { hidden?: string[] } = {}) =>
   row(line, name, test, "apifn.collectThenScrub", collected(value, exchanges), extra.hidden ?? [value],
     { ...extra, options: { echoed: all(exchanges, `echo ${MARK}`), ...extra.options } });
 /** The same where the source runs the exchange through its `engineReport` helper, whose withholding rule then applies. */
-const report: typeof captured = (line, name, test, value, exchanges, extra = {}) =>
+export const report: typeof captured = (line, name, test, value, exchanges, extra = {}) =>
   captured(line, name, test, value, exchanges, { ...extra, options: { report: true, ...extra.options } });
 
 // Blocks at lines 101 to 355: XML elements, shared JSON objects, nested hosts, written numbers, round 2.
@@ -329,13 +373,13 @@ function captureRounds(): RedactionCase[] {
 /** Percent-decodes as the WHATWG URL parser does, for a value registered at runtime. */
 const decodeLoose = (text: string): string =>
   text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16))));
-const urlOf = (path: string): string => `${H}${path}`;
-const location = (value: string) => ({ location: value });
+export const urlOf = (path: string): string => `${H}${path}`;
+export const location = (value: string) => ({ location: value });
 /** A pattern for an output ending in `text`; "" asks nothing. */
-const endsWith = (text: string): string => (text ? `${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$` : "");
+export const endsWith = (text: string): string => (text ? `${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$` : "");
 /** Rows that each must hold `text` in their output. */
-const all = (rows: readonly unknown[], text: string) => rows.map(() => text);
-const HOP = "https://example.test/a/b/c";
+export const all = (rows: readonly unknown[], text: string) => rows.map(() => text);
+export const HOP = "https://example.test/a/b/c";
 
 // Rounds 7 to 9.
 function middleRounds(): RedactionCase[] {
