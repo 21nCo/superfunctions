@@ -280,7 +280,9 @@ export function runfn(options: { readonly providers: readonly RunFnAdapter[] }):
           if (observed === "paused") closeForwards(state);
           beginLease(state, info, adapter);
         } else if (info.leaseExpiresAt !== undefined) {
-          state.lease?.refresh(Math.min(info.leaseExpiresAt, state.expiresAt));
+          const confirmed = Math.min(info.leaseExpiresAt, state.expiresAt);
+          if (state.lease) state.lease.refresh(confirmed);
+          else state.leaseExpiresAt = confirmed;
         }
       }
     }

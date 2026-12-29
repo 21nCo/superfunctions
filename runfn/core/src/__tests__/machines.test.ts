@@ -61,6 +61,24 @@ describe("machine lifecycle", () => {
     }
   });
 
+  it("reports an externally renewed lease when reattaching to a machine that is paused again", async () => {
+    const memory = createInMemoryAdapter({ optionalFeatures: true });
+    const { machines } = setup(memory);
+    const machine = await machines.create({ ...options, leaseMs: 6_000 });
+    try {
+      await machine.pause!();
+      const prior = machine.leaseExpiresAt!;
+      await memory.resume!(machine.id, machine.expiresAt);
+      const renewed = await memory.renew!(machine.id, prior + 5_000);
+      await memory.pause!(machine.id, machine.expiresAt);
+      const attached = await machines.attach(machine);
+      expect(attached.state).toBe("paused");
+      expect(attached.leaseExpiresAt).toBe(renewed);
+    } finally {
+      await machine.stop();
+    }
+  });
+
   it("keeps an in-flight command on the refreshed lease when an older renewal replies late", async () => {
     vi.useFakeTimers();
     try {
