@@ -45,6 +45,7 @@
     "filefn/processing/container",
     "clifn/*",
     "devfn/*",
+    "docs",
     "superconsole",
     "packages/*",
     "filefn/examples/full-demo/*",
@@ -212,5 +213,5 @@
   "bugs": {
     "url": "https://github.com/21nCo/superfunctions/issues"
   },
-  "packageManager": "npm@10.2.0"
+  "packageManager": "npm@10.9.11"
 }

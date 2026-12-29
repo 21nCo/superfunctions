@@ -75,19 +75,30 @@ function itemId(rootId: string, part: string, value: string | number): string {
 function staticPart(
   component: string,
   name: string,
-  getGeneratedProps: () => UIFnPartProps,
+  getGeneratedProps: (userProps?: UIFnPartProps) => UIFnPartProps,
   required?: UIFnRequiredPartProps
 ): StaticPart {
   return {
     name,
     getProps(userProps) {
-      return mergePartProps(getGeneratedProps(), userProps, {
+      return mergePartProps(getGeneratedProps(userProps), userProps, {
         component,
         part: name,
         required,
       });
     },
   };
+}
+
+/**
+ * Whether the caller names the part through `aria`, flat `aria-*` props, or
+ * native `attributes`. A blank `aria-label` names nothing.
+ */
+function hasCallerName(userProps: UIFnPartProps | undefined): boolean {
+  const flat = userProps as Readonly<Record<string, unknown>> | undefined;
+  const label = userProps?.aria?.label ?? flat?.['aria-label'] ?? userProps?.attributes?.['aria-label'];
+  const labelledby = userProps?.aria?.labelledby ?? flat?.['aria-labelledby'] ?? userProps?.attributes?.['aria-labelledby'];
+  return (labelledby ?? null) !== null || String(label ?? '').trim() !== '';
 }
 
 function createControllerFromRuntime<TState, TActions extends object, TParts extends object, TMeta = unknown>(
@@ -566,7 +577,7 @@ export function createSwitchController(
     control: staticPart(
       'Switch',
       'control',
-      () => {
+      (userProps) => {
         const state = machine.getState();
         return {
           role: 'switch',
@@ -577,6 +588,7 @@ export function createSwitchController(
             checked: state.ariaChecked,
             disabled: state.disabled,
             required: state.required,
+            labelledby: hasCallerName(userProps) ? undefined : ids.label,
           },
           data: {
             state: checkedState(state.checked),
@@ -609,7 +621,6 @@ export function createSwitchController(
       'label',
       () => ({
         id: ids.label,
-        attributes: { for: ids.control },
         data: { disabled: machine.getState().disabled },
       }),
       { id: true }

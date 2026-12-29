@@ -270,9 +270,11 @@ describe("Rails site source links", () => {
 describe("Rails sites and the deploy config", () => {
   it("each Rails site's live origin is the host its docs deploy to", () => {
     const checked: string[] = [];
-    for (const [id, product] of Object.entries(docsProducts as Record<string, { docsDir: string; hosts: { live: string } }>)) {
+    for (const [id, product] of Object.entries(docsProducts as Record<string, { docsDir: string; hosts: { live?: string } }>)) {
       const file = `${repoRoot}/${product.docsDir}/src/lib/rails-site.ts`;
       if (!existsSync(file)) continue;
+      // Only the shared docs site has no live host yet.
+      if (!product.hosts.live) { expect(id).toBe("superfunctions"); continue; }
       const origin = /liveOrigin:\s*"([^"]+)"/.exec(readFileSync(file, "utf8"))?.[1];
       expect(origin, id).toBe(`https://${product.hosts.live}`);
       checked.push(id);

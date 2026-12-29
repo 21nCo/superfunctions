@@ -357,7 +357,8 @@ export interface HarnessAdapter {
 export interface ExecutionAdapter {
   readonly id: string;
   preflight(root: string): Promise<PreflightResult>;
-  run(root: string, headCommit: string, commands: string[][], policy: ReviewPolicy, signal?: AbortSignal): Promise<TestReceipt[]>;
+  /** Use secrets only to hide them in the stored output. Never pass them to a command or store them. */
+  run(root: string, headCommit: string, commands: string[][], policy: ReviewPolicy, signal?: AbortSignal, secrets?: readonly string[]): Promise<TestReceipt[]>;
 }
 
 export interface ArtifactStore {

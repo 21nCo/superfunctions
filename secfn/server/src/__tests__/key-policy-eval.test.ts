@@ -78,6 +78,7 @@ describe("verification", () => {
     ["rate limited", { code: "rate_limited", key }, denied("rate_limited", { stage: "request_limit" })],
     ["over its quota", { code: "usage_exceeded", key }, denied("quota_exceeded", { stage: "quota" })],
     ["over its quota with scopes", { code: "usage_exceeded", key, scopes: ["*"] }, denied("quota_exceeded")],
+    ["a repeated operation", { code: "operation_repeated", state: "committed", key }, denied("operation_repeated", { stage: "quota" })],
     ["an unknown code", { code: "active", key, scopes: ["*"] }, denied("verification_unavailable", { keyId: undefined })],
     ["a code every object has", { code: "toString", key, scopes: ["*"] }, denied("verification_unavailable", { keyId: undefined })],
     ["allowed without a key", { code: "allowed", scopes: ["*"] }, denied("verification_unavailable", { keyId: undefined })],

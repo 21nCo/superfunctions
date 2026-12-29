@@ -340,8 +340,13 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     const fileFn = makeFileFn({ database });
     const alice = { principalId: 'alice', tenantId: 't1' };
     const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
+    const version = await database.findOne<{ generationId?: string }>({
+      model: 'fileVersions',
+      where: [{ field: 'versionId', operator: 'eq', value: tiff.versionId }],
+      namespace: 'read_path_test',
+    });
     const row = (kind: string, mimeType: string, id: string) => ({
-      artifactId: id, fileId: tiff.fileId, versionId: tiff.versionId, kind, storageKey: `legacy/${id}`, mimeType, size: 1,
+      artifactId: id, fileId: tiff.fileId, versionId: tiff.versionId, kind, storageKey: `legacy/${id}`, mimeType, size: 1, generationId: version?.generationId,
       metadata: { processing: { source: 'server' } }, createdAt: new Date().toISOString(),
     });
     for (const data of [row('thumbnail-small', 'image/svg+xml', 'art_legacy_svg'), row('thumbnail-medium', 'image/jpeg', 'art_legacy_jpeg')]) {

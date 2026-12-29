@@ -148,8 +148,11 @@ Configure the shared database adapter and provision FileFn tables.
 FileFn accepts `Adapter` from `@superfunctions/db`. Use `memoryAdapter` for disposable local state or `drizzleAdapter` for PostgreSQL, MySQL, or SQLite.
 
 ```ts
+import { filefn } from "@filefn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-const db = memoryAdapter();
+
+const fileApp = filefn();
+const database = memoryAdapter({ adapterSchema: fileApp.getSchema() });
 ```
 
 The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfunctions/db/adapters/drizzle`. Install `@superfunctions/db` itself; there are no separate per-database packages.
@@ -157,14 +160,54 @@ The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfu
 ## Schema and migrations
 
 ```ts
-import { getSchema } from "@filefn/server";
-const { version, schemas } = getSchema({ namespace: "filefn" });
-console.log(version, schemas.map((table) => table.modelName));
+// filefn-app.ts
+import { filefn } from "@filefn/server";
+export const fileApp = filefn({ namespace: "filefn" });
 ```
 
-For Drizzle, generate the dialect-specific table definitions with your host schema tooling (the repository’s `@superfunctions/cli` provides `generate-schema`) and import the generated `schema` registry. Construct `drizzle(client, { schema })`, then pass that instance to `drizzleAdapter`. The registry is required at runtime even after SQL migrations have created the tables.
+`fileApp.getSchema()` returns the schema version and seven table descriptors. Install the CLI and TypeScript
+in your project with `npm install --save-dev superfunctions typescript@^5.5.0`. For `generate-schema`, point the
+CLI at the declaration module without importing your server setup. For example, in `superfunctions.schema.config.mjs`:
 
-This returns seven table descriptors, including fields and indexes. It does not provision a database. Translate/review these descriptors in your host's migration tooling and apply the migration before serving FileFn requests. The Drizzle adapter reports `schema.migrations: false`; it does not implement automatic DDL. Keep the namespace used in your migrations and `createFileFn` identical.
+```js
+export default { libraries: ["./filefn-app.ts"] };
+```
+
+```bash
+npx superfunctions generate-schema --config superfunctions.schema.config.mjs --library filefn --adapter drizzle --dialect postgres
+```
+
+The generated Drizzle module exports each table individually. Import the module as a namespace to pass all seven tables to Drizzle:
+
+```ts
+import * as schema from "./superfunctions/filefn-schema.js";
+
+const db = drizzle(client, { schema });
+```
+
+Pass that instance to `drizzleAdapter`. The registry is required at runtime even after SQL migrations have created the tables.
+
+Schema generation only writes table definitions. Review the schema descriptors with your host's migration
+tooling and use that tooling to provision the database before serving FileFn requests. The Drizzle adapter
+reports `schema.migrations: false`. Use the same declaration for generation and startup so the namespace agrees.
+For FileFn, the Superfunctions `generate-migration` command only reads modules that call `createFileFn()`.
+
+When preparing a migration, add a unique constraint on the upload parts pair `(uploadSessionId, partNumber)`
+if it is missing. On MySQL, use bounded types for indexed text columns within the database's key length
+limits. The generated module uses the column names declared by FileFn. If your existing database uses different
+names, keep your Drizzle column mappings and extend them with the new columns. Use the upgrade statements for
+your dialect in the [schema reference](../reference/schema), adapting them to your database's names.
+
+To opt into [related paging](../core-concepts/visibility#listing), put `relatedPaging: true` in `filefn()` and
+supply `adapterSchema: fileApp.getSchema()` to a supported adapter (memory or Drizzle on PostgreSQL). Use
+`fileApp.createServer({ database, storage })` to start FileFn with the same schema. Keep the
+`filePermissions.fileId` relation to `files.fileId` in the declaration for related reads. On PostgreSQL, use your
+host's migration tooling to add both grant indexes and the ordered file-list index in the
+[schema reference's List indexes section](../reference/schema#list-indexes). Leave the physical
+foreign key off `filePermissions.fileId` so concurrent file deletion can finish after removing stored data.
+With related paging enabled, the generated Drizzle module `filefn-schema.ts` adds
+`.references(() => files.fileId)` to `filePermissions.fileId`. Remove that call from the generated table
+definition before generating the migration.
 
 FileFn wraps the supplied adapter with its schema internally. For a custom adapter, implement the exported `Adapter` type rather than a positional CRUD interface: methods receive objects such as `findOne({ model, where })` and `create({ model, data })`. Respect the adapter's transaction and constraint capabilities; pretending to support transactions can break consistency guarantees.
 
@@ -1334,7 +1377,7 @@ interface FileArtifactRecord {
 }
 ```
 
-A processor's `storageKey` is only a suggestion. FileFn stores each generated artifact under a key of its own, `filefn/generated-artifacts/<id>-<kind><extension>`, where `<kind>` has any character other than letters, digits, `_` and `-` replaced by `_`, `<extension>` is the processor key's final extension when it is a dot and up to 10 letters or digits (otherwise omitted), and `<id>` is an opaque ID derived from the namespace, file, version and kind (it is not the row's `artifactId`). Versions that share a source object (deduplicated uploads) therefore never share an artifact object, a long source key cannot push the key past a storage limit, and `importObject` refuses a new import of a key in that prefix (repeated separators, backslashes and case included) so an imported object is never overwritten; a retry of an import made earlier still resolves. The extension is the one the processor's key ends with.
+A processor's `storageKey` is only a suggestion. FileFn stores each generated artifact under a key of its own, `filefn/generated-artifacts/<id>-<kind><extension>`, where `<kind>` has any character other than letters, digits, `_` and `-` replaced by `_`, `<extension>` is the processor key's final extension when it is a dot and up to 10 letters or digits (otherwise omitted), and `<id>` is `art_v2` and 32 characters derived from the namespace, the file's tenant and owner, the file, its version, the processor's name and position among the processors with that name, the kind, and the source version's generation mark when it has one (the ID is separate from the row's `artifactId`). A standalone `createProcessingService` host that keeps no FileFn file rows passes the owner to `runProcessing` as `{ owner: { ownerId, tenantId } }`. Without it the signed-in caller counts as the owner, in the caller's own tenant, so a worker that processes files of several owners or tenants must pass it. With no owner and no signed-in caller, or when the input's `tenantId` is not that caller's tenant, the artifacts are refused before anything is stored. For a file FileFn itself stores, the owner is always the one on its row, never the caller, and the run keeps the marks of the file and version it was authorized for. Re-importing a deleted object can reuse the file and version IDs but gives them a new mark. A late artifact row from the old run is invisible because its mark differs from the authorized version's mark. Client artifact uploads also use the mark of the version they were authorized to write. Without a queue such a run deletes no object: one it had already uploaded stays recorded, as described below. Processing the same version again gives the same key as long as the processor, the kind and the extension of the processor's key stay the same. An artifact under an earlier key (20 characters after `art_`) remains readable if its row and source version both have no mark. To store it under a new key, process the version again; with a queue configured, that takes a forced run (see [Processing](../features/processing#routes)), because an unforced job for a version already processed is a duplicate. FileFn keeps a generated object that its row no longer names (one under an earlier key, the first of two that processors emitted for the same kind, or a new one whose row could not be written): it stays recorded and is not served, but it is not deleted, even when its version or file is deleted. Versions that share a source object (deduplicated uploads) therefore never share an artifact object, a long source key cannot push the key past a storage limit, and `importObject` refuses a new import of a key in that prefix (repeated separators, backslashes and case included) so an imported object is never overwritten; a retry of an import made earlier still resolves. The extension is the one the processor's key ends with. The processor's key is still checked before anything is written: a result is refused whole when a key is absolute, contains a backslash, a control character or an empty, `.` or `..` segment, or is under `filefn/generated-artifacts/`. A key built on the key of an imported source that already breaks one of these rules is checked only from where it leaves the source's key; the character there must not be a letter or digit. When that source has no file name before its extension (`/.png`), a key built without the extension must add `-<label>.<extension>`, as the bundled processors do.
 
 `kind` is whatever the processor declares, up to 64 characters, except the three kinds FileFn reserves for its own records (`filefn.processing-run`, `filefn.displaced-object` and `filefn.upload-intent`); a result with one is refused. A result may hold one artifact per kind. The image kinds (`thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, `render-full`) must be an image type FileFn serves inline (PNG, JPEG, WebP, GIF, AVIF or BMP; case, parameters and aliases such as `image/jpg` aside), so SVG or HTML is never stored as an image; a result with any other type for them is refused whole. Every artifact's `mimeType` must be a valid MIME type declaration, as an upload's is, and FileFn stores it as declared. Bundled processors use a stable taxonomy:
 
@@ -1564,6 +1607,7 @@ Every error response from filefn follows the same envelope:
 | `FILEFN_SHARE_NOT_FOUND` | 404 | The share token doesn't match any row. |
 | `FILEFN_PERMISSION_NOT_FOUND` | 404 | Permission grant id doesn't exist. |
 | `FILEFN_PROCESSING_ENQUEUE_FAILED` | 503 | The processing queue / inline runner refused. |
+| `FILEFN_PROCESSING_NOT_AUTHORIZED` | 409 | A host's processing service triggered a file FileFn did not authorize in that request. |
 | `FILEFN_INVALID_RENDER_INTENT` | 400 | `intent` query param isn't `thumbnail` / `preview` / `full` / `download`. |
 | `FILEFN_SESSION_TOKEN_REQUIRED` | 401 | A protected upload route was called without `x-upload-session-token`. |
 | `FILEFN_SESSION_TOKEN_INVALID` | 403 | The provided session token doesn't match the session's stored hash. |
@@ -2956,6 +3000,10 @@ You also frequently want artifacts (thumbnails, PDF previews, OCR text) to land 
 
 Read with `resolveStorageTarget(policy)` and `resolveArtifactStorageTarget(policy)` in code.
 
+FileFn records the target of each uploaded or imported version. A replacement can use a different target while the file keeps its original policy. Downloads, processing, object reuse, and deletion use the version's recorded target.
+
+Versions stored before [schema version 3](../reference/schema#upgrade-to-schema-version-3) keep following the file policy while their target is null. Before changing a policy's target, fill in the old target for those versions wherever you know where their objects are stored. Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
+
 ## How the adapter sees it
 
 The storage adapter's `put(key, payload, { target })` and `getSignedUrl(key, { target })` both receive the resolved `target`. It's up to the adapter to map `"durable"` to a particular bucket, prefix, or storage class. Adapters that don't need targeting can ignore the field — they'll just see one bucket.
@@ -3394,6 +3442,7 @@ filefn/examples/production/
     ├── package.json
     ├── tsconfig.json
     └── src/
+        ├── filefn-app.ts          # Shared filefn() declaration
         ├── db.ts                  # Drizzle + Postgres
         ├── schema.ts              # Drizzle schema declarations
         └── index.ts               # Hono + filefn + S3 + processing
@@ -3414,8 +3463,58 @@ PORT=3001
 
 ## Server entry
 
+`src/filefn-app.ts` declares FileFn without runtime dependencies so `src/db.ts` and `src/index.ts` share the same schema and namespace:
+
 ```ts
-const fileFn = createFileFn({
+// src/filefn-app.ts
+import { filefn } from "@filefn/server";
+
+export const fileApp = filefn();
+```
+
+`src/db.ts` loads `.env`, validates `DATABASE_URL`, and passes `fileApp.getSchema()` to `drizzleAdapter` alongside the host-owned Drizzle schema and `uploadParts` upsert key:
+
+```ts
+// src/db.ts
+import pg from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { schema, __superfunctions_schema_versions } from "./schema.js";
+import { config } from "dotenv";
+import { fileApp } from "./filefn-app.js";
+
+config();
+
+const { Pool } = pg;
+
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+  throw new Error("DATABASE_URL is required");
+}
+
+export const pool = new Pool({ connectionString: DATABASE_URL });
+export const db = drizzle(pool, { schema });
+
+export const adapter = drizzleAdapter({
+  db,
+  dialect: "postgres",
+  adapterSchema: fileApp.getSchema(),
+  schemaVersionsTable: __superfunctions_schema_versions,
+  upsertKeys: {
+    uploadParts: ["uploadSessionId", "partNumber"],
+  },
+});
+```
+
+`src/index.ts` starts the FileFn server from the same `fileApp` declaration (excerpt — see `filefn/examples/production/server/src/index.ts` for the full setup of `storage`, `demoMode`, and `createThumbnailProcessor`):
+
+```ts
+// src/index.ts (excerpt — see filefn/examples/production/server/src/index.ts for full setup)
+import { adapter } from "./db.js";
+import { fileApp } from "./filefn-app.js";
+
+// storage, demoMode, and createThumbnailProcessor are configured earlier in src/index.ts.
+const fileFn = fileApp.createServer({
   database: adapter,
   storage,
   policies: [
@@ -3457,9 +3556,20 @@ app.all("/filefn/*", async (c) => {
 
 ## Bootstrap
 
-`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every filefn table plus indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). Idempotent — safe to run on every boot.
+The database steps on this page are for a new database. A database that the example's `bootstrap()` already created can hold the same idempotency key for several owners or tenants, so do not apply the generated schema to it, and do not clear a stored key to make a migration pass: that key's owner would lose the replay of their upload.
 
-For real production, prefer your migration tool (Drizzle Kit, Atlas, custom). Use `getSchema()` and the bundled SQL generators rather than maintaining the SQL by hand.
+`bootstrap()` runs `CREATE TABLE IF NOT EXISTS` for every FileFn table and creates indexes on the hot lookup paths (`owner_id`, `tenant_id`, `checksum_sha256_base64`, `idempotency_key`, `expires_at`). If you keep `bootstrap()`, make its SQL and the Drizzle mappings agree on physical table and column names before its first run. For example, the bootstrap index uses `idempotency_key` and the CLI generates `idempotencyKey`.
+
+Before serving uploads, align both the Drizzle table mapping (`src/schema.ts`) and the new database's PostgreSQL tables with the current `fileApp.getSchema()` declaration — the checked-in `src/schema.ts` and `bootstrap()` DDL omit columns the current server requires, including `uploadSessions.completionClaim` (used by every upload completion) and `uploadSessions.scopedIdempotencyKey` (used by keyed upload initialization).
+
+For real production, manage the database with your host migration tool (Drizzle Kit, Atlas, or custom SQL migrations). Apply the migrations before starting the server. In `src/index.ts`, remove the `bootstrap()` function and its invocation, and move `serve({ fetch: app.fetch, port })` from inside `bootstrap()` to the end of the module so HTTP starts without running the example's DDL.
+
+When you generate PostgreSQL Drizzle table definitions from the `fileApp` declaration with the Superfunctions CLI:
+
+- Retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (defined as `filefn_parts_unique` in `src/schema.ts`) before generating migrations so overlapping part completions cannot write duplicate rows.
+- Keep `src/db.ts` imports aligned with the generated module: the CLI exports each FileFn table individually rather than a named `schema` aggregate or `__superfunctions_schema_versions`, so either merge the generated tables into your host `src/schema.ts` (preserving `schema` and `__superfunctions_schema_versions`) or update `src/db.ts` to namespace-import the generated tables, include `__superfunctions_schema_versions` in the Drizzle schema object, and pass it as `schemaVersionsTable`.
+
+To set up the new database, follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations). The [schema reference](../reference/schema) lists the tables, columns and indexes.
 
 ## Auth
 
@@ -3470,6 +3580,8 @@ For real production, prefer your migration tool (Drizzle Kit, Atlas, custom). Us
 The example wires `createS3StorageAdapter`. Set `S3_ENDPOINT=http://localhost:9000` and `forcePathStyle: true` to point at MinIO / LocalStack instead of AWS. The same adapter works against R2 with `endpoint` set to your account's R2 URL.
 
 ## Run it
+
+Before running `npm run dev`, prepare the database and startup path as described in [Bootstrap](#bootstrap).
 
 ```bash
 cd filefn/examples/production/server
@@ -4360,7 +4472,7 @@ do {
 } while (after);
 ```
 
-It walks current file versions in `fileId` order whose type is one of `mimeTypes` (default `['image/svg+xml']`, matched ignoring case and parameters). It skips a version that already has a `render-full` artifact of an inline-safe raster type (the marker the SVG processor writes) or that no configured processor supports, and triggers processing for the rest. A type whose processors write no `render-full` artifact, such as `image/png` with the thumbnail processor, is processed again on every call. With a queue, `triggered` counts jobs enqueued: the consumer acknowledges a job whose idempotency key (the version and its processor names) already completed as a duplicate, so a processor that gains `render-full` without changing its name does not run again for versions it already processed. With a queue configured it enqueues a job with the usual idempotency key; without one it runs each version's processors to completion before moving on, so it never starts background work. `limit` (default 100, at most 1000) caps the versions handled per call; a call also stops after reading ten times that many files, so it can return fewer with a cursor. It returns `{ triggered, skipped, failed, next }`; pass `next` back as `after` until it is `null`.
+It walks current file versions in `fileId` order whose type is one of `mimeTypes` (default `['image/svg+xml']`, matched ignoring case and parameters). It skips a version that already has a `render-full` artifact of an inline-safe raster type (the marker the SVG processor writes) or that no configured processor supports, counts one deleted during its run as skipped, and triggers processing for the rest. A type whose processors write no `render-full` artifact, such as `image/png` with the thumbnail processor, is processed again on every call. With a queue, `triggered` counts jobs enqueued: the consumer acknowledges a job whose idempotency key (the version and its processor names) already completed as a duplicate, so a processor that gains `render-full` without changing its name does not run again for versions it already processed. With a queue configured it enqueues a job with the usual idempotency key; without one it runs each version's processors to completion before moving on, so it never starts background work. `limit` (default 100, at most 1000) caps the versions handled per call; a call also stops after reading ten times that many files, so it can return fewer with a cursor. It returns `{ triggered, skipped, failed, next }`; pass `next` back as `after` until it is `null`.
 
 The operation changes no file, version or original object, and is safe to stop and re-run: a version processed by an earlier run is skipped, and two runs over the same versions leave one set of artifacts. With processing disabled it returns zero counts. It throws if the database adapter returns rows at or before the cursor, rather than reporting an unfinished walk as done.
 
@@ -4373,7 +4485,22 @@ The operation changes no file, version or original object, and is safe to stop a
 | `GET /proxy/files/:fileId/artifacts/:artifactId/download` | Proxy-mode download. |
 | `POST /:fileId/process` | Manually trigger processors (re-process / lazy mode). |
 
-With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. FileFn has no per-request option to re-run processors that already finished for a version. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
+With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. To re-run processors that already finished for a version, send `{ "force": true }`: it needs write access to the file, runs every processor that supports the version's type again, and replaces client-supplied artifacts of the kinds they emit. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
+
+A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out while the service's getters authorized that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A wrapper that rebuilds the trigger and sends it later on its own is not bound to the request: use `deferProcessing(service, input, ctx)` with FileFn's own processing service, called before the wrapper's own `triggerProcessing` returns. It returns a function that starts exactly that run once. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function works only inside the same process and cannot be serialized or stored; for work that leaves the process, configure FileFn's own queue (`flowFn`).
+
+```ts
+import { deferProcessing } from '@filefn/server';
+
+const service = {
+  ...processing,
+  async triggerProcessing(input, ctx) {
+    const start = deferProcessing(processing, input, ctx);
+    worker.push(start); // your own in-process worker calls start() later
+    return { enqueued: false };
+  },
+};
+```
 
 ## Events
 
@@ -5834,9 +5961,11 @@ For S3-style storage in production you'd add `@superfunctions/storage-s3`. For P
 filefn writes through `@superfunctions/db`'s `Adapter` interface. For local development:
 
 ```ts
+import { filefn } from "@filefn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 
-const db = memoryAdapter({ debug: false });
+const fileApp = filefn();
+const db = memoryAdapter({ adapterSchema: fileApp.getSchema() });
 ```
 
 The in-memory adapter is fine for tests and quickstarts; data is lost on restart. For production wiring see [Adapters › Database](./adapters/db).
@@ -5856,9 +5985,7 @@ The local adapter is filesystem-backed and supports the proxy-download path that
 ## 4. Create the kernel
 
 ```ts
-import { createFileFn } from "@filefn/server";
-
-const fileFn = createFileFn({
+const fileFn = fileApp.createServer({
   database: db,
   storage,
   policies: [
@@ -5886,9 +6013,11 @@ const fileFn = createFileFn({
 This call:
 
 - registers the `public-image` and `private-document` policies (uploads must reference one of them by name)
-- creates the canonical schema (`files`, `fileVersions`, `uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`)
+- uses the seven tables described by `fileApp.getSchema()`
 - wires the upload, file, share-link, grant, processing, policy, and quota route trees into a single `fileFn.router`
 - exposes a `fileFn.events` emitter you can subscribe to for observability
+
+For schema generation, export `fileApp` from a separate module that only declares the app. See [DB adapters](./adapters/db) for CLI setup.
 
 ## 5. Mount the router
 
@@ -7294,8 +7423,8 @@ And register a render profile that maps `"preview"` to the `watermarked` artifac
 ## Caveats
 
 - Processors run sequentially within a single `complete` call (or in a single queue worker). For parallel execution, split into multiple processors with disjoint output `kind`s.
-- Processor failures are isolated — one processor's exception doesn't block the others. The `processing.failed` event fires per processor.
-- With [Dedup](../features/dedup) on, versions can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per version and kind (see [Artifacts](../core-concepts/artifacts)).
+- Processor failures are isolated — one processor's exception doesn't block the others. A run emits at most one `processing.failed` event, which carries the errors of every processor that failed; a queued job emits it only on its last delivery (see [Events](../reference/events)).
+- With [Dedup](../features/dedup) on, versions can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per owner, version, processor and kind. A result with an unsafe `storageKey` (absolute, or with a `..` segment, say) is refused before anything is stored (see [Artifacts](../core-concepts/artifacts)).
 
 ## See also
 
@@ -8755,6 +8884,11 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- `@filefn/server` now exports `filefn({ namespace, relatedPaging })`. Export the declaration for `superfunctions generate-schema`, pass its `getSchema()` to your adapter, then start the server synchronously with `fileApp.createServer({ database, storage, ... })`. The one-step `createFileFn()` is deprecated and still accepts `db`. It now rejects two different adapters passed as `database` and `db`; previously it silently used `database`.
+- **Breaking (`@filefn/server`, for processors):** a processor result is refused whole, before anything is stored, when an artifact's `storageKey` is absolute, contains a backslash, a control character or an empty, `.` or `..` segment, or is under `filefn/generated-artifacts/`. New generated artifacts are stored under `filefn/generated-artifacts/art_v2<id>-<kind><extension>`, where `<id>` also covers the file's tenant and owner, the processor instance and the source version's generation mark, so two processors that emit the same kind no longer overwrite one object. Artifacts on unmarked versions remain readable when the artifact row is also unmarked; processing their version again (with a queue configured, by a forced run) records the new key. The old object stays recorded and is not deleted, even when its file is. A standalone `runProcessing` for a version without a file row binds the key to the new `owner` option (`{ ownerId, tenantId }`) or, without it, to the signed-in caller and their tenant; with neither, or when the input's `tenantId` is not that caller's tenant, it reports an error and stores nothing. A run FileFn starts for its own files (an upload, a trigger or a backfill) uses only the owner on the file's row; when the file or version is deleted before a run without a queue finishes, even if the same object is imported again meanwhile, the old run leaves its output invisible to the new file, keeps any object it had uploaded recorded, and emits no `processing.completed` or `processing.failed`. Processing triggered without a queue now emits `processing.failed` with the errors of its processors, such as a refused key, after `processing.completed`; before, those errors were dropped. See [Artifacts](../core-concepts/artifacts).
+- **Breaking (`@filefn/server`, artifacts written by 0.9.0):** an artifact is returned only when its row has the same generation mark as its file version. Server 0.9.0 marked files and versions but not artifacts, so the artifacts it stored for files uploaded or imported on 0.9.0 are no longer listed, downloaded or used for renders. Process those versions again to get the generated ones back; an artifact a client supplied has to be uploaded again.
+- **Breaking (`@filefn/server`, queued processing):** a queued job now carries the marks of the file and version it is for. Let the processing queue run empty before you update, then update the servers that queue jobs and the consumers or processing containers together. A job that 0.9.0 queued for a marked version cannot be told apart from one for a deleted file with the same IDs, so it is not run: it ends as `failed` with a `processing.failed` event, and the version has to be processed again. A job queued before its version is stored carries no marks, so store the version before you trigger its processing.
+- **Python `filefn`:** in a database shared with `@filefn/server`, artifact reads refuse a row that server wrote when its generation mark is missing or differs from the mark of its version, and never return that server's internal rows or the mark itself. Artifacts written by Python have no mark and stay readable through the Python server. `@filefn/server` does not return them for a file that has a mark, and processing the file again in Python does not change that until a later Python release writes the mark; use one server to process the files of a shared database until then. An adapter for a shared database must return the `generationId` column of `fileArtifacts`.
 - `@filefn/server` renders SVG images from their raster artifacts. For an `image/svg+xml` version, the `thumbnail`, `preview` and `full` render intents name its `thumbnail-small`/`thumbnail-medium`, `thumbnail-large`/`render-full` and `render-full`/`thumbnail-large` PNG artifacts when they exist. Before, `preview` looked only for `thumbnail-large` and `full` always returned the original, which is served as a download. Without artifacts the descriptors are unchanged. The `download` intent and every original download still serve the SVG as an `application/octet-stream` attachment. The SVG check ignores case and parameters. The new `fileFn.services.processing.backfillMissingRenders({ mimeTypes, limit, after })` triggers processing for current versions stored before they could be rendered, SVGs by default. It skips versions that already have a `render-full` artifact and pages with a cursor. It is safe to re-run and never changes or deletes originals. See [Processing › Backfilling existing versions](../features/processing#backfilling-existing-versions).
 - Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. With `getSchemaMap({ relatedPaging: true })` declared on an adapter that serves `findRelatedPage` (`@superfunctions/db` 0.4.3 or later; the memory adapter or Drizzle on PostgreSQL), the store selects the page in one bounded read, grants included, however many grants the caller holds; other adapters use portable reads. Schema version 2 adds two list indexes, and `relatedPaging` declares the relation from `filePermissions.fileId` to `files.fileId` and adds two grant indexes, and you create a files list index by hand (see the visibility page). Run `superfunctions generate-migration filefn` and apply the migration.
 - FileFn server 0.8.0 requires the [schema version 2 upgrade](./schema) before serving traffic. Concurrent keyed inits share one session, and retries see `409 FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` while admission is undecided. Marked inits verify the authenticated replay scope before allocation, and replays report the stored session state and version when available.
@@ -8766,9 +8900,23 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
 - A processing service built on its own with `createProcessingService` never serves an artifact whose parent file row is missing. `getArtifactDownloadUrl` answers `404 FILEFN_NOT_FOUND` (`Artifact not found`) for it with or without a `readChecker`; before, a service without a `readChecker` signed a URL for it. An artifact whose file row exists is served as before. `createFileFn` always configured a `readChecker`, so it already behaved this way. Standalone hosts that create artifact rows without a `files` row must create the file row first.
 
+### Upgrading a wrapped processing service
+
+**Breaking (`@filefn/server`).** This applies only when the `service` you give to `createProcessingRoutes` is your own object that passes triggers on to a FileFn processing service. A trigger it passes on runs for the file FileFn handed out or authorized while your getters ran, and is dropped when that file was replaced meanwhile. If your getters answer from your own records or a cache, or your trigger also starts another stored file, ask FileFn for each file in the getters by adding one line:
+
+```ts
+if (!(await fileFn.services.files.canReadFile(fileId, ctx))) throw new Error('Forbidden');
+```
+
+Use `canWriteFile` for a forced run. Without it a trigger for a stored file is refused with `409 FILEFN_PROCESSING_NOT_AUTHORIZED`. If your routes take an ID of your own, pass FileFn's file ID on. A processing service you wrote entirely yourself, a version FileFn stores no rows for and a direct call to `triggerProcessing` or `runProcessing` work as before. The methods you replace on the FileFn service itself are called as before.
+
+**New: `deferProcessing(service, input, ctx)`.** A wrapper that rebuilds a trigger and sends it later on its own is not bound to the request. Call `deferProcessing` with FileFn's own processing service before your `triggerProcessing` returns instead: it returns a function that starts exactly that run once, from your own worker in the same process. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function cannot be serialized or stored. For work that leaves the process, use FileFn's own queue (`flowFn`).
+
 ## 0.9.0
 
+- **Breaking (schema version 3, file version storage):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `storageTarget` on `filefn_file_versions`. Downloads, processing, deduplication and deletion use the target recorded when each version was uploaded or imported. Older rows with a null target follow the file policy. Deduplication reuses equal content only when the object is in the upload's store. A version whose recorded target is missing returns `500 FILEFN_STORAGE_TARGET_NOT_CONFIGURED` on download, and file deletion stops until that target is configured again. The server log names the target. When a version is processed again after its policy's artifact target changed, the object in the earlier target stays recorded. FileFn now writes an error to the next lower level of a host logger that has no working `error` method.
 - **Breaking (schema version 3):** FileFn server 0.9.0 requires the [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) before serving traffic: a nullable `scopedIdempotencyKey` column on the upload sessions table and its unique index. New sessions store their idempotency key there, so a key stored by an earlier server never blocks or answers another caller's key, and a retry of an upload from 0.6 or earlier finds its session even when the key looks like a hashed one, unless a 0.7 or 0.8 server already started another session for it. Keys of earlier servers still replay for their own owner and tenant until their session expires. Stop all older servers before the first 0.9.0 server takes uploads, and stop all 0.9.0 servers before an older one starts again, so uploads pause during the change. If both run at the same time, a file can end up pointing to a version that no longer exists, and a retry that reaches an older server starts a second session.
+- **Breaking (schema version 3, proxy uploads):** The same upgrade adds the nullable `completionStitchBuckets` column. Each proxy completion records its bucket before writing, so cleanup can find the stitch after a policy moves or goes away. A retake records the first plain stitch in the new column, so the earlier claim format still lists only the suffixed stitches. A stitch written through an unidentifiable adapter default is cleaned up by the call that wrote it. If that cleanup fails, a later sweep keeps its record and logs the unresolved target.
 - **Breaking (schema version 3, replacement uploads):** `@filefn/server` gives each stored file an internal generation mark, so deleting and re-importing the same storage location gives the new file a distinct mark even when its IDs are reused. The same upgrade adds the three nullable `generationId` columns; leave them empty for existing rows. A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Breaking (hosts that pass an `authorizer`):** `createFileFn` and `createFileService` need a `listCursorKey` of at least 32 bytes when you pass an `authorizer`, and throw without one. Hosts on the built-in rules need no change. With an `authorizer`, `GET /` asks it about at most `listScanLimit` files per request (default 500), so a page can be short or empty and still have a `nextCursor`: keep following it until it is absent. Every cursor of that list is sealed. Files with the same `updatedAt` now sort as in the built-in list, by file ID in the database's collation. Cursors from earlier versions still resume when their file exists and the caller can read it, and a tuple cursor only if that file has not been updated since; otherwise the list starts over. A cursor taken between two files with the same `updatedAt` can skip or repeat files with that `updatedAt`, so start the list again after upgrading if that matters. See [Listing with your own authorizer](../core-concepts/visibility#listing-with-your-own-authorizer).
 - **Breaking (`importObject` callers):** `@filefn/server` refuses a new import of a key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32 characters, in any letter case), or that ends like a stitched proxy upload object (`.c` followed by 12 hexadecimal characters, in any letter case, with or without a version ID), with `400 FILEFN_INVALID_REQUEST`. Such a key belongs to an upload, and before, an import that ran while cleanup was deleting the object could succeed and then lose its bytes. An import the same owner and tenant already registered still returns its file or resumes, unless its file was deleted or, before the import finished, replaced. One of an upload's part does not resume (next entry). Copy an object that another FileFn installation wrote to a new key before importing it. Other keys import as before, including other upload keys whose version ID has the earlier format.
@@ -8777,7 +8925,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 - `@filefn/server` no longer reports success for a resumed import of an upload's object that cleanup deleted meanwhile. Before, when the import's file was replaced or deleted right before the import wrote its version, cleanup could find the object unused and delete it, and the import then published a version without bytes. The import now reads its file again after writing the version. If the file moved on, it removes the version, takes its usage back and fails; if the file is being deleted at that moment, the usage can stay counted or, rarely, be taken back twice. No file or object is affected by that. Rarely, a cleanup that saw that version just before it was removed forgets the object, which then stays in storage unused. An import of an upload's object that was already finished now also checks that the object still exists, and fails with `404 FILEFN_IMPORT_OBJECT_NOT_FOUND` if it does not. These checks need reads that see the latest writes: give FileFn the primary database, not a replica that may lag behind it.
 - `@filefn/server` keeps a stitched proxy upload object (`<key>.c<nonce>`) that a published file version or artifact uses. Before, the expiry sweep, a refusal, an abort, or a failed or later completion of the upload deleted it, even when an import made by an earlier version was reading it. The import then owns the object, and the upload session is removed as usual. Unused stitched objects are deleted as before, and one that a completed proxy upload could not delete is now retried by the expiry sweep.
 - `@filefn/server` upload cleanup keeps an upload's object, and the upload rows that record it, while an import an earlier version registered for that object is unfinished (its file exists, but the version does not yet). Before, cleanup deleted the object under the import. Once the import publishes, the object stays and the next expiry sweep removes those rows. Once the import's file is deleted, the sweep removes both. The rows are the session of an unfinished upload and the part rows of a completed one, whose session stays as before. This covers final and stitched objects, not parts, and only those cleanup may delete: one whose key a new import may use is always kept, as described below, and its rows are removed without waiting for the import.
-- The `@filefn/server` expiry sweep deletes nothing of an upload session whose storage target it cannot confirm, and keeps its record for the next sweep: the session's policy is missing or changed target while the sweep ran, or another policy moved onto or off that target meanwhile. It logs one warning per kept session with its ID and policy name. Before, it deleted a proxy upload's objects in the default target when the policy was missing and removed the session, so the real bytes had no record. An unfinished session it keeps is still ended as aborted (except one an earlier FileFn left partly published without its version row, which waits for its policy), an expired publication is still finished, and part rows a completed multipart upload left still go.
+- The `@filefn/server` expiry sweep skips objects without a saved bucket when it cannot confirm the policy target, and keeps its record for the next sweep: the session's policy is missing or changed target while the sweep ran, or another policy moved onto or off that target meanwhile. It logs one warning per kept session with its ID and policy name. Before, it deleted a proxy upload's objects in the default target when the policy was missing and removed the session, so the real bytes had no record. An unfinished session it keeps is still ended as aborted (except one an earlier FileFn left partly published without its version row, which waits for its policy), an expired publication is still finished, and part rows a completed multipart upload left still go.
 - `@filefn/server` upload cleanup and `deleteFile` no longer delete an upload's part objects or unused objects when their key has no FileFn version ID and does not end like a stitched upload object, since `importObject` can accept such a key. Before, an import of such a key that landed between the cleanup's check and its delete succeeded and then lost its object. Only upload sessions started before server 0.4.1 have such keys. Their unused objects now stay in storage, so remove them yourself if you upgrade with such sessions still open.
 - `@filefn/server` orders upload replays and part signing against a concurrent file delete, abort, expiry or completion of the same session. A keyed `upload/init` replay reads the session again after its version and file reads: when a file delete marked the session, the HTTP replay gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED` (marked or not; clients replay it later under the same key), so no published client reads back a version whose delete already won, and `fileFn.createUploadSession` reports `versionConfirmed: false`. `versionConfirmed` left out still means unknown. `signPart` reads the session again after storage signs the URL and discards it with the error a later request would get (`FILEFN_UPLOAD_ABORTED`, `FILEFN_UPLOAD_EXPIRED`, `FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` or `FILEFN_UPLOAD_ALREADY_COMPLETED`); a discarded URL is not revoked at storage and expires after `signedUrlTtlSeconds`. A session an earlier FileFn left partly published now has its completion decided before its expiry too: init replay and the status read report `in_progress` with `completionStarted: true`, and `signPart` refuses it with `FILEFN_UPLOAD_COMPLETION_IN_PROGRESS`, also while that check is inconclusive. A pre-0.5 client that sends its key only in the body and replays a session that completed or whose completion started gets that session back with `totalParts: 0`, so it signs no part and its completion call returns the one publication; before, it got a fresh session that published a second file or version. A completed session that recorded no version of its own gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED` instead, so it never resolves to a later upload's version. `@filefn/client` treats `versionConfirmed: false` as a won delete: it reads no version back and keeps the upload provisional under its key. A failed read while checking for an earlier publication now fails the request (retryable) instead of being reported as a decided completion.
 - The `@filefn/server` expiry sweep keeps an upload session until storage confirms its cleanup. A multipart upload whose abort fails stays recorded for the next sweep, including the unkeyed row a keyed init that lost admission keeps when its own abort fails, until an abort succeeds or the session's storage target answers `NoSuchUpload` for that upload; without the session's policy, which names that target, the sweep neither aborts the upload nor deletes the session's own object, and keeps the record. An unfinished session the sweep keeps is ended as aborted, so a stale completion claim does not hold up deleting its file; a refused one stays refused. Deleting a file likewise aborts nothing for a session without its policy. Before, the sweep dropped the row after one failed abort and the upload was left behind. The sweep also deletes the object a failed or stalled multipart completion finalized but never published, after ending the session as aborted with a write conditional on the status and claim it read; a session another completion claimed meanwhile keeps its row and object. A failed delete keeps the session unless storage names that object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or `ENOENT`): an HTTP 404 without one, such as the AWS SDK's `NotFound` for an empty or HTML response, is retried. Deleting a file keeps an open multipart session whose abort storage has not confirmed, or whose own object a failed completion may have finalized, as an aborted row detached from the file, for the sweep to finish. An owner abort whose multipart abort succeeds clears the session's upload ID, so later sweeps do not abort it again.
@@ -8880,7 +9028,13 @@ Every option in FileFnConfig — types, defaults, and effects.
 
 # Configuration
 
-`createFileFn(config: FileFnConfig)` accepts a single options object.
+Declare the schema with `filefn({ namespace, relatedPaging })`, then pass the runtime options to
+`fileApp.createServer({ database, storage, ... })`. Both declaration options are optional. Set `relatedPaging: true`
+to declare the relation and indexes used by the built-in related list read. See [DB adapters](../adapters/db).
+
+The deprecated `createFileFn(config: FileFnConfig)` still takes `namespace` and runtime options in one object.
+It accepts `database` or the deprecated `db` alias. Passing both requires the same adapter instance, and omitting
+the adapter throws an error naming `database`. `createServer()` accepts `database` only.
 
 ## Required
 
@@ -8964,7 +9118,8 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 ## Example: production config
 
 ```ts
-const fileFn = createFileFn({
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
   database: createPostgresAdapter({ pool }),
   storage: createS3Storage({ region, bucket, cdnPrefix }),
   policies: createNucleusPolicies(),
@@ -9197,6 +9352,7 @@ Wire-format envelope:
 | `FILEFN_UPLOAD_SIZE_MISMATCH` | 409 | Sum of part sizes ≠ `size` declared at init. | Re-check declared size before init. |
 | `FILEFN_NO_SUPPORTED_UPLOAD_MODE` | 500 | Adapter doesn't support multipart and proxy is disabled. | Use a multipart-capable adapter (S3, GCS, R2, MinIO, Azure). |
 | `FILEFN_STORAGE_STAT_UNAVAILABLE` | 500 | Init requires a storage adapter that implements `statObject`. Completion returns this code if a required stat cannot verify the uploaded object or its parts. The message is `Upload size cannot be verified`. | Check adapter support and availability, then retry. |
+| `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` | 500 | A version's recorded target is missing from the routed storage adapter. The response identifies the version and the server log identifies the target. A refused delete keeps the file and its versions. | Restore the target in the storage adapter, then retry. |
 | `FILEFN_STORAGE_PATH_NOT_PER_VERSION` | 500 | The key the policy's `storagePath` returned does not contain the session's full `versionId`, so two upload sessions could write one object. Refused at init before any session row or storage upload is created. | Include the whole `versionId`, unshortened, in the key your `storagePath` returns. |
 | `FILEFN_INVALID_FILE_ID` | 400 | The `fileId` sent to `POST /upload/init` does not match `file_[A-Za-z0-9_-]{8,64}` (or is not a string). Refused before any session row or storage upload is created. | Send an ID in that grammar, such as `generateFileId()` output, or omit `fileId` to let the server generate one. |
 | `FILEFN_OFFLINE_UNSUPPORTED` | 400 | Client requested OPFS but the runtime doesn't support it. | Skip OPFS, upload directly. |
@@ -9223,6 +9379,7 @@ Wire-format envelope:
 | Code | HTTP | Cause | Fix |
 | --- | --- | --- | --- |
 | `FILEFN_PROCESSING_ENQUEUE_FAILED` | 503 | The processing queue's `add` rejected. | Check queue health; retry. |
+| `FILEFN_PROCESSING_NOT_AUTHORIZED` | 409 | A host's own processing service passed a trigger on to FileFn for a file FileFn neither handed out nor authorized during the request. | In the service's getters, read or check the file through FileFn's file service. |
 | `FILEFN_INVALID_RENDER_INTENT` | 400 | Unknown render intent. | Use `thumbnail` / `preview` / `full` (or a registered custom intent). |
 
 ## See also
@@ -9260,7 +9417,7 @@ filefn emits seven typed events. Subscribe via `fileFn.events.on(name, listener)
 | --- | --- | --- |
 | `processing.started` | After upload completes; processors begin. | `fileId`, `versionId` |
 | `processing.completed` | After all processors finish. For a queued job it is at least once: a delivery that fails or is evicted after the last processor finished, but before the job recorded its completion, leaves the next delivery to emit it; overlapping deliveries of one job can each emit it; a delivery that finds the completion recorded emits nothing. For a queued job, `artifactsCreated` counts the job's artifacts across its deliveries. Artifacts and run rows are still written once per idempotency key. | `fileId`, `versionId`, `artifactsCreated` |
-| `processing.failed` | A processor threw / returned `success: false`. For a queued job (`createProcessingJobHandler`), only on the final delivery, once the queue's retries are used up, and never for a job whose file version was deleted (a cleanup of that version's output that fails on the final delivery is logged as an error and not retried). | `fileId`, `versionId`, `error?` |
+| `processing.failed` | A processor threw / returned `success: false`, or its result was refused or could not be stored. Without a queue, a run triggered in the background emits it once with every error, after the run's `processing.completed`, which counts the artifacts that were stored. A run without a queue whose file version is deleted before it finishes emits neither event and publishes no artifact, also when the same object was imported again meanwhile. For a queued job (`createProcessingJobHandler`), only on the final delivery, once the queue's retries are used up, and never for a job whose file version was deleted (a cleanup of that version's output that fails on the final delivery is logged as an error and not retried). A job queued without marks by an earlier server for a marked version emits it on its first delivery. Nothing is emitted when FileFn cannot confirm that the version is still stored; that failure is only logged. | `fileId`, `versionId`, `error?` |
 
 ## Common envelope fields
 
@@ -9478,11 +9635,29 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.9.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
 | `idempotencyKey` | string? (max 255) | Keys stored by earlier servers: the client's raw key (0.6 and earlier) or the hashed one (0.7 and 0.8); unique. 0.9.0 reads it for the session's own owner and tenant and never gives it a value; the expiry sweep clears it. |
 | `idempotencyPayloadHash` | string? | |
-| `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
+| `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, `"cleanup:<n>"` (an internal cleanup revision) once the sweep removed unused stitches of a completed session marked `file-deleted`, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
-| `completionPublication` | json? | Internal journal. Init records the file the upload replaces, or that there is none, with `targetAtInit`. On the move to `publishing`, the journal records `{ versionId, storageKey, checksumSha256Base64, baseVersionId, baseGenerationId, unusedKeys }`. The base fields identify the file row and version this upload replaces. They are null for a new file. A file without a mark gets its `gen_legacy_` mark before it is recorded. The journal records `createdGenerationId` before inserting a new file, `finishedBy` at completion, and `fileDeleted` and `fileDeletedAt` on delete. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
+| `completionStitchBuckets` | json? | Buckets of proxy completion attempts, recorded with the claim nonce before writing. A retake also records the first plain key's nonce here, using the policy fallback for an older attempt whose bucket is absent. A null bucket means the adapter accepted an omitted target and did not expose a known name. Added in `@filefn/server` 0.9.0 (schema version 3). |
+| `completionPublication` | json? | Internal journal. Init records the file the upload replaces, or that there is none, with `targetAtInit`. On the move to `publishing`, the journal records `{ versionId, storageKey, checksumSha256Base64, baseVersionId, baseGenerationId, unusedKeys }`. The optional `unusedKeyTargets` records the buckets of unused stitches separately, including after file deletion. The base fields identify the file row and version this upload replaces. They are null for a new file. A file without a mark gets its `gen_legacy_` mark before it is recorded. The journal records `createdGenerationId` before inserting a new file, `finishedBy` at completion, and `fileDeleted` and `fileDeletedAt` on delete. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
 | `createdAt` | string | ISO. |
+
+The `completionStitchBuckets` snapshot can store the first plain stitch's nonce
+and bucket and map later retake nonces to buckets. The `completionClaim` keeps
+its earlier format. In the publication, `unusedKeyTargets` maps unused stitch
+keys to their saved buckets, including after file deletion.
+
+On a completed session marked `file-deleted`, the sweep can also store an
+internal cleanup revision in `admission`. It uses that revision to preserve
+confirmed stitch removals when sweeps overlap.
+
+The ordinary sweep uses a confirmed policy target for temporary proxy parts
+and legacy stitches without a saved bucket.
+After file deletion, if an earlier server already removed the publication's
+part rows, the sweep recovers only unused stitches with a saved bucket name
+and keeps the other unused keys in the journal. A saved null means the
+adapter used an unknown default. The sweep logs a warning and keeps that
+stitch and the session even if the policy returns.
 
 Indexes:
 
@@ -9491,18 +9666,24 @@ Indexes:
 - Unique `<namespace>_sessions_scoped_idem_idx` on `scopedIdempotencyKey`, declared the same way.
 - `(expiresAt)` for sweepers.
 
+On the move to `publishing`, the `completionPublication` journal also records the verified `storageTarget` when known. A resumed completion uses that value even if the policy target has changed.
+
 ### Upgrade to schema version 3
 
-`@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave `generationId` empty for existing rows and set no default. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
+`@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
+
+The migration also adds nullable `storageTarget` on `filefn_file_versions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the `storageTarget` statement for your database and update the adapter bindings before starting the new server.
 
 The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
 
 ```sql
 BEGIN;
 ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "scopedIdempotencyKey" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "completionStitchBuckets" JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "storageTarget" TEXT;
 ALTER TABLE filefn_file_artifacts ADD COLUMN IF NOT EXISTS "generationId" TEXT;
 COMMIT;
 ```
@@ -9511,9 +9692,11 @@ On SQLite and D1 (`ADD COLUMN` has no `IF NOT EXISTS` there, so run it once):
 
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN "scopedIdempotencyKey" TEXT;
+ALTER TABLE filefn_upload_sessions ADD COLUMN "completionStitchBuckets" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
 ALTER TABLE filefn_files ADD COLUMN "generationId" TEXT;
 ALTER TABLE filefn_file_versions ADD COLUMN "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN "storageTarget" TEXT;
 ALTER TABLE filefn_file_artifacts ADD COLUMN "generationId" TEXT;
 ```
 
@@ -9521,20 +9704,28 @@ On MySQL:
 
 ```sql
 ALTER TABLE filefn_upload_sessions ADD COLUMN scopedIdempotencyKey VARCHAR(80) NULL;
+ALTER TABLE filefn_upload_sessions ADD COLUMN completionStitchBuckets JSON NULL;
 CREATE UNIQUE INDEX filefn_sessions_scoped_idem_idx ON filefn_upload_sessions (scopedIdempotencyKey);
 ALTER TABLE filefn_files ADD COLUMN generationId VARCHAR(80) NULL;
 ALTER TABLE filefn_file_versions ADD COLUMN generationId VARCHAR(80) NULL;
+ALTER TABLE filefn_file_versions ADD COLUMN storageTarget TEXT NULL;
 ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
 ```
 
-Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey` and the three `generationId` columns.
+Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
+
+Include `storageTarget` in the regenerated definitions and leave it null on existing rows. Before moving a policy to another target, fill in the old target on versions with a null column wherever you know where their bytes are stored. Otherwise those versions follow the policy. Rolling back needs no schema change. The older server ignores `storageTarget` and reads replacements from the file policy's target again.
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
 - **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
-- **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
-- **Stop older servers first:** do not run 0.9.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.9.0 server take uploads. For a rollback, stop every 0.9.0 server the same way before an older one starts again. Uploads are paused during the change. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
+- **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The sweep skips unreadable rows and logs why it kept them. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
+- **Stop older servers first:** do not run 0.9.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.9.0 server take uploads. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
+
+  For a rollback, pause uploads and let running requests finish. Keep 0.9.0 available to run `cleanupExpiredSessions()` until a sweep reports `deletedSessions: 0` and `abortedMultipart: 0`. These counts cover removed sessions and successful multipart aborts. Check the cleanup warnings and any remaining uploads before stopping all 0.9.0 servers and starting the earlier version. A zero count can coincide with work on completed publications or with unexpired sessions and sessions that are still held for later cleanup.
+
+  An earlier server cleans unused stitches only in the bucket the policy names at cleanup time. After a policy move it can delete an unused copy in that bucket and drop the cleanup record, leaving the original unused object in the first bucket. After a retake the earlier claim format lists only the suffixed stitches. If you return to 0.9.0, it can recover the first plain stitch from the saved bucket data only while the session row and the recorded nonce still connect it to the upload. If the earlier server removed the session or took it over and dropped the nonce, the unused object remains in storage.
 
 ### Upgrade to schema version 2
 
@@ -9743,6 +9934,7 @@ Indexes: `(ownerId)`, `(tenantId)`.
 | `versionId` | string (PK) | |
 | `fileId` | string | |
 | `generationId` | string? | Internal mark of the file row this version was published into. |
+| `storageTarget` | string? | Internal name of the target that holds this version's object. A null value uses the file policy's target. Added in [schema version 3](#upgrade-to-schema-version-3). |
 | `storageKey` | string | |
 | `mimeType` | string | |
 | `size` | number | |
@@ -10295,10 +10487,17 @@ npm install @filefn/server @superfunctions/storage @superfunctions/db
 ## Top-level API
 
 ```ts
-import { createFileFn, type FileFnConfig, type FileFn } from "@filefn/server";
+import { filefn, type FileFn } from "@filefn/server";
 
-const fileFn: FileFn = createFileFn(config);
+const fileApp = filefn({ namespace: "filefn" });
+const fileFn: FileFn = fileApp.createServer({ database, storage });
 ```
+
+`filefn()` returns a `FileFnApp`. Its `getSchema()` works before you configure any runtime dependencies.
+`createServer()` takes `FileFnServerConfig` and returns a `FileFn` synchronously.
+
+The deprecated `createFileFn({ namespace, database, storage, ... })` accepts `FileFnConfig` and returns the same
+server interface. It accepts the deprecated `db` alias. If both names are present they must reference the same adapter.
 
 `FileFn` exposes:
 
@@ -10313,6 +10512,10 @@ interface FileFn extends FileProvider {
 ```
 
 ## `FileFnConfig`
+
+Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
+To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
+See [DB adapters](../adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -10389,13 +10592,26 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it. The sweep deletes and aborts nothing of a
-session whose storage target it cannot confirm: its policy is missing or changed
+target answers `NoSuchUpload` for it. Proxy completions record each attempt's
+bucket in `completionStitchBuckets` before writing. The publication can also
+record buckets by unused object key in `unusedKeyTargets`. The sweep uses those
+buckets even if the policy has changed or been removed. When a record says the
+adapter's default bucket was unknown, the sweep logs a warning and keeps the
+stitch and its session even after the policy returns. If the bucket record is
+unreadable, the sweep logs the session ID and leaves that session and its
+objects in place while it processes the other sessions. After file deletion,
+if an earlier server already removed the part rows for its publication, the
+sweep can recover only unused stitches with a saved bucket name. It leaves
+the other unused keys in the publication even if the policy target is known.
+
+For temporary proxy parts, other upload objects, and the remaining legacy
+stitches without a saved bucket, the sweep uses the policy's target when it
+can confirm it. It skips deletes and aborts when the policy is missing or changed
 target while the sweep ran, or another policy moved onto or off that target
 meanwhile. It keeps the session and its part rows for the next sweep, logs one
 warning with the session ID and the policy name, and never uses the default
 target for a missing policy. A policy that moved before the sweep started is not
-detected. An unfinished session it keeps is ended as
+detected. An unfinished session kept because its target could not be confirmed is ended as
 aborted, so a stale completion claim does not hold up deleting its file; a
 refused one stays refused. One that an earlier FileFn left partly published
 is finished from its version row. If that row is missing, the session stays as it
@@ -10568,6 +10784,7 @@ See [Core Concepts › Events](../core-concepts/events).
 import {
   composeAuthorizers,
   createDefaultAuthorizer,
+  filefn,
   type AuthorizerStrategy,
 } from "@filefn/server";
 
@@ -10583,8 +10800,9 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({
-  db,
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
+  database: db,
   storage,
   authorizer,
   listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,

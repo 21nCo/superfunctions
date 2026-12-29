@@ -70,6 +70,7 @@ export function runExperimentalVerification(options = {}) {
   const checks = options.skipCommands ? [] : [
     lanePolicyCheck(),
     run(process.execPath, ['scripts/verify-uifn-package-graph.mjs']),
+    run(process.execPath, ['--test', 'scripts/verify-uifn-package-graph.test.mjs']),
     run(process.execPath, ['scripts/verify-uifn-patterns.mjs']),
     run(process.execPath, ['scripts/verify-uifn-sf.mjs']),
     run('npm', ['run', 'verify:uifn-shell']),

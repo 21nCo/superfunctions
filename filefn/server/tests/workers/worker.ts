@@ -14,7 +14,7 @@
  */
 import { Hono } from 'hono';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
-import { createFileFn, type FileFnConfig, type FileFnRuntime, type Processor } from '@filefn/server';
+import { createFileFn, drainDeferredWork, type FileFnConfig, type FileFnRuntime, type Processor } from '@filefn/server';
 import { createMemoryStorage } from './memory-storage.js';
 
 interface ExecutionContextLike {
@@ -90,6 +90,33 @@ app.all('/expiring/*', async (c) => {
   const fileFn = fileFnFor(c.executionCtx, { basePath: '/expiring', uploadSessionTtlSeconds: 0 });
   const response = await fileFn.router.handle(c.req.raw);
   return response ?? c.notFound();
+});
+app.post('/deferred-drain/upload/init', async (c) => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const fileFn = fileFnFor(c.executionCtx, { basePath: '/deferred-drain' }, {
+    namespace: 'deferred_drain',
+    observability: { events: { emit: () => pending } },
+  });
+
+  try {
+    const response = await fileFn.router.handle(c.req.raw);
+    if (!response?.ok) return response ?? c.notFound();
+
+    const controller = new AbortController();
+    let abortEventReachedLaterListener = false;
+    controller.signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+    controller.signal.addEventListener('abort', () => { abortEventReachedLaterListener = true; });
+
+    const waiting = drainDeferredWork(fileFn, { signal: controller.signal });
+    controller.abort();
+    const interrupted = await waiting;
+    release();
+    const settled = await drainDeferredWork(fileFn);
+    return c.json({ interrupted, settled, abortEventReachedLaterListener });
+  } finally {
+    release();
+  }
 });
 app.all('/stat-unavailable/*', async (c) => {
   const statlessStorage = { ...storage };

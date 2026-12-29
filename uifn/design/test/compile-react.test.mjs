@@ -14,6 +14,7 @@ import ts from 'typescript';
 import { compileReact } from '../dist/index.mjs';
 import { canvasMetadata, component, text } from './compile-fixtures.mjs';
 import { example } from './fixtures.mjs';
+import { titleComponents } from './title-fixtures.mjs';
 
 const require = createRequire(import.meta.url);
 const designRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -319,8 +320,9 @@ test('nested alternatives, empty documents and numeric token values compile', as
 
 test('slots use a named parent, then the nested composition, in anatomy order', () => {
   const tags = (node) => [...compile(withNodes(node)).matchAll(/^ +<(\/?[A-Z]\w*)/gm)].map(([, tag]) => tag);
-  assert.deepEqual(tags(component('dialog', {}, { content: [], backdrop: [] })), [
-    'DialogRoot', 'DialogPortal', 'DialogBackdrop', 'DialogPositioner', 'DialogContent', '/DialogPositioner', '/DialogPortal', '/DialogRoot',
+  assert.deepEqual(tags(component('dialog', {}, { title: [text('Settings')], content: [], backdrop: [] })), [
+    'DialogRoot', 'DialogPortal', 'DialogBackdrop', 'DialogPositioner', 'DialogContent', 'DialogTitle', '/DialogTitle', '/DialogContent',
+    '/DialogPositioner', '/DialogPortal', '/DialogRoot',
   ]);
   assert.deepEqual(tags(component('meter', { value: 1 }, { range: [], track: [], label: [] })), [
     'MeterRoot', 'MeterLabel', 'MeterTrack', 'MeterRange', '/MeterTrack', '/MeterRoot',
@@ -356,6 +358,24 @@ test('every primitive and every slot without its own required props maps to a pu
   });
   assert.ok(nodes.length > canvasMetadata.primitives.length * 3);
   await bundle(compile(withNodes(...nodes)), 'production');
+});
+
+test('every slot of an overlay with a title maps to a published part', async () => {
+  const nodes = canvasMetadata.primitives
+    .filter(({ id }) => ['alert-dialog', 'dialog', 'drawer', 'floating-panel', 'popover', 'tour'].includes(id))
+    .flatMap((primitive) => primitive.slots
+      .filter(({ props }) => !props.some((prop) => prop.required))
+      .map(({ name }) => component(primitive.id, requiredProps(primitive), { title: [text('Settings')], [name]: [text('Sample')] })));
+  assert.ok(nodes.length > 6 * 5);
+  await bundle(compile(withNodes(...nodes)), 'production');
+});
+
+test('components in a title show text exactly when the compiler counts it', async (t) => {
+  const { named, unnamed } = titleComponents;
+  const nodes = [...named, ...unnamed].map((node) => component('card', {}, { title: [node] }));
+  const { app } = await run(t, compile(withNodes(...nodes)), 'production');
+  const titles = [...app.querySelectorAll('[data-uifn-component="card"][data-uifn-part="title"]')];
+  assert.deepEqual(titles.map((title) => title.textContent.trim() !== ''), [...named.map(() => true), ...unnamed.map(() => false)]);
 });
 
 test('every catalog prop compiles to what the published component declares and renders, or is reported', async (t) => {
@@ -533,6 +553,7 @@ test('a catalog without a usable component mapping is reported', () => {
 test('the packed package compiles source that runs in an isolated consumer', { timeout: 60_000 }, async (t) => {
   const consumer = mkdtempSync(join(tmpdir(), 'uifn-design-react-'));
   t.after(() => rmSync(consumer, { recursive: true, force: true }));
+  // Iterbar is copied from the installed packages, so this does not cover installing it on Node.js 20 (UIF-296).
   const installed = new Map();
   await Promise.all(['@uifn/tokens', '@uifn/components-react', '@iterbar/react', 'react', 'react-dom']
     .map((name) => install(consumer, name, designRoot, installed)));

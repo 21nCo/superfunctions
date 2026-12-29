@@ -5,6 +5,7 @@
 import type { DatafnSchema, DatafnPlugin } from "../../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import { randomUUID } from "crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   isRetryableMutationResult,
   replayedRevision,
@@ -78,6 +79,7 @@ import {
   type ChangeEntryInput,
 } from "../sync/change-tracking.js";
 import {
+  captureRaisedRecords,
   captureRevisionSnapshot,
   issuesRevisions,
   readRevisions,
@@ -86,6 +88,7 @@ import {
   revisionsEnabled,
   tracksRevisions,
   withWriteEvidence,
+  type StoredRevision,
 } from "../revisions.js";
 import {
   applyRelationInheritanceForRelate,
@@ -116,9 +119,80 @@ type InternalMutationResult = MutationResult & {
 
 const SEARCH_UPSERT_OPS = new Set(["insert", "merge", "replace", "trash", "restore", "archive", "unarchive"]);
 const SEARCH_READ_ATTEMPTS = 3;
+/** How often a transact sends a record again because a newer state was committed meanwhile. */
+const SEARCH_REPEAT_LIMIT = 3;
+const SEARCH_READS_UNSTABLE = "Search index update skipped after unstable or inconsistent reads";
+const SEARCH_UPDATE_FAILED = "Search index update failed (non-fatal)";
 
-function updatesSearchIndex(mutation: DFQLMutation): boolean {
+export function updatesSearchIndex(mutation: DFQLMutation): boolean {
   return mutation.operation === "delete" || SEARCH_UPSERT_OPS.has(mutation.operation);
+}
+
+function declaresRevisionField(schema: DatafnSchema, resource: string): boolean {
+  return Boolean(schema.resources.find(({ name }) => name === resource)?.fields?.some(({ name }) => name === "revision"));
+}
+
+/** Reads of one record's committed row and revision. */
+const storedReads = (db: Adapter, namespace: string, { resource, id }: { resource: string; id: string }) => ({
+  record: () => db.findOne<Record<string, unknown>>({
+    model: resource, where: [{ field: "id", operator: "eq", value: id }], namespace,
+  }),
+  revision: async () => (await readRevisions(db, namespace, resource, [id])).get(id),
+});
+
+/**
+ * Read a record together with its revision, or nothing when the reads stay
+ * unstable. `before` is the revision read first; `legacyDeleted` says what a
+ * record without a revision row should be, which is unstable when omitted.
+ * At the last delivered revision the row can have changed without a raise.
+ */
+async function readStoredPair(
+  read: ReturnType<typeof storedReads>,
+  before: StoredRevision | undefined,
+  legacyDeleted?: boolean,
+  deliveredRevision?: number,
+): Promise<{ record: Record<string, unknown> | null; revision: number } | undefined> {
+  for (let attempt = 0; attempt < SEARCH_READ_ATTEMPTS; attempt++) {
+    // Split writes change the row before raising its revision, so the
+    // first read's revision cannot be newer than the sampled row.
+    const record = await read.record();
+    const after = await read.revision();
+    const deleted = before?.deleted ?? legacyDeleted;
+    const stable = before?.rev === after?.rev && before?.deleted === after?.deleted;
+    const alreadyDelivered = before !== undefined && before.rev === deliveredRevision;
+    if (stable && (alreadyDelivered || deleted !== undefined && deleted !== Boolean(record))) {
+      return { record, revision: before?.rev ?? 0 };
+    }
+    before = after;
+  }
+  return undefined;
+}
+
+async function sendSearchUpdate(
+  searchProvider: SearchProvider,
+  { resource, id }: { resource: string; id: string },
+  op: "delete" | "upsert",
+  record: Record<string, unknown>,
+  revision: number | undefined,
+  includeRevisionField: boolean,
+  namespace: string,
+  regionId: string | undefined,
+): Promise<void> {
+  await searchProvider.updateIndices({
+    resource,
+    records: [{
+      ...record,
+      __ns: namespace,
+      ...(regionId ? { __region: regionId } : {}),
+      ...(op === "upsert" && revision !== undefined && includeRevisionField &&
+        !Object.prototype.hasOwnProperty.call(record, "revision")
+        ? { revision }
+        : {}),
+    }],
+    operation: op,
+    ...(regionId ? { regionId } : {}),
+    ...(revision !== undefined ? { revisions: { [id]: revision } } : {}),
+  });
 }
 
 async function tryUpdateSearchIndex(
@@ -136,63 +210,91 @@ async function tryUpdateSearchIndex(
   const context = { operation: "search-index-update", resource: mutation.resource };
   const logFallback = { message: "Search index failure could not be logged", context };
   try {
-    const { resource, id } = mutation;
-    const readRecord = () => db.findOne<Record<string, unknown>>({
-      model: resource,
-      where: [{ field: "id", operator: "eq", value: id }],
-      namespace,
-    });
+    const { id } = mutation;
+    const read = storedReads(db, namespace, mutation);
     let stored = snapshot?.record;
     let revision = snapshot?.revision;
     if (!snapshot) {
-      if (op === "upsert") stored = await readRecord();
+      if (op === "upsert") stored = await read.record();
     } else {
-      const readRevision = async () => (await readRevisions(db, namespace, resource, [id])).get(id);
-      let before = await readRevision();
+      const before = await read.revision();
       // Even a captured pair can be superseded by a commit without a search callback.
       if (stored === undefined || !before || before.rev !== revision || before.deleted === Boolean(stored)) {
-        revision = undefined;
-        for (let attempt = 0; attempt < SEARCH_READ_ATTEMPTS; attempt++) {
-          // Split writes change the row before raising its revision, so the
-          // first read's revision cannot be newer than the sampled row.
-          stored = await readRecord();
-          const after = await readRevision();
-          const deleted = before?.deleted ?? (op === "delete");
-          if (before?.rev === after?.rev && before?.deleted === after?.deleted && deleted !== Boolean(stored)) {
-            revision = before?.rev ?? 0;
-            op = deleted ? "delete" : "upsert";
-            break;
-          }
-          before = after;
-        }
-        if (revision === undefined) {
-          logWithoutFailing(logger, "warn", "Search index update skipped after unstable or inconsistent reads", context, logFallback);
+        const pair = await readStoredPair(read, before, op === "delete");
+        if (!pair) {
+          logWithoutFailing(logger, "warn", SEARCH_READS_UNSTABLE, context, logFallback);
           return;
         }
+        ({ record: stored, revision } = pair);
+        op = stored ? "upsert" : "delete";
       }
     }
     const record = stored ?? (snapshot ? { id } : { id, ...mutation.record });
-    const regionId = multiRegionRuntime?.regionId;
-    await searchProvider.updateIndices({
-      resource,
-      records: [{
-        ...record,
-        __ns: namespace,
-        ...(regionId ? { __region: regionId } : {}),
-        ...(op === "upsert" && revision !== undefined && !hasRevisionField &&
-          !Object.prototype.hasOwnProperty.call(record, "revision")
-          ? { revision }
-          : {}),
-      }],
-      operation: op,
-      ...(regionId ? { regionId } : {}),
-      ...(revision !== undefined ? { revisions: { [id]: revision } } : {}),
-    });
+    await sendSearchUpdate(
+      searchProvider, mutation, op, record, revision, !hasRevisionField, namespace, multiRegionRuntime?.regionId,
+    );
   } catch (error) {
-    logWithoutFailing(logger, "error", "Search index update failed (non-fatal)", {
-      ...context,
-      error: describeError(error),
-    }, logFallback);
+    logWithoutFailing(logger, "error", SEARCH_UPDATE_FAILED, { ...context, error: describeError(error) }, logFallback);
+  }
+}
+
+/** A record a transact step stored, and whether the write raised its revision. */
+export interface SearchTarget {
+  resource: string;
+  id: string;
+  raised: boolean;
+}
+
+/**
+ * Send the committed state of a record a transact wrote. Single edits may carry
+ * no revision, so this update can arrive after a newer one: read again after
+ * each delivery and repeat it while a newer state was committed. A write that
+ * could not raise its revision goes without one, as the provider would drop it
+ * under the revision before it. A failure is logged, never thrown.
+ */
+export async function settleSearchIndex(
+  searchProvider: SearchProvider,
+  target: SearchTarget,
+  schema: DatafnSchema,
+  db: Adapter,
+  namespace: string,
+  logger?: DatafnLogger,
+  multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+): Promise<void> {
+  const { resource, id } = target;
+  // Revisions order deliveries even when the API does not issue them.
+  const versioned = target.raised && tracksRevisions(resource, schema);
+  const includeRevisionField = revisionsEnabled(schema) && !declaresRevisionField(schema, resource);
+  const context = { operation: "search-index-update", resource, id };
+  const logFallback = { message: "Search index failure could not be logged", context };
+  const read = storedReads(db, namespace, target);
+  try {
+    let sent: { record: Record<string, unknown> | null; revision?: number } | undefined;
+    let sendWithoutRevision = !versioned;
+    for (let repeats = 0; ; repeats++) {
+      const state: typeof sent = versioned
+        ? await readStoredPair(read, await read.revision(), undefined, sent?.revision)
+        : { record: await read.record() };
+      const record = state?.record ? { ...state.record } : null;
+      const sameRevision = state?.revision === sent?.revision;
+      if (state && sent && (versioned && state.revision! < sent.revision! ||
+          sameRevision && isDeepStrictEqual(record, sent.record))) return;
+      if (!state || repeats > SEARCH_REPEAT_LIMIT) {
+        const message = state ? "Search index may be behind: the record kept changing" : SEARCH_READS_UNSTABLE;
+        logWithoutFailing(logger, "warn", message, context, logFallback);
+        return;
+      }
+      const { revision } = state;
+      sendWithoutRevision ||= sameRevision;
+      // Keep the observed revision for comparison even when sending without it.
+      sent = { record, revision };
+      await sendSearchUpdate(
+        searchProvider, target, record ? "upsert" : "delete", record ?? { id }, sendWithoutRevision ? undefined : revision,
+        includeRevisionField, namespace, multiRegionRuntime?.regionId,
+      );
+    }
+  } catch (error) {
+    logWithoutFailing(logger, "error", SEARCH_UPDATE_FAILED, { ...context, error: describeError(error) }, logFallback);
   }
 }
 
@@ -307,6 +409,7 @@ async function executeMutationCore(
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
   inTransaction = false,
+  captureSearchWrites?: () => void,
 ): Promise<MutationResult> {
   const resolvedCapabilities = resolveCapabilitiesForResource(schema, mutation.resource);
   let opResult:
@@ -1087,6 +1190,9 @@ async function executeMutationCore(
     opResult = { ok: false, code: "INTERNAL", message: "Internal error", path: "$" };
   }
 
+  // Change tracking consumes the write evidence and can throw after a row
+  // has been stored. Capture the records before either can happen.
+  captureSearchWrites?.();
   const result: MutationResult = opResult.ok
     ? { ok: true, mutationId: effectiveMutationId, affectedIds: [mutation.id], errors: [], deduped: false }
     : {
@@ -1262,6 +1368,7 @@ export async function executeMutation(
   ) => void,
   prequeuedPermissionDirectoryTaskId?: string,
   scopedKv = false,
+  deferSearchUpdate?: (target: SearchTarget) => void,
 ): Promise<MutationResult> {
   // DFN-01: idempotency records belong to the request's namespace and actor.
   idempotencyStore = scopeIdempotencyStore(idempotencyStore, { namespace, actorId });
@@ -1273,15 +1380,33 @@ export async function executeMutation(
     (mutation.operation !== "unrelate" || captureDeletes);
   const versionSearchWrites = searchProvider && !insideTransaction && updatesSearchIndex(mutation) &&
     revisionsEnabled(schema) && tracksRevisions(mutation.resource, schema);
-  const hasSearchRevisionField = Boolean(versionSearchWrites && schema.resources
-    .find((resource) => resource.name === mutation.resource)?.fields?.some((field) => field.name === "revision"));
+  const hasSearchRevisionField = Boolean(versionSearchWrites && declaresRevisionField(schema, mutation.resource));
   let searchSnapshot: ReturnType<typeof captureRevisionSnapshot> | undefined;
+  let writtenRecords = new Set<string>();
+  let raisedRecords: ReadonlySet<string> = writtenRecords;
   const trackWrite = (adapter: Adapter, inTransaction: boolean) => {
-    const writeDb = withWriteEvidence(adapter, inTransaction);
+    const evidence: NonNullable<Parameters<typeof withWriteEvidence>[2]> = [];
+    const writeDb = withWriteEvidence(adapter, inTransaction, evidence);
+    writtenRecords = new Set();
+    raisedRecords = captureRaisedRecords(writeDb);
+    const captureSearchWrites = deferSearchUpdate && (() => {
+      for (const { key, state } of evidence) if (state !== "missed") writtenRecords.add(key);
+    });
     if (versionSearchWrites) {
       searchSnapshot = captureRevisionSnapshot(writeDb, mutation.resource, mutation.id);
     }
-    return writeDb;
+    return { writeDb, captureSearchWrites };
+  };
+  // The mutation's own record and those it wrote through relations, but no
+  // join rows or internal tables.
+  const deferSearchUpdates = () => {
+    for (const key of writtenRecords) {
+      const [resource, id] = JSON.parse(key) as [string, string];
+      const isTarget = resource === mutation.resource && id === mutation.id;
+      if (isTarget || (tracksRevisions(resource, schema) && schema.resources.some(({ name }) => name === resource))) {
+        deferSearchUpdate?.({ resource, id, raised: raisedRecords.has(key) });
+      }
+    }
   };
   const updateSearchAfterCommit = async () => {
     if (searchProvider && !insideTransaction) {
@@ -1438,6 +1563,10 @@ export async function executeMutation(
   // resource issue revisions, and only to a retry of the record the stored
   // revision belongs to.
   const dedupedReplay = (cached: MutationResult): MutationResult => {
+    if (deferSearchUpdate && cached.ok && receiptMatchesTarget(cached, mutation) &&
+        tracksRevisions(mutation.resource, schema)) {
+      deferSearchUpdate({ resource: mutation.resource, id: mutation.id, raised: true });
+    }
     const { rev: _stored, revTarget: _target, ...replayed } = cached;
     const rev = replayedRevision(cached, mutation);
     return {
@@ -1688,7 +1817,9 @@ export async function executeMutation(
         const txStore = txIdempotencyStore?.withDb!(txAdapter);
         if (await replayInsideTransaction(txStore)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
-        const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
+        const { writeDb: txDb, captureSearchWrites } = trackWrite(
+          withCommitEvents(txAdapter, commitEvents, namespace, true), true,
+        );
         if (mutation.if) {
           // DI-002: Evaluate the guard under the transaction that applies it.
           const guard = await evaluateGuard(txDb, mutation.resource, mutation.id, mutation.if, schema, namespace);
@@ -1710,6 +1841,7 @@ export async function executeMutation(
           logger,
           multiRegionRuntime,
           true,
+          captureSearchWrites,
         );
         if (txMutationResult.ok && shouldQueuePermissionDirectorySync) {
           await queuePermissionDirectorySync(txDb);
@@ -1762,6 +1894,7 @@ export async function executeMutation(
     if (txMutationResult) {
       await releasePermissionDirectoryTask();
       if ((txMutationResult as MutationResult).ok) {
+        deferSearchUpdates();
         await reconcilePermissionDirectoryAfterCommit();
       } else if (mutation.operation === "unshare") {
         // Fail-closed unshare invalidates the directory before the database
@@ -1837,7 +1970,9 @@ export async function executeMutation(
       await changeTracking.ensureRevisionsReady();
     }
     // DATA-54: inside /transact the route took the commit-event fence.
-    const writeDb = trackWrite(withCommitEvents(db, commitEvents, namespace, insideTransaction), insideTransaction);
+    const { writeDb, captureSearchWrites } = trackWrite(
+      withCommitEvents(db, commitEvents, namespace, insideTransaction), insideTransaction,
+    );
     result = await executeMutationCore(
       mutation,
       writeDb,
@@ -1849,10 +1984,13 @@ export async function executeMutation(
       logger,
       multiRegionRuntime,
       insideTransaction,
+      captureSearchWrites,
     );
   } catch (error) {
     await releasePermissionDirectoryTask();
     throw error;
+  } finally {
+    deferSearchUpdates();
   }
 
   const failedShareCompensation = (result as InternalMutationResult)[

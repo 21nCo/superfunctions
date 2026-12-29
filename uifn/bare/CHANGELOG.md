@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.48
+
+- Align the front door with the arrow-key focus fixes in @uifn/core.
+
+## 0.0.47
+
+- Keep the UIfn front door, Core and Registry aligned for the Switch accessible name fix.
+
+## 0.0.46
+
+- Keep the UIfn front door, Core and Registry aligned for the touch text size of fields.
+
+## 0.0.45
+
+- Keep the UIfn front door, Core and Registry aligned for the React context menu viewport update.
+- Keep the UIfn front door, Core and Registry aligned for the composed Svelte form controls.
+
 ## 0.0.44
 
 - Keep the UIfn front door, Core and Registry aligned at 0.0.44.

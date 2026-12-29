@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Billing account IDs are compared exactly, also when the database ignores case,
+  accents or trailing spaces. An account stored under another spelling counts as
+  not found, so its plan, usage and quota no longer reach a caller who asked for
+  a similar ID. A call that would create the missing account throws
+  `BILLFN_CONFLICT` and writes nothing. Nothing changes on a database that
+  compares text exactly, such as PostgreSQL or SQLite by default.
+- `billfn.services.subscriptions.list({ subject })` lists all purchases on a
+  billing account with their price and state, and one-time purchases also with
+  the time they were first stored as paid (`purchasedAt`) when known. A
+  subscription has no `purchasedAt`. The refund authorization hook receives the
+  price the refunded charge paid and the paid time of a one-time purchase,
+  including on keyed retries and after a plan change that kept the charge. The
+  price is left out when BillFn does not know for certain which one the charge
+  paid. A charge that BillFn first links after a plan change is described with
+  the new price. The paid time needs the provider package's proof of a payment
+  (`paymentConfirmed: true`); an active state alone sets none, and a proof that
+  comes after the purchase was already stored as active or ended sets none
+  either. Upgrade `@billfn/provider-dodo` together with this version, because
+  times are missing with an older one.
+- Breaking. `POST /subscriptions/change` returns 403 when the request body sets
+  `prorationBehavior`. Omit it to use the provider's default, or set
+  `subscriptions.allowCustomerProration: true` in the host config to accept
+  `provider_default`, `prorate`, and `none`. Direct service and admin calls can
+  still choose the proration behavior.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
@@ -25,7 +49,14 @@
   work.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
-  expires after 15 minutes unless you set `ttlSeconds`.
+  expires after 15 minutes unless you set `ttlSeconds`. `reserveUsage()` also
+  returns the reservation's `state`, `amount`, `expiresAt` and whether it was
+  `repeated`. The same idempotency key finds an active or committed reservation,
+  refuses another amount for it, and reserves again after one that was released,
+  expired or denied. Pass `subject` and `resource` to `commitUsage()` and
+  `releaseUsage()` to settle only that payer's hold. `details.reason` of a
+  `BILLFN_CONFLICT` tells an expired hold, an inactive one and too many
+  concurrent writers apart.
 - `billfn.recordUsage()` counts repeated calls with the same `idempotencyKey`
   once. Pass a key if you retry after an error: without one, a retry can count
   twice. When BillFn cannot tell whether a write without a key arrived, it throws

@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Combobox",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"combobox","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"e4b14f232c56efe3be9f5b70339c32758d874c507ad47a3d41ef67fd97a894f0","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"combobox","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"9f67990120236292d5a414e30672f14d33c4d43269447b200f0f50b4f1c7b8d2","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

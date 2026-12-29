@@ -21,13 +21,14 @@ production, use `@superfunctions/storage-s3` instead of the local adapter.
 
 <!-- region:usage -->
 ```ts
-import { createFileFn } from "@filefn/server";
+import { filefn } from "@filefn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
-const fileFn = createFileFn({
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
   basePath: "/filefn", // the path the routes are served under
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ adapterSchema: fileApp.getSchema() }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -60,17 +61,26 @@ export default {
 };
 ```
 
-`createFileFn()` registers the policies (every upload names one), creates the schema (`files`, `fileVersions`,
-`uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`), wires the upload, file,
+`filefn({ namespace, relatedPaging })` declares the schema (`files`, `fileVersions`,
+`uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`). Export the declaration from a
+module that has no runtime dependencies on a database or storage. The Superfunctions CLI can load that module
+for `generate-schema`. Pass `fileApp.getSchema()` to adapters that accept `adapterSchema`.
+
+`fileApp.createServer({ database, storage, ... })` synchronously registers the policies (every upload names one), wires the upload, file,
 share-link, grant, processing, policy and quota routes into `fileFn.router`, and exposes `fileFn.events` for
 observability. Serve it under the path `basePath` names, on Hono, Express, Bun, SvelteKit or Next.js, and
 upload from the browser with `@filefn/client`.
+
+For an existing one-step setup, `createFileFn({ namespace, database, storage, ... })` still works and is deprecated.
+Its `db` alias is deprecated too. If both `database` and `db` are provided, they must be the same adapter instance.
 
 Share-link routes are on by default; `shares: { enabled: false }` removes them. The grant, processing, policy and quota
 routes are always mounted; only a file's owner can create, list or revoke its grants. Deduplication runs only with `dedup.enabled`,
 processing only with `processing.enabled`, a host quota only with `quota`, and per-route rate limits only with
 `rateLimit`. The schema always has every table. The canonical OpenAPI 3.1 contract is [filefn-client-v1.openapi.json](./contracts/filefn-client-v1.openapi.json).
 <!-- endregion:usage -->
+
+A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out while the service's getters authorized that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A wrapper that rebuilds the trigger and sends it later on its own is not bound to the request: use `deferProcessing(service, input, ctx)` with FileFn's own processing service, called before the wrapper's own `triggerProcessing` returns. It returns a function that starts exactly that run once. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function works only inside the same process and cannot be serialized or stored; for work that leaves the process, configure FileFn's own queue (`flowFn`).
 
 See the [FileFn documentation](../docs/content/docs/index.md), starting with
 [getting started](../docs/content/docs/getting-started.md).

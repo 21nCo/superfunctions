@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-experimental.15
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.1.0-experimental.14
+
+- Update exact UIfn dependency pins for the ContextMenu viewport release.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.1.0-experimental.13
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
