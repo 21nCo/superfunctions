@@ -7,6 +7,9 @@ import type { BatchIngestReceipt, StoredEvent, Watch } from "./types.js";
 export const INGEST_IDENTIFIED = Symbol.for("@watchfn/core/ingest-identified");
 export const FIND_IDENTIFIED = Symbol.for("@watchfn/core/find-identified");
 
+/** The built-in storage's original query function. SQLite and the runtime are separate entries. */
+export const STORAGE_ID_QUERY = Symbol.for("@watchfn/core/storage-id-query");
+
 /** `ingestBatch`, where `ids[index]` replaces the generated ID of `events[index]`. */
 export type IngestIdentified = (events: unknown[], ids: ReadonlyArray<string | undefined>) => Promise<BatchIngestReceipt>;
 export type FindIdentified = (id: string, type: string, attribute: [string, string]) => Promise<StoredEvent | undefined>;
