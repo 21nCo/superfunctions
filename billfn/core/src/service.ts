@@ -4683,7 +4683,25 @@ async function applyVerificationState(
       isDodoPaymentWebhook(input.providerEventType, input.state.raw) &&
       ((baseSubscription && knownPriceKind(deps, baseSubscription)) ?? input.price?.kind) === 'subscription'
     ) {
-      if (baseSubscription && input.price && input.state.subscriptionStatus === 'active' && input.state.checkoutStatus === 'succeeded') {
+      const checkout = input.checkoutSession;
+      if (checkout && input.state.checkoutStatus === 'failed') {
+        // Record the decline only while the verified checkout still awaits payment.
+        await deps.db.updateMany({
+          model: TABLES.checkoutSessions,
+          where: [
+            { field: 'checkoutSessionId', operator: 'eq', value: checkout.checkoutSessionId },
+            { field: 'billingAccountId', operator: 'eq', value: input.billingAccount.id },
+            { field: 'provider', operator: 'eq', value: 'dodo' },
+            { field: 'status', operator: 'in', value: ['pending', 'requires_action'] }
+          ],
+          data: {
+            status: 'failed',
+            ...(input.state.providerChargeId ? { providerChargeId: input.state.providerChargeId } : {}),
+            updatedAt: toIsoString(deps.now())
+          },
+          namespace: deps.namespace
+        });
+      } else if (baseSubscription && input.price && input.state.subscriptionStatus === 'active' && input.state.checkoutStatus === 'succeeded') {
         await linkSkippedEventReferences(deps, baseSubscription, input.state);
       }
       return skipWebhookState('provider_subscription_reference_missing');

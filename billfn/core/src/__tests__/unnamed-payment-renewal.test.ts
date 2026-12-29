@@ -88,13 +88,37 @@ it.each<[string, Record<string, unknown>, string?]>([
 
 it('keeps subscription status and renewal after a failed payment with no subscription id', async () => {
   const env = await setup();
+  const [checkout] = await env.rows<BillFnCheckoutSession>('checkoutSessions');
+  if (!checkout?.providerCheckoutId) throw new Error('Expected the verified checkout');
   await env.send('payment.failed', paymentAt, {
     subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false,
-    providerChargeId: env.original.providerChargeId
-  });
+    providerChargeId: env.original.providerChargeId, raw: { checkout_session_id: checkout.providerCheckoutId }
+  }, checkout.providerCheckoutId);
 
-  expect(await env.readOriginal()).toMatchObject({ status: 'active', autoRenew: true });
+  expect(await env.readOriginal()).toEqual(env.original);
   expect(await env.entitlements()).toMatchObject({ status: 'active' });
+  expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toEqual([checkout]);
+});
+
+it('records a declined first payment on its Dodo checkout without creating a subscription', async () => {
+  const env = await setup();
+  const result = await env.billfn.createCheckout({ subject: SUBJECT, provider: 'dodo', planKey: 'basic', interval: 'month' });
+  if (!result.ok) throw new Error('Expected a new checkout');
+  const { checkoutSessionId, providerCheckoutId, status } = result.data.checkoutSession;
+  if (!providerCheckoutId) throw new Error('Expected a Dodo checkout ID');
+  expect(status).toBe('requires_action');
+
+  const providerChargeId = 'test-declined-payment';
+  await env.send('payment.failed', paymentAt, {
+    subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false,
+    providerChargeId, raw: { checkout_session_id: providerCheckoutId }
+  }, providerCheckoutId);
+
+  expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toContainEqual(expect.objectContaining({
+    checkoutSessionId, status: 'failed', providerChargeId
+  }));
+  expect(await env.subscriptions()).toEqual([env.original]);
+  expect(await env.entitlements()).toMatchObject({ planKey: 'pro', status: 'active' });
 });
 
 it.each([
