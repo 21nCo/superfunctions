@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { DependencySection } from './deps.js';
 import { insideRoot, readMetadataFile } from './files/metadata-read.mjs';
 import { SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
@@ -20,20 +21,30 @@ export interface Workspaces {
   catalogs: Catalogs;
 }
 
+type MemberDependencies = Record<string, Partial<Record<DependencySection, Record<string, string>>>>;
+
 /** @internal The child sends the unnamed Yarn catalog separately because IPC omits symbols. */
-export type WorkspaceScanResult = Workspaces & { unnamedYarnCatalog?: Catalog };
+export type WorkspaceScanResult = Workspaces & { unnamedYarnCatalog?: Catalog; memberDependencies?: MemberDependencies };
+type WorkspaceScan = Omit<WorkspaceScanResult, 'unnamedYarnCatalog'>;
 
 /** Read the workspace declaration at the supplied project root. */
 export async function readWorkspaces(cwd: string): Promise<Workspaces> {
   return scanWorkspaces(cwd, SCAN_DEADLINE_MS);
 }
 
+/** @internal Collect pnpm member dependencies in the bounded workspace child. */
+export function readWorkspacesWithDependencies(cwd: string, manifestSections: readonly DependencySection[]): Promise<WorkspaceScan> {
+  return scanWorkspaces(cwd, SCAN_DEADLINE_MS, manifestSections);
+}
+
 /** @internal Lets tests set a short deadline. */
-export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<Workspaces> {
+export async function scanWorkspaces(cwd: string, deadlineMs: number, manifestSections?: readonly DependencySection[]): Promise<WorkspaceScan> {
   const root = resolve(cwd);
   const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'));
   const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json')) : undefined;
-  const physicalRoot = json === undefined ? undefined : await realpath(root);
+  const physicalRoot = json !== undefined || (yaml !== undefined && manifestSections !== undefined)
+    ? await realpath(root)
+    : undefined;
 
   async function readYarnMetadata(file: unknown): Promise<string | undefined> {
     if (physicalRoot === undefined || typeof file !== 'string' || !isAbsolute(file)
@@ -53,7 +64,7 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
   });
   let timer: NodeJS.Timeout | undefined;
   try {
-    return await new Promise<Workspaces>((resolveScan, reject) => {
+    return await new Promise<WorkspaceScan>((resolveScan, reject) => {
       const exceeded = () => reject(new Error(SCAN_LIMIT_MESSAGE));
       timer = setTimeout(exceeded, deadlineMs);
       child.on('error', reject);
@@ -71,7 +82,7 @@ export async function scanWorkspaces(cwd: string, deadlineMs: number): Promise<W
       });
       // Node exits with 1 when the script cannot load. V8 aborts at the memory limit.
       child.once('exit', (code) => code === 1 ? reject(new Error('Workspace discovery could not start')) : exceeded());
-      if (child.pid !== undefined) child.send({ root, physicalRoot, yaml, json, deadlineMs });
+      if (child.pid !== undefined) child.send({ root, physicalRoot, yaml, json, deadlineMs, manifestSections });
     });
   } finally {
     clearTimeout(timer);

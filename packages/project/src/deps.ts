@@ -54,7 +54,8 @@ export function classifySpec(raw: string): DependencySpec {
   return { kind: 'npm', spec, range: spec || '*' };
 }
 
-const dependencySections = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
+/** @internal Shared with the workspace scanner when reading pnpm member manifests. */
+export const dependencySections = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
 export type DependencySection = typeof dependencySections[number];
 
 export interface Dependency {

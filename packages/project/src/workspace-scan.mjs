@@ -5,13 +5,15 @@ import { lstat, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { Glob, hasMagic } from 'glob';
+import JSON5 from 'json5';
 import { braceExpand, Minimatch } from 'minimatch';
 import { parseDocument, YAMLParseError } from 'yaml';
 import { insideRoot, readMetadataFile } from './files/metadata-read.mjs';
 import { MAX_RESULT_CHARACTERS, SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
 /** @typedef {import('./workspaces.js').WorkspaceScanResult} WorkspaceScanResult */
-/** @typedef {{ root: string, physicalRoot?: string, yaml?: string, json?: string, deadlineMs: number }} ScanInput */
+/** @typedef {import('./deps.js').DependencySection} DependencySection */
+/** @typedef {{ root: string, physicalRoot?: string, yaml?: string, json?: string, deadlineMs: number, manifestSections?: readonly DependencySection[] }} ScanInput */
 /** @typedef {'npm' | 'pnpm' | 'yarn'} Manager */
 /** @typedef {(directory: string, physical: string) => boolean} DirectoryBoundary */
 
@@ -258,12 +260,39 @@ function readCatalogs(manifest, yarn = false) {
 /** @param {string} source @param {boolean} [allowEmpty] */
 function parsePackageJson(source, allowEmpty = false) {
   const text = source.replace(/^\uFEFF/, '');
-  const manifest = JSON.parse(allowEmpty && text === '' ? '{}' : text);
+  return JSON.parse(allowEmpty && text === '' ? '{}' : text);
+}
+
+/** @param {string} source @param {boolean} [allowEmpty] */
+function packageWorkspaceDeclaration(source, allowEmpty = false) {
+  const manifest = parsePackageJson(source, allowEmpty);
   const declared = manifest?.workspaces;
   return {
     packageManager: manifest?.packageManager,
     patterns: strings(Array.isArray(declared) ? declared : declared?.packages),
   };
+}
+
+/** @param {string} directory @param {string} physicalRoot @param {readonly DependencySection[]} sections */
+async function readPnpmMemberDependencies(directory, physicalRoot, sections) {
+  for (const name of pnpmManifests) {
+    const file = join(directory, name);
+    const source = await readMetadataFile(file, { root: physicalRoot });
+    if (source === undefined) continue;
+    try {
+      const manifest = name === 'package.json' ? parsePackageJson(source, true)
+        : name === 'package.json5' ? JSON5.parse(source) : parseYaml(source);
+      return Object.fromEntries(sections.map(section => [section, Object.fromEntries(
+        entries(manifest?.[section]).flatMap(([dependency, spec]) => typeof spec === 'string' ? [[dependency, spec]] : []),
+      )]));
+    } catch (error) {
+      // The first present manifest owns this member, even when it cannot be parsed.
+      if (error instanceof SyntaxError || error instanceof YAMLParseError) return {};
+      // A parser diagnostic can quote manifest contents.
+      throw new Error(`Cannot parse ${file}`);
+    }
+  }
+  return {};
 }
 
 /** Ask the caller to read Yarn metadata with the same project boundary and size limit.
@@ -313,7 +342,7 @@ async function memberPatterns(directory) {
   const source = await readFromCaller(file);
   if (source === undefined) return undefined;
   try {
-    return parsePackageJson(source, true).patterns;
+    return packageWorkspaceDeclaration(source, true).patterns;
   } catch {
     // The path can be a link to a private file, and the parser's message quotes the source.
     throw new Error(`Cannot parse ${file}`);
@@ -348,14 +377,22 @@ async function yarnWorkspaceDirectories(root, physicalRoot, rootPatterns) {
 }
 
 /** @param {ScanInput} input @returns {Promise<WorkspaceScanResult>} */
-async function readDeclaration({ root, physicalRoot, yaml, json }) {
+async function readDeclaration({ root, physicalRoot, yaml, json, manifestSections }) {
   if (yaml !== undefined) {
     // Like pnpm, treat a null field as absent, and absent packages as the root alone.
     const manifest = parsePnpmManifest(yaml);
     const patterns = manifest?.packages == null ? ['.'] : strings(manifest.packages);
-    return { patterns, directories: await workspaceDirectories(root, patterns, 'pnpm'), catalogs: readCatalogs(manifest) };
+    const directories = await workspaceDirectories(root, patterns, 'pnpm');
+    const workspaces = { patterns, directories, catalogs: readCatalogs(manifest) };
+    if (manifestSections === undefined || physicalRoot === undefined) return workspaces;
+    /** @type {NonNullable<WorkspaceScanResult['memberDependencies']>} */
+    const memberDependencies = {};
+    for (const directory of directories) {
+      memberDependencies[directory] = await readPnpmMemberDependencies(directory, physicalRoot, manifestSections);
+    }
+    return { ...workspaces, memberDependencies };
   }
-  const { packageManager, patterns } = parsePackageJson(json ?? '{}');
+  const { packageManager, patterns } = packageWorkspaceDeclaration(json ?? '{}');
   if (physicalRoot !== undefined) {
     const yarn = await readModernYarn(root, physicalRoot, packageManager);
     if (yarn) {

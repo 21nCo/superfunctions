@@ -1,0 +1,96 @@
+import { realpath } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { inferAdoption, type AdoptionInference } from './adoption.js';
+import { findConfig } from './config/find.js';
+import { unwrapProjectConfig } from './config/load.js';
+import { loadConfigModule } from './config/module.js';
+import { dependencySections, readDependencies, readLocalWorktreeLock, type Dependency, type LocalWorktreeLock } from './deps.js';
+import { readMetadataFile } from './files/metadata.js';
+import { walkFiles, type WalkFilesOptions } from './files/walk.js';
+import { readWorkspacesWithDependencies, type Workspaces } from './workspaces.js';
+
+export interface ProjectDependency extends Dependency {
+  /** Absolute directory of the declaring package manifest. */
+  cwd: string;
+}
+
+export interface ProjectScope extends AdoptionInference {
+  cwd: string;
+  configPath: string | null;
+  config: unknown;
+  dependencies: ProjectDependency[];
+}
+
+export interface Project extends ProjectScope {
+  /** All declarations in the project. The root's own declarations are in scopes[0]. */
+  dependencies: ProjectDependency[];
+  /** The root first, followed by nested configs and workspace members in path order. */
+  scopes: ProjectScope[];
+  workspaces: Workspaces;
+  localWorktreeLock?: LocalWorktreeLock;
+  walkFiles(options?: WalkFilesOptions): Promise<string[]>;
+}
+
+export interface LoadProjectOptions {
+  cwd: string;
+}
+
+function parseJson(text: string, file: string, allowMalformed = false): unknown {
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch (error) {
+    if (allowMalformed && error instanceof SyntaxError) return {};
+    throw new Error(`Cannot parse ${file}`);
+  }
+}
+
+async function readProjectConfig(file: string, root: string): Promise<unknown> {
+  if (file.endsWith('.json')) {
+    const text = await readMetadataFile(file, { root });
+    return text === undefined ? null : parseJson(text, file);
+  }
+  const { value } = await loadConfigModule(file, { exportNames: ['config'] });
+  return unwrapProjectConfig(value);
+}
+
+/** Describe a local project. JavaScript and TypeScript config modules must be trusted by the caller. */
+export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project> {
+  const root = resolve(cwd);
+  const [configs, { memberDependencies, ...workspaces }, localWorktreeLock] = await Promise.all([
+    findConfig(root),
+    readWorkspacesWithDependencies(root, dependencySections),
+    readLocalWorktreeLock(root),
+  ]);
+  const configPaths = new Map(configs.nested.map(file => [dirname(file), file]));
+  const directories = new Set([...configPaths.keys(), ...workspaces.directories]);
+  directories.delete(root);
+  const physicalRoot = await realpath(root);
+
+  async function loadScope(directory: string, configPath: string | null): Promise<ProjectScope> {
+    const config = configPath === null ? null : await readProjectConfig(configPath, physicalRoot);
+    let manifest: unknown = memberDependencies?.[directory];
+    if (manifest === undefined) {
+      const manifestPath = join(directory, 'package.json');
+      const text = await readMetadataFile(manifestPath, { root: directory === root ? undefined : physicalRoot });
+      if (text !== undefined) manifest = parseJson(text, manifestPath, directory !== root);
+    }
+    const dependencies = readDependencies(manifest && typeof manifest === 'object' ? manifest : {}, workspaces.catalogs)
+      .map(dependency => ({ ...dependency, cwd: directory }));
+    const inference = await inferAdoption({ cwd: directory, config, dependencies });
+    return { cwd: directory, configPath, config, dependencies, ...inference };
+  }
+
+  const rootScope = await loadScope(root, configs.configPath);
+  const scopes = [rootScope];
+  for (const directory of [...directories].sort()) {
+    scopes.push(await loadScope(directory, configPaths.get(directory) ?? null));
+  }
+  return {
+    ...rootScope,
+    dependencies: scopes.flatMap(scope => scope.dependencies),
+    scopes,
+    workspaces,
+    ...(localWorktreeLock && { localWorktreeLock }),
+    walkFiles: options => walkFiles(root, options),
+  };
+}

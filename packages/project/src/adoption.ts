@@ -1,0 +1,172 @@
+import { join, resolve } from 'node:path';
+import { classifySpec, type Dependency } from './deps.js';
+import { readMetadataFile } from './files/metadata.js';
+import { walkFiles } from './files/walk.js';
+import { findNodeModulesPaths } from './packages/discover.js';
+import { readSuperfunctionsField } from './packages/field.js';
+import { loadSource } from './source/load.js';
+
+// Fallbacks from the Superfunctions adoption scanner (21n/superfunctions-adoption v1.0.0).
+const knownFns = new Set([
+  'authfn', 'datafn', 'mcpfn', 'mdfn', 'sendfn', 'billfn', 'filefn', 'searchfn',
+  'logfn', 'secfn', 'apifn', 'extfn', 'flowfn', 'mailfn', 'langfn', 'cachefn', 'catchfn',
+  'watchfn', 'recfn', 'memoryfn', 'uifn', 'devfn', 'testfn', 'botfn', 'hostfn', 'clifn',
+  'cmsfn', 'docsfn', 'probefn', 'userfn', 'plugfn', 'reviewfn', 'iconfn',
+]);
+const knownInits = new Map(Object.entries({
+  authfn: ['authfn'], datafn: ['dataFn', 'datafn'], filefn: ['createFileFn', 'filefn'],
+  searchfn: ['searchFn'], secfn: ['createSecFnServer'], sendfn: ['sendFn', 'sendfn', 'createSendFn'],
+  uifn: ['uiFn'], plugfn: ['plugFn'], hostfn: ['hostFn'], iconfn: ['iconFn'],
+}));
+const packageName = /^(?:@[\w~-][\w.~\-]*\/)?[\w~-][\w.~\-]*$/;
+
+function builtInFn(name: string): string | undefined {
+  if (name === 'superfunctions' || knownFns.has(name)) return name;
+  if (!name.startsWith('@') || !packageName.test(name)) return undefined;
+  const [scope, pkg] = name.slice(1).split('/');
+  if (scope === 'superfunctions') return pkg.startsWith('storage') ? 'filefn' : pkg;
+  if (knownFns.has(scope)) return scope;
+  return undefined;
+}
+
+export type AdoptionSource = 'adapter' | 'dependency' | 'libraries' | 'lint.adopt';
+
+export interface AdoptionEntry {
+  sources: AdoptionSource[];
+  /** Patterns from scoped lint.adopt entries, relative to this scope's directory. */
+  paths?: string[];
+  /** Additional patterns from lint.scopes. A file must also match this set when present. */
+  scopePaths?: string[];
+}
+
+export type AdoptionMap = Record<string, AdoptionEntry>;
+
+export interface InferAdoptionOptions {
+  cwd: string;
+  config?: unknown;
+  dependencies?: readonly Dependency[];
+}
+
+export interface AdoptionInference {
+  adoption: AdoptionMap;
+  libraryAnalysis: 'not-requested' | 'parsed' | 'typescript-unavailable';
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.length > 0) : [];
+}
+
+function nonemptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+/** Infer adoption from local declarations. Library calls are read as source when TypeScript is available. */
+export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdoptionOptions): Promise<AdoptionInference> {
+  const cfg = record(config);
+  const adoption = new Map<string, AdoptionEntry>();
+  const nodeModules = findNodeModulesPaths(cwd);
+  const manifests = new Map<string, Awaited<ReturnType<typeof installedField>>>();
+  const targets = new Map(dependencies.map(({ name, source }) => {
+    const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
+    return [name, spec.kind === 'alias' ? spec.packageName : name];
+  }));
+
+  async function installedField(name: string) {
+    if (!packageName.test(name)) return undefined;
+    for (const dir of nodeModules) {
+      const source = await readMetadataFile(join(dir, name, 'package.json'));
+      if (source !== undefined) {
+        try {
+          return readSuperfunctionsField(JSON.parse(source));
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          return undefined;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  async function describePackage(name: string) {
+    const target = targets.get(name) ?? name;
+    if (!manifests.has(name)) manifests.set(name, await installedField(name));
+    const field = manifests.get(name);
+    const builtIn = builtInFn(target);
+    const initFunction = nonemptyString(field?.initFunction);
+    const fn = nonemptyString(field?.fn) ?? nonemptyString(record(field?.fn)?.name) ?? nonemptyString(field?.namespace)
+      ?? strings(field?.libraryNames).map(nonemptyString).find(Boolean) ?? builtIn ?? (initFunction ? target : undefined);
+    return { fn, builtIn, initFunction };
+  }
+
+  function add(fn: string, source: AdoptionSource) {
+    let entry = adoption.get(fn);
+    if (!entry) adoption.set(fn, entry = { sources: [] });
+    if (!entry.sources.includes(source)) entry.sources.push(source);
+    return entry;
+  }
+
+  if (record(cfg?.adapter)) add('db', 'adapter');
+  for (const name of targets.keys()) {
+    const { fn } = await describePackage(name);
+    if (fn) add(fn, 'dependency');
+  }
+
+  const libraries = strings(cfg?.libraries).map(file => resolve(cwd, file));
+  const autoDiscover = record(cfg?.autoDiscover);
+  const parser = libraries.length || autoDiscover || cfg?.autoDiscover === true ? await loadSource() : undefined;
+  if (parser?.status === 'loaded') {
+    const { findImportedCalls, parseSourceFile } = parser.source;
+    const selected = libraries.length || !(autoDiscover || cfg?.autoDiscover === true) ? libraries : await walkFiles(cwd, {
+      patterns: Array.isArray(autoDiscover?.patterns) ? strings(autoDiscover.patterns) : undefined,
+      exclude: Array.isArray(autoDiscover?.exclude) ? strings(autoDiscover.exclude) : undefined,
+    });
+    for (const library of new Set(selected)) {
+      const text = await readMetadataFile(library).catch(() => undefined);
+      if (text === undefined) continue;
+      for (const { specifier, name } of findImportedCalls(parseSourceFile(library, text))) {
+        const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+        if (!packageName.test(pkg)) continue;
+        const { fn, builtIn, initFunction } = await describePackage(pkg);
+        if (fn && (name === initFunction || (builtIn && knownInits.get(builtIn)?.includes(name)))) {
+          add(fn, 'libraries');
+        }
+      }
+    }
+  }
+
+  const lint = record(cfg?.lint);
+  const declaredPaths = new Map<string, string[] | undefined>();
+  for (const item of Array.isArray(lint?.adopt) ? lint.adopt : []) {
+    const entry = record(item);
+    const fn = typeof item === 'string' ? item : entry?.fn;
+    if (typeof fn !== 'string' || !fn) continue;
+    add(fn, 'lint.adopt');
+    const paths = strings(entry?.paths);
+    const previous = declaredPaths.get(fn);
+    if (Array.isArray(entry?.paths) && (!declaredPaths.has(fn) || previous)) {
+      declaredPaths.set(fn, [...new Set([...(previous ?? []), ...paths])]);
+    } else {
+      declaredPaths.set(fn, undefined);
+    }
+  }
+  for (const [fn, paths] of declaredPaths) {
+    if (paths) adoption.get(fn)!.paths = paths;
+  }
+  for (const [fn, paths] of Object.entries(record(lint?.scopes) ?? {})) {
+    const entry = adoption.get(fn);
+    if (entry && Array.isArray(paths)) {
+      entry.scopePaths = strings(paths);
+    }
+  }
+  for (const fn of Object.keys(record(lint?.decline) ?? {})) adoption.delete(fn);
+  return {
+    adoption: Object.fromEntries(adoption),
+    libraryAnalysis: parser?.status === 'loaded' ? 'parsed' : parser?.status ?? 'not-requested',
+  };
+}
