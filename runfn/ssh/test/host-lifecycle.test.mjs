@@ -365,7 +365,9 @@ test("SSH stop removes a deep tree under a low file descriptor limit", { skip: p
   const leaf = join(source, ...Array(128).fill("dir"));
   await mkdir(leaf, { recursive: true });
   await writeFile(join(leaf, "test-file"), "test nested file");
-  assert.deepEqual(await request("stop", { id }, ["locked"], {}, 64), { ok: true });
+  // Stop changes the directory's mode and then removes its child before reopening it.
+  await chmod(leaf, 0o555);
+  assert.deepEqual(await request("stop", { id }, [], {}, 64), { ok: true });
   await assert.rejects(stat(source), { code: "ENOENT" });
 });
 

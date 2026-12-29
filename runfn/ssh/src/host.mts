@@ -272,13 +272,22 @@ async function confirmCleanupDirectory(path: string | Buffer, expected = lstatSy
   return pinned?.handle.close().then(() => expected);
 }
 
+function sameCleanupDirectory(actual: Stats, expected: Stats) {
+  // Node can report zero or the change time when the filesystem has no birth time.
+  return sameDirectory(actual, expected) && (
+    actual.birthtimeMs === expected.birthtimeMs ||
+    !actual.birthtimeMs || !expected.birthtimeMs ||
+    (actual.birthtimeMs === actual.ctimeMs && expected.birthtimeMs === expected.ctimeMs)
+  );
+}
+
 async function removeDirectory(path: string | Buffer, parents: { path: string | Buffer; info: Stats }[], checkRoot: () => void, known?: Stats) {
   const expected = known ?? await confirmCleanupDirectory(path);
   if (!expected) return;
   const depth = parents.length;
   try {
     const { mode } = expected;
-    // The open directory follows a rename, so files moved out of the allocation must be left alone.
+    // Leave files moved out of the allocation alone. A new folder inside it belongs to stop cleanup.
     parents.push({ path, info: expected });
     const inPlace = async <T,>(visit: (entry: string | Buffer, directory: Buffer) => Promise<T>) => {
       const handles: number[] = [];
@@ -289,7 +298,9 @@ async function removeDirectory(path: string | Buffer, parents: { path: string | 
           const entry = Buffer.isBuffer(folder.path) ? Buffer.concat([directory, Buffer.from("/"), folder.path]) : folder.path;
           const fd = openSync(entry, linuxPathOnly | constants.O_NOFOLLOW);
           handles.push(fd);
-          if (!sameDirectory(fstatSync(fd), folder.info) || !sameDirectory(lstatSync(entry), folder.info)) throw directoryChanged("STOP_FAILED");
+          if (!sameCleanupDirectory(fstatSync(fd), folder.info) || !sameCleanupDirectory(lstatSync(entry), folder.info)) {
+            throw directoryChanged("STOP_FAILED");
+          }
           directory = process.platform === "linux" ? Buffer.from(`/proc/self/fd/${fd}`) : Buffer.isBuffer(entry) ? entry : Buffer.from(entry);
           if (folder === parents[depth]) return await visit(entry, directory);
           if (handles.length === 2) closeSync(handles.shift()!);
