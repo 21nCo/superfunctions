@@ -261,6 +261,8 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     const { viewport, bar } = await mountStyled(page, framework);
     await addComponentStyles(page);
     await page.addStyleTag({ content: '[data-part="viewport"] { line-height: 20px; direction: rtl; }' });
+    const root = page.locator('[data-part="root"]');
+    await expect(root).not.toHaveAttribute(FALLBACK, '');
     const track = page.locator('[data-part="scrollbar"][data-orientation="vertical"]');
     const wheel = (init: WheelEventInit) => track.evaluate((node, options) => !node.dispatchEvent(
       new WheelEvent('wheel', { bubbles: true, cancelable: true, ...options }),
@@ -278,11 +280,12 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     const before = await position(viewport);
     expect(await wheel({ deltaX: -50 })).toBe(false);
     expect(await position(viewport)).toEqual(before);
-    const root = page.locator('[data-part="root"]');
     // Dispatch on the overlay itself even though native fallback normally removes it from hit testing.
-    await root.evaluate((node, name) => node.setAttribute(name, ''), FALLBACK);
+    await track.locator('[data-part="thumb"]').evaluate((node) => { node.style.visibility = 'hidden'; });
+    await expect(root).toHaveAttribute(FALLBACK, '');
+    const fallbackPosition = await position(viewport);
     expect(await wheel({ deltaY: 50 })).toBe(false);
-    expect(await position(viewport)).toEqual(before);
+    expect(await position(viewport)).toEqual(fallbackPosition);
     await unmountAdapterScenario(page);
   });
 
@@ -299,7 +302,13 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       node.hidden = false;
     });
     await expect(bar('horizontal')).toHaveCount(0);
-    await expect.poll(async () => (await thumb('vertical').boundingBox())!.height / before).toBeCloseTo(2, 1);
+    await expect.poll(async () => {
+      const ratio = await viewport.evaluate((node) => node.clientHeight / node.scrollHeight);
+      const rail = (await bar('vertical').boundingBox())!;
+      const handle = (await thumb('vertical').boundingBox())!;
+      return Math.abs(handle.height - rail.height * ratio);
+    }).toBeLessThan(1);
+    expect((await thumb('vertical').boundingBox())!.height).toBeGreaterThan(before);
     await viewport.evaluate((node) => { node.scrollTop = node.scrollHeight; });
     await expect(bar('vertical')).toHaveAttribute('aria-valuenow', '100');
     await unmountAdapterScenario(page);
