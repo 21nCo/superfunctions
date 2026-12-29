@@ -80,20 +80,25 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
   const adoption = new Map<string, AdoptionEntry>();
   const resolutionContexts = new Map<string, {
     nodeModules: string[];
-    manifests: Map<string, ReturnType<typeof readSuperfunctionsField>>;
+    manifests: Map<string, Awaited<ReturnType<typeof installedManifest>>>;
   }>();
   const targets = new Map(dependencies.map(({ name, source }) => {
     const spec = source.kind === 'catalog' && source.resolvedSpec ? classifySpec(source.resolvedSpec) : source;
     return [name, spec.kind === 'alias' ? spec.packageName : name];
   }));
 
-  async function installedField(name: string, nodeModules: readonly string[]) {
+  async function installedManifest(name: string, nodeModules: readonly string[]) {
     if (!packageName.test(name)) return undefined;
     for (const dir of nodeModules) {
       const source = await readMetadataFile(join(dir, name, 'package.json'));
       if (source !== undefined) {
         try {
-          return readSuperfunctionsField(JSON.parse(source));
+          const manifest: unknown = JSON.parse(source);
+          const installedName = nonemptyString(record(manifest)?.name);
+          return {
+            packageName: installedName && packageName.test(installedName) ? installedName : undefined,
+            field: readSuperfunctionsField(manifest),
+          };
         } catch (error) {
           if (!(error instanceof SyntaxError)) throw error;
           return undefined;
@@ -103,16 +108,18 @@ export async function inferAdoption({ cwd, config, dependencies = [] }: InferAdo
     return undefined;
   }
 
-  async function describePackage(name: string, directory = cwd) {
-    const target = targets.get(name) ?? name;
+  async function describePackage(name: string, importingDirectory?: string) {
+    const directory = importingDirectory ?? cwd;
     let context = resolutionContexts.get(directory);
     if (!context) {
       context = { nodeModules: findNodeModulesPaths(directory), manifests: new Map() };
       resolutionContexts.set(directory, context);
     }
     const { nodeModules, manifests } = context;
-    if (!manifests.has(name)) manifests.set(name, await installedField(name, nodeModules));
-    const field = manifests.get(name);
+    if (!manifests.has(name)) manifests.set(name, await installedManifest(name, nodeModules));
+    const manifest = manifests.get(name);
+    const target = (importingDirectory === undefined ? undefined : manifest?.packageName) ?? targets.get(name) ?? name;
+    const field = manifest?.field;
     const builtIn = builtInFn(target);
     const initFunction = nonemptyString(field?.initFunction);
     const fn = nonemptyString(field?.fn) ?? nonemptyString(record(field?.fn)?.name) ?? nonemptyString(field?.namespace)

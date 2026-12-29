@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as configDiscovery from '../config/find.js';
-import { loadProject } from '../index.js';
+import { loadProject, readLocalWorktreeLock, readWorkspaces } from '../index.js';
 
 const golden = fileURLToPath(new URL('../../../cli/src/__tests__/golden/fixtures/', import.meta.url));
 let cwd: string;
@@ -164,6 +164,24 @@ it('resolves library metadata from each importing file without reusing the root 
     'web-library': { sources: ['libraries'] },
     'worker-library': { sources: ['libraries'] },
   });
+});
+
+it.each([false, true])('uses the importing member’s resolved alias (also declared at the root: %s)', async (rootAlias) => {
+  await write('package.json', {
+    workspaces: ['apps/*'],
+    ...(rootAlias && { dependencies: { 'library-alias': 'npm:@datafn/server@^1.0.0' } }),
+  });
+  await write('superfunctions.config.json', { libraries: ['apps/web/src/server.ts'] });
+  await write('apps/web/package.json', { dependencies: { 'library-alias': 'npm:@searchfn/server@^1.0.0' } });
+  await write('apps/web/node_modules/library-alias/package.json', { name: '@searchfn/server' });
+  await write('apps/web/src/server.ts', "import { createSearchFnServer } from 'library-alias'; createSearchFnServer();");
+
+  const project = await loadProject({ cwd });
+  expect(project.adoption).toEqual({
+    ...(rootAlias && { datafn: { sources: ['dependency'] } }),
+    searchfn: { sources: ['libraries'] },
+  });
+  expect(project.scopes[1].adoption).toEqual({ searchfn: { sources: ['dependency'] } });
 });
 
 it('matches aliased imports and ignores shadowed and unrelated calls', async () => {
@@ -329,6 +347,30 @@ it.each([false, true])('confines both root manifest reads to the project (target
   expect(project.workspaces.patterns).toEqual(inside ? ['apps/*'] : []);
   expect(project.workspaces.directories).toEqual(inside ? [join(root, 'apps/web')] : []);
   expect(project.dependencies.map(({ name }) => name)).toEqual(inside ? ['authfn'] : []);
+  await expect(readWorkspaces(root)).resolves.toEqual(project.workspaces);
+});
+
+it.each([false, true])('confines the workspace YAML and worktree lock (targets inside: %s)', async (inside) => {
+  const directory = inside ? 'project/shared' : 'other';
+  const lock = { mode: 'local-worktree', branch: 'test-branch' };
+  await write(`${directory}/workspace.yaml`, 'packages: ["apps/web"]\ncatalog:\n  authfn: ^1.0.0\n');
+  await write(`${directory}/lock.json`, lock);
+  await write('project/package.json', { workspaces: ['apps/worker'] });
+  await write('project/apps/web/package.json', { dependencies: { authfn: 'catalog:' } });
+  await write('project/apps/worker/package.json', {});
+  const root = join(cwd, 'project');
+  await symlink(join(cwd, directory, 'workspace.yaml'), join(root, 'pnpm-workspace.yaml'));
+  await symlink(join(cwd, directory, 'lock.json'), join(root, 'superfunctions.lock.json'));
+
+  const project = await loadProject({ cwd: root });
+  expect(project.workspaces.patterns).toEqual([inside ? 'apps/web' : 'apps/worker']);
+  expect(project.workspaces.catalogs).toEqual(inside ? { default: { authfn: '^1.0.0' } } : {});
+  expect(project.dependencies.map(({ name, source }) => [name, source])).toEqual(inside ? [
+    ['authfn', { kind: 'catalog', spec: 'catalog:', catalog: 'default', resolvedSpec: '^1.0.0' }],
+  ] : []);
+  expect(project.localWorktreeLock).toEqual(inside ? lock : undefined);
+  await expect(readWorkspaces(root)).resolves.toEqual(project.workspaces);
+  await expect(readLocalWorktreeLock(root)).resolves.toEqual(inside ? lock : undefined);
 });
 
 it('classifies member declarations using the workspace catalog and reads the local-worktree lock', async () => {

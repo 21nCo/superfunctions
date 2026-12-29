@@ -4,7 +4,7 @@ import { inferAdoption, type AdoptionInference } from './adoption.js';
 import { findConfig } from './config/find.js';
 import { unwrapProjectConfig } from './config/load.js';
 import { loadConfigModule } from './config/module.js';
-import { dependencySections, readDependencies, readLocalWorktreeLock, type Dependency, type LocalWorktreeLock } from './deps.js';
+import { dependencySections, readDependencies, readProjectWorktreeLock, type Dependency, type LocalWorktreeLock } from './deps.js';
 import { readMetadataFile } from './files/metadata.js';
 import { walkFiles, type WalkFilesOptions } from './files/walk.js';
 import { readWorkspacesWithDependencies, type Workspaces } from './workspaces.js';
@@ -60,7 +60,7 @@ export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project>
   const [configs, { memberDependencies, ...workspaces }, localWorktreeLock] = await Promise.all([
     findConfig(root),
     readWorkspacesWithDependencies(root, physicalRoot, dependencySections),
-    readLocalWorktreeLock(root),
+    readProjectWorktreeLock(root, physicalRoot),
   ]);
   const configPaths = new Map(configs.nested.map(file => [dirname(file), file]));
   const directories = new Set([...configPaths.keys(), ...workspaces.directories]);

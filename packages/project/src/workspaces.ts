@@ -1,10 +1,10 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DependencySection } from './deps.js';
-import { insideRoot, readMetadataFile } from './files/metadata-read.mjs';
+import { insideRoot } from './files/metadata-read.mjs';
+import { findMetadataRoot, readMetadataFile } from './files/metadata.js';
 import { SCAN_LIMIT_MESSAGE } from './scan-limits.mjs';
 
 const SCAN_DEADLINE_MS = 30_000;
@@ -44,11 +44,12 @@ export async function scanWorkspaces(
   cwd: string, deadlineMs: number, project?: { physicalRoot: string; manifestSections: readonly DependencySection[] },
 ): Promise<WorkspaceScan> {
   const root = resolve(cwd);
+  const metadataRoot = project?.physicalRoot ?? await findMetadataRoot(root);
+  if (metadataRoot === undefined) return { patterns: [], directories: [], catalogs: {} };
   const manifestSections = project?.manifestSections;
-  const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'));
-  const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json'), { root: project?.physicalRoot }) : undefined;
-  const physicalRoot = json !== undefined || (yaml !== undefined && project !== undefined)
-    ? project?.physicalRoot ?? await realpath(root) : undefined;
+  const yaml = await readMetadataFile(join(root, 'pnpm-workspace.yaml'), { root: metadataRoot });
+  const json = yaml === undefined ? await readMetadataFile(join(root, 'package.json'), { root: metadataRoot }) : undefined;
+  const physicalRoot = yaml !== undefined || json !== undefined ? metadataRoot : undefined;
 
   async function readYarnMetadata(file: unknown): Promise<string | undefined> {
     if (physicalRoot === undefined || typeof file !== 'string' || !isAbsolute(file)
