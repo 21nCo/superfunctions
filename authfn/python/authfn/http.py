@@ -11,7 +11,8 @@ from urllib.parse import parse_qs, urlparse
 
 from superfunctions.http import HttpMethod, Response, Route, RouteContext, SetCookie
 
-from .config import get_plugin_config, resolve_runtime
+from ._completion import CompletionWrite, lock_completion_user
+from .config import get_plugin, get_plugin_config, resolve_runtime
 from .errors import to_authfn_error
 from .limits import (
     AUTHFN_DATABASE_KEY_MAX_LENGTH,
@@ -26,7 +27,11 @@ from .observability import (
     resolve_request_id as resolve_observability_request_id,
 )
 from .plugins.api_keys import ApiKeyPluginConfig, ApiKeyService, is_authfn_user_disabled
-from .plugins.email_otp import EmailOtpPluginConfig, EmailOtpService
+from .plugins.email_otp import (
+    EmailOtpPluginConfig,
+    EmailOtpService,
+    require_otp_conditional_writes,
+)
 from .plugins.gateway_routing import create_cell_routing_middleware
 from .plugins.multi_region import MultiRegionPluginConfig, MultiRegionService
 from .plugins.two_factor import TwoFactorPluginConfig, TwoFactorService
@@ -90,6 +95,7 @@ class SessionState:
     session_record: Optional[Dict[str, Any]] = None
     user: Optional[Dict[str, Any]] = None
     failure_reason: Optional[str] = None
+    disabled: bool = False
 
 
 def resolve_request_id(request: Any) -> str:
@@ -169,6 +175,8 @@ def validate_authfn_plugins(config: AuthFnConfig) -> None:
 
 def create_authfn_routes(config: AuthFnConfig) -> List[Route]:
     validate_authfn_plugins(config)
+    if get_plugin(config, "password") is not None:
+        require_otp_conditional_writes(config)
     return _build_authfn_routes(config)
 
 
@@ -263,9 +271,14 @@ async def get_cookie_session_state(
         state.failure_reason = "missing"
         return state
 
+    state.session_record = record
+    state.user = user
+    if is_authfn_user_disabled(user):
+        state.failure_reason = "revoked"
+        state.disabled = True
+        return state
+
     if not touch:
-        state.session_record = record
-        state.user = user
         state.session = _build_user_session(record, user, runtime.region_id)
         return state
 
@@ -278,7 +291,6 @@ async def get_cookie_session_state(
     )
     record = updated or {**record, "lastAuthenticatedAt": now, "updatedAt": now}
     state.session_record = record
-    state.user = user
     state.session = _build_user_session(record, user, runtime.region_id)
     return state
 
@@ -394,6 +406,24 @@ async def issue_session(
     user: Dict[str, Any],
     methods: List[str],
 ) -> Dict[str, Any]:
+    prepared = await _prepare_session(config, request, user, methods)
+    issued = await _persist_session(config.database, config.namespace, user, prepared)
+    return await _finish_session(config, request, prepared.runtime, issued)
+
+
+@dataclass
+class _PreparedSession:
+    runtime: Any
+    cookie_policy: CookiePolicy
+    region_id: Optional[str]
+    record: Dict[str, Any]
+    session_token: str
+    csrf_token: str
+
+
+async def _prepare_session(
+    config: AuthFnConfig, request: Any, user: Dict[str, Any], methods: List[str]
+) -> _PreparedSession:
     runtime = resolve_runtime(config, request)
     cookie_policy = resolve_cookie_policy(config, request, runtime)
     now = _utcnow()
@@ -447,8 +477,43 @@ async def issue_session(
         "updatedAt": now,
         "lastAuthenticatedAt": now,
     }
-    await config.database.create(model="sessions", data=record, namespace=config.namespace)
-    session = _build_user_session(record, user, payload.get("regionId"))
+    return _PreparedSession(runtime, cookie_policy, payload.get("regionId"), record, session_token, csrf_token)
+
+
+async def _persist_session(
+    database: Any, namespace: str, user: Dict[str, Any], prepared: _PreparedSession
+) -> Dict[str, Any]:
+    record = prepared.record
+    await database.create(model="sessions", data=record, namespace=namespace)
+    return {
+        "session": _build_user_session(record, user, prepared.region_id),
+        "record": record,
+        "sessionToken": prepared.session_token,
+        "csrfToken": prepared.csrf_token,
+        "cookies": issue_session_cookies(
+            prepared.cookie_policy, prepared.session_token, prepared.csrf_token
+        ),
+        "cookiePolicy": prepared.cookie_policy,
+    }
+
+
+async def _persist_challenge_session(
+    database: Any, namespace: str, user: Dict[str, Any], prepared: _PreparedSession, method: str
+) -> Dict[str, Any]:
+    # A hook can replace the stored session owner. Check that account under
+    # the same transaction as the account that answered the challenge.
+    target_id = prepared.record["userId"]
+    if target_id != user["id"]:
+        target = await lock_completion_user(database, namespace, target_id, method, updated_at=_utcnow())
+        if is_authfn_user_disabled(target):
+            raise SessionRevokedError("User is disabled")
+    return await _persist_session(database, namespace, user, prepared)
+
+
+async def _finish_session(
+    config: AuthFnConfig, request: Any, runtime: Any, issued: Dict[str, Any]
+) -> Dict[str, Any]:
+    session = issued["session"]
     await _run_after_session_issue_hook(config, request, runtime, session)
     await emit_auth_event(
         config,
@@ -463,14 +528,7 @@ async def issue_session(
             "metadata": {"methods": session.methods},
         },
     )
-    return {
-        "session": session,
-        "record": record,
-        "sessionToken": session_token,
-        "csrfToken": csrf_token,
-        "cookies": issue_session_cookies(cookie_policy, session_token, csrf_token),
-        "cookiePolicy": cookie_policy,
-    }
+    return issued
 
 
 async def revoke_session_by_id(
@@ -805,7 +863,7 @@ async def _handle_sign_out(config: AuthFnConfig, request: Any, _context: RouteCo
     body = await _read_json(request)
     all_sessions = bool(body.get("allSessions"))
     cookies = clear_session_cookies(state.cookie_policy)
-    if state.session is None or state.session_record is None or state.user is None:
+    if state.session_record is None or state.user is None or (state.session is None and not state.disabled):
         return json_success(request, {"revoked": False, "allSessions": all_sessions}, cookies=cookies)
 
     _assert_valid_csrf(request, state)
@@ -827,7 +885,7 @@ async def _handle_sign_out(config: AuthFnConfig, request: Any, _context: RouteCo
     else:
         await config.database.update(
             model="sessions",
-            where=[{"field": "id", "operator": "eq", "value": state.session.id}],
+            where=[{"field": "id", "operator": "eq", "value": state.session_record["id"]}],
             data={"revokedAt": _utcnow(), "updatedAt": _utcnow()},
             namespace=config.namespace,
         )
@@ -924,19 +982,45 @@ async def _handle_verify_otp(config: AuthFnConfig, request: Any, _context: Route
     purpose = body.get("purpose", "verify-email")
     plugin_config = get_plugin_config(config, "emailOtp", EmailOtpPluginConfig())
     service = EmailOtpService(config, plugin_config)
-    result = await service.verify_challenge(
+    async def prepare(user: Dict[str, Any]) -> CompletionWrite:
+        user_id = user["id"]
+        await _ensure_region_alignment(config, request, user_id)
+        two_factor = get_plugin_config(config, "twoFactor")
+        enrolled = two_factor is not None and await TwoFactorService(
+            config, two_factor
+        )._find_confirmed_enrollment(user_id) is not None
+        prepared = None if enrolled else await _prepare_session(config, request, user, ["email-otp"])
+
+        async def complete(database: Any, current_user: Dict[str, Any]) -> tuple[Any, Any]:
+            if two_factor is not None:
+                scoped = config.model_copy(update={"database": database})
+                challenge = await TwoFactorService(scoped, two_factor).begin_sign_in_challenge(
+                    user_id=user_id, primary_method="email-otp"
+                )
+                if challenge is not None:
+                    return challenge, None
+            if prepared is None:
+                raise ConflictError("Two-factor enrollment changed during sign-in")
+            issued = await _persist_challenge_session(
+                database, config.namespace, current_user, prepared, "Email OTP"
+            )
+            return None, (prepared.runtime, issued)
+
+        return complete
+
+    _, completion = await service._complete_challenge(
         purpose,
         body.get("email", ""),
         body.get("code", ""),
         request=request,
+        prepare=prepare if purpose == "sign-in" else None,
     )
-    user = result.get("user")
-    if purpose == "sign-in" and user is not None:
-        await _ensure_region_alignment(config, request, user["id"])
-        challenge = await _maybe_begin_two_factor(config, request, user["id"], "email-otp")
+    if completion is not None:
+        challenge, session_result = completion
         if challenge is not None:
-            raise challenge
-        issued = await issue_session(config, request, user=user, methods=["email-otp"])
+            raise await _report_two_factor_challenge(config, request, challenge)
+        runtime, issued = session_result
+        await _finish_session(config, request, runtime, issued)
         return json_success(request, {"session": issued["session"]}, cookies=issued["cookies"])
     return json_success(request, {"verified": True})
 
@@ -980,6 +1064,8 @@ async def _handle_social_callback(config: AuthFnConfig, request: Any, context: R
     )
     if user is None:
         raise InternalError("OAuth callback linked a missing authfn user", {"provider": provider, "userId": user_id})
+    if is_authfn_user_disabled(user):
+        raise SessionRevokedError("User is disabled")
 
     method = f"oauth-{provider}"
     challenge = await _maybe_begin_two_factor(config, request, user_id, method)
@@ -1104,18 +1190,23 @@ async def _handle_two_factor_challenge(config: AuthFnConfig, request: Any, _cont
     body = await _read_json(request)
     plugin_config = get_plugin_config(config, "twoFactor", TwoFactorPluginConfig())
     service = TwoFactorService(config, plugin_config)
-    result = await service.complete_sign_in_challenge(
+    async def prepare(user: Dict[str, Any], methods: List[str]) -> CompletionWrite:
+        prepared = await _prepare_session(config, request, user, methods)
+
+        async def complete(database: Any, current_user: Dict[str, Any]) -> tuple[Any, Dict[str, Any]]:
+            issued = await _persist_challenge_session(
+                database, config.namespace, current_user, prepared, "Two-factor"
+            )
+            return prepared.runtime, issued
+
+        return complete
+
+    _, (runtime, issued) = await service._complete_sign_in_challenge(
         challenge_id=body.get("challengeId", ""),
         code=body.get("code", ""),
+        prepare=prepare,
     )
-    user = await config.database.find_one(
-        model="users",
-        where=[{"field": "id", "operator": "eq", "value": result["session"].actor_id}],
-        namespace=config.namespace,
-    )
-    if user is None:
-        raise NotFoundError("User not found", {"userId": result["session"].actor_id})
-    issued = await issue_session(config, request, user=user, methods=result["session"].methods)
+    await _finish_session(config, request, runtime, issued)
     return json_success(
         request,
         {"twoFactorSatisfied": True, "session": issued["session"]},
@@ -1475,6 +1566,15 @@ async def _maybe_begin_two_factor(
     )
     if challenge is None:
         return None
+    return await _report_two_factor_challenge(config, request, challenge)
+
+
+async def _report_two_factor_challenge(
+    config: AuthFnConfig, request: Any, challenge: Dict[str, Any]
+) -> AuthFnError:
+    plugin_config = get_plugin_config(config, "twoFactor", TwoFactorPluginConfig())
+    user_id = challenge["userId"]
+    primary_method = challenge["primaryMethod"]
     runtime = resolve_runtime(config, request)
     await emit_auth_event(
         config,

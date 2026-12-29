@@ -38,6 +38,11 @@ export interface UIFnAdapterDomBindingContext<TBridge extends UIFnAdapterDomBrid
   readonly portalManagedExternally: boolean;
   /** True when the adapter can register compound children after the controller became active (Svelte). */
   readonly lateChildRegistration?: boolean;
+  /**
+   * True when the adapter lets ContextMenu content that the application composes scroll while it is taller
+   * than the viewport (React).
+   */
+  readonly contextMenuViewport?: boolean;
   /** Registers a created binding; the adapter destroys registered bindings in reverse order. */
   readonly add: (binding: UIFnAdapterDomBindingHandle) => void;
 }
@@ -87,7 +92,9 @@ export const uifnTourOverlayAdapterBinding: UIFnAdapterDomBinding = /* @__PURE__
   },
 );
 
-export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({ bridge, controller, platform, add, portalManagedExternally }) => {
+export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({
+  bridge, controller, platform, add, portalManagedExternally, contextMenuViewport,
+}) => {
   const trigger = bridge.getElement('trigger');
   const content = bridge.getElement('content');
   if (!controller || !trigger || !content) return;
@@ -100,6 +107,7 @@ export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({ bridge, controll
     positioner: () => bridge.getElement('positioner'),
     portalManagedExternally,
     getItemElement: (id) => bridge.getElement('item', id),
+    getSubmenuContentElement: contextMenuViewport ? (id) => bridge.getElement('submenuContent', id) : undefined,
   }));
 };
 

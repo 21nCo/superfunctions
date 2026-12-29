@@ -20,6 +20,8 @@ tool, so this package has no command. For the browser, add `@filefn/client`.
 
 The Superfunctions CLI's schema discovery reads `@filefn/server`'s metadata, so a project that runs
 `superfunctions generate-schema` depends on `@filefn/server` directly, at the same version as `filefn`.
+Point the CLI's `libraries` config at a file that exports the `filefn()` declaration. Use that same
+declaration to get the adapter schema and start the server.
 
 ## Documentation
 

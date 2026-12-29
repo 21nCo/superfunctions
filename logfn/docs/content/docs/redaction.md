@@ -86,10 +86,10 @@ an unquoted marker (`password=[redacted]"X"`) and query strings encoded twice
 (`%253Ftoken%253D`) are not redacted. Log credentials as structured context
 under a credential key rather than inside free text.
 
-The rules are shared with the Python version in the repository, which is not
-released yet, through
+The rules are shared with the Python package `logfn` (0.1.0 and later) through
 `conformance/redaction-vectors.json`; both test suites run every vector, and
 whenever `logfn/python` is present the TypeScript suite checks that its copy
 matches byte for byte. Rules JSON cannot express (dates, plain-data output
 for subclassed or proxied arrays, lists and tuples, own `toJSON` functions)
-are covered by each runtime's own tests.
+are covered by each runtime's own tests. The `trusted` field and
+`trustedAllowlist` exist only in the JavaScript package.

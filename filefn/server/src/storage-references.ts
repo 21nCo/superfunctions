@@ -70,6 +70,11 @@ export interface StorageReferenceLookup {
    * (even during this lookup) must not hide a row that uses one.
    */
   anyTarget?: boolean;
+  /**
+   * Candidates a row without a recorded target references by key alone: its
+   * file's policy may have moved since, so its object may be in any target.
+   */
+  matchUnplaced?: ReadonlySet<string>;
 }
 
 /**
@@ -77,9 +82,9 @@ export interface StorageReferenceLookup {
  * row still references; a processing run row stores no object, and a record of
  * an object no row names (displaced, or an upload's own) is not read from, so
  * neither references anything. Each row's target comes from its file's policy: the storage target
- * for a version, the artifact storage target for an artifact. An artifact row
- * that recorded another target references the object there too, since the
- * policy may have changed since it was stored.
+ * for a version, the artifact storage target for an artifact. A row that
+ * recorded another target references the object there too, since the policy may
+ * have changed since it was stored.
  * Rows of the `exclude` file are ignored; with a `versionId`, only that
  * version's rows are. An unfinished import references nothing (see
  * `findStorageRefUse`).
@@ -169,10 +174,12 @@ export async function findStorageRefUse(
     row.fileId === exclude.fileId &&
     (exclude.versionId === undefined || row.versionId === exclude.versionId);
 
-  const readVersions = () => db.findMany<{ fileId: string; versionId: string; storageKey: string }>({
+  const readVersions = () => db.findMany<{
+    fileId: string; versionId: string; storageKey: string; storageTarget?: string | null;
+  }>({
     model: 'fileVersions',
     where: [],
-    select: ['fileId', 'versionId', 'storageKey'],
+    select: ['fileId', 'versionId', 'storageKey', 'storageTarget'],
     namespace,
   });
   const readFiles = () => db.findMany<{ fileId: string; policy: string; currentVersionId?: string | null }>({
@@ -220,8 +227,16 @@ export async function findStorageRefUse(
     for (const candidate of candidatesByImportVersionId.get(currentVersionId) ?? []) claimed.add(candidate);
   }
 
+  const unplacedByKey = new Map<string, string[]>();
+  for (const candidate of lookup.matchUnplaced ?? []) {
+    const { key } = parseStorageRef(candidate);
+    unplacedByKey.set(key, [...(unplacedByKey.get(key) ?? []), candidate]);
+  }
   for (const version of allVersions) {
-    if (!isExcluded(version)) noteReference(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
+    if (isExcluded(version)) continue;
+    noteReference(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
+    if (version.storageTarget) noteReference(version.storageTarget, version.storageKey);
+    else for (const candidate of unplacedByKey.get(version.storageKey) ?? []) referenced.add(candidate);
   }
 
   const allArtifacts = await db.findMany<{
@@ -237,6 +252,7 @@ export async function findStorageRefUse(
     const targets = [resolveArtifactStorageTarget(policyFor(artifact.fileId)), recordedStorageTarget(artifact)];
     for (const target of targets) {
       if (target !== undefined) noteReference(target, artifact.storageKey);
+      else for (const candidate of unplacedByKey.get(artifact.storageKey) ?? []) referenced.add(candidate);
     }
   }
 
