@@ -1,11 +1,17 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { loadProject } from '@superfunctions/project';
 import { loadSource } from '@superfunctions/project/source';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile as readSource } from '../facets.js';
 import { formatJson, formatText, runLint, type Matcher, type Pack } from '../index.js';
+import { readSource as readSourceFile } from '../run.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, lstat: vi.fn(fs.lstat), realpath: vi.fn(fs.realpath) };
+});
 
 let cwd: string;
 beforeEach(async () => { cwd = await mkdtemp(join(tmpdir(), 'sfs-lint-')); });
@@ -106,6 +112,20 @@ it('keeps file reads inside the project', async () => {
   } finally { await rm(outside, { recursive: true, force: true }); }
 });
 
+it('checks the canonical path and file identity before reading in the fallback', async () => {
+  await write({ 'source.ts': 'a();', 'other.ts': 'b();' });
+  const root = await realpath(cwd);
+  const path = join(root, 'source.ts');
+  const other = join(root, 'other.ts');
+  expect(await readSourceFile(path, root + sep, 'win32')).toBe('a();');
+
+  vi.mocked(realpath).mockResolvedValueOnce(path).mockResolvedValueOnce(other);
+  expect(await readSourceFile(path, root + sep, 'win32')).toBeUndefined();
+
+  vi.mocked(lstat).mockResolvedValueOnce(await lstat(other, { bigint: true }));
+  expect(await readSourceFile(path, root + sep, 'win32')).toBeUndefined();
+});
+
 it('writes the same output for the same files', async () => {
   await write({ 'b.ts': 'a();', 'a.ts': "const s = 'x';\n  a();" });
   const findings = await lint([pack({ call: 'a' })]);
@@ -133,6 +153,11 @@ it('rejects custom facets that collide across packs or with built-ins', async ()
   const custom = { ...pack({ call: 'a' }), facets: { custom: () => [] } };
   await expect(lint([custom, { ...custom, id: 'other' }])).rejects.toThrow('facet names must be unique');
   await expect(lint([{ ...custom, facets: { calls: () => [] } }])).rejects.toThrow('built-in facets');
+});
+
+it('rejects duplicate rule IDs and names both packs', async () => {
+  await expect(lint([pack({ call: 'a' }), { ...pack({ call: 'b' }), id: 'other' }]))
+    .rejects.toThrow('Rule IDs must be unique. Rule demo/rule appears in packs demo and other');
 });
 
 it('keeps SQL offsets through a blanked comment', async () => {
