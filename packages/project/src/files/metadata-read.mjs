@@ -34,37 +34,38 @@ function missingPath(error) {
  * @param {string} root
  * @param {string} file
  */
-async function openedInsideRoot(handle, opened, root, file) {
+async function openedInsideRoot(handle, opened, root, file, allowRealpathFallback = false) {
   if (process.platform === 'linux') {
-    const path = await readlink(`/proc/self/fd/${handle.fd}`);
-    return isAbsolute(path) && insideRoot(root, path);
+    const descriptor = readlink(`/proc/self/fd/${handle.fd}`);
+    const path = await (allowRealpathFallback ? descriptor.catch(() => undefined) : descriptor);
+    if (path !== undefined) return isAbsolute(path) && insideRoot(root, path);
   }
   // Check that the canonical name still leads to the same inode as the handle.
   const current = await lstat(file, { bigint: true });
-  return current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
+  return Boolean(opened.dev && opened.ino)
+    && current.dev === opened.dev && current.ino === opened.ino && await realpath(file) === file;
 }
 
 /**
  * Read a metadata file, or return undefined if it is missing or outside the optional canonical root.
  * A prefix probe uses the same checks and stops at the requested byte count.
  * @param {string} file
- * @param {{ root?: string, prefixBytes?: number }} [options]
+ * @param {{ root?: string, prefixBytes?: number, allowRealpathFallback?: boolean, onPath?: (path: string) => void }} [options]
  * @returns {Promise<string | undefined>}
  */
-export async function readMetadataFile(file, { root, prefixBytes } = {}) {
+export async function readMetadataFile(file, { root, prefixBytes, allowRealpathFallback = false, onPath } = {}) {
   const flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  const verifyOpenedPath = root !== undefined && (process.platform === 'linux' || process.platform === 'darwin');
   let path;
   let handle;
   try {
     path = root === undefined ? file : await realpath(file);
     if (root !== undefined && !insideRoot(root, path)) return undefined;
-    // Missing paths and external links are still ignored. An in-root file needs a
-    // descriptor-path check or a symlink-safe open before it can be read.
-    if (root !== undefined && process.platform !== 'linux' && process.platform !== 'darwin') {
+    if (root !== undefined && !verifyOpenedPath && !allowRealpathFallback) {
       throw new UnverifiableMetadataError(file);
     }
     // Without O_NONBLOCK, opening a named pipe waits for a writer.
-    handle = await open(path, root === undefined ? flags : flags | noFollow);
+    handle = await open(path, verifyOpenedPath ? flags | noFollow : flags);
   } catch (error) {
     const missing = root === undefined
       ? /** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT'
@@ -76,7 +77,7 @@ export async function readMetadataFile(file, { root, prefixBytes } = {}) {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile()) throw new Error(`Not a regular file: ${file}`);
     if (root !== undefined) {
-      const contained = await openedInsideRoot(handle, opened, root, path).catch((error) => {
+      const contained = await openedInsideRoot(handle, opened, root, path, allowRealpathFallback).catch((error) => {
         if (!missingPath(error)) throw error;
         return false;
       });
@@ -91,6 +92,7 @@ export async function readMetadataFile(file, { root, prefixBytes } = {}) {
       size += chunk.length;
     }
     if (size > MAX_METADATA_BYTES) throw new Error(`File exceeds the supported size of 5 MB: ${file}`);
+    onPath?.(path);
     return Buffer.concat(chunks).toString('utf8');
   } finally {
     await handle.close();
