@@ -24,7 +24,6 @@
     "build": "svelte-package -i src -o dist --tsconfig ./tsconfig.json",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
-    "posttest": "npm run verify:packed",
     "verify:packed": "node tests/verify-packed.mjs"
   },
   "author": "21n",
@@ -49,7 +48,7 @@
     "@authfn/client": "^0.6.0",
     "@sveltejs/package": "^2.5.8",
     "@types/node": "^22.0.0",
-    "@uifn/components-svelte": "0.0.48",
+    "@uifn/components-svelte": "0.0.33",
     "svelte": "^5.0.0",
     "svelte-check": "4.7.6",
     "typescript": "^5.6.0",

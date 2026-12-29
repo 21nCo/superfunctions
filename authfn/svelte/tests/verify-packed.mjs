@@ -38,7 +38,7 @@ function install(name, dependencies) {
 }
 
 try {
-  // The test task builds dependencies and the export test builds the adapter.
+  // Run with turbo run verify:packed --filter=@authfn/svelte to build the adapter and its dependencies first.
   // Pack the matching workspace peers because those versions can precede npm publication.
   const adapter = pack('authfn/svelte');
   const paths = adapter.files.map(({ path }) => path);
