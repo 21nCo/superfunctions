@@ -35,7 +35,7 @@ export interface ApiKeyDecisionEvent {
   timestamp: string;
   /**
    * The request's ID when it is hexadecimal or a UUID, with or without `req_` before it; otherwise `req_` and a hash of
-   * it, also for one that contains the key or the operation key or is a part of it. A new ID for one that repeats it.
+   * it, also for one that shares 8 digits in a row with the key or the operation key. A new ID for one that repeats it.
    */
   correlation: { requestId: string };
   /** `keyId` is left out for `invalid_key`. */
@@ -98,14 +98,22 @@ export function describeApiKeyDecision(
  */
 function correlationId(requestId: string, presented: readonly unknown[]): string {
   // An ID that is passed on has only hexadecimal digits to tell, so no other spelling of the same ones gets through.
-  const digits = (text: string) => text.toLowerCase().replace(/^req_/, '').replace(/-/g, '');
+  const digits = (text: string) => text.toLowerCase().replace(/^req_/, '').replace(/[^0-9a-z]/g, '');
   const id = digits(requestId);
   const others = presented.flatMap((text) => typeof text === 'string' ? [digits(text)] : []);
   if (others.includes(id)) return createRequestId();
-  const shared = others.some((other) => other !== '' && id !== '' && (id.includes(other) || other.includes(id)));
-  return !shared && /^(?:req_)?[0-9a-f-]{8,36}$/.test(requestId)
+  return !others.some((other) => shareDigits(id, other)) && /^(?:req_)?[0-9a-f-]{8,36}$/.test(requestId)
     ? requestId
     : `req_${createHash('sha256').update(`authfn:request-id:${requestId}`).digest('hex').slice(0, 32)}`;
+}
+
+/** Whether 8 characters in a row of one are in the other, or all of a shorter one. */
+function shareDigits(id: string, other: string): boolean {
+  const length = Math.min(8, id.length, other.length);
+  for (let start = 0; length > 0 && start + length <= id.length; start += 1) {
+    if (other.includes(id.slice(start, start + length))) return true;
+  }
+  return false;
 }
 
 // Each promise is watched once: a listener may return the same one every time, and it may never settle. Another object

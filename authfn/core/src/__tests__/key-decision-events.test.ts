@@ -229,16 +229,34 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
   });
 
   it.each([
-    ['ends in more', '0123456789abcdef', '0123456789abcdef-1'],
-    ['starts with more', '01234567-89AB', 'req_1-0123456789ab'],
-    ['is a part', '00000000-0000-4000-8000-000000000003', '00000000-0000-4000'],
-    ['is a part of the key', undefined, 'abcdef0123456789']
-  ])('replaces a request ID that shares its digits with what the client presented: it %s', async (_name, operationKey, id) => {
+    ['starts with the operation key', '0123456789abcdef', '0123456789abcdef-1'],
+    ['ends with it', '0123456789abcdef', 'req_1-0123456789abcdef'],
+    ['holds it in the middle', '0123456789abcdef', '1-0123-4567-89ab-cdef-2'],
+    ['holds it in another letter case', '01234567-89ABCDEF', '0123456789abcdef-1'],
+    ['holds a short one', 'c0de', '1111-c0de-1111'],
+    ['is a part of it', '00000000-0000-4000-8000-000000000003', '00000000-0000-4000'],
+    ['shares a part with it', 'order-0123456789abcdef', '0123456789abcdef-1'],
+    ['shares a part that is written with other separators', 'order:0123_4567.89ab', '1-0123456789ab'],
+    ['shares a part with the key', undefined, 'abcdef0123456789-1'],
+    // Never decoded, and no such ID is passed on.
+    ['is the operation key in base64', '0123456789abcdef', btoa('0123456789abcdef')],
+    ['is the operation key, URL-encoded', 'test:operation', encodeURIComponent('test:operation')],
+    ['is a sealed reservation', undefined, `authfn_usage_v1.${'test'.repeat(8)}`]
+  ])('hashes a request ID that %s', async (_name, operationKey, id) => {
     const context = await open();
-    const secret = operationKey === undefined ? `ak_${id}test` : context.key.secret;
+    const secret = operationKey === undefined ? 'ak_test_abcdef0123456789_test' : context.key.secret;
     await callers[caller]!(context)(secret, operationKey, undefined, id);
     const hash = createHash('sha256').update(`authfn:request-id:${id}`).digest('hex').slice(0, 32);
     expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual([`req_${hash}`]);
+    expectValid(context.events);
+  });
+
+  it('passes on a request ID that holds the ID of the key, or too little of the operation key to tell', async () => {
+    const context = await open();
+    const ask = callers[caller]!(context);
+    const ids = [`${context.key.keyId.replace('key_', '')}-1`, '0123456-ffffffff'];
+    for (const id of ids) await ask(context.key.secret, 'test-0123456z', undefined, id);
+    expect(context.events.map(({ correlation }) => correlation.requestId)).toEqual(ids);
     expectValid(context.events);
   });
 
