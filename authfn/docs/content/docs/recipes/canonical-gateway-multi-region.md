@@ -332,10 +332,12 @@ With the [quota step](../plugins/api-keys#quota-from-billfn) as `apiKeyAdmission
 | The backend answers 4xx or 5xx, 429 included | is given back |
 | The gateway refuses the body | is given back |
 | The backend fails, times out or gives no usable answer | is given back. The backend may still have done the work, which then goes uncounted. |
-| The client leaves after its body has arrived and before the backend answers | is not counted, and stays held until the hold expires. The backend may have done the work, which then goes uncounted. |
+| The client leaves after its body has arrived and before the backend answers | is neither counted nor given back: the hold expires. |
 | The answer breaks off after a 2xx or 3xx status | stays counted. The status decides, so a client cannot avoid the charge by reading slowly. |
 
 So a backend says with its status whether a request counts: one that finds out halfway through a streamed answer that the work failed can no longer take the charge back.
+
+**For now, work that a backend did for a client that left while the gateway waited for the answer goes uncounted.** The gateway learns that the client left from the abort signal of the `Request`; when your server does not pass that signal on, the backend's answer decides.
 
 **Give the hold more time than your slowest answer.** The units are held from the admission on, for `holdSeconds` of the quota step, 60 seconds by default. An answer that arrives later, or too shortly before the end, still reaches the client, but its usage cannot be counted. Allow another 5 seconds for a request body to arrive and 3 to settle. The gateway cannot check this for you: it sets no time limit on a backend.
 
@@ -360,7 +362,7 @@ So a backend says with its status whether a request counts: one that finds out h
 - **The operation belongs to the key as it is.** When the key's owner, `externalIdentity`, payer or resource has changed between two requests, the second is a new operation and is charged. When your `units` function returns another number for an operation that is held or counted, the request fails with `AUTHFN_INTERNAL_ERROR` (500).
 - **A repeat does not get the first answer again.** The gateway stores no answers, and the backend does not get the request.
 - **It is compared for equality only.** It chooses no amount, payer, resource or tenant, and the gateway does not look at the rest of the request: the same operation key on another path or with another body is the same operation. Clients need a new one for each operation.
-- **The backend gets the header as it came**, and can use it for its own retries. `operationKeyHeader: 'x-operation-key'` reads the operation key from another header, and `operationKeyHeader: false` from none; neither removes anything from the request. A header that can hold the API key, or that the gateway sets or removes, cannot be chosen.
+- **The backend gets the header as it came**, and can use it for its own retries, but not alone: clients with different API keys can send the same value, and the gateway does not tell the backend whose request it is. Use it together with something in the request that identifies the client. `operationKeyHeader: 'x-operation-key'` reads the operation key from another header, and `operationKeyHeader: false` from none; neither removes anything from the request. A header that can hold the API key, or that the gateway sets or removes, cannot be chosen.
 - **It is checked for every key**, also one without a quota, for which it changes nothing else.
 
 ## Request binding
