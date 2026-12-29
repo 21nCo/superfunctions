@@ -256,12 +256,23 @@ export interface SecurityRuleContext {
   content: string;
 }
 
+export interface SecurityRuleMatch {
+  /** Half-open offsets into the original content. */
+  span: [start: number, end: number];
+  /** Captured values that can also appear outside the match. */
+  values: string[];
+  /** Ranges of captures that extend beyond the consumed text, such as lookaround groups. */
+  outsideCaptureSpans?: Array<[start: number, end: number]>;
+}
+
 export interface SecurityRule {
   id: string;
   name: string;
   description: string;
   severity: SecFnSeverity;
   evaluate(context: SecurityRuleContext): SecurityFinding[];
+  /** All raw matches, including those filtered out by evaluate. */
+  redactionMatches?(context: SecurityRuleContext): Iterable<SecurityRuleMatch>;
 }
 
 export interface RulePack {
