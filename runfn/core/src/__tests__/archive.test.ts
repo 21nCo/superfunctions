@@ -142,6 +142,15 @@ describe("folder archives", () => {
     expect(await readdir(parent)).toEqual([]);
   });
 
+  it.skipIf(process.platform !== "darwin")("extracts when the caller platform has no POSIX user ID", async () => {
+    const bytes = await fixtureArchive([{ name: "test-file", body: binary }]);
+    const uid = vi.spyOn(process, "getuid").mockReturnValue(undefined as never);
+    try {
+      await unpackFolder(download(bytes), target);
+      expect(await readFile(join(target, "test-file"))).toEqual(binary);
+    } finally { uid.mockRestore(); }
+  });
+
   it.skipIf(process.platform !== "darwin").each(["home", "sticky"] as const)(
     "extracts an archive under a %s directory", async (location) => {
       const parent = location === "home" ? await mkdtemp(join(homedir(), ".runfn-test-archive-")) : scratch;

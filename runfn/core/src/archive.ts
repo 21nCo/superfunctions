@@ -512,8 +512,8 @@ export async function unpackFolder(
     if (process.platform !== "linux") {
       parent = realpathSync(parent);
       const uid = process.getuid?.();
-      for (let ancestor = parent; ; ancestor = dirname(ancestor)) {
-        if (uid === undefined || !trustedArchiveDirectory(lstatSync(ancestor), uid)) {
+      for (let ancestor = parent; uid !== undefined; ancestor = dirname(ancestor)) {
+        if (!trustedArchiveDirectory(lstatSync(ancestor), uid)) {
           const error = new RunFnError("TRANSFER_FAILED");
           error.message = `RunFn refused an unsafe archive destination ancestor (ownership or permissions): ${ancestor}`;
           throw error;
