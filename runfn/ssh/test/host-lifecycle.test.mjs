@@ -467,6 +467,31 @@ test("SSH stop tolerates a vanished child and retries a transient directory open
   });
 });
 
+test("SSH expiry disarms after refused cleanup and stop can settle an absent allocation", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const { activeAllocation, fakeSystemctl, fixture, start, request, units } = await hostFixture(t);
+  await fakeSystemctl("exit 0");
+  const { id, source } = await activeAllocation("test-refused-cleanup", {
+    state: "stopping", unitStopped: true, cleanupRefused: true,
+  });
+  const timer = join(units, `runfn-expire-${id}.timer`);
+  await writeFile(timer, "test timer");
+  await writeFile(join(source, "file"), "test retained content");
+  const expiry = start("expire", [id]);
+  expiry.stdin.end();
+  const [output, [code]] = await Promise.all([text(expiry.stdout), once(expiry, "close")]);
+  assert.equal(code, 0, output);
+  await assert.rejects(stat(timer), { code: "ENOENT" });
+  assert.equal((await request("stop", { id })).code, "STOP_FAILED");
+  await assert.rejects(stat(timer), { code: "ENOENT" });
+  assert.equal(await readFile(join(source, "file"), "utf8"), "test retained content");
+  await rename(join(source, ".."), join(fixture, "saved"));
+  assert.deepEqual(await request("stop", { id }), { ok: true });
+  assert.equal(await readFile(join(fixture, "saved", "src", "file"), "utf8"), "test retained content");
+  assert.deepEqual((await request("list", {})).value, []);
+});
+
 test("SSH enforces a fixed or leased hard end with an unreadable journal", {
   skip: process.platform !== "linux",
 }, async (t) => {

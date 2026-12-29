@@ -328,7 +328,11 @@ async function stop(id: string, keepFiles = false) {
     return removeExpiry(id);
   }
   if (state.id !== id) throw new RunFnError("STOP_FAILED");
-  if (state.cleanupRefused) throw directoryChanged("STOP_FAILED");
+  if (state.cleanupRefused) {
+    if (lstatSync(allocationDir(id), { throwIfNoEntry: false })) throw directoryChanged("STOP_FAILED");
+    await writeJson(recordPath(id), { ...state, state: "stopped", cleanupRefused: undefined });
+    return removeExpiry(id);
+  }
   const retained = async () => {
     if (!state.keepFiles) return;
     const folder = allocationDir(id);
@@ -569,6 +573,7 @@ async function expire(id: string, lockFiles = false) {
   const state = await readJson<Allocation>(recordPath(id));
   if (!state) return stop(id);
   if (state.id !== id) throw new RunFnError("PROVIDER_UNAVAILABLE");
+  if (state.cleanupRefused) return removeExpiry(id);
   const hardEndReached = state.request.lifetime !== "persistent" && positive(state.expiresAt) && state.expiresAt <= Date.now();
   if (!hardEndReached && (state.state === "active" || state.state === "creating")) {
     const { deadline, expired } = await appliedDeadline(state, true);
@@ -834,7 +839,7 @@ async function main() {
         return state;
       });
       if (!state) return run();
-      if (state.state !== "stopped") {
+      if (state.state !== "stopped" && !state.cleanupRefused) {
         // The guard takes this lifecycle lock, so arm it before publishing a stop it must finish.
         await armExpiry(id, Date.now() + 10_000, true);
         await markStopping(state, keepFiles === true);
