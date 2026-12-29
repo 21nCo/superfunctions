@@ -49,9 +49,11 @@ test("accepts the client's remaining input after the service ends its output", {
   const endpoint = join(folder, "service.sock");
   const server = createServer({ allowHalfOpen: true });
   const received = once(server, "connection").then(([socket]) => {
+    socket.setTimeout(2_000, () => socket.destroy(new Error("service did not receive EOF")));
     socket.end("test reply");
     return text(socket);
   });
+  void received.catch(() => {});
   server.listen(endpoint);
   await once(server, "listening");
   let childClosed;
