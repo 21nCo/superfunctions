@@ -16,17 +16,25 @@ npm install @superfunctions/storage-local
 ## Write a file
 
 ```ts
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
-const storage = createLocalStorageAdapter({ rootDir: "./uploads" });
-if (!storage.openUploadStream) throw new Error("Upload streams are unavailable");
+const rootDir = await mkdtemp(join(tmpdir(), "storage-local-"));
+try {
+  const storage = createLocalStorageAdapter({ rootDir });
+  if (!storage.openUploadStream) throw new Error("Upload streams are unavailable");
 
-const stream = await storage.openUploadStream({ key: "hello.txt" });
-const writer = stream.getWriter();
-await writer.write(new TextEncoder().encode("Hello\n"));
-await writer.close();
+  const stream = await storage.openUploadStream({ key: "hello.txt" });
+  const writer = stream.getWriter();
+  await writer.write(new TextEncoder().encode("Hello\n"));
+  await writer.close();
 
-console.log(await storage.statObject({ key: "hello.txt" }));
+  console.log(await storage.statObject({ key: "hello.txt" }));
+} finally {
+  await rm(rootDir, { recursive: true, force: true });
+}
 ```
 
 Use object keys relative to `rootDir`. The adapter supports both upload and download streams. It has no signed URLs or multipart upload API.

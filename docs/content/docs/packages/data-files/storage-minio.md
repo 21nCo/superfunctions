@@ -3,7 +3,7 @@ package: "@superfunctions/storage-minio"
 description: Connect the shared storage contract to a MinIO bucket.
 ---
 
-Use this adapter when you run MinIO yourself or want an S3-compatible server for local integration testing. It uses path-style bucket requests and supports signed URLs, multipart uploads, and server-side streams.
+Use this adapter when you run MinIO yourself or want an S3-compatible server for local integration testing. It uses path-style bucket requests and supports server-side download streams and signed download URLs. For uploads, use a signed upload URL or the signed multipart API. The adapter reports `proxyStreamingUpload: false` and does not expose `openUploadStream`.
 
 <!-- package-facts -->
 

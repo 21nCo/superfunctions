@@ -3,7 +3,7 @@ package: "@superfunctions/storage-s3"
 description: Use Amazon S3 for object storage through the shared adapter contract.
 ---
 
-Choose this adapter for an S3 bucket on AWS. It supports server-side streams, signed upload and download URLs, and multipart uploads. Use signed URLs when an authorized client should transfer bytes directly to or from S3.
+Choose this adapter for an S3 bucket on AWS. It supports server-side download streams and signed download URLs. For uploads, use a signed upload URL or the signed multipart API. The adapter reports `proxyStreamingUpload: false` and does not expose `openUploadStream`.
 
 <!-- package-facts -->
 
