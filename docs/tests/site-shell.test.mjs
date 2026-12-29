@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { buildLlmsTxtArtifacts, buildManifest, buildSearchIndex } from "@docsfn/core";
+import { FsContentProvider } from "@docsfn/provider-fs";
+import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
+import docsConfig from "../docsfn.config.mjs";
+import {
+  buildFunctionIndex, publicFunctionSites, readDocsContent, readPublicOwners, readPublicReleases, readStatuses,
+  registryRelease, renderDocsContent,
+} from "../scripts/content.mjs";
+
+const readme = await readFile(join(repoRoot, "README.md"), "utf8");
+const source = await readDocsContent(fileURLToPath(new URL("../content/docs/", import.meta.url)));
+const owners = await readPublicOwners();
+const releases = await readPublicReleases(owners);
+const sites = publicFunctionSites(docsProducts, owners.paths);
+
+// Every page of the site renders, so a new page needs no edit here. The registry is a stand-in, and each
+// package.json is ahead of it.
+function render(statuses = readStatuses(readme), files = source, lookups = []) {
+  return renderDocsContent(files, {
+    functions: buildFunctionIndex(statuses, sites),
+    releases,
+    publicPython: owners.python,
+    readManifest: async (path) => ({
+      ...JSON.parse(await readFile(join(repoRoot, path, "package.json"), "utf8")), version: "99.0.0",
+    }),
+    fetchRegistry: (url) => {
+      lookups.push(url);
+      return Response.json({ version: "1.2.3", info: { version: "1.2.3" } });
+    },
+  });
+}
+
+async function build(t, content) {
+  const cwd = await mkdtemp(join(tmpdir(), "superfunctions-docs-test-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await Promise.all(Object.entries(content).map(async ([name, text]) => {
+    const file = join(cwd, "content/docs", name);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+  }));
+  const siteContent = { root: cwd, docsDir: docsConfig.content.docsDir };
+  return buildManifest(new FsContentProvider(siteContent), { ...docsConfig, content: siteContent });
+}
+
+test("the README covers each required live docs site and is the source of the published states", async () => {
+  const statuses = readStatuses(readme);
+  const index = buildFunctionIndex(statuses, sites);
+  const required = sites.filter(([, product]) => product.directoryVisibility !== "while-listed").map(([slug]) => slug);
+  assert.deepEqual(required.filter((slug) => !statuses.has(slug)), []);
+  assert.deepEqual(new Set(index.map(({ slug }) => slug)), new Set(sites.map(([slug]) => slug).filter((slug) => statuses.has(slug))));
+  assert.equal(docsProducts.superfunctions.hosts.live, undefined);
+
+  const rendered = (await render(statuses))["functions/index.md"];
+  assert.ok(rendered.includes(`Browse ${index.length} functions`));
+  for (const { name, slug, href } of index) {
+    assert.ok(rendered.includes(`| ${name} | ${statuses.get(slug).status} |`));
+    assert.ok(rendered.includes(`[Docs](${href})`));
+  }
+  const entry = index.find(({ slug }) => slug === "authfn");
+  const changedStatus = entry.status === "stable" ? "beta" : "stable";
+  const changedReadme = readme.replace(new RegExp(`^(\\| \\[?authFn\\b[^|]*\\| )${entry.status} \\|`, "m"), `$1${changedStatus} |`);
+  assert.notEqual(changedReadme, readme);
+  assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn | ${changedStatus} |`));
+  const internal = new Map(statuses).set("authfn", { ...statuses.get("authfn"), description: "See SFNS-1." });
+  await assert.rejects(render(internal), /internal text from README\.md: "SFNS-1"/);
+});
+
+test("a new section is found automatically and removing a function also removes its primer and discovery entries", async (t) => {
+  const listed = sites.filter(([slug]) => readStatuses(readme).has(slug));
+  const [departing] = listed.find(([, product]) => product.directoryVisibility === "while-listed") ?? listed[0];
+  const primer = `functions/${departing}.md`;
+  const content = {
+    ...source,
+    [primer]: `---\ntitle: ${departing} primer\n---\n\nPrimer for ${departing}.\n`,
+    "runtime/index.md": "---\ntitle: Runtime\n---\n\nNew section.\n",
+  };
+  const before = await render(readStatuses(readme), content);
+  assert.ok(before["functions/index.md"].includes(`[Primer](/docs/functions/${departing})`));
+
+  const removedReadme = readme.split("\n").filter((line) => !new RegExp(`^\\| (?:\\[)?${departing}(?:\\]| )`, "i").test(line)).join("\n");
+  assert.notEqual(removedReadme, readme);
+  const after = await render(readStatuses(removedReadme), content);
+  assert.ok(!Object.hasOwn(after, primer));
+
+  // The same for a function whose pages are in a folder.
+  const { [primer]: page, ...others } = content;
+  const folder = { ...others, [`functions/${departing}/index.md`]: page, [`functions/${departing}/meta.json`]: "{}" };
+  assert.ok((await render(readStatuses(readme), folder))["functions/index.md"].includes(`[Primer](/docs/functions/${departing})`));
+  assert.deepEqual(Object.keys(await render(readStatuses(removedReadme), folder)).filter((path) => path.includes(departing)), []);
+  const manifest = await build(t, after);
+  const index = Object.values(manifest.pages).find(({ path }) => path === "/docs/functions");
+  // Exercise DocsFn's document selection without requiring a prior SearchFn workspace build.
+  const searchAdapter = {
+    name: "test-index",
+    async createIndexEngine() {
+      const entries = [];
+      return { add: (entry) => entries.push(entry), exportSnapshot: () => ({ entries }) };
+    },
+  };
+  const search = await buildSearchIndex(manifest, { search: docsConfig.search, searchAdapter });
+  assert.ok(search.documents.some(({ path }) => path === "/docs/functions"));
+  const llms = buildLlmsTxtArtifacts(manifest, { canonicalUrl: `https://${docsProducts.superfunctions.hosts.dev}` });
+
+  assert.ok(Object.values(manifest.pages).some(({ path }) => path === "/docs/runtime"));
+  assert.match(JSON.stringify(manifest.sidebars), /\/docs\/runtime/);
+  for (const artifact of [index.body, manifest, search, llms]) {
+    assert.ok(!JSON.stringify(artifact).toLowerCase().includes(departing));
+  }
+});
+
+test("package facts use only the registry release and the local manifest exports", async () => {
+  const lookups = [];
+  const page = (await render(undefined, undefined, lookups))["packages/http.md"];
+  assert.ok(lookups.includes("https://registry.npmjs.org/%40superfunctions%2Fhttp/latest"));
+  assert.match(page, /title: '@superfunctions\/http'/);
+  assert.match(page, /Published version: \[1\.2\.3\]\(https:\/\/www\.npmjs\.com\/package\/@superfunctions\/http\)/);
+  assert.match(page, /`@superfunctions\/http\/middleware`/);
+  assert.doesNotMatch(page, /99\.0\.0/);
+});
+
+test("registry lookups distinguish missing releases from errors and handle PyPI", async () => {
+  const mock = (status) => () => new Response(null, { status });
+  const name = "test-package";
+  assert.equal((await registryRelease("npm", name, mock(404))).version, null);
+  await assert.rejects(registryRelease("npm", name, mock(503)), /HTTP 503/);
+  const release = await registryRelease("pypi", name, (url) => {
+    assert.equal(url, "https://pypi.org/pypi/test-package/json");
+    return Response.json({ info: { version: "1.2.0rc1" } });
+  });
+  assert.deepEqual(release, { url: "https://pypi.org/project/test-package/", version: "1.2.0rc1" });
+});

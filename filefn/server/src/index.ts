@@ -10,7 +10,8 @@ import { createPolicyRegistry, type Policy, type PolicyRegistryWithDefine } from
 import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEvent } from './events.js';
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
 import { createUploadSessionRoutes } from './upload-sessions/routes.js';
-import { createFileService, type Authorizer, type FileService } from './files/service.js';
+import { createFileDownloads, type DownloadMountFiles } from './download-headers.js';
+import { createFileServiceWithDownloadReader, type Authorizer, type FileService } from './files/service.js';
 import type { ListCursorKey } from './files/list-cursor.js';
 import { createFileRoutes } from './files/routes.js';
 import { createDeduplicationService } from './dedup/service.js';
@@ -18,7 +19,7 @@ import { createGrantsService, type GrantsService } from './authz/grants.service.
 import { createGrantsRoutes } from './authz/grants.routes.js';
 import { createSharesService, type ShareLinkOptions, type SharesService } from './shares/service.js';
 import { createSharesRoutes } from './shares/routes.js';
-import { createProcessingService, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
+import { createProcessingService, triggerFileProcessing, type Processor, type FlowFnProvider, type ProcessingService } from './processing/service.js';
 import { createProcessingRoutes } from './processing/routes.js';
 import { bindProcessingJobs } from './processing/job-handler.js';
 import { createPolicyRoutes } from './policies.routes.js';
@@ -27,7 +28,7 @@ import { createRouter, normalizeBasePath, stripBasePath, type FileFnRouter } fro
 import { createBackgroundScheduler, type FileFnRuntime } from './runtime.js';
 import type { AuthConfig } from './auth.js';
 import type { RateLimitClientKey } from './rate-limit-key.js';
-import { redactSecrets as redactLogContext, type Logger } from './observability/logger.js';
+import { redactSecrets as redactLogContext, reportError, type Logger } from './observability/logger.js';
 import { createFileFnObservability } from './metrics.js';
 
 export interface RateLimitCategory {
@@ -139,6 +140,8 @@ export interface FileFnConfig {
 /** Public domain services bound to the same schema, adapters, policies, and event emitter as FileFn's router. */
 export interface FileFnServices {
   files: FileService;
+  /** Version-aware downloads using the same storage, policies and access checks. */
+  downloads: DownloadMountFiles<FileProviderContext>;
   uploads: UploadSessionService;
   grants: GrantsService;
   shares: SharesService;
@@ -312,7 +315,7 @@ function startFileFn(
   const legacyGlobalRateLimit = Boolean(rateLimiter && !rateLimit);
 
   // Create file service first so we can use it for authorization checks
-  const fileService = createFileService({
+  const { files: fileService, readFileForDownload, readVersionForDownload } = createFileServiceWithDownloadReader({
     db: observedDb,
     storage: observedStorage,
     policies: policyRegistry,
@@ -415,6 +418,7 @@ function startFileFn(
     policies: policyRegistry,
     namespace,
     signedUrlTtlSeconds,
+    logger,
     options: { requireAuth: config.shares?.requireAuth, maxTtlSeconds: config.shares?.maxTtlSeconds },
   });
 
@@ -532,6 +536,14 @@ function startFileFn(
     events,
     services: {
       files: fileService,
+      downloads: createFileDownloads({
+        readFileForDownload,
+        readVersionForDownload,
+        storage: observedStorage,
+        policies: policyRegistry,
+        logger,
+        signedUrlTtlSeconds,
+      }),
       uploads: uploadService,
       grants: grantsService,
       shares: sharesService,
@@ -544,25 +556,7 @@ function startFileFn(
         attachClientArtifact: processingService.attachClientArtifact.bind(processingService),
         backfillMissingRenders: processingService.backfillMissingRenders.bind(processingService),
         async triggerProcessingForFile(fileId, ctx, versionId, options) {
-          const force = options?.force === true;
-          // Forcing replaces client-supplied artifacts: it needs write access,
-          // which the configured write check alone decides.
-          const { file, version } = force
-            ? await processingService.getWritableVersionForFile(fileId, ctx, versionId)
-            : await (async () => {
-              const readable = await fileService.getFile(fileId, ctx);
-              return { file: readable, version: await fileService.getVersion(fileId, versionId ?? readable.currentVersionId, ctx) };
-            })();
-          return processingService.triggerProcessing({
-            fileId: file.fileId,
-            versionId: version.versionId,
-            storageKey: version.storageKey,
-            mimeType: version.mimeType,
-            size: version.size,
-            fileName: file.name,
-            tenantId: file.tenantId ?? ctx.tenantId,
-            force,
-          }, ctx);
+          return triggerFileProcessing(processingService, fileId, ctx, versionId, options?.force === true);
         },
       },
       policies: policyRegistry,
@@ -697,6 +691,7 @@ export type { Logger, LogContext, LoggerOptions } from './observability/logger.j
 // Processing exports
 export { createProcessingService, PROCESSING_QUEUE_NAME, PROCESSING_RUN_KIND } from './processing/service.js';
 export type {
+  ArtifactOwner,
   ArtifactProcessingMetadata,
   BackfillMissingRendersOptions,
   BackfillMissingRendersResult,
@@ -714,6 +709,7 @@ export type {
   FlowFnProvider,
   FlowFnQueue,
 } from './processing/service.js';
+export { deferProcessing } from './processing/service.js';
 export { createProcessingRoutes } from './processing/routes.js';
 export {
   CLIENT_ARTIFACT_KINDS,
@@ -748,7 +744,8 @@ function fileFnLoggerFromObservability(logger: ObservationLogger | undefined): L
   return {
     info: (message, context) => logger.info?.(message, safe(context)),
     warn: (message, context) => logger.warn?.(message, safe(context)),
-    error: (message, context) => logger.error?.(message, safe(context)),
+    // A host may give only some levels: an error goes to the most severe one that works.
+    error: (message, context) => reportError(logger, message, safe(context)),
     debug: (message, context) => logger.debug?.(message, safe(context)),
   };
 }
@@ -797,4 +794,11 @@ export {
   contentDisposition,
   isInlineSafeContentType,
   signedDownloadConstraints,
+} from './download-headers.js';
+export type {
+  DownloadDescriptor,
+  DownloadMountDescriptor,
+  DownloadMountFileRecord,
+  DownloadMountFiles,
+  DownloadMountVersionRecord,
 } from './download-headers.js';

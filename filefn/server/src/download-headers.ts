@@ -6,6 +6,14 @@
  * response.
  */
 
+import type { FileProviderContext } from '@superfunctions/files';
+import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
+import type { createFileServiceWithDownloadReader } from './files/service.js';
+import { requireVersionStorageTarget } from './files/versions.js';
+import { withoutFileGeneration } from './ids.js';
+import type { Logger } from './observability/logger.js';
+import type { PolicyRegistry } from './policies.js';
+
 /**
  * Content types served inline. None of them can run script in the page's
  * origin: raster images, PDF (rendered by the browser's own viewer), plain
@@ -233,6 +241,128 @@ export function signedDownloadConstraints(
   return {
     constraints: {
       responseContentType: isInlineSafeContentType(contentType) ? safeInlineType(contentType as string) : 'application/octet-stream',
+    },
+  };
+}
+
+/** A download descriptor as FileFn's download routes return it. */
+export interface DownloadDescriptor {
+  url: string;
+  headers?: Record<string, string>;
+}
+
+/**
+ * A signed storage descriptor identifies the resolved file and version.
+ * `source: 'proxy'` means storage cannot sign.
+ */
+export type DownloadMountDescriptor =
+  | ({ source: 'signed'; fileId: string; versionId: string } & DownloadDescriptor)
+  | { source: 'proxy' };
+
+/** Minimal file record shape returned by `DownloadMountFiles.getFile`. */
+export interface DownloadMountFileRecord {
+  currentVersionId: string;
+}
+
+/** Minimal version record shape returned by `DownloadMountFiles.getVersion`. */
+export interface DownloadMountVersionRecord {
+  fileId: string;
+  versionId: string;
+  /** Whether the storage holding this version can stream it through `getDownloadStream`. */
+  canStream: boolean;
+}
+
+/**
+ * File and version access for downloads. Each call authorises the caller in
+ * `ctx`. `fileFn.services.downloads` implements this interface for FileFn files.
+ */
+export interface DownloadMountFiles<Ctx> {
+  getFile(fileId: string, ctx: Ctx): Promise<DownloadMountFileRecord>;
+  /** Looks up the requested version (the current one by default) and rejects if it is missing. */
+  getVersion(fileId: string, versionId: string | undefined, ctx: Ctx): Promise<DownloadMountVersionRecord>;
+  /** A custom mount source can use the disposition hint. FileFn's storage signer only sets the response content type. */
+  getDownloadUrl(
+    fileId: string,
+    versionId: string | undefined,
+    ctx: Ctx,
+    options?: { disposition: 'inline' | 'attachment' },
+  ): Promise<DownloadMountDescriptor>;
+  getDownloadStream(fileId: string, versionId: string | undefined, ctx: Ctx): Promise<DownloadHeadersInput & {
+    fileId: string;
+    versionId: string;
+    stream: ReadableStream;
+  }>;
+}
+
+/**
+ * The `DownloadMountFiles` behind `fileFn.services.downloads`. It signs with
+ * the storage adapter itself, so the branch that makes a descriptor states its
+ * `source`, and reads capabilities for the version's storage target: a routed
+ * adapter has every method even when that target cannot stream or sign.
+ */
+export function createFileDownloads(config: Pick<
+  ReturnType<typeof createFileServiceWithDownloadReader>, 'readFileForDownload' | 'readVersionForDownload'
+> & {
+  storage: StorageAdapter;
+  policies: Pick<PolicyRegistry, 'get'>;
+  logger?: Logger;
+  signedUrlTtlSeconds?: number;
+}): DownloadMountFiles<FileProviderContext> {
+  const { readFileForDownload, readVersionForDownload, storage, policies, logger, signedUrlTtlSeconds = 900 } = config;
+
+  /** The authorised version (the current one by default) and what its storage target can do. */
+  async function resolveVersion(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
+    const { file, version } = await readVersionForDownload(fileId, versionId, ctx);
+    const target = requireVersionStorageTarget(storage, version, policies.get(file.policy), logger);
+    return {
+      fileId: file.fileId,
+      versionId: version.versionId,
+      storageKey: version.storageKey,
+      mimeType: version.mimeType,
+      size: version.size,
+      fileName: file.name,
+      target,
+      capabilities: getStorageCapabilities(storage, target),
+    };
+  }
+
+  return {
+    async getFile(fileId, ctx) {
+      return withoutFileGeneration(await readFileForDownload(fileId, ctx));
+    },
+    async getVersion(fileId, versionId, ctx) {
+      const version = await resolveVersion(fileId, versionId, ctx);
+      return {
+        fileId: version.fileId,
+        versionId: version.versionId,
+        canStream: Boolean(storage.openDownloadStream) && version.capabilities.proxyStreamingDownload !== false,
+      };
+    },
+    async getDownloadStream(fileId, versionId, ctx) {
+      const version = await resolveVersion(fileId, versionId, ctx);
+      if (!storage.openDownloadStream || version.capabilities.proxyStreamingDownload === false) {
+        throw new Error('Storage adapter does not support streaming');
+      }
+      const stream = await storage.openDownloadStream({ key: version.storageKey, target: version.target });
+      return {
+        fileId: version.fileId,
+        versionId: version.versionId,
+        stream: stream as unknown as ReadableStream,
+        contentType: version.mimeType,
+        size: version.size,
+        fileName: version.fileName,
+      };
+    },
+    async getDownloadUrl(fileId, versionId, ctx) {
+      const version = await resolveVersion(fileId, versionId, ctx);
+      if (!version.capabilities.signedDownloadUrls || !storage.signDownloadUrl) return { source: 'proxy' };
+      const { url, headers } = await storage.signDownloadUrl({
+        key: version.storageKey,
+        target: version.target,
+        expiresInSeconds: signedUrlTtlSeconds,
+        ...signedDownloadConstraints(version.mimeType),
+      });
+      return { source: 'signed', fileId: version.fileId, versionId: version.versionId, url, headers };
     },
   };
 }

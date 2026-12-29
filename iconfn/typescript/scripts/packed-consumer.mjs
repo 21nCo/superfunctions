@@ -52,7 +52,6 @@ function consumerLock(consumer, packs) {
   const packages = { "": { name: consumer.name, dependencies: consumer.dependencies } };
   const pending = new Set(packs.map(({ workspace }) => workspace));
   const lockedInstalls = new Map();
-  const tarballs = new Set();
   const dependencyEntries = (entry) => Object.fromEntries(
     Object.keys(entry.dependencies ?? {}).map(name => [name, lockPackages[entry.targets[name]].version]),
   );
@@ -65,11 +64,9 @@ function consumerLock(consumer, packs) {
     const entry = lockPackages[id];
     const { integrity } = entry.resolution ?? {};
     assert.ok(integrity, `Missing locked integrity for ${id}`);
-    const resolved = entry.resolution.tarball ??
-      `https://registry.npmjs.org/${entry.name}/-/${basename(entry.name)}-${entry.version}.tgz`;
+    const resolved = entry.resolution.tarball;
     packages[installPath] = { version: entry.version, resolved, integrity, dependencies: dependencyEntries(entry) };
     lockedInstalls.set(installPath, id);
-    tarballs.add(resolved);
     pending.add(id);
   }
   for (const { workspace, installed, manifest, archive } of packs) {
@@ -94,7 +91,7 @@ function consumerLock(consumer, packs) {
       addRegistryPackage(name, dependency);
     }
   }
-  return { lock: { name: consumer.name, lockfileVersion: 3, requires: true, packages }, tarballs: [...tarballs] };
+  return { name: consumer.name, lockfileVersion: 3, requires: true, packages };
 }
 
 function install(packs) {
@@ -104,11 +101,9 @@ function install(packs) {
     dependencies: Object.fromEntries(packs.map(({ manifest, archive }) => [manifest.name, archive ? `file:${archive.filename}` : manifest.version])),
   };
   writeFileSync(join(temp, "package.json"), JSON.stringify(consumer));
-  // pnpm and npm have separate caches. Seed npm with the locked tarballs before the offline consumer install.
-  const { lock, tarballs } = consumerLock(consumer, packs);
-  if (tarballs.length) runNpm(["cache", "add", ...tarballs], temp);
-  writeFileSync(join(temp, "package-lock.json"), JSON.stringify(lock));
-  runNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
+  // npm checks downloads against the integrity recorded in the lock.
+  writeFileSync(join(temp, "package-lock.json"), JSON.stringify(consumerLock(consumer, packs)));
+  runNpm(["ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund"], temp);
 }
 
 try {
