@@ -2859,11 +2859,14 @@ describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () =>
     (entry === "redactUrl" && refs[refName].relative) || (infoName === "percent-encoded" && entry === "collectResponse then scrub");
   const rows = Object.keys(refs).flatMap((ref) => (Object.keys(userinfos) as Info[]).flatMap((info) => entries.map((entry) => [ref, info, entry] as const)));
   // The clauses those rows break at f35cb9c5e: the written base userinfo parts, or the host the masked pieces cover.
+  const baseParts = (refName: string, infoName: Info, entry: Entry): string[] =>
+    entry === "redactUrl" && refs[refName].relative ? userinfos[infoName].info().split(":").filter(Boolean) : [];
   const knownFailing = (refName: string, infoName: Info, entry: Entry): string[] =>
     entry === "redactUrl" && refs[refName].relative
-      ? userinfos[infoName].info().split(":").filter(Boolean).map((part) => `emits base userinfo ${part}`)
+      ? []
       : isTodo(refName, infoName, entry) ? [`drops host ${refs[refName].host}`] : [];
   for (const row of rows.filter((candidate) => isTodo(...candidate))) for (const clause of knownFailing(...row)) todo71(familyId, `${row.join(", ")}: ${clause}`);
+  for (const row of rows) for (const part of baseParts(...row)) test71(familyId, `${row.join(", ")}: masks base userinfo ${part}`, () => expect(broken(...row)).toEqual([]));
   it.each(rows.filter((row) => !isTodo(...row)))("%s, base userinfo %s, %s", (ref, info, entry) => {
     expect(broken(ref, info, entry)).toEqual([]);
   });
