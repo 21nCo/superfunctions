@@ -469,10 +469,15 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     const readScrollLeft = (direction: string): number =>
       Math.max(0, direction === 'rtl' ? -viewport.scrollLeft : viewport.scrollLeft);
     let viewportDirection: string | undefined;
-    const measure = (): string => {
+    const measure = (): string | undefined => {
+      const { clientHeight, clientWidth } = viewport;
+      if (clientHeight === 0 && clientWidth === 0 && viewport.getClientRects().length === 0) {
+        // Keep the last metrics while there is no layout box and read the offset again when it returns.
+        viewportDirection = undefined;
+        return;
+      }
       const { direction, overflowX, overflowY } = window.getComputedStyle(viewport);
       const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
-      const { clientHeight, clientWidth } = viewport;
       const metrics = {
         clientHeight,
         clientWidth,
@@ -496,14 +501,17 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
         if (state().status === 'scrolling') actions.endInteraction();
       }, state().scrollHideDelay);
     };
-    const follow = (): void => {
-      const left = readScrollLeft(measure());
+    const follow = (): boolean => {
+      const direction = measure();
+      if (direction === undefined) return false;
+      const left = readScrollLeft(direction);
       const known = state().viewport;
       // The browser rounds a position the controller set, so its echo can be off by less than a pixel.
       if (Math.abs(viewport.scrollTop - known.scrollTop) >= 1 || Math.abs(left - known.scrollLeft) >= 1) {
         report(() => actions.onViewportScroll({ top: viewport.scrollTop, left }));
       }
       settle();
+      return true;
     };
 
     const rendered = (element: Element): boolean => {
@@ -567,8 +575,7 @@ export function createUIFnScrollViewportAdapterBinding(parts: UIFnAdapterScrollV
     const measureSoon = (): void => {
       cancelMeasure();
       cancelMeasure = scope.requestAnimationFrame(() => {
-        follow();
-        syncFallback(true);
+        if (follow()) syncFallback(true);
       });
     };
     // A part can become unusable at the end of motion without changing its observed size.
