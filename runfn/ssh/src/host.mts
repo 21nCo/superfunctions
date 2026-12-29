@@ -66,14 +66,14 @@ function operationId(value: unknown) {
   return value;
 }
 
-async function readJson<T>(file: string): Promise<T | undefined> {
+async function readJson<T>(file: string, limit = dirname(file) === records ? maxLegacyAllocationBytes : maxRecordBytes): Promise<T | undefined> {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
   if (!handle) return;
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > (dirname(file) === records ? maxLegacyAllocationBytes : maxRecordBytes)) {
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > limit) {
       throw new RunFnError("PROVIDER_UNAVAILABLE");
     }
     return JSON.parse(await handle.readFile("utf8")) as T;
@@ -255,11 +255,11 @@ async function live(id: string, mode: "active" | "discovery" | "deadlineChange" 
   return { ...state, expiresAt: deadline.expiresAt, leaseExpiresAt: deadline.leaseExpiresAt };
 }
 
-async function markStopping(state: Allocation, keepFiles: boolean) {
+async function markStopping(state: Allocation, keepFiles: boolean, file = recordPath(state.id)) {
   if (state.state === "stopped" || (state.state === "stopping" && (!keepFiles || state.keepFiles))) return;
   if (keepFiles) state.keepFiles = true;
   state.state = "stopping";
-  await writeJson(recordPath(state.id), state);
+  await writeJson(file, state);
 }
 
 async function confirmCleanupDirectory(path: string | Buffer, expected = lstatSync(path, { throwIfNoEntry: false })) {
@@ -357,7 +357,15 @@ async function removeSupervisor(id: string) {
 }
 
 async function stop(id: string, keepFiles = false) {
-  const state = await readJson<Allocation>(recordPath(id));
+  return underRoot(id, (path, check) => stopInRoot(id, keepFiles, path, check)).catch((error: unknown) => {
+    if (error instanceof RunFnError && error.providerCode === "DIRECTORY_CHANGED") throw directoryChanged("STOP_FAILED");
+    throw error;
+  });
+}
+
+async function stopInRoot(id: string, keepFiles: boolean, allocation: string, check: () => void) {
+  const file = join(dirname(allocation), "records", id + ".json");
+  const state = await readJson<Allocation>(file, maxLegacyAllocationBytes);
   if (!state) {
     await confirmSupervisorStopped(id);
     await removeSupervisor(id);
@@ -367,21 +375,23 @@ async function stop(id: string, keepFiles = false) {
   const folder = allocationDir(id);
   if (state.cleanupRefused) {
     const refusal = state.cleanupRefused;
-    const kept = await underRoot(id, async (path, check) => {
-      const actual = lstatSync(path, { throwIfNoEntry: false });
+    const kept = await (async () => {
+      const actual = lstatSync(allocation, { throwIfNoEntry: false });
       if (!actual) return;
       if (!state.keepFiles || !Array.isArray(refusal) || !actual.isDirectory() ||
         actual.dev !== refusal[0] || actual.ino !== refusal[1] || actual.uid !== refusal[2] ||
         (refusal[3] !== 0 && actual.birthtimeMs !== refusal[3])) throw directoryChanged("STOP_FAILED");
-      const allocation = await pinDirectory(path, actual);
+      const pinned = await pinDirectory(allocation, actual);
       try {
-        if (lstatSync(join(allocation.path, "run"), { throwIfNoEntry: false })) throw directoryChanged("STOP_FAILED");
+        if (lstatSync(join(pinned.path, "run"), { throwIfNoEntry: false })) throw directoryChanged("STOP_FAILED");
         check();
-        checkDirectory(path, actual);
+        checkDirectory(allocation, actual);
         return folder;
-      } finally { await allocation.handle.close(); }
-    });
-    await writeJson(recordPath(id), { ...state, state: "stopped", cleanupRefused: undefined });
+      } finally { await pinned.handle.close(); }
+    })();
+    check();
+    await writeJson(file, { ...state, state: "stopped", cleanupRefused: undefined });
+    check();
     await removeExpiry(id);
     return kept;
   }
@@ -398,19 +408,22 @@ async function stop(id: string, keepFiles = false) {
     await removeExpiry(id);
     return retained();
   }
-  const expected = lstatSync(folder, { throwIfNoEntry: false });
-  await markStopping(state, keepFiles);
+  const expected = lstatSync(allocation, { throwIfNoEntry: false });
+  check();
+  await markStopping(state, keepFiles, file);
   if (!state.unitStopped) {
     await confirmSupervisorStopped(id);
+    check();
     state.unitStopped = true;
-    await writeJson(recordPath(id), state);
+    await writeJson(file, state);
   }
   await removeSupervisor(id);
   // The run directory holds RunFn's sockets and request state. Keep the
   // remaining allocation intact because its files may be the only copy.
   let kept: string | undefined;
   let verifiedRetention = false;
-  await underRoot(id, async (path, check) => {
+  const clean = async (path: string) => {
+    check();
     const actual = lstatSync(path, { throwIfNoEntry: false });
     if (!actual) return;
     if (!expected?.isDirectory() || !sameCleanupDirectory(actual, expected)) throw directoryChanged("STOP_FAILED");
@@ -432,17 +445,21 @@ async function stop(id: string, keepFiles = false) {
       if (lstatSync(run, { throwIfNoEntry: false })) throw new RunFnError("STOP_FAILED");
       kept = folder;
     } finally { await allocation.handle.close(); }
-  }).catch(async (error: unknown) => {
+  };
+  await clean(allocation).catch(async (error: unknown) => {
     if (error instanceof RunFnError && error.providerCode === "DIRECTORY_CHANGED") {
-      const actual = lstatSync(folder, { throwIfNoEntry: false });
+      check();
+      const actual = lstatSync(allocation, { throwIfNoEntry: false });
       const cleanupRefused: Allocation["cleanupRefused"] = verifiedRetention && expected && actual && sameCleanupDirectory(actual, expected)
         ? [expected.dev, expected.ino, expected.uid, expected.birthtimeMs === expected.ctimeMs ? 0 : expected.birthtimeMs] : true;
-      await writeJson(recordPath(id), { ...state, cleanupRefused });
+      await writeJson(file, { ...state, cleanupRefused });
       throw directoryChanged("STOP_FAILED");
     }
     throw error;
   });
-  await writeJson(recordPath(id), { ...state, state: "stopped" });
+  check();
+  await writeJson(file, { ...state, state: "stopped" });
+  check();
   await removeExpiry(id);
   return kept;
 }

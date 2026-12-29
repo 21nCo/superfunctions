@@ -135,6 +135,22 @@ test("SSH stop keeps a different allocation directory after supervisor shutdown"
   assert.equal((await request("stop", { id })).code, "STOP_FAILED");
 });
 
+test("SSH stop leaves the record in a different host root untouched", { skip: process.platform !== "linux" }, async (t) => {
+  const { activeAllocation, fakeSystemctl, fixture, request } = await hostFixture(t);
+  const { id } = await activeAllocation("test-stop-root-change");
+  const other = join(fixture, "other-root", "records");
+  const existing = "test record in another root";
+  await mkdir(other, { recursive: true, mode: 0o700 });
+  await writeFile(join(other, id + ".json"), existing);
+  await fakeSystemctl(`case "$2:$3" in
+    stop:runfn-${id}.service) mv "$HOME/.runfn" "$HOME/original"; mv "$HOME/other-root" "$HOME/.runfn";;
+    show:runfn-${id}.service) printf 'LoadState=not-found\\n';;
+  esac`);
+  const reply = await request("stop", { id });
+  assert.equal(reply.providerCode, "DIRECTORY_CHANGED");
+  assert.equal(await readFile(join(fixture, ".runfn", "records", id + ".json"), "utf8"), existing);
+});
+
 test("SSH checks allocation and cleanup identities against the opened directories", { skip: process.platform !== "linux" }, async (t) => {
   for (const action of ["read", "stop"]) await t.test(action, async (subtest) => {
     const { request, start, activeAllocation, fakeSystemctl } = await hostFixture(subtest);
