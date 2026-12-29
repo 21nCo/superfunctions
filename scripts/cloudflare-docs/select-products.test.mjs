@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { docsProducts, existingProductIds, jsonArray } from "./config.mjs";
-import { sitePackages } from "./site-packages.mjs";
+import { sitePackages, sitesAffectedByRootFiles } from "./site-packages.mjs";
 
 const script = path.join(import.meta.dirname, "select-products.mjs");
 
@@ -212,6 +212,13 @@ test("every docs site's packages can be worked out from the lockfile", () => {
     const used = sitePackages(lockfile, docsProducts[product].docsDir);
     for (const at of [docsProducts[product].docsDir, lockfile.packages[""].targets.turbo, lockfile.packages[""].targets.wrangler]) assert.ok(used.has(at), `${product}: ${at}`);
   }
+});
+
+test("an unchanged pnpm graph keeps docs with injected workspaces out of the deployment", () => {
+  const root = path.resolve(import.meta.dirname, "../..");
+  const read = (file) => readFileSync(path.join(root, file), "utf8");
+  const sites = new Map(existingProductIds().map((product) => [product, docsProducts[product].docsDir]));
+  assert.deepEqual(sitesAffectedByRootFiles({ before: read, after: read, sites }), []);
 });
 
 test("the Superfunctions site can only deploy to the preview environment", async (t) => {

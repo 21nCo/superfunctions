@@ -163,6 +163,7 @@
     "gate:langfn-release": "node scripts/gate-langfn-release.mjs"
   },
   "devDependencies": {
+    "@apifn/collections": "0.0.9",
     "@modelcontextprotocol/sdk": "1.32.2",
     "fast-glob": "^3.3.3",
     "@cloudflare/vitest-pool-workers": "^0.10.4",

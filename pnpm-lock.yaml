@@ -183,6 +183,9 @@ importers:
 
   .:
     devDependencies:
+      '@apifn/collections':
+        specifier: 0.0.9
+        version: link:apifn/collections
       '@billfn/provider-apple':
         specifier: 0.11.3
         version: link:billfn/provider-apple

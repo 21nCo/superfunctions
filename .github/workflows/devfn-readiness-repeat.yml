@@ -7,8 +7,8 @@ name: DevFn readiness repeat
 on:
   pull_request:
     branches: [dev, next, main]
-    # Everything the job installs, builds or runs: pnpm installs the test
-    # toolchain from the root manifest and lockfile.
+    # Everything the job installs, builds or runs: pnpm installs the
+    # workspace test toolchain from the root lockfile.
     paths:
       - "package.json"
       - "pnpm-lock.yaml"
@@ -101,7 +101,7 @@ jobs:
             echo "::group::Iteration $iteration of $ITERATIONS"
             # Each file holds one of the four tests; --retry=0 makes any failure final.
             set +e
-            ../../node_modules/.bin/vitest run --retry=0 --reporter=verbose -t "$pattern" \
+            ./node_modules/.bin/vitest run --retry=0 --reporter=verbose -t "$pattern" \
               test/task-lifecycle.test.ts test/resources.test.ts test/startup-fixture.test.ts test/registered-domain-startup.test.ts \
               2>&1 | tee "readiness-repeat-logs/iteration-$iteration.log"
             # vitest's exit status, not tee's: an error after every test passed
