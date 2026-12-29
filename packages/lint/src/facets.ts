@@ -20,11 +20,12 @@ export interface LintFile {
 const MARKUP_FILE = /\.(?:svelte|vue|astro)$/;
 const TABLE_BUILDER = /(?:^|\.)(?:pgTable|sqliteTable|mysqlTable)$/;
 const SQL_IDENTIFIER = String.raw`"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|(?:\$\{\}|[\w$])+`;
-const CREATE_TABLE = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(?:(?:global|local|temporary|temp|unlogged|virtual|foreign|external|transient|permanent|memory|cached)\s+){0,2}table\s+(?:if\s+not\s+exists\s+)?(?!if\s+not\s+exists\b)(?:` +
+const CREATE_TABLE = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(?:(?!(?:a|an|the)\s)\w+\s+){0,2}table\s+(?:if\s+not\s+exists\s+)?(?!if\s+not\s+exists\b)(?:` +
   String.raw`(?:${SQL_IDENTIFIER})\s*\.\s*)*(${SQL_IDENTIFIER})`, 'gi');
-const SQL_STATEMENT = /^\s*(?:select|insert|update|delete|create|alter|drop|truncate|merge|with)(?=\s|\()/i;
-const TOKEN = /\.{3}|\?\.|=>|#?[\w$\u0080-\uffff]+|\S/g;
+const SQL_STATEMENT = /^\s*(?:select(?=\s|\()|(?:insert|update|delete|create|alter|drop|truncate|merge|with)(?=\s))/i;
+const TOKEN = /\.{3}|\?\.|=>|\?\?|&&|\|\||#?[\w$\u0080-\uffff]+|\S/g;
 const NAME = /^#?[\w$\u0080-\uffff]/;
+const LOGICAL = /^(?:\?\?|&&|\|\|)$/;
 const NOT_CALLED = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return', 'typeof', 'await',
   'void', 'delete', 'throw', 'yield', 'case', 'in', 'new', 'import', 'super']);
 const BEFORE_METHOD = new Set('{ } ; , async get static public private protected abstract override'.split(' '));
@@ -59,10 +60,24 @@ function readTokens({ code, strings }: Lexed): References {
   /** The token before the type arguments that end at `close`, or `close` when there are none. */
   function beforeGenerics(close: number): number {
     for (let index = close, depth = 0; index >= Math.max(0, close - 500); index--) {
+      if (LOGICAL.test(at(index))) return close;
       if (at(index) === '>' && at(index - 1) !== '=') depth++;
       else if (at(index) === '<' && --depth === 0) return index - 1;
     }
     return close;
+  }
+
+  // Skip nested type syntax but stop at operators that join runtime expressions.
+  function typeEnd(index: number, end: number, stopAtArrow = false): number {
+    let depth = 0;
+    for (; index < end; index++) {
+      const token = at(index);
+      if (LOGICAL.test(token)) return index;
+      if (depth === 0 && (/^(?:[?:,;=+*/%]|in|instanceof)$/.test(token) || (stopAtArrow && token === '=>'))) return index;
+      if ('(<[{'.includes(token)) depth++;
+      if (')>]}'.includes(token) && --depth < 0) return index;
+    }
+    return depth === 0 ? end : -1;
   }
 
   const parens = new Map<number, number>();
@@ -80,7 +95,7 @@ function readTokens({ code, strings }: Lexed): References {
     } else if (text === 'of') {
       const open = opened.at(-1) ?? 0;
       const prior = at(index - 1);
-      if ((NAME.test(prior) || prior === ']' || prior === '}') &&
+      if ((NAME.test(prior) || prior === ']' || prior === '}' || (prior === ')' && parens.has(index - 1))) &&
         !['const', 'let', 'var', 'await', 'in', 'instanceof', 'typeof', 'void', 'delete', 'yield', 'new'].includes(prior) &&
         forHeads.delete(open)) ofOperators.add(index);
     }
@@ -106,7 +121,8 @@ function readTokens({ code, strings }: Lexed): References {
         (['return', 'throw', 'await', 'yield', 'case'].includes(at(group - 1)) && !['.', '?.'].includes(at(group - 2))))) {
         let member = group + 1;
         while (['.', '?.'].includes(at(member + 1)) && NAME.test(at(member + 2))) member += 2;
-        if (member + 1 === index || ['as', 'satisfies'].includes(at(member + 1))) index = member;
+        if (member + 1 === index || (['as', 'satisfies'].includes(at(member + 1)) &&
+          typeEnd(member + 2, index) === index)) index = member;
       }
       if (!NAME.test(at(index))) {
         if (path.length > 0) path.unshift('*');
@@ -123,7 +139,9 @@ function readTokens({ code, strings }: Lexed): References {
     const after = close === undefined ? '' : at(close + 1);
     const before = at(index - 1);
     const arrow = path[0] === 'async' && (after === '=>' ||
-      (after === ':' && ['', '=', '(', ',', '[', 'return', '=>'].includes(before)));
+      (after === ':' && (['', '=', '(', ',', '[', 'return', 'default', '=>'].includes(before) ||
+        (close !== undefined && [':', 'yield'].includes(before) &&
+          at(typeEnd(close + 2, Math.min(tokens.length, close + 500), true)) === '=>'))));
     // A method declaration has a body or a return type, and an async arrow function an arrow or a return type.
     if (path.length === 1 && (arrow || (after === '{' && before !== 'extends') ||
       (after === ':' && BEFORE_METHOD.has(before)))) return;
@@ -153,7 +171,7 @@ function parse(path: string, source: string, { scripts }: Lexed, typescript: Sou
     for (const { expression, arguments: args } of findCalls(file) as CallExpression[]) {
       const callee = unwrapExpression(expression) as Node & { name?: Node };
       const value = member(callee).join('.');
-      if (value === '*' || value === 'import' || value === 'super') continue;
+      if (value === '*' || value === 'import' || value === 'super' || value === 'await') continue;
       calls.push({ value, index: start + (callee.name ?? callee).getStart(), argument: args[0] ? start + args[0].getStart() : -1 });
     }
   }

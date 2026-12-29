@@ -31,6 +31,7 @@ const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:
 const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
 const MARKUP = /<!--|<script(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/g;
+const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
 const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\n': '', '\r\n': '' };
 
 function cook(raw: string, start: number, offsets: number[]): string {
@@ -66,16 +67,20 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     return source.slice(start, index);
   }
 
-  function startsRegex(slash: number, start: number): boolean {
-    let index = slash;
+  function beforeTrivia(index: number, start: number): number {
     for (let comment = comments.length - 1; ; comment--) {
       while (index > start && /\s/.test(source[index - 1])) index--;
-      if (comment < 0 || comments[comment][1] !== index) break;
-      index = comments[comment][0];
+      if (comment < 0 || comments[comment][1] < index) return index;
+      if (comments[comment][1] === index) index = comments[comment][0];
     }
-    if (source[index - 1] === '!') {
-      index--;
-      while (index > start && /[ \t]/.test(source[index - 1])) index--;
+  }
+
+  function startsRegex(slash: number, start: number, controlEnd: number): boolean {
+    let index = beforeTrivia(slash, start);
+    while (index > start && source[index - 1] === '!') {
+      const before = beforeTrivia(index - 1, start);
+      if (before - 1 === controlEnd || source[before - 1] === '}' || /[\r\n\u2028\u2029]/.test(source.slice(before, index - 1))) return true;
+      index = before;
     }
     if (index <= start) return true;
     const previous = source[index - 1];
@@ -125,7 +130,9 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
 
   /** Reads script up to `end`, or up to the brace that closes a template substitution (-1 when there is none). */
   function scanScript(start: number, end: number, substitution = false): number {
-    const special = /[/'"`{}]/g;
+    const special = /[/'"`{}()]/g;
+    const controlHeads: boolean[] = [];
+    let controlEnd = -1;
     let depth = 0;
     for (let index = start; ; index++) {
       special.lastIndex = index;
@@ -135,6 +142,14 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       if (char === '{') depth++;
       else if (char === '}') {
         if (depth-- === 0 && substitution) return index;
+      } else if (char === '(') {
+        const before = beforeTrivia(index, start);
+        const word = wordBefore(before);
+        const prior = beforeTrivia(before - word.length, start);
+        controlHeads.push(source[prior - 1] !== '.' && (/^(?:if|while|for|with)$/.test(word) ||
+          (word === 'await' && wordBefore(prior) === 'for')));
+      } else if (char === ')') {
+        if (controlHeads.pop()) controlEnd = index;
       } else if (char === '`') {
         if (unterminated.has(index)) continue;
         const sizes = [comments.length, literals.length, strings.length];
@@ -159,7 +174,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
         // After a colon, two slashes are a URL in JSX text.
         const isComment = '/*'.includes(source[index + 1]) && !source.startsWith('://', index - 1);
         const close = isComment && source[index + 1] === '/' ? Math.min(end, matchEnd(COMMENT, index, source.length)) :
-          isComment || startsRegex(index, start) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
+          isComment || startsRegex(index, start, controlEnd) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
         if (close === -1) continue;
         (isComment ? comments : literals).push([index, close]);
         index = close - 1;
@@ -187,7 +202,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       if (open[0] === '<!--') {
         const close = source.indexOf('-->', end);
         if (close !== -1) comments.push([open.index, end = close + 3]);
-      } else if (!open[0].endsWith('/>')) {
+      } else if (!open[0].endsWith('/>') || UNQUOTED_ATTRIBUTE_END.test(open[0])) {
         const length = source.slice(end).search(/<\/script/i);
         end = addScript(end, length === -1 ? source.length : end + length);
       }

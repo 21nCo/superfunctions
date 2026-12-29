@@ -125,6 +125,7 @@ export async function readMetadataFile(file, { root, prefixBytes, allowRealpathF
  * @param {string} file
  * @param {string} root
  */
-export function readProjectSourceFile(file, root) {
+export async function readProjectSourceFile(file, root) {
+  if (typeof root !== 'string' || !isAbsolute(root)) throw new TypeError('Source reads require an absolute project root');
   return readRegularFile(file, { root, source: true }, handle => handle.readFile('utf8'));
 }

@@ -70,7 +70,9 @@ export function declares({ name, source }: ProjectDependency, { package: wanted,
   if (name !== wanted) return false;
   const spec = source.kind === 'catalog' ? source.resolvedSpec : source.kind === 'workspace' ? source.reference :
     'range' in source ? source.range : undefined;
-  if (!spec || !/^[\^~<>=v\s]*(?:\d|[x*](?=\s+\S))/i.test(spec)) return true;
+  if (!spec || !/^[\^~<>=v\s]*(?:\d|[x*](?=\s+[^\s|]))/i.test(spec)) return true;
+  // Preserve the unversioned fallback when a wildcard precedes a prerelease comparator.
+  if (/^[\^~<>=v\s]*[x*]/i.test(spec) && /\d-[\w]/.test(spec)) return true;
   let declared;
   try { declared = bounds(spec); } catch { return true; }
   const [lowest] = declared.map(({ min }) => min).sort(compare);

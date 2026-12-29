@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node
 import { platform, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject } from '@superfunctions/project';
+import { readProjectSourceFile } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile as readSource } from '../facets.js';
@@ -94,6 +95,29 @@ const table = pgTable('jobs', {}); const text = "quoted('x')"; const sql = \`CRE
     const source = opening + '<p>outside()</p><script>inside()</script>';
     expect(await values(file, source, 'calls')).toEqual(['inside']);
   });
+
+  it.each([
+    ['typed property arrows', 'const handlers = { run: async (job: Job): Promise<void> => execute(job) };', ['execute']],
+    ['default export arrows', 'export default async (): Promise<void> => {};', []],
+    ['nested ternary calls', 'const value = first ? second ? data : async(1) : fallback;', ['async']],
+    ['grouped casts with logical operators', '(first as Client ?? second).send(); (first as Client || second).send();', ['*.send', '*.send']],
+    ['comparisons with cast operands', '(amount as number) < (min as number) || (amount as number) > (max as number);', []],
+    ['parenthesized for-of targets', 'let item; for ((item) of (items)) { use(item); }', ['use']],
+    ['await in a script without imports', 'const value = await (await fetch(url)).json();', ['*.json', 'fetch']],
+  ])('source regression calls with %s', async (_, source, expected) => {
+    expect((await values('a.ts', source, 'calls')).sort()).toEqual(expected);
+  });
+
+  it.each([
+    'if (ready()) !/pattern("hidden")/.test(text); use("visible");',
+    'function check() { return /* comment */ !/pattern("hidden")/.test("visible"); }',
+  ])('source regression strings after prefix negation in %s', async source => {
+    expect(await values('a.ts', source, 'strings')).toEqual(['visible']);
+  });
+
+  it('source regression script tags with a slash in an unquoted attribute', async () => {
+    expect(await values('a.vue', '<script data-x=value/>legacy()</script>', 'calls')).toEqual(['legacy']);
+  });
 });
 
 it.each<[string, Matcher, string, string, string[]]>([
@@ -105,6 +129,8 @@ it.each<[string, Matcher, string, string, string[]]>([
   ['SQL command without whitespace', { sqlText: 'for update' }, 'a.ts', "const q = 'SELECT(id) FROM jobs FOR UPDATE';", ['FOR UPDATE']],
   ['incomplete SQL and prose', { sqlTable: '.' }, 'a.ts', "db.run('CREATE TABLE IF NOT EXISTS ' + name); say('we create a table for you');", []],
   ['SQL table modifiers', { sqlTable: 'jobs' }, 'a.sql', 'CREATE OR REPLACE TEMPORARY TABLE jobs (id int);', ['jobs']],
+  ['source regression dialect table modifiers', { sqlTable: '.' }, 'a.sql', 'CREATE PRIVATE TEMPORARY TABLE jobs (id int);\nCREATE DYNAMIC TABLE live AS SELECT 1;\nCREATE SNAPSHOT TABLE saved CLONE original;', ['jobs', 'live', 'saved']],
+  ['source regression parenthesized text is not SQL', { sqlText: 'drop' }, 'a.ts', "const label = 'drop(item)';", []],
   ['escaped form feed', { stringLiteral: '^f$' }, 'a.ts', "const text = '\\f';", []],
   ['sqlText', { sqlText: 'for update\\s+skip locked' }, 'a.ts', 'const q = `SELECT 1 FOR UPDATE SKIP LOCKED`; // FOR UPDATE SKIP LOCKED', ['FOR UPDATE SKIP LOCKED']],
   ['routeFile', { routeFile: 'oauth/token' }, 'src/routes/oauth/token/+server.ts', 'export {};', ['src/routes/oauth/token/+server.ts']],
@@ -148,6 +174,14 @@ it('keeps file reads inside the project', async () => {
     await symlink(join(outside, 'source.ts'), join(cwd, 'outside.ts'), 'file');
     expect((await lint([pack({ call: 'a' })])).map(finding => finding.file)).toEqual(['inside.ts']);
   } finally { await rm(outside, { recursive: true, force: true }); }
+});
+
+it('source regression requires an absolute root at the public file reader', async () => {
+  await write({ 'source.ts': 'a();' });
+  const source = join(cwd, 'source.ts');
+  await expect(async () => readProjectSourceFile(source, undefined as unknown as string)).rejects.toThrow('absolute project root');
+  await expect(async () => readProjectSourceFile(source, '.')).rejects.toThrow('absolute project root');
+  await expect(readProjectSourceFile(source, cwd)).resolves.toBe('a();');
 });
 
 it('rejects unsupported platforms before walking the project', async () => {
@@ -214,7 +248,8 @@ it('keeps separate source positions after a template substitution', async () => 
 it.each([['>=0.3', '^0.3.1', 1], ['^0.3', '^0.4.0', 0], ['>=1', '~0.9.0', 0], ['>=1', 'workspace:*', 1],
   ['>=0.3', 'workspace:^0.2.0', 0], ['^1', '^2 || ^1', 1], ['>=1', '<1.0.0', 0], ['>=1.2', '1.2 - 2', 1],
   ['1||2 - 3', '1.5.0', 1], ['1||2 - 3', '3.0.0', 1], ['1||2 - 3', '4.0.0', 0],
-  ['>=2', '* <2', 0], ['>=1', '^1 ||', 0], ['>=1', '>=1 || latest', 1]])(
+  ['>=2', '* <2', 0], ['>=1', '^1 ||', 0], ['>=1', '>=1 || latest', 1],
+  ['>=2', '* || ^2', 1], ['>=0.1.0-alpha <0.1.0', '* >=0.1.0-alpha', 1]])(
   'applies %s to a declared %s', async (range, declared, count) => {
     await write({ 'package.json': JSON.stringify({ dependencies: { authfn: declared } }), 'a.ts': 'a();' });
     expect(await lint([pack({ call: 'a' }, { appliesWhen: { package: 'authfn', range } })])).toHaveLength(count);
