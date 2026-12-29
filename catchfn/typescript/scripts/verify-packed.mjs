@@ -138,9 +138,8 @@ try {
     url: "git+https://github.com/21nCo/superfunctions.git",
     directory: "catchfn/typescript",
   });
-  for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-    if (manifest[field] && Object.keys(manifest[field]).length > 0) throw new Error(`catchfn declares ${field}`);
-  }
+  const { assertPackedDependencies } = require("./scripts/assert-packed-dependencies.cjs");
+  assertPackedDependencies(manifest);
 
   writeFileSync(path.join(consumer, "main.mjs"), esmConsumer);
   writeFileSync(path.join(consumer, "main.cjs"), cjsConsumer);
