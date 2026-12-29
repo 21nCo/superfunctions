@@ -1170,8 +1170,8 @@ export async function verifyApiKey(
   // The event can take its time too.
   assertHeld();
   if (onDecision) {
-    const passed = checked.code === 'allowed' ? checked.passed ?? 'verify' : 'verify';
-    reportApiKeyDecision(onDecision, () => describeApiKeyDecision(verification, passed, requestId, [secret, operationKey]));
+    const passed = checked.code === 'allowed' ? checked.passed : undefined;
+    reportApiKeyDecision(onDecision, () => describeApiKeyDecision(verification, passed?.() ?? 'verify', requestId, [secret, operationKey]));
   }
   return verification;
 }
@@ -1310,7 +1310,7 @@ async function admitApiKey(
     if (code === 'admitted') {
       const reservation = await readReservation(result.reservation, record);
       const forTenant = FOR_TENANT in result;
-      return { code, reservation, forTenant, passed: readPassedStage(result, reservation !== undefined || forTenant) };
+      return { code, reservation, forTenant, passed: () => readPassedStage(result, reservation !== undefined || forTenant) };
     }
     if (code === 'operation_repeated') {
       const { state } = result;
@@ -1454,7 +1454,7 @@ function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, check
 }
 
 type ApiKeyCheck =
-  | { code: 'allowed'; record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null; reservation?: ApiKeyReservation; passed?: ApiKeyDecisionStage }
+  | { code: 'allowed'; record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null; reservation?: ApiKeyReservation; passed?: () => ApiKeyDecisionStage }
   | RefusedApiKeyCheck
   | { code: 'invalid' };
 
@@ -1462,8 +1462,8 @@ interface AdmittedApiKey {
   code: 'admitted';
   reservation?: ApiKeyReservation;
   forTenant: boolean;
-  /** The last stage that the step is known to have passed. */
-  passed: ApiKeyDecisionStage;
+  /** The last stage that the step is known to have passed; asked only for an event, because the step's answer can be the host's own. */
+  passed: () => ApiKeyDecisionStage;
 }
 
 type RefusedApiKeyCheck = { record: AuthFnApiKeyRecord } & (

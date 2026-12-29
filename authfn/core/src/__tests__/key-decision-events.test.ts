@@ -435,6 +435,57 @@ describe('the option', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the database option first, as without this option', async () => {
+    const { config, key, rootSecret } = await open(false, 'none');
+    const { plugins, namespace, scopes, database, ...options } = config;
+    const wrong = { ...database, findOne: async () => { throw new Error(ERROR_TEXT); } } as Config['database'];
+    const read = vi.fn(() => wrong).mockReturnValueOnce(database);
+    const auth = authfn({ plugins, namespace, scopes }).createServer(
+      Object.defineProperty({ ...options }, 'database', { get: read, enumerable: true }) as unknown as Config
+    );
+    const response = await auth.router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
+      method: 'POST', headers: { authorization: `Bearer ${rootSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ secret: key.secret })
+    }));
+    expect(response.status).toBe(200);
+  });
+
+  it.each([false, true])('asks an answer of the host for the stage outside its time, and only for an event: %s', async (on) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const asked = vi.fn();
+    const { config, root, key } = await open(false, () => new Proxy({ code: 'admitted' }, {
+      has: (_target, name) => {
+        if (name === WITHIN_LIMIT) { asked(); vi.advanceTimersByTime(4_000); }
+        return false;
+      }
+    }));
+    const { onApiKeyDecision, ...off } = config;
+    expect((await verifyApiKey(on ? { ...off, onApiKeyDecision } : off, root, key.secret, { now })).code).toBe('allowed');
+    expect(asked).toHaveBeenCalledTimes(on ? 1 : 0);
+  });
+
+  it('handles each rejection of a thenable that is returned again', async () => {
+    const { config, root, key } = await open(false, 'none');
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      // A client that sends at once and hands out itself: what it sent fails whether or not anybody asks.
+      let calls = 0;
+      let sent: Promise<void> | undefined;
+      const client = {
+        send: () => { sent = calls++ === 0 ? Promise.resolve() : Promise.reject(new Error(ERROR_TEXT)); return client; },
+        then: (resolve: () => void, reject: (error: unknown) => void) => { void sent!.then(resolve, reject); }
+      };
+      for (let count = 0; count < 2; count += 1) {
+        await verifyApiKey({ ...config, onApiKeyDecision: () => client.send() }, root, key.secret, { now });
+        await new Promise((resolve) => { setImmediate(resolve); });
+      }
+      expect(calls).toBe(2);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('admits with an answer of the host that cannot be asked for the stage', async () => {
     const { config, root, key, events } = await open(false, () => new Proxy({ code: 'admitted' }, {
       has: (_target, name) => { if (name === WITHIN_LIMIT) throw new Error(ERROR_TEXT); return false; }

@@ -107,8 +107,9 @@ function correlationId(requestId: string, presented: readonly unknown[]): string
     : `req_${createHash('sha256').update(`authfn:request-id:${requestId}`).digest('hex').slice(0, 32)}`;
 }
 
-// Each promise is watched once: a listener may return the same one every time, and it may never settle.
-const watched = new WeakSet<object>();
+// Each promise is watched once: a listener may return the same one every time, and it may never settle. Another object
+// with a `then` can stand for other work each time.
+const watched = new WeakSet<Promise<unknown>>();
 
 /**
  * Hands a decision to the host. It never throws and waits for nothing, and a promise that the host's function returns
@@ -118,10 +119,11 @@ const watched = new WeakSet<object>();
 export function reportApiKeyDecision(listener: Listener, describe: () => ApiKeyDecisionEvent): void {
   try {
     const result: unknown = listener(describe());
-    if (((typeof result === 'object' && result !== null) || typeof result === 'function') && !watched.has(result)) {
+    if (result instanceof Promise) {
+      if (watched.has(result)) return;
       watched.add(result);
-      void settle(result);
     }
+    void settle(result);
   } catch {
     // The decision stands.
   }
