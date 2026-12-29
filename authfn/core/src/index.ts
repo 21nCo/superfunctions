@@ -198,18 +198,19 @@ function createServer(
         })
       : undefined
   };
-  // Read once, and also when the options inherit it.
-  const { onApiKeyDecision, ...options } = server;
-  readApiKeyDecisionListener({ onApiKeyDecision });
   const resolvedConfig: AuthFnRuntimeConfig = {
     ...config,
-    ...options,
-    onApiKeyDecision,
+    ...server,
     plugins: [...plugins],
     database,
     stores,
     observability
   };
+  // The spread has read and copied it, unless the options inherit it. So it is read once in both cases.
+  if (!Object.prototype.propertyIsEnumerable.call(server, 'onApiKeyDecision')) {
+    resolvedConfig.onApiKeyDecision = server.onApiKeyDecision;
+  }
+  readApiKeyDecisionListener(resolvedConfig);
 
   const runner = createPluginRunner(resolvedConfig);
   const router = createAuthFnRouter(resolvedConfig, runner.hooks, runner.routes);
