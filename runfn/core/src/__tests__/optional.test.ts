@@ -616,6 +616,7 @@ it.each([
   ['test-"café-🙂"', 'test-\\u0022caf\\u00E9-\\uD83D\\uDE42\\u0022'],
   ["test-\x7f-fixture", "test-\\u007F-fixture"],
   ["test-json-fixture", "\\u0074est-j\\u0073on-fixtur\\u0065"],
+  ["test-json-fixture", encodeURIComponent("\\u0074est-j\\u0073on-fixtur\\u0065")],
 ])("redacts the JSON spelling %s as %s in a complete log record", async (credential, spelling) => {
   const service = serviceAdapter(async function* () { yield log('{"field":"' + spelling + '"}\n'); });
   const run = runfn({ providers: [{ ...service, secrets: [credential] }] });

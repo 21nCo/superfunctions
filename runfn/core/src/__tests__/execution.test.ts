@@ -376,7 +376,7 @@ describe("execution cancellation", () => {
     expect(onStdout.mock.calls).toEqual([["safe text\n"]]);
   });
 
-  it.each(["literal", "percent", "base64", "JSON lower", "JSON upper", "JSON mixed", "JSON quotes", "JSON DEL", "JSON ASCII"] as const)(
+  it.each(["literal", "percent", "base64", "JSON lower", "JSON upper", "JSON mixed", "JSON quotes", "JSON DEL", "JSON ASCII", "encoded JSON"] as const)(
     "withholds the %s credential split at every position on either stream", async (form) => {
       const key = form === "JSON DEL" ? "test-\x7f-fixture" :
         form.startsWith("JSON") && form !== "JSON ASCII" ? 'test-"café-🙂"' : "test-provider-key";
@@ -390,6 +390,7 @@ describe("execution cancellation", () => {
         "JSON quotes": "test-\\u0022caf\\u00E9-\\uD83D\\uDE42\\u0022",
         "JSON DEL": "test-\\u007F-fixture",
         "JSON ASCII": "\\u0074est-provid\\u0065r-ke\\u0079",
+        "encoded JSON": encodeURIComponent("\\u0074est-provid\\u0065r-ke\\u0079"),
       };
       const encoded = spelling[form];
       for (const stream of ["onStdout", "onStderr"] as const) {

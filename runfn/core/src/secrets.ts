@@ -113,6 +113,19 @@ function outputPrefixes(patterns: readonly { symbols: readonly string[]; leading
   };
 }
 
+function pendingEncodedJson(text: string, prefixes: (text: string) => number): number {
+  const incomplete = text.match(/%[\da-f]?$/i)?.[0].length ?? 0;
+  const end = text.length - incomplete;
+  if (!incomplete && !/(?:%5c|\\)/i.test(text)) return 0;
+  const offsets: number[] = [];
+  const decoded = text.slice(0, end).replace(/%[0-7][\da-f]|[\s\S]/gi, (token: string, start: number) => {
+    offsets.push(start);
+    return token.length === 1 ? token : String.fromCharCode(parseInt(token.slice(1), 16));
+  });
+  const hold = prefixes(decoded);
+  return hold ? text.length - offsets[decoded.length - hold] : incomplete;
+}
+
 export function secretMatcher(secrets: readonly string[], logLines = false): SecretCheck {
   if (logLines) {
     secrets = secrets.flatMap(secret => {
@@ -145,7 +158,7 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
         : Array.from(token)));
       outputWindow = Math.max(outputWindow, spelling.length * 3);
     }
-    outputWindow = Math.max(outputWindow, base64.length * 3 + 12, ascii.length * 3, secret.length * 6);
+    outputWindow = Math.max(outputWindow, base64.length * 3 + 12, secret.length * 18);
     literals.add(secret);
     // UTF-8 URL encoders replace lone surrogates, just as Buffer does.
     literals.add(bytes.toString("utf8"));
@@ -161,15 +174,16 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
   const check: SecretCheck = (value, streaming = false) => {
     const decoded = decodeEscapes(value);
     const formDecoded = decodeEscapes(value.replaceAll("+", " "));
-    const jsonDecoded = decodeJsonEscapes(value);
+    const json = new Set([value, decoded, formDecoded]);
     for (const form of forms) {
       if (value.includes(form) || decoded.includes(form) || formDecoded.includes(form)) return true;
     }
-    for (const literal of literals) {
-      if (jsonDecoded.includes(literal)) return true;
+    for (const candidate of json) {
+      const jsonDecoded = decodeJsonEscapes(candidate);
+      for (const literal of literals) if (jsonDecoded.includes(literal)) return true;
     }
     if (jsonEscapes.size) {
-      for (const candidate of new Set([value, decoded, formDecoded])) {
+      for (const candidate of json) {
         const normalized = candidate.replace(/\\(?:\\|u[\da-fA-F]{4})/g, escape => escape.toLowerCase());
         for (const form of jsonEscapes.keys()) if (normalized.includes(form)) return true;
       }
@@ -205,7 +219,7 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
         }
         prefixes = outputPrefixes(patterns);
       }
-      return prefixes(tail);
+      return Math.max(prefixes(tail), pendingEncodedJson(tail, prefixes));
     },
   });
 }
