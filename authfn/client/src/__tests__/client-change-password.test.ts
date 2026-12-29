@@ -9,6 +9,7 @@ import {
   type AuthFnClientRequestMetric,
   type AuthFnErrorEnvelope
 } from '../index.js';
+import { createCookieJar } from './cookie-jar.js';
 import { createTestServer } from './test-server.js';
 
 const BASE_URL = 'https://account.example.test/auth';
@@ -36,24 +37,19 @@ async function createAccount(
     plugins: [authFnPasswordPlugin(plugin)]
   } as AuthFnRuntimeConfig);
 
-  const cookies = new Map<string, string>();
-  const cookieHeader = () => [...cookies].map((pair) => pair.join('=')).join('; ');
+  const cookieJar = createCookieJar();
   const metrics: AuthFnClientRequestMetric[] = [];
   const changeRequests: Request[] = [];
   const options = {
     baseUrl: BASE_URL,
-    cookieAccessor: cookieHeader,
+    cookieAccessor: () => cookieJar.header(),
     onRequestMetric: (metric: AuthFnClientRequestMetric) => { metrics.push(metric); },
     fetch: (async (input, init) => {
       const request = new Request(input, init);
-      if (cookies.size > 0) request.headers.set('cookie', cookieHeader());
+      if (cookieJar.header()) request.headers.set('cookie', cookieJar.header());
       if (request.url.endsWith('/password/change')) changeRequests.push(request.clone());
       const response = await server.router.handle(request);
-      for (const cookie of response.headers.getSetCookie()) {
-        const [name, value] = cookie.split(';')[0]!.split('=') as [string, string];
-        if (value) cookies.set(name, value);
-        else cookies.delete(name);
-      }
+      cookieJar.applySetCookies(response.headers.getSetCookie());
       return response;
     }) as typeof fetch
   };
@@ -262,8 +258,12 @@ describe('changePassword answers that repeat a password', () => {
   it.each([
     ['newPassword', { ...input, currentPassword: 'newPassword' }, { status: 409 }],
     ['AUTHFN_SESSION_EXPIRED', { ...input, newPassword: 'AUTHFN_SESSION_EXPIRED' }, { status: 409 }],
-    ['aws:eu-west-1', input, { status: 409, regionId: 'aws:eu-west-1' }]
-  ])('keeps region %s only when it shares no text with a password', async (regionId, credentials, details) => {
+    ['verifier', { ...input, newPassword: 'verifier' }, { status: 409 }],
+    ['aws:eu-west-1', input, { status: 409, regionId: 'aws:eu-west-1' }],
+    ['EU_west.2', input, { status: 409, regionId: 'EU_west.2' }],
+    ['eu west', input, { status: 409 }],
+    ['eu/west', input, { status: 409 }]
+  ])('keeps region %s only when it is plain and shares no text with a password', async (regionId, credentials, details) => {
     const client = answering(refusal({ code: 'AUTHFN_REGION_MISMATCH', details: { regionId } }, 409));
 
     const error = errorOf(await client.changePassword(credentials));
@@ -271,74 +271,108 @@ describe('changePassword answers that repeat a password', () => {
     expect(error.details).toEqual(details);
   });
 
-  it('checks decoded regional URL parameters against both passwords', async () => {
-    const currentPassword = 'test old pass';
-    const newPassword = 'test new pass';
-    const authority = `https://eu.example.test/auth?${new URLSearchParams({ [currentPassword]: 'next' })}`;
-    const redirectTo = `https://eu.example.test/auth?${new URLSearchParams({ next: newPassword })}`;
-    const client = answering(refusal({
-      code: 'AUTHFN_REGION_MISMATCH', details: { regionId: 'eu', authority, redirectTo }
-    }, 409));
+  // Mostly non-ASCII, so its coded forms share no run of characters with it.
+  const ACCENTED = '\u00fcbergr\u00f6\u00dfentr\u00e4ger';
+  const codedHost = new URL(`https://${ACCENTED}.example.test`).hostname;
+  /** Every character percent-encoded as one Latin-1 byte. */
+  const latin1 = (text: string) =>
+    [...text].map((character) => `%${character.charCodeAt(0).toString(16).padStart(2, '0')}`).join('');
 
-    expect(await client.changePassword({ currentPassword, newPassword }))
-      .toHaveProperty('error.details', { status: 409, regionId: 'eu' });
-  });
-
-  const nestedPath = encodeURIComponent('/account?p=test+new+pass');
   it.each([
-    ['a fragment key', '/continue#test+old+pass=next', 'test new pass'],
-    ['a fragment value', '/continue#next=test+new+pass', 'test new pass'],
-    ['a nested query value', `/continue?${new URLSearchParams({ next: '/account?p=test+new+pass' })}`, 'test new pass'],
-    ['a nested fragment value', `/continue#${new URLSearchParams({ next: '/account?p=test%2Bnew+pass' })}`, 'test+new pass'],
-    ['a nested query value with a BOM', `/continue?${new URLSearchParams({ next: '/account?p=test%EF%BB%BFpass' })}`, 'test\uFEFFpass'],
-    ['a nested URL in a relative path', `/continue/${nestedPath}`, 'test new pass'],
-    ['a nested URL in an absolute path', `https://account.example.test/${nestedPath}`, 'test new pass'],
-    ['a nested URL in a path removed by normalization', `/continue/${nestedPath}/../done`, 'test new pass']
-  ])('redacts a redirect carrying a password in %s', async (_label, redirectTo, newPassword) => {
-    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
+    ['a plus sign for a space', 'test+new+pass', 'test new pass'],
+    ['letters in another encoding', latin1(ACCENTED), ACCENTED],
+    ['a coded host name', codedHost.split('.')[0]!, ACCENTED],
+    ['a coded host name in upper case', codedHost.split('.')[0]!.toUpperCase(), ACCENTED],
+    ['fullwidth letters', [...NEW_PASSWORD].map((letter) => String.fromCharCode(letter.charCodeAt(0) + 0xfee0)).join(''), NEW_PASSWORD]
+  ])('leaves out a region name that hides a password as %s', async (_label, regionId, newPassword) => {
+    const metrics: AuthFnClientRequestMetric[] = [];
+    const client = answering(() => {
+      const response = refusal({ code: 'AUTHFN_REGION_MISMATCH', details: { regionId } }, 409)();
+      // Header values are bytes, so a name outside Latin-1 cannot be sent in one.
+      if (/^[\u0020-\u00ff]*$/.test(regionId)) response.headers.set('x-account-region', regionId);
+      return response;
+    }, (metric) => { metrics.push(metric); });
 
-    const error = errorOf(await client.changePassword({ currentPassword: 'test old pass', newPassword }));
-    expect(error.code).toBe('AUTHFN_REDIRECT_REQUIRES_NAVIGATION');
-    expect(error.details).toEqual({ status: 307 });
+    const result = await client.changePassword({ ...input, newPassword });
+    expect(result).toHaveProperty('error.code', 'AUTHFN_REGION_MISMATCH');
+    expect(result).toHaveProperty('error.details', { status: 409 });
+    expect(metrics).toHaveLength(1);
+    expect(metrics[0]).not.toHaveProperty('accountRegion');
   });
 
-  /** Every character percent-encoded, in `layers` layers. */
+  /** `text` in `layers` layers of percent encoding. */
   const encodeLayers = (text: string, layers: number) => {
-    let encoded = [...text].map((character) => `%${character.charCodeAt(0).toString(16)}`).join('');
+    let encoded = latin1(text);
     for (let layer = 1; layer < layers; layer += 1) encoded = encoded.replaceAll('%', '%25');
     return encoded;
   };
+  const nestedPath = encodeURIComponent('/account?p=test+new+pass');
 
-  it('drops a URL encoded in more layers than the check decodes, and keeps the plain region address', async () => {
+  it.each([
+    ['no password in it', '/auth', NEW_PASSWORD],
+    ['a password in a coded host name', `//${codedHost}/auth`, ACCENTED],
+    ['a password in another encoding', `/auth/${latin1(ACCENTED)}`, ACCENTED],
+    ['a password in a query key', '/auth?test+new+pass=next', 'test new pass'],
+    ['a password in a query value', '/auth?next=test+new+pass', 'test new pass'],
+    ['a password in a fragment key', '/auth#test+new+pass=next', 'test new pass'],
+    ['a password in a fragment value', '/auth#next=test+new+pass', 'test new pass'],
+    ['a password in a nested query value', `/auth?${new URLSearchParams({ next: '/account?p=test+new+pass' })}`, 'test new pass'],
+    ['a password in a nested fragment value', `/auth#${new URLSearchParams({ next: '/account?p=test%2Bnew+pass' })}`, 'test+new pass'],
+    ['a password in a nested query value with a BOM', `/auth?${new URLSearchParams({ next: '/account?p=test%EF%BB%BFpass' })}`, 'test\uFEFFpass'],
+    ['a password in a nested URL in a path', `/auth/${nestedPath}`, 'test new pass'],
+    ['a password in a nested URL in a path removed by normalization', `/auth/${nestedPath}/../done`, 'test new pass'],
+    ['a password in many layers of encoding', `/auth/${encodeLayers(NEW_PASSWORD, 4)}`, NEW_PASSWORD],
+    ['a password with a plus sign above further layers of encoding', '/auth/test%252Ba%2B%252562', 'test+a b']
+  ])('carries no address, with %s', async (_label, reference, newPassword) => {
     const authority = 'https://eu.example.test/auth';
-    const client = answering(refusal({
+    const redirectTo = new URL(reference, authority).href;
+    const credentials = { currentPassword: OLD_PASSWORD, newPassword };
+
+    const mismatch = answering(refusal({
       code: 'AUTHFN_REGION_MISMATCH',
-      details: { regionId: 'eu', authority, redirectTo: `${authority}/${encodeLayers(NEW_PASSWORD, 4)}` }
+      details: { regionId: 'eu', authority, redirectTo, continueLocally: false }
     }, 409));
+    expect(await mismatch.changePassword(credentials))
+      .toHaveProperty('error.details', { status: 409, regionId: 'eu', continueLocally: false });
 
-    expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 409, regionId: 'eu', authority });
+    const redirect = answering(() => new Response(null, { status: 307, headers: { location: reference } }));
+    const redirected = await redirect.changePassword(credentials);
+    expect(redirected).toHaveProperty('error.code', 'AUTHFN_REDIRECT_REQUIRES_NAVIGATION');
+    expect(redirected).toHaveProperty('error.details', { status: 307 });
   });
 
-  it('redacts a password whose space is a plus sign above further encoding layers', async () => {
-    // One layer down the path reads 'test%2Ba+%2562', the form encoding of 'test+a b' with its last letter encoded twice more.
-    const redirectTo = '/continue/test%252Ba%2B%252562';
-    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
+  const ADDRESS = 'https://elsewhere.example.test/continue';
+  const detailFields = [
+    'regionId', 'authority', 'redirectTo', 'continueLocally', 'resetAt', 'field', 'minLength', 'maxBytes',
+    'exposureCount', 'passwordMayHaveChanged', 'status', 'url'
+  ];
+  const everyDetail = Object.fromEntries(detailFields.map((field) => [field, ADDRESS]));
+  const refusedWith = (code: string) => () => Response.json({
+    ok: false,
+    error: { code, message: ADDRESS, retryable: false, details: everyDetail },
+    requestId: ADDRESS
+  }, { status: 409, headers: { 'x-request-id': ADDRESS, 'x-account-region': ADDRESS } });
 
-    expect(errorOf(await client.changePassword({ ...input, newPassword: 'test+a b' })).details).toEqual({ status: 307 });
-  });
+  it.each<[string, () => Response]>([
+    ...[
+      'AUTHFN_REGION_MISMATCH', 'AUTHFN_REDIRECT_REQUIRES_NAVIGATION', 'AUTHFN_VALIDATION_ERROR', 'AUTHFN_RATE_LIMITED',
+      'AUTHFN_INTERNAL_ERROR', 'AUTHFN_INVALID_CREDENTIALS', 'AUTHFN_NOT_IMPLEMENTED', 'AUTHFN_OTHER', ADDRESS
+    ].map((code): [string, () => Response] => [`the code ${code}`, refusedWith(code)]),
+    ...[301, 302, 303, 307, 308].map((status): [string, () => Response] => [
+      `a ${status} redirect`, () => new Response(null, { status, headers: { location: ADDRESS } })
+    ]),
+    ['a relative redirect', () => new Response(null, { status: 307, headers: { location: '/continue?at=elsewhere.example.test' } })],
+    ['text that is not JSON', () => new Response(ADDRESS, { status: 502 })],
+    ['a success without the confirmation', () => Response.json({ ok: true, data: { redirectTo: ADDRESS }, requestId: ADDRESS })],
+    ['no answer', () => { throw new Error(ADDRESS); }]
+  ])('carries no web address from %s', async (_label, respond) => {
+    const metrics: AuthFnClientRequestMetric[] = [];
+    const client = answering(respond, (metric) => { metrics.push(metric); });
 
-  it('keeps a redirect without a password in as many layers as the check decodes', async () => {
-    const redirectTo = `/continue/${encodeLayers('settings', 3)}?next=account+settings`;
-    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
-
-    expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 307, redirectTo });
-  });
-
-  it('keeps a relative redirect whose query and fragment contain no password', async () => {
-    const redirectTo = '/continue?next=account+settings#section=sign+in';
-    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
-
-    expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 307, redirectTo });
+    const result = await client.changePassword(input);
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('elsewhere');
+    expect(JSON.stringify(metrics)).not.toContain('elsewhere');
   });
 
   it('says when the new password may already be active', async () => {

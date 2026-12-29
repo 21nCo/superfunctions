@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createCookieJar } from './cookie-jar.js';
 import { createTestServer } from './test-server.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import type { AuthFnRuntimeConfig, AuthFnDeliveryRequest } from 'authfn';
@@ -6,31 +7,6 @@ import { authFnEmailOtpPlugin } from '@authfn/email-otp';
 import { authFnPasswordPlugin } from '@authfn/password';
 import { createAuthFnClient } from '../index.js';
 import { createAuthFnHttpClient } from '../http-client.js';
-
-function createCookieJar() {
-  const values = new Map<string, string>();
-
-  return {
-    header(): string {
-      return Array.from(values.entries())
-        .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
-        .join('; ');
-    },
-    applySetCookies(cookies: string[]): void {
-      for (const cookie of cookies) {
-        const [pair] = cookie.split(';');
-        const separatorIndex = pair.indexOf('=');
-        const name = pair.slice(0, separatorIndex);
-        const value = decodeURIComponent(pair.slice(separatorIndex + 1));
-        if (value === '') {
-          values.delete(name);
-        } else {
-          values.set(name, value);
-        }
-      }
-    }
-  };
-}
 
 describe('@authfn/client otp flows', () => {
   it('treats empty error responses as failures', async () => {
