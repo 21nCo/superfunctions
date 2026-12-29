@@ -384,7 +384,8 @@ export function emptyElementAttributes(text: string, credential: (name: string) 
     const boundary = end ? close.lastIndex - 1 : cutAt >= 0 ? ~cutAt : tagEnd(text, dangling ? at - 1 : at);
     if (boundary === undefined || boundary < 0) {
       open = (boundary === undefined ? text.length : ~boundary) - 1;
-      const maskedValue = text.startsWith(REDACTED, at) && (!embedded || at + REDACTED.length === text.length);
+      const maskedValue = text.startsWith(REDACTED, at) && (!embedded || (at + REDACTED.length === text.length
+        && values.every(([from, to]) => text.slice(from, to) === REDACTED)));
       const unfinished = cutAt < 0 && (values.length > 0 || (dangling && (!embedded || at < text.length))) && !maskedValue;
       if (unparsedCut || (unfinished && (embedded || !confirmCut))) ranges.push([nameEnd, open + 1]);
       else if (confirmCut) {

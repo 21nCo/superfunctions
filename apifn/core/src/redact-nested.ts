@@ -123,7 +123,10 @@ export function maskRendered(text: string, signs: number, names: ReadonlySet<str
   const masked = applyEdits(out, ranges.filter(([start, end]) => !MARKERS.includes(out.slice(start, end)))
     .map(([start, end]) => [start, end, REDACTED]));
   const echoes = xml?.registry.spans(masked);
-  return echoes?.length ? applySpans(masked, outsideTagLabels(masked, echoes, true)) : masked;
+  if (!echoes?.length) return masked;
+  const shown = applySpans(masked, outsideTagLabels(masked, echoes, true));
+  // An echo can cover the end of an element.
+  return xmlRanges(shown, names).some(([, , name]) => name === undefined) ? WITHHELD : shown;
 }
 
 /** Decide before the text pass can change the boundary, while still running its credential collection. */
@@ -133,18 +136,20 @@ export function redactJsonLeaf(text: string, ctx: Context): string {
   return unfinished ? WITHHELD : out;
 }
 
+const readKey = (key: string): string => /^[\0- ]*(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key) ? redactUrl(key) : maskNested(key, 0);
+
 function maskJsonKeys(holder: Record<string, unknown>, names: ReadonlySet<string>, xml?: Registry): void {
   const keys = Object.keys(holder);
   if ((!xml || xml.empty) && !keys.some((key) => /[@%]|\[REDACTED\]$/.test(key))) return;
   const [reserved, used] = [new Set(keys), { names: new Set<string>(), n: 1 }];
   const entries = keys.map((key) => {
-    const normalizedAuthority = /^[\0- ]*(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key);
-    const masked = normalizedAuthority ? redactUrl(key) : maskNested(key, 0);
+    const masked = readKey(key);
     const scrubbed = xml?.scrub(masked) ?? masked;
-    const member = scrubbed === masked ? masked : maskNested(scrubbed, 0);
-    // A renamed metadata key must not become a credential name on the next pass, even with a collision suffix.
-    const stable = member !== masked && (isParamName(member, names, true) || isParamName(`${member} (2)`, names, true)) ? REDACTED : member;
-    return [memberName(key, (text) => text === key ? stable : text, reserved, used), holder[key]] as const;
+    const member = scrubbed === masked ? masked : readKey(scrubbed);
+    // A renamed metadata key must not become a credential name on the next pass, whatever collision suffix it gets.
+    const named = (text: string) => scrubbed !== masked && isParamName(text, names, true);
+    const stable = [scrubbed, member].some((text) => named(text) || named(`${text} (2)`)) ? REDACTED : member;
+    return [memberName(key, (text) => text === key ? stable : named(text) ? REDACTED : text, reserved, used), holder[key]] as const;
   });
   if (used.names.size === 0) return;
   for (const key of keys) delete holder[key];

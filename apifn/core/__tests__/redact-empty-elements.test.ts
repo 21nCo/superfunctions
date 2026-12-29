@@ -344,6 +344,56 @@ it.each(addressKeyEmitters)("keeps colliding address members stable after XML ec
   expect(once).toEqual({ data: xml("password", `a='${REDACTED}' b='${REDACTED}'`), [REDACTED]: 1, [`${REDACTED} (2)`]: 2 });
 });
 
+describe.each(addressKeyEmitters)("address keys that repeat an XML attribute in a %s", (_name, emit) => {
+  const site = "https://outer.example.test/";
+  const evidence = (value: string) => xml("password", `a='${value}'`);
+
+  it.each([
+    ["after two slashes", `/${fake("download")}`, `${site}go//token/${fake("download")}`],
+    ["as an inner host", "/endpoint", `${site}${fake("path")}/https://token.example.test/endpoint`],
+  ])("masks a key whose credential word stands %s", (_form, value, key) => {
+    const once = emit({ data: evidence(value), [key]: 1 });
+    expect(once).toEqual({ data: evidence(REDACTED), [REDACTED]: REDACTED });
+    expect(emit(once)).toEqual(once);
+  });
+
+  it("reads a key again as an address when the mask covers its slashes", () => {
+    const once = emit({ data: evidence("//outer.example.test/"), [`${site}path@name`]: 1, [`${site}other@name`]: 2 });
+    expect(once).toEqual({ data: evidence(REDACTED), "https://name/": 1, "https://name/ (2)": 2 });
+    expect(emit(once)).toEqual(once);
+  });
+});
+
+it.each([
+  ["JSON value", redactJsonValue],
+  ["JSON body", (value: unknown, options: object) => JSON.parse(redactBody(JSON.stringify(value), options)!)],
+] as const)("masks a numbered address key that is a credential name in a %s", (_name, emit) => {
+  const inner = `${outer}inner.example.test`;
+  const paths = ["first", "second", "third"].map((part) => `/${fake(part)}`);
+  const attributes = (values: string[]) => xml("password", values.map((value, i) => `${"abc"[i]}='${value}'`).join(" "));
+  const options = { redactHeaders: [`${outer}${REDACTED} (3)`] };
+  const input = { data: attributes(paths), ...Object.fromEntries(paths.map((path, i) => [`${inner}${path}`, i + 1])) };
+  const once = emit(input, options);
+  expect(once).toEqual({ data: attributes([REDACTED, REDACTED, REDACTED]), [`${outer}${REDACTED}`]: 1, [`${outer}${REDACTED} (2)`]: 2, [REDACTED]: 3 });
+  expect(emit(once, options)).toEqual(once);
+});
+
+it("withholds an unfinished XML element with a plain value before a marker inside a quoted value", () => {
+  const element = (value: string) => xml("item", `example='${xml("password", `b="${value}" a="${REDACTED}`, "")}'`);
+  const body = element(fake("attribute"));
+  expect(redactText(body)).toBe(WITHHELD);
+  expect(redactJsonValue({ data: body })).toEqual({ data: WITHHELD });
+  expect(() => createCredentialRegistry().collectResponse({ body })).toThrow(/could not be read completely/);
+  expect(redactText(element(REDACTED))).toBe(element(REDACTED));
+});
+
+it("withholds an XML element whose end repeats an attribute value", () => {
+  const body = xml("password", `a='" />'`) + xml("item", `example='${xml("password", `a="${fake("attribute")}"`, " />")}'`);
+  expect(redactText(body)).toBe(WITHHELD);
+  expect(redactJsonValue({ data: body })).toEqual({ data: WITHHELD });
+  expect(redactText(WITHHELD)).toBe(WITHHELD);
+});
+
 it("keeps a metadata value stable when XML evidence masks its key", () => {
   const endpoint = "https://service.example.test/";
   const input = { data: xml("password", 'a="endpoint"'), token_endpoint: endpoint };
