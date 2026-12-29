@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactJsonValue, redactText, redactUrl } from "../src/index.js";
+
+const fake = (...parts: string[]) => ["test", ...parts, "value"].join("-");
+const xml = (name: string, attributes: string, end = "/>") => `<${name} ${attributes}${end}`;
+
+describe("empty XML elements", () => {
+  const emitters = {
+    text: redactText,
+    header: (text: string) => redactHeaders({ "x-note": text })["x-note"],
+    body: (text: string) => redactBody(text, { contentType: "application/xml" }),
+    "JSON text value": (text: string) => redactJsonValue(text),
+  };
+
+  it.each(Object.entries(emitters))("masks every attribute value in credential elements in %s", (_name, emit) => {
+    const attr = fake("xml");
+    const input = xml("password", `a="${attr}"`) + xml("ns:token", `a='${attr}' b="${attr}"`, "></ns:token>");
+    const expected = xml("password", `a="${REDACTED}"`) + xml("ns:token", `a='${REDACTED}' b="${REDACTED}"`, "></ns:token>");
+    expect(emit(input)).toBe(expected);
+    expect(emit(expected)).toBe(expected);
+  });
+
+  it("keeps attributes on ordinary empty elements", () => {
+    const input = xml("ns:item", `a='${fake("xml")}' b="${fake("note")}"`);
+    expect(redactText(input)).toBe(input);
+  });
+
+  it("keeps the header mask through the existing field boundary", () => {
+    const suffix = fake("suffix");
+    const field = xml("token", "note='><' token=") + suffix;
+    const out = redactHeaders({ "x-note": field })["x-note"];
+    expect(out).toContain(REDACTED);
+    expect(out).not.toContain(suffix);
+  });
+
+  it("masks later copies of attribute values in text", () => {
+    const value = fake("echo");
+    expect(redactText(`${xml("password", `a="${value}"`)} echo ${value}`)).toBe(`${xml("password", `a="${REDACTED}"`)} echo ${REDACTED}`);
+  });
+
+  it.each(["collectRequest", "collectResponse"] as const)("masks echoes after %s using the element name", (collect) => {
+    const strong = "plainword";
+    const weak = ["test", "stage", "0527"].join("/");
+    const ordinary = fake("ordinary");
+    const input = xml("password", `a='${strong}'`) + xml("ns:state", `a="${weak}" b="idle"`) + xml("item", `a="${ordinary}"`);
+    const registry = createCredentialRegistry();
+    registry[collect]({ body: input });
+    expect(registry.scrub(`echo ${strong} ${weak} idle ${ordinary}`)).toBe(`echo ${REDACTED} ${REDACTED} idle ${ordinary}`);
+  });
+
+  it("masks an unfinished attribute and reports incomplete collection", () => {
+    const value = fake("unfinished");
+    const body = xml("password", `a="${value}`, "");
+    expect(redactText(body)).not.toContain(value);
+    expect(() => createCredentialRegistry().collectResponse({ body })).toThrow(/could not be read completely/);
+  });
+});
+
+const outer = "https://outer.example.test/go/https://";
+const host = "inner.example.test/path";
+const address = (label: string, separator = "@") => `${outer}${fake("user")}:${fake(label)}${separator}${host}`;
+
+it("masks address keys in JSON values and bodies and keeps both members", () => {
+  const value = { [address("first")]: 1, [address("second")]: 2, normal: address("third") };
+  for (const out of [redactJsonValue(value), JSON.parse(redactBody(JSON.stringify(value))!)]) {
+    const members = Object.entries(out);
+    const masked = `${outer}${REDACTED}@${host}`;
+    expect(members).toEqual([[masked, 1], [`${masked} (2)`, 2], ["normal", masked]]);
+  }
+});
+
+it("masks sign-in data through a literal question mark before an encoded @", () => {
+  const input = address("left?right", encodeURIComponent("@"));
+  const expected = `${outer}${REDACTED}%40${host}`;
+  expect(redactUrl(input)).toBe(expected);
+  expect(redactText(`see ${input}`)).toBe(`see ${expected}`);
+});
+
+it("masks a long sequence of empty elements in linear work", () => {
+  const sample = xml("password", `a="${fake("scale")}>" b='test-note'`);
+  const expected = xml("password", `a="${REDACTED}" b='${REDACTED}'`);
+  const time = (n: number) => {
+    const input = sample.repeat(n);
+    return Math.min(...[1, 2, 3].map(() => {
+      const start = performance.now();
+      const out = redactText(input);
+      const elapsed = performance.now() - start;
+      expect(out).toBe(expected.repeat(n));
+      return elapsed;
+    }));
+  };
+  time(128);
+  expect(time(4_096)).toBeLessThan(Math.max(time(512), 2) * 28);
+}, 30_000);

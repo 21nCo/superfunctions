@@ -5,6 +5,7 @@
  */
 
 import { isWordCode } from "./redact-automaton.js";
+import { REDACTED } from "./redact-keys.js";
 
 /** How far back an opener or a multipart boundary is looked for. */
 export const SCAN_BACK_LIMIT = 16_384;
@@ -310,6 +311,61 @@ const LITERALS: ReadonlyArray<readonly [string, string]> = [
   ["<![CDATA[", "]]>"],
   ["<?", "?>"],
 ];
+
+/** Quoted attribute values in self-closing or empty elements with a credential local name. */
+export function emptyElementAttributes(text: string, credential: (name: string) => boolean): Array<[number, number, string?]> {
+  const attribute = /[\t\r\n ]+[^\s<>=/'"]+[\t\r\n ]*=[\t\r\n ]*/y;
+  const value = /"([^"]*)"|'([^']*)'|((?:[^\s<>=/'"]|\/(?!>))+)/y;
+  const close = /[\t\r\n ]*(\/?>)/y;
+  const endTag = /[\t\r\n ]*>/y;
+  const ranges: Array<[number, number, string?]> = [];
+  for (let open = text.indexOf("<"); open >= 0; open = text.indexOf("<", open + 1)) {
+    const literal = LITERALS.find(([start]) => text.startsWith(start, open));
+    if (literal) {
+      const end = text.indexOf(literal[1], open + literal[0].length);
+      if (end < 0) break;
+      open = end + literal[1].length - 1;
+      continue;
+    }
+    let at = open + 1;
+    while (at < text.length && isNameChar(text[at])) at += 1;
+    if (at === open + 1) continue;
+    const name = text.slice(open + 1, at);
+    const local = name.slice(name.lastIndexOf(":") + 1);
+    const values: Array<[number, number, string]> = [];
+    let uncertain = false;
+    let cutByMarker = false;
+    for (attribute.lastIndex = at; attribute.test(text); attribute.lastIndex = at) {
+      value.lastIndex = attribute.lastIndex;
+      const match = value.exec(text);
+      if (!match) {
+        uncertain = true;
+        break;
+      }
+      at = value.lastIndex;
+      const end = at - (match[3] === undefined ? 1 : 0);
+      cutByMarker ||= match[3] === REDACTED;
+      values.push([end - (match[1] ?? match[2] ?? match[3]).length, end, local]);
+    }
+    close.lastIndex = at;
+    const end = close.exec(text);
+    if (!end) {
+      if ((uncertain || (values.length > 0 && !cutByMarker)) && credential(local)) {
+        ranges.push([open + name.length + 1, text.length]);
+        break;
+      }
+      open = Math.max(open, at - 1);
+      continue;
+    }
+    open = close.lastIndex - 1;
+    if (!values.length || !credential(local)) continue;
+    const closing = `</${name}`;
+    endTag.lastIndex = open + 1 + closing.length;
+    if (end[1] !== "/>" && !(text.startsWith(closing, open + 1) && endTag.test(text))) continue;
+    for (const range of values) ranges.push(range);
+  }
+  return ranges;
+}
 
 /** The end of the tag whose name ends at j: the index of its > outside quoted values, or -1 at a < outside quotes; undefined while a quote is open. */
 function tagEnd(window: string, j: number): number | undefined {
