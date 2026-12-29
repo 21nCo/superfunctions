@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Add `sweepExpired({ prefix, limit })` to the PostgreSQL and SQLite/D1 SQL KV
+store. It removes a bounded batch of expired rows for a literal key prefix.
+Apply the optional `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` migration for indexed sweeps.
+
 ## 0.6.0
 
 Add `postgresTransaction(tx)` under `@superfunctions/db/adapters/drizzle` for

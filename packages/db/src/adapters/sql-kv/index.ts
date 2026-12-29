@@ -16,6 +16,8 @@ export interface SqlAtomicKVStoreOptions {
 export interface SqlAtomicKVStore extends AtomicKVStoreAdapter {
   compareAndSet: NonNullable<AtomicKVStoreAdapter['compareAndSet']>;
   incrIfAtMost: NonNullable<AtomicKVStoreAdapter['incrIfAtMost']>;
+  /** Delete up to `limit` expired rows with a literal, case-sensitive key prefix. */
+  sweepExpired(options: { prefix: string; limit: number }): Promise<number>;
 }
 
 export class SqlAtomicKVIncrementError extends AdapterError {
@@ -42,10 +44,29 @@ export const SQL_ATOMIC_KV_DDL: Readonly<Record<SqlDialect, string>> = {
 )`,
 };
 
+/** Optional additive migration for efficient expiry sweeps in either dialect. */
+export const SQL_ATOMIC_KV_SWEEP_INDEX_DDL = `CREATE INDEX IF NOT EXISTS sf_kv_sweep_idx
+  ON sf_kv (key, expires_at) WHERE expires_at IS NOT NULL`;
+
 const clockSql: Record<SqlDialect, string> = {
   postgres: 'CAST(FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) AS BIGINT)',
   sqlite: "CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)",
 };
+
+const MAX_SWEEP_LIMIT = 1000;
+
+// C and BINARY sort UTF-8 in code point order. Increment the last scalar
+// that can grow, dropping any trailing maximum scalars, to bound the prefix.
+function prefixEnd(prefix: string): string | undefined {
+  const characters = [...prefix];
+  while (characters.length > 0) {
+    const codePoint = characters.pop()!.codePointAt(0)!;
+    if (codePoint < 0x10ffff) {
+      return characters.join('') + String.fromCodePoint(codePoint === 0xd7ff ? 0xe000 : codePoint + 1);
+    }
+  }
+  return undefined;
+}
 
 function ttlMilliseconds(ttlSeconds: number | undefined): number | null {
   if (ttlSeconds === undefined || ttlSeconds <= 0) return null;
@@ -74,6 +95,7 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
   const now = clockSql[dialect];
   const ttl = `${now} + CAST(${param(3)} AS BIGINT)`;
   const alive = `(sf_kv.expires_at IS NULL OR sf_kv.expires_at > ${now})`;
+  const expired = `expires_at <= ${now}`;
   const insert = `INSERT INTO sf_kv (key, value, expires_at) VALUES (${param(1)}, ${param(2)}, ${ttl})`;
 
   // RETURNING on Postgres 16 and SQLite sees the written row. Remember the
@@ -139,6 +161,30 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
     },
     async delete(key) {
       await query(`DELETE FROM sf_kv WHERE key = ${param(1)}`, [key]);
+    },
+    async sweepExpired(options) {
+      const { prefix, limit } = options ?? {};
+      if (typeof prefix !== 'string' || prefix.length === 0) {
+        throw new TypeError('Sweep prefix must be a non-empty string');
+      }
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SWEEP_LIMIT) {
+        throw new RangeError(`Sweep limit must be an integer from 1 to ${MAX_SWEEP_LIMIT}`);
+      }
+      // Drivers may replace lone surrogates, and PostgreSQL text cannot store NUL.
+      if (/[\uD800-\uDFFF]/u.test(prefix) || (dialect === 'postgres' && prefix.includes('\0'))) return 0;
+
+      const end = prefixEnd(prefix);
+      const upperBound = end === undefined ? '' : ` AND key < ${param(3)}`;
+      // PostgreSQL rechecks the outer expiry predicate after waiting for a
+      // concurrent writer. A key selected from an older snapshot can be live now.
+      const rows = await query(`DELETE FROM sf_kv
+        WHERE ${expired} AND key IN (
+          SELECT key FROM sf_kv
+          WHERE key >= ${param(1)}${upperBound} AND ${expired}
+          ORDER BY key LIMIT ${param(2)}
+        )
+        RETURNING '1' AS value`, end === undefined ? [prefix, limit] : [prefix, limit, end]);
+      return rows.length;
     },
     async setIfAbsent({ key, value, ttlSeconds }) {
       const [row] = await query(insertIfAbsent, [key, value, ttlMilliseconds(ttlSeconds)]);

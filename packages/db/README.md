@@ -848,6 +848,36 @@ overwritten or deleted. Keep all writes to `sf_kv` behind the adapter.
 The `cas_applied` column is internal and lets a conditional write return its
 outcome and the current value from the same SQL statement.
 
+#### Sweep expired SQL KV rows
+
+For a new database, apply `SQL_ATOMIC_KV_DDL` first. Add this index in a
+migration on PostgreSQL or SQLite/D1, including databases with an existing
+`sf_kv` table. The migration can be run again safely.
+
+```sql
+CREATE INDEX IF NOT EXISTS sf_kv_sweep_idx
+  ON sf_kv (key, expires_at) WHERE expires_at IS NOT NULL;
+```
+
+The same statement is exported as `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` from
+`@superfunctions/db/adapters/sql-kv`. The sweep also works without the index.
+
+```typescript
+const deleted = await atomicStore.sweepExpired({ prefix: 'ratelimit-epoch:', limit: 500 });
+```
+
+`prefix` must be non-empty. Matching starts at the beginning of the key, is
+case-sensitive, and treats wildcard characters as ordinary text. `limit` must
+be an integer from 1 to 1000. Each call deletes up to that many rows in key
+order and returns the number actually removed. It uses the database's
+statement time, including rows that expire at that instant. Renewed live rows
+and rows without an expiry stay in the table.
+
+Schedule the call periodically for each prefix you manage. Start with one
+batch per scheduled run and call again when the batch is full if you need to
+drain a backlog. Another scheduled run can pick up any rows left after
+concurrent activity.
+
 `incr` starts an absent counter at zero. The amount, stored base-10 integer,
 and result must be JavaScript safe integers. Invalid counters and overflow
 raise `SqlAtomicKVIncrementError` and leave the stored value and expiry intact.
