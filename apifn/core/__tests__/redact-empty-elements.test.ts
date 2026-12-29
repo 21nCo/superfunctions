@@ -93,6 +93,33 @@ describe("empty XML elements", () => {
     expect(redactText(out)).toBe(out);
   });
 
+  it.each(["status ok", 'status "ok"'])("keeps a keyword cut stable before a later line with %s", (line) => {
+    const input = `${xml("password", `title="token=${fake("inside")}"`)}\n${line}`;
+    const out = redactText(input);
+    expect(out).toBe(`<password title="token=${REDACTED}\n${line}`);
+    expect(redactText(out)).toBe(out);
+    expect(() => createCredentialRegistry().collectResponse({ body: out })).not.toThrow();
+  });
+
+  it.each(['/>', '></password>'])("withholds unreadable attributes in an empty tag ending with %s", (end) => {
+    const attributes = `a="${fake("attribute")}"b="test-other"`;
+    expect(redactText(xml("password", attributes, end))).toBe(WITHHELD);
+    expect(redactText(xml("password", attributes, ">sample</password>")))
+      .toBe(xml("password", attributes, `>${REDACTED}</password>`));
+  });
+
+  it("finds an empty element after a quoted name in prose", () => {
+    const prefix = "<user's name> then ";
+    expect(redactText(prefix + xml("password", `note="${fake("attribute")}"`)))
+      .toBe(prefix + xml("password", `note="${REDACTED}"`));
+  });
+
+  it("masks echoes while keeping attribute names after a long value", () => {
+    const item = xml("item", `padding="${"x".repeat(700)}" note="plain"`);
+    expect(redactText(`${xml("password", 'a="note"')}${item} echo note`))
+      .toBe(`${xml("password", `a="${REDACTED}"`)}${item} echo ${REDACTED}`);
+  });
+
   it("masks a short attribute inside a tag whose boundary was masked", () => {
     const input = `${xml("password", `note="x" token="${fake("xml")}"`)} echo x`;
     for (const emit of Object.values(emitters)) {
@@ -121,6 +148,11 @@ it("masks address keys in JSON values and bodies and keeps both members", () => 
 
 it("masks a slashless HTTPS address in a JSON key", () => {
   const key = `https:${fake("user")}:${fake("pass")}@${host}`;
+  expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
+});
+
+it("masks a single-slash HTTPS address in a JSON key", () => {
+  const key = `https:/${fake("user")}:${fake("pass")}@${host}`;
   expect(redactJsonValue({ [key]: 1 })).toEqual({ [redactUrl(key)]: 1 });
 });
 

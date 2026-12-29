@@ -121,7 +121,7 @@ export function maskRendered(text: string, signs: number, names: ReadonlySet<str
   const masked = applyEdits(out, ranges.filter(([start, end]) => !MARKERS.includes(out.slice(start, end)))
     .map(([start, end]) => [start, end, REDACTED]));
   const echoes = xml?.registry.spans(masked);
-  return echoes?.length ? applySpans(masked, outsideTagLabels(masked, echoes)) : masked;
+  return echoes?.length ? applySpans(masked, outsideTagLabels(masked, echoes, true)) : masked;
 }
 
 function maskAddressKeys(holder: Record<string, unknown>): void {
@@ -130,7 +130,7 @@ function maskAddressKeys(holder: Record<string, unknown>): void {
   const [reserved, used] = [new Set(keys), { names: new Set<string>(), n: 1 }];
   const entries = keys.map((key) => {
     let masked = maskNested(key, 0);
-    if (masked === key && /^(?:https?|wss?|ftp):[^\\/?#]*@/i.test(key)) masked = redactUrl(key);
+    if (masked === key && /^(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key)) masked = redactUrl(key);
     return [memberName(key, (text) => text === key ? masked : text, reserved, used), holder[key]] as const;
   });
   if (used.names.size === 0) return;

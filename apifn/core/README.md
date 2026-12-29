@@ -375,6 +375,9 @@ Redaction can also mask harmless data in these cases.
 - When repeated `Location` fields are joined for display, one mark can also cover the start of a later field.
 - When masking shortens sign-in data in one JSON string, other inner addresses in the same JSON value can be masked through their end.
 - An attribute such as `type="text"` on an empty credential element can also mask the word `text` elsewhere in the report.
+- A second pass with the same credential registry can mask the number appended to distinguish identical masked JSON address keys.
+- A percent-encoded `@` in the query of an inner IPv6 address can cause its host and query to be masked.
+- An oversized attribute on an empty credential element can cause other strings in the same JSON value to be withheld.
 
 ## Exports
 
