@@ -24,7 +24,7 @@ import {
 import { isMissingObjectResponse, type ProbeBody } from './s3-probe-body.js';
 
 interface S3LikeClient {
-  send(command: unknown): Promise<any>;
+  send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<any>;
 }
 
 export interface S3CompatibleAdapterConfig {
@@ -81,7 +81,7 @@ export function createS3CompatibleStorageAdapter(config: S3CompatibleAdapterConf
       return result;
     }, { name: 'inspectObjectProbeResponse', step: 'deserialize', priority: 'low' });
     try {
-      await client.send(command);
+      await client.send(command, { abortSignal: AbortSignal.timeout(5000) });
     } catch {
       // If the read failed before classification, there is no evidence to name the miss.
     }

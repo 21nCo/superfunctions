@@ -56,28 +56,39 @@ export function decodeXml(value: string): string {
   });
 }
 
+/** Skip white space and comments. A comment without an end gives no clear answer. */
+function skipXmlSpace(xml: string, at: number): number {
+  while (at < xml.length) {
+    if (xml.startsWith('<!--', at)) {
+      const end = xml.indexOf('-->', at + 4);
+      if (end < 0) throw new Error('Unterminated XML comment');
+      at = end + 3;
+    } else if (/\s/.test(xml[at])) at += 1;
+    else break;
+  }
+  return at;
+}
+
 export async function isMissingObjectResponse(bodyStream: ProbeBody, bucket: string, key: string, allowMissingKey = false): Promise<boolean> {
   const bytes = await readS3ProbeBody(bodyStream);
   if (!bytes) return false;
   const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  // Consume each prolog item once. A repeated comment regex can backtrack
-  // across multiple possible closing delimiters.
-  const prolog = /(?:\s+|<\?xml\s[^?]*\?>|<!--[\s\S]*?-->)/y;
-  let offset = 0;
-  while (prolog.exec(xml)) offset = prolog.lastIndex;
+  const declaration = /<\?xml\s[^?]*\?>/y;
+  let offset = declaration.lastIndex = skipXmlSpace(xml, 0);
+  while (declaration.test(xml)) offset = declaration.lastIndex = skipXmlSpace(xml, declaration.lastIndex);
   const envelope = /^<((?:[A-Za-z_][\w.-]*:)?Error)>([\s\S]*)<\/\1\s*>\s*$/.exec(xml.slice(offset));
   if (!envelope) return false;
 
   // NoSuchKey has flat fields. Read them in order so a nested tag or a
   // comment cannot impersonate a Code or Key field of the Error element.
-  const body = envelope[2].trim();
-  const field = /\s*(?:<!--[\s\S]*?-->|<((?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*))>([^<]*)<\/\1\s*>)/y;
+  const body = envelope[2];
+  const field = /<((?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*))>([^<]*)<\/\1\s*>/y;
   let code: string | undefined;
   let reportedKey: string | undefined;
   let reportedBucket: string | undefined;
-  while (field.lastIndex < body.length) {
+  while ((field.lastIndex = skipXmlSpace(body, field.lastIndex)) < body.length) {
     const match = field.exec(body);
-    if (!match || match[3]?.replace(XML_REFERENCE, '').includes('&')) return false;
+    if (!match || match[3].replace(XML_REFERENCE, '').includes('&')) return false;
     if (match[2] === 'Code') {
       if (code !== undefined) return false;
       code = decodeXml(match[3]);

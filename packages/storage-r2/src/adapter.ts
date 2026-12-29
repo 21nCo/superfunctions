@@ -424,7 +424,7 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     try {
       const method = 'GET';
       const headers = await signRequest(credentials, scope, { method, url, headers: { range: 'bytes=0-0' } });
-      const response = await doFetch(url, { method, headers, redirect: 'manual' });
+      const response = await doFetch(url, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(5000) });
       if (response.status === 404 && response.body) {
         confirmed = await isMissingObjectResponse(response.body, bucket, key, true);
       } else {

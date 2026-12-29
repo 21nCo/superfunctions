@@ -74,6 +74,10 @@ const s3Cases = [
   { label: 'the error document contains conflicting codes', status: 404, body: `<Error><Code>NoSuchBucket</Code>${s3Error('NoSuchKey', key)}</Error>` },
   { label: 'a bucket miss includes an object miss in a comment', status: 404, body: '<Error><!--<Code>NoSuchKey</Code>--><Code>NoSuchBucket</Code></Error>' },
   { label: 'an object miss includes a different key in a comment', status: 404, body: `<Error><Code>NoSuchKey</Code><!--<Key>test-other-key</Key>--><Key>${key}</Key></Error>`, namedKey: key },
+  { label: 'comments surround the envelope start and the fields', status: 404, body: `<!-- a --> <!-- b -->\n<Error><Code>NoSuchKey</Code> <!-- c --><!-- d --> <Key>${key}</Key><!-- e --> </Error>`, namedKey: key },
+  { label: 'the only Code is inside a comment', status: 404, body: `<Error><!--<Code>NoSuchKey</Code>--><Key>${key}</Key></Error>` },
+  { label: 'a comment before the envelope has no end', status: 404, body: `<!-- a ${s3Error('NoSuchKey', key)}` },
+  { label: 'a comment after the fields has no end', status: 404, body: `<Error><Code>NoSuchKey</Code><Key>${key}</Key><!-- a </Error>` },
   { label: 'a code only appears in a nested element', status: 404, body: '<Error><Details><Code>NoSuchKey</Code></Details></Error>' },
   { label: 'the route is missing', status: 404, body: '' },
   { label: 'the error document exceeds the probe limit', status: 404, body: s3Error('NoSuchKey').padEnd(32 * 1024) },
@@ -120,6 +124,24 @@ describe.each(s3Adapters)('%s stat', (name, createAdapter) => {
       key, size: 27, etag: '"test-head-etag"',
     });
     expect(methods).toEqual(['HEAD', 'GET', 'HEAD']);
+  });
+
+  it('ends a ranged GET whose answer never starts', async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    const methods: Array<string | undefined> = [];
+    const endpoint = await serve((request, response) => {
+      methods.push(request.method);
+      if (request.method === 'HEAD') response.writeHead(404).end();
+      else limit.abort();
+    });
+    try {
+      await expectMissing(createAdapter(endpoint).statObject({ key }));
+      expect(timeout.mock.calls).toEqual([[5000]]);
+      expect(methods).toEqual(['HEAD', 'GET']);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('keeps the original key when a caller reuses the input during HEAD', async () => {
