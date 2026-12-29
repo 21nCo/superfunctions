@@ -14,6 +14,10 @@
       "types": "./dist/queues/cloudflare.d.ts",
       "default": "./dist/queues/cloudflare.js"
     },
+    "./queues/consumer": {
+      "types": "./dist/queues/consumer.d.ts",
+      "default": "./dist/queues/consumer.js"
+    },
     "./queues/dispatch": {
       "types": "./dist/queues/dispatch.d.ts",
       "default": "./dist/queues/dispatch.js"

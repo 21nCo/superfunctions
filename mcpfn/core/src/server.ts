@@ -556,7 +556,6 @@ export class McpFnServer<TContext = undefined> {
   // record its subscription: the later unsubscribe wins.
   private readonly pendingResourceSubscriptions = new Map<string, Set<symbol>>();
   private connected = false;
-  private onProtocolConnectSettled?: () => void;
   // Increases on every close(), so a request that started before a close
   // cannot create a session after it.
   private closeGeneration = 0;
@@ -1319,12 +1318,8 @@ export class McpFnServer<TContext = undefined> {
   async connect(transport: Transport): Promise<void> {
     if (this.connected)
       throw new Error("McpFnServer is already connected to a transport");
-    try {
-      await this.protocol.connect(transport);
-      this.connected = true;
-    } finally {
-      this.onProtocolConnectSettled?.();
-    }
+    await this.protocol.connect(transport);
+    this.connected = true;
   }
 
   async serveStdio(): Promise<void> {
@@ -1524,61 +1519,8 @@ export class McpFnServer<TContext = undefined> {
         admitted.delete(session);
         if (claimedId !== undefined) claimedIds.delete(claimedId);
       };
-      let teardownFinished = false;
-      let wasBound = false;
-      let ownedClose: Promise<void> | undefined;
-      type Binding = { transport: Transport; reportClosed?: () => void; closed?: Promise<void>; settled?: boolean };
-      let binding: Binding | undefined;
-      let unbinding: Binding | undefined;
-      const recordBinding = () => {
-        const bound = requestServer.protocol.transport;
-        if (!bound) {
-          binding = undefined;
-          return;
-        }
-        wasBound = true;
-        if (binding?.transport !== bound) binding = { transport: bound };
-        // Keep the callback installed before teardown, which can clear it.
-        if (!binding.reportClosed || (!closing && !binding.closed && bound.onclose)) binding.reportClosed = bound.onclose;
-        return binding;
-      };
-      const closeSdkProtocol = requestServer.protocol.close.bind(requestServer.protocol);
-      requestServer.protocol.close = async () => {
-        const current = recordBinding();
-        // The cleanup repeats an own close. A pending one is not awaited here:
-        // the transport's close can itself close this server.
-        if (current?.settled) return current.closed;
-        const closed = closeSdkProtocol();
-        if (current) current.closed = closed;
-        try {
-          await closed;
-        } finally {
-          if (current) current.settled = true;
-          recordBinding();
-        }
-      };
-      const closeTransportAfterTeardown = () => {
-        const current = recordBinding();
-        // The close already in progress gets first use of the bound transport.
-        if (!teardownFinished) return;
-        requestServer.connected = false;
-        // The SDK can be bound to a transport supplied by the host's connect wrapper.
-        if (current && current !== unbinding) {
-          unbinding = current;
-          const { transport: bound, reportClosed } = current;
-          void (async () => current.closed ?? bound.close())().catch(() => undefined).then(() => {
-            if (requestServer.protocol.transport !== bound) return;
-            // It never reported closure, so report it here to end the binding.
-            bound.onclose = undefined;
-            reportClosed?.call(bound);
-          }).catch(() => undefined);
-        }
-        // A host transport can report closure, or wait, without closing this one.
-        if (wasBound && !ownedClose) void closeTransport().catch(() => undefined);
-      };
       const close = () => {
         if (closing) return closing;
-        recordBinding();
         clearTimeout(timer);
         if (acceptedId !== undefined) sessions.delete(acceptedId);
         this.httpTransportClosers.delete(requestServer);
@@ -1589,9 +1531,6 @@ export class McpFnServer<TContext = undefined> {
             try {
               await requestServer.close();
             } finally {
-              // A host's close wrapper can throw or skip the transport.
-              teardownFinished = true;
-              closeTransportAfterTeardown();
               await notifyClosed();
             }
           } finally {
@@ -1659,21 +1598,6 @@ export class McpFnServer<TContext = undefined> {
         },
         onsessionclosed: stopSession,
       });
-      const closeSdkTransport = transport.close.bind(transport);
-      const closeTransport = () => {
-        if (requestServer.protocol.transport) wasBound = true;
-        // The SDK can still bind a transport that was closed before.
-        if (!wasBound) return closeSdkTransport();
-        if (!ownedClose) {
-          // Set before the SDK reports closure, which can call this again.
-          let settle!: (result: Promise<void>) => void;
-          ownedClose = new Promise((resolve) => { settle = resolve; });
-          settle(closeSdkTransport());
-        }
-        return ownedClose;
-      };
-      // Host code can replace this method, but not the one the cleanup calls.
-      transport.close = closeTransport;
       const session: Session = {
         principal,
         transport,
@@ -1709,15 +1633,7 @@ export class McpFnServer<TContext = undefined> {
           if (closing) return setupStopped();
           await configureRequestServer?.(requestServer);
           if (closing) return setupStopped();
-          // Close a late binding even if the outer connect wrapper is still waiting.
-          requestServer.onProtocolConnectSettled = closeTransportAfterTeardown;
-          try {
-            await requestServer.connect(transport);
-          } finally {
-            requestServer.onProtocolConnectSettled = undefined;
-            closeTransportAfterTeardown();
-          }
-          if (closing) return setupStopped();
+          await requestServer.connect(transport);
           const onClose = transport.onclose;
           transport.onclose = () => {
             try {
@@ -1726,6 +1642,7 @@ export class McpFnServer<TContext = undefined> {
               expire();
             }
           };
+          if (closing) return setupStopped();
           const sdkRequest = requestWithInterruptibleBody(request, handleOptions, stopBody.signal);
           const response = await respondUntilClosed(
             () => transport.handleRequest(sdkRequest, handleOptions),

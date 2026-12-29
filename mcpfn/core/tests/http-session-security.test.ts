@@ -644,6 +644,19 @@ describe("createWebStandardHandler session limits and expiry (MCP-SEC-04)", () =
     expect((await initialize()).status).toBe(200);
   });
 
+  it("frees the slot of a refused Accept header before a wrapped handler's caller can retry", async () => {
+    const { post } = await setup({ maxSessions: 1 });
+    // Each layer of a host's routing adds a turn to the response.
+    const authenticate = async (accept: string) => await post({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "client", version: "1.0.0" } },
+    }, { headers: { accept } });
+    const route = async (accept: string) => await authenticate(accept);
+    const serve = async (accept: string) => await route(accept);
+    expect((await serve("application/json")).status).toBe(406);
+    expect((await serve("application/json, text/event-stream")).status).toBe(200);
+  });
+
   it("returns a failed SSE setup response while the host cleanup is still pending", async () => {
     vi.useFakeTimers();
     let release!: () => void;
@@ -951,6 +964,39 @@ describe("createWebStandardHandler session routes after close (MCP-NEW-06)", () 
     expect(fresh.sessionId).not.toBe(sessionId);
     expect((await routes.call(fresh.sessionId!)).status).toBe(200);
     expect(routes.onClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers DELETE with 200 when the host handled its transport's close error", async () => {
+    const closeError = new Error("test close failure");
+    const handled = vi.fn();
+    const { initialize, remove, onClosed } = await setupRoutes({
+      configureRequestServer: ({ protocol }) => {
+        const close = protocol.close.bind(protocol);
+        protocol.onclose = () => { throw closeError; };
+        protocol.close = () => close().catch(handled);
+      },
+    });
+    const { sessionId } = await initialize();
+    expect((await remove(sessionId!)).status).toBe(200);
+    expect(handled).toHaveBeenCalledExactlyOnceWith(closeError);
+    expect(onClosed).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect((await remove(sessionId!)).status).toBe(404);
+  });
+
+  it.each(["the SDK's own transport", "a session's transport"])("ignores a repeated close of %s after the first one failed", async (which) => {
+    const closeError = new Error("test close failure");
+    const onclose = vi.fn(() => { throw closeError; });
+    const { children, initialize } = await setupRoutes();
+    await initialize();
+    let transport = children[0]!.protocol.transport!;
+    if (which === "a session's transport") children[0]!.protocol.onclose = onclose;
+    else {
+      transport = new WebStandardStreamableHTTPServerTransport();
+      transport.onclose = onclose;
+    }
+    await expect(transport.close()).rejects.toBe(closeError);
+    await expect(transport.close()).resolves.toBeUndefined();
+    expect(onclose).toHaveBeenCalledTimes(1);
   });
 
   it("does not dispatch a request that overlaps a request server's close", async () => {

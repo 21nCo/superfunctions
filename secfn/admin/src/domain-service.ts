@@ -606,15 +606,20 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             const findings = scanFindings(server.scanner.scanContent(text(input.content, "content"), { path: text(input.path, "path"), displayPath: optionalText(input.displayPath, "displayPath") }));
             return { ok: true, data: { accepted: true, findings, findingCount: findings.length } };
           }
-          case "secfn.rate-limits.check":
+          case "secfn.rate-limits.check": {
+            // A check consumes quota, so it runs only under the authenticated actor's ID.
+            // There is no trusted client address here, so no IP or endpoint quota is used.
+            const userId = optionalText(input.userId, "userId");
+            if (input.ip !== undefined) throw new AdminError("invalid_argument", "ip is not accepted: a rate-limit check covers only the authenticated actor.");
+            if (userId !== undefined && userId !== actorId) throw new AdminError("forbidden", "A rate-limit check covers only the authenticated actor.");
             return item(await server.rateLimit.check({
-              userId: optionalText(input.userId, "userId") ?? actorId,
-              ip: optionalText(input.ip, "ip"),
+              userId: actorId,
               endpoint: optionalText(input.endpoint, "endpoint"),
               tenantId: scope.tenantId,
               namespace: scope.namespace,
               auditScope: () => denialAuditScope(server, scope),
             }));
+          }
           default:
             throw new AdminError("not_found", "Unsupported SecFn admin operation.");
         }

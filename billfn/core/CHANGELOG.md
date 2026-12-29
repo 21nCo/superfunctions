@@ -49,7 +49,14 @@
   work.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
-  expires after 15 minutes unless you set `ttlSeconds`.
+  expires after 15 minutes unless you set `ttlSeconds`. `reserveUsage()` also
+  returns the reservation's `state`, `amount`, `expiresAt` and whether it was
+  `repeated`. The same idempotency key finds an active or committed reservation,
+  refuses another amount for it, and reserves again after one that was released,
+  expired or denied. Pass `subject` and `resource` to `commitUsage()` and
+  `releaseUsage()` to settle only that payer's hold. `details.reason` of a
+  `BILLFN_CONFLICT` tells an expired hold, an inactive one and too many
+  concurrent writers apart.
 - `billfn.recordUsage()` counts repeated calls with the same `idempotencyKey`
   once. Pass a key if you retry after an error: without one, a retry can count
   twice. When BillFn cannot tell whether a write without a key arrived, it throws

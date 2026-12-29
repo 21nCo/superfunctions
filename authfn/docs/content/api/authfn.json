@@ -230,6 +230,30 @@
         }
       }
     },
+    "/auth/api-keys/{keyId}/quota": {
+      "get": {
+        "operationId": "getApiKeyQuota",
+        "summary": "Get the quota of an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/auth/api-keys/{keyId}/rate-limit": {
       "get": {
         "operationId": "getApiKeyRateLimit",
@@ -324,6 +348,30 @@
         }
       }
     },
+    "/auth/api-keys/managed/{keyId}/quota": {
+      "get": {
+        "operationId": "getManagedApiKeyQuota",
+        "summary": "Get the quota of an API key with a root key",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/auth/api-keys/managed/{keyId}/rate-limit": {
       "get": {
         "operationId": "getManagedApiKeyRateLimit",
@@ -398,6 +446,34 @@
       "post": {
         "operationId": "issueRootApiKey",
         "summary": "Issue a root key for one tenant of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/usage/cancel": {
+      "post": {
+        "operationId": "cancelApiKeyUsage",
+        "summary": "Give back the reserved usage of a verified API key with a root key",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/usage/commit": {
+      "post": {
+        "operationId": "commitApiKeyUsage",
+        "summary": "Count the reserved usage of a verified API key with a root key",
         "tags": [
           "authfn"
         ],

@@ -9,6 +9,7 @@ import {
 } from '../core/api-key-quota-admission.js';
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
+  commitApiKeyUsage,
   findApiKeyById,
   setApiKeyEnabled,
   updateApiKey,
@@ -20,10 +21,10 @@ import {
 import { createAuthFnGatewayKeyAdmission } from '../core/gateway-key-admission.js';
 import { NOW } from './api-key-helpers.js';
 import { LIMITS, now, OPERATOR } from './api-key-limit-helpers.js';
-import { billing, keyOf, resource, serve, SERVICE_ERROR, sqliteBillingDatabase } from './api-key-quota-helpers.js';
+import { billing, GRANT, keyOf, resource, serve, SERVICE_ERROR, source, sqliteBillingDatabase } from './api-key-quota-helpers.js';
 import { createHarness } from './gateway-harness.js';
 
-const RESERVATION = { id: expect.stringMatching(/^usr_[0-9a-f]{64}$/), expiresAt: expect.any(String) };
+const RESERVATION = { id: expect.stringMatching(/^authfn_usage_v1\.[\w-]+$/), expiresAt: expect.any(String) };
 
 /** BillFn with a quota of 10 for one owner, and a server that reserves from it. */
 async function quotaServer(cache = false, options: Partial<ApiKeyQuotaAdmissionOptions> = {}, env = billing()) {
@@ -158,12 +159,12 @@ describe('a reservation', () => {
   it('is the one BillFn stored, and its expiry is not later than BillFn\'s on the same clock', async () => {
     vi.useFakeTimers({ now: new Date('2026-11-15T12:00:00.000Z'), toFake: ['Date'] });
     const env = billing(undefined, { now: () => { vi.advanceTimersByTime(1); return new Date(); } });
-    const { ask } = await quotaServer(false, {}, env);
-    const reservation = reservationOf(await ask())!;
-    const [stored] = await env.db.findMany<{ id: string; expiresAt: string }>({ model: 'usageReservations', where: [], namespace: 'billfn' });
-    expect(reservation.id).toBe(stored!.id);
+    const { ask, config, root } = await quotaServer(false, {}, env);
+    const answer = await ask();
+    const reservation = reservationOf(answer)!;
+    const [stored] = await env.db.findMany<{ expiresAt: string }>({ model: 'usageReservations', where: [], namespace: 'billfn' });
     expect(reservation.expiresAt <= stored!.expiresAt).toBe(true);
-    await env.billfn.commitUsage(reservation.id);
+    await commitApiKeyUsage(config, root, { keyId: (answer as { key: { keyId: string } }).key.keyId, reservationId: reservation.id });
     expect(await env.holds()).toEqual(['committed']);
   });
 
@@ -177,9 +178,9 @@ describe('a reservation', () => {
     await expect(after(AUTHFN_API_KEY_QUOTA_HOLD_SECONDS * 1_000)).rejects.toMatchObject(SERVICE_ERROR);
   });
 
-  /** Checks a key that another program moves from `org_one` to `org_two` while the step runs. */
-  async function checkMovedKey({ cache = false, warm = false, step, wrap = (admit) => admit, ...options }: {
-    cache?: boolean; warm?: boolean; step?: ApiKeyAdmission; wrap?: (admit: ApiKeyAdmission) => ApiKeyAdmission;
+  /** Checks a key that another program moves from `org_one`, or `from`, to `org_two` while the step runs. */
+  async function checkMovedKey({ cache = false, warm = false, from = 'org_one', step, wrap = (admit) => admit, ...options }: {
+    cache?: boolean; warm?: boolean; from?: string | null; step?: ApiKeyAdmission; wrap?: (admit: ApiKeyAdmission) => ApiKeyAdmission;
     resource?: ApiKeyQuotaAdmissionOptions['resource'];
   }) {
     const { env, config, root, issue } = await quotaServer(cache, {
@@ -188,7 +189,7 @@ describe('a reservation', () => {
     });
     await env.entitle('monthly', 'org_one', 'organization');
     await env.entitle('monthly', 'org_two', 'organization');
-    const { keyId, secret } = await issue(undefined, 'org_one');
+    const { keyId, secret } = await issue(undefined, from ?? undefined);
     const admit = wrap(step ?? config.apiKeyAdmission!);
     const moving: ApiKeyAdmission = async (check) => {
       const answer = await admit(check);
@@ -200,7 +201,8 @@ describe('a reservation', () => {
     const ask = (apiKeyAdmission = admit) => verifyApiKey({ ...config, apiKeyAdmission }, root, secret, { now });
     if (warm) await ask();
     const reserved = async (tenantId: string) => (await env.billfn.getUsageQuota({ subject: { tenantId }, resource }))?.reserved;
-    return { answer: await ask(moving), ask, reserved };
+    const answer = await ask(moving);
+    return { answer, ask, reserved, lastUsedAt: (await findApiKeyById(config, keyId))?.lastUsedAt ?? null };
   }
 
   it.each([false, true])('is not returned by a full check of a key that was moved to another tenant meanwhile (cache %s)', async (cache) => {
@@ -213,6 +215,26 @@ describe('a reservation', () => {
     const { answer, ask } = await checkMovedKey({ wrap, resource: ({ externalIdentity }) => (externalIdentity === 'org_one' ? null : resource) });
     expect(answer).toEqual({ code: 'invalid' });
     expect(reservationOf(await ask())).toEqual(RESERVATION);
+  });
+
+  describe.each([false, true])('of a key that was moved to another tenant meanwhile (cache %s)', (cache) => {
+    const held: ApiKeyAdmission = () => ({ code: 'admitted', reservation: { id: 'test-hold', expiresAt: '2099-12-01T00:01:00.000Z' } });
+
+    it.each<[string, Parameters<typeof checkMovedKey>[0]]>([
+      ['with a reservation', {}],
+      ['from a tenant without a quota', { resource: ({ externalIdentity }) => (externalIdentity === 'org_one' ? null : resource) }],
+      ['from no tenant', { from: null, step: held }]
+    ])('leaves the last use of the key as it was: %s', async (_name, options) => {
+      const { answer, lastUsedAt } = await checkMovedKey({ cache, ...options });
+      expect(answer).toEqual({ code: 'invalid' });
+      expect(lastUsedAt).toBeNull();
+    });
+
+    it('is no reason to leave out the last use when the step reserves nothing', async () => {
+      const { answer, lastUsedAt } = await checkMovedKey({ cache, step: () => ({ code: 'admitted' }) });
+      expect(answer.code).toBe('allowed');
+      expect(lastUsedAt).toEqual(NOW);
+    });
   });
 
   it('stays with the tenant that a warm cache check named when the key is moved meanwhile', async () => {
@@ -292,27 +314,30 @@ describe('the units of a request', () => {
 });
 
 describe('a reservation call that does not succeed', () => {
-  const answering = (value: unknown) => ({ reserveUsage: async () => value as never });
-  const GRANT = { reservationId: 'usr_test', granted: true };
+  const answering = (value: unknown) => source(async () => value as never);
+  const REFUSAL = { ...GRANT, state: 'denied' };
 
   it.each<[string, ApiKeyQuotaAdmissionOptions['billing']]>([
-    ['a store error', { reserveUsage: async () => { throw new Error('test store down'); } }],
-    ['a conflict', { reserveUsage: async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); } }],
+    ['a store error', source(async () => { throw new Error('test store down'); })],
+    ['a conflict', source(async () => { throw Object.assign(new Error('test conflict'), { code: 'BILLFN_CONFLICT', status: 409 }); })],
     ['no answer', answering(undefined)], ['null', answering(null)], ['an empty object', answering({})],
     ['a list that looks like a grant', answering(Object.assign([], GRANT))], ['text', answering('granted')],
     ['a list without a prototype', answering(Object.setPrototypeOf(Object.assign([], GRANT), null))],
     ['a function that looks like a grant', answering(Object.assign(() => {}, GRANT))],
-    ['a class instance', answering(new (class { reservationId = 'usr_test'; get granted() { return true; } })())],
+    ['a class instance', answering(new (class { reservationId = 'usr_test'; repeated = false; get state() { return 'active'; } })())],
     ['a grant that is inherited', answering(Object.create(GRANT))],
     ['a promise-like that gives a list', answering({ then: (give: (value: unknown) => void) => give(Object.assign([], GRANT)) })],
-    ['a refusal with an endless ID', answering({ reservationId: 'x'.repeat(257), granted: false })],
-    ['a refusal without an ID', answering({ granted: false })],
-    ['granted as text', answering({ reservationId: 'usr_test', granted: 'true' })], ['granted as a number', answering({ reservationId: 'usr_test', granted: 1 })],
-    ['a grant without an ID', answering({ granted: true })], ['a grant with a blank ID', answering({ reservationId: ' ', granted: true })],
-    ['a grant with an ID that is no text', answering({ reservationId: 7, granted: true })],
-    ['a grant with an endless ID', answering({ reservationId: 'x'.repeat(257), granted: true })]
-  ])('fails the check for %s', async (_name, source) => {
-    const { ask, post, secret } = await quotaServer(false, { billing: source });
+    ['a refusal with an endless ID', answering({ ...REFUSAL, reservationId: 'x'.repeat(257) })],
+    ['a refusal without an ID', answering({ ...REFUSAL, reservationId: undefined })],
+    ['a state that is not known', answering({ ...GRANT, state: 'granted' })], ['no state', answering({ reservationId: 'usr_test', repeated: false, granted: true })],
+    ['a hold that is released already', answering({ ...GRANT, state: 'released' })], ['a hold that is expired already', answering({ ...GRANT, state: 'expired' })],
+    ['repeated as text', answering({ ...GRANT, repeated: 'false' })], ['no word on whether it is a repeat', answering({ reservationId: 'usr_test', state: 'active' })],
+    ['a grant without an ID', answering({ ...GRANT, reservationId: undefined })], ['a grant with a blank ID', answering({ ...GRANT, reservationId: ' ' })],
+    ['a grant with an ID that is no text', answering({ ...GRANT, reservationId: 7 })],
+    ['a grant with an endless ID', answering({ ...GRANT, reservationId: 'x'.repeat(257) })],
+    ['a grant with an ID too long for a handle', answering({ ...GRANT, reservationId: 'x'.repeat(153) })]
+  ])('fails the check for %s', async (_name, wrong) => {
+    const { ask, post, secret } = await quotaServer(false, { billing: wrong });
     await expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
     const posted = await post(secret);
     expect(posted).toMatchObject({ status: 500, code: 'AUTHFN_INTERNAL_ERROR' });
@@ -320,18 +345,18 @@ describe('a reservation call that does not succeed', () => {
   });
 
   it('takes no field of the answer from the prototype of all objects', async () => {
-    const { ask } = await quotaServer(false, { billing: answering({ reservationId: 'usr_test' }) });
-    Object.defineProperty(Object.prototype, 'granted', { value: true, configurable: true });
+    const { ask } = await quotaServer(false, { billing: answering({ reservationId: 'usr_test', repeated: false }) });
+    Object.defineProperty(Object.prototype, 'state', { value: 'active', configurable: true });
     try {
       await expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
     } finally {
-      Reflect.deleteProperty(Object.prototype, 'granted');
+      Reflect.deleteProperty(Object.prototype, 'state');
     }
   });
 
   it('takes each field of the answer once', async () => {
     let reads = 0;
-    const { ask } = await quotaServer(false, { billing: answering({ get granted() { reads += 1; return reads > 1; }, reservationId: 'usr_test' }) });
+    const { ask } = await quotaServer(false, { billing: answering({ ...GRANT, get state() { reads += 1; return reads > 1 ? 'active' : 'denied'; } }) });
     expect((await ask()).code).toBe('usage_exceeded');
     expect(reads).toBe(1);
   });
@@ -347,7 +372,7 @@ describe('a reservation call that does not succeed', () => {
     let reserved = () => {};
     const done = new Promise<void>((resolve) => { reserved = resolve; });
     const { ask, quota } = await quotaServer(false, {
-      billing: { reserveUsage: async (input) => { await env.billfn.reserveUsage(input); reserved(); return new Promise(() => undefined); } }
+      billing: source(async (input) => { await env.billfn.reserveUsage(input); reserved(); return new Promise(() => undefined); })
     }, env);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const failed = expect(ask()).rejects.toMatchObject(SERVICE_ERROR);
@@ -397,6 +422,13 @@ describe('a reservation from a step of the host', () => {
   it.each<[string, unknown]>([
     ['null', null], ['text', 'test-hold'], ['two of them', [{ id: 'one', expiresAt }, { id: 'two', expiresAt }]],
     ['a list that looks like one', Object.assign([], { id: 'test-hold', expiresAt })],
+    ['such a list without its prototype', Object.setPrototypeOf(Object.assign([], { id: 'test-hold', expiresAt }), null)],
+    ['a function that looks like one', Object.assign(() => undefined, { id: 'test-hold', expiresAt })],
+    ['a class instance', new (class { id = 'test-hold'; expiresAt = expiresAt; })()],
+    ['a promise of one', Promise.resolve({ id: 'test-hold', expiresAt })],
+    ['an object with a then', { id: 'test-hold', expiresAt, then: (done: (value: unknown) => void) => done({ id: 'test-hold', expiresAt }) }],
+    ['an object that inherits both fields', Object.create({ id: 'test-hold', expiresAt })],
+    ['an object that inherits its ID', Object.assign(Object.create({ id: 'test-hold' }), { expiresAt })],
     ['no ID', { expiresAt }], ['a blank ID', { id: '', expiresAt }], ['no expiry', { id: 'test-hold' }],
     ['one that has expired', { id: 'test-hold', expiresAt: '2026-11-01T00:00:00.000Z' }],
     ['a date object', { id: 'test-hold', expiresAt: new Date(expiresAt) }], ['a time in another form', { id: 'test-hold', expiresAt: '2026-12-01' }]
@@ -408,6 +440,113 @@ describe('a reservation from a step of the host', () => {
     // Neither an event nor the key says that the request was allowed.
     expect(events).toEqual([]);
     expect((await findApiKeyById(config, keyId))?.lastUsedAt ?? null).toBeNull();
+  });
+
+  it('is read once', async () => {
+    const reads: string[] = [];
+    const ask = await answered({
+      code: 'admitted',
+      reservation: { get id() { reads.push('id'); return 'test-hold'; }, get expiresAt() { reads.push('expiresAt'); return expiresAt; } }
+    });
+    expect(reservationOf(await ask())).toEqual({ id: 'test-hold', expiresAt });
+    expect(reads.sort()).toEqual(['expiresAt', 'id']);
+  });
+
+  /** Checks an owned key whose owner takes `milliseconds` to read again after the step; the hold ends after one second. */
+  async function checkWithSlowOwner(milliseconds: number, cache: boolean, keyExpiresAt?: Date, changeMeanwhile?: Parameters<typeof updateApiKey>[3], prepare?: (config: { database: object }) => void) {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    const { config, root, issue, events } = await serve(
+      () => ({ code: 'admitted', reservation: { id: 'test-hold', expiresAt: new Date(Date.now() + 1_000).toISOString() } }), cache
+    );
+    const { keyId, secret } = await issue();
+    if (keyExpiresAt) await updateApiKey(config, OPERATOR, keyId, { expiresAt: keyExpiresAt }, { now });
+    events.length = 0;
+    const find = config.database.findOne.bind(config.database);
+    let owners = 0;
+    vi.spyOn(config.database, 'findOne').mockImplementation(async (query) => {
+      const row = await find(query);
+      if (query.model === 'users' && (owners += 1) === 2) {
+        if (changeMeanwhile) await updateApiKey(config, OPERATOR, keyId, changeMeanwhile, { now });
+        vi.advanceTimersByTime(milliseconds);
+      }
+      return row as never;
+    });
+    prepare?.(config);
+    const answer = await verifyApiKey(config, root, secret, { now: () => new Date() }).catch((error: unknown) => error);
+    return { answer, owners, events, lastUsedAt: (await findApiKeyById(config, keyId))?.lastUsedAt ?? null };
+  }
+
+  it.each([false, true])('that expires while the owner is read again fails the check, and the key is not marked as used (cache %s)', async (cache) => {
+    expect(await checkWithSlowOwner(1_000, cache)).toMatchObject({ answer: SERVICE_ERROR, owners: 2, events: [], lastUsedAt: null });
+  });
+
+  it.each([false, true])('that had expired is not returned when the clock is set back before the answer (cache %s)', async (cache) => {
+    const back = (config: { database: object }) => {
+      // The next call for the key after the owner was read again.
+      const database = config.database as Record<'update' | 'findOne', (query: { model: string }) => Promise<unknown>>;
+      for (const method of ['update', 'findOne'] as const) {
+        const run = database[method].bind(database);
+        vi.spyOn(database, method).mockImplementation(async (query) => {
+          if (query.model === 'api_keys' && Date.now() > NOW.getTime()) vi.setSystemTime(NOW);
+          return run(query);
+        });
+      }
+    };
+    expect(await checkWithSlowOwner(1_000, cache, undefined, undefined, back)).toMatchObject({ answer: SERVICE_ERROR, events: [], lastUsedAt: null });
+  });
+
+  it.each([false, true])('that is still held after that is returned, and the key is marked as used (cache %s)', async (cache) => {
+    expect(await checkWithSlowOwner(999, cache)).toMatchObject({
+      answer: { code: 'allowed', reservation: { id: 'test-hold' } }, owners: 2, lastUsedAt: new Date(NOW.getTime() + 999)
+    });
+  });
+
+  it.each([false, true])('that expires together with the key leaves the answer expired (cache %s)', async (cache) => {
+    const expiry = new Date(NOW.getTime() + 1_000);
+    const expired = { answer: { code: 'expired' }, lastUsedAt: null };
+    expect(await checkWithSlowOwner(1_000, cache, expiry)).toMatchObject(expired);
+    // Also when that expiry was stored after the key was read.
+    expect(await checkWithSlowOwner(1_000, cache, undefined, { expiresAt: expiry })).toMatchObject(expired);
+  });
+
+  it.each([false, true])('costs no database call: a check that passes makes the same ones with and without it (cache %s)', async (cache) => {
+    const callsOf = async (result: ApiKeyAdmissionResult) => {
+      const { issue, config, root } = await serve(() => result, cache);
+      const { secret } = await issue();
+      const calls: string[] = [];
+      const database = new Proxy(config.database, {
+        get(target, property) {
+          const value: unknown = Reflect.get(target, property);
+          if (typeof value !== 'function') return value;
+          return (query: { model?: string }) => { calls.push(`${String(property)} ${query?.model}`); return value.call(target, query); };
+        }
+      });
+      const ask = () => verifyApiKey({ ...config, database }, root, secret, { now });
+      expect([(await ask()).code, (await ask()).code]).toEqual(['allowed', 'allowed']);
+      return calls;
+    };
+    const full = ['findOne api_keys', 'findOne api_keys', 'findOne users', 'findOne users', 'update api_keys'];
+    const expected = [...full, ...(cache ? ['findOne api_keys', 'findOne users'] : full)];
+    expect(await callsOf({ code: 'admitted' })).toEqual(expected);
+    expect(await callsOf({ code: 'admitted', reservation: { id: 'test-hold', expiresAt } })).toEqual(expected);
+  });
+
+  it('is returned also when the ORM model has no column for the tenant', async () => {
+    const { issue, config, root } = await serve(() => ({ code: 'admitted', reservation: { id: 'test-hold', expiresAt } }));
+    const { secret } = await issue();
+    const database = new Proxy(config.database, {
+      get(target, property) {
+        if (property !== 'findOne' && property !== 'update') return Reflect.get(target, property);
+        return async (query: { where: Array<{ field: string }> }) => {
+          if (query.where.some(({ field }) => field === 'externalIdentity')) throw new Error('Unknown field');
+          const row = await target[property]<Record<string, unknown>>(query as never);
+          if (row) delete row.externalIdentity;
+          return row;
+        };
+      }
+    });
+    const answer = await verifyApiKey({ ...config, database: database as typeof config.database }, root, secret, { now });
+    expect(answer).toMatchObject({ code: 'allowed', key: { externalIdentity: null }, reservation: { id: 'test-hold', expiresAt } });
   });
 });
 

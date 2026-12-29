@@ -17,7 +17,7 @@ function scriptOptions(code: string): ExecuteTestScriptOptions {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("streams a shared graph into the worker and returns assertions without replaying edits", async () => {
+it("streams a shared graph into the worker and returns assertions and edits", async () => {
   const options = scriptOptions(`
     await test("response", () => {
       expect(res.status).to.equal(201);
@@ -25,7 +25,7 @@ it("streams a shared graph into the worker and returns assertions without replay
       expect(res.headers === req.headers).to.equal(true);
       expect(res.json().count).to.equal(3);
       expect(env.get("sample")).to.equal("before");
-      expect(typeof cookies).to.equal("undefined");
+      expect(typeof cookies).to.equal("object");
       env.set("sample", "edited");
       req.headers["x-sample"] = "edited";
       res.body.count = 4;
@@ -35,9 +35,9 @@ it("streams a shared graph into the worker and returns assertions without replay
 
   await expect(executeCollectionTestScript(options)).resolves.toEqual({});
   expect(options.assertionResults).toEqual(Array(6).fill({ name: "response", passed: true }));
-  expect(options.env.sample).toBe("before");
-  expect(options.req.headers["x-sample"]).toBe("original");
-  expect(options.res.body).toEqual({ count: 3 });
+  expect(options.env.sample).toBe("edited");
+  expect(options.req.headers["x-sample"]).toBe("edited");
+  expect(options.res.body).toEqual({ count: 4 });
 });
 
 it("rejects over-budget input and can run the next script", async () => {

@@ -16,6 +16,7 @@
     "clifn": "public",
     "datafn": "public",
     "devfn": "public",
+    "docs": "public",
     "extfn": "public",
     "filefn": "public",
     "hostfn": "public",
