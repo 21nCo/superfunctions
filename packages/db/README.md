@@ -599,6 +599,7 @@ try {
     const { rows, rowCount } = await pg.query<{ id: string }>(
       'UPDATE orders SET ready = $2 WHERE id = ANY($1::text[]) AND ready <> $2 RETURNING id',
       [['first', 'second'], true],
+      { tables: ['orders'] },
     );
     if (rowCount) await producer.enqueue('ship', { orders: rows }, { tx: pg.drizzle });
   }, {
@@ -614,7 +615,7 @@ try {
 }
 ```
 
-`query<R>(text, params)` sends one statement and its values directly to
+`query<R>(text, params, options)` sends one statement and its values directly to
 node-postgres. It preserves numbered placeholders, arrays, dates, JSON
 objects, booleans and nulls, and returns `{ rows: R[], rowCount: number | null }`.
 Like `rawSql`, native access bypasses schema codecs and row-level namespaces.
@@ -622,6 +623,16 @@ Apply your own predicates. Leave transaction boundaries to the adapter and
 await every operation, including enqueue, before returning. The accessor and
 handle reject unsupported or expired use with `PostgresTransactionUnavailableError`.
 Even a saved Drizzle query loses access when the callback settles.
+
+With a Drizzle cache configured, each raw query must declare every table it
+may change in `{ tables: [...] }`, including writes made by triggers or
+functions. Use Drizzle's cache names, such as `orders` for a default-schema
+table or `sales.orders` for a table declared with `pgSchema('sales')`. Pass
+`{ tables: [] }` for statements that make no writes. The adapter rejects
+omitted declarations before sending SQL because the cache hook needs a
+table or tag to identify its entries. The table list clears entries
+configured for automatic invalidation. Clear entries that opt out through
+your cache directly. Without a configured cache, the options are optional.
 
 `commitDeadlineMs` is absolute Unix time in milliseconds. It bounds the wait
 for COMMIT. Pool acquisition, callback work and individual statements need

@@ -6,7 +6,16 @@ import { CommitOutcomeUnknownError, runPooledTransaction, type PostgresClient } 
 
 export interface BoundPostgres {
   readonly drizzle: NodePgTransaction<any, any>;
-  query<R = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<{
+  /**
+   * On a cached connection, declare every table the statement may change using
+   * Drizzle cache names (schema-qualified for tables declared with a schema).
+   * Pass an empty list for statements without writes.
+   */
+  query<R = Record<string, unknown>>(
+    sql: string,
+    params?: readonly unknown[],
+    options?: { tables: readonly string[] },
+  ): Promise<{
     rows: R[];
     rowCount: number | null;
   }>;
@@ -114,8 +123,15 @@ export async function withNodePgTransaction<R>(
           assertActive();
           return drizzle;
         },
-        async query<T>(sql: string, params?: readonly unknown[]) {
+        async query<T>(sql: string, params?: readonly unknown[], options?: { tables: readonly string[] }) {
           assertActive();
+          if (cache) {
+            const tables = options?.tables;
+            if (!Array.isArray(tables) || tables.some((table) => typeof table !== 'string' || !table.trim())) {
+              throw new TransactionError('Declare the tables affected by raw SQL when Drizzle caching is enabled');
+            }
+            if (tables.length) invalidations.push({ tables: [...tables] });
+          }
           const { rows, rowCount } = await scoped.query(sql, params);
           return { rows: rows as T[], rowCount };
         },

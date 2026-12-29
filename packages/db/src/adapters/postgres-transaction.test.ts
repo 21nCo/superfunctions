@@ -99,7 +99,7 @@ it('runs a Pool transaction from a bundle without installed dependencies', async
   }
 }, 15_000);
 
-function fixture(onStatement?: (text: string) => void) {
+function fixture(onStatement?: (text: string) => void, cache?: { onMutate: (entry: { tables: string[] }) => void }) {
   const statements: string[] = [];
   const pending: unknown[] = [];
   const committed: unknown[] = [];
@@ -128,6 +128,8 @@ function fixture(onStatement?: (text: string) => void) {
     totalCount: 1,
   };
   const db = drizzle(pool as unknown as Pool);
+  // The pinned Drizzle 0.35 driver predates the cache option. Supply the session hook from 0.45.
+  if (cache) Reflect.get(db, 'session').options.cache = cache;
   const adapter = drizzleAdapter({ dialect: 'postgres', db });
   return { adapter, client, pool, commit, statements, pending, committed, release };
 }
@@ -153,6 +155,36 @@ it('shares one checkout across native SQL, Drizzle and rawSql, passing through p
   expect(statements).toEqual([begin, update, 'SELECT $1', 'SELECT 2', 'SET LOCAL statement_timeout = 500', insert, 'COMMIT']);
   expect(pool.connect).toHaveBeenCalledTimes(1);
   expect(release.mock.calls).toEqual([[false]]);
+});
+
+it.each(['commit', 'rollback', 'unknown'] as const)('clears a raw write from the cache after %s', async (outcome) => {
+  const cached = new Map([['records', 'old']]);
+  const cache = { onMutate: vi.fn(({ tables }: { tables: string[] }) => {
+    for (const table of tables) cached.delete(table);
+  }) };
+  const { adapter, commit, committed } = fixture(undefined, cache);
+  const failure = new Error('transaction interrupted');
+  if (outcome === 'unknown') commit.mockRejectedValueOnce(failure);
+  const result = adapter.transaction(async (tx) => {
+    const pg = postgresTransaction(tx);
+    await pg.query('SELECT 1', undefined, { tables: [] });
+    await pg.query(insert, ['first'], { tables: ['records'] });
+    expect(cached.get('records')).toBe('old');
+    if (outcome === 'rollback') throw failure;
+  });
+  if (outcome === 'commit') await result;
+  else if (outcome === 'rollback') await expect(result).rejects.toBe(failure);
+  else await expect(result).rejects.toBeInstanceOf(CommitOutcomeUnknownError);
+  expect(committed).toEqual(outcome === 'commit' ? ['first'] : []);
+  expect(cached.get('records')).toBe(outcome === 'rollback' ? 'old' : undefined);
+  expect(cache.onMutate.mock.calls).toEqual(outcome === 'rollback' ? [] : [[{ tables: ['records'] }]]);
+});
+
+it('refuses to send raw SQL without declared tables when a cache is configured', async () => {
+  const { adapter, statements } = fixture(undefined, { onMutate: vi.fn() });
+  await expect(adapter.transaction(async (tx) => postgresTransaction(tx).query(insert, ['first'])))
+    .rejects.toThrow('Declare the tables affected by raw SQL');
+  expect(statements).toEqual(['BEGIN', 'ROLLBACK']);
 });
 
 it('revokes access before COMMIT and guards even captured Drizzle queries on a reused client', async () => {
