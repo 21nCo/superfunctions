@@ -2,6 +2,7 @@
 
 ## 0.0.33
 
+- Style the scroll area's custom scrollbar, thumb and corner with UIfn tokens, with system colours in forced colors. The native bar is hidden only while a styled custom bar with its thumb replaces it; content that overflows both ways with one custom bar keeps the native one.
 - The component catalog lists `closeOnSelect` as an input of Menu, ContextMenu and Menubar.
 - `@uifn/components/styles/base.css` and one file per component, such as `@uifn/components/styles/button.css`, carry only the rules those components need. `styles.css` stays the complete stylesheet.
 - Badge has `warning` and `info` tones.

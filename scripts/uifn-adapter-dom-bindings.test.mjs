@@ -37,7 +37,7 @@ const EXPECTED = {
   PinInput: ["rovingFocusDomBinding"],
   Popover: ["overlayDomBinding"],
   RadioGroup: ["rovingFocusDomBinding"],
-  ScrollArea: ["rangeGestureDomBinding"],
+  ScrollArea: ["rangeGestureDomBinding", "scrollViewportDomBinding"],
   SegmentGroup: ["rovingFocusDomBinding"],
   Select: ["popupDomBinding"],
   SignaturePad: ["rangeGestureDomBinding"],

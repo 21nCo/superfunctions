@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.0.48
+## 0.0.49
 
-- Update UIfn dependencies for the selection item ID and typeahead fixes.
+- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb to scroll. Styled replacement bars also scroll when you press the track or wheel over them.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
 - A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
@@ -12,6 +13,10 @@
 - `Switch.Root` accepts `readOnly`: the switch shows its value and ignores changes by the user.
 - Parts without a modal no longer bundle the modal manager.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.48
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 
 ## 0.0.47
 

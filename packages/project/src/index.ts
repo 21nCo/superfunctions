@@ -7,6 +7,10 @@
 export { ensureConfigPath, loadConfig } from './config/load.js';
 export { findConfig, type FoundConfigs } from './config/find.js';
 export {
+  validateLintConfig,
+  type LintAdoption, type LintConfig, type LintConfigError, type LintDecline, type LintException, type LintSeverity,
+} from './config/lint-config.js';
+export {
   loadConfigModule,
   type LoadConfigModuleOptions,
   type LoadedConfigModule,

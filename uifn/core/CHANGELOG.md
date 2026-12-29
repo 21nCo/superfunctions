@@ -1,11 +1,8 @@
 # Changelog
 
-## 0.0.49
+## 0.0.50
 
-- Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
-- Honor the environment locale for selection typeahead and filtering when the component has no locale.
-- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press.
-- Space with Control, Alt or Meta leaves the selection and typed prefix intact in Select and Listbox. Ctrl+Space alone toggles the focused option in a multi-select Listbox.
+- Anchor horizontal scrollbar thumbs to the resolved viewport direction.
 - Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
 - `@uifn/core/parts` exports `createUIFnStylingHooks` and `toUIFnStylingName`, which give these names.
 - The `primitives/menu`, `primitives/context-menu` and `primitives/menubar` entries export `createMenuItemSelectHandlers` and the `MenuItemSelectEvent` type, for adapters that give each item its own select handler. Such a handler runs before the root's `onItemSelect` and shares its event.
@@ -14,6 +11,13 @@
 - Tab enters a RadioGroup and a SegmentGroup at the checked choice also when the app set it. It used to land on the choice from before.
 - The `errors`, `controller`, `environment`, `parts` and `primitives/overlay` ES module entries share their code with the primitive entries, so an app that uses an adapter no longer bundles a second copy.
 - Primitive entries share the helper behind the static contracts and carry only their own contract. The Toast entry, for example, no longer includes Meter and Progress.
+
+## 0.0.49
+
+- Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
+- Honor the environment locale for selection typeahead and filtering when the component has no locale.
+- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press.
+- Space with Control, Alt or Meta leaves the selection and typed prefix intact in Select and Listbox. Ctrl+Space alone toggles the focused option in a multi-select Listbox.
 
 ## 0.0.48
 

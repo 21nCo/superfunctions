@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New `@clifn/core/mcp` entry point: `commandsFromMcpRegistry` adds one Commander command per tool of an MCP registry. Each top-level input property becomes an option (strings, numbers, booleans, enums, repeatable arrays, JSON for anything else), `--input <json|@file|->` takes the whole argument object, and the action calls the tool through a host-supplied `call` and prints its result through `runAction`. An `isError` result fails the run with `CLIFN_MCP_TOOL_ERROR`. Tools are read structurally, so the package gains no dependency.
+
 ## 0.14.0
 
 - Credential writes check the credentials directory without following a link (CLI-31). A symbolic link at the directory itself, dangling or not, is rejected with `CLIFN_CREDENTIAL_DIRECTORY_SYMLINK` and nothing is written through it; a file there is reported as `ENOTDIR`. A real directory that already exists is used as it is and its mode is no longer changed to `0700` on POSIX: its permissions are the caller's to manage. On POSIX, a directory the store creates still gets mode `0700`, and cooperating writers creating it at the same time are tolerated.

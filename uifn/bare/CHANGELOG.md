@@ -1,10 +1,14 @@
 # Changelog
 
+## 0.0.50
+
+- Keep the UIfn front door, Core and Registry aligned for the scroll-area scrollbars.
+- Every part's props include `data-scope` and `data-part`, so an app can style headless parts from any CSS.
+- Keep the UIfn front door, Core and Registry aligned for this release.
+
 ## 0.0.49
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.
-- Every part's props include `data-scope` and `data-part`, so an app can style headless parts from any CSS.
-- Keep the UIfn front door, Core and Registry aligned for this release.
 
 ## 0.0.48
 

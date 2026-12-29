@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/QRCode",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"qr-code","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"d76a2209dd815f04da9c78100e5ff811c8c474a25d3a207ea8eae8b86b4f4dcb","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"qr-code","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"3b9e658f88a17323fd5081670ebc49237e0c514a0de2953e76fad48f9728f585","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

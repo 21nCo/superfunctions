@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.0.50
+## 0.0.51
 
-- Update UIfn dependencies for the selection item ID and typeahead fixes.
+- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb to scroll. Styled replacement bars also scroll when you press the track or wheel over them. `@uifn/svelte/dom-bindings` exports the new `scrollViewportDomBinding`.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
 - Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it. Generated ARIA references to such a popup are kept while its container is not attached yet.
 - A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
@@ -20,6 +21,10 @@
 - Button, Input, Textarea, Badge, Label and the other static parts no longer bundle the focus and pop-up code.
 - Parts without a modal no longer bundle the modal manager.
 - Update exact UIfn dependency pins for this release.
+
+## 0.0.50
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
 
 ## 0.0.49
 
