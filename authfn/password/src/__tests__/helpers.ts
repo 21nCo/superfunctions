@@ -175,7 +175,7 @@ export async function createAccount(
     signInWithCode: () => post('/otp/verify', { purpose: 'sign-in', email, code: signInCode, sessionMode: 'bearer' }),
     complete: (challengeId: string, code = 0) => post('/2fa/challenge', { challengeId, code: recoveryCodes[code] }),
     /** Whether a request with this token, by default the one from the sign-up, counts as signed in. */
-    isSignedIn: async (sessionToken = token) => await authenticateSessionToken({ database, namespace: 'authfn' }, sessionToken) !== null,
+    isSignedIn: async (sessionToken = token) => await authenticateSessionToken({ database, namespace: 'authfn', plugins: [] }, sessionToken) !== null,
     change: () => post('/password/change', { currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD }, token),
     reset: async (newPassword = NEW_PASSWORD) => {
       await post('/password/reset/start', { email });
