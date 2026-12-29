@@ -33,9 +33,10 @@ it('passes the lint-only config through unchanged', () => {
 });
 
 it.each([
-  ['json', '{"lint":{"adopt":["webhooks"]}}'],
-  ['mjs', 'export default { lint: { adopt: ["webhooks"] }, stores: undefined };'],
-])('reports the adapter requirement for lint-only %s configs in schema and store commands', async (extension, source) => {
+  ['plain JSON', 'json', '{"lint":{"adopt":["webhooks"]}}'],
+  ['JSON with editor metadata', 'json', '{"$schema":"./superfunctions.schema.json","lint":{"adopt":["webhooks"]}}'],
+  ['MJS with an unset option', 'mjs', 'export default { lint: { adopt: ["webhooks"] }, stores: undefined };'],
+])('reports the adapter requirement for lint-only %s configs in schema and store commands', async (_name, extension, source) => {
   const directory = await mkdtemp(join(tmpdir(), 'sfs-lint-config-'));
   const config = join(directory, `superfunctions.config.${extension}`);
   const output = join(directory, 'output');
