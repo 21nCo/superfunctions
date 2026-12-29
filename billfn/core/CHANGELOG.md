@@ -38,7 +38,7 @@
   their indexes, and the nullable `billingAccounts.checkoutReservation` and
   `checkoutSessions.expiresAt` columns. Update your ORM mappings, even if you
   use only the legacy quota provider. Existing rows need no backfill.
-- `checkout.singleOpenCheckout` reserves one checkout per billing account.
+- `checkout.singleOpenCheckout` reserves one checkout per billing account, Apple excepted.
   While the reservation holds, a second request returns
   `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its link once available.
 - A plan limit can refill on the first of each calendar month (UTC): list it in

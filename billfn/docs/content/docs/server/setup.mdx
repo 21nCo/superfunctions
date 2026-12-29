@@ -155,10 +155,12 @@ can supply a billing address directly with `billfn.createCheckout()`.
 ### One open checkout per account
 
 Set `checkout.singleOpenCheckout: { ttlMs: 15 * 60_000 }` to reserve one checkout
-per billing account, across providers, plans and prices. Dodo accepts whole
-minutes from 15 to 1440 and starts counting when it creates the session. Use a
-short duration so a customer who changes their mind can try another price
-soon. They can follow the existing link or wait for it to expire.
+per billing account, across plans and prices. The setting does not cover Apple:
+an Apple checkout or purchase neither takes nor ends a reservation and is never
+refused because of one. Dodo accepts whole minutes from 15 to 1440 and starts
+counting when it creates the session. Use a short duration so a customer who
+changes their mind can try another price soon. They can follow the existing link
+or wait for it to expire.
 
 While the reservation holds, a second request returns HTTP 409 with
 `BILLFN_CHECKOUT_NOT_AVAILABLE` and `details.reason: "checkout_open"`.

@@ -1017,7 +1017,7 @@ export interface BillFnConfig {
    */
   region?: BillFnRegionConfig;
   checkout?: {
-    /** Allow one open checkout per billing account across all prices for this duration, in milliseconds. */
+    /** Allow one open checkout per billing account across all prices for this duration, in milliseconds. Apple is not covered. */
     singleOpenCheckout?: { ttlMs: number };
     /** Exact origins permitted for HTTP checkout return URLs, including the port when nondefault. */
     allowedReturnOrigins?: string[];
