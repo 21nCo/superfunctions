@@ -245,8 +245,11 @@ export interface ApiKeyAdmission {
    * Ends a reservation that the step made for the payer of `key`, for `commitApiKeyUsage` and `cancelApiKeyUsage`.
    * Asked only about a reservation of AuthFn's quota step, with BillFn's ID.
    * The step that `createApiKeyQuotaAdmission` makes has it; copy it to a step of your own that calls that one.
+   * At `deadline`, a time of `performance.now()`, the caller is told that it failed: BillFn must not be asked from then on.
    */
-  settle?: (action: 'commit' | 'cancel', key: VerifiedApiKey, reservationId: string) => Promise<ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>;
+  settle?: (
+    action: 'commit' | 'cancel', key: VerifiedApiKey, reservationId: string, deadline: number
+  ) => Promise<ApiKeyUsageCommitCode | ApiKeyUsageCancelCode>;
   /**
    * Reads the quota of `key` without reserving anything, for `getApiKeyQuota`: the resource and what BillFn's
    * `getUsageQuota` answered for it, which AuthFn checks afterwards; null for a key without a quota.
@@ -1134,9 +1137,7 @@ export async function verifyApiKey(
   options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string; operationKey?: string }
 ): Promise<ApiKeyVerification> {
   const operationKey: unknown = options?.operationKey;
-  if (operationKey !== undefined && !(typeof operationKey === 'string' && OPERATION_KEY.test(operationKey))) {
-    throw new AuthFnValidationError('An operation key must be 1 to 256 visible ASCII characters without spaces', { field: 'operationKey' });
-  }
+  assertOperationKey(operationKey);
   const checked: ApiKeyCheck = typeof secret === 'string'
     ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options, operationKey)
     : { code: 'invalid' };
@@ -1162,6 +1163,13 @@ export async function verifyApiKey(
 }
 
 const OPERATION_KEY = /^[\x21-\x7e]{1,256}$/;
+
+/** @internal */
+export function assertOperationKey(value: unknown): asserts value is string | undefined {
+  if (value !== undefined && !(typeof value === 'string' && OPERATION_KEY.test(value))) {
+    throw new AuthFnValidationError('An operation key must be 1 to 256 visible ASCII characters without spaces', { field: 'operationKey' });
+  }
+}
 
 /** Counts the reserved usage of an `allowed` answer, once however often it is asked, after the work has succeeded. */
 export async function commitApiKeyUsage(...input: SettleInput): Promise<{ code: ApiKeyUsageCommitCode }> {
@@ -1201,8 +1209,9 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
   if (typeof settle !== 'function') {
     throw new AuthFnConfigError('Settling API key usage needs an apiKeyAdmission with settle', { option: 'apiKeyAdmission' });
   }
+  const deadline = performance.now() + AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS;
   return askInTime(async () => {
-    const answer = await settle.call(apiKeyAdmission, action, describeVerifiedKey(record), held);
+    const answer = await settle.call(apiKeyAdmission, action, describeVerifiedKey(record), held, deadline);
     const code = codes.find((known) => known === answer);
     if (!code) throw new TypeError('Unknown settlement');
     return code;

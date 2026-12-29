@@ -53,7 +53,7 @@
     "@superfunctions/metrics": "0.1.1",
     "@superfunctions/middleware": "0.3.2",
     "@superfunctions/queue": "0.2.0",
-    "@superfunctions/webhooks": "0.1.1",
+    "@superfunctions/webhooks": "0.1.2",
     "@superfunctions/db": "0.3.4",
     "zod": "^3.22.4"
   },
