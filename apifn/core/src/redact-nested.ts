@@ -5,7 +5,7 @@
  * inner address counts as sign-in data too. Linear in the text.
  */
 import { Registry, redactTextIn, redactUrl, type Capture, type Context } from "./redact.js";
-import { REDACTED, isTextKeyword } from "./redact-keys.js";
+import { REDACTED, isParamName, isTextKeyword } from "./redact-keys.js";
 import { emptyElementAttributes, urlTokens } from "./redact-scan.js";
 import { memberName, safe, setMember } from "./redact-syntax.js";
 import { MARKERS, View, WITHHELD, applyEdits, applySpans, mergeSpans, outsideTagLabels, partsOf } from "./redact-text.js";
@@ -102,9 +102,9 @@ export function xmlEvidence(texts: readonly string[], names: ReadonlySet<string>
   if (!texts.some((text) => text.includes("<"))) return undefined;
   const [keys, registry] = [new Set<string>(), new Registry(names)];
   const { capture } = registry.collecting();
-  let unfinished = false;
+  const unfinished = new Set<string>();
   for (const text of texts) for (const [start, end, name] of xmlRanges(text, names)) {
-    if (name === undefined) unfinished = true;
+    if (name === undefined) unfinished.add(text);
     else {
       const value = text.slice(start, end);
       keys.add(`${name}\0${value}`);
@@ -116,8 +116,10 @@ export function xmlEvidence(texts: readonly string[], names: ReadonlySet<string>
 
 export function maskRendered(text: string, signs: number, names: ReadonlySet<string>, reading: Reading = "text", xml?: ReturnType<typeof xmlEvidence>, withholdUnfinished = true): string {
   const out = maskNested(text, signs, reading);
-  if (xml?.registry.incomplete || (xml?.unfinished && withholdUnfinished)) return WITHHELD;
+  if (xml?.registry.incomplete || (xml?.unfinished.size && withholdUnfinished)) return WITHHELD;
   const ranges = xmlRanges(out, names, (name, start, end) => xml?.keys.has(`${name}\0${out.slice(start, end)}`) ?? false);
+  // If rendering produced an ambiguous cut, emit the same marker that a second pass would.
+  if (ranges.some(([, , name]) => name === undefined)) return WITHHELD;
   const masked = applyEdits(out, ranges.filter(([start, end]) => !MARKERS.includes(out.slice(start, end)))
     .map(([start, end]) => [start, end, REDACTED]));
   const echoes = xml?.registry.spans(masked);
@@ -131,15 +133,17 @@ export function redactJsonLeaf(text: string, ctx: Context): string {
   return unfinished ? WITHHELD : out;
 }
 
-function maskJsonKeys(holder: Record<string, unknown>, xml?: Registry): void {
+function maskJsonKeys(holder: Record<string, unknown>, names: ReadonlySet<string>, xml?: Registry): void {
   const keys = Object.keys(holder);
   if ((!xml || xml.empty) && !keys.some((key) => /[@%]|\[REDACTED\]$/.test(key))) return;
   const [reserved, used] = [new Set(keys), { names: new Set<string>(), n: 1 }];
   const entries = keys.map((key) => {
     const normalizedAuthority = /^[\0- ]*(?:https?|wss?|ftp):[\\/]?[^\\/?#]*@/i.test(key);
     const masked = normalizedAuthority ? redactUrl(key) : maskNested(key, 0);
-    const scrub = (text: string) => xml?.scrub(text) ?? text;
-    return [memberName(key, (text) => scrub(text === key ? masked : text), reserved, used), holder[key]] as const;
+    const scrubbed = xml?.scrub(masked) ?? masked;
+    // A renamed metadata key must not become a credential name on the next pass, even with a collision suffix.
+    const stable = scrubbed !== masked && (isParamName(scrubbed, names, true) || isParamName(`${scrubbed} (2)`, names, true)) ? REDACTED : scrubbed;
+    return [memberName(key, (text) => text === key ? stable : text, reserved, used), holder[key]] as const;
   });
   if (used.names.size === 0) return;
   for (const key of keys) delete holder[key];
@@ -166,10 +170,10 @@ export function maskNestedValue(value: unknown, texts: string[], names: Readonly
   const root = [value];
   const objects: Array<Record<string, unknown>> = [];
   const leaves = [...leavesOf(root, objects)];
-  const lost = texts.reduce((n, text) => n + signsIn(text), 0) > leaves.reduce((n, [text]) => n + signsIn(text), 0);
   const xml = xmlEvidence(texts, names);
+  const lost = texts.reduce((n, text) => xml?.unfinished.has(text) ? n : n + signsIn(text), 0) > leaves.reduce((n, [text]) => n + signsIn(text), 0);
   for (const [text, replace] of leaves) replace(maskRendered(text, lost ? Infinity : 0, names, "text", xml, false));
-  for (const holder of objects) maskJsonKeys(holder, xml?.registry);
+  for (const holder of objects) maskJsonKeys(holder, names, xml?.registry);
   return root[0];
 }
 

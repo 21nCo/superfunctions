@@ -77,6 +77,14 @@ describe("empty XML elements", () => {
     expect(() => createCredentialRegistry().collectResponse({ body })).toThrow(/could not be read completely/);
   });
 
+  it.each(['"', "'", ""])("withholds an unfinished attribute with quote %j and a trailing marker", (quote) => {
+    const value = fake("unfinished");
+    const body = xml("password", `a=${quote}${value}${quote ? ">" : ""}${REDACTED}`, "");
+    expect(redactText(body)).toBe(WITHHELD);
+    expect(redactText(WITHHELD)).toBe(WITHHELD);
+    expect(() => createCredentialRegistry().collectResponse({ body })).toThrow(/could not be read completely/);
+  });
+
   it("masks an unfinished tag even after an earlier marker", () => {
     const unfinished = xml("password", `a="${fake("unfinished")}`, "");
     const input = `other ${REDACTED} then ${unfinished}`;
@@ -149,6 +157,18 @@ describe("empty XML elements", () => {
     const out = redactText(input);
     expect(out).not.toContain(value);
     expect(redactText(out)).toBe(out);
+  });
+
+  it.each(["quoted XML", "prose"])("masks an empty credential element in %s", (carrier) => {
+    const wrap = (text: string) => carrier === "quoted XML" ? xml("item", `example='${text}'`) : `<user's example ${text} in today's log>`;
+    const value = fake("quoted");
+    const input = wrap(xml("password", `a="${value}"`));
+    const expected = wrap(xml("password", `a="${REDACTED}"`));
+    expect(redactText(input)).toBe(expected);
+    expect(redactText(expected)).toBe(expected);
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ body: input });
+    expect(registry.scrub(`echo ${value}`)).toBe(`echo ${REDACTED}`);
   });
 
   it.each([["<!--", "-->"], ["<![CDATA[", "]]>"]])("masks text in %s that has the shape of a tag label", (open, close) => {
@@ -267,6 +287,24 @@ it("masks JSON keys that repeat an XML attribute and keeps colliding members", (
   expect(redactJsonValue(expected)).toEqual(expected);
   expect(JSON.parse(redactBody(JSON.stringify(expected))!)).toEqual(expected);
   expect(redactJsonValue({ password: other, [other]: 3 })).toEqual({ password: REDACTED, [other]: 3 });
+});
+
+it("keeps a metadata value stable when XML evidence masks its key", () => {
+  const endpoint = "https://service.example.test/";
+  const input = { data: xml("password", 'a="endpoint"'), token_endpoint: endpoint };
+  const expected = { data: xml("password", `a="${REDACTED}"`), [REDACTED]: endpoint };
+  expect(redactJsonValue(input)).toEqual(expected);
+  expect(redactJsonValue(expected)).toEqual(expected);
+  expect(JSON.parse(redactBody(JSON.stringify(input))!)).toEqual(expected);
+  expect(JSON.parse(redactBody(JSON.stringify(expected))!)).toEqual(expected);
+});
+
+it("keeps a sibling address beside a withheld XML leaf", () => {
+  const data = xml("password", `a="${outer}${fake("user")}:test/pass@${host}`, "");
+  const input = { data, next: `${outer}${host}` };
+  const expected = { ...input, data: WITHHELD };
+  expect(redactJsonValue(input)).toEqual(expected);
+  expect(JSON.parse(redactBody(JSON.stringify(input))!)).toEqual(expected);
 });
 
 it("keeps an encoded email delimiter in an ordinary query", () => {
