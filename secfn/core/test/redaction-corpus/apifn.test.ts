@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { WITHHELD } from "../../../../apifn/core/src/redact.js";
 import { allCases } from "./cases/index.js";
 import { apifnFamilyPart2Cases } from "./cases/apifn-families-part2.js";
-import { ACCESS, apifnFamilyCases } from "./cases/apifn-families.js";
+import { ACCESS, apifnFamilyCases, workInputs } from "./cases/apifn-families.js";
 import { apifnReportCases, SPLIT_FAMILIES_SOURCE, SPLIT_LOGFN_SOURCE } from "./cases/apifn-report.js";
 import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
 import { apifnDriver, runSourceCheck } from "./drivers/apifn.js";
@@ -125,22 +125,24 @@ describe("ApiFn corpus cases", () => {
     expect(runSourceCheck({ file: "apifn/core/src/redact.ts", check: "no-reader-scrub", sourceOverride: "function redactPiece() { r.scrub(x); }\n" }).passed).toBe(false);
   });
 
-  it("has a case for every unique and differing split-reference report block (31 of 90) and every logfn-boundary block (14)", () => {
+  it("has a case for every unique and differing split-reference report block (32 of 90) and every logfn-boundary block (14)", async () => {
     const uniqueReportBlocks = [
       138, 184, 193, 281, 295, 438, 445, 452, 544, 552,
       631, 648, 660, 818, 828, 838, 848, 861, 873, 1017,
       1028, 1048, 1068, 1135, 1140, 1167,
     ];
-    const differingReportBlocks = [262, 357, 990, 1199, 1255];
+    const differingOutputBlocks = [262, 357, 990, 1199, 1255];
+    const differingReportBlocks = [...differingOutputBlocks, 1243];
     const equivalentReportBlocks = [
       27, 39, 53, 81, 90, 103, 113, 128, 146, 169, 205, 217, 223, 248, 257, 268, 274, 287, 302, 345,
       352, 368, 397, 404, 462, 497, 508, 521, 574, 607, 614, 618, 683, 697, 741, 747, 754, 763, 788, 794,
-      798, 885, 894, 910, 944, 950, 975, 981, 1079, 1084, 1090, 1097, 1194, 1202, 1207, 1214, 1225, 1239, 1243,
+      798, 885, 894, 910, 944, 950, 975, 981, 1079, 1084, 1090, 1097, 1194, 1202, 1207, 1214, 1225, 1239,
     ];
     const reportBlocks = [...uniqueReportBlocks, ...differingReportBlocks];
-    // 26 unique + 5 differing + 59 equivalent = all 90 test declarations in split-reference/api-60@18a274a25ab.
+    // 26 unique + 6 differing + 58 equivalent = all 90 test declarations in split-reference/api-60@18a274a25ab.
     expect(new Set([...reportBlocks, ...equivalentReportBlocks]).size).toBe(90);
     expect(reportBlocks.length + equivalentReportBlocks.length).toBe(90);
+    expect(equivalentReportBlocks).not.toContain(1243);
     const logfnBlocks = [34, 52, 63, 79, 91, 116, 127, 155, 168, 189, 199, 232, 244, 257];
     const reportCovered = new Set(
       apifnReportCases.filter((c) => c.origin.source === SPLIT_FAMILIES_SOURCE).map((c) => Number(c.id.split("/")[2]!.split("-")[0])),
@@ -150,33 +152,83 @@ describe("ApiFn corpus cases", () => {
     );
     expect(reportBlocks.filter((line) => !reportCovered.has(line))).toEqual([]);
     expect(logfnBlocks.filter((line) => !logfnCovered.has(line))).toEqual([]);
-    // Each of the 5 differing blocks records dev's expected output separately from its frozen split-reference expectation.
-    for (const line of differingReportBlocks) {
+    // Each of the 5 output-differing blocks records dev's expected output separately from its frozen split-reference expectation.
+    for (const line of differingOutputBlocks) {
       const entry = apifnReportCases.find((c) => c.origin.source === SPLIT_FAMILIES_SOURCE && c.id.startsWith(`apifn/report/${String(line).padStart(4, "0")}-`));
       expect(entry?.expect, String(line)).toMatchObject({ expected: true, frozenExpected: false });
       expect((entry?.context?.options as { frozenExpected?: unknown } | undefined)?.frozenExpected, String(line)).toBeDefined();
     }
+    // Block 1243 has its own frozen 4,000/1,000 < 10x benchmark contract, separate from SEC-31 block 964 (8,000/1,000 < 24x).
+    const c1243 = apifnReportCases.find((c) => c.id === "apifn/report/1243-nested-duplicates-pair-linear-frozen")!;
+    expect(c1243.expect).toEqual({ linear: true });
+    expect(workInputs.get(c1243.id)).toMatchObject({ sizes: [1_000, 4_000], maxRatio: 10, only: "request" });
+    // Block 138 replays both scrubs and records dev and frozen outcomes separately; block 357 also replays its collector check.
+    const c138 = apifnReportCases.find((c) => c.id === "apifn/report/0138-container-punctuated-leaf")!;
+    expect((await apifnDriver.run(c138, c138.input)).details).toEqual({ echoed: true, expected: true, frozenExpected: false });
+    const c357Col = apifnReportCases.find((c) => c.id === "apifn/report/0357-non-special-path-and-userinfo-capture-frozen")!;
+    expect((await apifnDriver.run(c357Col, c357Col.input)).details).toEqual({ complete: true, echoed: true });
   });
 
-  it("drives report collection and emission from one results list and checks shape at actual paths (blocks 818 and 828)", async () => {
+  it("drives report collection and emission from one results list, derives summary from input, and verifies getters after emission", async () => {
     const c818 = apifnReportCases.find((c) => c.id === "apifn/report/0818-unreadable-results-slot")!;
-    const input818 = (c818.input as { build: () => unknown }).build();
-    const run818 = await apifnDriver.run(c818, input818);
+    const run818 = await apifnDriver.run(c818, (c818.input as { build: () => unknown }).build());
     expect(run818.details?.reportShape).toBe(true);
     const out818 = (run818.value as Array<Record<string, unknown>>)[0]!;
     expect(out818.results).toHaveLength(3);
     expect((out818.reportMeta as Record<string, unknown>).collection).toBeUndefined();
     expect((out818.reportMeta as Record<string, unknown>).summary).toEqual({ total: 3 });
     // A 2-slot results list must fail the 3-slot reportShape assertion.
-    const twoSlots = await apifnDriver.run(c818, { results: [{ request: { url: "https://h.example.test/" } }, {}], reportMeta: { counts: { total: 3 } } });
+    const twoSlots = await apifnDriver.run(c818, { results: [{ request: { url: "https://h.example.test/" } }, {}], reportMeta: { summary: { total: 3 } } });
     expect(twoSlots.details?.reportShape).toBe(false);
+    // Summary is derived from input `reportMeta.summary` (non-count fields stripped under withholding, never copied from a counts shortcut).
+    const c848 = apifnReportCases.find((c) => c.id === "apifn/report/0848-caller-provenance-incomplete")!;
+    const run848 = await apifnDriver.run(c848, c848.input);
+    expect(run848.details?.reportShape).toBe(true);
+    expect(((run848.value as Array<{ reportMeta: { summary: unknown } }>)[0]!).reportMeta.summary).toEqual({ total: 1 });
+    const missingSummary = await apifnDriver.run(c848, { request: { url: "https://h.example.test/", headers: {} }, reportMeta: { collection: "c" } });
+    expect(missingSummary.details?.reportShape).toBe(false);
 
     const c828 = apifnReportCases.find((c) => c.id === "apifn/report/0828-unreadable-report-member")!;
-    const run828 = await apifnDriver.run(c828, (c828.input as { build: () => unknown }).build());
-    expect(run828.details?.reportShape).toBe(true);
+    expect((await apifnDriver.run(c828, (c828.input as { build: () => unknown }).build())).details?.reportShape).toBe(true);
+
+    // Block 660 replays both result slots and requires 2 emitted slots.
+    const c660 = apifnReportCases.find((c) => c.id === "apifn/report/0660-snapshot-budget-exhausted")!;
+    expect((await apifnDriver.run(c660, (c660.input as { build: () => unknown }).build())).details?.reportShape).toBe(true);
+    const oneSlot660 = await apifnDriver.run({ ...c660, context: { options: { report: true, reportShape: { resultsLength: 2 } } } }, { results: [{ request: { url: "https://h.example.test/", headers: {} } }] });
+    expect(oneSlot660.details?.reportShape).toBe(false);
+
+    // Block 552 snapshots diagnostic nodes once and verifies getter read count AFTER full report emission across all 6 positions.
+    const c552 = apifnReportCases.find((c) => c.id === "apifn/report/0552-getter-read-once")!;
+    const run552 = await apifnDriver.run(c552, (c552.input as { build: () => unknown }).build());
+    expect(run552.details).toEqual({ absent: true, echoed: true, verified: true });
+    let getterReads = 0;
+    const node: Record<string, unknown> = { name: ACCESS };
+    Object.defineProperty(node, "value", { enumerable: true, get: () => ((getterReads += 1), getterReads === 1 ? "test-first-val" : "test-second-val") });
+    const singleRead = await apifnDriver.run(
+      { ...c552, hidden: ["test-first-val"], context: { options: { report: true, verified: true, absent: ["test-first-val", "test-second-val"] } } },
+      { request: { url: "https://h.example.test/", headers: {} }, diagnostics: [node], verify: () => getterReads === 1 },
+    );
+    expect(getterReads).toBe(1);
+    expect(singleRead.details).toEqual({ absent: true, verified: true });
   });
 
-  it("exercises real LogFn lifecycle transitions for blocks 127, 232 and 257 and preserves collected values when widening", async () => {
+  it("exercises real LogFn lifecycle transitions and event assertions for blocks 63, 79, 91, 127, 199, 232 and 257", async () => {
+    const c63 = apifnReportCases.find((c) => c.id === "apifn/logfn-boundary/0063-failed-errored-diagnostics")!;
+    const run63 = await apifnDriver.run(c63, c63.input);
+    expect(run63.details?.lifecycleCheck).toBe(true);
+    const wrong63 = await apifnDriver.run({ ...c63, context: { options: { ...c63.context?.options, lifecycleCheck: [{ errorCalls: 1, warnCalls: 2 }] } } }, c63.input);
+    expect(wrong63.details?.lifecycleCheck).toBe(false);
+
+    for (const id of ["apifn/logfn-boundary/0079-direct-request-complete", "apifn/logfn-boundary/0091-later-request-reveals"]) {
+      const tc = apifnReportCases.find((c) => c.id === id)!;
+      const run = await apifnDriver.run(tc, tc.input);
+      expect(run.details, id).toEqual({ absent: true, lifecycleCheck: true });
+    }
+    const c199 = apifnReportCases.find((c) => c.id === "apifn/logfn-boundary/0199-streamed-fields-not-leaked")!;
+    const rows199 = c199.input as Array<{ events: Array<{ op: string; result?: Record<string, unknown> }> }>;
+    expect(rows199.map((r, i) => r.events[1]?.result?.[(["method", "status", "duration"] as const)[i]!])).toEqual(Array(3).fill(c199.hidden[0]));
+    expect((await apifnDriver.run(c199, c199.input)).details?.absent).toBe(true);
+
     const c127 = apifnReportCases.find((c) => c.id === "apifn/logfn-boundary/0127-release-after-throw")!;
     const run127 = await apifnDriver.run(c127, c127.input);
     expect(run127.details?.lifecycleCheck).toBe(true);
@@ -213,13 +265,15 @@ describe("ApiFn corpus cases", () => {
     expect(new Set(seqs232).size).toBe(11);
   });
 
-  it("checks parsed target invariants and relative preservation on API-71 inherited userinfo cases (blocks 2865 and 2868)", async () => {
+  it("checks API-71 per-row userinfo parts, XML tail/idempotence, shared JSON read-count/sibling, and exact kept counts", async () => {
     const hdrCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2865-api71-userinfo-headers")!;
     const colCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2865-api71-userinfo-collect")!;
+    const todoUrlCase = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2868-api71-userinfo-todo-url")!;
     expect((await apifnDriver.run(hdrCase, hdrCase.input)).details?.targetCheck).toBe(true);
     const colRun = await apifnDriver.run(colCase, colCase.input);
     expect(colRun.details?.targetCheck).toBe(true);
     expect((colRun.value as Array<{ scrubbedUrl?: string }>)[0]?.scrubbedUrl).toBeDefined();
+    expect((await apifnDriver.run(todoUrlCase, todoUrlCase.input)).details?.targetCheck).toBe(true);
     // An absolutized output for a relative Location must fail targetCheck.
     const badRel = await apifnDriver.run(
       {
@@ -236,6 +290,62 @@ describe("ApiFn corpus cases", () => {
       [{ location: `https://h.example.test/cb?${ACCESS}=x1&ok=1` }],
     );
     expect(badRel.details?.targetCheck).toBe(false);
+    // Decoded base userinfo spelling `test:base` on a percent-encoded row must fail targetCheck even when target host/path match.
+    const leakedDecoded = await apifnDriver.run(
+      {
+        ...todoUrlCase,
+        entry: "apifn.redactText",
+        hidden: [],
+        safe: [],
+        context: {
+          options: {
+            provenance: false,
+            targetCheck: [{ ref: `../cb?${ACCESS}=x1&ok=1`, hop: "https://h.example.test/a/b", relative: true, safeParam: ["ok", "1"], absent: ["test-user@x", "test:base"] }],
+          },
+        },
+      },
+      [["https://", "test", ":", "base", "@h.example.test/cb?ok=1"].join("")],
+    );
+    expect(leakedDecoded.details?.targetCheck).toBe(false);
+
+    // Block 2923 unquoted client_secret redactText checks second-pass stability and end-of-output tail.
+    const xml2923 = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2923-api71-xml-todo-unquoted-secret")!;
+    expect((await apifnDriver.run(xml2923, xml2923.input)).details).toEqual({ keeps: true, matches: true, stable: true });
+    const trailingExtra = await apifnDriver.run(
+      { ...xml2923, context: { options: { provenance: false, matches: [" tail$"] } } },
+      ["<password>x</password> tail extra"],
+    );
+    expect(trailingExtra.details?.matches).toBe(false);
+
+    // Block 2985 checks collector read counts (1 or 2), capture-or-throw, absence, and per-row safe sibling (23/24 rows).
+    const shared2985 = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2985-api71-shared-todo-getter")!;
+    expect((await apifnDriver.run(shared2985, (shared2985.input as { build: () => unknown }).build())).details).toEqual({
+      absent: true, eitherCompleteOrEchoed: true, keeps: true, verified: true,
+    });
+    const badReads2985 = await apifnDriver.run(
+      { ...shared2985, hidden: [], safe: [], context: { options: { provenance: false, verified: true, eitherCompleteOrEchoed: true, shown: ["response.body"], keeps: ["safe sibling"] } } },
+      { response: { headers: { "content-type": "application/json" }, body: { [ACCESS]: "test-s-val", note: "safe sibling" } }, echo: "echo test-s-val", verify: () => false },
+    );
+    expect(badReads2985.details).toEqual({ eitherCompleteOrEchoed: true, keeps: true, verified: false });
+    const accessFirst2985 = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2985-api71-shared-todo-access-first")!;
+    expect((await apifnDriver.run(accessFirst2985, (accessFirst2985.input as { build: () => unknown }).build())).details).toEqual({
+      absent: true, verified: true,
+    });
+
+    // Block 2176 kept counts verify exact spelling and type via `expected`.
+    const c2176 = apifnFamilyPart2Cases.find((c) => c.id === "apifn/families/2176-count-spellings-kept")!;
+    expect((await apifnDriver.run(c2176, c2176.input)).details).toEqual({ expected: true, parses: true });
+
+    // Response with explicit `url: undefined` and a request.url getter still falls back to requestUrl once without double-reading the getter.
+    let reqUrlReads = 0;
+    const reqObj: Record<string, unknown> = { headers: {} };
+    Object.defineProperty(reqObj, "url", { enumerable: true, get: () => ((reqUrlReads += 1), "https://h.example.test/a/b") });
+    const fallbackRun = await apifnDriver.run(
+      { ...shared2985, hidden: [], safe: [], context: { options: { provenance: false, echoed: ["echo [REDACTED]"] } } },
+      { request: reqObj, response: { url: undefined, headers: { location: `../cb?${ACCESS}=test-fallback-val` } }, echo: "echo test-fallback-val" },
+    );
+    expect(reqUrlReads).toBe(1);
+    expect(fallbackRun.details?.echoed).toBe(true);
   });
 
   it("checks suffix retention and uncapped second-pass stability on block 2007 and lenient per-output absent decoding", async () => {

@@ -150,7 +150,7 @@ function round15(): RedactionCase[] {
       { options: { contentType: JSON_CT, redactHeaders: ["X-Credential-Count"], registers: countMasked.map((r) => (r.registered ? [V] : [])), parses: true, keeps: all(countMasked, '"other": 1') } }),
     row(2176, "count-spellings-kept", "round 15: a count's every spelling is compared with the registry (kept)", "apifn.redactBody",
       countKept.map((r) => r.body), [],
-      { safe: [V], options: { contentType: JSON_CT, redactHeaders: ["X-Credential-Count"], registers: countKept.map(() => []), parses: true, keeps: countKept.map((r) => [V, '"other": 1']) } }),
+      { safe: [V], options: { contentType: JSON_CT, redactHeaders: ["X-Credential-Count"], registers: countKept.map(() => []), parses: true, expected: countKept.map((r) => JSON.stringify({ [r.key]: r.value, other: 1 }, null, 2)) } }),
     row(2197, "no-compensator-left", "round 15: source has no compensator left", "apifn.sourceCheck",
       { file: "apifn/core/src/redact.ts", check: "no-compensator" }, [], { safe: ["apifn/core/src/redact.ts"] }),
     row(2202, "no-reader-scrub", "round 15: never scrubs in a reader below the entry wrappers, and never re-reads a path's own output", "apifn.sourceCheck",
@@ -590,7 +590,7 @@ function api71AndRound23(): RedactionCase[] {
     return {
       ...(carrier === "response" ? { response: { headers: JSON_TYPE, body } } : { request: { url: `${H}/t`, headers: JSON_TYPE, body } }),
       ...(pert === "throws" ? {} : { echo: echoOf(sharedV) }),
-      ...(pert === "static" ? { verify: () => reads === 0 } : pert === "throws" ? { verify: () => reads === 1 } : {}),
+      verify: () => (pert === "static" ? reads === 0 : pert === "throws" ? reads === 1 : reads === 1 || reads === 2),
     };
   };
   const sharedCombos = owners71.flatMap((pair) => sharings71.flatMap((sharing) => (["response", "request"] as const).map((carrier) => ({ pair, sharing, carrier }))));
@@ -681,7 +681,10 @@ function api71AndRound23(): RedactionCase[] {
   })));
 
   const hop71 = `${H}/a/b`;
-  const targetOf = (r: (typeof refs71)[number], extra: { mustStayRelative?: boolean; allowHostDrop?: boolean } = {}) => ({
+  const targetOf = (
+    r: (typeof refs71)[number],
+    extra: { mustStayRelative?: boolean; allowHostDrop?: boolean; absent?: string[] } = {},
+  ) => ({
     ref: r.ref,
     hop: hop71,
     relative: r.relative,
@@ -689,60 +692,74 @@ function api71AndRound23(): RedactionCase[] {
     ...(r.reg ? { maskedSegment: r.reg } : {}),
     ...extra,
   });
+  const rowAbsent = (r: (typeof refs71)[number], i: (typeof infos)[number], exemptWritten = false): string[] => {
+    const exempt = exemptWritten ? new Set(i.info.split(":").filter(Boolean)) : new Set<string>();
+    return [...i.parts.filter((part) => !exempt.has(part)), "x1", ...(r.reg ? [r.reg] : [])];
+  };
 
   return [
     row(2865, "api71-userinfo-url", "API-71 inherited userinfo: absolute and scheme-relative redactUrl rows", "apifn.redactUrl",
       uinfoPassUrl.map(({ r }) => r.ref), [{ text: "x1", exact: true }],
-      { safe: ["ok=1"], options: { bases: uinfoPassUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoPassUrl.map(({ r }) => targetOf(r)), absent: ["test-user", "test-base-pass", "test%3Abase"] } }),
+      { safe: ["ok=1"], options: { bases: uinfoPassUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoPassUrl.map(({ r, i }) => targetOf(r, { absent: rowAbsent(r, i) })), absent: ["test-user", "test-base-pass", "test%3Abase", "test:base"] } }),
     row(2865, "api71-userinfo-headers", "API-71 inherited userinfo: Location and Content-Location rows", "apifn.redactHeaders",
       uinfoPassHeader.map(({ r, h }) => ({ [h]: r.ref })), [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoPassHeader.map(({ i }) => baseOf(i.info)), shown: uinfoPassHeader.map(({ h }) => h), targetCheck: uinfoPassHeader.map(({ r }) => targetOf(r, { mustStayRelative: true })), absent: ["test-user", "test-base-pass", "test%3Abase", echoed71] } }),
+      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoPassHeader.map(({ i }) => baseOf(i.info)), shown: uinfoPassHeader.map(({ h }) => h), targetCheck: uinfoPassHeader.map(({ r, i }) => targetOf(r, { mustStayRelative: true, absent: rowAbsent(r, i) })), absent: ["test-user", "test-base-pass", "test%3Abase", "test:base", echoed71] } }),
     row(2865, "api71-userinfo-collect", "API-71 inherited userinfo: collectResponse then scrub (non-percent-encoded)", "apifn.collectThenScrub",
       uinfoPassCollect.map(({ r, i }): Exchange => ({
         response: { url: baseOf(i.info), headers: { location: r.ref } },
         scrubUrl: { ref: r.ref, base: baseOf(i.info) },
       })), [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { shown: all(uinfoPassCollect, "scrubbedUrl"), targetCheck: uinfoPassCollect.map(({ r }) => targetOf(r)), absent: ["test-user", "test-base-pass", echoed71] } }),
-    row(2868, "api71-userinfo-todo-url", "API-71 inherited userinfo: relative redactUrl rows keep every non-API-71 clause", "apifn.redactUrl",
+      { register: [echoed71], safe: ["ok=1"], options: { shown: all(uinfoPassCollect, "scrubbedUrl"), targetCheck: uinfoPassCollect.map(({ r, i }) => targetOf(r, { absent: rowAbsent(r, i) })), absent: ["test-user", "test-base-pass", echoed71] } }),
+    row(2868, "api71-userinfo-todo-url", "API-71 inherited userinfo: relative redactUrl rows (API-71 known gap: dev emits written base userinfo; decoded userinfo and target checks hold)", "apifn.redactUrl",
       uinfoTodoUrl.map(({ r }) => r.ref), [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoTodoUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoTodoUrl.map(({ r }) => targetOf(r)) } }),
-    row(2868, "api71-userinfo-todo-collect", "API-71 inherited userinfo: percent-encoded collectResponse keeps every non-API-71 clause", "apifn.collectThenScrub",
+      { register: [echoed71], safe: ["ok=1"], options: { bases: uinfoTodoUrl.map(({ i }) => baseOf(i.info)), targetCheck: uinfoTodoUrl.map(({ r, i }) => targetOf(r, { absent: rowAbsent(r, i, true) })) } }),
+    row(2868, "api71-userinfo-todo-collect", "API-71 inherited userinfo: percent-encoded collectResponse (API-71 known gap: dev drops host after scrub; userinfo and path checks hold)", "apifn.collectThenScrub",
       uinfoTodoCollect.map(({ r, i }): Exchange => ({
         response: { url: baseOf(i.info), headers: { location: r.ref } },
         scrubUrl: { ref: r.ref, base: baseOf(i.info) },
       })),
       [{ text: "x1", exact: true }, echoed71],
-      { register: [echoed71], safe: ["ok=1"], options: { shown: all(uinfoTodoCollect, "scrubbedUrl"), targetCheck: uinfoTodoCollect.map(({ r }) => targetOf(r, { allowHostDrop: true })), absent: ["test-user%40x", "test%3Abase", "test-user@x", "test:base", echoed71] } }),
+      { register: [echoed71], safe: ["ok=1"], options: { shown: all(uinfoTodoCollect, "scrubbedUrl"), targetCheck: uinfoTodoCollect.map(({ r, i }) => targetOf(r, { allowHostDrop: true, absent: rowAbsent(r, i) })), absent: ["test-user%40x", "test%3Abase", "test-user@x", "test:base", echoed71] } }),
     row(2920, "api71-xml-quoted-text", "API-71 XML start-tag quoting: passing redactText rows", "apifn.redactText",
-      xmlPass("text").map((r) => r.input), [xmlV], { safe: ["</password>", " tail"], options: { stable: true, keeps: all(xmlPass("text"), ["</password>", " tail"]) } }),
+      xmlPass("text").map((r) => r.input), [xmlV], { safe: ["</password>", " tail"], options: { stable: true, keeps: all(xmlPass("text"), ["</password>", " tail"]), matches: all(xmlPass("text"), endsWith(" tail")) } }),
     row(2920, "api71-xml-quoted-plain", "API-71 XML start-tag quoting: passing text/plain body rows", "apifn.redactBody",
-      xmlPass("plain").map((r) => r.input), [xmlV], { safe: ["</password>", " tail"], options: { contentType: TEXT_CT, keeps: all(xmlPass("plain"), ["</password>", " tail"]) } }),
+      xmlPass("plain").map((r) => r.input), [xmlV], { safe: ["</password>", " tail"], options: { contentType: TEXT_CT, keeps: all(xmlPass("plain"), ["</password>", " tail"]), matches: all(xmlPass("plain"), endsWith(" tail")) } }),
     row(2920, "api71-xml-quoted-xml", "API-71 XML start-tag quoting: passing application/xml body rows", "apifn.redactBody",
-      xmlPass("xml").map((r) => r.input), [xmlV], { safe: ["</password>", " tail"], options: { contentType: XML_CT, keeps: all(xmlPass("xml"), ["</password>", " tail"]) } }),
+      xmlPass("xml").map((r) => r.input), [xmlV], { safe: ["</password>", " tail"], options: { contentType: XML_CT, keeps: all(xmlPass("xml"), ["</password>", " tail"]), matches: all(xmlPass("xml"), endsWith(" tail")) } }),
     row(2923, "api71-xml-todo-text", "API-71 XML start-tag quoting: todo redactText rows hiding V", "apifn.redactText",
-      xmlTodoHides("text").map((r) => r.input), [xmlV], { safe: [" tail"], options: { keeps: xmlTodoHides("text").map((r) => (r.takesClose ? " tail" : ["</password>", " tail"])) } }),
+      xmlTodoHides("text").map((r) => r.input), [xmlV], { safe: [" tail"], options: { keeps: xmlTodoHides("text").map((r) => (r.takesClose ? " tail" : ["</password>", " tail"])), matches: all(xmlTodoHides("text"), endsWith(" tail")) } }),
     row(2923, "api71-xml-todo-plain", "API-71 XML start-tag quoting: todo text/plain rows hiding V", "apifn.redactBody",
-      xmlTodoHides("plain").map((r) => r.input), [xmlV], { safe: [" tail"], options: { contentType: TEXT_CT, keeps: all(xmlTodoHides("plain"), " tail") } }),
+      xmlTodoHides("plain").map((r) => r.input), [xmlV], { safe: [" tail"], options: { contentType: TEXT_CT, keeps: all(xmlTodoHides("plain"), " tail"), matches: all(xmlTodoHides("plain"), endsWith(" tail")) } }),
     row(2923, "api71-xml-todo-xml", "API-71 XML start-tag quoting: todo xml rows hiding V", "apifn.redactBody",
-      xmlTodoHides("xml").map((r) => r.input), [xmlV], { safe: [" tail"], options: { contentType: XML_CT, keeps: all(xmlTodoHides("xml"), " tail") } }),
-    row(2923, "api71-xml-todo-unquoted-secret", "API-71 XML start-tag quoting: unquoted client_secret redactText (API-71 known gap: dev emits V; close tag and tail kept)", "apifn.redactText",
-      xmlTodoEmits("text").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { keeps: all(xmlTodoEmits("text"), ["</password>", " tail"]) } }),
+      xmlTodoHides("xml").map((r) => r.input), [xmlV], { safe: [" tail"], options: { contentType: XML_CT, keeps: all(xmlTodoHides("xml"), " tail"), matches: all(xmlTodoHides("xml"), endsWith(" tail")) } }),
+    row(2923, "api71-xml-todo-unquoted-secret", "API-71 XML start-tag quoting: unquoted client_secret redactText (API-71 known gap: dev emits V; close tag, tail and idempotence kept)", "apifn.redactText",
+      xmlTodoEmits("text").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { stable: true, keeps: all(xmlTodoEmits("text"), ["</password>", " tail"]), matches: all(xmlTodoEmits("text"), endsWith(" tail")) } }),
     row(2923, "api71-xml-todo-unquoted-secret-plain", "API-71 XML start-tag quoting: unquoted client_secret text/plain (API-71 known gap: dev emits V; close tag and tail kept)", "apifn.redactBody",
-      xmlTodoEmits("plain").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { contentType: TEXT_CT, keeps: all(xmlTodoEmits("plain"), ["</password>", " tail"]) } }),
+      xmlTodoEmits("plain").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { contentType: TEXT_CT, keeps: all(xmlTodoEmits("plain"), ["</password>", " tail"]), matches: all(xmlTodoEmits("plain"), endsWith(" tail")) } }),
     row(2923, "api71-xml-todo-unquoted-secret-xml", "API-71 XML start-tag quoting: unquoted client_secret xml (API-71 known gap: dev emits V; close tag and tail kept)", "apifn.redactBody",
-      xmlTodoEmits("xml").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { contentType: XML_CT, keeps: all(xmlTodoEmits("xml"), ["</password>", " tail"]) } }),
+      xmlTodoEmits("xml").map((r) => r.input), [], { safe: ["</password>", " tail"], options: { contentType: XML_CT, keeps: all(xmlTodoEmits("xml"), ["</password>", " tail"]), matches: all(xmlTodoEmits("xml"), endsWith(" tail")) } }),
     row(2981, "api71-shared-static", "API-71 structured JSON capture: static shared container", "apifn.collectThenScrub",
       { build: () => sharedCombos.map(({ pair, sharing, carrier }) => buildShared(pair, sharing, "static", carrier)) }, [sharedV],
       { safe: ["safe sibling"], options: { complete: true, echoed: all(sharedCombos, `echo ${MARK}`), keeps: all(sharedCombos, "safe sibling"), verified: true } }),
     row(2981, "api71-shared-throws", "API-71 structured JSON capture: throwing getter on shared container", "apifn.collectThenScrub",
       { build: () => sharedCombos.map(({ pair, sharing, carrier }) => buildShared(pair, sharing, "throws", carrier)) }, [],
       { safe: ["safe sibling"], options: { complete: false, verified: true } }),
-    row(2985, "api71-shared-todo-getter", "API-71 structured JSON capture: changing getter on non-access-first owners", "apifn.collectThenScrub",
+    row(2985, "api71-shared-todo-getter", "API-71 structured JSON capture: changing getter on non-access-first owners (API-71 known gap: reads getter twice; drops safe sibling on code/client_secret name/value request cell)", "apifn.collectThenScrub",
       { build: () => sharedTodoKeep.map(({ pair, sharing, carrier }) => buildShared(pair, sharing, "getter", carrier)) }, [sharedV],
-      { options: { echoed: all(sharedTodoKeep, `echo ${MARK}`), complete: false } }),
-    row(2985, "api71-shared-todo-access-first", "API-71 structured JSON capture: changing getter with access_token first emits no V", "apifn.collectThenScrub",
+      {
+        options: {
+          eitherCompleteOrEchoed: true,
+          absent: [sharedV],
+          verified: true,
+          shown: sharedTodoKeep.map(({ carrier }) => (carrier === "request" ? "request.body" : "response.body")),
+          keeps: sharedTodoKeep.map(({ pair, sharing, carrier }) => (
+            pair[0] === "code" && pair[1] === SECRET && sharing === "two name/value pairs" && carrier === "request" ? "" : "safe sibling"
+          )),
+        },
+      }),
+    row(2985, "api71-shared-todo-access-first", "API-71 structured JSON capture: changing getter with access_token first (API-71 known gap: reads getter twice, misses V capture and drops safe sibling; emits no V)", "apifn.collectThenScrub",
       { build: () => sharedTodoAccessFirst.map(({ pair, sharing, carrier }) => ({ ...buildShared(pair, sharing, "getter", carrier), echo: undefined })) }, [],
-      { safe: [H], options: { absent: [sharedV], complete: false } }),
+      { safe: [H], options: { absent: [sharedV], verified: true } }),
     row(3039, "api71-redirect-valid", "API-71 redirect record: valid hop record captures hop and siblings without throwing", "apifn.collectThenScrub",
       redirValidRows, [hopV, validHopV, sibKeyV, sibBodyV], { options: { complete: true, absent: [hopV, validHopV, sibKeyV, sibBodyV] } }),
     row(3039, "api71-redirect-non-string-url", "API-71 redirect record: object with non-string url throws after capturing siblings", "apifn.collectThenScrub",

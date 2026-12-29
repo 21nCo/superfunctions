@@ -1,14 +1,14 @@
 /**
  * The frozen ApiFn report-boundary and LogFn sink cases on `split-reference/api-60` (SEC-88):
- * - All 31 non-equivalent blocks of `apifn/core/__tests__/redact-families.test.ts` (26 unique report-boundary blocks
- *   plus the 5 same-titled blocks whose frozen expectations differ from `dev`; the other 59 equivalent blocks match
- *   SEC-31 entries and are named in README.md).
+ * - All 32 non-equivalent blocks of `apifn/core/__tests__/redact-families.test.ts` (26 unique report-boundary blocks
+ *   plus the 6 same-titled blocks whose frozen expectations or benchmark contract differ from `dev`; the other 58
+ *   equivalent blocks match SEC-31 entries and are named in README.md).
  * - All 14 blocks of `apifn/core/__tests__/logfn-boundary.test.ts`.
  */
 import { fake, type RedactionCase } from "../schema.js";
 import {
-  ACCESS, AUTH, GET, H, KEYED, MARK,
-  all, echoOf, location, makeRow, product, request, urlOf, val, word,
+  ACCESS, AUTH, GET, H, JSON_TYPE, KEYED, MARK,
+  all, echoOf, location, makeRow, post, product, request, urlOf, val, word,
   type Exchange,
 } from "./apifn-families.js";
 
@@ -113,7 +113,7 @@ function splitReportCases(): RedactionCase[] {
       else node.details = { [ACCESS]: long70k };
       return {
         ...request(GET),
-        reportMeta: { collection: echoOf(r5V), [level]: node, counts: { total: 2 } },
+        reportMeta: { collection: echoOf(r5V), [level]: node },
       };
     }));
 
@@ -128,11 +128,12 @@ function splitReportCases(): RedactionCase[] {
   };
 
   const many100k = () => Array.from({ length: 100_010 }, () => ({}));
+  const capSibling = (): Exchange => ({ status: "error", reportMeta: { error: "echo zzz" } });
   const buildBudgetCap = (): Exchange[] => [
-    { ...request(`${H}/cap/summary`), reportMeta: { metadata: { note: echoOf(r5V) }, counts: { total: 1 } }, prepare: () => ({ reportMeta: { summary: { total: 1, items: many100k() }, metadata: { note: echoOf(r5V) }, counts: { total: 1 } } }) },
-    { ...request(`${H}/cap/meta`), reportMeta: { metadata: { note: echoOf(r5V) } }, prepare: () => ({ reportMeta: { metadata: { items: many100k(), note: echoOf(r5V) } } }) },
-    { ...request(`${H}/cap/result`), reportMeta: { error: echoOf(r5V) }, prepare: () => ({ diagnostics: [many100k()] }) },
-    { ...request(`${H}/cap/body`), reportMeta: { error: echoOf(r5V) }, prepare: () => ({ request: { url: `${H}/cap/body`, headers: {}, body: many100k(), details: many100k() } }) },
+    { results: [request(`${H}/cap/summary`), capSibling()], reportMeta: { metadata: { note: echoOf(r5V) }, summary: { total: 1 } }, prepare: () => ({ reportMeta: { summary: { total: 1, items: many100k() }, metadata: { note: echoOf(r5V) } } }) },
+    { results: [request(`${H}/cap/meta`), capSibling()], reportMeta: { metadata: { note: echoOf(r5V) } }, prepare: () => ({ reportMeta: { metadata: { items: many100k(), note: echoOf(r5V) } } }) },
+    { results: [{ ...request(`${H}/cap/result`), reportMeta: { error: echoOf(r5V) }, prepare: () => ({ diagnostics: [many100k()] }) }, capSibling()] },
+    { results: [{ ...request(`${H}/cap/body`), reportMeta: { error: echoOf(r5V) }, prepare: () => ({ request: { url: `${H}/cap/body`, headers: {}, body: many100k(), details: many100k() } }) }, capSibling()] },
   ];
 
   const withAuth = (v: string): Exchange => ({ status: "passed", request: { url: GET, headers: { [AUTH]: `Bearer ${v}` } } });
@@ -142,7 +143,7 @@ function splitReportCases(): RedactionCase[] {
     throwing(results, 2);
     return {
       results,
-      reportMeta: { collection: echoOf(r6V), counts: { total: 3 } },
+      reportMeta: { collection: echoOf(r6V), summary: { total: 3 } },
       echo: echoOf(r6V),
     };
   };
@@ -152,7 +153,7 @@ function splitReportCases(): RedactionCase[] {
     throwing(meta, "metadata");
     return {
       results: [withAuth(r6V), { status: "error", siblingError: echoOf(r6V) }],
-      reportMeta: { collection: echoOf(r6V), extra: [meta], counts: { total: 2, duration: 51 } },
+      reportMeta: { collection: echoOf(r6V), summary: { total: 2, duration: 51 }, extra: [meta] },
       echo: echoOf(r6V),
     };
   };
@@ -164,26 +165,27 @@ function splitReportCases(): RedactionCase[] {
     { ...request(GET), diagnostics: [[JSON.parse(`{"attempt":1,"__proto__":${protoJson}}`)]], echo: echoOf(r6V) },
   ];
 
+  const baseRevoked = (): Exchange => ({ status: "passed", ...request(GET) });
   const buildRevokedProxy = (): Exchange[] => [
-    { ...request(GET), reportMeta: { summary: revoked(), counts: { total: 1 } } },
-    { ...request(GET), reportMeta: { results: [revoked()], counts: { total: 1 } } },
-    { ...request(GET), reportMeta: { results: revoked(), counts: { total: 1 } } },
-    { ...request(GET), reportMeta: { metadata: revoked(), counts: { total: 1 } } },
-    { ...request(GET), diagnostics: [revoked()], reportMeta: { counts: { total: 1 } } },
-    { ...request(GET), diagnostics: [[revoked()]], reportMeta: { counts: { total: 1 } } },
-    { request: { url: GET, headers: {}, body: revoked() }, reportMeta: { counts: { total: 1 } } },
+    { results: [baseRevoked()], reportMeta: { summary: revoked() } },
+    { results: [revoked(), baseRevoked()] },
+    { results: revoked() },
+    { results: [baseRevoked()], reportMeta: { metadata: revoked() } },
+    { results: [{ ...baseRevoked(), diagnostics: [revoked()] }] },
+    { results: [{ ...baseRevoked(), diagnostics: [[revoked()]] }] },
+    { results: [{ status: "passed", request: { url: GET, headers: {}, body: revoked() } }] },
   ];
 
   const buildPastCapNoGetter = (): Exchange => {
     let reads = 0;
     return {
-      ...request(`${H}/cap/200k`),
-      reportMeta: { counts: { duration: 51, total: 1 } },
+      results: [request(`${H}/cap/200k`)],
+      reportMeta: { duration: 51, summary: { total: 1 } },
       prepare: () => {
         reads = 0;
         const items: unknown[] = Array.from({ length: 200_010 }, () => ({}));
         items.push(Object.defineProperty({}, "x", { enumerable: true, get: () => ((reads += 1), "y") }));
-        return { reportMeta: { summary: { total: 1, items }, counts: { duration: 51, total: 1 } } };
+        return { reportMeta: { duration: 51, summary: { total: 1, items } } };
       },
       verify: () => reads === 0,
     };
@@ -215,16 +217,16 @@ function splitReportCases(): RedactionCase[] {
       () => { const d: Record<string, unknown> = {}; throwing(d, "details"); return { ...request(GET), diagnostics: [d] }; },
     ];
     const metas = [
-      { collection: `c ${r7V}`, counts: { total: 2 } },
-      { environment: `e ${r7V}`, counts: { total: 2 } },
-      { summary: { total: 2, note: `n ${r7V}` }, counts: { total: 2 } },
-      { counts: { total: 2 } },
+      { collection: `c ${r7V}` },
+      { environment: `e ${r7V}` },
+      { summary: { total: 2, note: `n ${r7V}` } },
+      {},
     ];
     return losses.flatMap((mk) => metas.map((meta): Exchange => ({ ...mk(), reportMeta: meta, siblingError: echoOf(r7V) })));
   };
 
   const untrustedLenPositions = (v: string, list: unknown): Exchange[] => [
-    { ...request(GET), reportMeta: { collection: `c ${v}`, results: list, counts: { total: 1 } }, siblingError: echoOf(v) },
+    { ...request(GET), reportMeta: { collection: `c ${v}`, results: list }, siblingError: echoOf(v) },
     { ...request(GET), diagnostics: [list], siblingError: echoOf(v) },
     { ...request(GET), diagnostics: [list], siblingError: echoOf(v) },
     { ...request(GET), diagnostics: [list], siblingError: echoOf(v) },
@@ -285,11 +287,23 @@ function splitReportCases(): RedactionCase[] {
     [`/a/${encHex("test secret")}/value`, `/a/${MARK}/${MARK}`, `/a/${MARK}`],
   ];
 
+  const nestedDuplicates1243 = (n: number): string =>
+    `{"name":"${ACCESS}","value":${'{"a":'.repeat(n)}{${Array.from({ length: n }, () => '"k":"s"').join(",")}}${"}".repeat(n)}}`;
+
   return [
-    // L138: on dev (post-round-11), a strong container records all text leaves (leaf, bearer, description).
-    reportRow(138, "container-punctuated-leaf", "records a punctuated leaf of a masked credential container (dev records all strong-container leaves)", "apifn.collectThenScrub",
-      { response: { body: JSON.stringify({ [ACCESS]: { value: leaf, type: "bearer", note: "description" } }) }, echo: `echo ${leaf}` },
-      [leaf], { options: { echoed: [`echo ${MARK}`] } }),
+    // L138: on dev (post-round-11), a strong container records all text leaves (leaf, bearer, description); frozen expected "a bearer description" kept.
+    reportRow(138, "container-punctuated-leaf", "records a punctuated leaf of a masked credential container, not its plain words (dev records all strong-container leaves)", "apifn.collectThenScrub",
+      { response: { body: JSON.stringify({ [ACCESS]: { value: leaf, type: "bearer", note: "description" } }) }, echo: `echo ${leaf}`, secondEcho: "a bearer description" },
+      [leaf],
+      {
+        options: {
+          echoed: [`echo ${MARK}`],
+          shown: ["secondEcho"],
+          expected: [`a ${MARK} ${MARK}`],
+          frozenExpected: ["a bearer description"],
+        },
+        expectOverrides: { frozenExpected: false },
+      }),
     reportRow(184, "clipped-body-dangling-prefix", "drops the end of a body the runner clipped when it begins a known value, on every pass", "apifn.collectThenScrub",
       { response: { headers: {}, body: `ok ${clipV.slice(0, 7)}`, size: 23 } }, [clipV.slice(0, 7)],
       { register: [clipV], safe: ["ok "], options: { bodyLimit: 10, shown: ["response.body"], expected: ["ok "], stable: true } }),
@@ -317,6 +331,10 @@ function splitReportCases(): RedactionCase[] {
         },
         expectOverrides: { frozenExpected: false },
       }),
+    reportRow(357, "non-special-path-and-userinfo-capture-frozen", "captures the password of a spanning userinfo URL without throwing (frozen block 357 collector check)", "apifn.collectThenScrub",
+      { request: { url: `${H}/a;next=//${ui(diff357V)}o.example.test/x`, headers: {} }, echo: echoOf(diff357V) },
+      [diff357V],
+      { options: { complete: true, echoed: [`echo ${MARK}`] } }),
     reportRow(438, "diagnostic-members-all-positions", "every diagnostic member at any depth is registered before emission", "apifn.collectThenScrub",
       diagCases, [r3V], { options: { echoed: all(diagCases, `echo ${MARK}`) } }),
     reportRow(445, "unreadable-node-keeps-siblings", "marks a result with an unreadable node incomplete and still reads its siblings", "apifn.collectThenScrub",
@@ -330,32 +348,73 @@ function splitReportCases(): RedactionCase[] {
       [long70k], { options: { report: true, complete: false, absent: ["got"], withheld: ["reportMeta.error"] } }),
     reportRow(552, "getter-read-once", "a getter in any diagnostic position is read once and registered", "apifn.collectThenScrub",
       { build: buildSingleRead }, [firstRead],
-      { options: { echoed: all(r4Positions, `echo ${MARK}`), absent: [firstRead, secondRead], verified: true } }),
+      { options: { report: true, echoed: all(r4Positions, `echo ${MARK}`), absent: [firstRead, secondRead], verified: true } }),
     reportRow(631, "summary-metadata-loss-counts", "summary or metadata with loss keeps only the report's counts", "apifn.collectThenScrub",
       { build: buildLevelLoss }, [r5V],
-      { options: { report: true, complete: false, absent: [r5V], reportShape: { summaryEquals: { total: 2 }, undefinedPaths: ["reportMeta.collection"] }, withheld: ["request.url"] } }),
+      {
+        options: {
+          report: true,
+          complete: false,
+          absent: [r5V],
+          reportShape: [
+            { summaryEquals: { total: 2 }, undefinedPaths: ["reportMeta.collection"] },
+            { summaryEquals: { total: 2 }, undefinedPaths: ["reportMeta.collection"] },
+            { undefinedPaths: ["reportMeta.collection", "reportMeta.summary", "reportMeta.metadata"] },
+            { undefinedPaths: ["reportMeta.collection", "reportMeta.summary", "reportMeta.metadata"] },
+          ],
+          withheld: ["request.url"],
+        },
+      }),
     reportRow(648, "unreadable-first-slot-siblings", "an unreadable first slot of warnings, attempts, assertions or redirects never hides the second", "apifn.collectThenScrub",
       { build: buildSlotListLoss }, [r5V],
       { options: { report: true, complete: false, echoed: Array(4).fill(`echo ${MARK}`), withheld: ["sibling.error"] } }),
     reportRow(660, "snapshot-budget-exhausted", "past the snapshot budget in any position, the report returns with that level withheld", "apifn.collectThenScrub",
-      { build: buildBudgetCap }, [r5V], { options: { report: true, complete: false, absent: [r5V] } }),
+      { build: buildBudgetCap }, [r5V],
+      {
+        options: {
+          report: true,
+          complete: false,
+          absent: [r5V],
+          reportShape: [
+            { resultsLength: 2, summaryEquals: { total: 1 }, undefinedPaths: ["reportMeta.metadata"] },
+            { resultsLength: 2, undefinedPaths: ["reportMeta.metadata"] },
+            { resultsLength: 2 },
+            { resultsLength: 2 },
+          ],
+        },
+      }),
     reportRow(818, "unreadable-results-slot", "an unreadable results slot never hides a readable one, and withholds report-level text", "apifn.collectThenScrub",
       { build: buildUnreadableResultsSlot }, [r6V],
       { options: { report: true, complete: false, echoed: [`echo ${MARK}`], absent: [r6V], reportShape: { resultsLength: 3, summaryEquals: { total: 3 }, undefinedPaths: ["reportMeta.collection"] } } }),
     reportRow(828, "unreadable-report-member", "an unreadable report member never hides the results or the counts", "apifn.collectThenScrub",
       { build: buildUnreadableReportMember }, [r6V],
-      { options: { report: true, complete: false, echoed: [`echo ${MARK}`], absent: [r6V], reportShape: { resultsLength: 2, resultStatuses: ["passed", "error"], summaryEquals: { total: 2, duration: 51 } } } }),
+      { options: { report: true, complete: false, echoed: [`echo ${MARK}`], absent: [r6V], reportShape: { resultsLength: 2, resultStatuses: ["passed", "error"], summaryEquals: { total: 2, duration: 51 }, undefinedPaths: ["reportMeta.collection"] } } }),
     reportRow(838, "own-proto-member", "collects an own __proto__ member of result, request or attempt as any other member", "apifn.collectThenScrub",
       protoExchanges, [r6V], { options: { echoed: Array(3).fill(`echo ${MARK}`) } }),
     reportRow(848, "caller-provenance-incomplete", "applies the caller's provenanceIncomplete to report-level text", "apifn.collectThenScrub",
-      { ...request(GET), reportMeta: { collection: echoOf(r6V), environment: `env ${r6V}`, summary: { total: 1, note: r6V }, counts: { total: 1 } } },
+      { ...request(GET), reportMeta: { collection: echoOf(r6V), environment: `env ${r6V}`, summary: { total: 1, note: r6V } } },
       [r6V], { options: { report: true, provenanceIncomplete: true, absent: [r6V], reportShape: { summaryEquals: { total: 1 }, undefinedPaths: ["reportMeta.collection", "reportMeta.environment"] } } }),
     reportRow(861, "revoked-proxy-returns-report", "a revoked proxy in any report or result position returns a report without throwing", "apifn.collectThenScrub",
       { build: buildRevokedProxy }, [],
-      { safe: ["1"], options: { report: true, complete: false, reportShape: { summaryEquals: { total: 1 } } } }),
+      {
+        safe: ["passed"],
+        options: {
+          report: true,
+          complete: false,
+          reportShape: [
+            { resultsLength: 1, summaryEquals: "[REDACTED: withheld because it could not be sanitized]" },
+            { resultsLength: 2 },
+            { resultsLength: 0 },
+            { resultsLength: 1, undefinedPaths: ["reportMeta.metadata"] },
+            { resultsLength: 1 },
+            { resultsLength: 1 },
+            { resultsLength: 1 },
+          ],
+        },
+      }),
     reportRow(873, "past-cap-no-getter", "runs no getter of an object past the cap and keeps counts read before it", "apifn.collectThenScrub",
       { build: buildPastCapNoGetter }, [],
-      { safe: ["51"], options: { report: true, complete: false, reportShape: { summaryEquals: { duration: 51, total: 1 } }, verified: true } }),
+      { safe: ["51"], options: { report: true, complete: false, reportShape: { resultsLength: 1, durationEquals: 51, summaryEquals: { total: 1 } }, verified: true } }),
     reportRow(990, "location-encoded-segments-frozen", "only masked spans change so Location keeps target (frozen expectation single marker; dev masks per segment)", "apifn.redactHeaders",
       diff990Locs.map(location), ["seven", "s%65ven"],
       {
@@ -375,7 +434,19 @@ function splitReportCases(): RedactionCase[] {
       { options: { report: true, complete: false, echoed: [`echo ${MARK}`] } }),
     reportRow(1048, "result-loss-withholds-levels", "incomplete response, non-text header or unreadable member withholds report text and sibling error", "apifn.collectThenScrub",
       { build: buildResultLossWithholds }, [r7V],
-      { options: { report: true, complete: false, absent: [r7V, "echo "], reportShape: { summaryEquals: { total: 2 }, undefinedPaths: ["reportMeta.collection", "reportMeta.environment"] } } }),
+      {
+        options: {
+          report: true,
+          complete: false,
+          absent: [r7V, "echo "],
+          reportShape: Array.from({ length: 3 }, () => [
+            { undefinedPaths: ["reportMeta.collection"] },
+            { undefinedPaths: ["reportMeta.environment"] },
+            { summaryEquals: { total: 2 } },
+            {},
+          ]).flat(),
+        },
+      }),
     reportRow(1068, "untrusted-length-no-throw", "a list with length 2**32 or throwing valueOf returns a report with nothing echoed", "apifn.collectThenScrub",
       { build: buildUntrustedLengths }, [r7V], { options: { report: true, complete: false, absent: [r7V] } }),
     reportRow(1135, "non-integer-lengths-no-throw", "a list with non-integer or out-of-range length returns a report with nothing echoed", "apifn.collectThenScrub",
@@ -396,6 +467,9 @@ function splitReportCases(): RedactionCase[] {
         },
         expectOverrides: { frozenExpected: false },
       }),
+    reportRow(1243, "nested-duplicates-pair-linear-frozen", "D nested objects with D duplicates under a pair value: linear (frozen 4k/1k < 10x contract)", "apifn.collectThenScrub",
+      (n: number) => post(nestedDuplicates1243(n), GET), [],
+      { safe: [GET], work: [1_000, 4_000], times: "request", workMaxRatio: 10 }),
     reportRow(1255, "escape-spans-frozen", "span maps to escapes encoding it (frozen expectation collapsed slash to single marker; dev keeps segments)", "apifn.redactUrl",
       diff1255Rows.map(([path]) => urlOf(path)), [encHex("test secret")],
       {
@@ -453,13 +527,14 @@ function logfnBoundaryCases(): RedactionCase[] {
     {
       events: [
         { op: "start", named: [{}] },
-        { op: "requestComplete", result: { url: GET, status: "error", reportMeta: { name: "b", error: echoOf(sevenV) } } },
+        { op: "requestComplete", result: { url: GET, method: "GET", status: "error", duration: 1, name: "b", error: echoOf(sevenV) } },
         {
           op: "complete",
           reportMeta: {
+            duration: 1,
+            summary: { total: 1 },
             metadata: { [AUTH]: `Bearer ${sevenV}` },
             extra: [(() => { const o: Record<string, unknown> = {}; throwing(o, "results"); return o; })()],
-            counts: { duration_ms: 1, total: 1 },
           },
         },
       ],
@@ -467,22 +542,23 @@ function logfnBoundaryCases(): RedactionCase[] {
     {
       events: [
         { op: "start", named: [{}] },
-        { op: "requestComplete", result: { url: GET, status: "error", reportMeta: { name: "b", error: echoOf(sevenV) } } },
+        { op: "requestComplete", result: { url: GET, method: "GET", status: "error", duration: 1, name: "b", error: echoOf(sevenV) } },
         {
           op: "complete",
-          reportMeta: { metadata: { [AUTH]: `Bearer ${sevenV}` }, results: revoked(), counts: { duration_ms: 1, total: 1 } },
+          reportMeta: { duration: 1, summary: { total: 1 }, metadata: { [AUTH]: `Bearer ${sevenV}` }, results: revoked() },
         },
       ],
     },
     {
       events: [
         { op: "start", named: [{}] },
-        { op: "requestComplete", result: { url: GET, status: "error", reportMeta: { name: "b", error: echoOf(sevenV) } } },
+        { op: "requestComplete", result: { url: GET, method: "GET", status: "error", duration: 1, name: "b", error: echoOf(sevenV) } },
         {
           op: "complete",
           reportMeta: {
+            duration: 1,
+            summary: { total: 1 },
             extra: [(() => { const o: Record<string, unknown> = { note: `Bearer ${sevenV}` }; throwing(o, "metadata"); return o; })()],
-            counts: { duration_ms: 1, total: 1 },
           },
         },
       ],
@@ -546,46 +622,134 @@ function logfnBoundaryCases(): RedactionCase[] {
     ],
   };
 
+  const failedResult = (name: string, url: string, error: string): Exchange => ({
+    name, method: "GET", url, status: "failed", duration: 5,
+    assertions: [{ name: "status", passed: false, actual: error, error }],
+  });
+  const block63Results: Exchange[] = [
+    failedResult("one", `${H}/a`, "expected 200"),
+    { name: "two", method: "GET", url: `${H}/b`, status: "error", duration: 1, assertions: [], error: "connection reset" },
+    { name: "three", method: "GET", url: `${H}/c`, status: "passed", duration: 1, assertions: [] },
+  ];
+  const block79Result: Exchange = {
+    ...failedResult(`call ${directV}`, `${H}/a?${ACCESS}=${directV}`, `got ${directV}`),
+    error: `rejected ${directV}`,
+  };
+  const block91First: Exchange = failedResult(echoOf(laterV), `${H}/echo/${laterV}`, `body was ${laterV}`);
+  const block91Second: Exchange = {
+    name: "login", method: "POST", url: `${H}/login`, status: "passed", duration: 1, assertions: [],
+    request: { method: "POST", url: `${H}/login`, headers: { [AUTH]: `Bearer ${laterV}` } },
+  };
+
   return [
     logfnRow(34, "metadata-seeded", "sanitizes collection, environment and item names and paths seeded from inline or named env", "apifn.collectThenScrub",
       [
-        { named: [{ apiKey: envV }, { sessionToken: overV }], reportMeta: { collection: `Collection ${envV}`, environment: `env ${envV}`, itemName: `Item ${overV}`, itemPath: `auth/${envV}/token=${pathV}.yml` } },
-        { named: [{ apiKey: envV }, { sessionToken: overV }], reportMeta: { collection: `Collection ${envV}`, environment: "staging", itemName: `Item ${overV}`, itemPath: `auth/${envV}/token=${pathV}.yml` } },
+        {
+          events: [
+            { op: "start", named: [{ apiKey: envV }, { sessionToken: overV }], collection: `Collection ${envV}`, environment: `env ${envV}` },
+            { op: "requestStart", item: { name: `Item ${overV}`, path: `auth/${envV}/token=${pathV}.yml` } },
+          ],
+        },
+        {
+          events: [
+            { op: "start", named: [{ apiKey: envV }, { sessionToken: overV }], collection: `Collection ${envV}`, environment: "staging" },
+            { op: "requestStart", item: { name: `Item ${overV}`, path: `auth/${envV}/token=${pathV}.yml` } },
+          ],
+        },
       ],
       [envV, overV, pathV],
-      { options: { keeps: [`Collection ${MARK}`, `Collection ${MARK}`], absent: [envV, overV, pathV] } }),
+      {
+        options: {
+          absent: [envV, overV, pathV],
+          lifecycleCheck: Array.from({ length: 2 }, () => ({
+            infoCalls: 1,
+            debugCalls: 1,
+            hasEvent: [
+              { level: "info", event: "collection_run_start", payloadMatch: { collection: `Collection ${MARK}` } },
+              { level: "debug", event: "collection_request_start", payloadMatch: { name: `Item ${MARK}`, path: `auth/${MARK}/token=${MARK}` } },
+            ],
+          })),
+        },
+      }),
     logfnRow(52, "benign-names-kept", "keeps benign names unchanged", "apifn.collectThenScrub",
-      { named: [{ region: "eu" }], reportMeta: { collection: `${safeWord} API`, environment: "staging", itemName: "List users", itemPath: "users/list.yml" } },
-      [], { safe: [`${safeWord} API`, "staging", "List users", "users/list.yml"] }),
+      {
+        events: [
+          { op: "start", named: [{ region: "eu" }], collection: `${safeWord} API`, environment: "staging" },
+          { op: "requestStart", item: { name: "List users", path: "users/list.yml" } },
+        ],
+      },
+      [],
+      {
+        safe: [`${safeWord} API`, "staging", "List users", "users/list.yml"],
+        options: {
+          lifecycleCheck: [{
+            infoCalls: 1,
+            debugCalls: 1,
+            hasEvent: [
+              { level: "info", event: "collection_run_start", payloadMatch: { collection: `${safeWord} API`, environment: "staging" } },
+              { level: "debug", event: "collection_request_start", payloadMatch: { name: "List users", path: "users/list.yml" } },
+            ],
+          }],
+        },
+      }),
     logfnRow(63, "failed-errored-diagnostics", "logs one error-level event per failed or errored request with its diagnostics", "apifn.collectThenScrub",
       {
-        results: [
-          { url: `${H}/a`, diagnostics: [{ name: "status", passed: false, actual: "expected 200", error: "expected 200" }], reportMeta: { name: "one", error: "expected 200" } },
-          { url: `${H}/b`, reportMeta: { name: "two", error: "connection reset" } },
-          { url: `${H}/c`, reportMeta: { name: "three" } },
+        events: [
+          ...block63Results.map((result) => ({ op: "requestComplete" as const, result })),
+          { op: "complete", results: block63Results, reportMeta: { duration: 7, summary: { total: 3, passed: 1 } } },
         ],
       },
-      [], { safe: ["connection reset", `${H}/b`, "expected 200"] }),
+      [],
+      {
+        safe: ["connection reset", `${H}/b`, "expected 200"],
+        options: {
+          lifecycleCheck: [{
+            errorCalls: 2,
+            warnCalls: 2,
+            errorEvents: ["collection_request_diagnostics", "collection_request_diagnostics"],
+            hasEvent: [{
+              level: "error",
+              event: "collection_request_diagnostics",
+              message: "connection reset",
+              payloadMatch: { request_name: "two", url: `${H}/b` },
+            }],
+          }],
+        },
+      }),
     logfnRow(79, "direct-request-complete", "logs no raw credential from a direct onRequestComplete without onStart", "apifn.collectThenScrub",
       {
-        url: `${H}/a?${ACCESS}=${directV}`,
-        diagnostics: [{ name: "status", passed: false, actual: `got ${directV}`, error: `got ${directV}` }],
-        reportMeta: { name: `call ${directV}`, error: `rejected ${directV}` },
-      },
-      [directV], { options: { absent: [directV] } }),
-    logfnRow(91, "later-request-reveals", "never logs a value a later request reveals as a credential", "apifn.collectThenScrub",
-      {
-        results: [
-          { url: `${H}/echo/${laterV}`, diagnostics: [{ actual: `body was ${laterV}` }], reportMeta: { name: echoOf(laterV), error: `body was ${laterV}` } },
-          { request: { url: `${H}/login`, headers: { [AUTH]: `Bearer ${laterV}` } }, reportMeta: { name: "login" } },
+        events: [
+          { op: "requestComplete", result: block79Result },
+          { op: "complete", reportMeta: { duration: 1, summary: { total: 1, passed: 0 } } },
         ],
       },
-      [laterV], { options: { absent: [laterV] } }),
+      [directV],
+      {
+        options: {
+          absent: [directV],
+          lifecycleCheck: [{ errorCalls: 1, warnCalls: 1, errorEvents: ["collection_request_diagnostics"] }],
+        },
+      }),
+    logfnRow(91, "later-request-reveals", "never logs a value a later request reveals as a credential", "apifn.collectThenScrub",
+      {
+        events: [
+          { op: "requestComplete", result: block91First },
+          { op: "requestComplete", result: block91Second },
+          { op: "complete", results: [block91First, block91Second], reportMeta: { duration: 2, summary: { total: 2, passed: 1 } } },
+        ],
+      },
+      [laterV],
+      {
+        options: {
+          absent: [laterV],
+          lifecycleCheck: [{ errorCalls: 1, warnCalls: 1, errorEvents: ["collection_request_diagnostics"] }],
+        },
+      }),
     logfnRow(116, "reused-reporter-no-replay", "never replays an earlier run's raw results in a reused reporter", "apifn.collectThenScrub",
       {
         events: [
           { op: "start", named: [{ apiKey: reuseV }] },
-          { op: "requestComplete", result: { url: `${H}/a`, status: "error", reportMeta: { error: echoOf(reuseV) } } },
+          { op: "requestComplete", result: { name: "one", method: "GET", url: `${H}/a`, status: "error", duration: 1, error: echoOf(reuseV) } },
           { op: "start", named: [{}] },
           { op: "complete" },
         ],
@@ -595,7 +759,7 @@ function logfnBoundaryCases(): RedactionCase[] {
       {
         events: [
           { op: "start", named: [{}] },
-          { op: "requestComplete", result: { url: `${H}/a`, status: "error", reportMeta: { error: echoOf(reuseV) } } },
+          { op: "requestComplete", result: { name: "one", method: "GET", url: `${H}/a`, status: "error", duration: 1, error: echoOf(reuseV) } },
           { op: "complete", sinkThrows: true },
           { op: "complete" },
         ],
@@ -612,18 +776,37 @@ function logfnBoundaryCases(): RedactionCase[] {
           { op: "complete", results: [] },
           { op: "complete", results: [] },
           { op: "start", named: [{}] },
-          { op: "complete", results: [{ url: `${H}/safe`, status: "passed", reportMeta: { name: "safe" } }] },
+          { op: "complete", results: [{ name: "safe", method: "GET", url: `${H}/safe`, status: "passed", duration: 1 }] },
         ],
       },
-      [sevenV], { safe: [`${H}/safe`], options: { keeps: [`${H}/safe`] } }),
+      [sevenV],
+      {
+        safe: [`${H}/safe`],
+        options: {
+          keeps: [`${H}/safe`],
+          lifecycleCheck: [{ hasEvent: [{ level: "info", event: "collection_request_result", payloadMatch: { request_name: "safe", url: `${H}/safe` } }] }],
+        },
+      }),
     logfnRow(189, "unreadable-report-withholds-buffered", "a report with an unreadable getter or revoked proxy withholds buffered results and keeps counts", "apifn.collectThenScrub",
       { build: buildUnreadableReport }, [sevenV],
-      { safe: ["1"], options: { report: true, complete: false, absent: [sevenV], keeps: Array(3).fill("1") } }),
+      {
+        safe: ["1"],
+        options: {
+          report: true,
+          complete: false,
+          absent: [sevenV],
+          lifecycleCheck: Array.from({ length: 3 }, () => ({
+            hasEvent: [{ level: "info", event: "collection_run_complete", payloadMatch: { duration_ms: 1, summary: { total: 1 } } }],
+          })),
+        },
+      }),
     logfnRow(199, "streamed-fields-not-leaked", "a streamed method, status or duration echoing a value a later request reveals is never streamed", "apifn.collectThenScrub",
       (["method", "status", "duration"] as const).map((field): Exchange => ({
-        results: [
-          { url: `${H}/a`, diagnostics: [{ [field]: sevenV }] },
-          { request: { url: `${H}/login`, headers: { [AUTH]: `Bearer ${sevenV}` } } },
+        events: [
+          { op: "start", named: [{}] },
+          { op: "requestComplete", result: { name: "a", method: "GET", url: `${H}/a`, status: "passed", duration: 1, assertions: [], [field]: sevenV } },
+          { op: "requestComplete", result: { name: "login", method: "POST", url: `${H}/login`, status: "passed", duration: 1, assertions: [], request: { method: "POST", url: `${H}/login`, headers: { [AUTH]: `Bearer ${sevenV}` } } } },
+          { op: "complete", reportMeta: { duration: 1, summary: { total: 2 } } },
         ],
       })),
       [sevenV], { options: { absent: [sevenV] } }),
@@ -636,7 +819,7 @@ function logfnBoundaryCases(): RedactionCase[] {
         events: [
           { op: "start", redactHeaders: [] },
           ...["B", "C", "D"].flatMap((n) => {
-            const safeRes: Exchange = { url: `${H}/ok`, status: "error", reportMeta: { name: `safe ${n}`, error: `safe error ${n}` } };
+            const safeRes: Exchange = { name: `safe ${n}`, method: "GET", url: `${H}/ok`, status: "error", duration: 1, error: `safe error ${n}` };
             return [
               { op: "start", redactHeaders: [] },
               { op: "requestComplete", result: safeRes },
@@ -651,8 +834,8 @@ function logfnBoundaryCases(): RedactionCase[] {
         events: [
           { op: "start", redactHeaders: [] },
           { op: "start", redactHeaders: [] },
-          { op: "requestComplete", result: { url: GET, status: "error", reportMeta: { name: "b", error: "safe error b" } } },
-          { op: "complete", reportMeta: { counts: { total: 1 } } },
+          { op: "requestComplete", result: { name: "b", method: "GET", url: GET, status: "error", duration: 1, error: "safe error b" } },
+          { op: "complete", reportMeta: { duration: 1, summary: { total: 1 } } },
         ],
       },
       [{ text: "safe error b", exact: true }], { options: { absent: ["safe error b"], lifecycleCheck: [{ threw: false, errorCalls: 0 }] } }),

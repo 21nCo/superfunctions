@@ -30,6 +30,8 @@ export interface Extra {
   workReference?: () => unknown;
   /** Minimum denominator in ms for timing-based work checks (default 0.05; source uses 1 for rounds 16-17). */
   workMinBaseMs?: number;
+  /** Maximum ratio allowed for timing-based work checks (default 24; frozen block 1243 uses 10). */
+  workMaxRatio?: number;
   /** Expected detail overrides (e.g. `{ frozenExpected: false }` when dev intentionally diverges from a frozen expectation). */
   expectOverrides?: Record<string, unknown>;
 }
@@ -43,6 +45,7 @@ export interface Work {
   plain?: (n: number) => unknown;
   reference?: () => unknown;
   minBaseMs?: number;
+  maxRatio?: number;
 }
 export const workInputs = new Map<string, Work>();
 
@@ -64,7 +67,7 @@ export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
     if (extra.work) {
       workInputs.set(id, {
         sizes: extra.work, at: input as Work["at"], only: extra.times,
-        mode: extra.workMode, plain: extra.workPlain, reference: extra.workReference, minBaseMs: extra.workMinBaseMs,
+        mode: extra.workMode, plain: extra.workPlain, reference: extra.workReference, minBaseMs: extra.workMinBaseMs, maxRatio: extra.workMaxRatio,
       });
       checks.push("linear");
     }
@@ -103,18 +106,23 @@ export const GET = `${H}/`;
 /** A URL at each report position, as an exchange to collect and then scrub, with a later echo of `value`. */
 export type Exchange = {
   url?: string;
-  status?: string;
+  name?: string;
+  method?: unknown;
+  status?: unknown;
+  duration?: unknown;
+  error?: string;
+  assertions?: unknown[];
   request?: Record<string, unknown>;
   response?: Record<string, unknown>;
   diagnostics?: unknown[];
   named?: Array<Record<string, unknown>>;
   reportMeta?: Record<string, unknown>;
   results?: unknown;
-  runs?: Array<Record<string, unknown>>;
   events?: Array<Record<string, unknown>>;
   scrubUrl?: { ref: string; base: string };
   siblingError?: string;
   echo?: string;
+  secondEcho?: string;
   emit?: string;
   emitValue?: unknown;
   controls?: Exchange[];
@@ -387,8 +395,8 @@ export const urlOf = (path: string): string => `${H}${path}`;
 export const location = (value: string) => ({ location: value });
 /** A pattern for an output ending in `text`; "" asks nothing. */
 export const endsWith = (text: string): string => (text ? `${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$` : "");
-/** Rows that each must hold `text` in their output. */
-export const all = (rows: readonly unknown[], text: string) => rows.map(() => text);
+/** Rows that each must hold `value` in their output. */
+export const all = <T>(rows: readonly unknown[], value: T): T[] => rows.map(() => value);
 export const HOP = "https://example.test/a/b/c";
 
 // Rounds 7 to 9.
