@@ -16,6 +16,7 @@ const INSTALLER_NAMES = [
   'rovingFocusDomBinding',
   'rangeGestureDomBinding',
   'stickyHeaderDomBinding',
+  'scrollViewportDomBinding',
 ] as const;
 
 const bridges: SveltePrimitiveBridge<any>[] = [];
