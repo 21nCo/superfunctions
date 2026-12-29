@@ -366,7 +366,7 @@ async function extractArchive(source: ReadableStream<Uint8Array>, staging: strin
       }
       let path = name.startsWith("./") ? name.slice(2) : name;
       if (directory && path.endsWith("/")) path = path.slice(0, -1);
-      checkedPath(path, name);
+      path = checkedPath(path, name);
       bounds.add(path, directory, name);
       const destination = join(staging, path);
       processing = (async () => {
