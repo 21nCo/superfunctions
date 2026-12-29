@@ -17,4 +17,6 @@ Start with the HTTP router to define routes, reusable middleware, and handlers t
 
 Express, Fastify, and Hono let you mount a router under a framework prefix. In the linked examples, their adapters pass paths relative to that mount. Next.js and SvelteKit pass the original request, so configure the router's `basePath` or route paths to match the public URL.
 
+The Hono adapter currently requires Hono 4.
+
 See [Choosing](/docs/choosing) for other package families and [Packages](/docs/packages) for the full shared package map.

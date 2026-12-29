@@ -9,8 +9,10 @@ Use this adapter to share route definitions with a Hono service or worker. Hono 
 
 ## Install
 
+The current adapter release requires Hono 4.
+
 ```sh
-npm install @superfunctions/http @superfunctions/http-hono hono
+npm install @superfunctions/http @superfunctions/http-hono hono@4
 ```
 
 ## Mount the router

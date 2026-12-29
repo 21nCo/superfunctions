@@ -35,6 +35,6 @@ await app.close();
 
 ## Main exports
 
-- `toFastify(router)` returns an async plugin for `fastify.register()`. The plugin delegates requests from its catch-all route and strips the configured plugin prefix before matching them in the shared router.
+- `toFastify(router)` returns an async plugin for `fastify.register()`. The plugin delegates requests from its catch-all route and strips the configured plugin prefix before matching them in the shared router. Use a prefix without a trailing slash, such as `"/api"`, so the remaining path starts with `/`.
 
 See the [HTTP router](/docs/packages/http), [adapter comparison](/docs/packages/http/overview), and [Fastify adapter README](https://github.com/21nCo/superfunctions/tree/dev/packages/http-fastify#readme).

@@ -37,6 +37,6 @@ app.listen(3000);
 ## Main exports
 
 - `toExpress(router)` returns an Express request handler. The shared router sees a path relative to the Express mount.
-- For JSON requests, register `express.json()` before the adapter. If a handler needs the original body bytes, use an appropriate `express.raw()` parser on that route instead.
+- For JSON requests, register `express.json()` before the adapter. For a handler that verifies the original body bytes, use `express.raw({ inflate: false })` with a matching `type` on that route before any JSON parser consumes its body. With inflation disabled, Express rejects compressed requests with HTTP 415. The default raw parser decompresses them before the adapter receives the body.
 
 See the [HTTP router](/docs/packages/http), [adapter comparison](/docs/packages/http/overview), and [Express adapter README](https://github.com/21nCo/superfunctions/tree/dev/packages/http-express#readme).
