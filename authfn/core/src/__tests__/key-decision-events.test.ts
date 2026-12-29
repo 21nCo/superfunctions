@@ -228,6 +228,23 @@ describe.each(Object.keys(callers))('through %s', (caller) => {
     expectValid(events);
   });
 
+  it('holds no part of the stored hash of a key that is the request ID', async () => {
+    const context = await open();
+    const { key, rootSecret, events } = context;
+    const ask = callers[caller]!(context);
+    // The presented key, whose ID is new, and keys that are not the presented one, whose ID is a hash.
+    for (const [secret, id] of [[key.secret, key.secret], ['test-unknown-key', key.secret], [key.secret, rootSecret]] as const) {
+      await ask(secret, undefined, undefined, id);
+    }
+    const stored = [(await findApiKeyById(context.config, key.keyId))!.secretHash, hashSecret(key.secret), hashSecret(rootSecret)];
+    for (const { correlation } of events) {
+      for (const hash of stored) {
+        for (let start = 0; start + 8 <= hash.length; start += 1) expect(correlation.requestId).not.toContain(hash.slice(start, start + 8));
+      }
+    }
+    expect(events).toHaveLength(3);
+  });
+
   it.each([
     ['with more after it', '0123456789abcdef', '0123456789abcdef-1'],
     ['in the middle and in another letter case', '01234567-89ABCDEF', '1-0123-4567-89ab-cdef-2'],
@@ -405,6 +422,17 @@ it('hands the event over after the last write and outside the time of the gatewa
   const request = new Request('https://account.example.com/work', { headers: { authorization: `Bearer ${key.secret}` } });
   expect(await admit({ request } as never)).toMatchObject({ admitted: true });
   expect(slow).toHaveBeenCalledTimes(1);
+});
+
+it('holds the hash of a new ID when the request has none', async () => {
+  const { config, root, key, events } = await open();
+  const emit = vi.fn(async (_event: { requestId: string }) => undefined);
+  for (let count = 0; count < 2; count += 1) {
+    await verifyApiKey({ ...config, observability: { events: { emit } } as never }, root, key.secret, { now });
+  }
+  const ids = emit.mock.calls.map(([{ requestId }]) => requestId);
+  expect(new Set(ids).size).toBe(2);
+  expect(events.map(({ correlation }) => correlation.requestId)).toEqual(ids.map(hashOf));
 });
 
 it('reports a key that is no text', async () => {
