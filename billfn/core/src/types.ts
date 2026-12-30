@@ -577,6 +577,12 @@ export interface BillFnVerifiedBillingState {
    */
   paymentConfirmed?: boolean;
   /**
+   * When the provider settled `providerChargeId`, set only when that charge is the payment that paid the checkout, not
+   * a renewal. BillFn compares it with the checkout's expiry to record `checkout.paid_after_expiry`. Without it, only
+   * an event of type `payment.succeeded` gives that time, by its `occurredAt`.
+   */
+  checkoutPaidAt?: string;
+  /**
    * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
    * another account than the purchase's proves nothing.
    */

@@ -4050,19 +4050,20 @@ async function checkoutSettlement(
   return { [SETTLED_CHECKOUT_METADATA_KEY]: checkout.checkoutSessionId };
 }
 
+/** Whether the checkout ended without a purchase. A declined payment ends nothing while its link takes another attempt. */
+function checkoutEndedUnpaid(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
+  const retryable = deps.providers[checkout.provider]?.capabilities.checkoutRetriesPayment && (checkout.checkoutUrl || checkout.clientAction);
+  return checkout.status === 'expired' || (checkout.status === 'failed' && !retryable);
+}
+
 async function releaseFinishedCheckout(deps: ServiceDeps, checkout: BillFnCheckoutSession | undefined, subscription: BillFnSubscription) {
-  if (checkout?.expiresAt && (
-    checkoutSettledBy(checkout, subscription) || checkout.status === 'expired' ||
-    (checkout.status === 'failed' && !deps.providers[checkout.provider]?.capabilities.checkoutRetriesPayment)
-  )) {
+  if (checkout?.expiresAt && (checkoutSettledBy(checkout, subscription) || checkoutEndedUnpaid(deps, checkout))) {
     await releaseCheckoutReservation(deps, checkout);
   }
 }
 
 async function checkoutReservationSettled(deps: ServiceDeps, checkout: BillFnCheckoutSession) {
-  if (checkout.status === 'expired' || (checkout.status === 'failed' && !deps.providers[checkout.provider]?.capabilities.checkoutRetriesPayment)) {
-    return true;
-  }
+  if (checkoutEndedUnpaid(deps, checkout)) return true;
   // Read the purchase's marker even if the process stopped before updating the checkout or clearing the account.
   const purchases = await deps.db.findMany<BillFnSubscription>({
     model: TABLES.subscriptions,
@@ -4149,7 +4150,7 @@ async function writeReservedCheckoutResult(
   });
   const saved = await getCheckoutSession(deps, checkout.checkoutSessionId);
   if (!saved) throw checkoutReservationChanged();
-  if (saved.status === 'failed' || saved.status === 'expired') await releaseCheckoutReservation(deps, saved);
+  if (checkoutEndedUnpaid(deps, saved)) await releaseCheckoutReservation(deps, saved);
   return saved;
 }
 
@@ -5316,7 +5317,8 @@ async function recordLateCheckoutPayment(
   const charge = checkoutPaymentCharge(checkout, state, event.type);
   if (!charge || checkout.providerChargeId !== charge) return;
   // A read can grant access before a dated payment arrives. Use the payment's time, never the read's time.
-  const occurredAt = event.type === 'payment.succeeded' ? event.occurredAt : undefined;
+  // Another event can carry the same charge long after it was paid, so its own time counts only for the payment event.
+  const occurredAt = state.checkoutPaidAt ?? (event.type === 'payment.succeeded' ? event.occurredAt : undefined);
   const { expiresAt } = checkout;
   if (!occurredAt || !expiresAt || !(Date.parse(occurredAt) >= Date.parse(expiresAt))) return;
   await recordBillingEvent(deps, {
