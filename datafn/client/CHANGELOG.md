@@ -17,9 +17,11 @@
   its databases (DATA-66).
 - Table, relation and batch query signals accept `cache.staleTimeMs`, with a
   client default at `signals.staleTimeMs`. A returning reader can use the last
-  successful result within that time. Local writes through this client end
-  that freshness window, as do account changes and timezone changes that
-  affect the query. Changes made on another device may stay hidden until
+  successful result within that time. A local write through this client ends
+  that freshness window from the moment it is called, as do discarding a held
+  offline edit, account changes and timezone changes that affect the query.
+  With a `temporal.timezoneResolver`, a query that groups by the user's timezone
+  re-reads on every return. Changes made on another device may stay hidden until
   the time passes, even after sync stores them. A value of 0 keeps the existing
   return behavior (DATA-219).
 
