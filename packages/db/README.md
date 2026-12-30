@@ -339,8 +339,11 @@ const tasks = await adapter.findMany({
 - On Cloudflare D1, Drizzle reports `whereGroups: false` and throws
   `OperationNotSupportedError` for any filter containing a group before sending
   a query. Flat filters work as before.
-- `update` and `delete` refuse a tree without clauses that selects every row, as
-  they refuse an empty list, wherever grouped single-row writes are supported.
+- `update` and `delete` refuse a tree without clauses that selects every row, such
+  as an empty `and` group, before any read or write. The error is
+  `OperationNotSupportedError` from an adapter that refuses groups there, or the
+  plain "requires a non-empty where clause" `Error` that an empty list gets, from
+  an adapter that accepts them or from the row-level namespace wrapper.
 - Drizzle supports groups in reads, counts, `updateMany` and `deleteMany` on
   PostgreSQL, SQLite and MySQL. A grouped single-row `update` throws
   `OperationNotSupportedError` before running any SQL on all three.
