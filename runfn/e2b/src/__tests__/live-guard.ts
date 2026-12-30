@@ -9,6 +9,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
   const names = new Set<string>();
   const ambiguousSnapshots = new Set<string>();
   const acknowledgedSnapshots = new Map<string, string>();
+  const deletedSnapshots = new Set<string>();
   let queue = Promise.resolve();
   let closing = false;
   let refused: unknown;
@@ -94,7 +95,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         if (matches.size === 1 && matches.has(id)) {
           await real.deleteSnapshot!(id);
           ambiguousSnapshots.delete(name);
-          acknowledgedSnapshots.delete(name);
+          deletedSnapshots.add(name);
           return;
         }
         if (acknowledged === id) throw new RunFnError("RESULT_UNKNOWN");
@@ -120,14 +121,17 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         await record(async () => {
           const matches = await snapshotIds(name);
           const acknowledged = acknowledgedSnapshots.get(name);
-          if (acknowledged !== undefined && !matches.has(acknowledged)) {
+          if (acknowledged !== undefined && !matches.has(acknowledged) &&
+              (matches.size > 0 || !deletedSnapshots.has(name))) {
             throw new RunFnError("RESULT_UNKNOWN");
           }
           if (matches.size > 1 || (!matches.size && ambiguousSnapshots.has(name))) {
             throw new RunFnError("RESULT_UNKNOWN");
           }
-          for (const id of matches) await real.deleteSnapshot!(id);
-          acknowledgedSnapshots.delete(name);
+          for (const id of matches) {
+            await real.deleteSnapshot!(id);
+            deletedSnapshots.add(name);
+          }
           ambiguousSnapshots.delete(name);
         });
       }
@@ -136,6 +140,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       });
       for (const name of names) await record(async () => {
         if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");
+        if (deletedSnapshots.has(name)) acknowledgedSnapshots.delete(name);
       });
       if (failures.length) {
         const ids = [...acknowledgedSnapshots.values()];

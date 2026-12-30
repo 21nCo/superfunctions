@@ -60,7 +60,7 @@ interface Creation {
   readonly deadline: number;
   next: Promise<AdapterMachine>;
   request?: SandboxOpts;
-  refused?: boolean;
+  refusal?: RunFnError;
 }
 
 export interface E2BAdapter extends RunFnAdapter {
@@ -162,13 +162,16 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       details.state === "paused" ? details.pausedExpiresAt ?? NaN : details.endAt);
   }
 
-  async function current(id: string, state: SandboxDetail["state"]) {
-    const details = await lookup(id);
+  function requireCurrent(details: SandboxDetail | null, state: SandboxDetail["state"]) {
     const machine = details && fromDetails(details);
     if (!details || !machine) throw new RunFnError("NOT_FOUND");
     if (details.state !== state) throw new RunFnError("PROVIDER_BUSY");
     if (!details.killOnTimeout || details.autoResume) throw new RunFnError("UNSUPPORTED");
     return { details, machine };
+  }
+
+  async function current(id: string, state: SandboxDetail["state"]) {
+    return requireCurrent(await lookup(id), state);
   }
 
   async function running(id: string) {
@@ -265,7 +268,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
   }
 
   async function firstAttempt(creation: Creation, input: AdapterCreateOptions, labels: MachineMetadata,
-    leaseMs: number, signal?: AbortSignal) {
+    leaseMs: number, refusal: RunFnError | undefined, signal?: AbortSignal) {
     const recovered = await invoke(async () => {
       if (input.snapshot !== undefined) await requireSnapshot(creation.source);
       const found = await recover(creation);
@@ -273,18 +276,22 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       return found;
     }).catch(error => {
       // A read-only retry failed before it could submit another create.
-      if (creation.request && error.code !== "RESULT_UNKNOWN") creation.refused = true;
+      if (error.code !== "RESULT_UNKNOWN") creation.refusal = refusal;
       throw error;
     });
     if (recovered) return recovered;
     // Reserve time for the relative create request and its verification.
     const requestTimeoutMs = Math.min(CONTROL_TIMEOUT, Math.max(1, Math.floor(input.maxLifeMs / 8)));
     const remaining = creation.deadline - Date.now();
-    const previous = creation.request;
-    if (!previous || previous.timeoutMs! + requestTimeoutMs > remaining) {
+    if (refusal && creation.request && creation.request.timeoutMs! + requestTimeoutMs > remaining) {
+      creation.refusal = refusal;
+      throw refusal;
+    }
+    if (!creation.request) {
       const timeoutMs = wholeSeconds(Math.min(leaseMs, remaining - 2 * requestTimeoutMs));
       if (timeoutMs <= 0) throw new RunFnError("UNSUPPORTED");
       creation.request = {
+        idempotencyKey: creation.operation,
         metadata: {
           ...labels, [META.operation]: creation.operation, [META.request]: creation.fingerprint,
           [META.deadline]: safeText(String(creation.deadline)), [META.lease]: safeText(String(leaseMs)),
@@ -294,16 +301,10 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
         lifecycle: { onTimeout: "kill", autoResume: false },
       };
     }
-    // Retrying after a refusal can shorten the timer. All instances must
-    // submit those retries under the same key, even when their timers differ.
-    creation.request = {
-      ...creation.request,
-      idempotencyKey: previous ? operationKey(creation.operation + ":retry") : creation.operation,
-    };
     try {
       return await allocate(creation, creation.request, signal);
     } catch (error) {
-      if (error instanceof RunFnError && error.code !== "RESULT_UNKNOWN") creation.refused = true;
+      if (error instanceof RunFnError && error.code !== "RESULT_UNKNOWN") creation.refusal = error;
       throw error;
     }
   }
@@ -441,7 +442,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       ])));
       const prior = attempts.get(operation);
       if (prior && prior.fingerprint !== fingerprint) throw new RunFnError("INVALID_INPUT");
-      if (prior && !prior.refused) {
+      if (prior && !prior.refusal) {
         const previous = prior.next;
         let first: AdapterMachine;
         try {
@@ -461,8 +462,9 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       }
       if (signal?.aborted) throw new RunFnError("ABORTED");
       const creation = prior ?? { source, operation, fingerprint, deadline: Date.now() + input.maxLifeMs } as Creation;
-      creation.refused = false;
-      creation.next = firstAttempt(creation, input, labels, leaseMs, signal);
+      const refusal = creation.refusal;
+      creation.refusal = undefined;
+      creation.next = firstAttempt(creation, input, labels, leaseMs, refusal, signal);
       attempts.set(operation, creation);
       try {
         return await creation.next;
@@ -523,14 +525,19 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
         if (!(error instanceof RunFnError) || error.code !== "RESULT_UNKNOWN") throw error;
         answerLost = true;
       }
-      const confirmed = await current(id, "running").catch(() => {
+      const readBack = async () => {
+        const updated = await lookup(id);
+        // Check the observed timer even when the local deadline has already passed.
+        if (updated?.state === "running" &&
+            (updated.endAt > cap || updated.endAt > storedDeadline(updated.metadata) - reserve(updated))) return null;
+        return requireCurrent(updated, "running");
+      };
+      const confirmed = await readBack().catch(() => {
         if (answerLost) return stopUnsafe(id);
-        return current(id, "running").catch(() => { throw unknown(); });
+        return readBack().catch(() => { throw unknown(); });
       });
-      const observedCap = confirmed.machine.expiresAt - reserve(confirmed.details);
       // An unchanged timer after a lost answer could still be extended later.
-      if (confirmed.details.endAt > Math.min(cap, observedCap) ||
-          (answerLost && confirmed.details.endAt <= details.endAt)) await stopUnsafe(id);
+      if (!confirmed || (answerLost && confirmed.details.endAt <= details.endAt)) return stopUnsafe(id);
       return confirmed.machine.leaseExpiresAt!;
     })),
 

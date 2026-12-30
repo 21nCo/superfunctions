@@ -322,8 +322,8 @@ describe("create", () => {
     expect(count("create")).toBe(1);
   });
 
-  it.each(["before retry", "after retry, hidden", "after retry, visible"])(
-    "reconciles a competing first request %s without creating twice", async order => {
+  it.each(["before retry", "after retry, hidden", "after retry, visible", "both refused"])(
+    "uses one provider request for competing creates (%s)", async order => {
       const { adapter, connect, boxes, count, state } = setup();
       const submitted = new Map<string, string>();
       let hiddenListings = 0;
@@ -342,7 +342,9 @@ describe("create", () => {
             throw new E2BResponseError(409, undefined, "idempotency_request_mismatch");
           }
           submitted.set(idempotencyKey, body);
-          if (count("create") === 1) throw new E2BResponseError(429, undefined, undefined, true);
+          if (count("create") <= (order === "both refused" ? 2 : 1)) {
+            throw new E2BResponseError(429, undefined, undefined, true);
+          }
         }
         return next();
       };
@@ -352,9 +354,12 @@ describe("create", () => {
         provider: "e2b", operationId: input.idempotencyKey, maxLifeMs: input.maxLifeMs, leaseMs: input.leaseMs,
       };
       const unknown = { code: "RESULT_UNKNOWN", operationId: input.idempotencyKey };
-      await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+      const busy = { code: "PROVIDER_BUSY" };
+      await expect(adapter.create(input)).rejects.toMatchObject(busy);
+      if (order === "both refused") await expect(other.machines.create(options)).rejects.toMatchObject(busy);
       vi.setSystemTime(Date.now() + 30_000);
       if (order === "before retry") await expect(other.machines.create(options)).rejects.toMatchObject(unknown);
+      if (order === "both refused") hiddenListings = 1;
 
       const first = await adapter.create(input);
       if (order === "after retry, hidden") {
@@ -366,7 +371,7 @@ describe("create", () => {
       await expect(other.machines.create(options)).resolves.toMatchObject({ id: first.id });
       expect([...boxes.keys()]).toEqual([first.id]);
       expect(submitted.size).toBe(1);
-      expect(count("create")).toBe(3);
+      expect(count("create")).toBe(order === "both refused" ? 4 : 3);
     },
   );
 
