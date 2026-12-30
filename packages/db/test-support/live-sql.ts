@@ -21,7 +21,8 @@ import type { Adapter, TableSchema } from '../src/adapter/types.js';
  * drivers parse, to the JSON text codec of the adapter schema.
  *
  * - SUPERFUNCTIONS_TEST_MYSQL_URL and SUPERFUNCTIONS_TEST_POSTGRES_URL name a
- *   server and a user that may create databases.
+ *   server and a user that may create databases. On MySQL the user also needs
+ *   the global PROCESS privilege, to see in `innodb_trx` that a write waits.
  * - SUPERFUNCTIONS_TEST_PRISMA_CLI is the path of an installed
  *   `prisma/build/index.js` with `@prisma/client` beside it.
  *
