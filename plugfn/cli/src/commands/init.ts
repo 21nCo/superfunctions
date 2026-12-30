@@ -1,4 +1,4 @@
-import { writeFileSync, mkdirSync, existsSync } from 'fs';
+import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 export async function initCommand(options: { directory: string }) {
@@ -27,42 +27,42 @@ export async function initCommand(options: { directory: string }) {
   if (!existsSync(configPath)) {
     writeFileSync(
       configPath,
-      `import { plugFn } from 'plugfn';
-import { drizzleAdapter } from '@superfunctions/db/adapters';
+      `import { plugfn, type PlugFnConfig } from 'plugfn';
 
-// Configure your database
-// const db = drizzle(client, { schema });
-// const adapter = drizzleAdapter({ db, dialect: 'postgres' });
+// Export the declaration for Superfunctions schema generation.
+export const plugApp = plugfn();
 
-// Configure your auth provider
-// const auth = createAuthFn({ database: adapter });
-
-export const plug = plugFn({
-  // database: adapter,
-  // auth: auth.provider,
-  baseUrl: process.env.BASE_URL || 'http://localhost:3000',
-  encryptionKey: process.env.ENCRYPTION_KEY!,
-  integrations: {
-    // Configure your integrations here
-    // github: {
-    //   clientId: process.env.GITHUB_CLIENT_ID,
-    //   clientSecret: process.env.GITHUB_CLIENT_SECRET,
-    //   scopes: ['repo', 'user']
-    // }
-  },
-  cache: {
-    enabled: true,
-    ttl: 300000
-  },
-  rateLimit: {
-    enabled: true,
-    respectProviderLimits: true
-  }
-});
+// Call this from your server with its configured database and auth provider.
+export function createPlug(options: Pick<PlugFnConfig, 'database' | 'auth'>) {
+  return plugApp.createServer({
+    ...options,
+    baseUrl: process.env.BASE_URL || 'http://localhost:3000',
+    encryptionKey: process.env.ENCRYPTION_KEY!,
+    integrations: {
+      // Configure your integrations here.
+      // github: {
+      //   clientId: process.env.GITHUB_CLIENT_ID!,
+      //   clientSecret: process.env.GITHUB_CLIENT_SECRET!,
+      //   scopes: ['repo', 'user']
+      // }
+    },
+    cache: {
+      enabled: true,
+      ttl: 300000
+    },
+    rateLimit: {
+      enabled: true,
+      respectProviderLimits: true
+    }
+  });
+}
 `
     );
     console.log(`✓ Created plugfn.config.ts`);
   }
+
+  // A config from before `createPlug` stays as it is, and the example cannot import from it.
+  const hasCreatePlug = /^export (?:function|const) createPlug\b/m.test(readFileSync(configPath, 'utf8'));
 
   // Create .env.example
   const envPath = join(directory, '.env.example');
@@ -87,47 +87,43 @@ ENCRYPTION_KEY=replace-with-a-32-byte-hex-key
 
   // Create example file
   const examplePath = join(directory, 'src/example.ts');
-  if (!existsSync(examplePath)) {
+  if (!hasCreatePlug) {
+    console.log('- Skipped src/example.ts: plugfn.config.ts does not export the createPlug function it needs');
+  } else if (!existsSync(examplePath)) {
     writeFileSync(
       examplePath,
-      `import { plug } from '../plugfn.config.js';
+      `import { createPlug } from '../plugfn.config.js';
 import { githubProvider } from '@plugfn/providers';
 
-// Register providers
-plug.providers.register(githubProvider);
+export function createExample(options: Parameters<typeof createPlug>[0]) {
+  const plug = createPlug(options);
+  plug.providers.register(githubProvider);
 
-// Example: Get auth URL
-async function connectGitHub(userId: string) {
-  const authUrl = await plug.connections.getAuthUrl({
-    userId,
-    provider: 'github',
-    redirectUri: 'http://localhost:3000/api/plugfn/callback',
-    state: 'random-state'
+  async function connectGitHub(userId: string) {
+    return plug.connections.getAuthUrl({
+      userId,
+      provider: 'github',
+      redirectUri: 'http://localhost:3000/api/plugfn/callback'
+    });
+  }
+
+  async function createIssue(userId: string) {
+    return plug.action('github', 'issues.create', {
+      userId,
+      params: {
+        owner: 'myorg',
+        repo: 'myrepo',
+        title: 'Test issue from PlugFn'
+      }
+    });
+  }
+
+  plug.webhooks.on('github', 'issues.opened', async (event) => {
+    console.log('New issue:', event.data.issue.title);
   });
-  
-  console.log('Auth URL:', authUrl);
-  return authUrl;
-}
 
-// Example: Execute action
-async function createIssue(userId: string) {
-  const issue = await plug.github['issues.create']({
-    userId,
-    params: {
-      owner: 'myorg',
-      repo: 'myrepo',
-      title: 'Test issue from PlugFn'
-    }
-  });
-  
-  console.log('Created issue:', issue);
-  return issue;
+  return { plug, connectGitHub, createIssue };
 }
-
-// Example: Register webhook handler
-plug.webhooks.on('github', 'issues.opened', async (event) => {
-  console.log('New issue:', event.data.issue.title);
-});
 `
     );
     console.log(`✓ Created src/example.ts`);
@@ -136,7 +132,11 @@ plug.webhooks.on('github', 'issues.opened', async (event) => {
   console.log('\n✅ PlugFn project initialized!');
   console.log('\nNext steps:');
   console.log('  1. Copy .env.example to .env and add your credentials');
-  console.log('  2. Configure your database and auth in plugfn.config.ts');
+  console.log(
+    hasCreatePlug
+      ? '  2. Call createPlug() from plugfn.config.ts in your server with your database and auth'
+      : '  2. Configure your database and auth in plugfn.config.ts'
+  );
   console.log('  3. Register providers and start building!');
   console.log('\nDocumentation: https://docs.superfunctions.dev/plugfn');
 }
