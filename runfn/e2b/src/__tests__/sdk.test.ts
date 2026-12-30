@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createSdkSandbox } from "../sdk.js";
+import { createSdkSandbox, type SandboxHandle } from "../sdk.js";
 import { apiKey } from "./fixture.js";
 
 const { register, post } = vi.hoisted(() => ({ register: vi.fn(), post: vi.fn() }));
@@ -30,10 +30,12 @@ it("retains the allocated ID and refuses a late guest endpoint override", async 
   const sdk = createSdkSandbox(connection);
   post.mockResolvedValue({ data: { ...data, envdAccessToken: ["test", "guest", "key"].join("-") } });
   const established = await sdk.create("base", { timeoutMs: 60_000 });
-  expect(established.guest?.getHost(8080)).toBe("8080-test-sandbox.e2b.example.test");
+  const handle = established.guest ?? established as unknown as SandboxHandle;
+  expect(handle.getHost(8080)).toBe("8080-test-sandbox.e2b.example.test");
 
   vi.stubEnv("E2B_SANDBOX_URL", "https://example.invalid");
   const later = await sdk.create("base", { timeoutMs: 60_000 });
   expect(later.sandboxId).toBe("test-sandbox");
+  expect(later).not.toHaveProperty("commands");
   expect(later.guest).toBeUndefined();
 });
