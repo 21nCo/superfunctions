@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.53
+
+- Release alongside `@uifn/registry` 0.0.53 so the `uifn` front door matches both; no code changes.
+
 ## 0.0.52
 
-- Release alongside `@uifn/registry` 0.0.52 so the `uifn` front door matches both; no code changes.
+- Align the Core version with the Registry and the UIfn front door.
 
 ## 0.0.51
 

@@ -7,6 +7,15 @@ search text has `%`, `_` or a backslash in it. Each character now stands for
 itself on SQLite, PostgreSQL and MySQL, as it does with the Drizzle adapter.
 Before, such a search could miss rows or match other rows.
 
+Search text with `%`, `_` or a backslash is sent as `LIKE … ESCAPE '!'`; other text
+is sent as a plain `LIKE`, as before. Two things follow for text with one of these
+characters:
+
+- On a PostgreSQL `bytea` column the search fails with error 42883. This includes
+  byte escapes such as `\000`, which a `bytea` search read as a byte before.
+- A SQLite connection that replaces the `like` function must also replace its
+  three-argument form, or SQLite uses its own `like` for the search.
+
 ## 0.6.1
 
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,

@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.53
+## 0.0.54
 
 - `buildCompatibilityPanel` no longer returns `generatorSha256`: the signed registry catalog does not record that fingerprint.
 - Update the exact `@uifn/registry` pin.
+
+## 0.0.53
+
+- Update exact UIfn dependency pins for this release.
 
 ## 0.0.52
 

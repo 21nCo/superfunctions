@@ -2,7 +2,7 @@
 
 ## 0.1.0-experimental.11
 
-- Update exact UIfn pins for `@uifn/core` 0.0.52; no code changes.
+- Update exact UIfn pins for `@uifn/core` 0.0.53; no code changes.
 
 ## 0.1.0-experimental.10
 

@@ -73,6 +73,17 @@ function textColumn(eb: any, field: string, dialect: KyselyDialect, table: strin
   return sql`${qualifier}.${sql.id(field)}`;
 }
 
+/** `column LIKE before + text + after`, where every character of `text` stands for itself. */
+function textSearch(
+  eb: any, field: string, dialect: KyselyDialect, table: string, before: string, text: string, after: string,
+): any {
+  const column = textColumn(eb, field, dialect, table);
+  // Without ESCAPE, PostgreSQL accepts bytea columns, and SQLite calls a replaced
+  // two-argument like() and can use a trigram index. Only these characters need it.
+  if (!/[\\%_]/.test(text)) return eb(column, 'like', `${before}${text}${after}`);
+  return escapedLikeSql(getKyselySql(), column, `${before}${escapeLikeWildcards(text)}${after}`);
+}
+
 /**
  * Apply where clauses to Kysely query builder
  */
@@ -102,11 +113,11 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
     case 'not_in':
       return eb(field, 'not in', Array.isArray(value) ? value : [value]);
     case 'contains':
-      return escapedLikeSql(getKyselySql(), textColumn(eb, field, dialect, table), `%${escapeLikeWildcards(String(value))}%`);
+      return textSearch(eb, field, dialect, table, '%', String(value), '%');
     case 'starts_with':
-      return escapedLikeSql(getKyselySql(), textColumn(eb, field, dialect, table), `${escapeLikeWildcards(String(value))}%`);
+      return textSearch(eb, field, dialect, table, '', String(value), '%');
     case 'ends_with':
-      return escapedLikeSql(getKyselySql(), textColumn(eb, field, dialect, table), `%${escapeLikeWildcards(String(value))}`);
+      return textSearch(eb, field, dialect, table, '%', String(value), '');
     case 'icontains':
       return icontainsSql(getKyselySql(), dialect, textColumn(eb, field, dialect, table), value);
     case 'json_array_contains_any': {

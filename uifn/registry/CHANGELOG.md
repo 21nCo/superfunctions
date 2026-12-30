@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.0.52
+## 0.0.53
 
 - The signed catalog no longer records the versions of `@uifn/components`, `@uifn/recipes`, `@uifn/react`, `@uifn/svelte` and `@uifn/solid`, or the fingerprint of the generator. A new version of these packages needs no new catalog signature. Everything else in the catalog stays signed.
 - The installer builds its component list from the verified catalog bytes, then fills in those five versions from a separate file. It refuses the catalog with `UIFN_REGISTRY_CATALOG_INVALID` when that file misses or adds a name or holds anything but an exact version, and when the catalog itself has one of these versions or a fingerprint, or lacks the version of another package.
 - `buildRegistry` returns no artifacts when the signature is invalid. It used to return them with `ok: false`.
 - `generatorSha256` is gone from `RegistryManifest`, `RegistryCatalogPayload`, the plan output and new lock entries. Lock files that have it still read.
 - A project that is behind only on one of these versions now shows `registry-update-available` in `uifn diff`.
+
+## 0.0.52
+
+- Refresh the catalog and preset pins for the Svelte Input and Textarea fix and the matching UIfn package versions.
 
 ## 0.0.51
 

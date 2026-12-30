@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.54
+
+- Update exact UIfn pins for `@uifn/core` 0.0.53; no code changes.
+
 ## 0.0.53
 
-- Update exact UIfn pins for `@uifn/core` 0.0.52; no code changes.
+- Preserve what the user typed or cleared in an Input or Textarea when the app replaces its element and later changes the reset default.
 
 ## 0.0.52
 

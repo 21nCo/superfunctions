@@ -190,6 +190,26 @@ index. To narrow an indexed lookup on a text column, callers can add an ordinary
 `eq` clause for the same text alongside `eq_exact`. The exact clause still
 determines whether a collating alias matches.
 
+### Text searches with `contains`, `starts_with` and `ends_with`
+
+On Drizzle and Kysely these operators run as a SQL `LIKE`, and `%`, `_` and a
+backslash in the search text stand for themselves. Kysely adds `ESCAPE '!'` only when
+the text has one of these three characters in it. Those searches have some limits on
+Kysely:
+
+- On a PostgreSQL `bytea` column they fail with error 42883. Other text works there
+  when the driver sends it as a string, as node-postgres does. PGlite refuses a string
+  for `bytea` unless you give it a serializer for type 17 that returns the string.
+- On SQLite they call the three-argument `like` function. A connection that replaces
+  `like` must replace both the two-argument and the three-argument form.
+- On a SQLite full-text table with the trigram tokenizer they find the right rows
+  but do not use its index.
+- SQLite limits a `LIKE` pattern to 50,000 bytes by default, and a longer one makes
+  the query fail. Each `%`, `_`, `!` and `\` in such a text takes one more byte.
+
+SQLite's `LIKE` reads the search text and the stored text only up to a NUL character,
+in every search with these operators.
+
 ### Case-insensitive substring filters
 
 Use `operator: 'icontains'` with a string value to select rows whose text field
@@ -370,6 +390,34 @@ With Drizzle, `upsert` and `deleteManyReturning`
 still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
 narrows the list to `WhereClause[]`.
+
+### NULL placement in ordering
+
+Databases disagree on where `NULL` sorts: PostgreSQL puts it last in ascending
+order, SQLite and MySQL put it first. Set `nulls` on an `orderBy` term to choose:
+
+```typescript
+const tasks = await adapter.findMany({
+  model: 'tasks',
+  where: [],
+  orderBy: [
+    { field: 'dueDate', direction: 'asc', nulls: 'last' },
+    { field: 'id', direction: 'asc' },
+  ],
+});
+```
+
+- `nulls` is `'first'` or `'last'` and does not depend on `direction`. On an adapter
+  that supports it, any other value throws a `TypeError` before a query runs.
+- Each term has its own setting. A term without `nulls` keeps the adapter's
+  default order.
+- `NULL` values of one field are equal, so the next term orders those rows.
+
+Check `adapter.capabilities.operations.orderNullPlacement === true` before using
+`nulls`. The memory adapter and Drizzle on PostgreSQL, SQLite, D1 and MySQL support
+it. An adapter without this capability, such as Kysely or Prisma, throws
+`OperationNotSupportedError` before a query runs whenever `nulls` is set, even to an
+invalid value.
 
 ### Namespace Isolation
 
