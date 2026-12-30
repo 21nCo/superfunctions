@@ -11,6 +11,7 @@ import { readDocsContent } from "./content.mjs";
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const defaultContent = join(repoRoot, "docs/content");
 
+// Run directly with npm run check:samples. Turbo runs this checker through the docs test task.
 // Put `skip-check: <reason>` after ts or tsx on a fence for a deliberately incomplete sample.
 function* samplesIn(node) {
   if (node.type === "code" && (node.lang === "ts" || node.lang === "tsx")) yield node;
@@ -62,6 +63,8 @@ function buildWorkspaceImports(workspaces) {
   return status ?? 1;
 }
 
+// BillFn and FileFn recipes use page-specific stubs and browser or worker programs.
+// The site compiles standalone TS and TSX fences as modules and checks side-effect imports.
 function diagnosticsFor(samples, workspaces) {
   const files = new Map(samples.map((sample) => [sample.virtualFile, sample]));
   const options = {

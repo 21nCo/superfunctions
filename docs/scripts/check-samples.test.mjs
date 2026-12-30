@@ -12,14 +12,28 @@ const checker = fileURLToPath(new URL("./check-samples.mjs", import.meta.url));
 test("docs test builds and watches every workspace imported by checked samples", async () => {
   const { dependsOn, inputs } = JSON.parse(readFileSync(new URL("../turbo.json", import.meta.url), "utf8")).tasks.test;
   const imports = await workspaceImports((await readSamples()).filter((sample) => !sample.skip));
-  const missing = [];
-  for (const [name, dir] of [...imports].sort()) {
-    const build = `${name}#build`;
-    const input = `$TURBO_ROOT$/${dir}/**`;
-    if (!dependsOn?.includes(build)) missing.push(`tasks.test.dependsOn: "${build}"`);
-    if (!inputs?.includes(input)) missing.push(`tasks.test.inputs: "${input}"`);
+  const required = {
+    dependsOn: new Set(["^build", ...[...imports.keys()].sort().map((name) => `${name}#build`)]),
+    inputs: new Set([
+      // AuthFn source changes select the docs test even while its getting-started sample is JavaScript.
+      "$TURBO_ROOT$/authfn/core/**",
+      ...[...imports.values()].sort().map((dir) => `$TURBO_ROOT$/${dir}/**`),
+    ]),
+  };
+  const configured = {
+    dependsOn: new Set(dependsOn),
+    inputs: new Set(inputs?.filter((input) => input.startsWith("$TURBO_ROOT$/") && input.endsWith("/**"))),
+  };
+  const changes = [];
+  for (const [field, entries] of Object.entries(required)) {
+    for (const entry of entries) {
+      if (!configured[field].has(entry)) changes.push(`Add "${entry}" to tasks.test.${field}`);
+    }
+    for (const entry of configured[field]) {
+      if (!entries.has(entry)) changes.push(`Remove "${entry}" from tasks.test.${field}`);
+    }
   }
-  assert.deepEqual(missing, [], `Add these entries to docs/turbo.json:\n${missing.join("\n")}`);
+  assert.deepEqual(changes, [], `Update docs/turbo.json:\n${changes.join("\n")}`);
 });
 
 test("a missing workspace build inside Turbo names the docs task dependency", (t) => {
