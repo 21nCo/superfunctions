@@ -123,15 +123,13 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   const first = createCanvasMetadata(primitives, catalog);
   assert.equal(catalog.canvasMetadataSha256, sha256(first));
   writeFileSync(materializedCatalog, '{');
-  // An unreadable catalog no longer tells the generator that it uses the packages' peer ranges, so say it here.
-  generate('--write', '--canvas-metadata', '--package-peer-ranges');
+  // An unreadable catalog no longer tells the generator that it uses the packages' peer ranges and leaves our own versions out, so say it here.
+  generate('--write', '--canvas-metadata', '--package-peer-ranges', '--unsigned-own-versions');
   assert.deepEqual(readFileSync(materializedCatalog), bytes);
 
-  // Simulate preserving this exact payload while landing a generator revision ahead of the next signing run.
+  // The catalog has no generator fingerprint, so a generator revision ahead of the next signing run keeps this exact payload.
   const generator = path.join(directory, deliveryGenerator);
-  const pin = JSON.stringify([sha256(bytes), catalog.generatorSha256]);
-  const revisedSource = readFileSync(generator, 'utf8').replace('const signedCatalogs = [', `const signedCatalogs = [
-  ${pin},`);
+  const revisedSource = `${readFileSync(generator, 'utf8')}// test revision\n`;
   writeFileSync(generator, revisedSource);
   generate('--write');
   assert.deepEqual(readFileSync(materializedCatalog), bytes);
@@ -153,6 +151,10 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
 
   const recipes = path.join(directory, recipesPath);
   writeFileSync(recipes, JSON.stringify({ ...JSON.parse(readFileSync(recipes)), version: '99.0.1' }));
+  generate('--write');
+  assert.deepEqual(readFileSync(materializedCatalog), bytes);
+  const solid = path.join(directory, 'uifn/solid/package.json');
+  writeFileSync(solid, JSON.stringify({ ...JSON.parse(readFileSync(solid)), peerDependencies: { 'solid-js': '>=1.9.5 <2' } }));
   generate('--write');
   const otherCatalog = JSON.parse(readFileSync(materializedCatalog));
   const otherMetadata = createCanvasMetadata(primitives, otherCatalog);
@@ -324,10 +326,9 @@ function signedCheckout(t) {
 test('a plain registry write reproduces the signed catalog byte for byte', (t) => {
   const { generate, written } = signedCheckout(t);
   generate('--write');
-  for (const relative of [catalogPath, catalogModulePath, deliveryManifestPath]) {
+  for (const relative of [catalogPath, ownVersionsPath, catalogModulePath, deliveryManifestPath]) {
     assert.ok(written(relative).equals(read(relative)), relative);
   }
-  assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
   const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
   const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
   assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), signature, trustRoot).ok, true);

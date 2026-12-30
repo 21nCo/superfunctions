@@ -509,10 +509,12 @@ test('the signing preflight requires catalog pins generated from the target bran
   });
   const catalogPath = path.join(root, REGISTRY_CATALOG_PATH);
   const readCatalog = () => JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const readGenerated = (name) => JSON.parse(readFileSync(path.join(path.dirname(catalogPath), name), 'utf8'));
   const initial = generate('--write');
   assert.equal(initial.status, 0, initial.stderr);
   assert.deepEqual(readFileSync(catalogPath), readFileSync(path.join(repositoryRoot, REGISTRY_CATALOG_PATH)));
   const oldCatalog = readCatalog();
+  const oldVersions = readGenerated('own-versions.json');
   const bumpedVersions = ['99.0.0', '99.0.1-rc.1+test'];
   for (const [index, relative] of manifests.slice(0, 2).entries()) {
     const pathname = path.join(root, relative);
@@ -522,22 +524,27 @@ test('the signing preflight requires catalog pins generated from the target bran
 
   const stale = generate('--check');
   assert.equal(stale.status, 1, stale.stderr);
-  assert.ok(JSON.parse(stale.stderr).failures.some(({ path }) => path === REGISTRY_CATALOG_PATH));
+  assert.deepEqual(JSON.parse(stale.stderr).failures.map(({ path }) => path), ['uifn/registry/generated/own-versions.json']);
   assert.deepEqual(readCatalog(), oldCatalog);
+  assert.deepEqual(readGenerated('own-versions.json'), oldVersions);
 
   const updated = generate('--write');
   assert.equal(updated.status, 0, updated.stderr);
   const catalog = readCatalog();
+  assert.deepEqual(catalog, oldCatalog);
+  const versions = { ...oldVersions, '@uifn/components': bumpedVersions[0], '@uifn/recipes': bumpedVersions[1] };
+  assert.deepEqual(readGenerated('own-versions.json'), versions);
   const generatorSources = ['uifn-delivery-generator.mjs', 'generate-uifn-phase-16.mjs']
     .map((file) => readFileSync(path.join(root, 'scripts', file), 'utf8')).join('\n');
-  assert.equal(catalog.generatorSha256, createHash('sha256').update(generatorSources).digest('hex'));
+  assert.equal(readGenerated('delivery-manifest.json').generatorSha256, createHash('sha256').update(generatorSources).digest('hex'));
+  assert.equal(Object.hasOwn(catalog, 'generatorSha256'), false);
   for (const artifact of catalog.artifacts) {
-    assert.equal(artifact.generatorSha256, catalog.generatorSha256);
-    assert.equal(artifact.provenance.generatorSha256, catalog.generatorSha256);
+    assert.equal(Object.hasOwn(artifact, 'generatorSha256'), false);
+    assert.equal(Object.hasOwn(artifact.provenance, 'generatorSha256'), false);
     for (const entry of Object.values(artifact.frameworks)) {
-      assert.deepEqual(entry.dependencies.slice(0, 2).map(({ name, version }) => [name, version]), [
-        ['@uifn/components', bumpedVersions[0]],
-        ['@uifn/recipes', bumpedVersions[1]],
+      assert.deepEqual(entry.dependencies.slice(0, 2), [
+        { name: '@uifn/components', relationship: 'runtime' },
+        { name: '@uifn/recipes', relationship: 'runtime' },
       ]);
     }
   }
@@ -555,6 +562,7 @@ test('the signing preflight requires catalog pins generated from the target bran
     assert.equal(invalid.status, 1, invalid.stderr);
     assert.match(invalid.stderr, /Expected @uifn\/recipes and an exact SemVer version/);
     assert.deepEqual(readCatalog(), catalog);
+    assert.deepEqual(readGenerated('own-versions.json'), versions);
   }
 });
 
