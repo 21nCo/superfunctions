@@ -386,15 +386,17 @@ const tasks = await adapter.findMany({
 });
 ```
 
-- `nulls` is `'first'` or `'last'` and does not depend on `direction`. Any other
-  value throws a `TypeError` before a query runs.
+- `nulls` is `'first'` or `'last'` and does not depend on `direction`. On an adapter
+  that supports it, any other value throws a `TypeError` before a query runs.
 - Each term has its own setting. A term without `nulls` keeps the adapter's
   default order.
 - `NULL` values of one field are equal, so the next term orders those rows.
 
 Check `adapter.capabilities.operations.orderNullPlacement === true` before using
 `nulls`. The memory adapter and Drizzle on PostgreSQL, SQLite, D1 and MySQL support
-it. Kysely and Prisma throw `OperationNotSupportedError`.
+it. An adapter without this capability, such as Kysely or Prisma, throws
+`OperationNotSupportedError` before a query runs whenever `nulls` is set, even to an
+invalid value.
 
 ### Namespace Isolation
 
