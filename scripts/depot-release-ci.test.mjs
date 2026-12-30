@@ -48,7 +48,7 @@ test('the Depot workflow runs only on release tag pushes, with every push job of
   // Plan only checks that the marker exists (lookup-only): restoring would extract an archive any org run could save.
   assert.equal([...text.matchAll(/^ {10}lookup-only: true$/gm)].length, 1);
   assert.match(text, /uses: actions\/cache\/restore@[0-9a-f]{40} # v6\.1\.0\n {8}with:\n {10}path: \/tmp\/depot-release-ci-passed\n {10}key: depot-release-ci-passed-\$\{\{ github\.sha \}\}\n {10}lookup-only: true\n/);
-  assert.doesNotMatch(text, /ubuntu-latest|latchkey|\n{3}/);
+  assert.doesNotMatch(text, /ubuntu-latest|latchkey|^ {4}defaults:|\n{3}/m);
   // A depth-1 fetch of a dev that moved past the tagged commit would break Plan's merge base (no `before` on a tag push).
   assert.doesNotMatch(text, /--depth=1 origin dev|Refresh common target branches/);
   // No job reads the remote Turbo cache Depot CI shares across the organization: each has TURBO_CACHE=local:rw.
@@ -71,6 +71,7 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
   assert.throws(() => generate(unguarded), /job public-boundary must have a one-line if:/);
   assert.throws(() => generate(source.replace('  uifn-version-bump:', '  uifn-bump:')), /job uifn-bump has no Depot runner|no uifn-version-bump job/);
   assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs|top-level line the Depot workflow does not reproduce: jobs :/);
+  assert.throws(() => generate(source.replace('        shell: /usr/bin/bash -e {0}\n', '        shell: sh\n')), /job javascript has defaults the Depot port does not know/);
   // A job that sets another Turbo cache mode cannot be ported as local-only without a look.
   assert.throws(() => generate(source.replace('    env:\n      TURBO_CACHE: local:rw\n', '    env:\n      TURBO_CACHE: remote:r\n')), /sets TURBO_CACHE to something other than local:rw/);
   // Nothing on a kept line may turn the shared remote cache back on: a --cache flag outranks TURBO_CACHE.

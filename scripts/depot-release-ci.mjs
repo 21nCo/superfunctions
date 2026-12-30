@@ -392,10 +392,22 @@ function withoutOnDepot(lines, id) {
   return out;
 }
 
+/** Drops the job-level shell that ci.yml sets for Latchkey runners; any other job defaults refuse. */
+function withoutLatchkeyShell(lines, id) {
+  const at = lines.indexOf('    defaults:');
+  if (at === -1) return lines;
+  if (lines[at + 1] !== '      run:' || lines[at + 2] !== '        shell: /usr/bin/bash -e {0}' || indentOf(lines[at + 3] ?? '') > 4) {
+    throw new GenerateError(`${SOURCE} job ${id} has defaults the Depot port does not know`);
+  }
+  let start = at;
+  while (/^ {4}#/.test(lines[start - 1])) start -= 1;
+  return [...lines.slice(0, start), ...lines.slice(at + 3)];
+}
+
 function portJob({ id, lines }, dropped, pullRequest) {
   const runner = (pullRequest ? PULL_REQUEST_RUNNERS : RUNNERS)[id];
   if (!runner) throw new GenerateError(`${SOURCE} job ${id} has no Depot runner in RUNNERS (scripts/depot-release-ci.mjs)`);
-  let out = dropCaches(dropSteps(withoutOnDepot(withoutDevScope(lines), id), id, dropped));
+  let out = dropCaches(dropSteps(withoutOnDepot(withoutDevScope(withoutLatchkeyShell(lines, id)), id), id, dropped));
   const runsOn = out.filter(line => /^ {4}runs-on:/.test(line));
   if (runsOn.length !== 1) throw new GenerateError(`${SOURCE} job ${id} needs exactly one runs-on line`);
   // The comments on ci.yml's runner choice (directly above runs-on, or after it) describe GitHub-hosted runners.
