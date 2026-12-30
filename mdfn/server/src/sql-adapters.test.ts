@@ -20,7 +20,8 @@ for (const entry of liveSqlCases) {
     let service: MdfnService;
 
     beforeAll(async () => {
-      live = await openLiveSqlDatabase(entry, "mdfn", schemas as never);
+      live = await openLiveSqlDatabase(entry, "mdfn", schemas as never, (statement) =>
+        entry.dialect === "mysql" ? statement.replace(/^  update TEXT/m, "  `update` TEXT") : statement);
       // Match the restrictive foreign key emitted by the generated Drizzle schema.
       await live.db.schema.alterTable("mdfn_collaboration_updates")
         .addForeignKeyConstraint("mdfn_collab_document_fk", ["documentId"], "mdfn_documents", ["id"])
@@ -114,9 +115,12 @@ for (const entry of liveSqlCases) {
           expect(await waiting).toEqual([{ status: "rejected", reason: expect.objectContaining({ name: "NotFoundError" }) }]);
         }
         await expect(service.read(author, id)).rejects.toMatchObject({ code: "MDFN_DOCUMENT_NOT_FOUND" });
-        for (const table of ["mdfn_collaboration_updates", "mdfn_versions", "mdfn_receipts"]) {
-          expect(await live.db.selectFrom(table).select("id").where("documentId", "=", id).execute()).toEqual([]);
-        }
+        const related = (table: string) => live.db.selectFrom(table).select("id").where("documentId", "=", id).execute();
+        expect({
+          updates: await related("mdfn_collaboration_updates"),
+          versions: await related("mdfn_versions"),
+          receipts: await related("mdfn_receipts"),
+        }).toEqual({ updates: [], versions: [], receipts: [] });
       },
       30_000,
     );
