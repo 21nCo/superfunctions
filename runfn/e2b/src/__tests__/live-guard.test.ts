@@ -54,3 +54,22 @@ it("recovers an unacknowledged snapshot by exact name and confirms deletion", as
   expect(deletes.map(({ args }) => args[0])).toEqual([`test-team/${name}:default`]);
   expect(calls.at(-1)?.method).toBe("listSnapshots");
 });
+
+it("names an acknowledged snapshot whose listing no longer confirms its name", async () => {
+  const { adapter: real, sdk, snapshots, count, state } = setup();
+  const live = guardLiveE2B(real, sdk, run);
+  const machine = await live.adapter.create(request("snapshot-source"));
+  const name = "runfn-suite-00000000-0000-4000-8000-000000000001";
+  state.intercept = (call, next) => {
+    const result = next();
+    if (call.method !== "createSnapshot") return result;
+    const item = { snapshotId: "test-team/test-snapshot-id:default", names: [name] };
+    snapshots.splice(0, 1, item);
+    return item;
+  };
+  const snapshot = await live.adapter.createSnapshot!(machine.id, { name });
+  snapshots.splice(0, 1, { snapshotId: snapshot.id, names: ["different-name"] });
+  await live.adapter.deleteSnapshot!(snapshot.id).catch(() => {});
+  await expect(live.cleanup()).rejects.toThrow(snapshot.id);
+  expect(count("deleteSnapshot")).toBe(0);
+});

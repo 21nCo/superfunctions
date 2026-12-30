@@ -73,6 +73,7 @@ export function setup({ options, idempotency = true, intercept }: {
   const snapshots: SnapshotInfo[] = [];
   const created = new Map<string, string>();
   const files = new Map<string, string>();
+  const stages = new Set<string>();
   let sequence = 0;
   const state = {
     intercept,
@@ -80,7 +81,10 @@ export function setup({ options, idempotency = true, intercept }: {
     async run(line: string, { onStdout }: RunOptions) {
       if (line === "exec -- 'printf' '%s' 'runfn suite'") await onStdout?.("runfn suite");
       const args = [...line.matchAll(/'([^']*)'/g)].map(match => match[1]);
-      if (line.includes('mkdir -- "$1"') && line.includes("pwd -P")) await onStdout?.(guestHome + "\n");
+      if (line.includes('mkdir -- "$1"') && line.includes("pwd -P")) {
+        stages.add(args.at(-2)!);
+        await onStdout?.(guestHome + "\n");
+      }
       if (line.includes('mv -fT -- "$source" "$leaf"')) {
         const [stage, name, path] = args.slice(-4);
         const staged = guestHome + "/" + stage + "/" + name;
@@ -93,7 +97,10 @@ export function setup({ options, idempotency = true, intercept }: {
         files.set(guestHome + "/" + stage + "/" + name, files.get(path) ?? "");
         await onStdout?.("runfn staged\n");
       }
-      if (line.includes('rmdir -- "$1"')) files.delete(guestHome + "/" + args.slice(-2).join("/"));
+      if (line.includes('rm -f -- "$1/$2"')) {
+        files.delete(guestHome + "/" + args.slice(-2).join("/"));
+        stages.delete(args.at(-2)!);
+      }
       return { exitCode: 0 };
     },
     kill: async (_pid: number) => true,
@@ -236,7 +243,7 @@ export function setup({ options, idempotency = true, intercept }: {
   return {
     adapter: connect(),
     /** A second adapter on the same account, as another process would have. */
-    connect, add, boxes, calls, connections, files, snapshots, state, sdk,
+    connect, add, boxes, calls, connections, files, stages, snapshots, state, sdk,
     count: (method: string) => calls.filter(call => call.method === method).length,
     last: (method: string) => calls.filter(call => call.method === method).at(-1)?.args ?? [],
   };

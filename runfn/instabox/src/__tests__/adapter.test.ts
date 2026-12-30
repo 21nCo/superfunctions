@@ -668,7 +668,9 @@ describe("Instabox files", () => {
       });
       const machine = await create();
       await expect(machine.files.write("link", Uint8Array.of(1))).rejects.toMatchObject({
-        code: ["symlink", "wrong upload path"].includes(outcome) ? "PATH_OUTSIDE" : "TRANSFER_FAILED",
+        code: outcome === "acknowledgement" ? "RESULT_UNKNOWN"
+          : ["symlink", "wrong upload path"].includes(outcome) ? "PATH_OUTSIDE" : "TRANSFER_FAILED",
+        ...(outcome === "acknowledgement" && { mayHaveRun: true }),
       });
       expect(files.size).toBe(0);
       expect(stages.size).toBe(0);

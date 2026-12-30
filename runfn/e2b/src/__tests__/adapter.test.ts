@@ -131,6 +131,26 @@ describe("create", () => {
     expect(confirmed).toBe(expiresAt - 8_000);
   });
 
+  it.each([1, 2])("preserves the sandbox after %i failed reads of an acknowledged renewal", async failures => {
+    const { adapter, state, count, boxes } = setup();
+    const { id, expiresAt } = await adapter.create(request);
+    let reads = 0;
+    state.intercept = (call, next) => {
+      if (call.method === "setTimeout") reads = failures;
+      if (call.method === "getInfo" && reads > 0) {
+        reads--;
+        throw new E2BResponseError(503);
+      }
+      return next();
+    };
+    const renewal = adapter.renew!(id, expiresAt);
+    if (failures === 1) await expect(renewal).resolves.toBe(expiresAt - 8_000);
+    else await expect(renewal).rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+    expect(count("setTimeout")).toBe(1);
+    expect(count("kill")).toBe(0);
+    expect(boxes.get(id)?.endAt).toBe(expiresAt - 8_000);
+  });
+
   it.each(["confirmed", "overdue", "unconfirmed", "already overdue"])(
     "checks the provider deadline on a %s renewal",
     async (outcome) => {
@@ -284,6 +304,45 @@ describe("create", () => {
     expect(first).toMatchObject({ timeoutMs: 284_000 });
     expect(second).toMatchObject({ timeoutMs: 254_000, metadata: (first as { metadata: unknown }).metadata });
     expect(second).not.toMatchObject({ idempotencyKey: (first as { idempotencyKey: string }).idempotencyKey });
+  });
+
+  it.each([true, false])("uses one retry key for competing creates and reconciles a mismatch (visible: %s)", async visible => {
+    const refusal = new E2BResponseError(429);
+    const { adapter, connect, boxes, count, state } = setup({ intercept: (call, next) => {
+      if (call.method === "create") throw refusal;
+      return next();
+    } });
+    const other = runfn({ providers: [connect()] });
+    const input = { ...request, maxLifeMs: 5 * MINUTE };
+    await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+    const options = { provider: "e2b", operationId: input.idempotencyKey, maxLifeMs: input.maxLifeMs };
+    await expect(other.machines.create(options)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+    vi.setSystemTime(Date.now() + 30_000);
+    let winner: { idempotencyKey?: string; timeoutMs?: number } | undefined;
+    let hide = false;
+    state.intercept = (call, next) => {
+      if (call.method === "list" && hide) {
+        next();
+        hide = !visible;
+        return [];
+      }
+      if (call.method === "create") {
+        const received = call.args[1] as typeof winner;
+        if (winner?.idempotencyKey === received?.idempotencyKey && winner?.timeoutMs !== received?.timeoutMs) {
+          throw new E2BResponseError(409, undefined, "idempotency_request_mismatch");
+        }
+        winner = received;
+      }
+      return next();
+    };
+    const first = await adapter.create(input);
+    vi.setSystemTime(Date.now() + 2_000);
+    hide = true;
+    const competing = other.machines.create(options);
+    if (visible) await expect(competing).resolves.toMatchObject({ id: first.id });
+    else await expect(competing).rejects.toMatchObject({ code: "RESULT_UNKNOWN", operationId: input.idempotencyKey });
+    expect(boxes.size).toBe(1);
+    expect(count("create")).toBe(4);
   });
 
   it("keeps an unmatched provider replay inconclusive", async () => {
@@ -461,10 +520,11 @@ describe("files", () => {
   });
 
   it.each(["missing stdout", "lost response"])("reports unknown when publication completes with %s", async failure => {
-    const { adapter, id, files, state, calls } = await start();
+    const { adapter, id, files, stages, state, calls } = await start();
     const run = state.run;
     state.run = async (line, options) => {
       if (!line.includes("mv -fT")) return run(line, options);
+      expect(stages.size).toBe(1);
       const result = await run(line, { ...options, onStdout: undefined });
       if (failure === "lost response") throw lostAnswer();
       return result;
@@ -473,7 +533,10 @@ describe("files", () => {
       code: "RESULT_UNKNOWN", mayHaveRun: true,
     });
     expect([...files]).toEqual([["file", "test"]]);
-    expect(calls.some(({ method, args }) => method === "run" && String(args[0]).includes('rmdir -- "$1"'))).toBe(true);
+    const scripts = calls.filter(({ method }) => method === "run").map(({ args }) => String(args[0]));
+    expect(scripts.at(-2)).toContain("mv -fT");
+    expect(scripts.at(-1)).toContain('rm -f -- "$1/$2"');
+    expect(stages.size).toBe(0);
   });
 
   it.runIf(process.platform === "linux")("publishes and stages reads from regular files and refuses linked paths", async () => {
