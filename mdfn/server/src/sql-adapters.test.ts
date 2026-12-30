@@ -2,6 +2,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { liveSqlCases, openLiveSqlDatabase, type LiveSqlDatabase } from "../../../packages/db/test-support/live-sql.js";
 import { createMdfnService, getSchema, type MdfnService } from "./index";
 
+const schemas = getSchema().schemas
+  .filter(({ modelName }) => ["mdfnDocuments", "mdfnVersions", "mdfnReceipts"].includes(modelName))
+  .map((table) => {
+    // MySQL's unique indexes need bounded strings. Keep the declared column names.
+    const fields = { ...table.fields };
+    for (const name of ["documentId", "idempotencyKey"]) {
+      if (fields[name]) fields[name] = { ...fields[name], maxLength: 191 };
+    }
+    return { ...table, fields };
+  });
+
 for (const entry of liveSqlCases) {
   describe.runIf(entry.available)(`mdfn documents on ${entry.name}`, () => {
     const author = { id: "test-author", tenantId: "test-tenant" };
@@ -9,7 +20,7 @@ for (const entry of liveSqlCases) {
     let service: MdfnService;
 
     beforeAll(async () => {
-      live = await openLiveSqlDatabase(entry, "mdfn", getSchema().schemas as never);
+      live = await openLiveSqlDatabase(entry, "mdfn", schemas as never);
       service = createMdfnService({ database: live.adapter as never, authorize: () => true });
     }, 90_000);
     afterAll(async () => { await live?.close(); }, 90_000);

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { liveSqlCases, openLiveSqlDatabase, type LiveSqlDatabase } from '../../../packages/db/test-support/live-sql.js';
 import { getSchema } from '../src/schema.js';
-import { createPlugFnDatabaseAdapter } from '../src/storage/adapters/database.js';
+import { createPlugFnDatabaseAdapter, DEFAULT_PLUGFN_STORAGE_MODELS } from '../src/storage/adapters/database.js';
 import { updateGuardedRow } from '../src/storage/adapters/guarded-update.js';
 import { AdapterRuntimeStorage } from '../src/storage/runtime-storage.js';
 
@@ -17,6 +17,17 @@ const job = (id: string, over: Record<string, unknown> = {}): any => ({
   fetchedCount: 0, persistedCount: 0, skippedCount: 0, createdAt: at, updatedAt: at, ...over
 });
 
+const { webhookDeliveries, syncJobs, syncCheckpoints } = DEFAULT_PLUGFN_STORAGE_MODELS;
+const schemas = getSchema().schemas
+  .filter(({ modelName }) => [webhookDeliveries, syncJobs, syncCheckpoints].includes(modelName))
+  .map((table) => table.modelName === syncCheckpoints ? {
+    ...table, fields: { ...table.fields,
+      // MySQL cannot make the unique key from unbounded TEXT.
+      connectionId: { ...table.fields.connectionId!, maxLength: 191 },
+      resource: { ...table.fields.resource!, maxLength: 191 },
+    },
+  } : table);
+
 for (const entry of liveSqlCases) {
   describe.runIf(entry.available)(`PlugFn on ${entry.name}`, () => {
     let live: LiveSqlDatabase;
@@ -24,7 +35,7 @@ for (const entry of liveSqlCases) {
     const runtime = () => new AdapterRuntimeStorage(storage);
 
     beforeAll(async () => {
-      live = await openLiveSqlDatabase(entry, 'plugfn', getSchema().schemas);
+      live = await openLiveSqlDatabase(entry, 'plugfn', schemas);
       storage = createPlugFnDatabaseAdapter({ database: live.adapter as any });
     }, 90_000);
     afterAll(async () => { await live?.close(); }, 90_000);
