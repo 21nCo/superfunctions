@@ -60,6 +60,11 @@ describe("remote search response envelope", () => {
     ["a non-object body", "unexpected"],
     ["a query result", { data: [], nextCursor: null }],
     ["a non-array results field", { results: {} }],
+    ["a null success payload", { ok: true, result: null }],
+    ["a query result inside a success envelope", { ok: true, result: { data: [], nextCursor: null } }],
+    ["a null error payload", { ok: false, error: null }],
+    ["an error payload without a code", { ok: false, error: { message: "Search failed" } }],
+    ["an invalid envelope with top-level hits", { ok: true, ...result }],
   ])("reports a transport error for %s", async (_name, body) => {
     const client = connectHttp(async () => Response.json(body));
 
