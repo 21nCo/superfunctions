@@ -388,6 +388,120 @@ describe('version lag in the ratchet', () => {
   });
 });
 
+describe('baseline updates and installation completeness', () => {
+  const manifest = 'package.json';
+  const wrapper = 'node_modules/test-wrapper';
+  const workspace = 'apps/web';
+  const mixed = 'superfunctions/mixed-versions';
+  const adoption = 'superfunctions/adopted-by-dependency-only';
+  const local = 'superfunctions/no-local-source';
+  const lag = 'superfunctions/version-lag';
+  const unknown = 'superfunctions/version-lag-unknown';
+  const registry = { fetch: async () => Response.json({ latest: '2.0.0' }) };
+  const update = { updateBaseline: true };
+
+  const writeManifest = (directory: string, data: object) =>
+    write(join(directory, manifest), JSON.stringify(data));
+  const savedCounts = async () => JSON.parse(await readFile(baselinePath, 'utf8')).counts;
+  const installCore = (directory: string, version: string) =>
+    writeManifest(join(directory, 'node_modules/@mcpfn/core'), { name: '@mcpfn/core', version });
+
+  async function mixedFixture(directory: string, spec: string, extra: object = {}) {
+    await writeManifest('.', {
+      ...(directory === workspace && { workspaces: ['apps/*'] }),
+      dependencies: { '@uifn/core': '0.1.0', '@mcpfn/core': '^0.2.0',
+        ...(directory === wrapper && { 'test-wrapper': '^1.0.0' }),
+      },
+    });
+    await write('superfunctions.config.json', '{"lint":{"adopt":["uifn","mcpfn"]}}');
+    await writeManifest(directory, {
+      name: directory === wrapper ? 'test-wrapper' : 'test-web', version: '1.0.0',
+      dependencies: { '@mcpfn/core': spec }, ...extra,
+    });
+    await installCore('.', '0.2.0');
+    await installCore(directory, '0.1.0');
+  }
+
+  async function saveMixed() {
+    expect(await lint(allow)).toMatchObject({ didUpdate: true, increases: [{ rule: mixed }] });
+    return savedCounts();
+  }
+
+  it('keeps lag debt when a hoisted copy outside the workspace range loses its identity', async () => {
+    const name = '@example/custom';
+    await writeManifest('.', { workspaces: ['apps/*'], dependencies: { '@uifn/core': '0.1.0' } });
+    await writeManifest(workspace, { dependencies: { [name]: '^1.0.0' } });
+    await writeManifest(`node_modules/${name}`, { name, version: '2.0.0' });
+    await writeManifest(`${workspace}/node_modules/${name}`, { name, version: '1.0.0', superfunctions: { fn: 'custom' } });
+    await write('superfunctions.config.json', JSON.stringify({ lint: {
+      adopt: ['uifn'], versionLag: { ignore: ['@uifn/*'] }, rules: { [adoption]: 'off' },
+    } }));
+    vi.stubEnv('SFS_LINT_CACHE', join(cwd, 'registry-cache'));
+    expect(await lint(allow, [pack], cwd, registry)).toMatchObject({ didUpdate: true, increases: [{ rule: lag }] });
+    const saved = await savedCounts();
+
+    await rm(join(cwd, workspace, 'node_modules'), { recursive: true });
+    await lint(update, [pack], cwd, registry);
+    expect(await savedCounts()).toEqual(saved);
+  });
+
+  it.each([
+    ['transitive', wrapper],
+    ['direct workspace', workspace],
+  ])('keeps mixed-version debt when a %s range cannot use the hoisted copy', async (_label, directory) => {
+    await mixedFixture(directory, '^0.1.0');
+    const saved = await saveMixed();
+
+    await rm(join(cwd, directory, 'node_modules'), { recursive: true });
+    await lint(update);
+    expect(await savedCounts()).toEqual(saved);
+  });
+
+  it.each([
+    ['an installed package optional dependency', wrapper, { optionalDependencies: { 'test-optional': '*' } }],
+    ['an installed package optional peer', wrapper, {
+      peerDependencies: { 'test-optional': '*' }, peerDependenciesMeta: { 'test-optional': { optional: true } },
+    }],
+    ['a project workspace optional peer', workspace, {
+      peerDependencies: { 'test-optional': '*' }, peerDependenciesMeta: { 'test-optional': { optional: true } },
+    }],
+  ] as const)('writes a mixed-version decrease with %s absent', async (_label, directory, extra) => {
+    await mixedFixture(directory, '>=0.1.0 <0.3.0', extra);
+    await saveMixed();
+    await installCore(directory, '0.2.0');
+    expect(await lint(update)).toMatchObject({ didUpdate: true, shrinkBy: 1 });
+    expect(await savedCounts()).toEqual({});
+  });
+
+  it('keeps installed-identity adoption, local-source and project-unknown debt while source debt shrinks', async () => {
+    const localName = '@example/local';
+    const taggedName = '@example/tagged';
+    await writeManifest('.', { dependencies: {
+      '@uifn/core': '0.1.0', [localName]: 'file:./local', [taggedName]: 'latest',
+    } });
+    await writeManifest(`node_modules/${localName}`, {
+      name: localName, version: '1.0.0', superfunctions: { fn: 'custom-local' },
+    });
+    await writeManifest(`node_modules/${taggedName}`, {
+      name: taggedName, version: '1.0.0', superfunctions: { fn: 'custom-tagged' },
+    });
+    await write('superfunctions.config.json', '{"lint":{"adopt":["uifn"],"versionLag":{"ignore":["@uifn/*"]}}}');
+    await write(source, 'legacy();');
+    const initial = await lint(allow, [pack], cwd, registry);
+    expect(initial.didUpdate).toBe(true);
+    expect(initial.increases.map(entry => entry.rule)).toEqual([adoption, adoption, local, unknown, rule]);
+    const saved = await savedCounts();
+
+    for (const name of [localName, taggedName]) await rm(join(cwd, 'node_modules', name), { recursive: true });
+    await write(source, 'modern();');
+    const result = await lint(update, [pack], cwd, registry);
+    expect(await savedCounts()).toEqual({ [manifest]: saved[manifest] });
+    expect(result).toMatchObject({ didUpdate: true, shrinkBy: 1,
+      updateNotice: expect.stringMatching(/2 required packages.*@example\/local.*@example\/tagged.*package entries were kept/),
+    });
+  });
+});
+
 describe('changed files and exception evidence', () => {
   beforeEach(() => { git('init', '-q', '-b', 'main'); });
 
