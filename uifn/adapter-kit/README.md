@@ -25,4 +25,4 @@ Svelte, and Solid in both workspace-source and clean packed-tarball consumers. E
 must match a reviewed golden; seeded ARIA, callback-order, and focus mutations
 must fail at their exact semantic paths.
 
-Status: `ga-candidate`.
+Status: `beta`.

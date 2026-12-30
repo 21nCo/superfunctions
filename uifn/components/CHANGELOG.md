@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.33
+
+- Style the scroll area's custom scrollbar, thumb and corner with UIfn tokens, with system colours in forced colors. The native bar is hidden only while a styled custom bar with its thumb replaces it; content that overflows both ways with one custom bar keeps the native one.
+
+## 0.0.32
+
+- On devices whose main pointer is a finger, text in inputs, text areas, native selects and date segments is at least 16px in every size, so focusing a field on an iPhone does not zoom the page. A theme with larger text keeps it, and nothing changes with a mouse.
+
+## 0.0.31
+
+- Cap application-composed context menu content to the viewport while it scrolls, without restyling its rows.
+
+## 0.0.30
+
+- A pressed card button keeps its selection marker and still lifts on hover and flattens on press.
+- A card root with `data-uifn-unstyled="true"` no longer squares the corners of a styled footer.
+
+## 0.0.29
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
 ## 0.0.28
 
 - Styled tables keep keyboard focus clear of the sticky column header: the scrolling root pads by the header's rendered height, which the React, Solid and Svelte tables publish. Plain markup sets `--uifn-table-header-block-size` when its header is taller than a row.

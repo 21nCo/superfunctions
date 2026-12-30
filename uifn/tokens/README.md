@@ -12,7 +12,7 @@ Accent, danger, warning, success, info, and custom tones can supply optional `em
 
 Set `$extensions.uifn.decorativeOnly` to `false` on a tone step to include it in declared text contrast pairings. Those pairings must reach 4.5:1.
 
-Status: `ga-candidate`.
+Status: `beta`.
 
 ## Import design tokens
 

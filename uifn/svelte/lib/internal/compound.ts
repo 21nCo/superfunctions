@@ -204,6 +204,9 @@ export function splitSvelteRootProps(props: AnyRecord, inputNames: readonly stri
   const declaredInputs = new Set(inputNames);
   for (const [key, value] of Object.entries(props)) {
     if (key === 'environment') environment = value as UIFnEnvironment | undefined;
+    // Apps change a `$state` toast list in place. A copy reads every entry, so the root follows those changes, and it
+    // differs from the copy passed before, which the same array would not. A spread skips an inherited `duration`.
+    else if (key === 'toasts' && declaredInputs.has(key) && Array.isArray(value)) inputs[key] = value.map((toast) => ({ ...toast, duration: toast.duration }));
     else if (declaredInputs.has(key) || /^on[A-Z]/.test(key)) inputs[key] = value;
     else if (ROOT_DOM_PROP.test(key) || ROOT_EVENT_PROP.test(key)) dom[key] = value;
     else inputs[key] = value;
@@ -493,6 +496,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       .filter((key) => !(
         // A Toolbar's items state also marks what the DOM hides or disables, so equal state does not mean equal input.
         !(this.definition.name === 'Toolbar' && key === 'items')
+        // A ScrollArea without dir reports the default direction, but only an explicit one reaches the DOM.
+        && !(this.definition.name === 'ScrollArea' && key === 'dir')
         && Object.prototype.hasOwnProperty.call(currentState, key)
         && equalInput(currentState[key], next[key])
       ));
@@ -702,13 +707,15 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    * portal that sits, still inside the container its live handle moved it
    * into, in a tree the app has not attached yet counts that tree, so references between parts inside it,
    * and to it, are kept while it is detached and need no refresh when it is
-   * attached. Any other detached part (a node removed by hand while still
-   * registered) counts nothing, so references to it are pruned.
+   * attached. A Switch mounted into a detached container also needs to prune
+   * its references before that container is attached.
    */
   private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
     if (this.idReferenceRoots === undefined) {
       const roots = new Set<IdReferenceRoot>();
       const detachedTops = new Set<Node>();
+      const switchRoot = this.definition.name === 'Switch' ? this.getElement(this.definition.rootPart) : null;
+      if (switchRoot && !switchRoot.isConnected) detachedTops.add(switchRoot.getRootNode());
       for (const [key, { element }] of this.elements) {
         if (element.isConnected) {
           roots.add(element.ownerDocument);

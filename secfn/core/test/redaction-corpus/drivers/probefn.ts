@@ -73,14 +73,14 @@ async function writeCheckpoint(repoRoot: string, input: CheckpointInput): Promis
   const files = { dom: await read(paths.domPath), accessibility: await read(paths.axPath), layout: await read(paths.layoutPath), manifest: await read(result.manifestPath) };
   // What a reader of the persisted files sees: every string in them, decoded from JSON.
   const value = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, JSON.parse(text)]));
-  // The manifest's redaction count, which the dev writer does not record yet.
+  // The manifest's redaction count.
   return { value, output: flatten(value), details: { redactionCount: (value.manifest as { redactionCount?: number }).redactionCount ?? null } };
 }
 
 /**
- * ProbeFn on dev. `probefn.redactSensitiveData` is `@probefn/storage`'s redactor, unchanged since `probefn-cli` 0.1.0
- * bundled it; it reports its redaction count and paths. `probefn.createCheckpoint` is the dev checkpoint writer, which
- * persists DOM, accessibility and layout snapshots as captured; it reports the manifest's redaction count, or a
+ * ProbeFn on dev. `probefn.redactSensitiveData` is `@probefn/storage`'s redactor, which since
+ * `probefn-cli` 0.1.0 also keeps ProbeFn's own id keys readable; it reports its redaction count and paths. `probefn.createCheckpoint` is the dev checkpoint writer, which
+ * masks DOM, accessibility and layout snapshots before writing them; it reports the manifest's redaction count, or a
  * rejection's code and retryability. The checkpoint cases hand the writer the snapshots a capture source returns, so
  * capture-path behavior (live-value sampling, iframe retries) stays with ProbeFn's own checks. `probefn.diffSemanticLayouts`
  * is the dev visual-baseline comparator; it reports each finding's ID, severity and category, and which

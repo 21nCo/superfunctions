@@ -140,6 +140,51 @@ afterAll(async () => {
 });
 
 describe.sequential('design analyzers', () => {
+  it.each([{ clipped: [0] }, { clipped: [0, 1] }])('keeps clipping evidence for masked rows $clipped', async ({ clipped }) => {
+    const bundle = await readBundle(seededRuns.healthy!);
+    const rows = [0, 80].map((y, index) => ({
+      ...buttonElement(`el_[REDACTED]_${index + 1}`, 'Code', 0, y, 200, 40),
+      selectorHints: { id: '[REDACTED]' },
+    }));
+    bundle.layout.elements = rows;
+    bundle.styles = { elements: rows.map(({ bounds }, index) => ({
+      ...styleElement('Code', bounds.x, bounds.y, bounds.width, bounds.height),
+      id: '[REDACTED]',
+      scrollWidth: clipped.includes(index) ? 230 : 200,
+    })) };
+    const findings = auditDesignBundle(bundle).findings.filter(finding => finding.category === 'clipping');
+    expect(findings).toEqual(clipped.map(index =>
+      expect.objectContaining({
+        category: 'clipping',
+        evidenceReferences: [`${bundle.layoutPath}:${rows[index]!.elementId}`],
+      }),
+    ));
+  });
+
+  it('keeps every overlapping pair of masked rows', async () => {
+    const bundle = await readBundle(seededRuns.healthy!);
+    // Two separate pairs whose masked labels give both findings the same summary.
+    bundle.layout.elements = [0, 20, 200, 220].map((y, index) => ({
+      ...buttonElement(`el_[REDACTED]_${index + 1}`, 'Code', 0, y, 200, 40),
+      selectorHints: { id: '[REDACTED]' },
+    }));
+    delete bundle.styles;
+    const findings = auditDesignBundle(bundle).findings.filter(finding => finding.category === 'overlap');
+    expect(findings.map(finding => finding.evidenceReferences)).toEqual([[1, 2], [3, 4]].map(pair =>
+      pair.map(index => `${bundle.layoutPath}:el_[REDACTED]_${index}`)));
+  });
+
+  it('keeps a clipping finding for every masked style row without a layout match', async () => {
+    const bundle = await readBundle(seededRuns.healthy!);
+    bundle.layout.elements = [];
+    bundle.styles = { elements: [0, 80].map(y => ({
+      ...styleElement('[REDACTED]', 0, y, 200, 40), overflowX: 'hidden', scrollWidth: 230,
+    })) };
+    const findings = auditDesignBundle(bundle).findings.filter(finding => finding.category === 'clipping');
+    expect(findings.map(finding => finding.evidenceReferences)).toEqual([0, 1].map(index =>
+      [`${bundle.checkpointPath}:styles.elements[${index}]`]));
+  });
+
   it('keeps the healthy fixture clean and exposes the documented severity policy', async () => {
     const bundle = await readBundle(seededRuns.healthy!);
     const result = auditDesignBundle(bundle);

@@ -455,10 +455,15 @@ def create_cell_routing_middleware(
                 signing_key,
                 accept_legacy=routing.accept_legacy_request_binding,
             )
-            if not await replay_store.claim(
-                payload["nonce"], payload["expiresAt"] + routing.clock_skew_seconds
-            ):
+            # As in the TypeScript cell: keep the claim one second past the last second this cell
+            # accepts the assertion, so a store that drops a claim at its deadline still fences
+            # every accepted redelivery. Cells sharing the store must use the same clock skew.
+            last_accepted = payload["expiresAt"] + routing.clock_skew_seconds
+            if not await replay_store.claim(payload["nonce"], last_accepted + 1):
                 raise RoutingAssertionInvalidError("Gateway routing assertion was replayed")
+            # A claim made after the window closed cannot prove there was no earlier one.
+            if last_accepted < int(time.time()):
+                raise RoutingAssertionInvalidError("Gateway routing assertion is expired")
             try:
                 placement = await directory.get(payload["identityKey"])
             except Exception as error:  # noqa: BLE001
@@ -504,7 +509,7 @@ def create_cell_routing_middleware(
 
 
 def classify_route(request: Any, base_path: str = "/auth") -> RouteClassification:
-    path = urlparse(request.url).path
+    path = urlsplit(request.url).path
     normalized_base = _normalize_base_path(base_path)
     if normalized_base != "/" and (path == normalized_base or path.startswith(f"{normalized_base}/")):
         path = path[len(normalized_base) :] or "/"
@@ -622,7 +627,7 @@ class _BufferedRequest:
 
     @property
     def path(self) -> str:
-        return urlparse(self.url).path
+        return urlsplit(self.url).path
 
     @property
     def query_params(self) -> Dict[str, Any]:
@@ -889,8 +894,11 @@ def _validate_request_binding(
             actual = b""
         matches = hmac.compare_digest(actual, expected)
     else:
+        legacy_url = urlparse(request.url)
+        # Legacy serialization omits final-segment parameters, including a bare semicolon.
         matches = (
-            payload.get("path") == _path_and_query(urlparse(request.url))
+            urlsplit(request.url).path == legacy_url.path
+            and payload.get("path") == _path_and_query(legacy_url)
             and payload.get("bodySha256") == _b64(body_digest)
         )
     if not matches:
@@ -961,7 +969,7 @@ def _request_target(url: str) -> str:
 
 def _raw_request_target(url: str) -> str:
     """The path and query of ``url`` exactly as received, without a fragment or a bare ``?``."""
-    scheme_end = url.find("://")
+    scheme_end = -1 if url.startswith("/") else url.find("://")
     start = scheme_end + 3 if scheme_end >= 0 else 0
     target_start = next((index for index in range(start, len(url)) if url[index] in "/?#"), len(url))
     target = url[target_start:].split("#", 1)[0]

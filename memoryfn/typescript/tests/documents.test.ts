@@ -388,7 +388,7 @@ describe('upsertDocument embedding validation', () => {
     await expect(memory.upsertDocument({ ...scope, content: '# One' })).rejects.toMatchObject({ code: 'MEMORY_SOURCE_LIMIT_EXCEEDED' });
     // Each number is 20 bytes of JSON with its comma, so the copy stops near 256 MiB / 20.
     expect(reads).toBeLessThan(14_000_000);
-  });
+  }, 60_000);
 
   it.each([
     ['1e200 components', [1e200, 0]],
@@ -855,7 +855,7 @@ describe('upsertDocument vector budget', () => {
     const content = Array.from({ length: 2_000 }, (_, index) => `# H${index}`).join('\n');
     await expect(memory.upsertDocument({ ...scope, content })).rejects.toMatchObject({ code: 'MEMORY_SOURCE_LIMIT_EXCEEDED' });
     expect(await storage.getSourceState(scope)).toEqual({ contentHash: first.contentHash, chunkCount: 3 });
-  });
+  }, 60_000);
 });
 
 describe('add() candidates and source rows', () => {

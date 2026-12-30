@@ -3,20 +3,28 @@
 Structured logging for browser and server with redaction, enrichment, sampling
 and bounded transports. No runtime dependencies.
 
-This is the reusable LogFn event pipeline on `dev`, ported from
-`21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
-(`logfn/typescript`). The separate `@logfn/admin` workspace package binds emit
-and flush operations to a configured logger and scope under the WatchFn module.
-The HTTP framework middleware (`http/express`, `http/fastify`, `http/hono`,
-`http/watch`) is tracked in SFNS-154.
+**Status:** beta. The package is 0.x, so a minor release can change the API.
+
+```bash
+npm install @logfn/core
+```
+
+Use the scoped name: the unscoped `logfn` package on npm belongs to someone else.
+
+Coming from 0.1? The
+[changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
+lists what to change. The HTTP framework middleware of 0.1 (`http/express`,
+`http/fastify`, `http/hono`) and its ingest handler (`http/watch`) are not part
+of this version.
 
 ## Entry points
 
 | Import | Contents |
 | --- | --- |
-| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below (compatible with the `next` package) |
+| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below |
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
+| `@logfn/core/conformance/key-decision-events.json` | Key-decision event fixtures for producers and consumers |
 | `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package) |
 
 Each entry ships ESM (`.js`), CommonJS (`.cjs`) and type declarations. No
@@ -33,7 +41,7 @@ import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@log
 const local = createLogger({ name: "my-app" });
 
 // Remote delivery is always explicit.
-const http = sinkHttp({ url: "https://collector.example.com/ingest", auth: { token } });
+const http = sinkHttp({ url: "https://collector.example.com/ingest" });
 const logger = createLogger({
   name: "my-service",
   level: "info",
@@ -45,6 +53,9 @@ logger.error("charge failed", new Error("card declined"));
 await logger.flush();
 ```
 
+To authenticate to the collector, pass `auth: { token }` to `sinkHttp`; the token
+is sent as `Authorization: Bearer <token>`.
+
 `devLogger(name)` logs pretty, colored output at `debug`. `serverLogger({ name,
 url?, level? })` logs redacted JSON to the console and adds an HTTP sink only
 when `url` is given.
@@ -53,7 +64,8 @@ when `url` is given.
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, trustedContext, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, trustedContext, tags, correlation })` inherits sinks, pipeline,
+  context and correlation ids.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
@@ -107,6 +119,21 @@ when `url` is given.
   sink throws at once or its promise rejects later (also through child
   loggers or another logger's `onError`); that failure goes to
   `console.error` instead, so one error cannot start a loop.
+- `stats()` shows what was lost, for the logger, its parent and its children
+  together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
+  - The outer `dropped` counts events lost before any sink, because a pipeline
+    stage or the logger failed. Sampled events are not counted.
+  - `sinks` has one entry per distinct configured or attached sink. Its `dropped` counts events by reason:
+    `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
+    `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
+    cover every logger that uses that sink. A custom sink can report those too,
+    from a synchronous `stats()` that returns `droppedByReason`. It must leave
+    out events whose call threw or rejected: the logger counts those.
+  - `pending` counts async calls that have not settled. It keeps rising when a
+    custom sink never settles, so bound the queue of such a sink yourself.
+  - Reasons are a fixed list and values are numbers, so the counts hold no event
+    content and do not grow with traffic. Read them from a health check or a
+    metrics job; they start at zero with each process.
 - `registerProcessHandlers(logger)` (server entry): on SIGTERM or SIGINT it
   logs the signal, flushes once, logs nothing after that flush and exits
   with 143 or 130 (128 + the signal number). A second signal while that
@@ -130,6 +157,47 @@ when `url` is given.
   for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
+
+### Correlation and per-sink event copies
+
+```typescript
+const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `createLogger` or `child()`, is copied from the object's own fields. A child's
+  values are merged over its parent's, and `undefined` clears an inherited
+  value. IDs are strings. Other values are written as text, like tags.
+  `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
+- Each sink receives its own copy of an event, so a sink may change it.
+
+### Add a sink to a running logger
+
+```typescript
+const events: LogEvent[] = [];
+const detach = logger.addSink((batch) => {
+  events.push(...batch); // events of the logger, its parents and its children
+});
+logger.info("import started");
+detach();
+```
+
+- `addSink(sink)` attaches a sink to every logger that shares the same root,
+  including siblings and children created later. It returns a detach function
+  that may be called more than once.
+- A sink that is attached twice, or also listed in `sinks`, receives each event
+  once. It keeps receiving events until every attachment is detached, and after
+  that only if it is in `sinks`.
+- Detaching affects later events only. A flush already in progress can still
+  flush the sink. A later `flush()` waits for pending calls, and flushes the
+  sink only if it is still configured or attached. Flush a buffering sink
+  before detaching it.
+- When logging continues during `flush()`, an attached sink can flush in up
+  to 16 rounds, each after pending calls settle. With every sink, attached or configured,
+  only events logged before the last `flush()` starts are sure to be delivered:
+  an event logged while it runs can stay behind when a sink is slow.
+- `stats()` lists the attached sinks after the configured ones.
 
 ## Key-decision events
 
@@ -168,6 +236,29 @@ that has more than 28 characters left without its separators and readable parts
 `KeyDecisionEventError`, so catch it where an event must not affect a decision;
 `validateKeyDecisionEvent` returns the issues. Neither repeats the refused
 input.
+
+Send the event through a logger, not by calling a sink yourself. A logging call
+never throws and never awaits a sink's promise, so a sink that fails or hangs
+asynchronously cannot change or hold up the decision, and `logger.stats()`
+counts what was lost. Synchronous work of a sink still runs inside the call:
+
+```ts
+const { requestId, traceId, spanId } = event.correlation;
+const { userId, tenantId } = event.identity;
+const log = logger.child({ correlation: { requestId, traceId, spanId, userId, tenantId } });
+log[event.decision === "deny" ? "warn" : "info"](event.eventType, { keyDecision: event });
+```
+
+The logger writes its own `name`, `ts` and tags around the event, so a consumer
+must rely only on `ctx.keyDecision`, read with `fromKeyDecisionLogEvent`.
+
+`@logfn/core/conformance/key-decision-events.json` holds fixtures for both sides.
+`logEvent` is what `toKeyDecisionLogEvent(event)` returns, and a consumer reads
+the same `event` back from it (or `received`, where `sinkHttp` redacts scopes).
+`refused` lists
+events a consumer must refuse. The contract has no minor versions: an older
+consumer refuses any newer version and any added field, so upgrade consumers
+before producers.
 
 A scope whose owner is an HTTP auth header name (`authorization`, `cookie`,
 `apikey`, `x-…`, or a name ending in `-key`, `-token`, `-secret`, `-session` and the
@@ -314,13 +405,14 @@ Posts `{"events": [...]}` to `url` in batches.
   retries as that takes, and never rejects; events logged while it waits keep
   their interval timer. `close()` drops later events and settles everything
   accepted before it. `stats()` returns
-  `{ queued, inFlight, sent, dropped, failedBatches }`; `onDrop(count, reason)`
+  `{ queued, inFlight, sent, dropped, droppedByReason, failedBatches }`; `onDrop(count, reason)`
   and `onError(error)` report losses.
 - Background timers are unref'd so they do not keep a Node process alive;
   while a caller awaits `flush()` or `close()` the retry backoff and request
   timeout do, so the awaited batch is sent or dropped before exit. In
-  browsers the request uses `keepalive` when the body is at most 60,000 bytes
-  of UTF-8.
+  browsers the request uses `keepalive` when the body fits in 60,000 bytes of
+  UTF-8, a limit shared by all open `keepalive` requests of the page's HTTP
+  sinks; otherwise it is sent without `keepalive`.
 - `fetch` can be supplied; by default `globalThis.fetch` is used per request.
   An instrumented `fetch`, `onDrop` or `onError` may log to the same sink or
   call its `flush()`/`close()`: those calls join the running delivery and
@@ -342,6 +434,79 @@ Posts `{"events": [...]}` to `url` in batches.
 - Redaction runs synchronously in the logging call over the whole,
   untruncated event (linear in its size; about 0.5-1.2 s for a 10 MiB
   message), so keep very large payloads out of log calls.
+
+#### Keep events across page loads (`offlineBuffer: "indexeddb"`)
+
+By default undelivered events wait in memory and are gone when the page closes.
+A browser app can store them in IndexedDB instead:
+
+```typescript
+const http = sinkHttp({
+  url: "https://collector.example.com/ingest",
+  auth: { token },
+  offlineBuffer: "indexeddb",
+  offlineKey: accountId, // stored as is: an id, never a secret
+});
+```
+
+- Events are stored before they are sent, already redacted, and only the exact
+  events the collector accepted are removed. A new sink for the same queue
+  sends what an earlier page left behind after `flushIntervalMs`, or on
+  `flush()`.
+- Delivery is at least once. The collector can receive an event twice: when
+  two tabs share a queue, or when the page closes between the response and the
+  removal.
+- When delivery fails after all attempts, the events stay stored, `onError` is
+  called, and the sink tries again after 30 seconds (or `flushIntervalMs` when
+  that is longer), on `flush()`, or on the next page load.
+- `flush()` and `close()` reject when events could not be stored, sent or
+  removed after sending. After a failed `close()` the sink accepts no new
+  events, but `close()` can be called again.
+- `flush()` and `close()` cover every event stored before the call and the
+  events the sink itself accepted before it. When tabs share a queue, they may
+  also cover, and reject for, an event that another tab stores around the call.
+- While `flush()` cannot read the store, `onError` is called for the first
+  failure only, so it may call `flush()` itself. The others go to
+  `console.error`, and each `flush()` still rejects.
+- A collector that answers 400, 413 or 422 may refuse the content of an event.
+  The batch is split until the refused events are alone, and the others are
+  delivered. After ten refusals that leave events stored, with no acceptance
+  between them, delivery pauses. The next delivery resumes after those rows.
+  A refused event stays stored and is retried like a failed delivery. A proxy can
+  give the same answer for a reason that passes. Until it is accepted or
+  displaced by newer events, `flush()` and `close()` reject, and new events
+  wait up to 30 seconds (or `flushIntervalMs` when that is longer) for the
+  next try.
+- When your collector uses one of these statuses only for events it will never
+  accept, list it: `permanentRejections: [422]`. An event refused alone with
+  that status is then dropped as `delivery_failed`.
+- The queue keeps the newest `maxQueue` events, counted over all tabs that share
+  it. The sink whose write exceeds the limit counts the drop (`queue_full`), and
+  `stats().queued` includes the stored events as of its last access.
+- A queue belongs to `url` plus `offlineKey`. A sink with `auth`, `headers` or
+  a url with a query or fragment must set `offlineKey`; use one per account, and
+  per destination when headers or a secret select it, so that no event is sent
+  with another account's credentials or to another project. The path is stored
+  too, so do not use this mode with a secret in the path. The query is stored
+  only as a hash, and another query is another queue.
+- `sinkHttp` throws for a url parameter named like a credential (`token`,
+  `sid`, or a name in `redact.keys`): it could be a secret or select the
+  destination. Send a secret in `auth` or `headers`. When the value is public,
+  add the parameter in a custom `fetch` and make it part of `offlineKey`.
+- Requests are made with `credentials: "omit"`: the browser's cookies can belong
+  to another account by the time stored events are sent. Authenticate with
+  `auth` or `headers`. A custom `fetch` must keep this setting.
+- `sinkHttp` throws when IndexedDB is not available, as in server-side
+  rendering. Events that cannot be stored later (for example on a full disk)
+  are lost and not sent: the storage error goes to `onError`, and the promise
+  returned by the sink call rejects. The sink's `stats()` leaves them out; a
+  logger counts them as `sink_failed`.
+- An event logged just before the page closes can be lost while its write is
+  still running.
+- Events that `onDrop`, `onError` or `fetch` log synchronously to the same sink
+  are stored too, and count towards `maxQueue`. They are sent after
+  `flushIntervalMs` or with other events, and neither callback is called when
+  only such events are lost.
 
 ## Other stages
 

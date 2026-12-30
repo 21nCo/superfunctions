@@ -42,20 +42,29 @@ type AuthFnEvent = {
 | `authfn.oauth.started` | OAuth `start` issued a state and redirected. | success | `provider`, `intent` |
 | `authfn.oauth.completed` | OAuth callback completed and a session was issued. | success | `provider` |
 | `authfn.oauth.failed` | OAuth callback didn't complete. | failure | `provider`, `errorCode` |
-| `authfn.api_key.created` | An API key was issued. | success | `apiKeyId`, `scopes` |
+| `authfn.api_key.created` | An API key was issued. | success | `keyId`, `scopes`, `role` (`root`) for a root key |
+| `authfn.api_key.updated` | An API key's name, scopes, metadata or expiry changed. | success | `keyId`, `fields` (the changed field names), `scopes` when they changed |
+| `authfn.api_key.disabled` | An API key was disabled. | success | `keyId` |
+| `authfn.api_key.enabled` | An API key was enabled. | success | `keyId` |
+| `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes`, `role` (`root`) for a root key |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
+| `authfn.api_key.verified` | `verifyApiKey`, `POST /auth/api-keys/verify` or a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) checked a key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` / `operation_repeated` with `apiKeyAdmission` | `rootKeyId` (`gateway` for a protected route), `keyId` unless the outcome is `invalid` |
+| `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. | `updated` | `keyId`, `rateLimit` and `previousRateLimit` (`{ limit, windowSeconds }` or null), `rootKeyId` when a root key made the change, `operator` (`true`) when trusted server code did; for the owner, neither, and the event's own `actorId` and `userId` name them |
+| `authfn.api_key.last_used_failed` | Storing the time of a key's use failed. Only with `apiKeyVerificationCache`; without it the check fails. It is no proof that the key was accepted: the key is read once more afterwards and can still be refused. | failure | `keyId`, `errorType`, `errorCode` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |
 | `authfn.2fa.challenged` | A 2FA challenge was completed (or failed). | success / failure | `errorCode` |
 | `authfn.region.lookup` | A region lookup was performed. | success | `regionId`, `cacheHit` |
 | `authfn.region.lookup.conflict` | Two regions raced to claim the same identifier. | failure | `loserRegionId` |
 | `authfn.routing.placement_lookup` | Gateway/cell placement was read or an identity-scoped request was rejected before execution. | validated / rejected | `regionId`, `epoch`, `errorType` |
 | `authfn.routing.placement_claimed` | A first-use identity placement was atomically claimed. | success | `regionId`, `epoch` |
-| `authfn.routing.forwarded` | The gateway dispatched to the selected private cell. | success | `regionId`, `epoch`, `family`, `attempt` |
+| `authfn.routing.forwarded` | The gateway dispatched to the selected private cell, or to a protected route's backend. | success | `regionId`, `epoch`, `family`, `attempt`; on a protected route only `backendId` |
 | `authfn.routing.mismatch` | A cell proved a stale region/epoch before execution. | pre-execution | `receivedRegionId`, `receivedEpoch`, `expectedRegionId`, `expectedEpoch`, `executionStarted` |
 | `authfn.routing.retry` | The gateway refreshed placement and began its one allowed retry. | started | `regionId`, `epoch`, `attempt` |
 | `authfn.routing.assertion_rejected` | A cell rejected a missing, expired, replayed, or request-mismatched assertion. | rejected | `errorType` |
 | `authfn.routing.directory_unavailable` | Placement storage failed closed. | rejected | `errorType` |
 | `authfn.routing.cell_unavailable` | Cell resolution or internal dispatch failed. | rejected / unknown | `regionId`, `epoch`, `errorType` |
+| `authfn.routing.backend_unavailable` | The backend of a protected route gave no usable response, or broke off inside it. | unknown | `backendId`, `errorType` |
+| `authfn.routing.outcome_failed` | The [`onOutcome`](../recipes/canonical-gateway-multi-region#the-outcome-of-a-request) step of a protected route failed or took longer than 3 seconds, such as when an API key's [usage could not be settled](../recipes/canonical-gateway-multi-region#usage-of-a-quota). The client's answer is not affected. | failed | `backendId`, `errorType` |
 | `authfn.placement_context.issued` | Trusted consumer code derived placement-bound auth context. | success | `epoch`, `audience`, `actorType`, hashed `subjectDigest` |
 | `authfn.placement_context.rejected` | Context derivation failed closed. | rejected | `errorType` |
 | `authfn.placement_context.verified` | A private-service assertion verified. | success | `epoch`, `audience`, hashed `subjectDigest` |

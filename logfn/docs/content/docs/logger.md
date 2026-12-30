@@ -5,7 +5,8 @@ description: "Create a logger, log at each level, add child loggers and flush pe
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, trustedContext, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, trustedContext, tags, correlation })` inherits sinks, pipeline,
+  context and correlation ids.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
@@ -60,6 +61,21 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   sink throws at once or its promise rejects later (also through child
   loggers or another logger's `onError`); that failure goes to
   `console.error` instead, so one error cannot start a loop.
+- `stats()` shows what was lost, for the logger, its parent and its children
+  together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
+  - The outer `dropped` counts events lost before any sink, because a pipeline
+    stage or the logger failed. Sampled events are not counted.
+  - `sinks` has one entry per distinct configured or attached sink. Its `dropped` counts events by reason:
+    `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
+    `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
+    cover every logger that uses that sink. A custom sink can report those too,
+    from a synchronous `stats()` that returns `droppedByReason`. It must leave
+    out events whose call threw or rejected: the logger counts those.
+  - `pending` counts async calls that have not settled. It keeps rising when a
+    custom sink never settles, so bound the queue of such a sink yourself.
+  - Reasons are a fixed list and values are numbers, so the counts hold no event
+    content and do not grow with traffic. Read them from a health check or a
+    metrics job; they start at zero with each process.
 - `registerProcessHandlers(logger)` (server entry): on SIGTERM or SIGINT it
   logs the signal, flushes once, logs nothing after that flush and exits
   with 143 or 130 (128 + the signal number). A second signal while that
@@ -83,3 +99,53 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
+
+## Correlation and per-sink event copies
+
+```typescript
+const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `createLogger` or `child()`, is copied from the object's own fields. A child's
+  values are merged over its parent's, and `undefined` clears an inherited
+  value. IDs are strings. Other values are written as text, like tags.
+  `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
+- Each TypeScript sink receives its own copy of an event, so a sink may change it.
+
+## Add a sink to a running logger
+
+```typescript
+const events: LogEvent[] = [];
+const detach = logger.addSink((batch) => {
+  events.push(...batch); // events of the logger, its parents and its children
+});
+logger.info("import started");
+detach();
+```
+
+- In TypeScript, `addSink(sink)` attaches a sink to every logger that shares the same root,
+  including siblings and children created later. It returns a detach function
+  that may be called more than once.
+- A sink that is attached twice, or also listed in `sinks`, receives each event
+  once. It keeps receiving events until every attachment is detached, and after
+  that only if it is in `sinks`.
+- Detaching affects later events only. A flush already in progress can still
+  flush the sink. A later `flush()` waits for pending calls, and flushes the
+  sink only if it is still configured or attached. Flush a buffering sink
+  before detaching it.
+- When logging continues during `flush()`, an attached sink can flush in up
+  to 16 rounds, each after pending calls settle. With every sink, attached or configured,
+  only events logged before the last `flush()` starts are sure to be delivered:
+  an event logged while it runs can stay behind when a sink is slow.
+- `stats()` lists the attached sinks after the configured ones.
+
+In Python, `logger.add_sink(sink)` follows the same attachment and detach rules.
+`add_sink` is available in versions after 0.1.0.
+For example, `detach = logger.add_sink(events.extend)` attaches to the same
+logger family and `detach()` removes that attachment. Use `await logger.flush()`
+before detaching a buffering sink.
+A sink call that is still running on another thread when `flush()` ends is not
+waited for; its event is written with the next flush, so stop logging, or wait
+for your own threads, before the last flush.

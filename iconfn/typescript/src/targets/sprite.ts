@@ -39,7 +39,7 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
   const index = [
     `// ${generatedBy}`,
     `export const spriteUrl = ${JSON.stringify(spriteUrl)};`,
-    `const sizes = ${JSON.stringify(sizes, null, 2)} as const;`,
+    `const sizes = ${JSON.stringify(sizes)} as const;`,
     hasFamilies
       ? `export type IconName = ${defaults.map(({ id }) => JSON.stringify(id)).join(" | ")};`
       : "export type IconName = keyof typeof sizes;",
@@ -52,7 +52,7 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
       `// ${generatedBy}`,
       'import type { IconName } from "./index.js";',
       'import { findVariant } from "./iconfn-interaction.js";',
-      `const variants = ${JSON.stringify(families, null, 2)} as const;`,
+      `const variants = ${JSON.stringify(families)} as const;`,
       "type States<Variant = never> = { variant?: Variant; hoverVariant?: Variant; activeVariant?: Variant };",
       "export type IconVariant = ({ name: IconName } & States) | {",
       "  [Name in keyof typeof variants]: { name: Name } & States<keyof (typeof variants)[Name]>;",

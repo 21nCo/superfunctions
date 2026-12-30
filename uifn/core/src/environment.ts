@@ -81,6 +81,10 @@ export interface UIFnResolvedEnvironment {
   readonly mode: UIFnEnvironmentMode;
   readonly scopeId: string;
   readonly hydrationSeed: string;
+  /** The configured direction; absent when none was given and `getDirection()` returns the default. */
+  readonly direction?: UIFnDirection | (() => UIFnDirection);
+  /** The configured locale; absent when none was given and `getLocale()` returns the default. */
+  readonly locale?: string | (() => string);
   readonly generateId: (scope: string) => string;
   readonly issuedIds: readonly string[];
   readonly now: () => number;
@@ -241,6 +245,8 @@ export function createUIFnEnvironment(env: UIFnEnvironment = {}): UIFnResolvedEn
     mode: env.mode ?? 'production',
     scopeId,
     hydrationSeed,
+    ...(env.direction === undefined ? {} : { direction: env.direction }),
+    ...(env.locale === undefined ? {} : { locale: env.locale }),
     generateId(token) {
       const generated = generateId(token);
       if (typeof generated !== 'string' || normalizeUIFnIdToken(generated).length === 0) {

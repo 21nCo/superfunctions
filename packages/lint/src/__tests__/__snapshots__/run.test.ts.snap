@@ -1,0 +1,30 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`writes the same output for the same files 1`] = `
+"{
+  "schemaVersion": 1,
+  "findings": [
+    {
+      "rule": "demo/rule",
+      "pack": "demo",
+      "file": "a.ts",
+      "line": 2,
+      "column": 3,
+      "message": "Use the package.",
+      "match": "a",
+      "fingerprint": "c5858e13dc8078ec"
+    },
+    {
+      "rule": "demo/rule",
+      "pack": "demo",
+      "file": "b.ts",
+      "line": 1,
+      "column": 1,
+      "message": "Use the package.",
+      "match": "a",
+      "fingerprint": "5b848212d0cef282"
+    }
+  ]
+}
+"
+`;

@@ -264,6 +264,34 @@ export { getSchema } from './schema/index.js';
 export type { YourLibraryConfig as YourLibrarySchemaConfig } from './schema/index.js';
 ```
 
+### Describe the App Without a Database
+
+`getSchema(config)` is enough for the CLI to read your tables. If your library also starts a server, let apps describe it first and start it second. `superfunctions generate-schema` then loads the exported description itself, so options it cannot read from source, such as plugins, count too.
+
+```typescript
+// your-library/src/app.ts
+export function yourLibrary(config: YourLibraryConfig = {}) {
+  const app = {
+    config,
+    getSchema: () => getSchema(config),
+    createServer: (server: { database: Adapter }) => startServer(config, server),
+  };
+  Object.defineProperty(app, Symbol.for('superfunctions.app'), {
+    value: { libraryName: 'yourLibrary', packageName: '@your-org/your-library' },
+  });
+  return app;
+}
+```
+
+The app exports the description from a file that its CLI config lists in `libraries`:
+
+```typescript
+// app.ts
+export const app = yourLibrary({ plugins });
+```
+
+Importing the package and calling `yourLibrary()` must not open a connection, load a database driver, start a process or need a secret. Those belong to `createServer({ database, ... })`.
+
 ### Add Package Metadata
 
 Add `superfunctions` metadata to your `package.json`:
@@ -643,6 +671,20 @@ Works with JavaScript too. Just point to `.js` files in `libraries` array.
 - ✅ Prototyping
 - ✅ Don't want to maintain file list
 - ✅ Standard project structure (src/, lib/, etc.)
+
+In a Git worktree, automatic discovery of library initializations and configs skips untracked files
+that Git ignores. To generate migrations or schemas from an ignored initialization file, list its
+path explicitly in `libraries`.
+
+In a Git worktree, automatic discovery needs Git on your `PATH`. If Git is missing or cannot list the
+files, discovery stops with an error and does not scan the filesystem instead. Outside a worktree,
+Git is not needed.
+
+Custom `patterns` and `exclude` entries support `**`, `*`, `?` and comma-separated braces such as
+`{ts,js}`. Other glob forms, such as character classes (`[ab]`), extglobs (`!(b)`) and brace ranges
+(`{1..3}`), are matched as literal text. Write character classes and ranges out with braces instead,
+for example `{a,b}` or `{1,2,3}`. Braces cannot express a negated form such as `!(b)`: match more
+broadly in `patterns` and list what to leave out in `exclude`.
 
 **Performance note:** Auto-discovery scans your codebase which can be slow in large projects. Explicit paths are always faster.
 

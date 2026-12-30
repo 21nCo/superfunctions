@@ -300,6 +300,23 @@ async def test_api_key_of_deleted_or_disabled_owner_fails_without_touching_key(
 
 
 @pytest.mark.asyncio
+async def test_disabled_key_fails_without_touching_it_until_it_is_enabled() -> None:
+    db, service, _created, request = await _owned_key_setup(owner={"id": "user_owner"})
+    key = db.storage["api_keys"][0]
+
+    # A SQL driver may return 0 for a boolean column.
+    for disabled in (False, 0):
+        key["enabled"] = disabled
+        assert await service.authenticate(request) is None
+        assert key["lastUsedAt"] is None
+
+    # A key created before the column existed has no value.
+    for enabled in (True, 1, None):
+        key["enabled"] = enabled
+        assert await service.authenticate(request) is not None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("disabled", ["true", 1, False, None])
 async def test_api_key_owner_is_disabled_only_by_metadata_disabled_true(disabled: Any) -> None:
     _db, service, _created, request = await _owned_key_setup(

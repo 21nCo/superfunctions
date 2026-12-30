@@ -90,16 +90,47 @@ function grepNames(names, pathspecs, options = [], cwd = repoRoot) {
 
 const standaloneNames = [...new Set(standaloneFiles.map((file) => path.posix.basename(file)))];
 
+// ApiFn's stored copy of a workflow names standalone scripts in comments, and no package runs it. It is left out, as the
+// workflow itself is, only while its content is this Git blob. Renew the ID together with the copy.
+const STORED_WORKFLOW = "apifn/cli/__tests__/fixtures/pinned-workflow/apifn-api-check.yml.txt";
+const STORED_WORKFLOW_BLOB = "9ab7a479c39381e20d00f5edb29839e19ad2493e";
+
+function referencesTo(names, cwd = repoRoot) {
+  const known = existsSync(path.join(cwd, STORED_WORKFLOW)) && STORED_WORKFLOW_BLOB ===
+    execFileSync("git", ["hash-object", "--no-filters", STORED_WORKFLOW], { cwd, encoding: "utf8" }).trim();
+  return grepNames(names, [
+    // turbo.json names them only to exclude them from its global inputs.
+    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude).depot/workflows/", ":(exclude)*.md",
+    ":(exclude,top)turbo.json", ...(known ? [`:(exclude,top)${STORED_WORKFLOW}`] : []),
+  ], ["-n"], cwd);
+}
+
 // A package that uses a standalone script would read a file Turbo does not hash, and its cached results would go stale.
 // CI workflows (GitHub's and Depot CI's) run scripts as CI steps, never as a package task.
 test("standalone list: no tracked file outside scripts/ and the CI workflows, Markdown aside, references a standalone script", () => {
-  const matches = grepNames(standaloneNames, [
-    // turbo.json names them only to exclude them from its global inputs.
-    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude).depot/workflows/", ":(exclude)*.md",
-    ":(exclude,top)turbo.json",
-  ], ["-n"]);
+  const matches = referencesTo(standaloneNames);
   assert.equal(matches, "", `these files reference a standalone script (${standaloneNames.join(", ")}):\n${matches}`);
 });
+
+for (const [label, file, added] of [
+  ["the stored workflow copy with one more line", STORED_WORKFLOW, "# one more line\n"],
+  ["another file beside the stored workflow copy", `${path.posix.dirname(STORED_WORKFLOW)}/other.txt`, ""],
+]) {
+  test(`standalone list: ${label} is checked like every other file`, (t) => {
+    const fixture = mkdtempSync(path.join(tmpdir(), "standalone-copy-"));
+    t.after(() => rmSync(fixture, { recursive: true, force: true }));
+    const copy = readFileSync(path.join(repoRoot, STORED_WORKFLOW), "utf8");
+    mkdirSync(path.dirname(path.join(fixture, STORED_WORKFLOW)), { recursive: true });
+    writeFileSync(path.join(fixture, STORED_WORKFLOW), copy);
+    execFileSync("git", ["init", "-q"], { cwd: fixture });
+    execFileSync("git", ["add", "."], { cwd: fixture });
+    assert.equal(referencesTo(["verify-owners.mjs"], fixture), "");
+
+    writeFileSync(path.join(fixture, file), copy + added);
+    execFileSync("git", ["add", "."], { cwd: fixture });
+    assert.ok(referencesTo(["verify-owners.mjs"], fixture).startsWith(`${file}:`));
+  });
+}
 
 // Files outside scripts/ that may name a script which, directly or through other scripts, names a standalone script:
 // the root package.json runs them as root scripts, never as a package task, and these data files only name them.
@@ -202,15 +233,20 @@ after(() => {
   }
 });
 
-function probeHash() {
-  const output = execFileSync(process.execPath, [turboBin, "run", "build", `--filter=${PROBE_PACKAGE}`, "--dry=json"], {
+// The tasks `turbo run <args>` would run in the copy, without running them.
+function dryRunTasks(args) {
+  const output = execFileSync(process.execPath, [turboBin, "run", ...args, "--dry=json"], {
     cwd: repositoryCopy(),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1", TURBO_NO_UPDATE_NOTIFIER: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const task = JSON.parse(output).tasks.find((candidate) => candidate.taskId === PROBE_TASK);
+  return JSON.parse(output).tasks;
+}
+
+function probeHash() {
+  const task = dryRunTasks(["build", `--filter=${PROBE_PACKAGE}`]).find((candidate) => candidate.taskId === PROBE_TASK);
   assert.ok(task?.hash, `turbo --dry=json reports no hash for ${PROBE_TASK}`);
   return task.hash;
 }
@@ -263,5 +299,24 @@ test("editing a root file a package may read changes every task's hash", () => {
     "botfn/vitest.config.ts",
   ]) {
     assert.notEqual(hashWithEdits([file]), baseline, `${file} must invalidate cached tasks`);
+  }
+});
+
+// SFNS-386: the tests of these packages read the package's own dist/ or import the package by its own name, which
+// resolves to dist/. A build (or a cache replay of one) that runs beside them deletes or rewrites the files they read.
+const TESTS_READ_OWN_DIST = [
+  "@apifn/core", "@apifn/sdk", "@clifn/core", "@clifn/create", "@datafn/cli", "@devfn/cli", "@logfn/core", "@mcpfn/auth",
+  "@mcpfn/client", "@mcpfn/core", "@plugfn/core", "@probefn/cli", "@searchfn/adapter-postgres",
+  "@searchfn/adapter-sqlite", "@superfunctions/docs-theme", "@superfunctions/evidence", "@uifn/design", "@watchfn/core",
+  "catchfn",
+];
+
+test("a package whose tests read its own dist/ is built before them, and no other task of it runs beside them", () => {
+  const tasks = dryRunTasks(["test"]); // Turbo refuses a graph with a cycle.
+  for (const name of TESTS_READ_OWN_DIST) {
+    const own = tasks.filter((task) => task.package === name);
+    assert.deepEqual(own.map((task) => task.task).sort(), ["build", "test"], `${name}'s tasks in the test graph`);
+    const { dependencies } = own.find((task) => task.task === "test");
+    assert.ok(dependencies.includes(`${name}#build`), `${name}#test must depend on ${name}#build`);
   }
 });

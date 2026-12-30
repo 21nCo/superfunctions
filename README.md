@@ -1,52 +1,72 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.21n.org/superfunctions/social/v1/github/banner-dark.png">
+  <img src="https://cdn.21n.org/superfunctions/social/v1/github/banner-light.png" alt="Superfunctions: The self-hosted super stack" width="100%">
+</picture>
+
 <div align="center">
   <h1>Super functions</h1>
   <p>Self deployed super stack for building modern software.</p>
 </div>
 <div align="center">
   
-[![Status: Alpha](https://img.shields.io/badge/status-alpha-orange.svg)]()
+[![Status: see each function](https://img.shields.io/badge/status-see_each_function-blue.svg)](#functions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](/LICENSE)
 [![Discord](https://img.shields.io/discord/831815510563749889?logo=discord&logoColor=white)](https://discord.com/invite/9HJqKYTZKg)
  
 </div>
 
-> [!WARNING]
-> **Alpha software**.
-> Super functions is currently in alpha and is not yet fully ready for production use. APIs and behavior may change without notice, and some features may be incomplete or unstable. Evaluate it carefully and use it at your own risk.
+> [!NOTE]
+> **Some superfunctions are in early releases.**
+> The tables below show the status of each function they list: stable, beta or alpha. All npm packages are still 0.x, so a minor release, or any release of a 0.0.x package, can change their API. Pin versions and read the release notes before you upgrade. A function's Python package can be at an earlier stage than the function.
 
 # Functions
 
 ## Data and storage
 
-| Function | Description |
-| --- | --- |
-| dataFn | Full stack data management framework with offline-first sync, reactive signals, sharing capability, and auto REST API.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@datafn/client) · [PyPI](https://pypi.org/project/datafn/) |
-| fileFn | Complete file management with resumability, multi-part uploads, security, processing, versioning, storage quota and analytics.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@filefn/client) · [PyPI](https://pypi.org/project/filefn/) |
-| searchFn | Adapter-first full-text search for browser, native mobile apps and server with offline IndexedDB and DataFn integration.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@searchfn/client) |
+| Function | Status | Description |
+| --- | --- | --- |
+| dataFn | stable | Full stack data management framework with offline-first sync, reactive signals, sharing capability, and auto REST API.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@datafn/client) · [PyPI](https://pypi.org/project/datafn/) |
+| fileFn | beta | Complete file management with resumability, multi-part uploads, security, processing, versioning, storage quota and analytics.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@filefn/client) · [PyPI](https://pypi.org/project/filefn/) |
+| searchFn | beta | Adapter-first full-text search for browser, native mobile apps and server with offline IndexedDB and DataFn integration.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@searchfn/client) |
 
 ## Application core
 
-| Function | Description |
-| --- | --- |
-| authFn | Drop-in authentication and user management. Social logins, magic links, session handling, AI agent authentication and more.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@authfn/client) · [PyPI](https://pypi.org/project/authfn/) |
-| billFn | Complete billing infrastructure. Subscriptions, one-time payments, usage-based billing, analytics, store integrations and invoicing.<br><br>**Packages:** [npm](https://www.npmjs.com/package/billfn) |
-| [mcpFn](./mcpfn/README.md) | Build and regression-test MCP servers with protocol contracts, OAuth/API-key testkits, Playwright auth fixtures, host profiles, official conformance, and safe DataFn exposure.<br><br>**Packages:** `@mcpfn/core` · `@mcpfn/auth` · `@mcpfn/testing` · `@mcpfn/datafn` · `@mcpfn/cli` |
-| [reviewFn](./reviewfn/README.md) | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
-| plugFn | Universal API integration SDK. Connect to third-party services with a standardized interface and automatic auth handling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/plugfn) |
+| Function | Status | Description |
+| --- | --- | --- |
+| authFn | beta | Drop-in authentication and user management. Social logins, magic links, session handling, AI agent authentication and more.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@authfn/client) · [PyPI](https://pypi.org/project/authfn/) |
+| billFn | beta | Complete billing infrastructure. Subscriptions, one-time payments, usage-based billing, analytics, store integrations and invoicing.<br><br>**Packages:** [npm](https://www.npmjs.com/package/billfn) |
+| secFn | alpha | Store encrypted application secrets and give trusted services scoped access. |
+| langFn | alpha | Build LLM workflows in TypeScript and Python with model calls, tools, orchestration and evaluation. |
+| memoryFn | alpha | Store, retrieve, revise and forget scoped memories for agents and applications. |
+| [mcpFn](./mcpfn/README.md) | beta | Build and regression-test MCP servers with protocol contracts, OAuth/API-key testkits, Playwright auth fixtures, host profiles, official conformance, and safe DataFn exposure.<br><br>**Packages:** `@mcpfn/core` · `@mcpfn/auth` · `@mcpfn/testing` · `@mcpfn/datafn` · `@mcpfn/cli` |
+| [reviewFn](./reviewfn/README.md) | beta | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
+| plugFn | alpha | Universal API integration SDK. Connect to third-party services with a standardized interface and automatic auth handling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/plugfn) |
+| sendFn | stable | Email, WhatsApp and push messages from your own backend through the providers you choose, with delivery events and a suppression list.<br><br>**Packages:** [npm](https://www.npmjs.com/package/sendfn) · [PyPI](https://pypi.org/project/sendfn/) |
+| [mailFn](./mailfn/README.md) | beta | Programmable inboxes for apps, agents and tests: receive real email, keep the original message, and read codes and links from it.<br><br>**Packages:** [npm](https://www.npmjs.com/package/mailfn) |
+| [botFn](./botfn/README.md) | alpha | Discord and Slack bots that run on Cloudflare Workers.<br><br>**Packages:** npm: [Discord core](https://www.npmjs.com/package/@superfunctions/botfn-discord-core) · [Slack core](https://www.npmjs.com/package/@superfunctions/botfn-slack-core) |
 
 ## User Interface
 
-| Function | Description |
-| --- | --- |
-| [uiFn](./uifn) | Reusable frontend component primitives, themes, framework adapters, catalogs, registry delivery, and design-system tooling.<br><br>**Packages:** `@uifn/*` |
+| Function | Status | Description |
+| --- | --- | --- |
+| mdFn | alpha | Build Markdown-native editors with structured authoring state. |
+| [uiFn](./uifn) | beta | Reusable frontend component primitives, themes, framework adapters, catalogs, registry delivery, and design-system tooling.<br><br>**Packages:** `@uifn/*` |
+| [iconFn](./iconfn/README.md) | beta | Typed icon components, SVG files or a sprite, generated at build time from installed Iconify sets.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@iconfn/cli) |
 
 ## Infrastructure and meta
 
-| Function | Description |
-| --- | --- |
-| hostFn | Handy CLI and dashboard for all hosting needs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/hostfn) |
-| extFn | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
-| [apiFn](./apifn) | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
+| Function | Status | Description |
+| --- | --- | --- |
+| hostFn | alpha | Handy CLI and dashboard for all hosting needs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/hostfn) |
+| extFn | alpha | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
+| [apiFn](./apifn) | beta | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
+| [devFn](./devfn/README.md) | stable | Runs each worktree's local stack on its own ports and URLs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@devfn/cli) |
+| runFn | alpha | Create, list, reattach to, and stop machines through provider adapters.<br><br>**Packages:** `runfn`, `@runfn/core` (unreleased) |
+| [probeFn](./probefn/README.md) | beta | Browser evidence for coding agents and people: drive local web apps, inspect what happens at runtime, and detect visual regressions.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@probefn/cli) |
+| cliFn | alpha | Build Node.js CLIs with structured output, shell completion and update notices. |
+| catchFn | alpha | Collect console, network and error evidence in browsers and Node, with redaction. |
+| watchFn | alpha | Ingest, store and query development telemetry events. |
+| logFn | beta | Structured logs for browser and server, with redaction and sampling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@logfn/core) · [PyPI](https://pypi.org/project/logfn/) |
 
 
 ## Releases
@@ -133,8 +153,8 @@ channels fail rather than overwriting stable installations. The workflow removes
 existing stable `latest`. For an already-published prerelease, dispatch its
 immutable release tag with `channel_only=true`: this verifies registry identity
 and reconciles tags without installing, packing or republishing the artifact.
-`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, and `@uifn/shell-svelte` use the experimental lane. Packages publish through
-npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
+`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, `@uifn/shell-svelte`, and `@uifn/design` use the experimental lane.
+Packages publish through npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
 the artifact without `id-token` permission; a separate `publish` job downloads
 that exact tarball and runs `npm publish` with npm 11.21.0 and `id-token: write`.
 Every published package has a GitHub Actions trusted publisher on npm with
@@ -311,8 +331,8 @@ change.
 
 ### Python libraries
 
-`.github/workflows/publish-python.yml` releases these 12 projects independently:
-`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `plugfn`, `searchfn`, `sendfn`,
+`.github/workflows/publish-python.yml` releases these 13 projects independently:
+`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `logfn`, `plugfn`, `searchfn`, `sendfn`,
 `superfunctions-core`, `superfunctions-fastapi`, `superfunctions-flask` and
 `superfunctions-sqlalchemy`. Tags use `python-<project>-v<exact-pyproject-version>`
 and cannot trigger npm publication. Versions must be canonical PEP 440 stable
@@ -380,7 +400,7 @@ that adapter against the core wheel. Only tests/configuration and BillFn's
 SDK sources and sibling core sources are never copied.
 
 **External prerequisite: PyPI trusted publishing must be configured, not
-assumed.** For each of the 12 project names above, add a GitHub trusted publisher
+assumed.** For each of the 13 project names above, add a GitHub trusted publisher
 (or a pending publisher for a new project) in PyPI with owner `21nCo`,
 repository `superfunctions`, workflow filename `publish-python.yml` and
 environment name `pypi`. A publisher registered before the repository was renamed

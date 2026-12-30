@@ -82,20 +82,39 @@ afterMutation(ctx, mutation, result) {
 }
 ```
 
-On the server, `afterQuery` hooks can transform the result:
+On the server, `afterQuery` hooks can transform one read's result. The hook
+receives the query as transformed by `beforeQuery`:
 
 ```typescript
 afterQuery(ctx, query, result) {
   // Redact sensitive fields from the result
-  if (Array.isArray(result)) {
-    return result.map(record => {
+  if (
+    typeof result !== "object" || result === null ||
+    !("data" in result) || !Array.isArray(result.data)
+  ) {
+    return result;
+  }
+  const data = result.data.map((record: unknown) => {
+    if (typeof record === "object" && record !== null && "ssn" in record) {
       const { ssn, ...rest } = record;
       return rest;
-    });
-  }
-  return result;
+    }
+    return record;
+  });
+  return { ...result, data };
 }
 ```
+
+For a nonempty array sent to `POST /datafn/query`, plugin authorization, host
+authorization, and `beforeQuery` each run for every read, one at a time in
+request order. Each rule can read that read from the shared context's
+`parsedBody`. A `beforeQuery` hook must return a single query object when
+replacing a read. The server runs `afterQuery` for each result, then runs
+`afterQueryList(ctx, reads, results)` once to let a server plugin transform
+the whole list. Import `DatafnServerComposablePlugin` from `@datafn/server`
+to annotate a plugin that implements this hook. A list of one follows the
+same rules. An empty list reaches
+authorization once and skips query hooks.
 
 ## Hook Utilities
 

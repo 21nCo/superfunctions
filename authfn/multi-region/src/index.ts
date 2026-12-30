@@ -45,6 +45,7 @@ export type {
   AuthFnMultiRegionRegionConfig,
   AuthFnMultiRegionRegistrationInput,
   AuthFnRegionLookupRecord,
+  AuthFnRoutingCellConfig,
   MultiRegionPluginConfig,
   MultiRegionPluginRuntimeConfig
 } from 'authfn/plugin-types';
@@ -53,6 +54,7 @@ export {
   classifyAuthFnRoute,
   createAuthFnCanonicalGateway,
   createAuthFnCellPlacementMiddleware,
+  createAuthFnVerifiedCallerReader,
   createInMemoryAuthFnPlacementDirectory,
   createInMemoryAuthFnRoutingReplayStore,
   createStoreBackedAuthFnPlacementDirectory,
@@ -77,6 +79,22 @@ export type {
   AuthFnSignedPlacementContext
 } from 'authfn/core/placement-context';
 
+export {
+  AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS,
+  AUTHFN_GATEWAY_OPERATION_KEY_HEADER,
+  AUTHFN_GATEWAY_VERIFIER_ID,
+  createAuthFnGatewayKeyAdmission
+} from 'authfn/core/gateway-key-admission';
+export type { AuthFnGatewayKeyAdmissionOptions } from 'authfn/core/gateway-key-admission';
+export { AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS } from 'authfn/core/gateway-protected-routes';
+export type {
+  AuthFnGatewayAdmission,
+  AuthFnGatewayAdmissionResult,
+  AuthFnGatewayOutcome,
+  AuthFnGatewayProtectedRoute,
+  AuthFnGatewayProtectedRoutesOptions
+} from 'authfn/core/gateway-protected-routes';
+
 const DELETION_FENCE_OPERATION = Symbol('authfn.multiRegion.deletionFence');
 
 interface AuthFnOwnedDeletionFence {
@@ -84,9 +102,11 @@ interface AuthFnOwnedDeletionFence {
   epoch: number;
 }
 export type {
+  AuthFnCallerRefusal,
   AuthFnCanonicalGateway,
   AuthFnCanonicalGatewayOptions,
   AuthFnCellPlacementMiddlewareOptions,
+  AuthFnGatewayCallerIdentityOptions,
   AuthFnGatewayCell,
   AuthFnGatewayIdentity,
   AuthFnGatewayResourceRoutes,
@@ -94,7 +114,9 @@ export type {
   AuthFnIdentityMoveCallbacks,
   AuthFnRouteClassification,
   AuthFnRouteScope,
-  AuthFnRoutingRequestBinding
+  AuthFnRoutingRequestBinding,
+  AuthFnVerifiedCallerReaderOptions,
+  AuthFnVerifiedCallerResult
 } from 'authfn/core/gateway-routing';
 export {
   createAuthFnBearerIdentityResolver,
@@ -193,7 +215,8 @@ export function authFnMultiRegionPlugin(
             primaryEmail: readOptionalString(payload.primaryEmail)
           },
           environment: runtime,
-          request: ctx.request
+          request: ctx.request,
+          operationState: ctx.operationState
         });
       },
       beforeSessionIssue: async (ctx, input) => {

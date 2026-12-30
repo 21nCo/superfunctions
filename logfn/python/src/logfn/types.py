@@ -21,6 +21,26 @@ MAX_EVENT_SIZE = 64 * 1024
 MAX_TAGS = 20
 
 
+class LogCorrelation(TypedDict, total=False):
+    """Correlation ids, written as top-level fields of every event."""
+
+    traceId: str
+    spanId: str
+    requestId: str
+    userId: str
+    tenantId: str
+
+
+class LogCorrelationOverrides(TypedDict, total=False):
+    """Correlation ids for ``child()``: None clears the inherited value."""
+
+    traceId: str | None
+    spanId: str | None
+    requestId: str | None
+    userId: str | None
+    tenantId: str | None
+
+
 class _LogEventRequired(TypedDict):
     ts: str  # RFC3339 timestamp with milliseconds
     level: LogLevel
@@ -29,14 +49,9 @@ class _LogEventRequired(TypedDict):
     version: str
 
 
-class LogEvent(_LogEventRequired, total=False):
+class LogEvent(_LogEventRequired, LogCorrelation, total=False):
     ctx: dict[str, Any]
     tags: list[str]
-    traceId: str
-    spanId: str
-    requestId: str
-    userId: str
-    tenantId: str
 
 
 PipelineStage = Callable[[LogEvent], LogEvent | None]
@@ -69,3 +84,4 @@ class ChildLoggerOptions(TypedDict, total=False):
     level: LogLevel
     ctx: dict[str, Any]
     tags: list[str]
+    correlation: LogCorrelation | LogCorrelationOverrides

@@ -16,7 +16,7 @@ The ownership manifests below decide where a path or package lives, not whether 
 Every path has exactly one owner repository, and every npm package and Python project has exactly one publishing repository. Shared code flows one way only: from public `dev` to `next`, through the sync.
 
 - `superfunctions.owners.json` lists everything the public repository owns: top-level directories, root files, release slugs and Python projects. It exists in both repositories. On `dev`, a path or package it does not list is an error.
-- `superfunctions.owners.next.json` exists only on `next` and lists the `next`-owned entries. On `next`, a path it does not list is public-owned.
+- `superfunctions.owners.next.json` exists only on `next` and lists the `next`-owned entries. On `next`, a path it does not list is public-owned, with one exception: `.depot/workflows/next-*.yml` is `next`-owned there without a manifest entry, and a tracked one is an error on `dev`.
 - `package-lock.json` and `Package.resolved` are generated: each repository regenerates its own and they are never ported.
 - `node scripts/verify-owners.mjs` checks the manifests against the tree, and `node scripts/verify-public-boundary.mjs` fails when the public tree has a tracked top-level path or a release or workspace package that `superfunctions.owners.json` does not list, or a `*fn` import or dependency that is neither a public workspace package nor allowed in `scripts/public-boundary.allow.json`. CI runs both. The boundary check covers only those rules: it does not look for other `next`-only content in files under allowed directories, or in the history a promotion imports, so review those yourself (see `scripts/promote.md`).
 
@@ -61,6 +61,17 @@ For example `Repository: 21nCo/superfunctions, base branch dev` or `Repository: 
 - When the bare package also exports a core, keep the CLI's heavy dependencies out of its default install graph, direct or through `@<scope>/cli`: the bin loads them lazily and makes the version-matched CLI available when it runs, so SDK importers don't install, load or bundle them. A CLI-only bare package such as `superfunctions` just depends on what its CLI needs.
 - Scoped packages stay canonical for granular imports. Names npm refused as "too similar" use their scopes only. No placeholder bare packages: each released one is the CLI and/or the core.
 - The bare package's README is the product's full README (what it is; `npx <name>` when it has a CLI and `npm install <name>` when it has a core; CLI usage with the main commands; SDK usage importing from `"<name>"`; configuration; docs links); scoped packages are listed only as secondary metadata in a short `## Packages` section near the end, never as the main redirect. Keep it in step with the product's READMEs (CLI usage from the CLI's README, SDK usage from the core's) by generating it from `front-door.template.md` with `npm run readmes:bare` (README, "Bare packages"); CI checks it. README updates for a feature ship in that feature's release; a README-only change ships as a patch of the bare package with whichever of its core and CLI it has.
+
+## Function server setup
+
+An app describes a function first and starts it second. Tools such as the Superfunctions CLI read the description, so it must load without a database, a network or secrets. Details and an example: `scripts/architecture/function-server-setup.md`.
+
+- **Describe:** `const app = authfn({ plugins })` returns a declaration made of schema, plugins and config. It has `getSchema()`, which returns `{ version, schemas }`, and carries the `superfunctions.app` symbol. Importing the package or building the declaration opens nothing and starts nothing.
+- **Start:** `app.createServer({ database, ... })`. The option is called `database` in every function. Secrets, providers and callbacks go here.
+- A function that writes its own tables says `migrations: "own"` in the object behind the symbol and needs no `getSchema()` in the common form. A server without tables has a declaration without `getSchema()` and without the symbol. A helper that owns a table outside the main server publishes a `getSchema()` for it.
+- Outside the rule: functions with no server and no tables, SearchFn, the BotFn persistence service, superconsole and the shared packages under `packages/`.
+- Every function folder has an entry in `scripts/architecture/function-declarations.json`, and CI loads each declaration from the built package. Functions that do not follow the rule yet are exceptions there, each with its issue. An exception leaves the list with the change that makes the function comply. A new function follows the rule from the start and gets no exception.
+- Published one-step setups keep working. Removing one takes a major version and its own decision.
 
 ## Function UI packages
 

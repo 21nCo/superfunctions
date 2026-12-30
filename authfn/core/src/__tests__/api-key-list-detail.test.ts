@@ -10,10 +10,9 @@ import {
   type ApiKeyReadScope,
   type ListApiKeysOptions
 } from '../core/api-keys.js';
-import { issueSessionCookies } from '../core/cookies.js';
-import { issueSession } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
+import { signInToApiKeys } from './api-key-helpers.js';
 import { createTestServer } from './test-server.js';
 
 const NOW = new Date('2026-12-01T00:00:00.000Z');
@@ -21,7 +20,7 @@ const NOT_FOUND = { code: 'AUTHFN_NOT_FOUND' };
 const INVALID = { code: 'AUTHFN_VALIDATION_ERROR' };
 const KEY_FIELDS = [
   'createdAt', 'displayPrefix', 'enabled', 'expiresAt', 'externalIdentity', 'id', 'lastUsedAt',
-  'metadata', 'name', 'revokedAt', 'scopes', 'status', 'updatedAt', 'userId'
+  'metadata', 'name', 'replacedByKeyId', 'replacesKeyId', 'revokedAt', 'role', 'rootScope', 'scopes', 'status', 'updatedAt', 'userId'
 ];
 
 type TestDatabase = AuthFnRuntimeConfig['database'];
@@ -65,30 +64,10 @@ async function setup() {
   return { config, ada, bob, issue, issueMany, patch, remove, pages };
 }
 
-async function signIn(config: AuthFnRuntimeConfig, user: { id: string; primaryEmail?: string }) {
-  const auth = createTestServer(config);
-  const issued = await issueSession(config, {}, {
-    request: new Request('https://account.example.com/auth/session'),
-    userId: user.id,
-    primaryEmail: user.primaryEmail,
-    methods: ['password']
-  });
-  const cookie = Object.values(issueSessionCookies(issued.cookiePolicy!, issued.sessionToken, issued.csrfToken))
-    .map((value) => value.slice(0, value.indexOf(';'))).join('; ');
-  return async (path: string, init: RequestInit = {}) => {
-    const response = await auth.router.handle(new Request(`https://account.example.com/auth/api-keys${path}`, {
-      ...init,
-      headers: { cookie, 'content-type': 'application/json', 'x-authfn-csrf': issued.csrfToken }
-    }));
-    const text = await response.text();
-    return { status: response.status, text, body: JSON.parse(text) };
-  };
-}
-
 describe('api key secret output', () => {
   it('returns the secret at issuance only', async () => {
     const { config, ada } = await setup();
-    const request = await signIn(config, ada);
+    const request = await signInToApiKeys(config, ada);
     const created = await request('', { method: 'POST', body: JSON.stringify({ name: 'ci', scopes: ['docs:read'] }) });
     expect(created.status).toBe(201);
     const { keyId, secret } = created.body.data;
@@ -127,7 +106,7 @@ describe('api key read scope', () => {
     const own = await issue(ada.id);
     const foreign = await issue(bob.id);
     const unowned = await issue(null);
-    const request = await signIn(config, ada);
+    const request = await signInToApiKeys(config, ada);
 
     const answers = [];
     for (const keyId of [foreign.keyId, unowned.keyId, 'key_missing', 'key%00']) {
@@ -213,7 +192,7 @@ describe('api key pages', () => {
     }
     for (const [params] of findMany.mock.calls) expect(params.limit).toBeLessThanOrEqual(103);
 
-    const request = await signIn(config, ada);
+    const request = await signInToApiKeys(config, ada);
     const first = await request(`?limit=${'9'.repeat(400)}`);
     expect(first.status).toBe(400);
     const capped = await request('?limit=100000');
@@ -235,7 +214,7 @@ describe('api key pages', () => {
     [`cursor=${Buffer.from('[0,"key"]').toString('base64url')}!`]
   ])('refuses %s', async (query) => {
     const { config, ada } = await setup();
-    const { status, body } = await (await signIn(config, ada))(`?${query}`);
+    const { status, body } = await (await signInToApiKeys(config, ada))(`?${query}`);
     expect(status).toBe(400);
     expect(body.error).toMatchObject({ ...INVALID, details: { field: query.split('=')[0] } });
   });
@@ -325,7 +304,7 @@ describe('api key status', () => {
     const { config, ada, issue, patch } = await setup();
     const key = await issue(ada.id);
     await patch(key.keyId, data);
-    const request = await signIn(config, ada);
+    const request = await signInToApiKeys(config, ada);
     expect((await request(`/${key.keyId}`)).body.data.key.status).toBe(status);
     expect((await request('')).body.data.keys[0].status).toBe(status);
   });

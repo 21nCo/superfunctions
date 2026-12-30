@@ -92,8 +92,10 @@ export function createLogFnAdminService(logger: Logger, scope: LogFnAdminScope):
     emit(input, context) {
       assertScope(scope, context.scope);
       const installationId = adminScopeRootId(context.scope);
-      const eventContext = {
-        ...input.context,
+      // An undefined fact is absent from the event's `trusted` field, even when the logger has one of that name.
+      const trustedContext = {
+        region: context.scope.region,
+        namespace: context.scope.namespace,
         adminActorId: context.actor.id,
         adminRequestId: context.requestId,
         adminCorrelationId: context.correlationId,
@@ -103,7 +105,9 @@ export function createLogFnAdminService(logger: Logger, scope: LogFnAdminScope):
         projectId: context.scope.projectId,
         environmentId: context.scope.environmentId,
       };
-      logger[input.level](input.message, eventContext, input.tags);
+      const eventContext: Record<string, unknown> = { ...input.context };
+      for (const name of Object.keys(trustedContext)) delete eventContext[name];
+      logger.child({ trustedContext })[input.level](input.message, eventContext, input.tags);
       return { emitted: true, level: input.level };
     },
     async flush(context) {

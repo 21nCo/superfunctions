@@ -24,7 +24,7 @@ import {
   AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
   assertAuthFnDatabaseKeyLength
 } from './limits.js';
-import { authenticateApiKey as authenticateApiKeyRecord } from './api-keys.js';
+import { authenticateApiKey } from './api-keys.js';
 import {
   readCookieValues,
   resolveCookiePolicy,
@@ -192,7 +192,7 @@ export async function authenticateRequest(
     }
   }
 
-  return authenticateApiKey(config, credential.secret);
+  return authenticateApiKey(config, credential.secret, { requestId: eventRequestId(request) });
 }
 
 /**
@@ -479,6 +479,23 @@ export async function revokeSessionsForUser(
   return revoked;
 }
 
+/**
+ * One write that does not depend on an earlier read: inside a MySQL
+ * transaction such a read can miss a session stored since the transaction began.
+ */
+export async function endSessionsForUser(config: AuthFnRuntimeConfig, userId: string): Promise<void> {
+  const now = new Date();
+  await config.database.updateMany({
+    model: 'sessions',
+    where: [
+      { field: 'userId', operator: 'eq', value: userId },
+      { field: 'revokedAt', operator: 'eq', value: null }
+    ],
+    data: { revokedAt: now, updatedAt: now },
+    namespace: namespace(config)
+  });
+}
+
 export function hashSecret(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
@@ -510,13 +527,6 @@ function buildUserSession(
     expiresAt: record.expiresAt,
     metadata: record.metadata
   };
-}
-
-async function authenticateApiKey(
-  config: AuthFnRuntimeConfig,
-  secret: string
-): Promise<AuthFnSession | null> {
-  return authenticateApiKeyRecord(config, secret);
 }
 
 export async function authenticateSessionToken(
@@ -559,7 +569,8 @@ export async function authenticateSessionToken(
   });
 }
 
-function readAuthorizationCredential(request: Request): { scheme: 'bearer' | 'api-key'; secret: string } | null {
+/** The `Authorization: Bearer` or `Api-Key` credential of a request; it is not authenticated yet. */
+export function readAuthorizationCredential(request: Request): { scheme: 'bearer' | 'api-key'; secret: string } | null {
   const authorization = request.headers.get('authorization');
   if (!authorization) {
     return null;

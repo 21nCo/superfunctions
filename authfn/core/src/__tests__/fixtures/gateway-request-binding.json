@@ -152,6 +152,19 @@
       "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed_awkward_url\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"LRCYpRXq_aGmwvoNykCr2A\",\"bindingVersion\":2,\"requestMac\":\"kT84uwJ_M3N_MLCTpulYwf77-KZWnBHZXHCQKHY3F7A\"}"
     },
     {
+      "origin": "typescript",
+      "binding": "keyed",
+      "issuedAt": 1798761600,
+      "request": {
+        "method": "POST",
+        "url": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+        "requestId": "req_fixture_typescript_keyed",
+        "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
+      },
+      "forwardedUrl": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"_d9NabWh0g2dC8dBCpgnfA\",\"bindingVersion\":2,\"requestMac\":\"LucQ-UwZ7Gii6g01xfswWIHQ5tyTpdmJJbn4S0yig08\",\"callerSha256\":\"test-caller-digest\"}"
+    },
+    {
       "origin": "python",
       "binding": "keyed",
       "issuedAt": 1798761600,

@@ -619,6 +619,8 @@ export async function executeShare(
   actorId?: string,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+  /** `compensate: false` leaves the clean-up after a failed write to a caller whose transaction rolls it back. */
+  options: { compensate?: boolean } = {},
 ): Promise<
   | { ok: true; permissionRecord: Record<string, unknown> }
   | { ok: false; code: string; message: string; path: string }
@@ -790,10 +792,10 @@ export async function executeShare(
       ...priorSnapshot,
       compensationExpectedCanonical: permissionRecord,
     };
-    if (
+    if (options.compensate !== false && (
       db.capabilities?.transactions?.supported === false ||
       typeof db.transaction !== "function"
-    ) {
+    )) {
       try {
         await rollbackDatafnPermissionGrantAfterFailedShare(
           db,

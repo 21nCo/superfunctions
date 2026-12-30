@@ -43,8 +43,8 @@ const STANDALONE_SCRIPTS = [
   "scripts/promote.*",
   "scripts/verify-public-boundary.*",
   "scripts/public-boundary.allow.json",
-  "scripts/verify-owners.*",
-  "scripts/owners.*",
+  "scripts/verify-owners.test.mjs",
+  "scripts/owners.test.mjs",
   "scripts/workspaces.*",
   "scripts/verify-package-lockfiles.*",
   "scripts/resolve-release-tag.*",
@@ -64,9 +64,14 @@ const STANDALONE_SCRIPTS = [
   "scripts/architecture/*",
 ];
 
-const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(
-  (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`)
-);
+// A `*` stays inside one path segment, as in Turbo's globs and npm's workspace patterns.
+const globPattern = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`);
+
+const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(globPattern);
+
+// The function setup check and its list (SFNS-555). They select no package, so a change to one builds, and only builds,
+// the packages of the functions that follow the rule and of every changed entry; the JavaScript job then loads them.
+const FUNCTION_DECLARATIONS = "scripts/architecture/function-declarations";
 
 const PYTHON_GLOBAL_PATTERNS = [
   /^\.github\/workflows\/ci\.yml$/,
@@ -97,6 +102,16 @@ const PYTHON_TEST_SUPPORT = [
 
 // DevFn's real-process tests run one package at a time in their own job, never in the shared JavaScript test step.
 const DEVFN_PACKAGE_ROOT = "devfn/";
+
+// The parts of a long JavaScript run (SFNS-602): a full selection on a pull request or a queue entry runs on one machine
+// per part. A test part takes the packages under its product directories; the one without a list takes every other
+// package, so a new product lands there. The products are spread so that the test parts take about equally long.
+const SPLIT_EVENTS = ["pull_request", "merge_group"];
+const TEST_PARTS = [
+  { id: "tests-1", name: "JavaScript packages (tests 1)", products: ["apifn", "datafn", "mcpfn"] },
+  { id: "tests-2", name: "JavaScript packages (tests 2)", products: ["uifn", "authfn", "filefn", "probefn", "mdfn", "clifn", "secfn"] },
+  { id: "tests-3", name: "JavaScript packages (tests 3)", products: null },
+];
 
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 
@@ -440,6 +455,15 @@ function buildExcludeTurboFilters(packageDirs) {
     .join(" ");
 }
 
+// Which of these package directories the filters written above select: every one without a selecting filter, else the
+// named ones, and never an excluded one. (A plan passes each dependent as a filter too, so `....` adds none here.)
+function dirsSelectedBy(filters, packageDirs) {
+  const words = new Set(filters.split(" ").filter(Boolean));
+  const selectsAll = [...words].every((word) => word.startsWith("--filter=!"));
+  return packageDirs.filter((dir) =>
+    (selectsAll || words.has(`--filter=./${dir}`) || words.has(`--filter=..../${dir}`)) && !words.has(`--filter=!./${dir}`));
+}
+
 function isDevfnDir(packageDir) {
   return packageDir.startsWith(DEVFN_PACKAGE_ROOT);
 }
@@ -744,6 +768,29 @@ function collectTurboRootInputs(packageDirs) {
   return inputs;
 }
 
+// The packages that function-declarations.json names for the functions that already follow the rule, and for every entry
+// that differs from the base, as it was and as it is: an exception that was added or removed must be tried.
+function collectDeclaredDirs(manifests, base) {
+  const read = (source) => {
+    const { functions, initFunctions = {} } = JSON.parse(source);
+    const packages = Object.entries(initFunctions).map(([name, exception]) => [`package ${name}`, { module: name, exception }]);
+    return new Map([...Object.entries(functions), ...packages]);
+  };
+  const file = `${FUNCTION_DECLARATIONS}.json`;
+  // Fails the plan when the list is gone.
+  const now = read(readFileSync(path.join(repoRoot, file), "utf8"));
+  const before = gitOk(["cat-file", "-e", `${base}:${file}`]) ? read(git(["show", `${base}:${file}`])) : new Map();
+  const entries = [...now.values()].filter((entry) => !entry.exception);
+  for (const key of new Set([...before.keys(), ...now.keys()])) {
+    if (canonicalJson(before.get(key)) !== canonicalJson(now.get(key))) {
+      entries.push(before.get(key), now.get(key));
+    }
+  }
+  const specifiers = JSON.stringify(entries).matchAll(/"(?:module|\$call)":"((?:@[^/"]+\/)?[^/"#]+)/g);
+  const names = new Set([...specifiers].map((match) => match[1]));
+  return manifests.filter((manifest) => names.has(manifest.name)).map((manifest) => manifest.dir);
+}
+
 function writeOutput(name, value) {
   const outputPath = process.env.GITHUB_OUTPUT;
   if (!outputPath) {
@@ -1030,7 +1077,11 @@ const selectionHas = (task) => [...jsSelection].some((dir) => jsByDir.get(dir)?.
 const jsSeedFilters = fullJs
   ? ""
   : [buildTurboFilters(jsAffectedDirs), buildExactTurboFilters(jsConsumerDirs)].filter(Boolean).join(" ");
-const hasJsBuild = selectionHas("build");
+const declaredDirs = !fullJs && changedPaths.some((changedPath) => changedPath.startsWith(FUNCTION_DECLARATIONS))
+  ? collectDeclaredDirs(jsPackages, mergeBaseWith(baseRef) || baseRef).filter((dir) => !jsSelection.has(dir))
+  : [];
+const jsBuildFilters = [jsSeedFilters, buildExactTurboFilters(declaredDirs)].filter(Boolean).join(" ");
+const hasJsBuild = declaredDirs.length > 0 || selectionHas("build");
 const hasJsLint = selectionHas("lint");
 const hasJsTypecheck = selectionHas("typecheck");
 
@@ -1046,11 +1097,37 @@ const jsTestFilters = [jsSeedFilters, devfnExcludeFilters]
   .filter(Boolean)
   .join(" ");
 
-const pythonMatrix = selectedPythonPackages
-  .map((manifest) => ({ name: manifest.name, path: manifest.dir }))
-  .sort((left, right) => left.path.localeCompare(right.path));
+// The machines of the JavaScript job. `prefix` starts the names of a part's saved Turbo cache and test report; a run with
+// one part has none and keeps the plain names. A test part without packages is left out: without a filter, Turbo would
+// run every package.
+const runJs = fullJs || jsSelection.size > 0 || declaredDirs.length > 0;
+// Turbo runs only root workspaces, so a folder outside them (a template, an example) is in no part, whatever its scripts.
+// Without a list of workspaces every folder counts, so that none is left out by mistake.
+const { workspaces } = existsSync(path.join(repoRoot, "package.json")) ? JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")) : {};
+const inWorkspaces = (dir) => !workspaces || matchesAny(workspaces.map(globPattern), dir);
+const jsTestDirs = testableDirs.filter((dir) => !isDevfnDir(dir) && inWorkspaces(dir)).sort(compareStrings);
+const untestedDirs = testableDirs.filter((dir) => !isDevfnDir(dir) && !inWorkspaces(dir)).sort(compareStrings);
+const splitJs = fullJs && SPLIT_EVENTS.includes(process.env.GITHUB_EVENT_NAME);
+const partProducts = TEST_PARTS.flatMap((part) => part.products ?? []);
+const namedPartDirs = splitJs ? jsTestDirs.filter((dir) => partProducts.includes(dir.split("/", 1)[0])) : [];
+const jsParts = [];
+if (runJs && !splitJs) {
+  jsParts.push({ id: "all", name: "JavaScript packages", prefix: "", checks: true, tests: true, test_filters: hasJsTest ? jsTestFilters : "" });
+} else if (runJs) {
+  jsParts.push({ id: "checks", name: "JavaScript packages (checks)", prefix: "checks-", checks: true, tests: false, test_filters: "" });
+  for (const { id, name, products } of TEST_PARTS) {
+    const own = jsTestDirs.filter((dir) => (products ? products.includes(dir.split("/", 1)[0]) : !namedPartDirs.includes(dir)));
+    if (own.length > 0) {
+      const filters = products ? buildExactTurboFilters(own) : [devfnExcludeFilters, buildExcludeTurboFilters(namedPartDirs)].filter(Boolean).join(" ");
+      jsParts.push({ id, name, prefix: `${id}-`, checks: false, tests: true, test_filters: filters });
+    }
+  }
+}
+const jsPartTests = new Map(jsParts.map((part) => [part.id, part.tests && hasJsTest ? dirsSelectedBy(part.test_filters, jsTestDirs) : []]));
 
-const runJs = fullJs || jsSelection.size > 0;
+const pythonMatrix = selectedPythonPackages
+  .map((manifest) => ({ name: manifest.name, path: manifest.dir, id: manifest.dir.replaceAll("/", "-") }))
+  .sort((left, right) => left.path.localeCompare(right.path));
 
 const summary = {
   mode: PLAN_MODE,
@@ -1068,6 +1145,8 @@ const summary = {
   mcpfnOnly,
   jsPackages: selectedJsPackages.map((manifest) => manifest.name).sort(),
   devfnTestPackages: [...devfnTestPackages].map((dir) => jsByDir.get(dir).name).sort(compareStrings),
+  jsParts: Object.fromEntries(jsPartTests),
+  jsNotTestedOutsideWorkspaces: untestedDirs,
   pythonPackages: pythonMatrix,
 };
 
@@ -1080,7 +1159,9 @@ console.log(JSON.stringify(summary, null, 2));
 const SAFE_FILTER_DIR = /^\.?[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*(?:\/\.?[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*)*$/;
 const filterDirs = new Set([
   ...(fullJs ? [] : jsSeedDirs),
+  ...declaredDirs,
   ...devfnTestPackages,
+  ...namedPartDirs,
   ...jsPackages.map((manifest) => manifest.dir).filter(isDevfnDir),
 ]);
 const unsafeDirs = [...filterDirs].filter((dir) => !SAFE_FILTER_DIR.test(dir)).sort(compareStrings);
@@ -1089,6 +1170,30 @@ if (unsafeDirs.length > 0) {
     `CI planner: these package directories cannot be passed to Turbo as filters; rename them: ${unsafeDirs.map((dir) => JSON.stringify(dir)).join(", ")}`
   );
   process.exit(1);
+}
+
+// Every selected package with tests runs in exactly one part, read back from the filters the parts were given.
+const misplaced = jsTestDirs.flatMap((dir) => {
+  const parts = [...jsPartTests].filter(([, dirs]) => dirs.includes(dir)).map(([id]) => id);
+  return parts.length === 1 ? [] : [`${dir} (${parts.join(", ") || "no part"})`];
+});
+if (misplaced.length > 0) {
+  console.error(`CI planner: these packages must be tested in exactly one part of the JavaScript job: ${misplaced.join("; ")}`);
+  process.exit(1);
+}
+if (runJs && jsParts.length === 0) {
+  console.error("CI planner: JavaScript is selected but the list of its parts is empty");
+  process.exit(1);
+}
+
+// GitHub combines the matrix outputs by name, so each selected package needs a unique, safe output id.
+const pythonIds = new Set();
+for (const { id, path: dir } of pythonMatrix) {
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(id) || pythonIds.has(id.toLowerCase())) {
+    console.error(`CI planner: Python package ${dir} has an invalid or duplicate output id: ${id}`);
+    process.exit(1);
+  }
+  pythonIds.add(id.toLowerCase());
 }
 
 writeOutput("plan_mode", PLAN_MODE);
@@ -1100,10 +1205,11 @@ writeOutput("has_js_build", String(hasJsBuild));
 writeOutput("has_js_test", String(hasJsTest));
 writeOutput("has_js_lint", String(hasJsLint));
 writeOutput("has_js_typecheck", String(hasJsTypecheck));
-writeOutput("js_build_filters", jsSeedFilters);
+writeOutput("js_build_filters", jsBuildFilters);
 writeOutput("js_test_filters", hasJsTest ? jsTestFilters : "");
 writeOutput("js_lint_filters", jsSeedFilters);
 writeOutput("js_typecheck_filters", jsSeedFilters);
+writeOutput("js_parts", JSON.stringify(jsParts));
 writeOutput("run_devfn", String(devfnTestPackages.size > 0));
 writeOutput("devfn_test_filters", buildExactTurboFilters(devfnTestPackages));
 writeOutput("run_python", String(fullPython || pythonMatrix.length > 0));
@@ -1114,7 +1220,7 @@ writeOutput("mcpfn_only", String(mcpfnOnly));
 
 const scopeOf = (full, count, noun) => (full ? "everything" : `${count} ${noun}`);
 writeStepSummary([
-  ["JavaScript", runJs && !mcpfnOnly, scopeOf(fullJs, jsSelection.size, "affected package(s)")],
+  ["JavaScript", runJs && !mcpfnOnly, `${scopeOf(fullJs, jsSelection.size, "affected package(s)")}${splitJs ? `, in ${jsParts.length} parts` : ""}`],
   ["DevFn tests", devfnTestPackages.size > 0 && !mcpfnOnly, `${devfnTestPackages.size} package(s)`],
   ["McpFn release gate, Node 18 and Node 20", runMcpfn, runMcpfn ? "McpFn" : "none"],
   ["Python package checks", (fullPython || pythonMatrix.length > 0) && !mcpfnOnly, scopeOf(fullPython, pythonMatrix.length, "package(s)")],

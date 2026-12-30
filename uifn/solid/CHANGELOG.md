@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.0.49
+
+- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb to scroll. Styled replacement bars also scroll when you press the track or wheel over them.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
+## 0.0.48
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.46
+
+- Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.45
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
+## 0.0.44
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
+## 0.0.43
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
+
+## 0.0.42
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
+## 0.0.41
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
 ## 0.0.40
 
 - Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header.

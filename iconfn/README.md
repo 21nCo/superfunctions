@@ -4,6 +4,8 @@
 IconFn is a build-time icon pipeline built on Iconify's open icon data.
 Choose icons from your installed sets and generate typed React or Svelte components,
 plain SVG files, or a sprite. IconFn records licenses and detects stale generated files.
+
+**Status:** beta. The packages are 0.x, so a minor release can change the config and commands.
 <!-- endregion:intro -->
 
 Install the CLI and the icon sets you plan to use.

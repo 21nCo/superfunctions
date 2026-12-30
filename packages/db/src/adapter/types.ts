@@ -36,7 +36,13 @@ export interface Adapter {
   count(params: CountParams): Promise<number>;
 
   // Transaction support
-  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: { isolationLevel: TransactionIsolation }): Promise<R>;
+  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: {
+    isolationLevel: TransactionIsolation;
+    /** Unix time in milliseconds. Requires capabilities.transactions.postgresTransaction. */
+    commitDeadlineMs?: number;
+    /** Checked before and during COMMIT. Requires capabilities.transactions.postgresTransaction. */
+    signal?: AbortSignal;
+  }): Promise<R>;
 
   // Lifecycle management
   initialize(): Promise<void>;
@@ -369,7 +375,7 @@ export interface AdapterFactoryConfig {
   adapterName?: string;
 
   // Capabilities (optional, defaults provided)
-  capabilities?: Partial<AdapterCapabilities>;
+  capabilities?: Partial<Adapter['capabilities']>;
 
   // Type support
   supportsJSON?: boolean;
@@ -619,6 +625,19 @@ export interface ConditionalKVStoreAdapterFactory<TConfig = unknown> {
 /** Atomic KV store with conditional writes and counters. */
 export interface AtomicKVStoreAdapter extends ConditionalKVStoreAdapter {
   incr(input: { key: string; by?: number; ttlSeconds?: number }): Promise<{ value: number }>;
+  /**
+   * Adds `by` in one atomic step only when the new total is at most `max`.
+   * Otherwise changes nothing, expiry included. `value` is the total afterwards,
+   * 0 for an absent counter. `by` is a positive safe integer; `max` and the
+   * stored count are non-negative ones. A store that cannot do this in one step
+   * must leave the method out, so callers can tell.
+   */
+  incrIfAtMost?(input: {
+    key: string;
+    by: number;
+    max: number;
+    ttlSeconds?: number;
+  }): Promise<{ applied: boolean; value: number }>;
   isHealthy?(): Promise<boolean>;
   close?(): Promise<void>;
 }
@@ -657,6 +676,41 @@ export interface IndexedDirectoryStoreAdapter {
   update(record: IndexedDirectoryRecord): Promise<IndexedDirectoryRecord>;
   delete(key: string): Promise<void>;
   query(input: IndexedDirectoryQuery): Promise<IndexedDirectoryQueryResult>;
+}
+
+export interface IndexedDirectoryWriteStamp {
+  /** Non-negative safe integer. Generation takes precedence over order. */
+  generation: number;
+  /** Non-negative safe integer, increasing within a generation. */
+  order: number;
+}
+
+export interface FencedIndexedDirectoryMutation {
+  /** Exact key used by get and the secondary indexes. */
+  key: string;
+  /** Stable owner of this storage key, including across generations. */
+  scope: string;
+  stamp: IndexedDirectoryWriteStamp;
+  /**
+   * Set only when no writer, fenced or not, used this key before this operation,
+   * such as a freshly generated key. It spares the key a search for index entries
+   * from before the fence. Ignored when the key already has a record or a fence.
+   */
+  newKey?: boolean;
+  /** Upsert this record, or delete when null. A record must use the exact key above. */
+  record: IndexedDirectoryRecord | null;
+}
+
+export type FencedIndexedDirectoryResult = 'applied' | 'replayed' | 'stale';
+
+/** Opt-in to fenced writes after coordinating all writers of the affected keys. */
+export interface FencedIndexedDirectoryStoreAdapter extends IndexedDirectoryStoreAdapter {
+  /**
+   * Bind the key to its scope on first use, then atomically apply newer stamps.
+   * The current stamp replays without effects. An older stamp or different scope
+   * is stale. A stamp identifies one immutable operation within a key and scope.
+   */
+  mutateFenced(input: FencedIndexedDirectoryMutation): Promise<FencedIndexedDirectoryResult>;
 }
 
 export interface IndexedDirectoryStoreAdapterFactory<TConfig = unknown> {

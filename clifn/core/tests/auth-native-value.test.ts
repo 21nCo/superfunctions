@@ -309,28 +309,31 @@ describe("OAuth sessions larger than one native credential value", () => {
     expect(journal().pending.find((entry) => entry.id === id)?.profile.backend).toBe("clifn-oauth-keychain-v1");
   });
 
-  it.each([
-    ["written without a keychain, as 0.13.0 did on Windows", false],
-    ["left by a one-shot keychain write failure", true],
-  ] as const)("moves a fitting file-backed session %s to the keychain on the next refresh", async (_, failOnce) => {
-    const { keychain, accounts } = limitedKeychain();
-    if (failOnce) keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
-    await login({ keychain: failOnce ? keychain : false });
-    expect(journal().active?.backend).toBe("clifn-oauth-file-base64-v1");
-    expect(accounts()).toEqual([]);
-    const { stderr } = captureOutput();
-    provider.state.refreshResponseOverrides = { access_token: rotatedAccessToken };
-    const auth = createCliAuth({ ...options, keychain });
-    await expect(auth.getAccessToken({ rejectedToken: largeAccessToken })).resolves.toBe(rotatedAccessToken);
-    // The refresh installs its staged grant as the session, so the grant was staged in the keychain.
-    await expectShardedSession(keychain, rotatedAccessToken);
-    expect(journal().pending.map(({ profile }) => profile.backend)).not.toContain("clifn-oauth-file-base64-v1");
-    expectNoOrphans(accounts());
-    expect(stderr).not.toHaveBeenCalled();
-    await auth.logout();
-    expect(credentials().listProfiles()).toEqual([]);
-    expect(accounts()).toEqual([]);
-  });
+  // The legacy-file case has taken 6.8 s on Windows CI (#832).
+  for (const [description, failOnce, timeout] of [
+    ["written without a keychain, as 0.13.0 did on Windows", false, process.platform === "win32" ? 10_000 : undefined],
+    ["left by a one-shot keychain write failure", true, undefined],
+  ] as const) {
+    it(`moves a fitting file-backed session ${description} to the keychain on the next refresh`, async () => {
+      const { keychain, accounts } = limitedKeychain();
+      if (failOnce) keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
+      await login({ keychain: failOnce ? keychain : false });
+      expect(journal().active?.backend).toBe("clifn-oauth-file-base64-v1");
+      expect(accounts()).toEqual([]);
+      const { stderr } = captureOutput();
+      provider.state.refreshResponseOverrides = { access_token: rotatedAccessToken };
+      const auth = createCliAuth({ ...options, keychain });
+      await expect(auth.getAccessToken({ rejectedToken: largeAccessToken })).resolves.toBe(rotatedAccessToken);
+      // The refresh installs its staged grant as the session, so the grant was staged in the keychain.
+      await expectShardedSession(keychain, rotatedAccessToken);
+      expect(journal().pending.map(({ profile }) => profile.backend)).not.toContain("clifn-oauth-file-base64-v1");
+      expectNoOrphans(accounts());
+      expect(stderr).not.toHaveBeenCalled();
+      await auth.logout();
+      expect(credentials().listProfiles()).toEqual([]);
+      expect(accounts()).toEqual([]);
+    }, timeout);
+  }
 
   it("writes the next staged value and session update to the keychain after a one-shot write failure", async () => {
     const { keychain } = limitedKeychain();

@@ -1,6 +1,6 @@
 {
   "name": "@logfn/core",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Structured logging for browser and server with redaction, sampling and bounded transports",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -38,13 +38,15 @@
         "default": "./dist/server.cjs"
       }
     },
+    "./conformance/key-decision-events.json": "./conformance/key-decision-events.json",
     "./conformance/redaction-vectors.json": "./conformance/redaction-vectors.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "conformance",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsup",
@@ -78,6 +80,7 @@
   "devDependencies": {
     "@types/node": "^20.0.0",
     "esbuild": "0.21.5",
+    "fake-indexeddb": "^6.2.4",
     "tsup": "^8.0.0",
     "typescript": "^5.3.0",
     "vitest": "^3.2.4"

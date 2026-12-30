@@ -137,14 +137,54 @@ export interface OAuthDynamicRedirectPolicy {
 }
 
 /**
+ * Redirect URI forms that a Client ID Metadata Document may list beyond the
+ * default of `https` and `http://127.0.0.1[:port]`. Off unless set, and read
+ * on every authorization and code exchange.
+ */
+export interface OAuthDocumentRedirectPolicy {
+  /**
+   * Accept `http://localhost[:port]` followed by a path or query, written
+   * exactly so: lowercase, no trailing dot, userinfo or backslash. Such a URI
+   * matches on any port at authorization, like a loopback IP (RFC 8252 7.3),
+   * and in everything else only byte for byte. A document that lists one is
+   * refused as a whole while this is off. Applies to every metadata document
+   * client of the server.
+   */
+  allowLocalhostLoopback?: boolean;
+}
+
+/** A dynamically registered public client. */
+export interface OAuthRegisteredClient {
+  clientId: string;
+  name?: string;
+  redirectUris: string[];
+  createdAt: Date;
+}
+
+/** A shared store whose reads see completed writes immediately. */
+export interface OAuthRegisteredClientStore {
+  /** Creates the client and throws if its ID is already taken. */
+  create(client: OAuthRegisteredClient): Promise<void>;
+  /**
+   * Returns null only when the client is absent, allowing a lookup in the local database.
+   * Throw `InvalidRegisteredClientError` for a present but damaged record. The provider
+   * treats that client ID as unknown. Other errors indicate a store failure and produce a retryable response.
+   */
+  find(clientId: string): Promise<OAuthRegisteredClient | null>;
+}
+
+/**
  * Self-registration for public clients such as MCP hosts. Every client
  * registered this way is public (`token_endpoint_auth_method: none`), never
  * trusted, and may only use `https` or `http://127.0.0.1[:port]` redirect URIs
- * unless `redirectPolicy` allows more for dynamic registration.
+ * unless `redirectPolicy` (dynamic registration) or `documentRedirectPolicy`
+ * (metadata documents) allows more.
  */
 export interface OAuthClientRegistrationConfig {
   /** Accept RFC 7591 dynamic client registration at `{basePath}/oauth/register`. */
   dynamic?: boolean;
+  /** Share dynamic registrations across regions. Defaults to the local database. */
+  clientStore?: OAuthRegisteredClientStore;
   /**
    * Accept an `https` URL as `client_id` that serves the client's metadata
    * (a Client ID Metadata Document). It is fetched with a 5-second timeout
@@ -153,6 +193,8 @@ export interface OAuthClientRegistrationConfig {
   metadataDocuments?: boolean;
   /** Extra redirect URI forms for dynamic registration; none unless set. */
   redirectPolicy?: OAuthDynamicRedirectPolicy;
+  /** Extra redirect URI forms for metadata documents; none unless set. */
+  documentRedirectPolicy?: OAuthDocumentRedirectPolicy;
   rateLimit?: OAuthClientRegistrationRateLimit;
   /**
    * The caller's IP for the per-IP limit. Defaults to AuthFn's

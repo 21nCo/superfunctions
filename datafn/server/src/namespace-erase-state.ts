@@ -112,15 +112,15 @@ export class NamespaceEraseFenceError extends Error {
   }
 }
 
-class NamespaceEraseWriteConflict extends NamespaceEraseFenceError {
+export class NamespaceEraseWriteConflict extends NamespaceEraseFenceError {
   constructor() {
     super("CONFLICT", "The namespace is being erased; retry the write after the erase completes", true);
   }
 }
 
-function unsupportedFence(): NamespaceEraseFenceError {
+function unsupportedFence(reason = ""): NamespaceEraseFenceError {
   return new NamespaceEraseFenceError(
-    "INTERNAL", "Could not verify a transactional DataFn namespace erase fence", false,
+    "INTERNAL", `Could not verify a transactional DataFn namespace erase fence${reason}`, false,
   );
 }
 
@@ -147,9 +147,11 @@ function isSerializationFailure(error: unknown): boolean {
   return false;
 }
 
+type TransactionalWriteTable = "__datafn_idempotency" | "__datafn_changes";
+
 async function assertTransactionalTable(
   raw: NonNullable<Adapter["rawSql"]>,
-  table: "__datafn_meta" | "__datafn_idempotency",
+  table: "__datafn_meta" | TransactionalWriteTable,
 ): Promise<void> {
   const [row] = await raw.query(`SHOW CREATE TABLE \`${table}\``);
   const ddl = row?.["Create Table"];
@@ -158,18 +160,23 @@ async function assertTransactionalTable(
   if (typeof ddl !== "string" || !ddl.startsWith("CREATE TABLE ") || !/\n\) ENGINE=InnoDB(?:\s|$)/i.test(ddl)) {
     throw table === META_TABLE
       ? unsupportedFence()
-      : new NamespaceEraseFenceError("INTERNAL", "The DataFn mutation receipt table must use InnoDB", false);
+      : new NamespaceEraseFenceError(
+        "INTERNAL", `The DataFn ${table === CHANGES_TABLE ? "change log" : "mutation receipt"} table must use InnoDB`, false,
+      );
   }
 }
 
-export async function verifyNamespaceReceiptTransaction(tx: Adapter): Promise<void> {
+export async function verifyNamespaceReceiptTransaction(
+  tx: Adapter,
+  table: TransactionalWriteTable = "__datafn_idempotency",
+): Promise<void> {
   const raw = tx.rawSql;
   if (raw?.dialect !== "mysql") return;
   // Referencing the table holds its metadata lock through commit, which keeps
-  // the engine unchanged between verification and the receipt insert.
+  // the engine unchanged between verification and the write to the table.
   try {
-    await raw.query("SELECT id FROM `__datafn_idempotency` LIMIT 0");
-    await assertTransactionalTable(raw, "__datafn_idempotency");
+    await raw.query(`SELECT id FROM \`${table}\` LIMIT 0`);
+    await assertTransactionalTable(raw, table);
   } catch (error) {
     throw fenceAcquisitionError(error);
   }
@@ -178,7 +185,7 @@ export async function verifyNamespaceReceiptTransaction(tx: Adapter): Promise<vo
 /** Prepare outside the transaction because MySQL DDL can implicitly commit it. */
 export async function prepareNamespaceEraseFence(db: Adapter, namespace: string): Promise<void> {
   const raw = db.rawSql;
-  if (!raw) throw unsupportedFence();
+  if (!raw) throw unsupportedFence(": the database adapter reports transactions but has no rawSql");
   try {
     await ensureInternalTable(db, META_TABLE);
     if (raw.dialect === "mysql") {
@@ -355,6 +362,24 @@ async function writeValue(db: Adapter, id: string, value: number, owned: Namespa
 export async function namespaceEraseGeneration(db: Adapter, namespace: string, prepared = false): Promise<number> {
   if (!prepared) await ensureInternalTable(db, META_TABLE);
   return (await readGeneration(db, namespace)).generation;
+}
+
+/**
+ * Whether an erase has claimed the namespace since `fence` was prepared. False
+ * with a warning when the state stays unreadable: only a clear answer counts.
+ */
+export async function namespaceErasedSince(db: Adapter, { namespace, generation }: NamespaceWriteFence): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await namespaceEraseGeneration(db, namespace, true) > generation;
+    } catch (error) {
+      if (attempt === 4) {
+        console.warn("DataFn could not read the namespace erase state after a write", { error: String(error), namespace });
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+    }
+  }
 }
 
 /** The namespace's latest change-log sequence (0 without changes). */

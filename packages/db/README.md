@@ -74,7 +74,11 @@ interface Adapter {
   // Advanced
   upsert(params: UpsertParams): Promise<T>;
   count(params: CountParams): Promise<number>;
-  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: { isolationLevel: TransactionIsolation }): Promise<R>;
+  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: {
+    isolationLevel: TransactionIsolation;
+    commitDeadlineMs?: number;
+    signal?: AbortSignal;
+  }): Promise<R>;
   
   // Lifecycle
   initialize(): Promise<void>;
@@ -455,6 +459,68 @@ A row-level namespace wrapper requires the underlying adapter to provide
 `findRelatedPageInNamespace` before it will read within a namespace.
 Standalone KV and indexed-directory stores have their own interfaces.
 
+### Fenced indexed-directory writes
+
+The Memory, Redis, DynamoDB and Cloudflare Durable Object directory factories
+also return a `FencedIndexedDirectoryStoreAdapter`. Call
+`mutateFenced({ key, scope, stamp: { generation, order }, record })` to upsert or
+pass `record: null` to delete. Both stamp components are non-negative safe
+integers. The mutation is copied and checked when you call, so later changes to
+the object you passed have no effect. A newer generation takes precedence even when its order starts at
+zero. The result is `applied`, `replayed` for the current stamp, or `stale` for
+an older stamp or a different scope. Retries must reuse the original stamp and
+operation.
+
+Pass the exact lookup key and the authoritative ownership scope. The first
+fenced operation claims that key for the scope, including when adopting an
+existing record. Use different lookup keys when different scopes can reuse a
+logical ID. Record expiration and deletion keep the ordering guard. Ordinary
+gets and index queries see only live records.
+
+Coordinate adoption across every writer of the affected keys before relying on
+the fence. The ordinary put, update, and delete methods remain available to
+legacy consumers. Fenced writes need Redis 7 or later (or a compatible
+server with script ACL checks), scripting and hash permissions, and a shared
+hash slot for all directory keys when using a cluster. Redis stores the guard
+and payload in separate fields at the directory record key. TTL on an adopted
+record requires Redis 7.4 or compatible hash field expiration. Ordinary Redis
+writes use string commands for legacy records and preserve the guard on adopted
+records. Drain in-flight ordinary writes before first fencing those keys.
+Keep ordering state in durable, non-evicting storage.
+
+Index entries from before the fence can outlive their record. Upserts never
+search for them. The first fenced delete of a key searches once and removes them:
+Redis scans the keyspace, DynamoDB scans the whole table, and a Durable Object
+lists its index entries. Allow those read commands when granting the fenced
+adapter permissions. Pass `newKey: true` on the first mutation of a key that no
+writer has used before, such as a freshly generated one, and its deletes never
+search. Leave it out when in doubt. If the key already has a record, the option
+is ignored.
+
+On Redis, the search removes memberships it can attribute to the directory.
+When a Redis index key can refer to more than one directory prefix, fenced
+writes that would change its membership are rejected before writing. Legacy
+discovery rejects ambiguous memberships unless it can attribute them to a
+nested directory. A directory whose own prefix contains `dir:index:` cannot
+run the search. Redis queries remove stale memberships from unambiguous sets
+when the client has scripting permission.
+
+In a Redis cluster, a query leaves a stale membership in place when the record
+and the index are in different hash slots, because it cannot check and remove
+them in one step. Results never include it, but each later query of that index
+value reads its record again. Give the directory one hash slot, for example with
+a hash tag in `prefix`, to have stale memberships removed.
+
+DynamoDB uses one transaction for the fence, record, and index edges. It
+rejects a mutation before writing if more than 98 distinct index edges would
+change. An edge changes when it is added or removed, and every edge of a record
+that has or had a TTL changes with each upsert, because its expiration moves
+with the record. Unchanged edges are not written again. A record can therefore
+grow past 98 edges over several upserts, but a delete removes them all: first
+upsert it with fewer indexes until at most 98 remain. The same applies before
+the first fenced delete of a legacy key.
+A Durable Object must expose transactional storage.
+
 The package test suite runs Memory and PGlite conformance checks. Point
 `SUPERFUNCTIONS_DB_TEST_POSTGRES_URL` to an empty disposable PostgreSQL
 database to also exercise node-postgres and postgres-js. The fixture creates
@@ -507,6 +573,109 @@ const adapter = drizzleAdapter({
 - All where operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, starts_with, ends_with
 - `icontains` on every dialect (see [Case-insensitive substring filters](#case-insensitive-substring-filters))
 - `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
+
+#### Native PostgreSQL transactions
+
+With Drizzle over a node-postgres `Pool`, use `postgresTransaction(tx)` to run
+handwritten SQL and pass a real Drizzle transaction to another library. Both
+use the same checked-out connection as the adapter's CRUD methods. Check
+`adapter.capabilities.transactions.postgresTransaction` before requiring
+native access or commit control. Other drivers, standalone clients and
+replica routers do not advertise this capability.
+
+```typescript
+import {
+  CommitOutcomeUnknownError, postgresTransaction,
+} from '@superfunctions/db/adapters/drizzle';
+import { createQueueProducer } from '@flowfn/core/producer';
+
+// flowfnAdapter is FlowFn's PostgresAdapter on the same database.
+const producer = createQueueProducer('orders', flowfnAdapter);
+
+if (!adapter.capabilities.transactions.postgresTransaction) {
+  throw new Error('A Drizzle node-postgres pool is required');
+}
+
+const controller = new AbortController();
+try {
+  await adapter.transaction(async (tx) => {
+    const pg = postgresTransaction(tx);
+    const { rows, rowCount } = await pg.query<{ id: string }>(
+      'UPDATE orders SET ready = $2 WHERE id = ANY($1::text[]) AND ready <> $2 RETURNING id',
+      [['first', 'second'], true],
+      { tables: ['orders'] },
+    );
+    if (rowCount) await producer.enqueue('ship', { orders: rows }, { tx: pg.drizzle });
+  }, {
+    isolationLevel: 'read_committed',
+    commitDeadlineMs: Date.now() + 5_000,
+    signal: controller.signal,
+  });
+} catch (error) {
+  if (error instanceof CommitOutcomeUnknownError) {
+    // Reconcile the order state before deciding whether to retry.
+  }
+  throw error;
+}
+```
+
+The producer is FlowFn's. Its `tx` option writes the job inside the
+transaction, so the job rolls back with the order update. A
+`@superfunctions/queue` adapter created outside the callback does not take
+part in the transaction: it has no `tx` option, so its job would stay after
+a rollback.
+
+`query<R>(text, params, options)` sends one statement and its values directly to
+node-postgres. It preserves numbered placeholders, arrays, dates, JSON
+objects, booleans and nulls, and returns `{ rows: R[], rowCount: number | null }`.
+Like `rawSql`, native access bypasses schema codecs and row-level namespaces.
+Apply your own predicates. Leave transaction boundaries to the adapter and
+await every operation, including enqueue, before returning. The accessor and
+handle reject unsupported or expired use with `PostgresTransactionUnavailableError`.
+Even a saved Drizzle query loses access when the callback settles.
+
+With a Drizzle cache configured, each raw query must declare every table it
+may change in `{ tables: [...] }`, including writes made by triggers or
+functions. Use Drizzle's cache names, such as `orders` for a default-schema
+table or `sales.orders` for a table declared with `pgSchema('sales')`. With
+`pgTableCreator`, use the name passed to the creator before it applies a
+prefix or other transformation. Pass `{ tables: [] }` for statements that
+make no writes. The adapter rejects
+omitted declarations before sending SQL because the cache hook needs a
+table or tag to identify its entries. The table list clears entries
+configured for automatic invalidation. Clear entries that opt out through
+your cache directly. Without a configured cache, the options are optional.
+
+Among raw statements, only `postgresTransaction(tx).query` with declared
+tables clears Drizzle cache entries. `tx.rawSql` and raw statements through
+`pg.drizzle.execute()` do not. If you use a cache, send raw writes through
+`postgresTransaction(tx).query` where the adapter advertises that capability.
+Elsewhere, clear the affected entries through your cache directly after the
+write is committed.
+
+`commitDeadlineMs` is absolute Unix time in milliseconds. It bounds the wait
+for COMMIT. Pool acquisition, callback work and individual statements need
+their own timeouts. An abort during the callback is checked again before
+COMMIT. A callback failure, an abort or an expired deadline before dispatch
+rolls back an open transaction. An abort preserves the signal's reason.
+
+The adapter owns checkout and treats the call to `client.query('COMMIT')` as
+dispatch. The driver exposes no public socket-write notification. Only a
+`COMMIT` command tag confirms success. A missing acknowledgement, timeout,
+disconnect or abort after dispatch raises the non-retryable
+`CommitOutcomeUnknownError`. The adapter discards the client with
+`release(true)` and sends no further SQL. Confirmed server rejections retain
+the usual serialization and unique-constraint error mapping.
+
+The adapter clears affected Drizzle cache entries after a confirmed COMMIT.
+If clearing fails, it logs a warning and returns the committed result.
+After `CommitOutcomeUnknownError`, it starts clearing the cache in the
+background and returns the error right away. If PostgreSQL is still
+committing, another reader can put the old value back in the cache.
+Have affected readers bypass the cache until you check the outcome against
+PostgreSQL and clear those entries again. Check the outcome before retrying
+the write. If a confirmed COMMIT was followed by a cache warning, clear the
+affected entries again before serving cached reads.
 
 ### Prisma Adapter
 
@@ -562,7 +731,7 @@ const adapter = kyselyAdapter({
 
 ### Raw SQL
 
-`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
+`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined. With a Drizzle cache, see [Native PostgreSQL transactions](#native-postgresql-transactions) for raw writes that clear it.
 
 ```typescript
 const rows = await adapter.rawSql!.query(
@@ -683,6 +852,22 @@ outcome and the current value from the same SQL statement.
 and result must be JavaScript safe integers. Invalid counters and overflow
 raise `SqlAtomicKVIncrementError` and leave the stored value and expiry intact.
 
+`incrIfAtMost` charges an amount only when it fits under a maximum, in one SQL
+statement, so concurrent workers cannot take a counter past it:
+
+```typescript
+const { applied, value } = await atomicStore.incrIfAtMost({
+  key: 'account-123', by: 25, max: 100, ttlSeconds: 60,
+});
+```
+
+`value` is the total afterwards. When the amount does not fit, `applied` is
+`false`, and the count and its expiry stay as they were. `by` must be a positive
+safe integer, `max` and the stored count non-negative ones; anything else raises
+`SqlAtomicKVIncrementError`. Of the stores in this package only the SQL store has
+this method. It is optional in `AtomicKVStoreAdapter`, so check that a store has
+it before you call it.
+
 ## JSON stored in text columns
 
 Function authors can declare `{ type: "json", jsonStorageType: "json-text" }`
@@ -742,7 +927,9 @@ receives the model and table names for each case and returns an adapter
 connected to a test database. The suite creates and drops its two tables for
 adapters exposing PostgreSQL `rawSql`, and calls `adapter.close()` after each
 test. Pass `{ serializable: false }` as the second argument to run the three
-cases supported by the memory adapter.
+cases supported by the memory adapter. Pass `{ postgresTransaction: true }` for
+Drizzle on a node-postgres pool to check shared writes, handle expiry and
+rollback on abort.
 
 `testAdapterContract(config).testJsonArrayMembership()` returns the
 `json_array_contains_any` conformance cases for adapters that report

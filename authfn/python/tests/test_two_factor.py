@@ -38,6 +38,7 @@ TEST_2FA_KEY = b"authfn-python-two-factor-test-key"
 class MockDatabaseAdapter(InMemoryDatabaseAdapter):
     def __init__(self) -> None:
         super().__init__()
+        self.storage["users"] = [{"id": "user_1", "primaryEmail": "ada@example.com"}]
         for model in ("two_factor_enrollments", "two_factor_recovery_codes", "two_factor_challenges"):
             self.storage[model] = []
 
@@ -397,8 +398,23 @@ async def test_refuses_an_adapter_without_conditional_writes() -> None:
     assert db.storage["two_factor_enrollments"] == []
 
 
+async def _assert_rolled_back_spend_and_one_retry(
+    service: TwoFactorService, db: MockDatabaseAdapter, challenge_id: str, code: str
+) -> None:
+    assert db.storage["two_factor_challenges"][0]["consumedAt"] is None
+    assert all(row["usedAt"] is None for row in db.storage["two_factor_recovery_codes"])
+    result = await service.complete_sign_in_challenge(
+        challenge_id=challenge_id, code=code, primary_email="ada@example.com"
+    )
+    assert result["usedRecoveryCode"] is True
+    await _assert_code_refused_and_one_unused(service, db, challenge_id, code)
+    next_challenge = await service.begin_sign_in_challenge(user_id="user_1", primary_method="password")
+    assert next_challenge is not None
+    await _assert_code_refused_and_one_unused(service, db, next_challenge["id"], code)
+
+
 @pytest.mark.asyncio
-async def test_keeps_the_challenge_used_when_a_failed_spend_may_have_applied() -> None:
+async def test_rolls_back_when_a_failed_spend_may_have_applied() -> None:
     db = MockDatabaseAdapter()
     service, enrolled = await _enrolled_service(db, recovery_code_count=2)
     challenge = await service.begin_sign_in_challenge(user_id="user_1", primary_method="password")
@@ -419,8 +435,7 @@ async def test_keeps_the_challenge_used_when_a_failed_spend_may_have_applied() -
             primary_email="ada@example.com",
         )
     db.update_many = original_update_many  # type: ignore[method-assign]
-    # The code was spent, so the challenge stays used: another code cannot be
-    # spent on it.
+    await _assert_rolled_back_spend_and_one_retry(service, db, challenge["id"], enrolled["recoveryCodes"][0])
     await _assert_code_refused_and_one_unused(service, db, challenge["id"], enrolled["recoveryCodes"][1])
 
 
@@ -445,7 +460,7 @@ def test_refuses_to_start_two_factor_on_an_adapter_without_conditional_writes() 
 
 
 @pytest.mark.asyncio
-async def test_keeps_the_challenge_used_when_the_spend_count_is_unknown() -> None:
+async def test_rolls_back_when_the_spend_count_is_unknown() -> None:
     db = MockDatabaseAdapter()
     service, enrolled = await _enrolled_service(db, recovery_code_count=2)
     challenge = await service.begin_sign_in_challenge(user_id="user_1", primary_method="password")
@@ -463,13 +478,8 @@ async def test_keeps_the_challenge_used_when_the_spend_count_is_unknown() -> Non
             primary_email="ada@example.com",
         )
     db.update_many = original_update_many  # type: ignore[method-assign]
-    with pytest.raises(TwoFactorInvalidCodeError):
-        await service.complete_sign_in_challenge(
-            challenge_id=challenge["id"],
-            code=enrolled["recoveryCodes"][1],
-            primary_email="ada@example.com",
-        )
-
+    await _assert_rolled_back_spend_and_one_retry(service, db, challenge["id"], enrolled["recoveryCodes"][0])
+    await _assert_code_refused_and_one_unused(service, db, challenge["id"], enrolled["recoveryCodes"][1])
 
 @pytest.mark.asyncio
 async def test_does_not_finish_a_challenge_that_expires_before_it_is_claimed() -> None:

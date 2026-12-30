@@ -51,6 +51,9 @@
         "$TURBO_ROOT$/filefn/server/src/schema.ts"
       ]
     },
+    "test:watch": {
+      "dependsOn": ["^build", "authfn#build"]
+    },
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",

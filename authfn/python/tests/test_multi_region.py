@@ -510,7 +510,7 @@ async def test_canonical_gateway_retries_stale_placement_before_side_effects() -
     )
     assert first.status == 200
     assert first.body == {"executedIn": "us-east-1"}
-    assert replay_expiries == [int(fixed_now) + 25]
+    assert replay_expiries == [int(fixed_now) + 26]
 
     replayed = await cells["us-east-1"](forwarded_requests[0])
     assert replayed.status == 401

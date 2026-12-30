@@ -303,11 +303,13 @@ describe("environment-output claims", { timeout: 30_000 }, () => {
       await started.restore();
       expect(await readFile(path.join(directory(a.instanceId), "runtime.env"), "utf8")).toBe("OWNER=a\n");
       await expect(access(path.join(root, ".devfn", "receipts", "outputs", `${b.instanceId}.json`))).rejects.toMatchObject({ code: "ENOENT" });
-      // A directory recreated in its place is another directory, also refused.
+      // Create the replacement while the claimed directory still owns its inode.
       await unlink(directory(b.instanceId));
       const again = await claimEnvironmentOutputs(noOutputs, root, b);
+      const replacement = path.join(root, "replacement-runtime");
+      await mkdir(replacement);
       await rm(directory(b.instanceId), { recursive: true });
-      await mkdir(directory(b.instanceId));
+      await rename(replacement, directory(b.instanceId));
       await expect(again.assertRuntimeDirectory()).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID" });
       await again.restore();
     } finally { await rm(root, { recursive: true, force: true }); }

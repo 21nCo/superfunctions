@@ -17,11 +17,14 @@ import {
   isNativeSchemeName,
   isPlainObject,
   readPublicClientMetadata,
+  redirectPolicyOf,
   SUPPORTED_GRANT_TYPES
 } from './metadata.js';
+import { InvalidRegisteredClientError, isStoredRegisteredClient } from './shared-client-store.js';
 import {
   admitRegistrationEvent,
   applyDocumentRefetch,
+  awaitRegisteredClientStore,
   claimDocumentRefetch,
   createDocumentClient,
   documentClaimId,
@@ -29,6 +32,7 @@ import {
   findDocumentClient,
   findRegisteredClient,
   insertRegisteredClient,
+  REGISTERED_CLIENT_ID_PATTERN,
   REGISTERED_CLIENT_ID_PREFIX,
   type DocumentClientRecord,
   type RegistrationEventKind,
@@ -59,11 +63,15 @@ export function validateRegistrationConfig(registration: unknown): void {
   if (!isPlainObject(registration)) {
     throw invalid('must be an object');
   }
-  const { rateLimit, resolveClientIp, fetch: fetchImpl } = registration as OAuthClientRegistrationConfig;
+  const { clientStore, rateLimit, resolveClientIp, fetch: fetchImpl } = registration as OAuthClientRegistrationConfig;
   for (const name of ['dynamic', 'metadataDocuments'] as const) {
     if (registration[name] !== undefined && typeof registration[name] !== 'boolean') {
       throw invalid(`${name} must be a boolean`);
     }
+  }
+  if (clientStore !== undefined && (typeof clientStore !== 'object' || clientStore === null ||
+    typeof clientStore.create !== 'function' || typeof clientStore.find !== 'function')) {
+    throw invalid('clientStore must provide create and find methods');
   }
   if ((resolveClientIp !== undefined && typeof resolveClientIp !== 'function') ||
     (fetchImpl !== undefined && typeof fetchImpl !== 'function')) {
@@ -74,7 +82,8 @@ export function validateRegistrationConfig(registration: unknown): void {
   if (registration.metadataDocuments === true && fetchImpl === undefined) {
     throw invalid('metadataDocuments requires fetch, one that cannot reach private or internal addresses');
   }
-  validateRedirectPolicy(registration.redirectPolicy, invalid);
+  validateRedirectPolicy('redirectPolicy', registration.redirectPolicy, ['allowLocalhostLoopback', 'allowedNativeSchemes'], invalid);
+  validateRedirectPolicy('documentRedirectPolicy', registration.documentRedirectPolicy, ['allowLocalhostLoopback'], invalid);
   if (rateLimit !== undefined && (!isPlainObject(rateLimit) || !Object.entries(rateLimit).every(([name, value]) =>
     ['perIp', 'global', 'windowSeconds'].includes(name) &&
     (value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0))))) {
@@ -83,20 +92,25 @@ export function validateRegistrationConfig(registration: unknown): void {
 }
 
 /**
- * `redirectPolicy` takes only a boolean `allowLocalhostLoopback` and a list
- * of native scheme names, none of them a browser or web scheme.
+ * A redirect policy takes only its `options`: a boolean
+ * `allowLocalhostLoopback` and, for dynamic registration, a list of native
+ * scheme names, none of them a browser or web scheme.
  */
-function validateRedirectPolicy(policy: unknown, invalid: (message: string) => AuthFnConfigError): void {
+function validateRedirectPolicy(
+  name: 'redirectPolicy' | 'documentRedirectPolicy',
+  policy: unknown,
+  options: string[],
+  invalid: (message: string) => AuthFnConfigError
+): void {
   if (policy === undefined) {
     return;
   }
-  if (!isPlainObject(policy) ||
-    !Object.keys(policy).every((name) => ['allowLocalhostLoopback', 'allowedNativeSchemes'].includes(name))) {
-    throw invalid('redirectPolicy takes only allowLocalhostLoopback and allowedNativeSchemes');
+  if (!isPlainObject(policy) || !Object.keys(policy).every((option) => options.includes(option))) {
+    throw invalid(`${name} takes only ${options.join(' and ')}`);
   }
   const { allowLocalhostLoopback, allowedNativeSchemes } = policy;
   if (allowLocalhostLoopback !== undefined && typeof allowLocalhostLoopback !== 'boolean') {
-    throw invalid('redirectPolicy.allowLocalhostLoopback must be a boolean');
+    throw invalid(`${name}.allowLocalhostLoopback must be a boolean`);
   }
   if (allowedNativeSchemes !== undefined &&
     (!Array.isArray(allowedNativeSchemes) || !allowedNativeSchemes.every(isNativeSchemeName))) {
@@ -133,12 +147,12 @@ async function admit(runtime: OAuthProviderRuntime, request: Request, kind: Regi
 }
 
 /** The client metadata of a document that names `clientId` and passes the registration rules. */
-function readDocumentMetadata(clientId: string, document: unknown) {
+function readDocumentMetadata(runtime: OAuthProviderRuntime, clientId: string, document: unknown) {
   if (!isPlainObject(document) || document.client_id !== clientId) {
     return undefined;
   }
   try {
-    return readPublicClientMetadata(document);
+    return readPublicClientMetadata(document, 'document', redirectPolicyOf(runtime.config.registration, clientId));
   } catch {
     return undefined;
   }
@@ -156,7 +170,9 @@ function publicClient(clientId: string, name: string | null | undefined, redirec
  * scheme one is kept only while `redirectPolicy` still allows it. With
  * `metadataDocuments`, an `https` URL `client_id` is resolved from the
  * document it serves: the document must name that exact URL as its
- * `client_id` and pass the same public client rules as a registration.
+ * `client_id` and pass the public client rules, with
+ * `documentRedirectPolicy` deciding whether an `http://localhost` redirect
+ * URI is accepted and, on every resolution, still kept.
  *
  * The first fetch of an unknown `client_id` counts toward the registration
  * rate limit, and its usable document is stored. A known client is refetched
@@ -210,6 +226,12 @@ export function withClientRegistration(runtime: OAuthProviderRuntime): OAuthProv
     return remember(stored.id, publicClient(stored.id, stored.name, stored.redirectUris), expiresAt);
   };
 
+  /** The client with only the redirect URIs its policy allows now; the opt-in forms can have been turned off. */
+  const withAllowedRedirects = (client: OAuthProviderClient): OAuthProviderClient => {
+    const policy = redirectPolicyOf(runtime.config.registration, client.clientId);
+    return { ...client, redirectUris: client.redirectUris.filter((uri) => allowsStoredRedirectUri(uri, policy)) };
+  };
+
   const loadDocumentClient = async (clientId: string, request: Request) => {
     documents.delete(clientId);
     const stored = await findDocumentClient(runtime.store, clientId);
@@ -232,7 +254,7 @@ export function withClientRegistration(runtime: OAuthProviderRuntime): OAuthProv
       // Keep the stored document, as stored now: a later claim may have replaced it.
       return serveStored(await findDocumentClient(runtime.store, clientId));
     }
-    const metadata = fetched.status === 'ok' ? readDocumentMetadata(clientId, fetched.document) : undefined;
+    const metadata = fetched.status === 'ok' ? readDocumentMetadata(runtime, clientId, fetched.document) : undefined;
     // Only the current claim holder stores its result; a superseded refetch
     // serves whatever the newer claim left.
     return serveStored(await applyDocumentRefetch(runtime.store, clientId, claimId, metadata
@@ -244,7 +266,7 @@ export function withClientRegistration(runtime: OAuthProviderRuntime): OAuthProv
     await admit(runtime, request, 'document');
     const now = runtime.now();
     const fetched = await fetchDocument(clientId);
-    const metadata = fetched.status === 'ok' ? readDocumentMetadata(clientId, fetched.document) : undefined;
+    const metadata = fetched.status === 'ok' ? readDocumentMetadata(runtime, clientId, fetched.document) : undefined;
     if (!metadata) {
       return undefined;
     }
@@ -267,17 +289,30 @@ export function withClientRegistration(runtime: OAuthProviderRuntime): OAuthProv
         return configured;
       }
       if (clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`)) {
-        const record = await findRegisteredClient(runtime.store, clientId);
-        if (!record) {
-          return undefined;
+        const clientStore = runtime.config.registration?.clientStore;
+        if (clientStore) {
+          if (!REGISTERED_CLIENT_ID_PATTERN.test(clientId)) return undefined;
+          const shared = await awaitRegisteredClientStore(async () => {
+            try {
+              return await clientStore.find(clientId);
+            } catch (error) {
+              if (error instanceof InvalidRegisteredClientError) return undefined;
+              throw error;
+            }
+          });
+          // Only confirmed absence permits a lookup in the legacy table.
+          if (shared !== null) {
+            return isStoredRegisteredClient(shared, clientId)
+              ? withAllowedRedirects(publicClient(clientId, shared.name, shared.redirectUris))
+              : undefined;
+          }
         }
-        // The opt-in forms work only while the current policy allows them.
-        const policy = runtime.config.registration?.redirectPolicy;
-        const redirectUris = record.redirectUris.filter((uri) => allowsStoredRedirectUri(uri, policy));
-        return publicClient(record.id, record.name, redirectUris);
+        const record = await findRegisteredClient(runtime.store, clientId);
+        return record ? withAllowedRedirects(publicClient(record.id, record.name, record.redirectUris)) : undefined;
       }
       if (runtime.config.registration?.metadataDocuments && fetchImpl && isMetadataDocumentClientId(clientId)) {
-        return resolveDocumentClient(clientId, request);
+        const client = await resolveDocumentClient(clientId, request);
+        return client && withAllowedRedirects(client);
       }
       return undefined;
     }
@@ -330,11 +365,12 @@ export function createRegistrationRoutes(runtime: OAuthProviderRuntime): Route[]
     handler: (request) => handleOAuth(async () => {
       const metadata = readPublicClientMetadata(
         await readRegistrationRequest(request),
+        'registration',
         runtime.config.registration?.redirectPolicy
       );
       await admit(runtime, request, 'register');
       const now = runtime.now();
-      const record = await insertRegisteredClient(runtime.store, { ...metadata, now });
+      const record = await insertRegisteredClient(runtime.store, { ...metadata, now }, runtime.config.registration?.clientStore);
       return oauthJson({
         client_id: record.id,
         client_id_issued_at: Math.floor(now.getTime() / 1000),

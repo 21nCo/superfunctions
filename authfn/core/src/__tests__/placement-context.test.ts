@@ -772,6 +772,36 @@ describe('AuthFn placement-bound auth context', () => {
     expect(context.homeRegion).toBe('us-east-1');
   });
 
+  it.each([
+    ['disabled', { enabled: false }, AuthFnUnauthenticatedError],
+    ['revoked', { revokedAt: new Date('2026-01-01T00:00:00.000Z') }, AuthFnApiKeyRevokedError]
+  ])('issues no context when the key is %s while it is being checked', async (_name, data, error) => {
+    const bound = await setupIssuer();
+    const key = await createApiKey(bound.config, { userId: bound.user.id, name: 'cli' });
+    const { database } = bound.config;
+    const findOne = database.findOne.bind(database);
+    let change = async () => {};
+    // Runs between the first read of the key and the owner lookup.
+    database.findOne = async (params) => {
+      if (params.model === 'users') await change();
+      return findOne(params);
+    };
+    const derive = () => bound.issuer.derive(new Request(bound.request.url, {
+      headers: { authorization: `Bearer ${key.secret}` }
+    }));
+    await expect(derive()).resolves.toMatchObject({ actorType: 'api-key' });
+
+    change = async () => {
+      await database.update({
+        model: 'api_keys',
+        where: [{ field: 'id', operator: 'eq', value: key.keyId }],
+        data,
+        namespace: 'authfn'
+      });
+    };
+    await expect(derive()).rejects.toBeInstanceOf(error);
+  });
+
   it('preserves operational failures during API-key lookup', async () => {
     const bound = await setupIssuer();
     const original = bound.config.database.findOne.bind(bound.config.database);

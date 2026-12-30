@@ -623,7 +623,7 @@ def test_file_storage_tightens_an_existing_directory_and_its_own_files(tmp_path:
     base = tmp_path / "store"
     base.mkdir()
     base.chmod(0o755)
-    own = ["secrets.json", "secrets.lock", "secret_access.json", ".events.abc123.tmp"]
+    own = ["secrets.json", "secrets.lock", "secret_access.json", ".events.abc12345.tmp"]
     for name in own:
         _make_loose(base / name)
     unrelated = _make_loose(base / "settings.json")

@@ -529,6 +529,9 @@ def exception_message(error: BaseException) -> str:
         return repr(error)
 
 
+_MAX_NUMBERS = 8
+
+
 def unique_key(target: dict[str, Any], key: str, used: dict[str, int], reserved: frozenset[str] = frozenset()) -> str:
     # Distinct keys can become the same text: 1 and "1" when sanitized, two
     # email keys both redacted to the marker. Each later one is kept under the first free
@@ -542,6 +545,22 @@ def unique_key(target: dict[str, Any], key: str, used: dict[str, int], reserved:
         index += 1
     used[key] = index + 1
     return f"{key}#{index}"
+
+
+def _is_sensitive_without_numbers(key: Any, redactor: _Redactor) -> bool:
+    """Whether the name is sensitive without one or more of its last "#<n>": a
+    second "auth" is "auth#2", and a second "auth#2" is "auth#2#2". A name with
+    more numbers than ``_MAX_NUMBERS`` counts as sensitive, so a long name costs linear time."""
+    if not issubclass(type(key), str):
+        return False
+    name = str.__str__(key)
+    for _ in range(_MAX_NUMBERS + 1):
+        name, mark, number = name.rpartition("#")
+        if not (mark and number.isascii() and number.isdigit()):
+            return False
+        if redactor.is_sensitive(name):
+            return True
+    return True
 
 
 def _redact_node(value: Any, redactor: _Redactor, path: str, ancestors: set[int], depth: int) -> Any:
@@ -567,7 +586,12 @@ def _redact_node(value: Any, redactor: _Redactor, path: str, ancestors: set[int]
                 # Keys are text too: a map keyed by URL or email must not leak them.
                 output_key = unique_key(result, key if allowed else _redact_text(key, redactor), used)
                 # A value is replaced when the written key is sensitive too, so redacting the output again keeps it.
-                if not allowed and (redactor.is_sensitive(key) or redactor.is_sensitive(output_key)):
+                if not allowed and (
+                    redactor.is_sensitive(key)
+                    or redactor.is_sensitive(output_key)
+                    or _is_sensitive_without_numbers(key, redactor)
+                    or _is_sensitive_without_numbers(output_key, redactor)
+                ):
                     result[output_key] = redactor.replacement
                 else:
                     result[output_key] = _redact_node(item, redactor, item_path, ancestors, depth + 1)
@@ -605,6 +629,9 @@ def _redact_with(event: LogEvent, redactor: _Redactor) -> LogEvent:
                 redacted, key if allowed else _redact_text(key, redactor), used, SCHEMA_FIELDS
             )
             sensitive = not allowed and (redactor.is_sensitive(key) or redactor.is_sensitive(name))
+            sensitive = sensitive or (
+                not allowed and any(_is_sensitive_without_numbers(text, redactor) for text in (key, name))
+            )
             redacted[name] = redactor.replacement if sensitive else _redact_node(value, redactor, key, set(), 0)
     return cast(LogEvent, redacted)
 

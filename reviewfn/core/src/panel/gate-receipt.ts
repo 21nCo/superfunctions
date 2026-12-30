@@ -5,10 +5,10 @@ import { stableStringify } from "../canonical.js";
 import { redactArgv, redactDisplayText } from "../redaction.js";
 import type { ArtifactStore } from "../types.js";
 import { panelGateStructureIssues } from "./gate-policy.js";
-import { verifyLiveGateReceipt, type GateLogReference } from "./gate-proof.js";
+import { verifyLiveGateReceipt, type CompletedReceipt, type GateLogReference } from "./gate-proof.js";
 import type { PanelGate } from "./types.js";
 
-interface GateReceiptContext {
+export interface GateReceiptContext {
   readonly gate: PanelGate;
   readonly runId: string;
   readonly attemptId: string;
@@ -16,6 +16,7 @@ interface GateReceiptContext {
   readonly commit: string;
   /** A private key with at least 32 random bytes, retained by the trusted verifier for later checks. */
   readonly receiptBindingKey: KeyObject;
+  readonly secrets?: readonly string[];
 }
 
 export interface DisplayGateReceipt {
@@ -38,37 +39,51 @@ function receiptBinding(key: KeyObject, domain: "policy" | "record", value: unkn
   return createHmac("sha256", key).update(stableStringify(["reviewfn-gate-receipt-v1", domain, value])).digest("hex");
 }
 
-/** The expected context comes from the selected policy and current attempt. Only live proof can produce a display receipt. */
-export async function verifyAndDeriveGateReceipt(
-  expected: GateReceiptContext,
-  liveReceipt: unknown,
-  artifacts: Pick<ArtifactStore, "get">,
-) {
-  const { gate, policyDigest, commit, receiptBindingKey } = expected;
-  if (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
-      typeof policyDigest !== "string" || !/^[a-f0-9]{64}$/.test(policyDigest) ||
-      !(receiptBindingKey instanceof KeyObject) || receiptBindingKey.type !== "secret" || (receiptBindingKey.symmetricKeySize ?? 0) < 32 ||
-      panelGateStructureIssues([gate]).length > 0) {
-    return { status: "failed", reason: "invalid-context" } as const;
-  }
-  const verified = await verifyLiveGateReceipt(expected, liveReceipt, artifacts);
-  if (verified.status === "failed") return verified;
-
-  const live = verified.proof.receipt;
-  const receipt: DisplayGateReceipt = {
+/**
+ * The display receipt of `live` under the selected policy, bound with the verifier's key. This proves nothing by itself:
+ * the caller has verified `live`, or compares the result with a stored receipt that only the key holder could have bound.
+ */
+export function bindDisplayGateReceipt(
+  { receiptBindingKey, policyDigest, secrets: declaredSecrets }: Pick<GateReceiptContext, "receiptBindingKey" | "policyDigest" | "secrets">,
+  live: CompletedReceipt,
+): DisplayGateReceipt {
+  const secrets = Array.isArray(declaredSecrets) ? declaredSecrets : [];
+  return {
     kind: "display-gate-receipt",
-    gateId: redactDisplayText(live.gateId),
-    runId: redactDisplayText(live.runId),
-    attemptId: redactDisplayText(live.attemptId),
+    gateId: redactDisplayText(live.gateId, secrets),
+    runId: redactDisplayText(live.runId, secrets),
+    attemptId: redactDisplayText(live.attemptId, secrets),
     policyDigest: receiptBinding(receiptBindingKey, "policy", policyDigest),
     commit: live.commit,
-    command: redactArgv(live.argv),
+    command: redactArgv(live.argv, secrets),
     // Match the representation JSON uses for a negative zero exit code.
     terminal: { status: "completed", exitCode: Math.abs(live.terminal.exitCode) },
     stdout: live.stdout,
     stderr: live.stderr,
     recordDigest: receiptBinding(receiptBindingKey, "record", { live, policyDigest }),
   };
+}
+
+/** The expected context comes from the selected policy and current attempt. Only live proof can produce a display receipt. */
+export async function verifyAndDeriveGateReceipt(
+  expected: GateReceiptContext,
+  liveReceipt: unknown,
+  artifacts: Pick<ArtifactStore, "get">,
+) {
+  // Read once, with the secrets copied: the receipt is bound with the values checked here, whatever happens to `expected`
+  // or its secrets while logs are read.
+  const { gate, runId, attemptId, policyDigest, commit, receiptBindingKey, secrets: declaredSecrets } = expected;
+  const secrets = Array.isArray(declaredSecrets) ? [...declaredSecrets] : [];
+  if (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
+      typeof policyDigest !== "string" || !/^[a-f0-9]{64}$/.test(policyDigest) ||
+      !(receiptBindingKey instanceof KeyObject) || receiptBindingKey.type !== "secret" || (receiptBindingKey.symmetricKeySize ?? 0) < 32 ||
+      panelGateStructureIssues([gate]).length > 0) {
+    return { status: "failed", reason: "invalid-context" } as const;
+  }
+  const verified = await verifyLiveGateReceipt({ gate, commit, runId, attemptId }, liveReceipt, artifacts);
+  if (verified.status === "failed") return verified;
+
+  const receipt = bindDisplayGateReceipt({ receiptBindingKey, policyDigest, secrets }, verified.proof.receipt);
   return { status: "verified", receipt } as const;
 }
 

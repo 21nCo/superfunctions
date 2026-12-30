@@ -4,10 +4,11 @@ import { mkdirSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { parseFilters, routeMatches } from "./filters.mjs";
-import { ensureWorkbenchServer } from "./server.mjs";
+import { ensureWorkbenchServer, requestedServerMode, servedMode } from "./server.mjs";
 import { assertA11y } from "./assertions/a11y.mjs";
 import { assertNoMajorClipping, visibleBox } from "./assertions/geometry.mjs";
 import { exerciseInteractions } from "./assertions/interaction.mjs";
+import { assertNoFlash } from "./assertions/no-flash.mjs";
 import { assertVisual, readChromeMask } from "./assertions/visual.mjs";
 
 const viewports = {
@@ -1438,7 +1439,47 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     headerFocus.firefox = await assertFirefoxTableHeaderFocus({ url, framework, selector, viewport: viewports[viewportId] });
     headerFocus.ok &&= headerFocus.firefox.ok;
   }
-  return { geometry, a11y, surfaceA11y, visual, headerFocus };
+  const scrollBars = route.slug === "scroll-area" && captureSelector ? await assertScrollAreaBars(page) : undefined;
+  return { geometry, a11y, surfaceA11y, visual, headerFocus, scrollBars };
+}
+
+/**
+ * Both custom bars show in place of the native one, their thumbs follow the viewport, and dragging a thumb scrolls it.
+ * With one bar taken away the native bar has to come back, or that axis would have none.
+ */
+async function assertScrollAreaBars(page) {
+  const part = (name, axis) => page.locator(`[data-uifn-component="scroll-area"][data-uifn-part="${name}"]${axis ? `[data-orientation="${axis}"]` : ""}`).first();
+  const viewport = part("viewport");
+  const nativeBar = () => viewport.evaluate((node) => getComputedStyle(node).scrollbarWidth);
+  const read = (axis) => part("scrollbar", axis).evaluate((bar) => {
+    const [track, thumb] = [bar, bar.firstElementChild].map((node) => node.getBoundingClientRect());
+    const value = bar.getAttribute("aria-valuenow");
+    return { value: value === null ? null : Number(value), length: Math.max(track.width, track.height), x: thumb.x, y: thumb.y, width: thumb.width, height: thumb.height };
+  });
+  const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const native = { both: await nativeBar() };
+  const axes = {};
+  for (const [axis, offset, size, length] of [["vertical", "y", "height", "Height"], ["horizontal", "x", "width", "Width"]]) {
+    const position = () => viewport.evaluate((node, [name, side]) => node[name] / (node[`scroll${side}`] - node[`client${side}`]) * 100, [axis === "vertical" ? "scrollTop" : "scrollLeft", length]);
+    const rest = await read(axis);
+    await viewport.evaluate((node, name) => node.scrollTo(name === "vertical" ? { top: node.scrollHeight } : { left: node.scrollWidth }), axis);
+    await settle();
+    const end = await read(axis);
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rest.x + rest.width / 2, rest.y + rest.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await settle();
+    const dragged = await position();
+    axes[axis] = {
+      ok: rest.value === 0 && rest[size] > 0 && rest[size] < rest.length && end.value === 100 && end[offset] > rest[offset] && dragged < 1,
+      rest, end, dragged,
+    };
+  }
+  await part("scrollbar", "horizontal").evaluate((node) => node.remove());
+  native.one = await nativeBar();
+  native.oneBarHidden = await part("scrollbar", "vertical").evaluate((node) => getComputedStyle(node).visibility === "hidden");
+  return { ok: axes.vertical.ok && axes.horizontal.ok && native.both === "none" && native.one === "thin" && native.oneBarHidden, native, axes };
 }
 
 /** The example's own header first, then one that a regular button makes taller than a row. */
@@ -1611,6 +1652,8 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
             ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
             ...(evidence.headerFocus ? { headerFocusOk: evidence.headerFocus.ok } : {}),
             ...(evidence.headerFocus?.ok === false ? { headerFocusDetails: evidence.headerFocus } : {}),
+            ...(evidence.scrollBars ? { scrollBarsOk: evidence.scrollBars.ok } : {}),
+            ...(evidence.scrollBars?.ok === false ? { scrollBarsDetails: evidence.scrollBars } : {}),
           });
         }
       }
@@ -1636,6 +1679,85 @@ async function newFrameworkBrowserPage(options) {
   throw lastError;
 }
 
+/** Reloads the catalog home page and the app shell pages with a dark appearance saved; see assertNoFlash. */
+async function runNoFlash({ command, filters }) {
+  if (filters.framework && filters.framework !== "svelte") throw new Error("--no-flash-only requires --framework svelte");
+  if (filters.shardIndex !== undefined || filters.shardCount !== undefined || filters.listShards) {
+    throw new Error("--no-flash-only does not support shard flags");
+  }
+  const pages = [{ path: "/", family: "component", slug: "home", title: "Component gallery" }, ...shellRoutes];
+  const routes = pages.filter((route) => !filters.route || route.path === filters.route);
+  if (!routes.length) throw new Error(`--no-flash-only requires --route ${pages.map((route) => route.path).join(", ")}`);
+  buildShared();
+  const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
+  // The workbench store writes the value, so the check reads the form the pages save.
+  let stored;
+  shared.createWorkbenchAppearanceStore({
+    get: () => null,
+    set: (key, value) => { stored = [key, value]; },
+    remove: () => undefined,
+  }).save({ scheme: { mode: "dark" } });
+  const canvasColor = shared.catalogThemeStyle("dark")["--uifn-color-surface-canvas"];
+
+  const serverMode = requestedServerMode();
+  const failures = [];
+  async function checkRoute(browser, baseUrl, route, preference = "profile") {
+    progress({ phase: "route:start", framework: "svelte", route: route.path });
+    let evidence;
+    try {
+      const page = await browser.newPage({ viewport: viewports.desktop, colorScheme: "light", reducedMotion: "reduce" });
+      const entry = preference === "legacy" ? ["uifn-catalog-theme", "dark"] : stored;
+      evidence = await assertNoFlash(page, `${baseUrl}${route.path}`, {
+        name: `${serverMode}-${route.slug}${preference === "legacy" ? "-legacy" : ""}`, stored: entry, canvasColor,
+      });
+    } catch (error) {
+      evidence = { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    if (!evidence.ok) fail(failures, "UIFN_BROWSER_THEME_FLASH", "A reload with a saved dark appearance did not stay dark.", route, "svelte", evidence, "visual");
+    const status = evidence.ok ? "passed" : "failed";
+    progress({ phase: "route:end", framework: "svelte", route: route.path, status });
+    return { id: `svelte:${route.path}${preference === "legacy" ? ":legacy" : ""}`, family: route.family, slug: route.slug, framework: "svelte", route: route.path, status, evidence: sanitizeEvidence({ ...evidence, preference }) };
+  }
+
+  let checks;
+  const server = await ensureWorkbenchServer("svelte");
+  try {
+    // An existing preview may serve an older build even if its entry URL has the expected form.
+    if (serverMode === "preview" && server.reused) {
+      throw new Error(`--no-flash-only requires a fresh preview build. Stop the server at ${server.baseUrl} and run again.`);
+    }
+    const served = await servedMode(server.baseUrl);
+    if (served !== serverMode) throw new Error(`--no-flash-only asked for the ${serverMode} server, but ${server.baseUrl} is a ${served} server. Stop it and run again.`);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      // Each page has its own context, storage and throttled connection, so they can load side by side.
+      const runs = routes.map((route) => checkRoute(browser, server.baseUrl, route));
+      if (routes.includes(pages[0])) runs.push(checkRoute(browser, server.baseUrl, pages[0], "legacy"));
+      checks = await Promise.all(runs);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await server.stop();
+  }
+  return finalizeBrowserResult(shared, {
+    ok: failures.length === 0,
+    command,
+    schemaVersion: 1,
+    mode: "no-flash",
+    serverMode,
+    frameworkCount: 1,
+    componentCount: shared.workbenchComponents.length,
+    patternCount: shared.workbenchPatterns.length,
+    sfPanelCount: shared.workbenchSfPanels.length,
+    routeCount: routes.length,
+    checks,
+    failures,
+    artifacts: [],
+    summary: summarizeChecks(checks, failures),
+  });
+}
+
 export async function runBrowserQa({ command, argv }) {
   const filters = parseFilters(argv);
   const matrixFlags = [
@@ -1645,8 +1767,10 @@ export async function runBrowserQa({ command, argv }) {
     filters.selectionOnly && "--selection-only",
     filters.dataDisplayOnly && "--data-display-only",
     filters.shellOnly && "--shell-only",
+    filters.noFlashOnly && "--no-flash-only",
   ].filter(Boolean);
   if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
+  if (filters.noFlashOnly) return await runNoFlash({ command, filters });
   if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly) {
     const flag = matrixFlags[0];
     for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
@@ -1808,9 +1932,9 @@ export async function runBrowserQa({ command, argv }) {
             if (evidence.a11y?.ok === false) {
               fail(failures, "UIFN_BROWSER_A11Y", "Axe reported accessibility violations.", route, framework, evidence.a11y, "a11y");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
-            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false)) {
+            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false || entry.scrollBarsOk === false)) {
               fail(failures, "UIFN_VISUAL_MATRIX_FAILED", "Visual matrix has blank, clipped, or inaccessible entries.", route, framework, {
-                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false),
+                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false || entry.scrollBarsOk === false),
               }, "visual");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
             } else if (filters.scope === "visual") {

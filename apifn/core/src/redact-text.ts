@@ -19,6 +19,7 @@ import {
   quoteMask,
   separatorEnd,
   tokenEnd,
+  XML_ATTRIBUTE,
 } from "./redact-scan.js";
 import {
   BARE_WORDS,
@@ -31,14 +32,8 @@ import {
   normalize,
   percentDecode,
 } from "./redact-keys.js";
-import { KNOWN_AUTH_SCHEMES } from "./redact-syntax.js";
-
-export const WITHHELD = "[REDACTED: withheld because it could not be sanitized]";
-export const TOO_DEEP = "[REDACTED: nesting too deep]";
-export const REPEATED = "[REDACTED: repeated reference]";
-export const TOO_LARGE = "[REDACTED: too many values]";
-/** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
-export const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
+import { KNOWN_AUTH_SCHEMES, MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD } from "./redact-syntax.js";
+export { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD };
 
 /** Sorted ranges with every report marker in text cut out of them, so scrubbing a sanitized text changes nothing. */
 export function withoutMarkers(text: string, ranges: Array<[number, number]>): Array<[number, number]> {
@@ -97,6 +92,7 @@ export function applyEdits(text: string, edits: Array<[number, number, string]>)
 
 /** A URL token's [start, end). */
 export type UrlRange = [number, number];
+export type ElementRange = [start: number, end: number, close?: number];
 
 /**
  * Pass 2 spans: (a) keys with separators, (b) credential names in value position, (d) private keys, (e)
@@ -106,8 +102,15 @@ export type UrlRange = [number, number];
 /** A report marker ([REDACTED], [REDACTED: reason]) followed by & whitespace or the end. */
 const MASKED_VALUE = /^\[REDACTED(?:: [a-z ]{1,50})?\](?=[&\s]|$)/;
 
-export function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: UrlRange[] = []): Array<[number, number]> {
+export function keywordSpans(
+  text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: ElementRange[] = [],
+  capture?: { auth?(scheme: string, token: string): void; explicit?(key: string, value: string, confirmed: boolean): void },
+): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
+  const credential = (key: string, from: number, to: number, confirmed: boolean): void => {
+    spans.push([from, to]);
+    capture?.explicit?.(decodeEscapes(key), text.slice(from, to), confirmed);
+  };
   let url = 0;
   let startFrom = 0;
   let startAt = 0;
@@ -210,7 +213,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       const baseEnd = text[end] === "=" && valueStart === end + 1 && isBaseBodyKey(token) ? baseValueEnd(text, valueStart) : -1;
       // A value that starts with a marker (token=[REDACTED]V, redacted before) is judged by what follows the marker.
       if (baseEnd > valueStart && (text.startsWith(REDACTED, valueStart) || !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd))) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
-        spans.push([valueStart, baseEnd]);
+        credential(token, valueStart, baseEnd, true);
         keyCovered = Math.max(keyCovered, baseEnd);
         continue;
       }
@@ -238,7 +241,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         // Content the tokenizer placed in the element is its value: a keyword-like word in it never widens the mask.
         // Its own close tag is markup, never a key (a prefix past separatorEnd's bound would read as a start tag).
         if (element !== undefined) [covered, closeEnd] = [Math.max(covered, valueEnd), text.indexOf(">", valueEnd) + 1];
-        elements.push([start, Math.max(valueEnd, closeEnd)]);
+        elements.push([start, Math.max(valueEnd, closeEnd), element === undefined ? undefined : open + element.close]);
         if (element !== undefined && open + element.tagEnd >= valueStart) {
           // An ambiguous start tag (a quoted > in it): the attribute text after its first > is masked up to the last
           // quote, and the content after the tag's real >, so the output's start tag still reads whole (idempotent).
@@ -247,12 +250,18 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
           const attributes = text.slice(valueStart, tagEnd + 1); // the tag's own window, never the text before it (linear)
           const quote = valueStart + Math.max(attributes.lastIndexOf('"'), attributes.lastIndexOf("'"));
           if (quote > valueStart && text[separator - 1] === ">") spans.push([valueStart, quote]);
-          if (valueEnd > tagEnd + 1) spans.push([tagEnd + 1, valueEnd]);
+          if (valueEnd > tagEnd + 1) credential(token, tagEnd + 1, valueEnd, true);
           keyCovered = Math.max(valueEnd, tagEnd, closeEnd);
           continue;
         }
       }
-      if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
+      if (valueEnd > valueStart) {
+        // A field at the start of a line (or in explicit markup) is stronger evidence than a key word in prose.
+        let lead = word - 1;
+        if (text[lead] === '"' || text[lead] === "'") lead -= 1;
+        while (text[lead] === " " || text[lead] === "\t") lead -= 1;
+        credential(token, valueStart, valueEnd, equals || tag.element === true || lead < 0 || isLineBreak(text.charCodeAt(lead)));
+      }
       // Keep scanning inside the value for credential names in value position, but not for more keys.
       keyCovered = Math.max(valueEnd, closeEnd);
       continue;
@@ -294,8 +303,25 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     if (close < 0) break;
     begin.lastIndex = close;
   }
-  for (const match of text.matchAll(/\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9\-._~+/]+=*)/g)) {
-    if (isTokenShaped(match[1])) spans.push([match.index! + match[0].length - match[1].length, match.index! + match[0].length]);
+  const label = /\b(Bearer|Basic)[ \t]+/gi;
+  let [inUrl, element] = [0, 0];
+  const authToken = /[A-Za-z0-9\-._~+/]+=*/y;
+  for (let match = label.exec(text); match; match = label.exec(text)) {
+    const start = authToken.lastIndex = label.lastIndex;
+    const token = authToken.exec(text)?.[0];
+    // The rejected token may itself be a label. Resume at its start unless it is masked.
+    if (!token || !isTokenShaped(token)) continue;
+    // A label in another spelling than Bearer or Basic steps back where a field name stands directly before its value (my/token=V).
+    const usual = match[1] === "Bearer" || match[1] === "Basic";
+    if (!usual && token.endsWith("=") && isBaseBodyKey(token.slice(0, token.indexOf("="))) && /[^&\s]/.test(text[authToken.lastIndex] ?? " ")) continue;
+    // A token may end in the next label (prefix/Bearer): that label is read as well.
+    label.lastIndex = authToken.lastIndex - (/\b(?:Bearer|Basic)$/i.exec(token)?.[0].length ?? 0);
+    while (inUrl < urls.length && urls[inUrl][1] < authToken.lastIndex) inUrl += 1;
+    const [from, to] = urls[inUrl] ?? [Infinity, 0];
+    while (element < elements.length && elements[element][1] <= from) element += 1;
+    // It also leaves text beside an element in a URL token to that text's own reading, which needs the field names in it.
+    if (usual || from > match.index || element >= elements.length || elements[element][0] >= to) spans.push([start, authToken.lastIndex]);
+    capture?.auth?.(match[1], token);
   }
   return spans;
 }
@@ -309,6 +335,79 @@ function baseValueEnd(text: string, start: number): number {
 
 export function applySpans(text: string, spans: Array<[number, number]>): string {
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
+}
+
+const TAG_LABEL = /<\/?[\p{L}_][\p{L}\p{N}_.:-]{0,318}(?=[\s/>])/u;
+/** A comment, CDATA section or processing instruction, or else a tag's name (as TAG_LABEL, or of any length). */
+const LABEL = /<!--|<!\[CDATA\[|<\?|<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
+const FULL_LABEL = /<!--|<!\[CDATA\[|<\?|<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu;
+export const firstTagStart = (text: string): number => text.search(TAG_LABEL);
+
+function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = false, names: ReadonlySet<string> = new Set()): Generator<[string, number, number]> {
+  const [open, unclosed] = [new Set<string>(), new Set<string>()];
+  // Where the last comment, CDATA section or processing instruction ends, and the last quoted attribute value.
+  let [sectionEnd, quotedEnd] = [0, 0];
+  const tags = new RegExp(fullAttributes ? FULL_LABEL : LABEL);
+  const attribute = fullAttributes && new RegExp(XML_ATTRIBUTE);
+  for (let match; (match = tags.exec(text)); ) {
+    const [label, closing, name] = match;
+    if (name === undefined) {
+      // A name collected from a value counts wherever it stands; a copy inside these sections is text, not a name.
+      // With full attributes a comment or CDATA section is skipped wherever it opens, also in a processing instruction.
+      if (!pairedClosers || ((!fullAttributes || label === "<?") && match.index < Math.max(sectionEnd, quotedEnd))) continue;
+      const closer = label === "<!--" ? "-->" : label === "<?" ? "?>" : "]]>";
+      const end = unclosed.has(closer) ? -1 : text.indexOf(closer, tags.lastIndex);
+      if (fullAttributes && closer !== "?>") {
+        if (end < 0) break;
+        tags.lastIndex = end + closer.length;
+      } else if (end < 0) unclosed.add(closer); // An opener that nothing closes starts no section.
+      else sectionEnd = end + closer.length;
+      continue;
+    }
+    // The tags of a credential element are read in a section too, so their names stay.
+    const literal = match.index < sectionEnd && !isTextKeyword(name.slice(name.lastIndexOf(":") + 1), names);
+    // The full attributes of a literal opener are still read past: a quoted value holds no tags.
+    if (literal && (closing || !attribute)) continue;
+    if (closing && pairedClosers && !open.has(name)) continue;
+    const end = match.index! + label.length;
+    if (!literal) yield [name, match.index!, end];
+    if (closing) continue;
+    if (pairedClosers && !literal) open.add(name);
+    if (attribute) {
+      attribute.lastIndex = end;
+      for (let part; (part = attribute.exec(text)); ) {
+        const start = part.index + part[0].search(/\S/);
+        if (!literal && part[0].includes("=")) yield [part[1], start, start + part[1].length];
+        tags.lastIndex = attribute.lastIndex;
+      }
+      continue;
+    }
+    // Read quoted values whole, so a greater-than sign in an attribute does not end the markup.
+    const attributes = text.slice(end, end + 640);
+    for (const part of attributes.matchAll(/"(?:[^"]*)"|'(?:[^']*)'|\s+([\p{L}_][\p{L}\p{N}_.:-]*)(?=\s*=)|[<>"']/gu)) {
+      if (part[0].length === 1) break;
+      if (/["']/.test(part[0][0])) quotedEnd = end + part.index! + part[0].length;
+      if (part[1]) {
+        const start = end + part.index! + part[0].length - part[1].length;
+        yield [part[1], start, start + part[1].length];
+      }
+    }
+  }
+}
+
+export function tagLabelNames(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const [name, start] of markupLabels(text, false)) {
+    names.add(name);
+    if (text.startsWith("</", start)) names.add(`/${name}`);
+  }
+  return names;
+}
+
+/** The parts of a match that fall outside tag and attribute labels. */
+export function outsideTagLabels(text: string, spans: UrlRange[], names: ReadonlySet<string>, fullAttributes = false): UrlRange[] {
+  const tags = Array.from(markupLabels(text, true, fullAttributes, names), ([, start, end]): UrlRange => [start, end]);
+  return partitionSpans(spans, mergeSpans(tags))[0];
 }
 
 /** A run of escaped bytes split as the WHATWG UTF-8 decoder reads it: one character's bytes, or one maximal invalid subpart (one U+FFFD). */

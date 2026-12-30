@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WatchError, describeError as describe, errorInfo, observeResult } from "./errors.js";
+import { FIND_IDENTIFIED, INGEST_IDENTIFIED, STORAGE_ID_QUERY, type FindIdentified, type IngestIdentified } from "./identified-ingest.js";
 import type {
   BatchIngestReceipt,
   Collector,
@@ -8,6 +9,7 @@ import type {
   EventQuery,
   EventQueryResult,
   IngestReceipt,
+  StorageQuery,
   StoredEvent,
   Watch,
   WatchConfig,
@@ -193,12 +195,12 @@ export function createWatch(config: WatchConfig): Watch {
     return errorInfo("not_started", state === "stopping" ? "the runtime is stopping" : "the runtime is not started");
   }
 
-  function toStored(event: NormalizedEvent, receivedMs: number): StoredEvent {
+  function toStored(event: NormalizedEvent, receivedMs: number, id: string | undefined): StoredEvent {
     // Optional fields are read as own fields too, so an inherited `data` or `timestampMs` never reaches storage.
     const timestampMs = ownField(event, "timestampMs") as number | undefined;
     const data = ownField(event, "data") as NormalizedEvent["data"];
     const stored: StoredEvent = {
-      id: generateId(),
+      id: id ?? generateId(),
       type: event.type,
       timestamp: new Date(timestampMs ?? receivedMs).toISOString(),
       receivedAt: new Date(receivedMs).toISOString(),
@@ -241,13 +243,13 @@ export function createWatch(config: WatchConfig): Watch {
   }
 
   /** Runs the `now` and `generateId` hooks; a throwing or invalid hook fails the ingestion. */
-  function stamp(events: NormalizedEvent[]): StoredEvent[] | WatchErrorInfo {
+  function stamp(events: NormalizedEvent[], ids: ReadonlyArray<string | undefined> = []): StoredEvent[] | WatchErrorInfo {
     try {
       const receivedMs = now();
       if (!Number.isSafeInteger(receivedMs) || receivedMs < 0 || receivedMs > LIMITS.maxTimestampMs) {
         return errorInfo("ingest_failed", "config.now() did not return valid epoch milliseconds");
       }
-      const stored = events.map((event) => toStored(event, receivedMs));
+      const stored = events.map((event, index) => toStored(event, receivedMs, ownField(ids, index) as string | undefined));
       if (stored.some((event) => typeof event.id !== "string" || event.id.length === 0 || event.id.length > 200)) {
         return errorInfo("ingest_failed", "config.generateId() did not return a non-empty string of at most 200 characters");
       }
@@ -269,8 +271,11 @@ export function createWatch(config: WatchConfig): Watch {
     return { ok: true, event: structuredClone(stamped[0]), storage: storage.kind, durable: storage.durable };
   }
 
-  async function ingestBatch(input: unknown): Promise<BatchIngestReceipt> {
+  async function ingestIdentified(input: unknown, ids?: ReadonlyArray<string | undefined>): Promise<BatchIngestReceipt> {
     if (!accepting) return { ok: false, error: notStarted() };
+    if (ids?.some((id) => id !== undefined) && storage.rejectsDuplicateIds !== true) {
+      return { ok: false, error: errorInfo("storage_failed", "bug reports require storage that rejects duplicate IDs") };
+    }
     let items: unknown[];
     try {
       if (!Array.isArray(input) || input.length === 0 || input.length > LIMITS.maxBatchSize) {
@@ -291,7 +296,7 @@ export function createWatch(config: WatchConfig): Watch {
       else issues.push(...result.issues);
     }
     if (issues.length > 0) return { ok: false, error: errorInfo("invalid_event", "the batch is invalid; nothing was written", issues) };
-    const stamped = stamp(normalized);
+    const stamped = stamp(normalized, ids);
     if (!Array.isArray(stamped)) return { ok: false, error: stamped };
     const failure = await track(() => write(stamped));
     if (failure) return { ok: false, error: failure };
@@ -336,14 +341,31 @@ export function createWatch(config: WatchConfig): Watch {
     };
   }
 
-  return {
+  const watch: Watch & { [INGEST_IDENTIFIED]: IngestIdentified; [FIND_IDENTIFIED]: FindIdentified } = {
     get state() {
       return state;
     },
     start: () => enqueue("start", async () => (state === "started" ? undefined : doStart())),
     stop: () => enqueue("stop", async () => (state === "started" ? doStop() : undefined)),
     ingest,
-    ingestBatch,
+    ingestBatch: (events) => ingestIdentified(events),
+    [INGEST_IDENTIFIED]: ingestIdentified,
+    async [FIND_IDENTIFIED](id, type, attribute) {
+      if (!accepting) throw new WatchError("not_started", notStarted().message);
+      const query: StorageQuery = { types: [type], attributes: [attribute], order: "desc", limit: Number.MAX_SAFE_INTEGER };
+      return track(async () => {
+        let matches: StoredEvent[] | undefined;
+        try {
+          matches = await storage.query({ ...query, id, limit: 1 });
+        } catch {
+          // Older adapters may validate query keys and reject the ID filter.
+        }
+        if (matches?.length === 0 && Reflect.get(storage, STORAGE_ID_QUERY) === storage.query) return undefined;
+        const found = matches?.find((event) => event.id === id);
+        // An older adapter may reject the ID filter, ignore it, or return no matches for it.
+        return found ?? (await storage.query(query)).find((event) => event.id === id);
+      });
+    },
     query,
     subscribe(listener) {
       if (typeof listener !== "function") throw new WatchError("invalid_config", "subscribe: listener must be a function");
@@ -357,4 +379,5 @@ export function createWatch(config: WatchConfig): Watch {
       addCollector(collector);
     },
   };
+  return watch;
 }

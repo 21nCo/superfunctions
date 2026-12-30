@@ -2,6 +2,8 @@
 
 <!-- region:intro -->
 MailFn is a reusable programmable mailbox function for products, agents, and automated tests. It accepts real email, stores the original MIME as evidence, parses normalized messages and attachments, and exposes inbox operations through a provider-neutral core, a Cloudflare runtime, a typed client, a CLI, and an MCP server.
+
+**Status:** beta. The packages are 0.x, so a minor release can change the API.
 <!-- endregion:intro -->
 
 ## Packages

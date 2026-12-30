@@ -50,26 +50,61 @@ function* jsonStringChunks(text: string): Generator<string> {
   yield '"';
 }
 
-/** An array, or an object literal of any realm, whose every member JSON.stringify writes as it is. */
+const sourceOf = (value: unknown): string | undefined => typeof value === "function" ? Function.prototype.toString.call(value) : undefined;
+
+/** Whether `prototype` is that of an object literal, in this realm or another. */
+function isLiteralPrototype(prototype: object): boolean {
+  const creator: unknown = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+  return sourceOf(creator) === sourceOf(Object) && (creator as ObjectConstructor).prototype === prototype;
+}
+
+/** Whether JSON.stringify would call a `toJSON` method of `value`, or run a getter or a proxy to look for a member. */
+function hasJsonHook(value: object): boolean {
+  let hook: PropertyDescriptor | undefined;
+  for (let owner: object | null = value; owner !== null; owner = Object.getPrototypeOf(owner)) {
+    // A proxy in the prototype chain can synthesize the hook, the next prototype or an array's missing item.
+    if (types.isProxy(owner)) return true;
+    hook ??= Object.getOwnPropertyDescriptor(owner, "toJSON");
+  }
+  return hook !== undefined && (!("value" in hook) || typeof hook.value === "function");
+}
+
+/** Whether `value` is an array, or an object literal of any realm, without a hook. Its members are checked as they are read. */
 function isPlainObject(value: object): boolean {
-  if (types.isBoxedPrimitive(value) || typeof (value as { toJSON?: unknown }).toJSON === "function") return false;
+  if (types.isProxy(value)) return false;
+  const { isRawJSON } = JSON as { isRawJSON?: (value: unknown) => boolean };
+  if (types.isBoxedPrimitive(value) || isRawJSON?.(value) || hasJsonHook(value)) return false;
   if (Array.isArray(value)) return true;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return (prototype === null || Object.getPrototypeOf(prototype) === null) && Object.getOwnPropertyNames(value).length === Object.keys(value).length;
+  const prototype: object | null = Object.getPrototypeOf(value);
+  return prototype === null || isLiteralPrototype(prototype);
 }
 
 /**
  * Refuse a value that JSON.stringify would convert or drop: the JSON copy would not hold what the Markdown copy renders,
  * and its size would not bound the text to render.
  */
-function assertPlain(value: unknown): void {
-  const plain = typeof value === "object" && value !== null ? isPlainObject(value) : !["function", "symbol", "bigint"].includes(typeof value);
+function assertPlain(plain: boolean): void {
   if (!plain) throw new TypeError("A panel report must be plain JSON data to be measured.");
 }
 
-/** The pieces of `JSON.stringify(value, null, 2)`. Each member is read only when the pieces before it have been taken. */
-function* jsonChunks(value: unknown, indent = "\n"): Generator<string> {
-  assertPlain(value);
+/** Read an own member without running a getter. A hole in an array reads as undefined. */
+function ownMember(value: object, key: string | number): unknown {
+  const member = Object.getOwnPropertyDescriptor(value, key);
+  assertPlain(member ? member.enumerable === true && "value" in member : !(key in value));
+  return member?.value;
+}
+
+/** Whether `value`, apart from its members, is plain inside the objects in `parents`: one that contains itself is refused. */
+function isPlain(value: unknown, parents: ReadonlySet<object>): boolean {
+  return typeof value === "object" && value !== null ? !parents.has(value) && isPlainObject(value) : !["function", "symbol", "bigint"].includes(typeof value);
+}
+
+/**
+ * The pieces of `JSON.stringify(value, null, 2)` for a `value` the caller has checked. Each member is read only when the
+ * pieces before it have been taken, and checked before any piece for it; its own keys are listed only after its name has
+ * been taken. `parents` holds the objects around `value`.
+ */
+function* jsonChunks(value: unknown, indent = "\n", parents = new Set<object>()): Generator<string> {
   if (typeof value === "string") {
     yield* jsonStringChunks(value);
     return;
@@ -78,12 +113,19 @@ function* jsonChunks(value: unknown, indent = "\n"): Generator<string> {
     yield JSON.stringify(value);
     return;
   }
+  parents.add(value);
   const inner = `${indent}  `;
   const isArray = Array.isArray(value);
+  const keys = isArray ? undefined : Object.keys(value);
+  // JSON.stringify drops a member that is not enumerable.
+  assertPlain(!keys || Object.getOwnPropertyNames(value).length === keys.length);
+  const length = isArray ? value.length : keys!.length;
   let empty = true;
   yield isArray ? "[" : "{";
-  for (const key of isArray ? value.keys() : Object.keys(value)) {
-    const member = (value as Record<string | number, unknown>)[key];
+  for (let index = 0; index < length; index++) {
+    const key = keys ? keys[index] : index;
+    const member = ownMember(value, key);
+    assertPlain(isPlain(member, parents));
     if (member === undefined && !isArray) continue;
     yield empty ? inner : `,${inner}`;
     empty = false;
@@ -91,14 +133,16 @@ function* jsonChunks(value: unknown, indent = "\n"): Generator<string> {
       yield* jsonStringChunks(String(key));
       yield ": ";
     }
-    yield* jsonChunks(member ?? null, inner);
+    yield* jsonChunks(member ?? null, inner, parents);
   }
+  parents.delete(value);
   if (!empty) yield indent;
   yield isArray ? "]" : "}";
 }
 
 /** The JSON report copy: indented, with a final newline. */
 function* panelReportJsonChunks(report: PanelReport): Generator<string> {
+  assertPlain(isPlain(report, new Set()));
   yield* jsonChunks(report);
   yield "\n";
 }

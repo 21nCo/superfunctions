@@ -12,9 +12,10 @@
 - [SQLite adapter](https://authfn.com/docs/adapters/database/sqlite) — Single-file local database — perfect for local-first apps and self-hosted single-node deployments.
 - [Adapters](https://authfn.com/docs/adapters) — Database, mail, and OAuth — bring your own. authfn ships only the contracts.
 - [Custom mail adapter](https://authfn.com/docs/adapters/mail/custom) — The delivery contract is one method — drop in any mailer.
-- [Mail adapters](https://authfn.com/docs/adapters/mail) — authfn never bundles a mail provider. Implement the delivery contract for the provider you already use.
+- [Mail adapters](https://authfn.com/docs/adapters/mail) — Send authfn's mail through SendFn, or implement the delivery contract for the provider you already use.
 - [Postmark](https://authfn.com/docs/adapters/mail/postmark) — Use Postmark as your authfn email provider.
 - [Resend](https://authfn.com/docs/adapters/mail/resend) — Use Resend as your authfn email provider.
+- [SendFn](https://authfn.com/docs/adapters/mail/sendfn) — The recommended mail adapter. Send authfn codes through SendFn, with Cloudflare Email first and Resend as the fallback.
 - [SendGrid](https://authfn.com/docs/adapters/mail/sendgrid) — Use SendGrid as your authfn email provider.
 - [AWS SES](https://authfn.com/docs/adapters/mail/ses) — Use AWS SES as your authfn email provider.
 - [OAuth adapters](https://authfn.com/docs/adapters/oauth) — Bundled OAuth providers and how to extend.

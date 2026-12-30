@@ -157,6 +157,10 @@ const sortCost = (n: number): number => (n < 2 ? n : n * Math.ceil(Math.log2(n))
  * Reading each capture's text is charged.
  */
 function distinctCaptures(text: string, findings: readonly Finding[], work: Work): Finding[] {
+  const merge = (first: Finding, finding: Finding) => {
+    if (finding.runs) first.runs = true;
+    if (!finding.long) first.long = false;
+  };
   // First by span (a constant-size key), then each distinct span by its text, which is read once and charged.
   const bySpan = new Map<string, Finding>();
   for (const finding of findings) {
@@ -165,7 +169,7 @@ function distinctCaptures(text: string, findings: readonly Finding[], work: Work
     const key = `${finding.span[0]}:${finding.span[1]}:${finding.decoded === undefined ? "w" : "d"}`;
     const first = bySpan.get(key);
     if (first === undefined) bySpan.set(key, { ...finding });
-    else if (finding.runs) first.runs = true;
+    else merge(first, finding);
   }
   const byText = new Map<string, Finding>();
   for (const finding of bySpan.values()) {
@@ -174,7 +178,7 @@ function distinctCaptures(text: string, findings: readonly Finding[], work: Work
     const key = finding.decoded === undefined ? `w${written}` : `d${written}\u0000${finding.decoded}`;
     const first = byText.get(key);
     if (first === undefined) byText.set(key, finding);
-    else if (finding.runs) first.runs = true;
+    else merge(first, finding);
   }
   return [...byText.values()];
 }
@@ -188,14 +192,14 @@ class Context implements RedactionContext {
     try {
       if (state.incomplete) throw new Error("incomplete context");
       const { hidden: found, learned } = identify(text, state.fields, work, state.marker, true);
-      for (const { span, decoded, runs } of distinctCaptures(text, [...found, ...learned], work)) {
+      for (const { span, decoded, runs, long } of distinctCaptures(text, [...found, ...learned], work)) {
         const written = text.slice(span[0], span[1]);
-        state.registry.add(written, work);
-        for (const form of unescapedForms(written)) state.registry.add(form, work);
+        state.registry.add(written, work, false, long);
+        for (const form of unescapedForms(written)) state.registry.add(form, work, false, long);
         if (decoded !== undefined && decoded !== written) {
-          state.registry.add(decoded, work);
+          state.registry.add(decoded, work, false, long);
           // A capture mixing escape forms (`\x41\u002F`): the view decodes one, JSON the other.
-          for (const form of unescapedForms(decoded)) state.registry.add(form, work);
+          for (const form of unescapedForms(decoded)) state.registry.add(form, work, false, long);
         }
         // An unquoted capture may hold text glued after the credential (`code=abc123&state=x`): its start is
         // remembered too, so a later echo of the credential alone is hidden. Remembering more only hides more.

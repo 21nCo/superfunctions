@@ -102,6 +102,7 @@ def create_cell(
     accept_legacy: Optional[bool] = None,
     keyring: Optional[RoutingKeyring] = None,
     placement_directory: Optional[InMemoryIdentityPlacementDirectory] = None,
+    replay_store: Optional[Any] = None,
 ) -> Tuple[Any, List[str]]:
     region = region_id or CELL["regionId"]
     config = CanonicalRoutingConfig(
@@ -111,7 +112,7 @@ def create_cell(
         cell_region_id=region,
         cell_audience=f"cell:{region}",
         keyring=keyring or KEYRING,
-        replay_store=InMemoryRoutingReplayStore(),
+        replay_store=replay_store or InMemoryRoutingReplayStore(),
     )
     if accept_legacy is not None:
         config.accept_legacy_request_binding = accept_legacy
@@ -508,3 +509,54 @@ async def test_cell_refuses_a_received_target_that_differs_from_the_bound_form()
     # The same characters, encoded differently, are the bound request.
     for target in ("/auth/sign-in/password?next=/o'neil", "/auth/sign-in/password?next=/o%27neil"):
         assert await send(target) == (200, [SIGN_IN]), target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim_seconds", [0, 2])
+async def test_cell_refuses_a_replay_when_the_store_drops_claims_at_their_deadline(
+    claim_seconds: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = FIXTURE["assertions"][0]
+    # The last second the cell accepts the assertion: its 20-second life and 5 seconds of skew.
+    last_accepted = entry["issuedAt"] + 25
+    clock = {"now": entry["issuedAt"]}
+    monkeypatch.setattr(gateway_routing.time, "time", lambda: float(clock["now"]))
+
+    class StrictReplayStore:
+        """Takes `claim_seconds` for the second claim, then forgets claims at their deadline."""
+
+        def __init__(self) -> None:
+            self.deadlines: Dict[str, int] = {}
+            self.requested: List[int] = []
+
+        async def claim(self, nonce: str, expires_at: int) -> bool:
+            if self.requested:
+                clock["now"] += claim_seconds
+            self.requested.append(expires_at)
+            if self.deadlines.get(nonce, 0) > clock["now"]:
+                return False
+            self.deadlines[nonce] = expires_at
+            return True
+
+    store = StrictReplayStore()
+    cell, effects = create_cell(replay_store=store)
+    request = entry["request"]
+
+    def send() -> Any:
+        return cell(
+            Request(
+                entry["forwardedUrl"],
+                method=request["method"],
+                body=request["body"],
+                headers={
+                    "x-request-id": request["requestId"],
+                    gateway_routing.ASSERTION_HEADER: sign_encoded(entry["payload"]),
+                },
+            )
+        )
+
+    assert (await send()).status == 200
+    clock["now"] = last_accepted
+    assert (await send()).status == 401
+    assert store.requested == [last_accepted + 1, last_accepted + 1]
+    assert len(effects) == 1

@@ -160,7 +160,7 @@ describe('styled presentation contract', () => {
     // Both rules come after the generic part radius and the card's nested-panel radius, so they win.
     expect(sourceStyles.indexOf('[data-uifn-part="caption"])) {\n    border-radius: 0;'))
       .toBeGreaterThan(sourceStyles.indexOf(':where([data-uifn-component][data-uifn-part]) {\n    --uifn-component-panel-radius'));
-    const footer = ':where([data-uifn-component="card"][data-uifn-part="root"] > [data-uifn-component="card"][data-uifn-part="footer"]) {\n    border-radius: 0;';
+    const footer = ':where([data-uifn-component="card"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]) > [data-uifn-component="card"][data-uifn-part="footer"]) {\n    border-radius: 0;';
     expect(sourceStyles.indexOf(footer)).toBeGreaterThan(sourceStyles.indexOf('[data-uifn-part="content"], [data-uifn-part="footer"])) {\n    --uifn-nested-panel-radius'));
   });
 
@@ -202,10 +202,16 @@ describe('styled presentation contract', () => {
     expect(declarationsFor('[data-uifn-component="slider"][data-uifn-part="range"]')).toContain('background: var(--uifn-component-accent);');
   });
 
-  it('keeps the native scrollbar and leaves custom scroll-area scrollbars to the core, with the viewport ring inside the clipped root', () => {
-    // The core positions custom thumbs; until their travel matches the track, the native bar stays the accurate one.
-    expect(sourceStyles).not.toMatch(/\[data-uifn-component="scroll-area"\]\[data-uifn-part="(?:scrollbar|thumb|corner)"\]/);
-    expect(sourceStyles).not.toContain('scrollbar-width: none;');
+  it('hides the native scrollbar only while a styled custom one replaces it, with the viewport ring inside the clipped root', () => {
+    // Exactly one rule hides the native bar, and only beside a shown, styled scrollbar that holds a shown, styled thumb.
+    const shown = ':not([hidden], [data-uifn-unstyled="true"])';
+    const hidesNativeScrollbar = /(?:^|;)\s*scrollbar-width\s*:\s*none\s*(?:!\s*important\s*)?(?:;|$)/i;
+    const hiding = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, , body]) =>
+      body.includes('scrollbar-width: none;') || hidesNativeScrollbar.test(body.replace(/\/\*[\s\S]*?\*\//g, ' ')));
+    expect(hiding.map(([, selector]) => selector.trim())).toEqual([
+      `:where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]${shown} > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]${shown}) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"])`,
+    ]);
+    expect(hiding[0]?.[2]).toContain('scrollbar-width: none;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]')).toContain('scrollbar-width: thin;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible'))
       .toContain('outline-offset: calc(max(2px, .125rem) * -1);');

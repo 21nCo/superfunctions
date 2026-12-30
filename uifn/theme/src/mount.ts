@@ -239,12 +239,17 @@ function assertSafeThemeVars(entries: ReadonlyArray<readonly [name: string, valu
   }
 }
 
+// CSS allows `none` only as a whole box-shadow value, so in a list it would invalidate the other shadows.
+function themeVarValue(path: string[], value: string): string {
+  return path[0] === 'elevation' && path[1] === 'shadow' && value === 'none' ? '0 0 transparent' : value;
+}
+
 export function themeToVars(theme: DesignTokenTheme): Record<`--uifn-${string}`, string> {
   const tokens = flattenTokens(theme.tokens);
   const resolved = tokens.some(({ token }) => typeof token.$value === 'string' && /^\{[^}]+\}$/.test(token.$value))
     ? flattenTokens(resolveTokenReferences(theme).theme.tokens)
     : tokens;
-  const entries = resolved.map(({ path, token }) => [cssVariableName(path), String(token.$value)] as const);
+  const entries = resolved.map(({ path, token }) => [cssVariableName(path), themeVarValue(path, String(token.$value))] as const);
   // Check every token before entries that share a property name collapse into one.
   assertSafeThemeVars(entries);
   return Object.fromEntries(entries) as Record<`--uifn-${string}`, string>;

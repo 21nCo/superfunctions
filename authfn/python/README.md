@@ -84,6 +84,12 @@ Mount the emitted routes through the shared adapters:
 - `POST /auth/api-keys`
 - `GET /auth/api-keys`
 - `DELETE /auth/api-keys/:keyId`
+
+Only the TypeScript kernel can update, disable or enable a key. Python refuses a key disabled there when the
+database adapter returns the `enabled` column of `api_keys`. `get_schema` does not declare that column yet, so an
+adapter that returns only declared fields must include it; otherwise a disabled key still authenticates in Python,
+and only revoking it stops it there.
+
 - `POST /auth/2fa/enroll`
 - `POST /auth/2fa/confirm`
 - `POST /auth/2fa/challenge`

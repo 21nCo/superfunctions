@@ -199,6 +199,8 @@ export interface EnvironmentOutput {
 }
 
 export type ResourceKind = "service" | "database" | "broker" | "cache" | "object-store" | "browser";
+export type ResourceScope = "runtime" | "project" | "machine";
+export type ResourceRetention = "keep";
 
 /**
  * A resource target. A local target names the lifecycle node and declared
@@ -206,7 +208,25 @@ export type ResourceKind = "service" | "database" | "broker" | "cache" | "object
  * fields name host environment variables, never values.
  */
 export type ResourceTargetSpec =
-  | { node: string; port: string; scheme?: string; path?: string; secrets?: Record<string, string> }
+  | {
+      node: string;
+      port: string;
+      scheme?: string;
+      path?: string;
+      secrets?: Record<string, string>;
+      /**
+       * Declared ownership scope, defaulting to runtime. Project describes
+       * worktrees and runtimes of one repository and project ID. Machine
+       * describes projects of one OS user that use the same machine key.
+       * Local providers still start and stop with their runtime.
+       */
+      scope?: ResourceScope;
+      /**
+       * Project and machine only. Defaults to the declared policy `keep`
+       * (keep until explicitly reclaimed). Teardown still stops the provider.
+       */
+      retention?: ResourceRetention;
+    }
   | { url: string; secrets?: Record<string, string> };
 
 /**
