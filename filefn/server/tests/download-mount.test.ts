@@ -447,12 +447,17 @@ describe('download mount version check', () => {
   it.each([
     { label: 'the current version', versionId: undefined, checked: 'ver-1' },
     { label: 'an explicit version', versionId: 'ver-2', checked: 'ver-2' },
-  ])('signs exactly $label it checked, looking it up once', async ({ versionId, checked }) => {
+  ])('signs exactly $label it checked, reading its ID once', async ({ versionId, checked }) => {
     const files = fakeFiles();
+    const record = { fileId: 'file-png', versionId: checked, canStream: true };
+    const readVersionId = vi.fn(() => checked);
+    Object.defineProperty(record, 'versionId', { get: readVersionId });
+    files.getVersion.mockResolvedValueOnce(record);
     const { mount } = mountWith(files, signing);
 
     expect((await mount.describe({ fileId: 'file-png', versionId, ctx: OWNER })).status).toBe(200);
     expect(files.getVersion).toHaveBeenCalledTimes(1);
+    expect(readVersionId).toHaveBeenCalledTimes(1);
     expect(files.getDownloadUrl).toHaveBeenCalledWith('file-png', checked, OWNER, { disposition: 'attachment' });
   });
 

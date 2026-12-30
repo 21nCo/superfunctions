@@ -521,14 +521,15 @@ function failureOf(error: unknown): FailureShape {
 
 /**
  * Authorises the caller and verifies that the requested version (the file's
- * current one when `versionId` is omitted) exists, before anything is signed. Returns that version's record.
+ * current one when `versionId` is omitted) exists, before anything is signed.
+ * Returns the verified version ID and its streaming capability as values.
  */
 async function authorizeDownloadTarget<Ctx>(
   files: DownloadMountFiles<Ctx>,
   fileId: string,
   versionId: string | undefined,
   ctx: Ctx,
-): Promise<DownloadMountVersionRecord> {
+): Promise<Pick<DownloadMountVersionRecord, 'versionId' | 'canStream'>> {
   if (typeof fileId !== 'string' || !fileId) {
     throw new FileFnError(ErrorCodes.INVALID_FILE_ID, 'Invalid file ID', 400);
   }
@@ -540,7 +541,7 @@ async function authorizeDownloadTarget<Ctx>(
   if (!version || version.fileId !== fileId || version.versionId !== targetVersionId) {
     throw new FileFnError(ErrorCodes.NOT_FOUND, 'Version not found', 404);
   }
-  return version;
+  return { versionId: targetVersionId, canStream: version.canStream };
 }
 
 /** The describe handler of a download mount, for callers the host authenticated as `Ctx`. */
