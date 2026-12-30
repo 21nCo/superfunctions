@@ -434,6 +434,10 @@ body {
 :is(.docsfn-main, .rails-home-body) table {
   border-collapse: collapse;
 }
+/* A secondary word under a cell's main text, such as a function's status. */
+.rails-table-scroll td small {
+  color: var(--muted);
+}
 /* Wide overview tables scroll inside the column instead of widening the page on phones. */
 .rails-home-body {
   min-width: 0;
