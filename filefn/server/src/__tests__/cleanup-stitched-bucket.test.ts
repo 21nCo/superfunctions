@@ -8,7 +8,7 @@ import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { beforeEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 import { DOCS_POLICY, listObjects } from '../../tests/local-storage-harness.js';
 import { createFileFn, type UploadSession } from '../index.js';
-import { stitchKey } from '../ids.js';
+import { generateFileFnId, stitchKey } from '../ids.js';
 
 const firstBucket = 'first bucket, archive';
 const retryBucket = 'second bucket';
@@ -62,7 +62,29 @@ async function setup() {
     await writer.close();
   };
   const objects = (target: string) => listObjects(join(root, target));
-  return { database, storage, warn, start, app, uploadSessionId, key, readSession, updateSession, expire, move, complete, put, objects };
+  // An earlier FileFn's dedup pointed the publication at an equal object; the call then stopped.
+  const recordDuplicate = async (
+    uploadSessionId: string,
+    { versionId, storageKey, unusedKey }: { versionId: string; storageKey: string; unusedKey: string },
+    data: Partial<UploadSession> = {},
+  ) => {
+    await put(firstBucket, unusedKey);
+    await database.update({
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: {
+        ...data,
+        status: 'publishing',
+        completionClaim: '2020-01-01T00:00:00.000Z testduplicate',
+        completionPublication: {
+          versionId, storageKey, storageTarget: firstBucket,
+          checksumSha256Base64: null, baseVersionId: null,
+          unusedKeys: [unusedKey], unusedKeyTargets: { [unusedKey]: firstBucket },
+        },
+      },
+    });
+  };
+  return { database, storage, warn, start, app, uploadSessionId, key, readSession, updateSession, expire, move, complete, put, objects, recordDuplicate };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -1128,7 +1150,7 @@ describe('cleanup of proxy stitches across buckets', () => {
 
   describe.each(['proxy', 'multipart-signed-url'])('legacy %s deduplication', (uploadMode) => {
     it.each(['no other user', 'aliased live version', 'unfinished publication'])('keeps the object with %s', async (use) => {
-      const { start, database, storage, key, complete, updateSession, put, warn } = fixture;
+      const { start, database, storage, key, complete, updateSession, put, warn, recordDuplicate } = fixture;
       const app = start(firstBucket, storage, true);
       const original = await app.completeUploadSession({ uploadSessionId: await stage(app) }, owner);
       const source = await app.services.files.getVersion(original.fileId, original.versionId, owner);
@@ -1152,11 +1174,14 @@ describe('cleanup of proxy stitches across buckets', () => {
           },
         });
       }
-      await database.update({ ...query, data: {
+      // That server chose the version ID at completion, so the key does not contain it.
+      await recordDuplicate(uploadSessionId, {
+        versionId: generateFileFnId('ver'), storageKey: source.storageKey, unusedKey: storageKey,
+      }, {
         storageKey, completionVersionId: null, uploadMode,
         uploadtarget: uploadMode === 'multipart-signed-url' ? firstBucket : null,
-      } });
-      await put(firstBucket, uploadMode === 'proxy' ? `${storageKey}.part1` : storageKey);
+      });
+      if (uploadMode === 'proxy') await put(firstBucket, `${storageKey}.part1`);
 
       // Keep the part rows through completion so the first sweep retries the
       // completed session. After deleteFile, the journal drives the second sweep.
@@ -1193,18 +1218,16 @@ describe('cleanup of proxy stitches across buckets', () => {
   });
 
   it('keeps a legacy proxy key still referenced by a live version after deduplication', async () => {
-    const { start, database, storage, key, complete, put, objects } = fixture;
+    const { start, storage, key, complete, put, objects, recordDuplicate } = fixture;
     const live = await complete();
     const app = start(firstBucket, storage, true);
     const source = await app.completeUploadSession({ uploadSessionId: await stage(app) }, owner);
     const sourceVersion = await app.services.files.getVersion(source.fileId, source.versionId, owner);
     const uploadSessionId = await stage(app);
     // An old custom path could reuse a live key without recording a version ID.
-    await database.update({
-      model: 'uploadSessions', namespace: 'filefn',
-      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-      data: { storageKey: key, completionVersionId: null },
-    });
+    await recordDuplicate(uploadSessionId, {
+      versionId: generateFileFnId('ver'), storageKey: sourceVersion.storageKey, unusedKey: key,
+    }, { storageKey: key, completionVersionId: null });
     await put(firstBucket, `${key}.part1`);
     const deleted = vi.spyOn(storage, 'deleteObject');
 
@@ -1274,7 +1297,7 @@ describe('cleanup of proxy stitches across buckets', () => {
   });
 
   it.each(['storage delete', 'part lookup'] as const)('names the unused zero-byte dedup stitch after a failed %s', async (failure) => {
-    const { start, storage, database, objects, put, warn } = fixture;
+    const { start, storage, database, objects, put, warn, recordDuplicate } = fixture;
     const app = start(firstBucket, storage, true);
     const upload = { policy: name, fileName: 'empty.txt', size: 0, mimeType: 'text/plain' };
     const first = await app.createUploadSession(upload, owner);
@@ -1286,6 +1309,10 @@ describe('cleanup of proxy stitches across buckets', () => {
     };
     const readSecondSession = () => database.findOne<UploadSession>(sessionQuery);
     const session = (await readSecondSession())!;
+    const original = await app.services.files.getVersion(existing.fileId, existing.versionId, owner);
+    await recordDuplicate(second.uploadSessionId, {
+      versionId: session.completionVersionId!, storageKey: original.storageKey, unusedKey: session.storageKey,
+    });
     if (failure === 'storage delete') {
       vi.spyOn(storage, 'deleteObject').mockRejectedValue(new Error('test delete failure'));
     } else {
@@ -1300,7 +1327,6 @@ describe('cleanup of proxy stitches across buckets', () => {
 
     const completion = await app.completeUploadSession(second, owner);
     const published = await app.services.files.getVersion(completion.fileId, completion.versionId, owner);
-    const original = await app.services.files.getVersion(existing.fileId, existing.versionId, owner);
     expect(published.storageKey).toBe(original.storageKey);
     expect(await objects(firstBucket)).toContain(session.storageKey);
     const message = failure === 'storage delete' ? 'Unused stitched upload object remains in storage'

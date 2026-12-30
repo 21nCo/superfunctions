@@ -13,7 +13,7 @@ It is intentionally _unopinionated_ where it matters and _opinionated_ where it 
 
 - **Bring your own storage.** filefn talks to any `StorageAdapter` from `@superfunctions/storage` — local disk, S3, GCS, Azure Blob, Cloudflare R2, or a MinIO endpoint. Multipart, signed URLs, and proxy downloads are negotiated at the adapter layer.
 - **Bring your own database.** Files, versions, sessions, parts, permissions, shares, and artifacts are stored through a pluggable adapter contract. In-memory, Drizzle, raw Postgres, or SQLite — all work today.
-- **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, dedup, quotas, and rate limits run only when configured.
+- **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, quotas, and rate limits run only when configured.
 - **Type-safe end to end.** `@filefn/server` (Node), `@filefn/client` (browsers/Node), `filefn` on PyPI, and `FileFnClient` (a SwiftPM product in the repository's root package) speak the same envelopes, error codes, and routes — derived from a single OpenAPI contract.
 - **Resumable by design.** Multipart upload sessions, idempotency keys, anonymous upload session tokens, OPFS-staged offline uploads, HEIC preprocessing, and proxy-mode downloads are wired in by default.
 - **Observable by default.** Every meaningful action emits a structured event (`upload.started`, `part.recorded`, `file:uploaded`, `processing.completed`, …) through a single emitter. Sensitive values — signed URLs, session tokens, auth headers — are redacted before they leave the kernel.
@@ -40,7 +40,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 | Rate limiting | Per-route limits (uploadInit/sign/complete, download, shareDownload, artifactDownload) on top of `@superfunctions/middleware` | opt-in via `rateLimit` |
 | Processing pipeline | Thumbnails, PDF previews, OCR, image transforms, audio waveforms, video posters/transcodes — composable processors with stable artifacts | opt-in via `processing.enabled` |
 | Render intents | Single `getRenderable` API that picks the right artifact (thumbnail/preview/full/download) and falls back to placeholders | bundled |
-| Deduplication | Optional content-addressable storage with checksum-based dedup that respects per-policy/tenant scoping | opt-in via `dedup.enabled` |
+| Checksums | SHA-256 checksum of each completed upload. Every upload keeps its own stored copy in this version | opt-in via `dedup.enabled` |
 | Native handoff | WKWebView bridge with asset-handle uploads, native preview URLs, and a stable handshake protocol | `@filefn/swift-bridge` + `FileFnWebViewBridgeHost` |
 | OpenAPI | One OpenAPI 3.1 client contract shared by the Node, Python and Swift SDKs | [API reference](./api) |
 
@@ -60,7 +60,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 ## How is this different from…
 
 - **UploadThing / Uploadcare / Cloudinary** — those are hosted products. FileFn is an open-source kernel that runs in your own backend with your own storage.
-- **Direct S3 client uploads** — direct uploads work until you need versioning, server-side processing, share links, dedup, OPFS-backed offline mode, or a real permission model. filefn keeps the signed-URL path-of-least-resistance and adds everything else when you turn it on.
+- **Direct S3 client uploads** — direct uploads work until you need versioning, server-side processing, share links, OPFS-backed offline mode, or a real permission model. filefn keeps the signed-URL path-of-least-resistance and adds everything else when you turn it on.
 - **Uppy / TUS / FilePond servers** — those are upload servers. filefn is an upload server _plus_ a downstream model: storage targets per policy, deterministic storage paths, processing artifacts, share-link tokens, render intents, and a Swift native bridge.
 - **Roll your own** — FileFn already handles the parts that take longest to get right: resumable sessions, idempotency, offline recovery and processing.
 

@@ -78,7 +78,7 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `dedup.enabled` | `boolean` | `false` | Content-addressable storage. |
+| `dedup.enabled` | `boolean` | `false` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing.enabled` | `boolean` | `false` | Run processors after upload. |
 | `processing.processors` | `Processor[]` | `[]` | Processors to register. |
 | `processing.flowFn` | `FlowFnProvider` | undefined | Queue provider for async processing; FileFn enqueues on `getQueue("filefn.processing")`. |

@@ -28,7 +28,7 @@ import { createRouter, normalizeBasePath, stripBasePath, type FileFnRouter } fro
 import { createBackgroundScheduler, type FileFnRuntime } from './runtime.js';
 import type { AuthConfig } from './auth.js';
 import type { RateLimitClientKey } from './rate-limit-key.js';
-import { redactSecrets as redactLogContext, reportError, type Logger } from './observability/logger.js';
+import { createLogger, redactSecrets as redactLogContext, reportError, type Logger } from './observability/logger.js';
 import { createFileFnObservability } from './metrics.js';
 
 export interface RateLimitCategory {
@@ -277,6 +277,15 @@ function startFileFn(
     namespace,
     enabled: dedup?.enabled ?? false,
   });
+  if (dedup?.enabled) {
+    // Sent to the host's sink itself, so a missing or failing `warn` is noticed and never stops the start.
+    reportError(
+      observabilityScope?.logger ?? createLogger(),
+      'dedup.enabled has no effect on storage in this version: every upload keeps its own stored copy. Checksums are still recorded.',
+      undefined,
+      ['warn', 'info', 'debug'],
+    );
+  }
 
   const routeRateLimits = rateLimit?.limits;
   const hasRouteRateLimits = hasConfiguredRouteRateLimits(routeRateLimits);
