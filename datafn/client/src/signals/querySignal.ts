@@ -113,6 +113,8 @@ export type SignalTimezones = {
   keyOf(queries: readonly unknown[], fromStorage: boolean, alsoUnfinished: boolean): string | undefined;
   /** Whether a query waits for the recorded timezone changes before it is sent to the server. */
   waitsForChanges(query: unknown): boolean;
+  /** Whether the groups of a query can change without notice, so a result is never fresh. */
+  mayRegroup(query: unknown): boolean;
   /** Lets the client find the signals whose timezones have changed. */
   follow(): void;
 };
@@ -1382,6 +1384,7 @@ function createQuerySignal<T>(
     isFresh(staleTimeMs: number): boolean {
       if (disposed || lastReadAt === undefined || currentError !== null) return false;
       if (staleWhileIdle || signal.hasReadInvalidation()) return false;
+      if (datedQueries.some((query) => timezones?.mayRegroup(query))) return false;
       const age = Date.now() - lastReadAt;
       // A clock set back says nothing about the age.
       return age >= 0 && age < staleTimeMs;

@@ -140,7 +140,7 @@ const pinned = client.table("todos").signal({ limit: 10 }, { cache: { keepAlive:
 const shortLived = client.table("todos").signal({ limit: 10 }, { cache: { idleTtlMs: 1000 } });
 ```
 
-Set `cache.staleTimeMs` to let a returning reader reuse the last successful result within that time, or set a client default with `signals.staleTimeMs`. Keep `idleTtlMs` at least as long as `staleTimeMs`, since a signal without subscribers is dropped after `idleTtlMs`. A batch signal looked up again after that can still reuse source results that are within the stale time. A write through this client to any resource, or creating or revoking a public link, causes a re-read on return. A returning reader may use the cached result until the stale time expires, even if sync has already stored changes from another device.
+Set `cache.staleTimeMs` to let a returning reader reuse the last successful result within that time, or set a client default with `signals.staleTimeMs`. Keep `idleTtlMs` at least as long as `staleTimeMs`, since a signal without subscribers is dropped after `idleTtlMs`. A batch signal looked up again after that can still reuse source results that are within the stale time. A write through this client to any resource, or creating or revoking a public link, causes a re-read on return. A returning reader may use the cached result until the stale time expires, even if sync has already stored changes from another device. A query that groups by the user's timezone re-reads on every return when the client has a `temporal.timezoneResolver`, since its answers can change without notice.
 
 An account change or a timezone change that affects the query ends the freshness window.
 

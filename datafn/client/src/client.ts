@@ -79,6 +79,7 @@ import {
   createClientTemporalConfig,
   queryTimezoneKey,
   readsUserTimezone,
+  groupsByAppTimezone,
   waitsForTimezoneChanges,
 } from "./temporalConfig.js";
 import {
@@ -2572,6 +2573,7 @@ function _buildRawClient<S extends DatafnSchema>(
       keyOf: (queries, fromStorage, alsoUnfinished) =>
         queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges(fromStorage, alsoUnfinished)),
       waitsForChanges: (query) => waitsForTimezoneChanges(query, config.temporal),
+      mayRegroup: (query) => groupsByAppTimezone(query, config.temporal),
       follow: followTimezones,
     },
     lifecycle.writes,
