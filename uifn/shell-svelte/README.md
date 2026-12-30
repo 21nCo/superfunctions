@@ -49,6 +49,31 @@ Pass `layout` to share a controller you created with `createShellLayout` (for ex
 - **Side panel** (`panel` snippet): a `complementary` landmark named by `panelLabel`. `<PanelToggle>` opens and closes it.
 - **Skip link**: the first focusable element; it moves focus to `main`.
 
+## Navigation in your own layout
+
+`SidebarSection` and `SidebarItem` also work outside `AppShell`. Labels, icons and badges stay visible, and links and buttons use their native keyboard behavior. Import the same stylesheets for the item and badge.
+
+```svelte
+<script>
+  import { SidebarItem, SidebarSection } from '@uifn/shell-svelte';
+  import '@uifn/components/styles.css';
+  import '@uifn/shell-svelte/styles.css';
+</script>
+
+<nav aria-label="Primary">
+  <SidebarSection label="Workspace">
+    <SidebarItem label="Inbox" href="/inbox" badge={3} badgeLabel="3 unread" current />
+    <li>
+      <SidebarSection label="Projects">
+        <SidebarItem label="Overview" href="/projects" />
+      </SidebarSection>
+    </li>
+  </SidebarSection>
+</nav>
+```
+
+`SidebarItem` renders an `<li>`, so put it in a `SidebarSection` or in your own `<ul>` or `<ol>`. For nested levels, put the inner section or list inside a parent `<li>`. Your layout can add indentation with `padding-inline-start` and a UIfn spacing token.
+
 ## Narrow screens
 
 Below the layout's `narrow` breakpoint (768 pixels by default) the sidebar and the panel open over the content with a scrim. Only one is open at a time. Opening one moves focus into it, keeps Tab inside it and makes the rest of the shell inert; Escape, a click on the scrim or the overlay's own close button closes it. The close buttons are named by `closeLabel` on `<Sidebar>` ("Close sidebar") and `panelCloseLabel` on `AppShell` ("Close details"), so touch screen reader and switch users have a control to dismiss the overlay. However it closes (Escape, the scrim, its close button, an item, a wider viewport or the layout), focus that was inside it returns to the control that opened it, or to `main`. Choosing a sidebar item closes the sidebar unless its `onclick` handler calls `preventDefault()`. The panel's narrow-screen sheet does not change the saved desktop preference, and removing the `panel` snippet closes it, so passing a panel again doesn't reopen it.
@@ -173,4 +198,4 @@ Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attr
 
 ## Custom parts
 
-`getShellContext()` returns the enclosing shell's layout, its current state and the ids of the sidebar, main and panel elements, for building your own toggles or items. Styling hooks are `data-uifn-shell="root"` and `data-uifn-shell-part` attributes, plus `--uifn-shell-*` variables on the root such as `--uifn-shell-gap`, `--uifn-shell-radius`, `--uifn-shell-rail-width`, `--uifn-shell-panel-width` `--uifn-shell-main-padding` and `--uifn-shell-main-min-width` (the width the content keeps when the sidebar and panel are wide; the panel gives way first).
+`getShellContext()` returns the enclosing shell's layout, its current state and the ids of the sidebar, main and panel elements, for building your own toggles or items. It throws when called outside `AppShell`. Styling hooks are `data-uifn-shell="root"` and `data-uifn-shell-part` attributes, plus `--uifn-shell-*` variables on the root such as `--uifn-shell-gap`, `--uifn-shell-radius`, `--uifn-shell-rail-width`, `--uifn-shell-panel-width` `--uifn-shell-main-padding` and `--uifn-shell-main-min-width` (the width the content keeps when the sidebar and panel are wide; the panel gives way first).
