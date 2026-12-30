@@ -218,15 +218,19 @@ longer be finished, not even by its owner. Its file is still listed, but it has 
 version, so a download answers `404`. To keep the bytes, in this order:
 
 1. Copy the object to a new key that does not have either form.
-2. Delete the old file. Deleting it does not touch the upload's object.
-3. Import the copy, with the same `fileId` if you want to keep it.
+2. Delete the old file, but only if it still has no version. Deleting it does not
+   touch the upload's object. If it has a version, it was replaced by an upload:
+   keep it.
+3. Import the copy, with the same `fileId` if you deleted the old file, or with
+   another one if you kept it.
 
 Copy first: upload cleanup keeps a final or stitched object while the old file
 exists, but can delete it once the file is gone. It never keeps a proxy upload's
 part (an upload key ending in `.part<number>`, which a final object's file name can
 also produce) for an unfinished import, so copy a part at once. The old file also
 does not protect the object from the owner of the upload: if they have deleted the
-uploaded file, the bytes are gone and cannot be recovered. Delete the old file then.
+uploaded file, the object is normally gone and its bytes cannot be recovered. Check
+storage before you give up: an object that another file still uses stays.
 
 Imports and upload cleanup check each other's rows in the database, so both need
 reads that see the latest writes: give FileFn the primary database, not a replica
@@ -264,6 +268,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
   importer's, which may not be the `fileId` you passed.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
   `fileId`, or none): an import stopped after writing its file row is completed.
+  This does not apply to an upload's key: see the steps above.
   Of two imports racing on one object, the first version insert creates the file
   and the other returns it and removes the file row it had written (a loser stopped
   before that removes it when it is rerun). A file ID is claimed once: an import
