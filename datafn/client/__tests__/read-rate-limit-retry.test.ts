@@ -38,6 +38,7 @@ const page = (title = "first") => ({
   ok: true,
   result: { data: [{ id: "n1", title }], nextCursor: null },
 });
+const searchPage = { ok: true, result: { results: [] } };
 
 const cloned = {
   ok: true,
@@ -195,7 +196,8 @@ describe("rate-limited reads", () => {
   });
 
   it("retries a refused search and leaves its wake-up time to searches", async () => {
-    const { client, query, search } = setup([refusal(5_000), refusal(1_000)]);
+    const result = { results: [{ id: "n1", resource: "notes", score: 1, data: { title: "first" } }] };
+    const { client, query, search } = setup([refusal(5_000), refusal(1_000), page(), { ok: true, result }]);
     const searching = client.search({ query: "first", source: "remote" });
     await advance(0);
     const reading = client.query(notes);
@@ -206,7 +208,7 @@ describe("rate-limited reads", () => {
     expect(search).toHaveBeenCalledTimes(1);
 
     await advance(4_000);
-    await expect(searching).resolves.toEqual(page());
+    await expect(searching).resolves.toEqual(result);
     expect(search).toHaveBeenCalledTimes(2);
   });
 
@@ -323,7 +325,7 @@ describe("rate-limited reads", () => {
   it.each(["query", "search"] as const)(
     "waits when a custom adapter rejects a %s with the refusal",
     async (kind) => {
-      const { client, ...remote } = setup([]);
+      const { client, ...remote } = setup(kind === "search" ? [searchPage] : []);
       const send = remote[kind];
       const run = () =>
         kind === "query" ? client.query(notes) : client.search({ query: "first", source: "remote" });
@@ -488,7 +490,11 @@ describe("rate-limited reads", () => {
   it.each(["query", "batch", "search"] as const)(
     "sends a refused %s again as it was when the caller changes it meanwhile",
     async (kind) => {
-      const answer = kind === "batch" ? { ok: true, result: [page().result] } : page();
+      const answer = {
+        query: page(),
+        batch: { ok: true, result: [page().result] },
+        search: searchPage,
+      }[kind];
       const { client, ...remote } = setup([refusal(1_000), answer]);
       const { signal } = new AbortController();
       const filters = { title: { $in: ["first"] }, $or: [{ id: { $in: ["n1"] } }] };
