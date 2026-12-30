@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2
+
+On Kysely, `contains`, `starts_with` and `ends_with` find the right rows when the
+search text has `%`, `_` or a backslash in it. Each character now stands for
+itself on SQLite, PostgreSQL and MySQL, as it does with the Drizzle adapter.
+Before, such a search could miss rows or match other rows.
+
 ## 0.6.1
 
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,
