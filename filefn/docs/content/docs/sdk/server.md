@@ -217,9 +217,11 @@ An import of such a key that an earlier version registered but did not finish ca
 longer be finished, not even by its owner. Its file is still listed, but it has no
 version, so a download answers `404`. To keep the bytes, in this order:
 
-1. Stop uploads to that `fileId` and let running ones finish. Keep them stopped
+1. Copy the object at once to a new key that does not have either form. Go on only
+   when the copy is there and has the full size of the object. If the copy fails
+   because the object is gone, there is nothing left to keep.
+2. Stop uploads to that `fileId` and let running ones finish. Keep them stopped
    until the import in the last step is done.
-2. Copy the object to a new key that does not have either form.
 3. Delete the old file, but only if it still has no version. Deleting it does not
    touch the upload's object, but removes the file's access grants and share links,
    and using the same `fileId` again does not bring them back. If the file has a
@@ -227,15 +229,14 @@ version, so a download answers `404`. To keep the bytes, in this order:
 4. Import the copy, with the same `fileId` if you deleted the old file, or with
    another one if you kept it. Then allow uploads again.
 
-If you cannot stop uploads, copy the object at once, keep the old file, and import
-the copy with another `fileId`.
+If you cannot stop uploads, keep the old file and import the copy with another
+`fileId`.
 
-Copy before you delete: upload cleanup keeps a final or stitched object only while
+Copy before anything else: upload cleanup keeps a final or stitched object only while
 the old file still points at the unfinished import. Once the file is deleted, or an
 upload replaces its version, cleanup can delete the object. It never keeps a proxy upload's
 part (an upload key ending in `.part<number>`, which a final object's file name can
-also produce) for an unfinished import, so copy a part at once, before you stop
-uploads. The old file also
+also produce) for an unfinished import. The old file also
 does not protect the object from the owner of the upload: if they have deleted the
 uploaded file, the object is normally gone and its bytes cannot be recovered. Check
 storage before you give up: an object that another file still uses stays.
