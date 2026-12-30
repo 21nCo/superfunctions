@@ -34,7 +34,7 @@ For headless components without default CSS, install `@uifn/react`, `@uifn/svelt
 
 Import the shared stylesheet once at your app root and compose compound component parts from their subpath:
 
-```tsx
+```tsx skip-check: the stylesheet import needs the CSS types of a bundler
 import { Button } from "@uifn/components-react/button";
 import "@uifn/components/styles.css";
 
