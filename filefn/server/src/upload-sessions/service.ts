@@ -1081,15 +1081,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  // Whether the object is in the target. A look that fails answers no.
-  async function isStored(key: string, target: StorageTargetName): Promise<boolean> {
-    try {
-      return Boolean(await storage.statObject?.({ key, target }));
-    } catch {
-      return false;
-    }
-  }
-
   function isMissingStorageObject(error: unknown): boolean {
     return isNotFoundError(error, {
       names: ['NotFound', 'NoSuchKey'],
@@ -3576,32 +3567,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           throw errors.uploadSizeMismatch(session.size, storedSize);
         }
 
-        // Check for deduplication
-        let finalStorageKey = attemptKey;
+        // Every upload publishes its own object. With `dedup.enabled` its
+        // checksum is still recorded.
         let checksumSha256Base64: string | null = null;
 
         const storageTarget = policy || session.uploadtarget != null ? policyStorageTarget : undefined;
         if (dedup && dedup.isEnabled()) {
-          const dedupResult = await dedup.computeAndCheckDuplicate(
-            attemptKey,
-            session.tenantId,
-            policyStorageTarget ?? null,
-            storage
-          );
-
-          checksumSha256Base64 = dedupResult.checksumSha256Base64;
-
-          // Reuses equal content only when the object is in the upload's store.
-          // Otherwise, also when the look fails or the policy (and so the
-          // store) is unknown, the upload keeps its own object.
-          if (storageTarget !== undefined && dedupResult.isDuplicate && dedupResult.existingStorageKey
-            && await isStored(dedupResult.existingStorageKey, storageTarget)) {
-            // Reuse existing storage key (reference to existing object). This
-            // call's own object is deleted once the session is completed (it
-            // is in the publication's unusedKeys), so a call that takes the
-            // session over after this one stalled or crashed still finds it.
-            finalStorageKey = dedupResult.existingStorageKey;
+          if (!storage.openDownloadStream) {
+            throw new Error('Storage adapter does not support streaming downloads required for deduplication');
           }
+          checksumSha256Base64 = await dedup.computeHashFromStream(
+            await storage.openDownloadStream({ key: attemptKey, target: policyStorageTarget }),
+          );
         }
 
         // Publish. Under the fileId key (only database steps, see
@@ -3621,11 +3598,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         }
         // A legacy retake may have omitted a previous plain stitch from its claim.
         if (session.completionVersionId && !unused.has(session.storageKey)) unused.set(session.storageKey, undefined);
-        unused.delete(finalStorageKey);
+        unused.delete(attemptKey);
         const unusedKeyTargets = Object.fromEntries([...unused].filter((entry): entry is [string, RecordedStitchTarget] => entry[1] !== undefined));
         const publication: CompletionPublication = {
           versionId,
-          storageKey: finalStorageKey,
+          storageKey: attemptKey,
           ...(storageTarget !== undefined ? { storageTarget } : {}),
           checksumSha256Base64,
           baseVersionId: null,

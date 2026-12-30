@@ -1733,7 +1733,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         if (target !== fileStorageTarget) movedRefs.add(storageRef(target, version.storageKey));
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
-        { db, namespace, policies, matchUnplaced: movedRefs },
+        { db, namespace, policies, anyTarget: hasOneStore, matchUnplaced: movedRefs },
         candidateRefs,
         { fileId },
       );

@@ -103,4 +103,4 @@ If the same part number is completed twice with **different** etags, the server 
 
 ## Verifying upload integrity
 
-If your storage adapter supports it (S3 with `x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, or any adapter that surfaces a final SHA-256), filefn writes the checksum into `fileVersions.checksumSha256Base64`. Dedup uses this directly; clients can verify the upload by recomputing locally.
+If your storage adapter supports it (S3 with `x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, or any adapter that surfaces a final SHA-256), filefn writes the checksum into `fileVersions.checksumSha256Base64`. Clients can verify the upload by recomputing locally.

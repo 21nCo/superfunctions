@@ -1089,6 +1089,18 @@ describe('cleanup of proxy stitches across buckets', () => {
     };
     const readSecondSession = () => database.findOne<UploadSession>(sessionQuery);
     const session = (await readSecondSession())!;
+    // An earlier FileFn's dedup pointed the publication at the equal object; the call then stopped.
+    const original = await app.services.files.getVersion(existing.fileId, existing.versionId, owner);
+    await put(firstBucket, session.storageKey);
+    await database.update({ ...sessionQuery, data: {
+      status: 'publishing',
+      completionClaim: '2020-01-01T00:00:00.000Z testduplicate',
+      completionPublication: {
+        versionId: session.completionVersionId, storageKey: original.storageKey, storageTarget: firstBucket,
+        checksumSha256Base64: null, baseVersionId: null,
+        unusedKeys: [session.storageKey], unusedKeyTargets: { [session.storageKey]: firstBucket },
+      },
+    } });
     if (failure === 'storage delete') {
       vi.spyOn(storage, 'deleteObject').mockRejectedValue(new Error('test delete failure'));
     } else {
@@ -1103,7 +1115,6 @@ describe('cleanup of proxy stitches across buckets', () => {
 
     const completion = await app.completeUploadSession(second, owner);
     const published = await app.services.files.getVersion(completion.fileId, completion.versionId, owner);
-    const original = await app.services.files.getVersion(existing.fileId, existing.versionId, owner);
     expect(published.storageKey).toBe(original.storageKey);
     expect(await objects(firstBucket)).toContain(session.storageKey);
     const message = failure === 'storage delete' ? 'Unused stitched upload object remains in storage'
