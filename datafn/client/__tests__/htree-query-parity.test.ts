@@ -192,35 +192,48 @@ describe("public htree query parity", () => {
       { id: "relative", lineage: "bare", upperId: "bare" },
       { id: "nested", lineage: "bare-relative", upperId: "relative" },
       { id: "absolute", lineage: "root-bare", upperId: "bare" },
-    ], [["root"], ["bare"], ["relative"]]],
+    ], [
+      ["root", "", "absolute", "", "absolute"],
+      ["bare", "no key", "no key", "relative", "relative nested"],
+      ["relative", "nested", "nested", "nested", "nested"],
+    ]],
     ["A: an unreadable link beside a path as long as the full one", [
       { id: "anchor", lineage: "bare", upperId: "bare" },
       { id: "hidden", lineage: "bare-anchor", ...stranger },
       { id: "stale", lineage: "" },
       { id: "behind", lineage: "bare-anchor-hidden", upperId: "hidden" },
       { id: "relinked", lineage: "bare-anchor", upperId: "stale" },
-    ], [["anchor"], ["stale"]]],
+    ], [
+      ["anchor", "relinked", "relinked behind", "relinked", "relinked behind"],
+      ["stale", "", "", "", ""],
+    ]],
     ["B and C: a stored parent and a link to a missing row", [
       { id: "root", lineage: "" },
       { id: "stale", lineage: "root", upperId: "missing" },
-    ], [["root"]]],
+    ], [["root", "stale", "stale", "stale", "stale"]]],
     ["D: an unreadable root named like a readable parent's path and ID", [
       { id: "root", lineage: "" },
       { id: "parent", lineage: "root", upperId: "root" },
       { id: "root-parent", lineage: "", ...stranger },
       { id: "foreign", lineage: "root-parent", upperId: "root-parent" },
-    ], [["root"], ["parent"]]],
+    ], [
+      ["root", "parent", "parent foreign", "parent", "parent foreign"],
+      ["parent", "foreign", "foreign", "foreign", "foreign"],
+    ]],
     ["paths behind an unreadable ancestor", [
       { id: "root", lineage: "" },
       { id: "hidden", lineage: "root", ...stranger },
       { id: "behind", lineage: "root-hidden", upperId: "hidden" },
-    ], [["root"]]],
+    ], [["root", "", "behind", "", "behind"]]],
     ["array paths beside string paths", [
       { id: "root", lineage: "" },
       { id: "text", lineage: "root" },
       { id: "list", lineage: ["root"], upperId: "root" },
       { id: "deep-list", lineage: ["root", "list"], upperId: "list" },
-    ], [["root"], ["list"]]],
+    ], [
+      ["root", "text", "error 400", "list text", "list text deep-list"],
+      ["list", "no key", "no key", "deep-list", "deep-list"],
+    ]],
   ])("keeps the earlier answer for %s", async (_name, rows, expected) => {
     await start(rows);
     const answers: string[][] = [];
