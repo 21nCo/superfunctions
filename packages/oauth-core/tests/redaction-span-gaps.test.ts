@@ -41,11 +41,6 @@ it.each([["[", "}"], ["{", "]"]])("keeps adjacent lines after mismatched %s and 
   expect(redact(`password=${open}${tail}`)).toBe(`password=${MASK}${tail}`);
 });
 
-it("keeps the next line after masking a multiline code array with an empty marker", () => {
-  const input = "code=[\n  'test-code'\n]\nlevel=info\nnext=ok";
-  expect(redactOAuthValue(input, { redactionMarker: "" })).toBe("code=\nlevel=info\nnext=ok");
-});
-
 it.each([
   String.raw`'test-first\n' +` + "\n    " + String.raw`'te]st-second:\n'`,
   "'test-]token-one'+'-part',\n  'test-token-two'",

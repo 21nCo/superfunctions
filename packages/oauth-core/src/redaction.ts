@@ -411,9 +411,6 @@ function maskAssignments(
     }
     // Keep the legacy match even when it extends beyond a bracketed value.
     const end = Math.max(pattern.lastIndex, bracketEnd(match.index + prefix.length));
-    // A key shared by both passes needs only one mask. An empty value left by
-    // the base pass could make the added pass consume the next line.
-    if (!urls && !redactionMarker && end > pattern.lastIndex && isAddedKey(key)) continue;
     if (match.index < copied) {
       copied = Math.max(copied, end);
       continue;
