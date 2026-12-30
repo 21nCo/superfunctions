@@ -1,4 +1,4 @@
-import { maskCredentialSpans } from "./redaction-spans.js";
+import { bracketValueEnd, maskCredentialSpans } from "./redaction-spans.js";
 
 const REDACTED = "[REDACTED]";
 
@@ -350,15 +350,8 @@ function redactBaseString(
     .replace(
       AUTHORIZATION_CREDENTIAL_LINE,
       (_match, prefix: string) => `${prefix}${redactionMarker}`,
-    )
-    .replace(
-      KEY_VALUE_ASSIGNMENT,
-      (match, prefix: string, key: string) => {
-        if (!isSensitiveUrlKey(key)) return match;
-        return maskAssignment(match, prefix, redactionMarker);
-      },
     );
-  return redacted;
+  return maskAssignments(redacted, redactionMarker);
 }
 
 /**
@@ -374,7 +367,7 @@ function maskAddedCredentials(value: string, redactionMarker: string): string {
     EMBEDDED_URL,
     (candidate) => maskAddedUrlKeys(candidate, redactionMarker, true),
   );
-  return maskAddedAssignments(withUrls, redactionMarker, urlSpans(withUrls)).replace(
+  return maskAssignments(withUrls, redactionMarker, urlSpans(withUrls)).replace(
     ESCAPED_AUTHORIZATION_LINE,
     (_match, lead: string, prefix: string) => `${lead}${prefix}${redactionMarker}`,
   );
@@ -386,35 +379,45 @@ function urlSpans(value: string): Array<[number, number]> {
 }
 
 /**
- * Masks key=value assignments of the added keys. With an empty marker, the
+ * Masks assignments, with URL spans for the added-key pass. With an empty marker, the
  * base pass leaves a base credential's value empty, so the scan resumes right
  * after that key's prefix instead of letting it absorb the next assignment.
  */
-function maskAddedAssignments(
+function maskAssignments(
   value: string,
   redactionMarker: string,
-  urls: Array<[number, number]>,
+  urls?: Array<[number, number]>,
 ): string {
   // Every added key contains one of these words, so other texts need no scan.
-  if (!/code|state/i.test(value)) return value;
-  const encodedMarker = encodeQueryValue(redactionMarker);
+  if (urls && !/code|state/i.test(value)) return value;
+  const encodedMarker = urls ? encodeQueryValue(redactionMarker) : "";
   const pattern = new RegExp(KEY_VALUE_ASSIGNMENT.source, "gi");
+  const bracketEnd = bracketValueEnd(value);
   let output = "";
   let copied = 0;
   let url = 0;
   for (let match = pattern.exec(value); match; match = pattern.exec(value)) {
     const [text, prefix, key] = match;
-    if (!isAddedKey(key)) {
-      if (!redactionMarker && isSensitiveUrlKey(key)) pattern.lastIndex = match.index + prefix.length;
+    if (!(urls ? isAddedKey(key) : isSensitiveUrlKey(key))) {
+      if (urls && !redactionMarker && isSensitiveUrlKey(key)) pattern.lastIndex = match.index + prefix.length;
       continue;
     }
-    while (url < urls.length && urls[url][1] <= match.index) url += 1;
-    const inUrl = url < urls.length && urls[url][0] <= match.index;
-    if (isMaskedValue(text.slice(prefix.length), redactionMarker, encodedMarker, inUrl)) continue;
-    const escapedKey = escapedAuthorizationKeyIn(text.slice(prefix.length));
+    let escapedKey: string | undefined;
+    if (urls) {
+      while (url < urls.length && urls[url][1] <= match.index) url += 1;
+      const inUrl = url < urls.length && urls[url][0] <= match.index;
+      if (isMaskedValue(text.slice(prefix.length), redactionMarker, encodedMarker, inUrl)) continue;
+      escapedKey = escapedAuthorizationKeyIn(text.slice(prefix.length));
+    }
+    // Keep the legacy match even when it extends beyond a bracketed value.
+    const end = Math.max(pattern.lastIndex, bracketEnd(match.index + prefix.length));
+    if (match.index < copied) {
+      copied = Math.max(copied, end);
+      continue;
+    }
     output += value.slice(copied, match.index) + maskAssignment(text, prefix, redactionMarker) +
       (escapedKey === undefined ? "" : ` ${escapedKey}${redactionMarker}`);
-    copied = match.index + text.length;
+    copied = end;
   }
   return output + value.slice(copied);
 }
