@@ -213,6 +213,7 @@
     "searchfn-datafn-provider": "public",
     "searchfn-server": "public",
     "secfn-core": "public",
+    "secfn-keychain": "public",
     "secfn-keys": "public",
     "secfn-runtime": "public",
     "secfn-server": "public",
