@@ -26,8 +26,9 @@ test('Solid component declaration dependencies match the headless adapter pins',
   const styled = JSON.parse(readFileSync('uifn/components-solid/package.json', 'utf8'));
   const adapter = JSON.parse(readFileSync('uifn/solid/package.json', 'utf8'));
   for (const name of ['@uifn/core', '@uifn/dom']) {
-    assert.ok(adapter.dependencies[name], `${name} must be declared by the adapter`);
-    assert.equal(styled.dependencies[name], adapter.dependencies[name], `${name} must use the adapter's exact version`);
+    const pin = adapter.dependencies?.[name];
+    assert.match(pin ?? '', /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/, `${name} must use an exact stable version`);
+    assert.equal(styled.dependencies?.[name], pin, `${name} must use the adapter's exact version`);
   }
 });
 
