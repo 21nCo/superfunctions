@@ -83,6 +83,32 @@ export async function readSharedPackages(owners, releases) {
   }));
 }
 
+/**
+ * What a Python project lets an app import, read from its wheel packages: the names in `__all__`, or the public
+ * modules of a package that has no `__all__` of its own.
+ */
+export async function readPythonExports(path, readSource = read) {
+  const { parseToml } = await import(new URL("../../scripts/verify-owners.mjs", import.meta.url).href);
+  const file = `${path}/pyproject.toml`;
+  const { document } = parseToml(await readSource(file), {
+    fail: (line, reason) => new Error(`${file}:${line}: ${reason}`),
+  });
+  const packages = document.tool?.hatch?.build?.targets?.wheel?.packages;
+  if (!Array.isArray(packages) || !packages.length) throw new Error(`${file} names no wheel packages`);
+  return (await Promise.all(packages.map(async (directory) => {
+    const module = directory.split("/").at(-1);
+    const entry = `${path}/${directory}/__init__.py`;
+    const names = /^__all__\s*=\s*\[([^\]]*)\]/m.exec(await readSource(entry))?.[1].replaceAll(/#.*/g, "");
+    if (names !== undefined) {
+      if (!/^\s*(?:(["'])\w+\1\s*(?:,\s*|$))*$/.test(names)) throw new Error(`Cannot read __all__ in ${entry}`);
+      return Array.from(names.matchAll(/\w+/g), ([name]) => `${module}.${name}`);
+    }
+    const files = await readdir(join(repoRoot, path, directory), { recursive: true });
+    return files.map((name) => /^([a-z]\w*)(?:\.py|[\\/]__init__\.py)$/i.exec(name)?.[1]).filter(Boolean).sort()
+      .map((name) => `${module}.${name}`);
+  }))).flat();
+}
+
 export async function readDocsContent(directory) {
   const files = await readdir(directory, { recursive: true, withFileTypes: true });
   return Object.fromEntries(await Promise.all(files
@@ -232,13 +258,13 @@ function findPackageSource(name, registry, { releases, publicPython, sharedManif
   if (registry === "npm") {
     const release = releases.find((entry) => entry.name === name);
     if (release) return { path: release.path, registered: true };
-  } else if (registry === "pypi" && publicPython.has(pythonKey(name))) {
-    return { registered: true };
   }
 
   const key = packageKey(name, registry);
   const shared = sharedManifests.find((entry) => packageKey(entry.name, entry.registry) === key);
-  if (shared) return { path: shared.path, registered: false };
+  const registered = registry === "pypi" && publicPython.has(pythonKey(name));
+  if (shared) return { path: shared.path, registered };
+  if (registered) return { registered };
   if (registry === "npm") throw new Error(`Unknown workspace package ${name}`);
   throw new Error(`Unknown package ${name} on ${registry}`);
 }
@@ -256,17 +282,19 @@ export async function resolvePackageSource(name, registry, { readManifest, ...so
   return { ...source, manifest };
 }
 
-function packageRenderer({ fetchRegistry, ...sources }) {
+function packageRenderer({ fetchRegistry, readPythonProject, ...sources }) {
   const lookups = new Map();
   return function facts(name, registry) {
     const key = packageKey(name, registry);
     if (!lookups.has(key)) lookups.set(key, (async () => {
-      const { manifest, registered } = await resolvePackageSource(name, registry, sources);
+      const { manifest, path, registered } = await resolvePackageSource(name, registry, sources);
       let exports = [];
       if (manifest) {
         exports = Object.entries(exportEntries(manifest.exports ?? manifest.main))
           .filter(([, target]) => literalTargets(target).length > 0)
           .map(([entry]) => entry === "." ? name : `${name}/${entry.slice(2)}`);
+      } else if (registered && path && readPythonProject) {
+        exports = await readPythonProject(path);
       }
       // Registry metadata is authoritative only for names registered to this repository.
       const release = registered ? await registryRelease(registry, name, fetchRegistry) : { version: null };
@@ -340,11 +368,12 @@ export async function renderDocsContent(content, {
   }));
   const files = rendered.filter(Boolean);
   const result = Object.fromEntries(files);
-  const packageMap = result["packages/index.md"];
-  if (packageMap?.includes("<!-- package-map -->")) {
-    const packagePages = new Map(files.filter(([, , page]) => page).map(([, , { key, link }]) => [key, link]));
-    const table = await renderPackageMap(sharedPackages, packagePages, publishedFacts);
-    result["packages/index.md"] = packageMap.replace("<!-- package-map -->", () => table);
+  const packagePages = new Map(files.filter(([, , page]) => page).map(([, , { key, link }]) => [key, link]));
+  const pythonPackages = sharedPackages.filter(({ registry }) => registry === "pypi");
+  for (const [path, listed] of [["packages/index.md", sharedPackages], ["packages/python/index.md", pythonPackages]]) {
+    if (!result[path]?.includes("<!-- package-map -->")) continue;
+    const table = await renderPackageMap(listed, packagePages, publishedFacts);
+    result[path] = result[path].replace("<!-- package-map -->", () => table);
   }
   return result;
 }
@@ -368,5 +397,9 @@ export async function buildDocsContent(directory, watchFile = () => {}) {
       watchFile(join(repoRoot, manifest));
       return readNpmManifest(path);
     },
+    readPythonProject: (path) => readPythonExports(path, (file) => {
+      watchFile(join(repoRoot, file));
+      return read(file);
+    }),
   });
 }
