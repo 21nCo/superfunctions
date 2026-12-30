@@ -1,7 +1,8 @@
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import { bugReportSchema, type BugReport } from "../src/core/bug-report";
 import { WatchFnConfigSchema, type WatchFnConfig } from "../src/core/types";
-import { watchFn } from "../src/core/watch-fn";
+import { WatchFn, watchFn } from "../src/core/watch-fn";
+import { HttpHandlers } from "../src/http/handlers";
 import { LIMITS } from "../src/validation";
 import { bug, runCleanups, setupWithoutDelivery } from "./bug-report-helpers";
 
@@ -122,6 +123,25 @@ it("never reads an unknown catch field of the legacy configuration or its auth",
   expect(WatchFnConfigSchema.parse(withCatchGetter({ name: "example", auth: withCatchGetter(auth) })))
     .toEqual({ name: "example", auth });
   expect(WatchFnConfigSchema.parse(withCatchGetter({ name: "example", then: "not callable" }))).toEqual({ name: "example" });
+});
+
+it.each([
+  ["accepts", "200 letters", "a".repeat(200), 200],
+  ["accepts", "200 units that end in an emoji", `${"a".repeat(198)}\u{1F600}`, 200],
+  ["refuses", "201 letters", "a".repeat(201), 400],
+  ["refuses", "201 units in 200 characters", `${"a".repeat(199)}\u{1F600}`, 400],
+  ["refuses", "no characters", "", 400],
+] as const)("%s a legacy event name of %s", async (_verb, _label, name, status) => {
+  const apiKey = "example-api-key";
+  const watch = new WatchFn({ name: "example", auth: { apiKey } });
+  watch.start();
+  const response = await new HttpHandlers(watch).ingest(new Request("http://watch.test/ingest", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ name }),
+  }));
+  expect(response.status).toBe(status);
+  expect(await watch.query({})).toHaveLength(status === 200 ? 1 : 0);
 });
 
 it("keeps the 0.0.5 types assignable in both directions", () => {
