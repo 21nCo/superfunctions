@@ -16,6 +16,8 @@ export interface SqlAtomicKVStoreOptions {
 export interface SqlAtomicKVStore extends AtomicKVStoreAdapter {
   compareAndSet: NonNullable<AtomicKVStoreAdapter['compareAndSet']>;
   incrIfAtMost: NonNullable<AtomicKVStoreAdapter['incrIfAtMost']>;
+  /** Delete up to `limit` expired rows with a literal, case-sensitive key prefix. */
+  sweepExpired(options: { prefix: string; limit: number }): Promise<number>;
 }
 
 export class SqlAtomicKVIncrementError extends AdapterError {
@@ -42,10 +44,29 @@ export const SQL_ATOMIC_KV_DDL: Readonly<Record<SqlDialect, string>> = {
 )`,
 };
 
+/** Optional additive migration for efficient expiry sweeps in either dialect. */
+export const SQL_ATOMIC_KV_SWEEP_INDEX_DDL = `CREATE INDEX IF NOT EXISTS sf_kv_sweep_idx
+  ON sf_kv (key, expires_at) WHERE expires_at IS NOT NULL`;
+
 const clockSql: Record<SqlDialect, string> = {
   postgres: 'CAST(FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) AS BIGINT)',
   sqlite: "CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)",
 };
+
+const MAX_SWEEP_LIMIT = 1000;
+
+// C and BINARY sort UTF-8 in code point order. Increment the last scalar
+// that can grow, dropping any trailing maximum scalars, to bound the prefix.
+function prefixEnd(prefix: string): string | undefined {
+  const characters = [...prefix];
+  while (characters.length > 0) {
+    const codePoint = characters.pop()!.codePointAt(0)!;
+    if (codePoint < 0x10ffff) {
+      return characters.join('') + String.fromCodePoint(codePoint === 0xd7ff ? 0xe000 : codePoint + 1);
+    }
+  }
+  return undefined;
+}
 
 function ttlMilliseconds(ttlSeconds: number | undefined): number | null {
   if (ttlSeconds === undefined || ttlSeconds <= 0) return null;
@@ -65,7 +86,7 @@ const validCounter: Record<SqlDialect, string> = {
     AND (${counterDigits}) NOT GLOB '*[^0-9]*'`,
 };
 
-/** Postgres and SQLite/D1 atomic KV store with one statement per operation. */
+/** Postgres and SQLite/D1 KV store with atomic writes. */
 export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptions): SqlAtomicKVStore {
   function param(index: number): string {
     return dialect === 'postgres' ? `$${index}` : `?${index}`;
@@ -74,7 +95,13 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
   const now = clockSql[dialect];
   const ttl = `${now} + CAST(${param(3)} AS BIGINT)`;
   const alive = `(sf_kv.expires_at IS NULL OR sf_kv.expires_at > ${now})`;
+  const expired = `expires_at <= ${now}`;
   const insert = `INSERT INTO sf_kv (key, value, expires_at) VALUES (${param(1)}, ${param(2)}, ${ttl})`;
+  const encodingSql = dialect === 'postgres'
+    ? "SELECT current_setting('server_encoding') AS value"
+    : "SELECT hex(CAST('a' AS BLOB)) AS value";
+  const utf8Encoding = dialect === 'postgres' ? 'UTF8' : '61';
+  let usesUtf8: boolean | undefined;
 
   // RETURNING on Postgres 16 and SQLite sees the written row. Remember the
   // predicate in that row so a conflict can return both its result and the
@@ -139,6 +166,54 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
     },
     async delete(key) {
       await query(`DELETE FROM sf_kv WHERE key = ${param(1)}`, [key]);
+    },
+    async sweepExpired(options) {
+      const { prefix, limit } = options ?? {};
+      if (typeof prefix !== 'string' || prefix.length === 0) {
+        throw new TypeError('Sweep prefix must be a non-empty string');
+      }
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SWEEP_LIMIT) {
+        throw new RangeError(`Sweep limit must be an integer from 1 to ${MAX_SWEEP_LIMIT}`);
+      }
+      // Drivers may replace lone surrogates, and PostgreSQL text cannot store NUL.
+      if (/[\uD800-\uDFFF]/u.test(prefix) || (dialect === 'postgres' && prefix.includes('\0'))) return 0;
+
+      // The Unicode range assumes UTF-8 byte order. Other encodings use their
+      // engine's literal prefix function without binding a synthetic upper key.
+      // PostgreSQL compares UTF-8 bytes as hex there, because it rejects a bound
+      // prefix that its encoding cannot represent. SQL_ASCII bytes stay as stored.
+      usesUtf8 ??= (await query(encodingSql, []))[0]?.value === utf8Encoding;
+      const end = usesUtf8 ? prefixEnd(prefix) : undefined;
+      const keyMatches = usesUtf8
+        ? `key >= ${param(1)}${end === undefined ? '' : ` AND key < ${param(3)}`}`
+        : dialect === 'postgres'
+          ? `starts_with(encode(convert_to(key, CASE current_setting('server_encoding')
+              WHEN 'SQL_ASCII' THEN 'SQL_ASCII'::name ELSE 'UTF8'::name END), 'hex'), ${param(1)})`
+          : `instr(key, ${param(1)}) = 1`;
+      const boundPrefix = usesUtf8 || dialect === 'sqlite' ? prefix
+        : Array.from(new TextEncoder().encode(prefix), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      // Only the candidate read uses the prefix. With an array PostgreSQL can
+      // look up each candidate key instead of joining against the whole prefix.
+      // It may still scan a table of a few pages, where a scan costs less.
+      const keyIn = (batch: string) => dialect === 'postgres'
+        ? `key = ANY(ARRAY(SELECT key FROM ${batch}))` : `key IN (SELECT key FROM ${batch})`;
+      // Lock the candidates in key order so overlapping sweeps acquire their
+      // locks in the same order. SQLite serializes the writes itself.
+      const lockKeys = dialect === 'postgres' ? `, locked AS MATERIALIZED (
+          SELECT key FROM sf_kv WHERE ${expired} AND ${keyIn('candidates')}
+          ORDER BY key FOR UPDATE
+        )` : '';
+      const batch = dialect === 'postgres' ? 'locked' : 'candidates';
+      // Order candidates by both index columns so PostgreSQL can plan an
+      // index-only read. The delete rechecks expiry after a concurrent writer.
+      const rows = await query(`WITH candidates AS MATERIALIZED (
+          SELECT key FROM sf_kv
+          WHERE ${keyMatches} AND ${expired}
+          ORDER BY key, expires_at LIMIT ${param(2)}
+        )${lockKeys}
+        DELETE FROM sf_kv WHERE ${expired} AND ${keyIn(batch)}
+        RETURNING '1' AS value`, end === undefined ? [boundPrefix, limit] : [boundPrefix, limit, end]);
+      return rows.length;
     },
     async setIfAbsent({ key, value, ttlSeconds }) {
       const [row] = await query(insertIfAbsent, [key, value, ttlMilliseconds(ttlSeconds)]);
