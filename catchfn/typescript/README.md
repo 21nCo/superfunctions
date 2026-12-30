@@ -488,7 +488,7 @@ or with the last status after `maxAttempts` reads (10, one every `intervalMs` of
 1000). It rejects on a failed read, after `timeoutMs` (15000), when `signal`
 aborts and on `stop()`. The status address is derived from an endpoint that ends in
 `/ingest`. Set `watch.issueStatusEndpoint` for other paths. Relative endpoints use
-the document base URL when the reporter starts. `issueStatus.read` reads the
+the current document base URL. `issueStatus.read` reads the
 status through your own backend.
 
 ## Packages

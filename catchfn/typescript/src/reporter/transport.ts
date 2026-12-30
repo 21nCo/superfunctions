@@ -42,19 +42,9 @@ function blockUrl(url: string): RegExp {
   return new RegExp(`^${captured.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 }
 
-function resolveEndpoint(endpoint: string): string {
-  const documentBase = typeof document === "undefined" ? undefined : document.baseURI;
-  const locationUrl = typeof location === "undefined" ? undefined : location.href;
+function statusUrl({ endpoint, issueStatusEndpoint }: WatchEndpointConfig, base: string | undefined): string | undefined {
   try {
-    return new URL(endpoint, documentBase ?? locationUrl).href;
-  } catch {
-    return endpoint;
-  }
-}
-
-function statusUrl({ endpoint, issueStatusEndpoint }: Pick<WatchEndpointConfig, "endpoint" | "issueStatusEndpoint">): string | undefined {
-  try {
-    const url = new URL(issueStatusEndpoint ?? endpoint, typeof location === "undefined" ? undefined : location.href);
+    const url = new URL(issueStatusEndpoint ?? endpoint, base);
     if (issueStatusEndpoint) return url.href;
     // Match BrowserClient's status route relative to the current page.
     if (url.pathname.endsWith("/ingest") && !url.search && !url.hash) {
@@ -68,17 +58,14 @@ function statusUrl({ endpoint, issueStatusEndpoint }: Pick<WatchEndpointConfig, 
 }
 
 export function endpointTransport(config: WatchEndpointConfig, appName: string): Transport {
-  const endpoint = resolveEndpoint(config.endpoint);
-  const issueStatusEndpoint = config.issueStatusEndpoint === undefined ? undefined : resolveEndpoint(config.issueStatusEndpoint);
-  const blockUrls = [blockUrl(endpoint)];
-  const client = new BrowserClient({
+  const blockUrls = [blockUrl(config.endpoint)];
+  const browserConfig = {
     ...config,
-    endpoint,
-    issueStatusEndpoint,
     projectId: config.projectId ?? appName,
     autoTrack: false,
     sampleRate: 1,
-  });
+  };
+  const client = new BrowserClient(browserConfig);
   const send = async (event: WatchBugReportEvent): Promise<Receipt> => {
     const before = client.pendingCount;
     const delivery = client.capture({ ...event });
@@ -115,12 +102,19 @@ export function endpointTransport(config: WatchEndpointConfig, appName: string):
     flush: () => client.flush(),
     blockUrls,
     async readBugIssueStatus(reference, options) {
-      const url = statusUrl({ endpoint, issueStatusEndpoint });
+      const locationUrl = typeof location === "undefined" ? undefined : location.href;
+      const base = (typeof document === "undefined" ? undefined : document.baseURI) ?? locationUrl;
+      const url = statusUrl(browserConfig, base);
       if (!url) return client.readBugIssueStatus(reference, options);
+      // BrowserClient resolves relative status URLs against location. Use an
+      // explicit address when the document resolves them differently.
+      const reader = base === locationUrl || statusUrl(browserConfig, locationUrl) === url
+        ? client
+        : new BrowserClient({ ...browserConfig, issueStatusEndpoint: url });
       const block = blockUrl(url);
       blockUrls.push(block);
       try {
-        return await client.readBugIssueStatus(reference, options);
+        return await reader.readBugIssueStatus(reference, options);
       } finally {
         blockUrls.splice(blockUrls.indexOf(block), 1);
       }
