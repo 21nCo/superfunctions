@@ -43,7 +43,7 @@
     ]
   },
   "dependencies": {
-    "@superfunctions/storage": "0.2.1",
+    "@superfunctions/storage": "0.3.0",
     "@superfunctions/files": "0.1.1",
     "@superfunctions/db": "0.6.1",
     "@superfunctions/http": "0.2.0",
