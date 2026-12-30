@@ -44,12 +44,15 @@ Use the package root for the full catalog or a primitive subpath for the narrowe
 | --- | --- |
 | `Select` | `items`, bindable `value` and `open`, `label` or `aria-label`, `placeholder`, `name` and `form`, `item` snippet |
 | `Combobox` | `items`, bindable `value`, `inputValue` and `open`, `filter`, `emptyText`, `name` and `form`, `item` snippet |
-| `Menu` | `items` (with `icon` and `shortcut`), `trigger`, `onSelect(value, item)`, bindable `open`, `item` snippet |
-| `Dialog` | `title`, `description`, bindable `open`, `trigger` and `triggerLabel`, `closeLabel`, `footer` snippet, body as children |
+| `Menu` | `items` (with `icon`, `shortcut`, `href` and `tone`), `trigger` or `triggerControl` snippet, `placement`, `container`, `onSelect(value, item)`, bindable `open`, `item` snippet |
+| `Dialog` | `title`, `description`, bindable `open`, `trigger` and `triggerLabel` or `triggerControl` snippet, `container`, `closeLabel`, `footer` snippet, body as children |
 | `Tabs` | `tabs` (with `content` snippets), bindable `value`, `aria-label`, `tab` and `panel` snippets |
-| `Tooltip` | `content`, trigger as children or `trigger` snippet, bindable `open`, `aria-label`, `aria-describedby`, `arrow` |
+| `Tooltip` | `content`, trigger as children or `trigger` snippet, bindable `open`, `aria-label`, `aria-describedby`, `arrow`, `container` |
+| `TooltipLayer` | `openDelay`, `skipDelay`, `side`, `container` |
 | `Checkbox` | `label` or children, bindable `checked`, `name`, `value` and `form`, `required`, `disabled` |
 | `RadioGroup` | `items`, bindable `value`, `label` or `aria-label`, `name` and `form`, `required`, `disabled`, `item` snippet |
+| `Switch` | `label` or children, bindable `checked`, `name`, `value` and `form`, `required`, `readOnly`, `disabled` |
+| `SegmentGroup` | `items`, bindable `value`, `nullable`, `label` and `hideLabel` or `aria-label`, `iconOnly`, `name` and `form`, `required`, `readOnly`, `disabled`, `item` snippet |
 | `FileUpload` | `label` or children, bindable `files`, `accept`, `multiple`, `maxFiles`, `maxSize`, `onReject`, `name` and `form`, `required`, `disabled` |
 
 Items take `value`, `label`, `disabled`, `group` and an optional `icon` snippet. Items that share a `group` render together, in the order the group first appears; Select and Menu label each group, and Combobox, which has no group part, keeps the order without headings.
@@ -63,6 +66,21 @@ Without app-set text, a Combobox input shows the chosen item's label, including 
 ```
 
 `FileUpload` is the button only. Show the chosen files from `files`; each one's `native` is the browser's `File`.
+
+A menu item with `href` is a real link, and `tone: 'danger'` marks an item that destroys something. `placement` is `bottom-start` (the default), `bottom-end`, `top-start` or `top-end`. To open a Menu or Dialog with your own button or link, spread the props of the `triggerControl` snippet on it:
+
+```svelte
+<Menu items={[{ value: 'docs', label: 'Guide', href: '/guide' }, { value: 'delete', label: 'Delete', tone: 'danger' }]} placement="bottom-end">
+  {#snippet triggerControl(props)}<Button.Root variant="outline" {...props}>Actions</Button.Root>{/snippet}
+</Menu>
+```
+
+`TooltipLayer` gives one shared tooltip to a whole page. Mount it once and put the text on any element outside a shadow root. `data-uifn-tip-keys` adds a shortcut and `data-uifn-tip-side` changes the side:
+
+```svelte
+<TooltipLayer />
+<button type="button" data-uifn-tip="Save this page" data-uifn-tip-keys="⌘S">Save</button>
+```
 
 Tooltip children become the content of a button that Tooltip makes. To put a tooltip around your own link or button, use the `trigger` snippet and spread its props on the control. It works on elements and on components that pass attributes and events through, such as `Button.Root`:
 

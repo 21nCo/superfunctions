@@ -111,6 +111,8 @@ interface DatafnSignalOptions {
     idleTtlMs?: number;
     /** Keep this signal cached indefinitely even with zero subscribers. */
     keepAlive?: boolean;
+    /** Serve a returning reader from cache for this long (ms) after a read. Default: 0. */
+    staleTimeMs?: number;
   };
 }
 ```
@@ -137,6 +139,12 @@ const pinned = client.table("todos").signal({ limit: 10 }, { cache: { keepAlive:
 // Custom idle TTL
 const shortLived = client.table("todos").signal({ limit: 10 }, { cache: { idleTtlMs: 1000 } });
 ```
+
+Set `cache.staleTimeMs` to let a returning reader reuse the last successful result within that time, or set a client default with `signals.staleTimeMs`. Keep `idleTtlMs` at least as long as `staleTimeMs`, since a signal without subscribers is dropped after `idleTtlMs`. A batch signal looked up again after that can still reuse source results that are within the stale time. A write through this client to any resource, or creating or revoking a public link, causes a re-read on return. A KV write with a delay (`debounceMs`) counts when it is sent, not from the call. A returning reader may use the cached result until the stale time expires, even if sync has already stored changes from another device. A query that groups by the user's timezone re-reads on every return when the client has a `temporal.timezoneResolver`, since its answers can change without notice.
+
+An account change or a timezone change that affects the query ends the freshness window.
+
+Relation signals accept the same option. With zero or no stale time, a relation signal re-reads on every return, as a table signal does.
 
 `cache` options also apply when re-fetching an existing cached signal. KV signals accept the same `cache` option (see [KV](/docs/documentation/client/kv)).
 
