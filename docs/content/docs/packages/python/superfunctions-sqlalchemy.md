@@ -10,13 +10,11 @@ Use this package when your app already has a SQLAlchemy engine and you want to c
 
 ## Install
 
-**The release on PyPI does not work yet.** It installs an unrelated project named `superfunctions` instead of the core package, and importing it fails. Until a fixed release is on PyPI, install the package from its public source. This needs Git:
-
 ```sh
-pip install "superfunctions-sqlalchemy @ git+https://github.com/21nCo/superfunctions#subdirectory=packages/python-sqlalchemy"
+pip install superfunctions-sqlalchemy
 ```
 
-If you installed the PyPI release before, use a new virtual environment. This also installs SQLAlchemy and [`superfunctions-core`](/docs/packages/python/superfunctions-core). Install the driver for your database as well. SQLite needs none.
+This also installs SQLAlchemy and [`superfunctions-core`](/docs/packages/python/superfunctions-core). Install the driver for your database as well. SQLite needs none.
 
 ## Create and find a record
 
