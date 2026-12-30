@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, satisfiesNpmRange, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
+import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
 import { versionCore, type VersionLagCandidate } from './lag.js';
 import { satisfies, type LintProject } from './pack.js';
@@ -210,10 +210,11 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   async function resolveDependency(cwd: string, name: string, source: ProjectDependency['source'],
     required: boolean, checkRange: boolean) {
     const installed = await lookup(cwd, name);
-    const incompatible = checkRange && 'range' in source && satisfiesNpmRange(installed?.manifest.version, source.range) === false;
-    if (required && (!installed || incompatible)) {
-      missingPackages.add(name);
-    }
+    if (!required) return installed;
+    const rawVersion = installed?.manifest.version;
+    const version = versionCore(rawVersion) && exactVersion(rawVersion);
+    const match = checkRange && 'range' in source ? matchesRange(version || '0.0.0', source.range, true) : undefined;
+    if (!installed || (match !== undefined && (!version || !match))) missingPackages.add(name);
     return installed;
   }
 

@@ -28,7 +28,6 @@ console.log("Loaded configuration from", configPath);
 `findConfig` also reports nested configs separately. Loading a JavaScript or TypeScript config can execute that file, so use a checkout you trust. Install the optional `jiti` peer when loading `.ts` or `.mts` configs.
 
 `readDependencies` and `loadProject` mark a peer declaration with `optionalPeer: true` when its manifest sets `peerDependenciesMeta[name].optional`.
-`satisfiesNpmRange(version, range)` tests an installed version against an npm range and returns `undefined` for a spec without a comparable range.
 
 ## Main exports
 

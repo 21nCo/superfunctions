@@ -26,7 +26,7 @@ export { parseInitCalls, type InitCallsResult } from './source/parse-init-calls.
 export { DEFAULT_EXCLUDE, DEFAULT_PATTERNS, walkFiles, type WalkFilesOptions } from './files/walk.js';
 export { readWorkspaces, resolveCatalogSpec, type Catalogs, type Workspaces } from './workspaces.js';
 export {
-  classifySpec, readDependencies, readLocalWorktreeLock, satisfiesNpmRange,
+  classifySpec, readDependencies, readLocalWorktreeLock,
   type Dependency, type DependencySection, type DependencySpec, type LocalWorktreeLock,
 } from './deps.js';
 export { createRegistryClient, type RegistryOptions, type RegistryResult, type VersionManifest } from './registry.js';
