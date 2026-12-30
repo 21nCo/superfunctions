@@ -438,6 +438,10 @@ body {
 .rails-table-scroll td small {
   color: var(--muted);
 }
+/* Tailwind's reset removes the markers of every list; prose lists get the browser's own back. */
+.docsfn-content :is(ul, ol):not([class]) {
+  list-style: revert;
+}
 /* Wide overview tables scroll inside the column instead of widening the page on phones. */
 .rails-home-body {
   min-width: 0;
