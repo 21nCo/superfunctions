@@ -24,7 +24,7 @@ describe.skipIf(RUNFN_INSTABOX_LIVE !== "1")("Instabox on a real account", () =>
     if (!RUNFN_INSTABOX_KEY_FILE) throw new Error("Set RUNFN_INSTABOX_KEY_FILE to the path of the key file.");
     const apiKey = (await readFile(RUNFN_INSTABOX_KEY_FILE, "utf8")).trim();
     const real = instabox({ apiKey, maxLifeMs: HOUR_MS, ...(RUNFN_INSTABOX_DEFAULT_SIZE !== "1" && { size: smallest }) });
-    live = guardLiveInstabox(real, randomUUID(), RUNFN_INSTABOX_TEMPLATE);
+    live = guardLiveInstabox(real, randomUUID(), { apiKey }, RUNFN_INSTABOX_TEMPLATE);
   });
 
   afterAll(async () => { await live?.cleanup(); }, 90_000);

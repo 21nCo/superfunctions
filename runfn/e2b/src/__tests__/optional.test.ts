@@ -83,14 +83,15 @@ describe("snapshots", () => {
 });
 
 describe("pause and resume", () => {
-  it("returns a confirmed pause when its optional retention extension is refused", async () => {
+  it("reports the refusal when a paused machine keeps only the minimum retention", async () => {
     const { adapter, boxes, count, state } = setup();
     const { id, expiresAt } = await adapter.create(request);
     state.intercept = ({ method }, next) => {
       if (method === "setPausedRetention" && count(method) === 2) throw new E2BResponseError(429);
       return next();
     };
-    await expect(adapter.pause!(id, expiresAt)).resolves.toMatchObject({ id, state: "paused", expiresAt });
+    await expect(adapter.pause!(id, expiresAt)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+    expect(boxes.get(id)?.state).toBe("paused");
     expect(boxes.get(id)?.pausedExpiresAt).toBe(Date.now() + HOUR);
   });
   it("reads a paused machine until the provider's paused expiry", async () => {

@@ -61,6 +61,7 @@ interface Creation {
   next: Promise<AdapterMachine>;
   request?: SandboxOpts;
   refusal?: RunFnError;
+  acknowledged?: Awaited<ReturnType<E2BSandbox["create"]>>;
 }
 
 export interface E2BAdapter extends RunFnAdapter {
@@ -210,7 +211,8 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     return found;
   }
 
-  async function recover({ operation, fingerprint }: Creation): Promise<AdapterMachine | null> {
+  async function recover(creation: Creation): Promise<AdapterMachine | null> {
+    const { operation, fingerprint, acknowledged } = creation;
     const found = (await findOperation(operation, fingerprint))?.id;
     if (found === undefined) return null;
     const details = await lookup(found);
@@ -227,6 +229,10 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     }
     const machine = fromDetails(details);
     if (!machine) throw new RunFnError("NOT_FOUND");
+    if (details.state === "running" && acknowledged?.sandboxId === found && acknowledged.guest) {
+      handles.set(found, acknowledged.guest);
+    }
+    creation.acknowledged = undefined;
     if (details.state === "running" && !details.guest && !handles.has(found)) throw unknown();
     return machine;
   }
@@ -255,6 +261,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     }
     try {
       const id = safeText(allocation.sandboxId, "PROVIDER_UNAVAILABLE");
+      creation.acknowledged = allocation;
       const details = await lookup(id);
       if (!details || details.metadata[META.operation] !== operation ||
           details.metadata[META.request] !== fingerprint) throw unknown();
@@ -265,6 +272,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       }
       if (!allocation.guest) throw unknown();
       handles.set(id, allocation.guest);
+      creation.acknowledged = undefined;
       return machine!;
     } catch {
       // The allocation was acknowledged. The next create may only read back
@@ -390,11 +398,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       // until shortly before its deadline instead of only for the minimum.
       const retention = wholeSeconds(cutoff - Date.now() - PAUSED_CLEANUP_ALLOWANCE - TRANSITION_TIMEOUT);
       if (retention > MIN_PAUSED_RETENTION) {
-        try {
-          await sdk.setPausedRetention(id, retention, { requestTimeoutMs: TRANSITION_TIMEOUT });
-        } catch (error) {
-          if (!wasRefused(error)) throw unknown();
-        }
+        await commit(() => sdk.setPausedRetention(id, retention, { requestTimeoutMs: TRANSITION_TIMEOUT }));
         paused = await observe(id, "paused");
       }
       if (paused.details.pausedExpiresAt! > cutoff - PAUSED_CLEANUP_ALLOWANCE) await stopUnsafe(id);
@@ -518,7 +522,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       // A delayed allocation can appear after an empty list.
       if (!found) throw unknown();
       const { id, fingerprint } = found;
-      const details = await lookup(id);
+      const details = await lookup(id).catch(() => { throw unknown(); });
       if (!details || details.metadata[META.operation] !== operation ||
           details.metadata[META.request] !== fingerprint) throw unknown();
       await adapter.stop(id);

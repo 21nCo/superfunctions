@@ -9,6 +9,8 @@ const MAX_EVENT_CHARS = 8 * 1024 * 1024;
 const EXIT_GRACE_MS = 2_000;
 const encoder = new TextEncoder();
 
+type Terminal = { exitCode: number; timedOut: boolean };
+
 function output(api: Api, emit: AdapterExecOptions["onStdout"]) {
   const pattern = new RegExp(api.forms.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
   let pending = "";
@@ -33,7 +35,7 @@ function output(api: Api, emit: AdapterExecOptions["onStdout"]) {
   };
 }
 
-export async function execute(api: Api, machine: string, input: AdapterExecOptions): Promise<{ exitCode: number }> {
+export async function execute(api: Api, machine: string, input: AdapterExecOptions): Promise<Terminal> {
   const { timeoutMs, signal, command, cwd, env } = input;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RunFnError("INVALID_INPUT");
   if (timeoutMs > MAX_EXEC_MS) throw new RunFnError("UNSUPPORTED");
@@ -91,7 +93,7 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
     }
   }
 
-  function readLine(line: string): number | undefined {
+  function readLine(line: string): Terminal | undefined {
     if (line) {
       const delimiter = line.indexOf(":");
       const field = delimiter < 0 ? line : line.slice(0, delimiter);
@@ -120,12 +122,12 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
         throw unknownResult();
       }
       // The API uses the same event when it never started the command.
-      if (signal.aborted) return exitCode;
+      if (signal.aborted) return { exitCode, timedOut };
       if (timedOut) throw unknownResult();
       announceStart();
       if (!signal.aborted) stdout("", true);
       if (!signal.aborted) stderr("", true);
-      return exitCode;
+      return { exitCode, timedOut };
     }
   }
 
@@ -146,8 +148,8 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
           eventChars += end - start;
           if (eventChars > MAX_EVENT_CHARS) throw unknownResult();
         }
-        const exitCode = readLine(buffer.slice(start, ending.index));
-        if (exitCode !== undefined) return { exitCode };
+        const terminal = readLine(buffer.slice(start, ending.index));
+        if (terminal) return terminal;
         start = end;
       }
       buffer = buffer.slice(start);

@@ -163,3 +163,22 @@ export type Api = ReturnType<typeof connect>;
 export function absent(error: unknown): boolean {
   return error instanceof RunFnError && error.code === "NOT_FOUND" && error.providerCode === "not_found";
 }
+
+export const MACHINE_ID = /^m_[a-z2-7]{26}$/;
+
+export function machinePath(api: Api, id: string): string {
+  if (typeof id !== "string" || !MACHINE_ID.test(id) || api.containsKey(id)) throw new RunFnError("INVALID_INPUT");
+  return "/v1/machines/" + id;
+}
+
+/** Read details without imposing a machine state or requiring a lease. */
+export async function getMachine(api: Api, id: string, signal: AbortSignal): Promise<Record<string, unknown> | null> {
+  try {
+    const machine = record(await readJson(await api.request(machinePath(api, id), { signal })));
+    if (machine.id !== id) throw new RunFnError("PROVIDER_UNAVAILABLE");
+    return machine;
+  } catch (error) {
+    if (absent(error)) return null;
+    throw error;
+  }
+}

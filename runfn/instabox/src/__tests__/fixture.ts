@@ -196,8 +196,9 @@ export function setup(
     calls.push(call);
     return intercept ? intercept(call, () => respond(call)) : respond(call);
   });
-  const adapter = instabox({ apiKey, apiOrigin, fetch, ...options });
+  const connection = { apiKey, apiOrigin, fetch, ...options };
+  const adapter = instabox(connection);
   const client = runfn({ providers: [adapter] });
   const create = () => client.machines.create({ provider: adapter.name, maxLifeMs: lifeMs });
-  return { adapter, client, create, calls, fetch, stages, files };
+  return { adapter, client, create, calls, fetch, stages, files, connection };
 }

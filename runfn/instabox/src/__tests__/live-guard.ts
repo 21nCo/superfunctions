@@ -1,8 +1,10 @@
 import { RunFnError, type RunFnAdapter } from "@runfn/core";
+import { connect, getMachine, record } from "../http.js";
 
 export const MAX_LIFE_MS = 240_000;
 
-export function guardLiveInstabox(real: RunFnAdapter, run: string, template?: string) {
+export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: Parameters<typeof connect>[0], template?: string) {
+  const api = connect(connection);
   const label = { runfnLive: run };
   const attempts = new Set<string>();
   let activeKey: string | undefined;
@@ -23,10 +25,14 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, template?: st
   }
 
   async function stop(id: string) {
-    const current = await real.get(id);
-    if (current?.id === id && current.metadata?.runfnLive === run) {
-      await real.stop(id);
-      if (await real.get(id)) throw new RunFnError("STOP_FAILED");
+    const details = () => getMachine(api, id, AbortSignal.timeout(10_000));
+    const current = await details();
+    if (current && record(current.metadata).runfnLive === run) {
+      if (current.state !== "deleted") {
+        await real.stop(id);
+        const remaining = await details();
+        if (remaining && remaining.state !== "deleted") throw new RunFnError("STOP_FAILED");
+      }
       activeId = undefined;
       activeKey = undefined;
       uncertain = undefined;

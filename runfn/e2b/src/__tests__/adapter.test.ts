@@ -12,7 +12,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { e2b } from "../index.js";
 import { E2BResponseError, mapError } from "../sdk.js";
-import { apiKey, bytes, HOUR, MINUTE, setup, type RunOptions } from "./fixture.js";
+import { apiKey, bytes, HOUR, MINUTE, setup, trafficToken, type RunOptions } from "./fixture.js";
 
 const request = { idempotencyKey: "Test_Create.1", maxLifeMs: HOUR, leaseMs: 5 * MINUTE };
 const lostAnswer = () => new TypeError("test connection lost");
@@ -60,6 +60,36 @@ describe("create", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(1_800_000_000_000);
+  });
+
+  it("recovers the acknowledged guest when the first read fails and later reads omit the guest", async () => {
+    const { adapter, count, state } = setup();
+    let reads = 0;
+    state.intercept = async ({ method }, next) => {
+      if (method !== "getInfo") return next();
+      if (++reads === 1) throw lostAnswer();
+      return { ...await next() as object, guest: undefined };
+    };
+    await expect(adapter.create(request)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    const { id } = await adapter.create(request);
+    await expect(adapter.portUrl!(id, 3000, {})).resolves.toMatchObject({
+      headers: { "e2b-traffic-access-token": trafficToken },
+    });
+    expect(count("create")).toBe(1);
+  });
+
+  it.each(["failed lookup", "different ID"])("keeps operation cleanup unresolved after a %s", async fault => {
+    const { adapter, count, state } = setup();
+    await adapter.create(request);
+    state.intercept = async ({ method }, next) => {
+      if (method !== "getInfo") return next();
+      if (fault === "failed lookup") throw lostAnswer();
+      return { ...await next() as object, sandboxId: "test-other-id" };
+    };
+    await expect(adapter.stopByOperation(request.idempotencyKey)).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", mayHaveRun: true,
+    });
+    expect(count("kill")).toBe(0);
   });
 
   it.each(["operation", "request"])("does not stop an acknowledged ID with another %s label", async label => {

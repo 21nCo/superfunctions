@@ -723,6 +723,30 @@ describe("Instabox files", () => {
     },
   );
 
+  it("reports an unknown upload when publication times out after the file is replaced", async () => {
+    const cancelled = new AbortController();
+    const { create, files, stages } = setup(async (call, next) => {
+      if (call.url.pathname !== execPath || !JSON.parse(String(call.init.body)).argv[3]?.includes("mv -fT")) return next();
+      await (await next()).body?.cancel();
+      cancelled.abort();
+      return sse(frame("exit", { timedOut: true, exitCode: 124 }));
+    });
+    const machine = await create();
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    let stageCommands = 0;
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms =>
+      ms === 10_000 && ++stageCommands === 2 ? cancelled.signal : nativeTimeout(ms));
+    try {
+      await expect(machine.files.write("target", Uint8Array.of(1))).rejects.toMatchObject({
+        code: "RESULT_UNKNOWN", mayHaveRun: true,
+      });
+      expect([...files.keys()]).toEqual([home + "/target"]);
+      expect(stages.size).toBe(0);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it.runIf(process.platform === "linux")("publishes with the guest command and refuses links and directories", async () => {
     const root = await mkdtemp(join(tmpdir(), "runfn-instabox-files-"));
     try {
