@@ -28,7 +28,7 @@ Install the scoped core package (no unscoped `watchfn` package is published yet)
 npm install @watchfn/core
 ```
 
-The examples on this page need `@watchfn/core` 0.0.5 or newer. Version 0.0.4 is an older API without `createWatch`, `@watchfn/core/sqlite` or `@watchfn/core/http`.
+The examples on this page need `@watchfn/core` 0.0.5 or newer. Version 0.0.5 was published to npm on December 29, 2026, so the command above installs it or a newer version. Version 0.0.4 is an older API without `createWatch`, `@watchfn/core/sqlite` or `@watchfn/core/http`.
 
 Add `@watchfn/browser` for browser capture, or `@superfunctions/db` from the [package map](/docs/packages) for SQLite storage and bug-report issue delivery.
 
