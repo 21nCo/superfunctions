@@ -98,7 +98,10 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
           deletedSnapshots.add(name);
           return;
         }
-        if (acknowledged === id) throw new RunFnError("RESULT_UNKNOWN");
+        if (acknowledged === id) {
+          if (matches.size === 0 && deletedSnapshots.has(name)) return;
+          throw new RunFnError("RESULT_UNKNOWN");
+        }
       }
     }),
   };

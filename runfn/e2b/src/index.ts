@@ -231,8 +231,13 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
   }
 
   async function stopUnsafe(id: string): Promise<never> {
-    await adapter.stop(id);
-    if (await lookup(id)) throw new RunFnError("STOP_FAILED");
+    try {
+      await adapter.stop(id);
+      if (await lookup(id)) throw new RunFnError("STOP_FAILED");
+    } catch (error) {
+      const failure = mapError(error);
+      throw new RunFnError(failure.code, { ...failure, mayHaveRun: true });
+    }
     throw unknown();
   }
 
@@ -285,7 +290,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     const remaining = creation.deadline - Date.now();
     if (refusal && creation.request && creation.request.timeoutMs! + requestTimeoutMs > remaining) {
       creation.refusal = refusal;
-      throw refusal;
+      throw new RunFnError(refusal.code, { ...refusal, mayHaveRun: true });
     }
     if (!creation.request) {
       const timeoutMs = wholeSeconds(Math.min(leaseMs, remaining - 2 * requestTimeoutMs));
