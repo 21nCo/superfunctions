@@ -1487,13 +1487,13 @@ const fileFn = createFileFn({
 });
 ```
 
-`dedup.enabled` stays valid, so you do not have to change your configuration. It has no effect on storage. The server logs one warning about it when it starts. With the option on, FileFn still reads each completed upload once and records its SHA-256 checksum in `fileVersions.checksumSha256Base64`. Downloads use that checksum for their `ETag`.
+`dedup.enabled` stays valid, so you do not have to change your configuration. It has no effect on storage. The server logs one warning about it when it starts. With the option on, FileFn still reads each completed upload once and records its SHA-256 checksum in `fileVersions.checksumSha256Base64`. Proxy downloads use that checksum for their `ETag` when the version also has a recorded storage target (`fileVersions.storageTarget`).
 
 ## Copies shared by an earlier version
 
-Files that already share a stored copy stay as they are and stay readable. FileFn looks for other users of a stored object before it deletes the object, so the shared copy stays until the last file that uses it is deleted. No migration is needed.
+Files that already share a stored copy stay as they are and stay readable. FileFn looks for other users of a stored object before it deletes the object, so the shared copy stays until the last file that uses it is deleted. The shared copies themselves need no migration. The update to 0.10.0 does need the [upgrade to schema version 3](../reference/schema#upgrade-to-schema-version-3) before the server starts.
 
-To find shared copies, look for `fileVersions` rows with the same `storageKey`.
+To find shared copies, look for `fileVersions` rows with the same `storageKey` in the same store. The store is the row's `storageTarget`; for an older row without one, it is the storage target of the file's policy. The same key in two stores is two separate objects. If your storage adapter has only one store, comparing the keys is enough.
 
 ## Storage use
 
@@ -2001,7 +2001,7 @@ If the same part number is completed twice with **different** etags, the server 
 
 ## Verifying upload integrity
 
-If your storage adapter supports it (S3 with `x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, or any adapter that surfaces a final SHA-256), filefn writes the checksum into `fileVersions.checksumSha256Base64`. Clients can verify the upload by recomputing locally.
+With `dedup.enabled: true`, filefn reads the completed object once, computes its SHA-256 checksum and writes it into `fileVersions.checksumSha256Base64`. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails. Clients can verify the upload by recomputing the checksum locally. With the option off, which is the default, no checksum is recorded.
 
 
 ---
@@ -3616,7 +3616,10 @@ With the option off, which is the default, no checksum is computed.
 
 ## Cleanup
 
-`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files. If your own code deletes stored objects, make sure no other `fileVersions` row has the same `storageKey` first.
+`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files. If your own code deletes stored objects, first make sure that nothing else uses the object:
+
+- No other `fileVersions` or `fileArtifacts` row has the same `storageKey` in the same store.
+- No upload that is still being finished names it: check the `storageKey` in `completionPublication` of every `uploadSessions` row with the status `publishing`. Such an upload can use an object before any `fileVersions` row names it.
 
 
 ---

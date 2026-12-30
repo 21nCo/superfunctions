@@ -16,4 +16,7 @@ With the option off, which is the default, no checksum is computed.
 
 ## Cleanup
 
-`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files. If your own code deletes stored objects, make sure no other `fileVersions` row has the same `storageKey` first.
+`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files. If your own code deletes stored objects, first make sure that nothing else uses the object:
+
+- No other `fileVersions` or `fileArtifacts` row has the same `storageKey` in the same store.
+- No upload that is still being finished names it: check the `storageKey` in `completionPublication` of every `uploadSessions` row with the status `publishing`. Such an upload can use an object before any `fileVersions` row names it.

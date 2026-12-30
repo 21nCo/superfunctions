@@ -103,4 +103,4 @@ If the same part number is completed twice with **different** etags, the server 
 
 ## Verifying upload integrity
 
-If your storage adapter supports it (S3 with `x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, or any adapter that surfaces a final SHA-256), filefn writes the checksum into `fileVersions.checksumSha256Base64`. Clients can verify the upload by recomputing locally.
+With `dedup.enabled: true`, filefn reads the completed object once, computes its SHA-256 checksum and writes it into `fileVersions.checksumSha256Base64`. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails. Clients can verify the upload by recomputing the checksum locally. With the option off, which is the default, no checksum is recorded.
