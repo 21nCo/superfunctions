@@ -6,7 +6,7 @@ import {
   type MachineMetadata, type RunFnAdapter, type RunFnErrorCode,
 } from "@runfn/core";
 import { runCommand } from "./execution.js";
-import { createSdkSandbox, mapError, wasRefused, type E2BSandbox, type SandboxDetail, type SandboxHandle } from "./sdk.js";
+import { createSdkSandbox, E2BResponseError, mapError, wasRefused, type E2BSandbox, type SandboxDetail, type SandboxHandle } from "./sdk.js";
 import { singleFile } from "./single-file.js";
 import { archiveTransfer } from "./transfer.js";
 
@@ -235,7 +235,15 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
 
   async function allocate(creation: Creation, request: SandboxOpts, signal?: AbortSignal) {
     const { operation, fingerprint } = creation;
-    const allocation = await commit(() => sdk.create(creation.source, { ...request, signal }));
+    let allocation;
+    try {
+      allocation = await sdk.create(creation.source, { ...request, signal });
+    } catch (error) {
+      if (error instanceof E2BResponseError && error.semanticCode === "idempotency_request_mismatch") {
+        return resolveLost(creation);
+      }
+      throw wasRefused(error) ? mapError(error) : unknown();
+    }
     const id = safeText(allocation.sandboxId, "PROVIDER_UNAVAILABLE");
     if (allocation.guest) handles.set(id, allocation.guest);
     try {
@@ -272,14 +280,11 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     // Reserve time for the relative create request and its verification.
     const requestTimeoutMs = Math.min(CONTROL_TIMEOUT, Math.max(1, Math.floor(input.maxLifeMs / 8)));
     const remaining = creation.deadline - Date.now();
-    if (!creation.request || creation.request.timeoutMs! + requestTimeoutMs > remaining) {
+    const previous = creation.request;
+    if (!previous || previous.timeoutMs! + requestTimeoutMs > remaining) {
       const timeoutMs = wholeSeconds(Math.min(leaseMs, remaining - 2 * requestTimeoutMs));
       if (timeoutMs <= 0) throw new RunFnError("UNSUPPORTED");
-      // Only a definite refusal allows a new body. Keep the original operation
-      // label and deadline, and give the shorter timer its own provider key.
-      const idempotencyKey = creation.request ? operationKey(`${creation.operation}:${timeoutMs}`) : creation.operation;
       creation.request = {
-        idempotencyKey,
         metadata: {
           ...labels, [META.operation]: creation.operation, [META.request]: creation.fingerprint,
           [META.deadline]: safeText(String(creation.deadline)), [META.lease]: safeText(String(leaseMs)),
@@ -289,6 +294,12 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
         lifecycle: { onTimeout: "kill", autoResume: false },
       };
     }
+    // Retrying after a refusal can shorten the timer. All instances must
+    // submit those retries under the same key, even when their timers differ.
+    creation.request = {
+      ...creation.request,
+      idempotencyKey: previous ? operationKey(creation.operation + ":retry") : creation.operation,
+    };
     try {
       return await allocate(creation, creation.request, signal);
     } catch (error) {
@@ -456,7 +467,6 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       try {
         return await creation.next;
       } catch (error) {
-        // A provider refusal can be retried with the original key and body.
         // A local check that fails before any POST leaves the operation unused.
         if (!creation.request && !(error instanceof RunFnError && error.code === "RESULT_UNKNOWN")) attempts.delete(operation);
         throw error;
@@ -513,7 +523,10 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
         if (!(error instanceof RunFnError) || error.code !== "RESULT_UNKNOWN") throw error;
         answerLost = true;
       }
-      const confirmed = await current(id, "running").catch(() => stopUnsafe(id));
+      const confirmed = await current(id, "running").catch(() => {
+        if (answerLost) return stopUnsafe(id);
+        return current(id, "running").catch(() => { throw unknown(); });
+      });
       const observedCap = confirmed.machine.expiresAt - reserve(confirmed.details);
       // An unchanged timer after a lost answer could still be extended later.
       if (confirmed.details.endAt > Math.min(cap, observedCap) ||

@@ -12,7 +12,7 @@ const enabled = process.env.RUNFN_E2B_LIVE === "1";
 describe.skipIf(!enabled)("live E2B", () => {
   let live: ReturnType<typeof guardLiveE2B> | undefined;
 
-  afterAll(async () => { await live?.cleanup(); }, 60_000);
+  afterAll(async () => { await live?.cleanup(); }, 180_000);
 
   it("passes the shared suite with the free plan's limit", async () => {
     const keyFile = process.env.RUNFN_E2B_KEY_FILE;

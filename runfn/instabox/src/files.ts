@@ -7,9 +7,15 @@ import { WORKSPACE, workspacePath } from "./workspace.js";
 const checkStage = `[ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] &&
   [ "$(stat -c %a -- "$1")" = 700 ]`;
 const prepare = `
+  unset CDPATH
   umask 077
+  root=$(pwd -P)
   mkdir -- "$1"
-  if ! { chmod 00700 -- "$1" && ${checkStage}; }; then
+  if ! ( [ ! -L "$1" ] &&
+    cd -P -- "./$1" &&
+    [ "$(pwd -P)" = "\${root%/}/$1" ] && [ -O . ] &&
+    chmod 00700 -- .
+  ) || ! { ${checkStage}; }; then
     rmdir -- "$1"
     exit 1
   fi
@@ -29,7 +35,7 @@ const publish = `
     if [ ! -d "$part" ]; then mkdir -- "$part" || [ -d "$part" ]; fi
     [ ! -L "$part" ] && [ -d "$part" ] || exit 73
     before=$(pwd -P)
-    cd -P -- "$part" || exit 73
+    cd -P -- "$part" || exit 1
     [ "$(pwd -P)" = "\${before%/}/\${part#./}" ] || exit 73
   done
   target=./$remaining
@@ -59,7 +65,11 @@ async function stageCommand(api: Api, machine: string, expected: string, script:
     },
   });
   if (exitCode === 73) throw new RunFnError("PATH_OUTSIDE");
-  if (exitCode !== 0 || stdout !== expected) throw new RunFnError("TRANSFER_FAILED");
+  if (exitCode !== 0) throw new RunFnError("TRANSFER_FAILED");
+  if (stdout !== expected) {
+    if (script === publish) throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
+    throw new RunFnError("TRANSFER_FAILED");
+  }
 }
 
 export function transfers(api: Api, machineRoute: (id: string) => string, credential: Buffer) {

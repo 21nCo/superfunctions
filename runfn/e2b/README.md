@@ -29,7 +29,7 @@ The template sets the CPU, memory and disk of a sandbox. RunFn has no size optio
 
 Every sandbox starts with the lease as its E2B timeout, the action "kill" and auto-resume off. E2B takes a duration, not a time, so the adapter rounds down and keeps a small reserve for the request itself. A sandbox can therefore end a few seconds before `maxLifeMs`.
 
-RunFn reads the lease end back from E2B after renewal and stops the sandbox if it cannot confirm a timer within the life limit. Two programs that renew the same machine overwrite each other's lease, and the last one counts.
+RunFn reads the lease end back from E2B after renewal and stops the sandbox if the observed timer exceeds the life limit or an extension cannot be confirmed after a lost renewal response. When E2B acknowledges renewal but both read attempts fail, RunFn reports `RESULT_UNKNOWN` and keeps the last confirmed lease. Two programs that renew the same machine overwrite each other's lease, and the last one counts.
 
 A create whose answer is lost is looked up by its metadata. If E2B lists no matching sandbox, the result remains unknown. Retry with the same operation ID on the same adapter instance to check again without allocating. To clean up a late allocation, call `adapter.stopByOperation(error.operationId)` when the create error includes an operation ID. An empty lookup there also reports `RESULT_UNKNOWN` so you can check again later. A refusal such as a rate limit or a spending limit reports `PROVIDER_BUSY`, with E2B's code or status in `providerCode` and its retry delay when available. After a definite refusal, a retry keeps the original deadline and can request a shorter timer.
 
@@ -40,6 +40,8 @@ Commands run in a login Bash shell. Relative paths belong to the home directory 
 Output is text. E2B replaces bytes that are not valid UTF-8.
 
 Single-file transfers need `/bin/sh` and GNU `stat`, `mv` and `cp`. Uploads also need `awk` and Linux `/proc/self/fdinfo`. They stage a file privately and move it into place on the same mount. A lost publication acknowledgement reports `RESULT_UNKNOWN`. Downloads stage a copy of the regular file inside the workspace before streaming it, so they need free guest disk space. Both refuse symlinks along the requested path. Processes running as the sandbox user can still change the workspace and staging files during a transfer.
+
+The upload target's parent folder must be readable.
 
 `copyIn` and `copyOut` need `/bin/sh`, GNU `realpath`, `mv` and `tar` in the template. `copyOut` also needs GNU `find` and an `awk` that handles NUL-separated records. The target of `copyIn` must not exist.
 

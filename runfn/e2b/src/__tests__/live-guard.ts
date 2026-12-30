@@ -8,6 +8,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
   const operations = new Set<string>();
   const names = new Set<string>();
   const ambiguousSnapshots = new Set<string>();
+  const acknowledgedSnapshots = new Map<string, string>();
   let queue = Promise.resolve();
   let closing = false;
   let refused: unknown;
@@ -77,7 +78,9 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
           names.has(options.name) || (await snapshotIds(options.name)).size) throw new RunFnError("INVALID_INPUT");
       names.add(options.name);
       try {
-        return await real.createSnapshot!(id, options);
+        const snapshot = await real.createSnapshot!(id, options);
+        acknowledgedSnapshots.set(options.name, snapshot.id);
+        return snapshot;
       } catch (error) {
         if (error instanceof RunFnError && error.code === "RESULT_UNKNOWN") ambiguousSnapshots.add(options.name);
         throw error;
@@ -85,12 +88,16 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
     }),
     deleteSnapshot: (id) => serial(async () => {
       for (const name of names) {
+        const acknowledged = acknowledgedSnapshots.get(name);
+        if (acknowledged !== undefined && acknowledged !== id) continue;
         const matches = await snapshotIds(name);
         if (matches.size === 1 && matches.has(id)) {
           await real.deleteSnapshot!(id);
           ambiguousSnapshots.delete(name);
+          acknowledgedSnapshots.delete(name);
           return;
         }
+        if (acknowledged === id) throw new RunFnError("RESULT_UNKNOWN");
       }
     }),
   };
@@ -112,10 +119,16 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       for (const name of names) {
         await record(async () => {
           const matches = await snapshotIds(name);
+          const acknowledged = acknowledgedSnapshots.get(name);
+          if (acknowledged !== undefined && !matches.has(acknowledged)) {
+            throw new RunFnError("RESULT_UNKNOWN");
+          }
           if (matches.size > 1 || (!matches.size && ambiguousSnapshots.has(name))) {
             throw new RunFnError("RESULT_UNKNOWN");
           }
           for (const id of matches) await real.deleteSnapshot!(id);
+          acknowledgedSnapshots.delete(name);
+          ambiguousSnapshots.delete(name);
         });
       }
       await record(async () => {
@@ -124,7 +137,11 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       for (const name of names) await record(async () => {
         if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");
       });
-      if (failures.length) throw new AggregateError(failures, "E2B live test cleanup could not be confirmed.");
+      if (failures.length) {
+        const ids = [...acknowledgedSnapshots.values()];
+        const detail = ids.length ? ` Unconfirmed snapshot IDs: ${ids.join(", ")}.` : "";
+        throw new AggregateError(failures, "E2B live test cleanup could not be confirmed." + detail);
+      }
     },
   };
 }

@@ -264,7 +264,7 @@ describe("create", () => {
       { code: "PROVIDER_BUSY", providerCode: "sandbox_capacity_unavailable" }],
     [new E2BResponseError(401), { code: "AUTH_FAILED" }],
     [new E2BResponseError(404), { code: "NOT_FOUND" }],
-  ])("reuses the original request after a refusal (%#)", async (refusal, expected) => {
+  ])("keeps the original body with a separate retry key after a refusal (%#)", async (refusal, expected) => {
     const { calls, count, state, adapter } = setup();
     state.intercept = (call, next) => {
       if (call.method === "create") throw refusal;
@@ -278,7 +278,9 @@ describe("create", () => {
     vi.setSystemTime(Date.now() + 100);
     const machine = await run.machines.create(options);
     const requests = calls.filter(({ method }) => method === "create");
-    expect(requests[1].args[1]).toEqual(requests[0].args[1]);
+    const [first, retry] = requests.map(({ args }) => args[1] as { idempotencyKey: string });
+    expect(retry).toEqual({ ...first, idempotencyKey: expect.any(String) });
+    expect(retry.idempotencyKey).not.toBe(first.idempotencyKey);
     await machine.stop();
   });
 

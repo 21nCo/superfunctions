@@ -8,9 +8,15 @@ import { guardedStream, uploadTransfer } from "./transfer.js";
 const checkStage = `[ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] &&
   [ "$(stat -c %a -- "$1")" = 700 ]`;
 const prepare = `
+  unset CDPATH
   umask 077
+  root=$(pwd -P)
   mkdir -- "$1"
-  if ! { chmod 00700 -- "$1" && ${checkStage}; }; then
+  if ! ( [ ! -L "$1" ] &&
+    cd -P -- "./$1" &&
+    [ "$(pwd -P)" = "\${root%/}/$1" ] && [ -O . ] &&
+    chmod 00700 -- .
+  ) || ! { ${checkStage}; }; then
     rmdir -- "$1"
     exit 1
   fi
@@ -29,7 +35,7 @@ const walk = `
     [ -e "$part" ] || exit 74
     [ ! -L "$part" ] && [ -d "$part" ] || exit 73
     before=$(pwd -P)
-    cd -P -- "$part" || exit 73
+    cd -P -- "$part" || exit 1
     [ "$(pwd -P)" = "\${before%/}/\${part#./}" ] || exit 73
   done
   leaf=./$remaining
