@@ -2,15 +2,12 @@
 
 ## Unreleased
 
-- Extend assignment masks through matching multiline arrays and objects,
-  including single-quoted elements joined by `+`. Authorization headers use
-  line-end masking. Bare and quoted names have independent scan budgets.
-- Recognize quoted option values that start with blanks or punctuation after
-  escaped line breaks. Preserve following instructions after an option with
-  an escaped tab and line break where its value would go.
-- Use the text before shortening to locate multiline added-key values when
-  URL processing preserves their offsets. Keep the shortening mark when an
-  option span reaches the cut.
+- Recognize adjacent `+` after line-start single-quoted elements in the
+  free-text bracket scan. Keep the shortening mark when an option span reaches
+  the cut.
+- Quoted option values that start with a blank or punctuation can remain visible
+  after an escaped line break. Cutting before the closing bracket of a
+  multiline added-key value can leave part of it visible.
 - Return only the redaction marker for a text with a word of several million
   characters that the patterns cannot scan. An empty marker gives `[REDACTED]`.
 
