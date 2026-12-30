@@ -15,6 +15,7 @@ import {
   resolveCapabilities,
   resolveEndpointResource,
   resourceNameFromId,
+  selectLinkedHtreeRows,
   stripNullsForNonNullableFields,
   type DatafnRelationEndpoint,
   type DatafnRelationMatch,
@@ -194,19 +195,26 @@ function htreeChildren(
   relation: DatafnRelationSchema,
   store: DataStore,
   deep: boolean,
+  schema: DatafnSchema,
+  metadata?: QueryMetadata,
   readSortOrder = true,
 ): Record<string, unknown>[] {
   const allRecords = store.getRecords(resource);
   const currentId = record.id as string;
   const currentPath = htreePath(record, relation);
   const prefix = currentPath ? `${currentPath}-${currentId}` : currentId;
-  const records = allRecords.filter((candidate) => {
+  // Only a string path, the root's empty one included, selects rows by path.
+  const placed = !hasHtreePath(record, relation) ? [] : allRecords.filter((candidate) => {
     const candidatePath = htreePath(candidate, relation);
     return deep
       ? candidatePath === prefix || candidatePath.startsWith(`${prefix}-`)
       : candidatePath === prefix;
   });
-  return records.sort((a, b) => {
+  const linked = selectLinkedHtreeRows({
+    schema, relation, anchor: record, rows: allRecords, placed, deep, metadata,
+    pathOf: (row) => htreePath(row, relation),
+  });
+  return [...placed, ...linked.keys()].sort((a, b) => {
     const aOrder = readSortOrder && typeof a.sortOrder === "number" ? a.sortOrder : undefined;
     const bOrder = readSortOrder && typeof b.sortOrder === "number" ? b.sortOrder : undefined;
     if (aOrder !== undefined || bOrder !== undefined) {
@@ -215,8 +223,8 @@ function htreeChildren(
       if (aOrder !== bOrder) return aOrder - bOrder;
     }
     if (!deep) return String(a.id || "").localeCompare(String(b.id || ""));
-    const aPath = htreePath(a, relation);
-    const bPath = htreePath(b, relation);
+    const aPath = linked.get(a) ?? htreePath(a, relation);
+    const bPath = linked.get(b) ?? htreePath(b, relation);
     const aLen = aPath ? aPath.split("-").length : 0;
     const bLen = bPath ? bPath.split("-").length : 0;
     if (aLen !== bLen) return aLen - bLen;
@@ -417,7 +425,8 @@ export function materializeSelect(
 
     const htreeRelation = findRelation(schema, resource, parsed.baseName);
     if (htreeRelation?.relation.type === "htree") {
-      if (!hasHtreePath(record, htreeRelation.relation)) continue;
+      const stored = hasHtreePath(record, htreeRelation.relation);
+      if (!stored && parsed.baseName !== "children") continue;
       if (parsed.baseName === "children") {
         if (parsed.directive === "*") {
           const { relation, direction } = htreeRelation;
@@ -431,7 +440,7 @@ export function materializeSelect(
           const capabilities = inline ? resolveCapabilities(schema.capabilities, resourceSchema.capabilities) : [];
           const hidesArchived = metadata?.includeArchived !== true && capabilities.includes("archivable");
           const hidesTrashed = metadata?.includeTrashed !== true && capabilities.includes("trash");
-          const children = htreeChildren(record, resource, relation, store, false, readSortOrder)
+          const children = htreeChildren(record, resource, relation, store, false, schema, metadata, readSortOrder)
             .filter((child) => (!hidesArchived || child.isArchived !== true) && (!hidesTrashed || child.trashedAt == null));
           result[parsed.baseName] = filterAncestorInactiveRecords(
             children,
@@ -446,11 +455,15 @@ export function materializeSelect(
               htreeRelation.relation,
               store,
               true,
+              schema,
+              metadata,
             ),
             htreeRelation,
             metadata,
           ).map((child) => projectHtreeRecord(child));
         }
+        // Without a string path of its own, a row has children only by their links.
+        if (!stored && (result.children as unknown[] | undefined)?.length === 0) delete result.children;
         includedFields.add(parsed.baseName);
       } else if (parsed.baseName === "parent") {
         result[parsed.baseName] = htreeAncestors(
@@ -706,7 +719,7 @@ function getRelationIds(
   if (relation.type === "htree") {
     if (relation.relation === "children") {
       return filterAncestorInactiveRecords(
-        htreeChildren(record, firstEndpoint(targetEndpointFor(match)), relation, store, false),
+        htreeChildren(record, firstEndpoint(targetEndpointFor(match)), relation, store, false, schema, metadata),
         match,
         metadata,
       );

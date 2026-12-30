@@ -10,6 +10,7 @@ import {
   firstEndpoint,
   getJoinStoreKey,
   getRelationJoinTableName,
+  linkedHtreeChildren,
   normalizeRelationPayload,
   RELATION_CAPABILITY_FIELD_DEFS,
   relationTargetEndpoint,
@@ -272,9 +273,11 @@ export async function applyInactivePropagation(
       if (relation.type === "htree" && endpointIncludes(relation.from, seed.resource)) {
         const targetResource = firstEndpoint(relation.to);
         const childPath = joinHtreePath(source[htreePathField(relation)], seed.id);
-        const children = (await listRecords(adapter, targetResource, namespace)).filter(
-          (child) => child[htreePathField(relation)] === childPath,
-        );
+        const rows = await listRecords(adapter, targetResource, namespace);
+        const children = [
+          ...rows.filter((child) => child[htreePathField(relation)] === childPath),
+          ...linkedHtreeChildren(relation, rows, seed.id),
+        ];
         for (const child of children) {
           const changed = await updateAncestorInactive(adapter, schema, targetResource, child, namespace);
           if (changed) {
@@ -318,6 +321,32 @@ export async function applyInactivePropagation(
     }
   }
   return changes;
+}
+
+/**
+ * After a delete: the rows a relation policy changed, and the rows without a
+ * path still linked to a deleted row, which no longer inherit from it.
+ */
+export async function collectDeletePropagationSeeds(
+  adapter: Adapter,
+  schema: DatafnSchema,
+  deleted: { resource: string; id: string },
+  policyChanges: RelationMutationChange[],
+  namespace: string,
+): Promise<Array<{ resource: string; id: string }>> {
+  const seeds = policyChanges.filter((change) => change.op === "merge").map(({ resource, id }) => ({ resource, id }));
+  for (const { resource, id } of [deleted, ...policyChanges.filter((change) => change.op === "delete")]) {
+    for (const relation of schema.relations ?? []) {
+      if (relation.type !== "htree" || relation.inheritsInactive !== true || !endpointIncludes(relation.to, resource)) continue;
+      const rows = await adapter.findMany<Record<string, unknown>>({
+        model: resource,
+        where: [{ field: htreeFkField(relation), operator: "eq", value: id }],
+        namespace,
+      });
+      seeds.push(...linkedHtreeChildren(relation, rows, id).map((row) => ({ resource, id: row.id as string })));
+    }
+  }
+  return seeds;
 }
 
 async function updateHtreeDescendantPaths(

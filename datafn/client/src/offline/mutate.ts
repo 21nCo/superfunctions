@@ -23,6 +23,7 @@ import {
   firstEndpoint,
   relationFkFieldForManyOne,
   getJoinStoreKey,
+  linkedHtreeChildren,
   normalizeRelationPayload,
   resolveEndpointResource,
   resourceRequiresAncestorInactive,
@@ -195,9 +196,11 @@ async function applyInactivePropagation(
       if (relation.type === "htree" && endpointIncludes(relation.from, seed.resource)) {
         const targetResource = firstEndpoint(relation.to);
         const childPath = joinHtreePath(source[htreePathField(relation)], seed.id);
-        const children = (await storage.listRecords(targetResource)).filter(
-          (child) => child[htreePathField(relation)] === childPath,
-        );
+        const rows = await storage.listRecords(targetResource);
+        const children = [
+          ...rows.filter((child) => child[htreePathField(relation)] === childPath),
+          ...linkedHtreeChildren(relation, rows, seed.id),
+        ];
         for (const child of children) {
           const changed = await updateAncestorInactive(storage, schema, targetResource, child);
           if (changed) queue.push({ resource: targetResource, id: child.id as string });
