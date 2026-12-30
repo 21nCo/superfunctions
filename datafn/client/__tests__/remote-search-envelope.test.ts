@@ -46,12 +46,14 @@ describe("remote search response envelope", () => {
   it.each([
     [200, "FORBIDDEN", "Search access denied"],
     [401, "DATAFN_ROUTE_TICKET_EXPIRED", "Search session expired"],
+    [403, "FORBIDDEN", undefined],
+    [403, "FORBIDDEN", null],
   ])("throws the server error from HTTP %i", async (status, code, message) => {
     const client = connectHttp(async () => Response.json({ ok: false, error: { code, message } }, { status }));
 
     await expect(client.search({ ...params, source: "auto" })).rejects.toEqual({
       code,
-      message,
+      message: message ?? "Unknown error",
       details: { path: "$" },
     });
   });
@@ -64,6 +66,7 @@ describe("remote search response envelope", () => {
     ["a query result inside a success envelope", { ok: true, result: { data: [], nextCursor: null } }],
     ["a null error payload", { ok: false, error: null }],
     ["an error payload without a code", { ok: false, error: { message: "Search failed" } }],
+    ["an error payload with an empty code", { ok: false, error: { code: "", message: "Search failed" } }],
     ["an invalid envelope with top-level hits", { ok: true, ...result }],
   ])("reports a transport error for %s", async (_name, body) => {
     const client = connectHttp(async () => Response.json(body));

@@ -91,7 +91,7 @@ import {
   snapshotReadPayload,
   type DatafnRateLimitRetryConfig,
 } from "./remote/rate-limit-retry.js";
-import { unwrapRemoteSuccess } from "./remote/unwrap.js";
+import { unwrapRemoteSearchSuccess } from "./remote/unwrap.js";
 import {
   assertRemoteSearchAllowedForE2ee,
   prepareTransactPayloadForE2ee,
@@ -2253,7 +2253,7 @@ function _buildRawClient<S extends DatafnSchema>(
             () => search.call(remote, request),
             [signal, lifetime.signal],
           );
-          return unwrapRemoteSuccess<DatafnSearchResult>(response, "search");
+          return unwrapRemoteSearchSuccess<DatafnSearchResult>(response);
         }
         throw createClientError(
           "DFQL_UNSUPPORTED",

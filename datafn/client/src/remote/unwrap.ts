@@ -16,14 +16,19 @@ function hasSearchResults(value: unknown): boolean {
  *
  * - If wrapped success `{ ok: true, result }`, return `result`
  * - If wrapped error `{ ok: false, error }`, throw DatafnClientError
- * - For search, require `{ results: [...] }` in wrapped and unwrapped successes
- * - Otherwise, accept unwrapped query or aggregate results with `nextCursor`
+ * - Accept unwrapped query or aggregate results with `nextCursor`
  * - Reject unrecognized response shapes with TRANSPORT_ERROR
  */
-export function unwrapRemoteSuccess<T>(
-  response: unknown,
-  unwrappedShape: "query" | "search" = "query",
-): T {
+export function unwrapRemoteSuccess<T>(response: unknown): T {
+  return unwrapRemoteResponse<T>(response, false);
+}
+
+/** Unwrap a search response with an array-valued `results` field. */
+export function unwrapRemoteSearchSuccess<T>(response: unknown): T {
+  return unwrapRemoteResponse<T>(response, true);
+}
+
+function unwrapRemoteResponse<T>(response: unknown, isSearch: boolean): T {
   if (typeof response !== "object" || response === null) {
     createClientError(
       "TRANSPORT_ERROR",
@@ -33,7 +38,6 @@ export function unwrapRemoteSuccess<T>(
   }
 
   const resp = response as Record<string, unknown>;
-  const isSearch = unwrappedShape === "search";
   const hasEnvelope = "ok" in resp;
 
   // Check for wrapped envelope
@@ -49,10 +53,11 @@ export function unwrapRemoteSuccess<T>(
         details?: { path?: string; [key: string]: unknown };
       };
 
-      if (!isSearch || (typeof error?.code === "string" && typeof error.message === "string")) {
+      if (!isSearch || (typeof error?.code === "string" && error.code.length > 0)) {
+        const message = isSearch && typeof error.message !== "string" ? undefined : error.message;
         createClientError(
           (error.code as any) || "INTERNAL",
-          error.message || "Unknown error",
+          message || "Unknown error",
           (error.details as any) || { path: "$" }
         );
       }
