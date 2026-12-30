@@ -22,7 +22,7 @@ export { guardTransferStream } from "./transfer.js";
 export type { RunFnErrorCode, RunFnErrorDetails } from "./errors.js";
 export type * from "./types.js";
 export type { CopyInOptions, CopyOptions } from "./archive.js";
-export { quoteArgs } from "./execution.js";
+export { protectAdapterText, quoteArgs } from "./execution.js";
 export type { ExecCommand, ExecOptions, ExecResult } from "./execution.js";
 export { describeWorkspaceFile, manifestDigest, prepareWorkspaceApply, validateWorkspacePath } from "./files.js";
 export type { WorkspaceApplyOptions, WorkspaceEntry, WorkspaceFile, WorkspaceStatus } from "./files.js";

@@ -1,3 +1,4 @@
+import { protectAdapterText } from "@runfn/core";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,19 +54,19 @@ async function main(args: string[]) {
   }
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
-  let key: string | undefined;
+  let containsKey: ((line: string) => boolean) | undefined;
   try {
     const { apiKey, keyFile } = await keyFromFile();
-    key = apiKey;
+    containsKey = protectAdapterText([apiKey]).contains;
     const points = livePoints(apiKey, entry, keyFile).filter(point => selected.size === 0 || selected.has(point.name));
     await runPoints(points, {
       plan, signal: controller.signal,
-      log: line => console.log(line.replaceAll(apiKey, "[redacted]")),
+      log: line => console.log(containsKey?.(line) ? "[redacted]" : line),
       open: (run, plan) => connect(apiKey, run, plan),
     });
   } catch (error) {
     const line = diagnostic(error);
-    console.error(key ? line.replaceAll(key, "[redacted]") : line);
+    console.error(containsKey?.(line) ? "[redacted]" : line);
     process.exitCode = interrupted ? (interrupted === "SIGINT" ? 130 : 143) : 1;
   } finally {
     process.off("SIGINT", interrupt);

@@ -536,6 +536,8 @@ export async function unpackFolder(
     await extractArchive(source, privateStage, limits, check);
     checkAbort(limits.signal);
     // Keep the final check and rename in one turn for concurrent copies in this process.
+    // Another program can still create the target in between. The rename may replace an empty folder on Unix.
+    // It fails on a file, a folder with content, or any existing target folder on Windows.
     check();
     if (lstatSync(target, { throwIfNoEntry: false })) throw new RunFnError("TRANSFER_FAILED");
     renameSync(staging, target);
