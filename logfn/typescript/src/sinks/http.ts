@@ -148,7 +148,8 @@ export interface HttpSinkStats {
 /** Sink returned by sinkHttp */
 export interface HttpSink extends Sink {
   /**
-   * Send or drop every event accepted before the call; never rejects. With
+   * Send or drop every event accepted before the call; never rejects. After a
+   * page was hidden, it can wait for a `fetch` that ignores its `signal`. With
    * offlineBuffer "indexeddb" it rejects when events could not be stored, sent
    * or removed after sending; stored events stay stored.
    */
@@ -177,12 +178,12 @@ type StoredFailure = DeliveryFailure & { ids: number[]; unread: number };
 type StoredFlush = { position: number; written: Set<number>; failures: StoredFailure[] };
 /**
  * An event of the memory queue: its place among the accepted events, and its UTF-8 size
- * once measured. `keep`: the running drain was sending it at a handover, so it is queued
- * again if that fails. `open`: handovers that timed out but can still send it.
+ * once measured. `done`: sent or dropped. `keep`: under way at a handover, so it is queued
+ * again if that fails; false once it was. `open`: timed-out requests that can still send it.
  */
-type MemoryEvent = { event: LogEvent; position: number; bytes?: number; sent?: boolean; keep?: boolean; open?: number };
-// `late` tells whether a request that did not answer in time succeeds after all.
-type AttemptResult = { kind: "sent" } | ({ kind: "retry" | "fail"; late?: Promise<boolean> } & DeliveryFailure);
+type MemoryEvent = { event: LogEvent; position: number; bytes?: number; done?: boolean; keep?: boolean; open?: number };
+type Loss = { reason: HttpSinkDropReason; error?: Error };
+type AttemptResult = { kind: "sent" } | ({ kind: "retry" | "fail" } & DeliveryFailure);
 
 function positiveInteger(value: number | undefined, fallback: number, name: string): number {
   const resolved = value ?? fallback;
@@ -368,8 +369,9 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   // Events in the open requests of handOver(), some of them also in `active`
   const handed = new Set<MemoryEvent>();
   const handovers = new Set<Promise<void>>();
-  // Given up, but a timed-out handover may still send them. flush() does not wait: it may never settle.
-  const held = new Set<MemoryEvent>();
+  // Given up, but a timed-out request may still send them; `late` settles with these requests
+  const held = new Map<MemoryEvent, Loss>();
+  const late = new Set<Promise<void>>();
   // `accepted` at the last handOver()
   let offered = 0;
   // Set for a memory queue in a browser; stored events outlive the page and need no handover.
@@ -470,15 +472,15 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     }
   }
 
-  // While the page is hidden, only a flush() or close() of the app sends
-  // ordinary requests from the memory queue. Read from the page each time: it
-  // can be hidden from the start, or since a listener that ran before this sink's.
+  // While the page is hidden, only a flush() or close() of the app sends ordinary
+  // requests from the memory queue. Read each time: other listeners may run first.
   function parked(): boolean {
     return page !== undefined && holders === 0 && typeof document !== "undefined" && document.visibilityState === "hidden";
   }
 
   // `handover` is the size of a body for which handOver() took the room.
-  async function attempt(body: string, handover = 0): Promise<AttemptResult> {
+  async function attempt(items: MemoryEvent[], handover = 0): Promise<AttemptResult> {
+    const body = JSON.stringify({ events: unsentOf(items) });
     const fetchImpl: HttpSinkFetch =
       options.fetch ??
       ((target, init) => (globalThis.fetch as unknown as HttpSinkFetch)(target, init));
@@ -552,8 +554,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
         ...(REFUSAL_STATUSES.includes(response.status) ? { refusal: response.status } : {}),
       };
     } catch (error) {
-      const late = request.then((response) => response.ok && !isRedirect(response)).catch(() => false);
-      return { kind: "retry", error: toError(error), late };
+      watch(items, request.then((response) => response.ok && !isRedirect(response)).catch(() => false));
+      return { kind: "retry", error: toError(error) };
     } finally {
       if (!handover) activeKeepalive = false;
       stopTimer(timer);
@@ -563,8 +565,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     }
   }
 
-  // `unsent` is read before each attempt: a handover may have sent some events.
-  async function deliver(unsent: () => LogEvent[]): Promise<DeliveryFailure | null> {
+  async function deliver(items: MemoryEvent[]): Promise<DeliveryFailure | null> {
     let failure: DeliveryFailure = { error: new Error("not sent") };
     for (let index = 0; index < attempts; index++) {
       if (index > 0) {
@@ -572,9 +573,9 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
         await delay(backoffMs * Math.pow(2, index - 1) + Math.random() * 100);
         if (parked()) break;
       }
-      const events = unsent();
-      if (events.length === 0) return null;
-      const result = await attempt(JSON.stringify({ events }));
+      // A handover may have sent the events meanwhile.
+      if (items.every(({ done }) => done)) return null;
+      const result = await attempt(items);
       if (result.kind === "sent") return null;
       failure = result;
       if (result.kind === "fail") break;
@@ -697,7 +698,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   async function deliverRows(rows: StoredEvent[]): Promise<StoredFailure | null> {
     storedInFlight = rows.length;
     try {
-      const failure = await deliver(() => rows.map((row) => row.event));
+      const failure = await deliver(rows.map(({ id, event }) => ({ event, position: id })));
       return failure && { ...failure, ...delivering };
     } finally {
       storedInFlight = 0;
@@ -879,20 +880,14 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           const batch = queue.splice(0, Math.min(batchSize, budget));
           budget -= batch.length;
           active = batch;
-          let failure: DeliveryFailure | null;
-          try {
-            failure = await deliver(() => unsentOf(batch));
-          } catch (error) {
-            failure = { error: toError(error) };
-          }
+          const failure = await deliver(batch).catch((error): DeliveryFailure => ({ error: toError(error) }));
           // An open handover can still send its events; it queues them if not.
-          const failed = failure ? batch.filter((item) => !item.sent && !handed.has(item)) : [];
-          const hidden = parked();
-          const lost = failed.filter((item) => !hidden && !item.keep);
+          const failed = failure ? batch.filter((item) => !item.done && !handed.has(item)) : [];
+          const kept = parked() ? failed : failed.filter(({ keep }) => keep);
           if (!failure) confirm(batch);
-          else lose(lost, "delivery_failed", failure.error);
+          else lose(failed.filter((item) => !kept.includes(item)), { reason: "delivery_failed", error: failure.error });
           active = [];
-          if (failed.length > lost.length) requeue(failed.filter((item) => hidden || item.keep));
+          if (kept.length > 0) requeue(kept);
         }
       } finally {
         draining = null;
@@ -920,28 +915,45 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   }
 
   function trimQueue(): void {
-    if (queue.length > maxQueue) lose(queue.splice(0, queue.length - maxQueue), "queue_full");
+    if (queue.length > maxQueue) lose(queue.splice(0, queue.length - maxQueue), { reason: "queue_full" });
   }
 
   function unsentOf(items: MemoryEvent[]): LogEvent[] {
-    return items.filter(({ sent }) => !sent).map(({ event }) => event);
+    return items.filter(({ done }) => !done).map(({ event }) => event);
   }
 
   // Two requests can hold an event; it counts once.
   function confirm(items: MemoryEvent[]): void {
     counters.sent += unsentOf(items).length;
-    for (const item of items) item.sent = true;
+    for (const item of items) item.done = true;
   }
 
-  // Drops the events that no request can still send, and holds the others.
-  function lose(items: MemoryEvent[], reason: HttpSinkDropReason, error?: Error): void {
-    for (const item of items) if (item.open) held.add(item);
-    const lost = unsentOf(items.filter(({ open }) => !open));
+  // Drops the events, but holds those of a handover that a request can still send.
+  function lose(items: MemoryEvent[], loss: Loss): void {
+    for (const item of items) if (item.open && item.keep !== undefined && !item.done) held.set(item, loss);
+    const lost = items.filter((item) => !item.done && !held.has(item));
     if (lost.length === 0) return;
-    const fromFeedback = onlyFeedback(lost);
-    if (error) counters.failedBatches += 1;
-    drop(lost.length, reason, fromFeedback);
-    if (error) report(error, fromFeedback);
+    for (const item of lost) item.done = true;
+    const fromFeedback = onlyFeedback(lost.map(({ event }) => event));
+    if (loss.error) counters.failedBatches += 1;
+    drop(lost.length, loss.reason, fromFeedback);
+    if (loss.error) report(loss.error, fromFeedback);
+  }
+
+  // Follows a request that did not answer in time until it can no longer succeed.
+  function watch(items: MemoryEvent[], answer: Promise<boolean>): void {
+    if (!page) return;
+    for (const item of items) item.open = (item.open ?? 0) + 1;
+    const settled = answer.then((sent) => {
+      late.delete(settled);
+      for (const item of items) item.open! -= 1;
+      if (sent) confirm(items);
+      queue = queue.filter((item) => !item.done);
+      for (const loss of new Set(held.values())) {
+        lose(items.filter((item) => held.get(item) === loss && held.delete(item)), loss);
+      }
+    });
+    late.add(settled);
   }
 
   function requeue(items: MemoryEvent[]): void {
@@ -950,9 +962,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     trimQueue();
   }
 
-  // Hands the events that fit in the shared limit to the browser, as keepalive
-  // requests that outlive the page. The batch of the running drain is among
-  // them, unless its open request outlives the page too.
+  // Hands the events that fit in the shared limit to the browser, as keepalive requests
+  // that outlive the page; `active` too, unless its open request already is one.
   function handOver(): void {
     offered = accepted;
     for (const item of active) item.keep = true;
@@ -960,7 +971,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     const groups: Array<{ items: MemoryEvent[]; bytes: number }> = [];
     for (const item of activeKeepalive ? queue : [...active, ...queue]) {
       if (room <= EMPTY_BODY_BYTES) break;
-      if (item.sent || handed.has(item)) continue;
+      if (item.done || handed.has(item)) continue;
       item.bytes ??= encoder.encode(JSON.stringify(item.event)).length;
       const last = groups[groups.length - 1];
       const joins = last !== undefined && last.items.length < batchSize;
@@ -980,23 +991,15 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     queue = queue.filter((item) => !handed.has(item));
     for (const { bytes } of groups) keepaliveBytes += bytes;
     for (const { items, bytes } of groups) {
-      const body = JSON.stringify({ events: items.map(({ event }) => event) });
-      const request = attempt(body, bytes).catch((error): AttemptResult => {
+      const request = attempt(items, bytes).catch((error): AttemptResult => {
         keepaliveBytes -= bytes; // No request holds them: options.fetch could not be read.
         return { kind: "fail", error: toError(error) };
       }).then((result) => {
         handovers.delete(request);
         for (const item of items) handed.delete(item);
         if (result.kind === "sent") return confirm(items);
-        if (result.late) for (const item of items) item.open = (item.open ?? 0) + 1;
-        void result.late?.then((sent) => {
-          for (const item of items) item.open! -= 1;
-          if (sent) confirm(items);
-          queue = queue.filter((item) => !item.sent);
-          lose(items.filter((item) => held.delete(item)), "delivery_failed", result.error);
-        });
         // Not a loss, so not reported. The running drain queues what it still sends.
-        requeue(items.filter((item) => !item.sent && !active.includes(item)));
+        requeue(items.filter((item) => !item.done && !active.includes(item)));
         wake();
       });
       handovers.add(request);
@@ -1070,8 +1073,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   } as HttpSink;
 
   // Whether one of the first `target` accepted events is still queued or in flight
-  function unsettled(target: number): boolean {
-    return [...queue.slice(0, 1), ...active, ...handed].some(({ position, sent }) => !sent && position <= target);
+  function unsettled(target: number, items = [...queue.slice(0, 1), ...active, ...handed]): boolean {
+    return items.some(({ position, done }) => !done && position <= target);
   }
 
   // Waits until every event accepted before the call is sent or dropped, across
@@ -1081,11 +1084,15 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   async function flush(): Promise<void> {
     const release = hold();
     const target = accepted;
+    // A fetch that awaits this call must not wait for its own late answer.
+    const fromFetch = callingFetch;
     try {
       // A durable flush may find nothing to send and leave later events to the timer.
       if (!stored) clearFlushTimer();
       const failure = stored && !storedClosed ? await flushStored(stored) : null;
       while (unsettled(target)) await Promise.all([drain(), ...handovers]);
+      release(); // What is left starts no request.
+      while (!fromFetch && unsettled(target, [...held.keys()])) await Promise.race(late);
       if (failure) throw failure;
     } finally {
       release();
@@ -1153,7 +1160,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
 
   sink.stats = (): HttpSinkStats => ({
     queued: queue.length + unsaved.length + writing + Math.max(0, storedSize - storedInFlight),
-    inFlight: unsentOf([...new Set([...active, ...handed, ...held])]).length + storedInFlight,
+    inFlight: unsentOf([...new Set([...active, ...handed, ...held.keys()])]).length + storedInFlight,
     sent: counters.sent,
     dropped: counters.dropped,
     droppedByReason: { ...droppedByReason },
