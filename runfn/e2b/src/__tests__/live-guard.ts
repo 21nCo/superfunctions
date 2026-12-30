@@ -102,24 +102,28 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       closing = true;
       await queue;
       const failures: unknown[] = [];
-      for (const id of await ownedMachines()) {
-        await stop(id).catch((error: unknown) => failures.push(error));
+      async function record(action: () => Promise<void>) {
+        try { await action(); }
+        catch (error) { failures.push(error); }
       }
+      await record(async () => {
+        for (const id of await ownedMachines()) await record(() => stop(id));
+      });
       for (const name of names) {
-        try {
+        await record(async () => {
           const matches = await snapshotIds(name);
           if (matches.size > 1 || (!matches.size && ambiguousSnapshots.has(name))) {
             throw new RunFnError("RESULT_UNKNOWN");
           }
           for (const id of matches) await real.deleteSnapshot!(id);
-        } catch (error) {
-          failures.push(error);
-        }
+        });
       }
-      if ((await ownedMachines()).size) failures.push(new RunFnError("STOP_FAILED"));
-      for (const name of names) {
-        if ((await snapshotIds(name)).size) failures.push(new RunFnError("RESULT_UNKNOWN"));
-      }
+      await record(async () => {
+        if ((await ownedMachines()).size) throw new RunFnError("STOP_FAILED");
+      });
+      for (const name of names) await record(async () => {
+        if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");
+      });
       if (failures.length) throw new AggregateError(failures, "E2B live test cleanup could not be confirmed.");
     },
   };

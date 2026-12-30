@@ -1,5 +1,5 @@
 import { RunFnError, type AdapterExecOptions } from "@runfn/core";
-import { workspacePath } from "./files.js";
+import { WORKSPACE, workspacePath } from "./files.js";
 import { discard, record, unknownResult, type Api } from "./http.js";
 
 export const MAX_EXEC_MS = 600_000;
@@ -46,7 +46,7 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
     signal,
     body: JSON.stringify({
       argv,
-      ...(cwd !== undefined && { cwd: workspacePath(api, cwd) }),
+      ...(cwd !== undefined && { cwd: cwd === "." ? WORKSPACE : workspacePath(api, cwd) }),
       ...(env !== undefined && { envs: env }),
       timeoutSeconds: Math.ceil(timeoutMs / 1_000),
     }),

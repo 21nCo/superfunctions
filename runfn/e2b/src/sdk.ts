@@ -1,5 +1,6 @@
+import { createConnectTransport } from "@connectrpc/connect-web";
 import {
-  ApiClient, AuthenticationError, ConnectionConfig, GuestUnresponsiveError,
+  ApiClient, AuthenticationError, type Commands, ConnectionConfig, type Filesystem, GuestUnresponsiveError,
   InvalidArgumentError, NotEnoughSpaceError, NotFoundError, RateLimitError, SandboxError,
   SandboxNotRunningError, SandboxUnreachableError, ServiceBusyError, TemplateError, TemplateNotFoundError,
   type CommandResult, type CommandStartOpts, type ConnectionOpts, type FilesystemReadOpts,
@@ -57,7 +58,7 @@ export interface E2BSandbox {
   list(options?: SandboxListOpts): Pick<ReturnType<typeof Sandbox.list>, "nextItems" | "hasNext" | "nextToken">;
   kill(id: string, options?: SandboxApiOpts): Promise<boolean>;
   setTimeout(id: string, milliseconds: number, options?: SandboxApiOpts): Promise<void>;
-  setPausedRetention(id: string, milliseconds: number, options?: SandboxApiOpts): Promise<void>;
+  setPausedRetention(id: string, milliseconds: number | null, options?: SandboxApiOpts): Promise<void>;
   pause(id: string, options?: SandboxPauseOpts): Promise<boolean>;
   connect(id: string, options: SandboxConnectOpts & { timeoutMs: number }): Promise<SandboxAllocation>;
   createSnapshot(id: string, options?: Parameters<typeof Sandbox.createSnapshot>[1]): ReturnType<typeof Sandbox.createSnapshot>;
@@ -76,12 +77,12 @@ export class E2BResponseError extends Error {
   }
 }
 
-function apiError(response: Response, body?: { error_code?: string }): E2BResponseError {
+function apiError(response: Response, body?: { error_code?: string }, definitelyRetryable = false): E2BResponseError {
   const delay = response.headers.get("Retry-After");
   const ms = delay !== null && /^\d+$/.test(delay) ? Number(delay) * 1000 : undefined;
   const shouldRetry = response.headers.get("Should-Retry");
   return new E2BResponseError(response.status, Number.isSafeInteger(ms) ? ms : undefined, body?.error_code,
-    shouldRetry === "true" ? true : shouldRetry === "false" ? false : undefined);
+    definitelyRetryable || shouldRetry === "true" ? true : shouldRetry === "false" ? false : undefined);
 }
 
 function statusOf(error: unknown): number | undefined {
@@ -97,7 +98,8 @@ export function wasRefused(error: unknown): boolean {
       error instanceof NotFoundError || error instanceof ServiceBusyError) return true;
   const status = statusOf(error);
   if (error instanceof E2BResponseError) {
-    if (error.semanticCode === "idempotency_request_mismatch" || error.semanticCode === GuestUnresponsiveError.code) return true;
+    if (error.semanticCode === "idempotency_request_mismatch") return false;
+    if (error.semanticCode === GuestUnresponsiveError.code) return true;
     if (status === 503) return error.retryable === true;
   }
   return status !== undefined && [400, 401, 402, 403, 404, 429].includes(status);
@@ -112,7 +114,6 @@ export function mapError(error: unknown, fallback: RunFnErrorCode = "PROVIDER_UN
   const status = statusOf(error);
   const semanticCode = error instanceof E2BResponseError ? error.semanticCode : undefined;
   const providerCode = semanticCode ?? status?.toString();
-  if (semanticCode === "idempotency_request_mismatch") return new RunFnError("INVALID_INPUT", { providerCode });
   if (error instanceof GuestUnresponsiveError || semanticCode === GuestUnresponsiveError.code) return new RunFnError("UNSUPPORTED");
   if (status === 401 || status === 403) return new RunFnError("AUTH_FAILED", { providerCode });
   // 402 reports the spending limit. The status stays visible so a caller can
@@ -136,17 +137,50 @@ function guest(options: ConnectionOpts, response: Allocation | Detail): SandboxH
   const sandboxDomain = response.domain ?? options.domain!;
   if (!/^[a-z\d](?:[a-z\d.-]*[a-z\d])?$/i.test(sandboxDomain) || sandboxDomain.includes("..") ||
       !/^[a-z\d-]+$/i.test(response.sandboxID)) return undefined;
-  // Sandbox independently reads the environment in its constructor. Check the
-  // same options immediately before constructing it, without an async gap.
-  if (new ConnectionConfig(options).sandboxUrl) return undefined;
-  return new Sandbox({
-    ...options,
-    sandboxId: response.sandboxID,
-    sandboxDomain,
-    envdVersion: response.envdVersion,
-    envdAccessToken: response.envdAccessToken,
+  const connection = new ConnectionConfig(options);
+  if (connection.sandboxUrl) return undefined;
+  const sandboxId = response.sandboxID;
+  const address = connection.getSandboxUrl(sandboxId, { sandboxDomain, envdPort: 49983 });
+  const origin = new URL(address).origin;
+  const headers = {
+    "User-Agent": connection.headers?.["User-Agent"] ?? "",
+    "E2b-Sandbox-Id": sandboxId,
+    "E2b-Sandbox-Port": "49983",
+    ...(response.envdAccessToken && { "X-Access-Token": response.envdAccessToken }),
+  };
+  const redirect = (request: Request) => {
+    if (new URL(request.url).origin !== origin) throw new RunFnError("PROVIDER_UNAVAILABLE");
+    return new Request(request, { redirect: "error" });
+  };
+  const guestConnection = new ConnectionConfig({ ...options, apiUrl: address, headers });
+  // A guest request authenticates only with the guest token.
+  Object.defineProperty(guestConnection, "apiKey", { value: undefined });
+  const { api } = new ApiClient(guestConnection, { requireApiKey: false });
+  api.use({ onRequest: ({ request }) => redirect(request) });
+  // ApiClient uses the same HTTP client as envd. The generated schema is
+  // specific to the control API; these SDK modules supply the guest paths.
+  const envd = { api, version: response.envdVersion } as unknown as ConstructorParameters<typeof Commands>[1];
+  const transport = createConnectTransport({
+    baseUrl: address,
+    useBinaryFormat: false,
+    fetch(input, init) {
+      const request = redirect(new Request(input, init));
+      for (const [key, value] of Object.entries(headers)) request.headers.set(key, value);
+      return globalThis.fetch(request);
+    },
+  }) as unknown as ConstructorParameters<typeof Commands>[0];
+  // The pinned SDK exports the classes as types and exposes their instances
+  // on Sandbox. Obtain the constructors without passing any guest credentials.
+  const unbound = new Sandbox({ ...options, sandboxId, sandboxDomain, envdVersion: response.envdVersion });
+  const GuestCommands = unbound.commands.constructor as typeof Commands;
+  const GuestFilesystem = unbound.files.constructor as typeof Filesystem;
+  return {
+    sandboxId,
     trafficAccessToken: "trafficAccessToken" in response ? response.trafficAccessToken ?? undefined : undefined,
-  });
+    getHost: (port) => connection.getHost(sandboxId, port, sandboxDomain),
+    commands: new GuestCommands(transport, envd, guestConnection, transport),
+    files: new GuestFilesystem(transport, envd, guestConnection),
+  };
 }
 
 function paginate<T>(nextToken: string | undefined, load: (cursor?: string) => Promise<{ response: Response; items: T[] }>) {
@@ -251,7 +285,7 @@ export function createSdkSandbox(options: ConnectionOpts): E2BSandbox {
     },
     async setPausedRetention(id, ms, request) {
       check(await api.PUT("/sandboxes/{sandboxID}/paused-retention", {
-        params: pathFor(id), body: { pausedRetentionSeconds: ms / 1000 }, signal: signalFor(request),
+        params: pathFor(id), body: { pausedRetentionSeconds: ms === null ? null : ms / 1000 }, signal: signalFor(request),
       }));
     },
     async pause(id, request) {
@@ -260,6 +294,8 @@ export function createSdkSandbox(options: ConnectionOpts): E2BSandbox {
         signal: signalFor(request),
       });
       if (reply.response.status === 409) return false;
+      // The pause endpoint documents that a 503 leaves the sandbox running.
+      if (reply.response.status === 503) throw apiError(reply.response, reply.error, true);
       check(reply);
       return true;
     },

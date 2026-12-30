@@ -58,6 +58,8 @@ interface Creation {
   readonly fingerprint: string;
   readonly deadline: number;
   next: Promise<AdapterMachine>;
+  request?: SandboxOpts;
+  refused?: boolean;
 }
 
 export interface E2BAdapter extends RunFnAdapter {
@@ -234,6 +236,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     const { operation, fingerprint } = creation;
     const allocation = await commit(() => sdk.create(creation.source, { ...request, signal }));
     const id = safeText(allocation.sandboxId, "PROVIDER_UNAVAILABLE");
+    if (allocation.guest) handles.set(id, allocation.guest);
     try {
       const details = await lookup(id);
       if (!details) throw unknown();
@@ -244,7 +247,6 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
         await stopUnsafe(id);
       }
       if (!allocation.guest) throw unknown();
-      handles.set(id, allocation.guest);
       return machine!;
     } catch {
       // The allocation was acknowledged. The next create may only read back
@@ -263,7 +265,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     const requestTimeoutMs = Math.min(CONTROL_TIMEOUT, Math.max(1, Math.floor(input.maxLifeMs / 8)));
     const timeoutMs = wholeSeconds(Math.min(leaseMs, creation.deadline - Date.now() - 2 * requestTimeoutMs));
     if (timeoutMs <= 0) throw new RunFnError("UNSUPPORTED");
-    return allocate(creation, {
+    creation.request ??= {
       idempotencyKey: creation.operation,
       metadata: {
         ...labels, [META.operation]: creation.operation, [META.request]: creation.fingerprint,
@@ -272,7 +274,16 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       requestTimeoutMs, timeoutMs,
       network: { allowPublicTraffic: false },
       lifecycle: { onTimeout: "kill", autoResume: false },
-    }, signal);
+    };
+    if (creation.request.timeoutMs! + requestTimeoutMs > creation.deadline - Date.now()) {
+      throw new RunFnError("UNSUPPORTED");
+    }
+    try {
+      return await allocate(creation, creation.request, signal);
+    } catch (error) {
+      if (error instanceof RunFnError && error.code !== "RESULT_UNKNOWN") creation.refused = true;
+      throw error;
+    }
   }
 
   /** An empty listing leaves the create unresolved. E2B may still be processing it. */
@@ -308,14 +319,27 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     }, "TRANSFER_FAILED");
   }
 
+  async function transition<T>(id: string, previousRetention: number | null, change: () => Promise<T>): Promise<T> {
+    const request = { requestTimeoutMs: TRANSITION_TIMEOUT };
+    await commit(() => sdk.setPausedRetention(id, MIN_PAUSED_RETENTION, request));
+    try {
+      return await change();
+    } catch (error) {
+      if (!wasRefused(error)) throw unknown();
+      try { await sdk.setPausedRetention(id, previousRetention, request); }
+      catch { throw unknown(); }
+      throw mapError(error);
+    }
+  }
+
   const transitions: Required<Pick<RunFnAdapter, "pause" | "resume">> = {
     pause: (id, deadline) => mutate(safeText(id), () => invoke(async () => {
-      const { machine } = await current(id, "running");
+      const { machine, details } = await current(id, "running");
       const cutoff = Math.min(deadline, machine.expiresAt);
       if (!positive(cutoff) || cutoff - Date.now() < PAUSED_RESERVE) throw new RunFnError("UNSUPPORTED");
       // Without a retention E2B keeps a paused sandbox until someone deletes it.
-      await commit(() => sdk.setPausedRetention(id, MIN_PAUSED_RETENTION, { requestTimeoutMs: TRANSITION_TIMEOUT }));
-      await commit(() => sdk.pause(id, { mode: "full", strict: true, requestTimeoutMs: TRANSITION_TIMEOUT }));
+      await transition(id, details.pausedRetentionMs ?? null, () =>
+        sdk.pause(id, { mode: "full", strict: true, requestTimeoutMs: TRANSITION_TIMEOUT }));
       handles.delete(id);
       let paused = await observe(id, "paused");
       // The retention restarts with each change. Let the sandbox stay paused
@@ -337,8 +361,10 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       if (!positive(timeoutMs)) throw new RunFnError("UNSUPPORTED");
       // The retention also applies after the resumed run ends. Return it to the
       // minimum first, while an interruption still leaves the sandbox bounded.
-      await commit(() => sdk.setPausedRetention(id, MIN_PAUSED_RETENTION, { requestTimeoutMs: TRANSITION_TIMEOUT }));
-      const sandbox = await commit(() => sdk.connect(id, { timeoutMs, requestTimeoutMs: TRANSITION_TIMEOUT }));
+      const pausedEnd = details.pausedExpiresAt!;
+      const sandbox = await transition(id, Math.max(MIN_PAUSED_RETENTION,
+        wholeSeconds(Math.min(pausedEnd, cutoff - PAUSED_CLEANUP_ALLOWANCE) - Date.now() - TRANSITION_TIMEOUT)), () =>
+        sdk.connect(id, { timeoutMs, requestTimeoutMs: TRANSITION_TIMEOUT }));
       if (sandbox.sandboxId !== id) throw unknown();
       if (sandbox.guest) handles.set(id, sandbox.guest);
       const resumed = await observe(id, "running");
@@ -379,8 +405,8 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
         input.snapshot !== undefined, source, input.maxLifeMs, leaseMs, Object.entries(labels).sort(),
       ])));
       const prior = attempts.get(operation);
-      if (prior) {
-        if (prior.fingerprint !== fingerprint) throw new RunFnError("INVALID_INPUT");
+      if (prior && prior.fingerprint !== fingerprint) throw new RunFnError("INVALID_INPUT");
+      if (prior && !prior.refused) {
         const previous = prior.next;
         let first: AdapterMachine;
         try {
@@ -399,14 +425,16 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
         });
       }
       if (signal?.aborted) throw new RunFnError("ABORTED");
-      const creation = { source, operation, fingerprint, deadline: Date.now() + input.maxLifeMs } as Creation;
+      const creation = prior ?? { source, operation, fingerprint, deadline: Date.now() + input.maxLifeMs } as Creation;
+      creation.refused = false;
       creation.next = firstAttempt(creation, input, labels, leaseMs, signal);
       attempts.set(operation, creation);
       try {
         return await creation.next;
       } catch (error) {
-        // A refusal allocated nothing, so the caller may use the same operation ID later.
-        if (!(error instanceof RunFnError) || error.code !== "RESULT_UNKNOWN") attempts.delete(operation);
+        // A provider refusal can be retried with the original key and body.
+        // A local check that fails before any POST leaves the operation unused.
+        if (!creation.request && !(error instanceof RunFnError && error.code === "RESULT_UNKNOWN")) attempts.delete(operation);
         throw error;
       }
     },

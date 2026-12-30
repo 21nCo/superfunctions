@@ -16,6 +16,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@connectrpc/connect-web": "2.4.2",
     "@runfn/core": "0.0.1",
     "e2b": "2.68.0"
   },

@@ -156,6 +156,18 @@ describe("pause and resume", () => {
     expect(count(method)).toBe(1);
   });
 
+  it("restores the running retention after a pause refusal", async () => {
+    const { adapter, boxes, state } = setup();
+    const { id, expiresAt } = await adapter.create({ ...request, leaseMs: 3 * HOUR, maxLifeMs: 3 * HOUR });
+    state.intercept = ({ method }, next) => {
+      if (method === "pause") throw new ServiceBusyError("test busy");
+      return next();
+    };
+    await expect(adapter.pause!(id, expiresAt)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+    expect(boxes.get(id)?.pausedRetentionMs).toBeUndefined();
+    await expect(adapter.renew!(id, expiresAt)).resolves.toBeLessThanOrEqual(expiresAt);
+  });
+
   it("does not offer pause on the plan whose whole life is the minimum retention", async () => {
     const { adapter } = setup({ options: { plan: "hobby" } });
     expect(adapter.pause).toBeUndefined();

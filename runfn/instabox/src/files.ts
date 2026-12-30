@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { guardTransferStream, RunFnError, validateWorkspacePath } from "@runfn/core";
 import { absent, discard, readJson, record, type Api } from "./http.js";
 
-const WORKSPACE = "/data/home";
+export const WORKSPACE = "/data/home";
 const MAX_REMOTE_PATH_BYTES = 4096;
 
 export function workspacePath(api: Api, relativePath: string): string {
@@ -92,32 +92,7 @@ export function transfers(api: Api, machineRoute: (id: string) => string, creden
         throw new RunFnError("PATH_OUTSIDE");
       }
 
-      const reader = response.body.getReader();
-      return new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          try {
-            const chunk = await reader.read();
-            if (chunk.done) {
-              controller.close();
-              reader.releaseLock();
-            } else {
-              controller.enqueue(chunk.value);
-            }
-          } catch {
-            controller.error(new RunFnError("TRANSFER_FAILED"));
-            reader.releaseLock();
-          }
-        },
-        async cancel() {
-          try {
-            await reader.cancel();
-          } catch {
-            throw new RunFnError("TRANSFER_FAILED");
-          } finally {
-            reader.releaseLock();
-          }
-        },
-      });
+      return guardTransferStream(response.body, credential);
     },
   };
 }

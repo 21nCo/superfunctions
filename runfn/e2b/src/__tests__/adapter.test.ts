@@ -224,9 +224,8 @@ describe("create", () => {
       { code: "PROVIDER_BUSY", providerCode: "sandbox_capacity_unavailable" }],
     [new E2BResponseError(401), { code: "AUTH_FAILED" }],
     [new E2BResponseError(404), { code: "NOT_FOUND" }],
-    [new E2BResponseError(409, undefined, "idempotency_request_mismatch"), { code: "INVALID_INPUT" }],
-  ])("reports a refusal once and frees the operation ID (%#)", async (refusal, expected) => {
-    const { count, state, adapter } = setup();
+  ])("reuses the original request after a refusal (%#)", async (refusal, expected) => {
+    const { calls, count, state, adapter } = setup();
     state.intercept = (call, next) => {
       if (call.method === "create") throw refusal;
       return next();
@@ -236,8 +235,23 @@ describe("create", () => {
     await expect(run.machines.create(options)).rejects.toMatchObject(expected);
     expect(count("create")).toBe(1);
     state.intercept = undefined;
+    vi.setSystemTime(Date.now() + 100);
     const machine = await run.machines.create(options);
+    const requests = calls.filter(({ method }) => method === "create");
+    expect(requests[1].args[1]).toEqual(requests[0].args[1]);
     await machine.stop();
+  });
+
+  it("keeps an unmatched provider replay inconclusive", async () => {
+    const { adapter, count, state } = setup();
+    state.intercept = ({ method }, next) => {
+      if (method === "create") throw new E2BResponseError(409, undefined, "idempotency_request_mismatch");
+      return next();
+    };
+    const { machines } = runfn({ providers: [adapter] });
+    await expect(machines.create({ provider: "e2b", operationId: "test-replay", maxLifeMs: HOUR }))
+      .rejects.toMatchObject({ code: "RESULT_UNKNOWN", operationId: "test-replay" });
+    expect(count("create")).toBe(1);
   });
 
   it("refuses a changed request for the same operation and reserved labels", async () => {

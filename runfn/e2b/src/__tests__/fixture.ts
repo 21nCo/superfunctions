@@ -169,8 +169,8 @@ export function setup({ options, idempotency = true, intercept }: {
     }),
     setPausedRetention: (id, ms, request) => record("setPausedRetention", [id, ms, request], () => {
       const box = alive(id)!;
-      box.pausedRetentionMs = ms;
-      if (box.state === "paused") box.pausedExpiresAt = Date.now() + ms;
+      box.pausedRetentionMs = ms ?? undefined;
+      if (box.state === "paused") box.pausedExpiresAt = ms === null ? undefined : Date.now() + ms;
     }),
     pause: (id, request) => record("pause", [id, request], () => {
       const box = alive(id)!;

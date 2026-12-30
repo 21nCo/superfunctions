@@ -49,6 +49,7 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
     throw new RunFnError("INVALID_INPUT");
   }
   const spec = size && { vcpus: size.vcpus, memMiB: size.memMiB };
+  const renewals = new Map<string, Promise<number>>();
   const pendingCreates = new Map<string, { body: string; operation: ReturnType<typeof operation> }>();
 
   function safeId(value: unknown, pattern: RegExp): value is string {
@@ -350,7 +351,11 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
       }
     },
     stop,
-    renew,
+    renew(id, deadline) {
+      const next = (renewals.get(id) ?? Promise.resolve()).catch(() => {}).then(() => renew(id, deadline));
+      renewals.set(id, next);
+      return next.finally(() => { if (renewals.get(id) === next) renewals.delete(id); });
+    },
     exec: (id, input) => execute(api, machineRoute(id), input),
     ...transfers(api, machineRoute, Buffer.from(apiKey)),
   };

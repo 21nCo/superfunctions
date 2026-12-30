@@ -424,6 +424,14 @@ describe("Instabox failures and auth", () => {
 });
 
 describe("Instabox streaming exec", () => {
+  it("uses the workspace root for a dot working directory", async () => {
+    const { create, calls } = setup();
+    const machine = await create();
+    await machine.exec(["pwd"], { cwd: ".", timeoutMs: 1_000 });
+    const exec = calls.find(({ url }) => url.pathname === execPath);
+    expect(JSON.parse(String(exec?.init.body))).toMatchObject({ cwd: home });
+  });
+
   it("streams UTF-8 stdout and stderr ahead of exit and preserves argv, cwd, env and the exact cap", async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const { create, calls } = setup((call, next) => call.url.pathname === execPath
@@ -584,6 +592,23 @@ describe("Instabox files", () => {
     const machine = await create();
     await expect(machine.files.write("link", Uint8Array.of(1))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
     expect(calls.some(({ method }) => method === "PUT")).toBe(false);
+  });
+
+  it("rejects a registered credential split across download chunks", async () => {
+    const { create } = setup((call, next) => {
+      if (call.url.pathname !== filesPath + "/content") return next();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(flush.encode(apiKey.slice(0, 4)));
+          controller.enqueue(flush.encode(apiKey.slice(4)));
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "X-Instabox-File-Path": encodeURIComponent(home + "/file") } });
+    });
+    const machine = await create();
+    const stream = await machine.files.read("file");
+    await expect(new Response(stream).arrayBuffer()).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
   });
 
   it("withholds download bytes resolved outside the workspace", async () => {
