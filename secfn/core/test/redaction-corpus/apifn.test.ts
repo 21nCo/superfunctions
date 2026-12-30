@@ -131,6 +131,8 @@ describe("ApiFn corpus cases", () => {
     expect(runSourceCheck({ ...spec, sourceOverride: changed }).passed).toBe(false);
   });
 
+  // Block 1207 is now also replayed in full through public redactUrl and required by the 34-block test below;
+  // partialReportBlocks records the earlier split of that list.
   it("accounts for 90 split-reference report blocks, including the partial benchmark, and all 14 logfn-boundary blocks", async () => {
     const uniqueReportBlocks = [
       138, 184, 193, 281, 295, 438, 445, 452, 544, 552,
@@ -722,8 +724,10 @@ describe("ApiFn corpus cases", () => {
     const spy = vi.spyOn(redactors, entry);
     try {
       const run = await apifnDriver.run(testCase, buildInput(testCase));
-      expect(spy.mock.calls.filter(([input]) => input === largeInput)).toHaveLength(3);
-      expect(spy.mock.calls.filter(([input]) => input === smallInput)).toHaveLength(4);
+      expect(spy.mock.calls.map(([input]) => input)).toEqual([
+        largeInput, largeInput, largeInput,
+        smallInput, smallInput, smallInput, smallInput,
+      ]);
       expect(run.details?.linear).toBe(true);
     } finally {
       spy.mockRestore();
@@ -823,6 +827,53 @@ describe("ApiFn corpus cases", () => {
       const doubleEncodedSecret = await apifnDriver.run(oneRowCase, [inputs[queryRowIndex]]);
       expect(doubleEncodedSecret.details?.keeps).toBe(true);
       expect(doubleEncodedSecret.details?.absent).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("checks top-level other === 1 on block 2176 internal masked rows and rejects nested or string values", async () => {
+    const testCase = replayCase("families/2176-count-spellings-masked-internal");
+    const opts = testCase.context?.options as { jsonFields?: unknown; keeps: string[]; registers: string[][] };
+    expect(opts.jsonFields).toEqual({ other: 1 });
+    expect(testCase.expect?.jsonFields).toBe(true);
+    const singleRow = {
+      ...testCase,
+      context: { ...testCase.context, options: { ...opts, keeps: [opts.keeps[0]], registers: [opts.registers[0]] } },
+    };
+    const [firstInput] = buildInput(testCase) as string[];
+    const spy = vi.spyOn(redactors, "redactBodyIn");
+    try {
+      spy.mockReturnValue('{\n  "nested": {\n    "other": 1\n  }\n}');
+      expect((await apifnDriver.run(singleRow, [firstInput])).details).toMatchObject({ parses: true, keeps: true, jsonFields: false });
+      spy.mockReturnValue('{\n  "other": "1"\n}');
+      expect((await apifnDriver.run(singleRow, [firstInput])).details).toMatchObject({ parses: true, jsonFields: false });
+      spy.mockReturnValue('{\n  "other": 1\n}');
+      expect((await apifnDriver.run(singleRow, [firstInput])).details).toMatchObject({ parses: true, keeps: true, jsonFields: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("checks block 2339 internal JSON absence with single strict-safe decode and fails on invalid %FF escapes", async () => {
+    const testCase = replayCase("families/2339-url-token-json-internal");
+    const opts = testCase.context?.options as { decoded?: unknown; keeps: string[]; registers: string[][] };
+    expect(opts.decoded).toBe("strict-safe");
+    const inputs = buildInput(testCase) as string[];
+    const rowIdx = inputs.findIndex((row) => row.includes("?r=1"));
+    expect(rowIdx).toBeGreaterThanOrEqual(0);
+    const singleRow = {
+      ...testCase,
+      context: { ...testCase.context, options: { ...opts, keeps: [opts.keeps[rowIdx]], registers: [opts.registers[rowIdx]] } },
+    };
+    const spy = vi.spyOn(redactors, "redactBodyIn");
+    try {
+      spy.mockReturnValue(JSON.stringify({ next: "https://h.example.test/a/[REDACTED]%FF?r=1" }));
+      expect((await apifnDriver.run(singleRow, [inputs[rowIdx]])).details).toMatchObject({ keeps: true, absent: false });
+      spy.mockReturnValue(JSON.stringify({ next: "https://h.example.test/a/[REDACTED]%2?r=1" }));
+      expect((await apifnDriver.run(singleRow, [inputs[rowIdx]])).details).toMatchObject({ keeps: true, absent: true });
+      spy.mockReturnValue(JSON.stringify({ next: "https://h.example.test/a/%68idden?r=1" }));
+      expect((await apifnDriver.run(singleRow, [inputs[rowIdx]])).details).toMatchObject({ keeps: true, absent: false });
     } finally {
       spy.mockRestore();
     }

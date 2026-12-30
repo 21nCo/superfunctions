@@ -42,8 +42,10 @@ interface ApiFnOptions {
   absent?: string[];
   /** Report whether each string output, or emitted body, parses as JSON (`details.parses`). */
   parses?: boolean;
-  /** `absent` reads the output percent-decoded, markers removed; `"strict-then-safe"` decodes once strictly then once escaping lone `%`. */
-  decoded?: boolean | "strict-then-safe";
+  /** Top-level own properties each parsed JSON output object must hold with deep-strict equality (`details.jsonFields`). */
+  jsonFields?: Record<string, unknown>;
+  /** `absent` reads the output percent-decoded, markers removed; `"strict-safe"` decodes once escaping lone `%`; `"strict-then-safe"` decodes once strictly then once escaping lone `%`. */
+  decoded?: boolean | "strict-safe" | "strict-then-safe";
   /**
    * Report whether each URL resolves to the same path segments, each as written unless masked or holding a hidden span
    * (`details.segments`); `"masked"` excuses only a segment that shows a marker.
@@ -1423,10 +1425,10 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
     let decodeFailed = false;
     const items = outputs.map((out) => {
       const raw = typeof out === "string" ? out : flatten(out);
-      if (options.decoded === "strict-then-safe") {
+      if (options.decoded === "strict-safe" || options.decoded === "strict-then-safe") {
         try {
-          const once = decodeURIComponent(raw);
-          return decodeURIComponent(once.replace(/%(?![0-9a-f]{2})/gi, "%25")).toLowerCase();
+          const step = options.decoded === "strict-then-safe" ? decodeURIComponent(raw) : raw;
+          return decodeURIComponent(step.replace(/%(?![0-9a-f]{2})/gi, "%25")).toLowerCase();
         } catch {
           decodeFailed = true;
           return "";
@@ -1440,6 +1442,21 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
     });
   }
   if (options.parses) details.parses = outputs.every(parses);
+  if (options.jsonFields) {
+    const entries = Object.entries(options.jsonFields);
+    details.jsonFields = outputs.every((out) => {
+      const body = bodyOf(out);
+      if (typeof body !== "string") return false;
+      try {
+        const parsed = JSON.parse(body) as unknown;
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+        const record = parsed as Record<string, unknown>;
+        return entries.every(([key, expected]) => Object.prototype.hasOwnProperty.call(record, key) && isDeepStrictEqual(record[key], expected));
+      } catch {
+        return false;
+      }
+    });
+  }
   if (options.segments) details.segments = outputs.every((out, i) => sameSegments(inputs[i], out, options.base, options.segments === "masked" ? [] : hidden));
   if (options.member) details.member = outputs.length === options.member.length && outputs.every((out, i) => !options.member![i] || maskedMember(inputs[i], out, options.member![i]));
   if (options.echoed) details.echoed = outputs.length === options.echoed.length && outputs.every((out, i) => (out as { echo?: unknown }).echo === options.echoed![i]);
@@ -1860,8 +1877,14 @@ export const apifnDriver: Driver = {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const options = (testCase.context?.options ?? {}) as ApiFnOptions;
     if (testCase.entry === "apifn.runCollection") return runReport(input as RunnerInput, options);
-    const run = execute(testCase, input, options);
     const work = workInputs.get(testCase.id);
+    if (work?.mode === "fastest-3") {
+      const linearResult = linear(testCase, options, work);
+      const run = execute(testCase, input, options);
+      run.details = { ...run.details, linear: linearResult };
+      return run;
+    }
+    const run = execute(testCase, input, options);
     if (work) run.details = { ...run.details, linear: linear(testCase, options, work) };
     return run;
   },

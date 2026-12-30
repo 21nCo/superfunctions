@@ -819,14 +819,20 @@ const INTERNAL_BODY_IDS = [
 
 const internalBodyCases: RedactionCase[] = INTERNAL_BODY_IDS.map((id) => {
   const base = part2Base.find((entry) => entry.id === `apifn/families/${id}`)!;
-  const formStrictDecode = id === "2339-url-token-form"
+  const extraOptions: Record<string, unknown> = id === "2339-url-token-form"
     ? { decoded: "strict-then-safe", decodedKeeps: "strict-once" }
-    : {};
+    : id === "2339-url-token-json"
+      ? { decoded: "strict-safe" }
+      : id === "2176-count-spellings-masked"
+        ? { jsonFields: { other: 1 } }
+        : {};
+  const extraExpect = id === "2176-count-spellings-masked" ? { jsonFields: true } : undefined;
   return {
     ...base,
     id: `${base.id}-internal`,
     origin: { ...base.origin, test: `${base.origin.test} (redactBodyIn)` },
-    context: { ...base.context, options: { ...base.context?.options, ...formStrictDecode, internalEmitter: true } },
+    context: { ...base.context, options: { ...base.context?.options, ...extraOptions, internalEmitter: true } },
+    ...(extraExpect ? { expect: { ...base.expect, ...extraExpect } } : {}),
   };
 });
 

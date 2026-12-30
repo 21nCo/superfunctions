@@ -601,7 +601,7 @@
     "apifn/families/3191-round23-output-unchanged": {"hidden":["33-49","56-72"],"missed":[],"kept":[],"lost":[],"details":{"expected":true}},
     "apifn/families/2007-ledger-triggers-form-internal": {"hidden":["36-45","46-56"],"missed":[],"kept":[],"lost":[],"details":{"suffixCheck":true,"stable":true}},
     "apifn/families/2030-dot-segment-form-internal": {"hidden":["32-41","45-55"],"missed":[],"kept":[],"lost":[],"details":{"keeps":true}},
-    "apifn/families/2176-count-spellings-masked-internal": {"hidden":["19-28"],"missed":[],"kept":[],"lost":[],"details":{"keeps":true,"parses":true}},
+    "apifn/families/2176-count-spellings-masked-internal": {"hidden":["19-28"],"missed":[],"kept":[],"lost":[],"details":{"keeps":true,"parses":true,"jsonFields":true}},
     "apifn/families/2176-count-spellings-kept-internal": {"hidden":[],"missed":[],"kept":["19-28"],"lost":[],"details":{"expected":true,"parses":true}},
     "apifn/families/2339-url-token-json-internal": {"hidden":["51-57","475-479","487-492"],"missed":[],"kept":[],"lost":[],"details":{"keeps":true,"absent":true}},
     "apifn/families/2339-url-token-form-internal": {"hidden":["61-67","577-581","591-596"],"missed":[],"kept":[],"lost":[],"details":{"keeps":true,"absent":true}},
