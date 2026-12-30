@@ -205,13 +205,20 @@ function buildWhere(
   return combined;
 }
 
-/** Copy the values a caller can change in place. Drizzle SQL and custom type objects stay as they are. */
+/** Copy the values a caller can change in place. Drizzle SQL, custom type objects and Date subclasses stay as they are. */
 function copyFilterValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(copyFilterValue);
-  if (value instanceof Date) return new Date(value);
+  // A copy of a subclass would lose the methods a column codec may call.
+  if (value instanceof Date) return Object.getPrototypeOf(value) === Date.prototype ? new Date(value) : value;
   // Buffer.prototype.slice would share the memory.
   if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value);
+  if (value instanceof DataView) return new DataView(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
   return value;
+}
+
+/** Copy a filter, so that a change the caller makes while a statement runs cannot reach a later read or an error. */
+function copyFilter<T extends WhereNode>(where: T[]): T[] {
+  return mapWhereClauses(where, (clause) => ({ ...clause, value: copyFilterValue(clause.value) })) as T[];
 }
 
 function buildOrder(
@@ -396,7 +403,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
         // The caller can change its list while the write runs. The write, the read-back and the error use this copy.
-        const where = mapWhereClauses(callerWhere, (clause) => ({ ...clause, value: copyFilterValue(clause.value) }));
+        const where = copyFilter(callerWhere);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
         const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
@@ -437,11 +444,15 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         return normalizeInternalResultCount(res);
       },
 
-      async upsert<T = any>({ model, where, create, update, select, conflictTarget }: UpsertParams): Promise<T> {
+      async upsert<T = any>({ model, where: callerWhere, create, update, select, conflictTarget }: UpsertParams): Promise<T> {
         // The conflict target comes from plain clauses, and a conflict update ignores the filter.
-        assertNoWhereGroups(where, 'drizzle');
+        assertNoWhereGroups(callerWhere, 'drizzle');
         const tbl = resolveTable(model);
-        if (!where || where.length === 0) throw new Error('upsert requires a non-empty where clause targeting unique columns');
+        if (!callerWhere || callerWhere.length === 0) {
+          throw new Error('upsert requires a non-empty where clause targeting unique columns');
+        }
+        // The caller can change its list while the insert runs. The conflict target and every read use this copy.
+        const where = copyFilter(callerWhere);
 
         // Determine conflict target: explicit param > config > derived from where
         let target: string | string[] | undefined =

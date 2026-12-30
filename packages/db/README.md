@@ -353,6 +353,9 @@ const tasks = await adapter.findMany({
 - In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
   `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.
+  Without `not`, `ne` with a value and `not_in` with a list of values also leave out
+  a row whose field is `NULL` in SQL, while the memory adapter returns it; flat
+  clauses already behave this way, and groups do not change it.
   Comparing with `null` itself (`eq` or `ne`) works the same everywhere. Name the
   `NULL` case yourself when it matters. `icontains` on PostgreSQL and SQLite, and
   `eq_exact` on SQLite, are false for `NULL`, so `not` around them returns the row.

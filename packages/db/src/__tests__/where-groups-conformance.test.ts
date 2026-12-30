@@ -5,7 +5,7 @@ import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { int, mysqlTable, timestamp, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
-import { integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-core';
+import { customType, integer as pgInteger, pgTable, text as pgText, timestamp as pgTimestamp } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { integer, sqliteTable, text, withReplicas } from 'drizzle-orm/sqlite-core';
 import { Miniflare } from 'miniflare';
@@ -341,7 +341,7 @@ describe('single writes with groups on MySQL', () => {
   });
 });
 
-describe('a filter the caller changes while a single-row update runs', () => {
+describe('a filter the caller changes while a single-row write runs', () => {
   const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b'), c: int('c') });
   /** A MySQL table with two rows; `duringWrite` runs while the UPDATE is unanswered. */
   const openMysql = (stored: string[], duringWrite: () => void) => {
@@ -405,6 +405,76 @@ describe('a filter the caller changes while a single-row update runs', () => {
       expect(where).toEqual([eq('id', 'r2')]);
     } finally {
       await close();
+    }
+  }, 30_000);
+
+  it('names the bytes of the write in NotFoundError after a change inside a DataView', async () => {
+    const bytes = Uint8Array.of(0, 1, 2, 0);
+    const { adapter } = openMysql([], () => bytes.fill(9));
+    const error = await adapter.update({ model, where: [eq('id', new DataView(bytes.buffer, 1, 2))], data: { a: 9 } })
+      .catch((caught) => caught);
+    expect(error).toMatchObject({ name: 'NotFoundError' });
+    const named = error.options.context.where[0].value;
+    expect(named).toBeInstanceOf(DataView);
+    expect(new Uint8Array(named.buffer, named.byteOffset, named.byteLength)).toEqual(Uint8Array.of(1, 2));
+  });
+
+  it.each(drizzleFixtures)('returns the conflicting row of the first filter from upsert on %s', async (_name, open) => {
+    const where: WhereNode[] = [eq('id', 'r1')];
+    const statements: string[] = [];
+    let armed = false;
+    const { adapter, close } = await open({
+      logQuery: (query) => {
+        if (!armed) return;
+        statements.push(query.split(' ')[0]);
+        where.splice(0, 1, or(eq('id', 'r2')));
+      },
+    });
+    try {
+      await adapter.createMany({ model, data: rows });
+      armed = true;
+      expect(await adapter.upsert({ model, where, create: { id: 'r1' }, update: {} })).toMatchObject({ id: 'r1' });
+      expect(statements).toEqual(['insert', 'select']);
+      expect(where).toEqual([or(eq('id', 'r2'))]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
+  it('reads back the row of the first filter from upsert on MySQL', async () => {
+    const where: WhereNode[] = [eq('id', 'r1')];
+    const { adapter, statements } = openMysql(['r1', 'r2'], () => { where.splice(0, 1, or(eq('id', 'r2'))); });
+    // Neither `create` nor the filter holds the conflict target, so the read uses the filter.
+    expect(await adapter.upsert({ model, where, create: { id: 'r1' }, update: {}, conflictTarget: 'b' }))
+      .toMatchObject({ id: 'r1' });
+    expect(statements).toEqual(['insert', 'select']);
+  });
+});
+
+describe('a Date subclass in the filter of a single-row update', () => {
+  class ZonedDate extends Date {
+    override toISOString() { return '1970-01-01T08:00:00.000+08:00'; }
+    toLocal() { return 'local 08:00'; }
+  }
+  const localText = customType<{ data: ZonedDate; driverData: string }>({
+    dataType: () => 'text', toDriver: (value) => value.toLocal(), fromDriver: () => new ZonedDate(0),
+  });
+  const events = pgTable('events', { id: pgText('id').primaryKey(), at: pgTimestamp('at'), local: localText('local') });
+
+  it.each<[name: string, where: WhereClause]>([
+    ['its own toISOString', eq('at', new ZonedDate(0))],
+    ['its own toISOString inside a list', clause('at', 'in', [new ZonedDate(0)])],
+    ['a method that a custom column calls', eq('local', new ZonedDate(0))],
+    ['a method that a custom column calls inside a list', clause('local', 'in', [new ZonedDate(0)])],
+  ])('keeps %s', async (_name, where) => {
+    const client = new PGlite();
+    try {
+      await client.exec(`create table events (id text primary key, at timestamp, local text);
+        insert into events values ('r1', '1970-01-01 08:00:00', 'local 08:00')`);
+      const adapter = drizzleAdapter({ db: drizzlePglite(client, { schema: { events } }), dialect: 'postgres' });
+      expect(await adapter.update({ model: 'events', where: [where], data: { id: 'r2' }, select: ['id'] })).toEqual({ id: 'r2' });
+    } finally {
+      await client.close();
     }
   }, 30_000);
 });

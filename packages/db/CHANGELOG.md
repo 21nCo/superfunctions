@@ -22,7 +22,8 @@ select the same rows as before.
 
 A single-row `update` on Drizzle keeps its own copy of the filter. If the caller
 changes the list while the write runs, the row read back on MySQL and the filter
-in `NotFoundError` still match the write.
+in `NotFoundError` still match the write. `upsert` keeps a copy in the same way for
+the row it reads back.
 
 ## 0.6.0
 
