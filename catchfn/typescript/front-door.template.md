@@ -405,8 +405,9 @@ are off.
 - `"local"`: there is no `watch` setting, so nothing was sent.
 - `"dropped"`: an `ignorePatterns` entry matched the title or description, or a `beforeSend` hook returned `null`.
 
-`@watchfn/browser` first repeats a request that fails (`retries`, `retryDelayMs`
-and `timeoutMs` in `watch`). If the report is still not delivered, `captureBug` rejects with a
+`@watchfn/browser` automatically retries network failures, timeouts and HTTP
+408, 429 or 5xx responses (`retries`, `retryDelayMs` and `timeoutMs` in `watch`).
+If the report is still not delivered, `captureBug` rejects with a
 `CatchFnDeliveryError` that has the `reportId` and, when WatchFn answered, the
 HTTP `status`. Its `retry()` sends the same report again under the same ID,
 without running hooks or uploads again. If the queue was full, the retry first

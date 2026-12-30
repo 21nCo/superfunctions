@@ -1,6 +1,14 @@
 import { utf8Length } from "../utils/serialization.js";
 import type { AttachmentReference, CatchFnConfig } from "./types.js";
 
+function trimAttachmentPart(text: string, isWhitespace: (character: string) => boolean): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isWhitespace(text.charAt(start))) start += 1;
+  while (start < end && isWhitespace(text.charAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
 export function assertAttachmentUrl(value: string): void {
   try {
     const url = new URL(value);
@@ -28,18 +36,18 @@ function percentDecode(text: string): Uint8Array<ArrayBuffer> {
 
 /** Decodes as the URL parser and Fetch's `data:` rules do, so the bytes are the ones a browser opens. */
 function decodeDataUrl(dataUrl: string, fallbackType: string): Blob {
-  // eslint-disable-next-line no-control-regex
-  const url = dataUrl.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
+  const url = trimAttachmentPart(dataUrl, (character) => character <= " ").replace(/[\t\n\r]/g, "");
   const hash = url.indexOf("#");
   const resource = hash < 0 ? url : url.slice(0, hash);
   const comma = resource.indexOf(",");
   if (!/^data:/i.test(resource) || comma < 0) throw new TypeError("Invalid attachment data URL");
-  const trim = (text: string) => text.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
+  const trim = (text: string) => trimAttachmentPart(text, (character) => "\t\n\f\r ".includes(character));
   const header = trim(resource.slice("data:".length, comma));
   const base64 = /; *base64$/i.exec(header);
   let bytes = percentDecode(resource.slice(comma + 1));
   if (base64) {
     // Base64 is ASCII, so any other byte is invalid whichever way it is decoded.
+    if (bytes.some((byte) => byte > 0x7f)) throw new TypeError("Invalid attachment data URL");
     const text = new TextDecoder().decode(bytes).replace(/[\t\n\f\r ]/g, "");
     try {
       bytes = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
@@ -80,14 +88,19 @@ export async function placeAttachments(
   };
   // Uploads that must happen go first: their URLs take room from inline data.
   for (const item of items) if (item.blob && item.blob.size > inlineLimit) await upload(item);
-  const inline = items.filter(({ entry }) => entry.dataUrl);
-  for (const { entry } of inline) total += utf8Length(entry.dataUrl as string);
+  const inline = items.flatMap((item) => {
+    const { dataUrl } = item.entry;
+    // An inline field adds its JSON key, value and a comma to the attachment.
+    return dataUrl ? [{ item, bytes: utf8Length(JSON.stringify({ dataUrl })) - 1 }] : [];
+  });
+  for (const { bytes } of inline) total += bytes;
   if (uploadAttachment) {
-    inline.sort((a, b) => (a.entry.dataUrl as string).length - (b.entry.dataUrl as string).length);
-    while (total > maxPayloadSize && inline.length > 0) {
-      const largest = inline.pop() as (typeof items)[number];
-      total -= utf8Length(largest.entry.dataUrl as string);
-      await upload(largest);
+    inline.sort((a, b) => a.bytes - b.bytes);
+    while (total > maxPayloadSize) {
+      const largest = inline.pop();
+      if (!largest) break;
+      total -= largest.bytes;
+      await upload(largest.item);
     }
   }
   return items.map(({ entry }) => entry);

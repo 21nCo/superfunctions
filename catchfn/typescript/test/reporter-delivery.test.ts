@@ -14,6 +14,17 @@ const base64 = (size: number, fill = 1) => `data:text/plain;base64,${Buffer.allo
 describe("delivery to a WatchFn endpoint", () => {
   const quiet = { retries: 0, onError: () => undefined };
 
+  it("records only parseable POST batches at the ingest path", async () => {
+    const watch = await fakeWatch(202);
+    const batch = [{ report: { title: "Café" } }];
+    const body = JSON.stringify(batch);
+    expect((await fetch(watch.url)).status).toBe(404);
+    expect((await fetch(new URL("/elsewhere", watch.url), { method: "POST", body })).status).toBe(404);
+    expect((await fetch(watch.url, { method: "POST", body: "{" })).status).toBe(400);
+    expect((await fetch(watch.url, { method: "POST", body })).status).toBe(202);
+    expect(watch.batches).toEqual([batch]);
+  });
+
   it("sends one bug_report envelope and reports it as sent", async () => {
     const watch = await fakeWatch(202);
     const catcher = reporter({
@@ -64,7 +75,7 @@ describe("delivery to a WatchFn endpoint", () => {
   it.each([400, 409, 413, 422])("does not retry a report refused with HTTP %i", async (status) => {
     const watch = await fakeWatch(status);
     const onError = vi.fn();
-    const failure = await failed(reporter({ watch: { endpoint: watch.url, ...quiet, onError } }).captureBug({ title: "Refused" }));
+    const failure = await failed(reporter({ watch: { endpoint: watch.url, retries: 1, retryDelayMs: 0, onError } }).captureBug({ title: "Refused" }));
     expect(failure).toMatchObject({ status, retryable: false });
     watch.status = 202;
     await expect(failure.retry()).rejects.toBe(failure);
@@ -129,6 +140,23 @@ describe("delivery to a WatchFn endpoint", () => {
 });
 
 describe("delivery through an injected client", () => {
+  it("shares a retry with an injected client that reenters synchronously", async () => {
+    let failure: CatchFnDeliveryError;
+    let reentered: Promise<unknown> | undefined;
+    const capture = vi.fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(() => {
+        reentered = failure.retry();
+      });
+    const catcher = reporter({ watch: { client: { capture } } });
+    failure = await failed(catcher.captureBug({ title: "Reentrant client" }));
+
+    const retry = failure.retry();
+    await expect(retry).resolves.toMatchObject({ delivery: "sent" });
+    expect(reentered).toBe(retry);
+    expect(capture).toHaveBeenCalledTimes(2);
+  });
+
   it("retries with an unchanged copy and merges the issue it returns", async () => {
     const events: unknown[] = [];
     let online = false;
@@ -226,12 +254,14 @@ describe("hooks and context", () => {
 
   it("removes the oldest context first until the envelope fits", async () => {
     const { catcher, sent } = clientReporter({ maxPayloadSize: 8000, maxBreadcrumbs: 200, featureFlags: { padding: "p".repeat(3000) } });
-    for (let index = 0; index < 200; index += 1) catcher.addBreadcrumb({ type: "custom", message: `crumb ${index} ${"é".repeat(40)}` });
+    const messages = Array.from({ length: 200 }, (_, index) => `crumb ${index} ${"é".repeat(40)}`);
+    for (const message of messages) catcher.addBreadcrumb({ type: "custom", message });
     await catcher.captureBug({ title: "Trim" });
     expect(bytes(sent())).toBeLessThanOrEqual(8000);
     const crumbs = sent().context.breadcrumbs as Array<{ message: string }>;
     expect(crumbs.length).toBeGreaterThan(0);
-    expect(crumbs.at(-1)?.message).toContain("crumb 199");
+    expect(crumbs.length).toBeLessThan(messages.length);
+    expect(crumbs.map(({ message }) => message)).toEqual(messages.slice(-crumbs.length));
   });
 
   it("keeps a long report whole, and refuses one that cannot fit instead of cutting it", async () => {
@@ -266,10 +296,11 @@ describe("issue destination", () => {
   it.each([
     { target: "github", project: "acme/bugs", issueId: "forged" },
     { target: "github", project: "acme/bugs " },
+    null,
   ] as const)("refuses an invalid integration hint %j from a hook before upload or delivery", async (integration) => {
     const uploadAttachment = vi.fn(async () => ({ url: "https://files.example/f" }));
     const { catcher, capture } = clientReporter({
-      beforeSend: (event) => ({ ...event, integration }),
+      beforeSend: (event) => ({ ...event, integration: integration as CatchFnConfig["integration"] }),
       reporter: { maxInlineBytes: 1 }, uploadAttachment,
     });
     await expect(catcher.captureBug({ title: "Invalid hint", attachments: [file("a", "data:,one")] })).rejects.toThrow("integration hint");
@@ -361,6 +392,7 @@ describe("attachments", () => {
     ["data:text/plain;\u00a0base64,YQ==", 4],
     ["data:text/plain;  BASE64,YQ==", 1],
     ["data:text/plain,100%", 4],
+    [`\u0000 data:,${" ".repeat(12_000)}a \u001f`, 12_001],
   ])("decodes %j as a browser does", async (dataUrl, size) => {
     const { catcher, sent } = clientReporter();
     await catcher.captureBug({ title: "Inline", attachments: [file("a", dataUrl)] });
@@ -390,6 +422,22 @@ describe("attachments", () => {
     expect(sent().attachments?.[0]).toMatchObject({ size: 4600, url: "https://files.example/f" });
   });
 
+  it("uploads inline data that exceeds the budget after JSON escaping", async () => {
+    const url = "https://files.example/f";
+    const uploadAttachment = vi.fn(async () => ({ url }));
+    const { catcher, sent } = clientReporter({ maxPayloadSize: 4000, uploadAttachment });
+    const large = file("large", `data:text/plain,${"\\".repeat(2000)}`);
+    const small = file("small", `data:,${"a".repeat(500)}`);
+    const report = await catcher.captureBug({ title: "JSON budget", attachments: [large, small] });
+
+    expect(report.delivery).toBe("sent");
+    expect(uploadAttachment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ size: 2000 }), expect.objectContaining({ id: "large" }));
+    expect(sent().attachments).toEqual([
+      { id: "large", name: "large", type: "text/plain", size: 2000, url },
+      { ...small, size: 500 },
+    ]);
+  });
+
   it("makes room for a long upload URL, keeping the submitted order", async () => {
     const uploadAttachment = vi.fn(async (_blob: Blob, { id }: AttachmentReference) => ({ url: `https://files.example/${id === "large" ? "l".repeat(9000) : "s"}` }));
     const { catcher, sent } = clientReporter({ maxPayloadSize: 12_000, reporter: { maxInlineBytes: 3000 }, uploadAttachment });
@@ -412,7 +460,7 @@ describe("attachments", () => {
     const { catcher } = clientReporter({ uploadAttachment });
     const large = file("large", base64(70_000));
     await expect(catcher.captureBug({ title: "Ref", attachments: [large, { ...file("r", "data:text/plain,x"), url: "ftp://files.example/r" }] })).rejects.toThrow("HTTP(S)");
-    for (const dataUrl of ["https://files.example/f", "data:text/plain", "data:text/plain;base64,*"]) {
+    for (const dataUrl of ["https://files.example/f", "data:text/plain", "data:text/plain;base64,*", "data:text/plain;base64,%EF%BB%BFYQ=="]) {
       await expect(catcher.captureBug({ title: "Data", attachments: [large, file("d", dataUrl)] })).rejects.toThrow("Invalid attachment data URL");
     }
     expect(uploadAttachment).not.toHaveBeenCalled();

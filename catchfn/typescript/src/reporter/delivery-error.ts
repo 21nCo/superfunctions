@@ -29,7 +29,7 @@ export class CatchFnDeliveryError extends Error {
   /** Concurrent calls share one attempt, and a delivered report is not sent again. */
   retry(): Promise<BugReportEvent> {
     if (this.#delivered) return Promise.resolve(this.#delivered);
-    this.#active ??= this.#deliver()
+    this.#active ??= Promise.resolve().then(() => this.#deliver())
       .then((report) => (this.#delivered = report))
       .catch((cause: unknown) => {
         this.cause = cause;

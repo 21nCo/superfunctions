@@ -26,9 +26,21 @@ export function clientReporter(config: Partial<CatchFnConfig> = {}) {
 export async function fakeWatch(status: number) {
   const state = { status, batches: [] as WatchBugReportEvent[][], authorization: [] as Array<string | undefined>, url: "" };
   const server = createServer(async (request, response) => {
+    if (request.method !== "POST" || request.url?.split("?", 1)[0] !== "/ingest") {
+      response.writeHead(404).end();
+      return;
+    }
+    request.setEncoding("utf8");
     let body = "";
     for await (const chunk of request) body += String(chunk);
-    state.batches.push(JSON.parse(body) as WatchBugReportEvent[]);
+    let batch: WatchBugReportEvent[];
+    try {
+      batch = JSON.parse(body) as WatchBugReportEvent[];
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
+    state.batches.push(batch);
     state.authorization.push(request.headers.authorization);
     response.writeHead(state.status).end();
   });

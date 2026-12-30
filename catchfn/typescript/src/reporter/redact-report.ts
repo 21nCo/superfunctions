@@ -77,7 +77,7 @@ export class ReportRedactor {
       if (KEPT.has(key)) {
         set(result, key, typeof value === "number" ? value : String(value));
       } else if (key === "integration") {
-        if (value !== null) set(result, key, this.#route(value));
+        set(result, key, this.#route(value));
       } else if (LISTS.has(key) || RECORDS.has(key)) {
         if (value === null || this.isSensitive(key)) continue;
         if (LISTS.has(key) !== Array.isArray(value) || typeof value !== "object") throw new TypeError(`Bug report ${key} has the wrong type`);
@@ -129,7 +129,7 @@ export class ReportRedactor {
     const { allowedHeaders, blockedHeaders = [] } = this.headerOptions;
     const kept = fields(source)
       .filter(([name]) => !has(blockedHeaders, name) && (!allowedHeaders || has(allowedHeaders, name)))
-      .map(([name, value]) => [name, String(value)] as const);
+      .map(([name, value]) => [name, /^referer$/i.test(name) ? this.#url(String(value)) : String(value)] as const);
     return this.#record(redactHeaders(Object.fromEntries(kept)));
   }
 

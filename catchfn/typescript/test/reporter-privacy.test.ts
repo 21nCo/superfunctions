@@ -223,9 +223,10 @@ describe("reporter privacy", () => {
     const original = globalThis.fetch;
     globalThis.fetch = (async () => new Response("ok", { headers: { "x-auth-token": HIDDEN } })) as typeof fetch;
     try {
-      const headers = { Cookie: HIDDEN, Authorization: HIDDEN, "x-csrf-token": HIDDEN, "x-blocked": HIDDEN, accept: "*/*" };
+      const headers = { Cookie: HIDDEN, Authorization: HIDDEN, "x-csrf-token": HIDDEN, "x-blocked": HIDDEN, accept: "*/*", Referer: `https://example.test/?privateFlag=${HIDDEN}&open=1` };
       const { catcher, sent } = clientReporter({
         enableNetworkCapture: true,
+        sensitiveFields: ["^privateFlag$"],
         network: { blockedHeaders: ["X-Blocked"] },
         beforeSend: (event) => ({ ...event, networkRequests: [...(event.networkRequests ?? []), { url: "/hook", method: "GET", timestamp: 1, requestHeaders: headers, responseHeaders: { "Set-Cookie": HIDDEN } }] }),
       });
@@ -234,6 +235,9 @@ describe("reporter privacy", () => {
       expect(JSON.stringify(sent())).not.toContain(HIDDEN);
       const logs = sent().context.networkLogs as Array<{ url: string; requestHeaders: Record<string, string>; durationMs?: number }>;
       expect(logs.map(({ requestHeaders }) => requestHeaders.accept)).toEqual(["*/*", "*/*"]);
+      expect(logs.map(({ requestHeaders }) => Object.entries(requestHeaders).find(([name]) => name.toLowerCase() === "referer")?.[1])).toEqual([
+        expect.stringContaining("open=1"), expect.stringContaining("open=1"),
+      ]);
       expect(logs[0]).toMatchObject({ status: 200, durationMs: expect.any(Number) });
       expect(logs[0]?.url).toContain("safe=1");
       expect(JSON.stringify(logs)).not.toMatch(/x-blocked/i);

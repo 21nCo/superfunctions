@@ -97,7 +97,7 @@ describe("issue status polling", () => {
       reference.reportId = "other";
       return { ...linked, reportId: "other" };
     };
-    await expect(polling({ read }).pollIssueStatus("one")).rejects.toThrow();
+    await expect(polling({ read }).pollIssueStatus("one")).rejects.toThrow("Invalid issue status response");
   });
 
   it("reads through the WatchFn endpoint with its key", async () => {
