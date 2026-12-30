@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- `children.*` and `children.**` include rows without a stored tree path under
+  their readable parents. Writes refresh inherited inactivity for linked rows,
+  including when their parent is deleted (DATA-192).
+
 ### Changed
 
 - After a `POST /datafn/transact` request commits, `insert`, `merge`, `replace`,
