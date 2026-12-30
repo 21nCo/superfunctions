@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { createBillFn } from '../index.js';
 import { getSchema } from '../schema.js';
@@ -607,6 +607,23 @@ describe('checkout sessions opened before their price moved to another provider 
       })
     ]);
     expect(await env.session()).toMatchObject({ providerProductId: SOLD, status: 'succeeded' });
+  });
+
+  it('records the product the provider sells when the price moves while the checkout opens', async () => {
+    const moving = structuredClone(catalog);
+    const env = await setupRefundTest([], { catalog: moving });
+    const open = vi.spyOn(env.billfnConfig.providers.dodo!, 'createCheckout');
+    env.hooks.afterCreate = ({ model }) => {
+      if (model === 'checkoutSessions') moving.plans[0]!.prices[0]!.providerProductId = CURRENT;
+    };
+
+    await env.billfn.createCheckout({ subject: ATTACKER, planKey: 'enterprise', provider: 'dodo', interval: 'month' });
+
+    expect(moving.plans[0]!.prices[0]!.providerProductId).toBe(CURRENT);
+    expect(open.mock.calls.map(([{ price }]) => price.providerProductId)).toEqual([SOLD]);
+    expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toEqual([
+      expect.objectContaining({ providerProductId: SOLD })
+    ]);
   });
 
   it('does not link a payment of a product the caller named when opening the checkout', async () => {

@@ -1496,7 +1496,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       assertCheckoutMetadata(input.metadata);
       const { billingAccount } = await getOrCreateBillingAccount(deps, subject);
       const plan = requirePlan(deps.catalog, input.planKey);
-      const price = requireCheckoutPrice(plan, input);
+      // One copy for the whole checkout: the host may edit its catalog while this awaits, and the product the session
+      // records must be the one the provider is asked to sell.
+      const price = { ...requireCheckoutPrice(plan, input) };
       const provider = requireProvider(deps, input.provider, 'createCheckout');
       await requirePriceEligible(deps, billingAccount.id, plan, price);
       const family = plan.family ?? plan.planKey;
