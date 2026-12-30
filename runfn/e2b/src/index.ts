@@ -330,16 +330,27 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     }, "TRANSFER_FAILED");
   }
 
-  async function transition<T>(id: string, previousRetention: number, change: () => Promise<T>): Promise<T> {
+  async function transition<T>(id: string, previousRetention: number | null, change: () => Promise<T>): Promise<T> {
     const request = { requestTimeoutMs: TRANSITION_TIMEOUT };
     await commit(() => sdk.setPausedRetention(id, MIN_PAUSED_RETENTION, request));
     try {
       return await change();
     } catch (error) {
       if (!wasRefused(error)) throw unknown();
-      if (previousRetention !== MIN_PAUSED_RETENTION) {
-        try { await sdk.setPausedRetention(id, previousRetention, request); }
-        catch { throw unknown(); }
+      try {
+        if (previousRetention !== null && previousRetention !== MIN_PAUSED_RETENTION) {
+          await sdk.setPausedRetention(id, previousRetention, request);
+        } else if (previousRetention === null && (await lookup(id))?.state === "running") {
+          // E2B has no conditional retention update. If another client paused
+          // the sandbox during rollback, restore bounded retention on readback.
+          await sdk.setPausedRetention(id, null, request);
+          const observed = await lookup(id);
+          if (observed?.state === "paused" && observed.pausedExpiresAt === undefined) {
+            await sdk.setPausedRetention(id, MIN_PAUSED_RETENTION, request);
+          }
+        }
+      } catch {
+        throw unknown();
       }
       throw mapError(error);
     }
@@ -351,9 +362,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       const cutoff = Math.min(deadline, machine.expiresAt);
       if (!positive(cutoff) || cutoff - Date.now() < PAUSED_RESERVE) throw new RunFnError("UNSUPPORTED");
       // Without a retention E2B keeps a paused sandbox until someone deletes it.
-      // A refused pause leaves retention bounded even if another client paused it.
-      if (details.endAt > cutoff - MIN_PAUSED_RETENTION - PAUSED_CLEANUP_ALLOWANCE) throw new RunFnError("UNSUPPORTED");
-      await transition(id, details.pausedRetentionMs ?? MIN_PAUSED_RETENTION, () =>
+      await transition(id, details.pausedRetentionMs ?? null, () =>
         sdk.pause(id, { mode: "full", strict: true, requestTimeoutMs: TRANSITION_TIMEOUT }));
       handles.delete(id);
       let paused = await observe(id, "paused");

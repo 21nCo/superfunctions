@@ -171,16 +171,16 @@ describe("pause and resume", () => {
     expect(count(method)).toBe(1);
   });
 
-  it("restores the running retention after a pause refusal", async () => {
+  it.each([undefined, 2 * HOUR])("restores the running retention after a pause refusal with %s", async retention => {
     const { adapter, boxes, state } = setup();
     const { id, expiresAt } = await adapter.create(request);
-    boxes.get(id)!.pausedRetentionMs = 2 * HOUR;
+    boxes.get(id)!.pausedRetentionMs = retention;
     state.intercept = ({ method }, next) => {
       if (method === "pause") throw new ServiceBusyError("test busy");
       return next();
     };
     await expect(adapter.pause!(id, expiresAt)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
-    expect(boxes.get(id)?.pausedRetentionMs).toBe(2 * HOUR);
+    expect(boxes.get(id)?.pausedRetentionMs).toBe(retention);
     await expect(adapter.renew!(id, expiresAt)).resolves.toBeLessThanOrEqual(expiresAt);
   });
 
@@ -200,11 +200,18 @@ describe("pause and resume", () => {
     await expect(adapter.get(id)).resolves.toMatchObject({ state: "paused" });
   });
 
-  it("does not set retention when it would outlast the running machine's deadline", async () => {
-    const { adapter, count } = setup();
-    const { id, expiresAt } = await adapter.create({ ...request, leaseMs: 3 * HOUR, maxLifeMs: 3 * HOUR });
-    await expect(adapter.pause!(id, expiresAt)).rejects.toMatchObject({ code: "UNSUPPORTED" });
-    expect(count("setPausedRetention")).toBe(0);
+  it("restores bounded retention if readback after a rollback finds the sandbox paused", async () => {
+    const { adapter, boxes, state } = setup();
+    const { id, expiresAt } = await adapter.create(request);
+    const box = boxes.get(id)!;
+    state.intercept = ({ method, args }, next) => {
+      if (method === "pause") throw new ServiceBusyError("test busy");
+      if (method === "setPausedRetention" && args[1] === null) box.state = "paused";
+      return next();
+    };
+    await expect(adapter.pause!(id, expiresAt)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+    expect(box.pausedExpiresAt).toBe(Date.now() + HOUR);
+    await expect(adapter.get(id)).resolves.toMatchObject({ state: "paused" });
   });
 
   it("does not offer pause on the plan whose whole life is the minimum retention", async () => {

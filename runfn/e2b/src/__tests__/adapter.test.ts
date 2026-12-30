@@ -111,6 +111,26 @@ describe("create", () => {
     expect(boxes.get(id)!.endAt).toBeLessThanOrEqual(expiresAt);
   });
 
+  it("returns the lease that another adapter sets before readback", async () => {
+    const { adapter, connect, state, count } = setup();
+    const { id, expiresAt } = await adapter.create({ ...request, maxLifeMs: 10 * MINUTE });
+    vi.setSystemTime(Date.now() + 4 * MINUTE);
+    const other = connect();
+    let otherEnd: number | undefined;
+    state.intercept = async (call, next) => {
+      const result = next();
+      if (call.method === "setTimeout") {
+        state.intercept = undefined;
+        otherEnd = await other.renew!(id, expiresAt + HOUR);
+      }
+      return result;
+    };
+    const confirmed = await adapter.renew!(id, Date.now() + 5 * MINUTE);
+    expect(count("setTimeout")).toBe(2);
+    expect(confirmed).toBe(otherEnd);
+    expect(confirmed).toBe(expiresAt - 8_000);
+  });
+
   it.each(["confirmed", "overdue", "unconfirmed", "already overdue"])(
     "checks the provider deadline on a %s renewal",
     async (outcome) => {

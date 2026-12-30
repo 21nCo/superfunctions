@@ -683,10 +683,14 @@ describe("Instabox files", () => {
       await chmod(workspace, 0o2755);
       await symlink("../missing", join(workspace, "link"));
       await symlink("..", join(workspace, "parent"));
+      let differentMount = false;
       const { create } = setup(async (call, next) => {
         if (call.url.pathname === execPath) {
           const { argv, cwd } = JSON.parse(String(call.init.body));
           expect(cwd).toBe(home);
+          if (differentMount && argv[3].includes("mv -fT")) {
+            argv[3] = `awk() { case "$2" in */8) printf '1\\n';; */9) printf '2\\n';; esac; }\n` + argv[3];
+          }
           const result = spawnSync(argv[0], argv.slice(1), { cwd: workspace, timeout: 2_000, encoding: "utf8" });
           return sse(frame("stdout", { data: result.stdout }) + exit(result.status ?? 1));
         }
@@ -698,8 +702,12 @@ describe("Instabox files", () => {
         return Response.json({ path }, { status: 201 });
       });
       const machine = await create();
-      await machine.files.write("new folder/guest's file", Uint8Array.of(5));
-      expect(await readFile(join(workspace, "new folder/guest's file"))).toEqual(Buffer.from([5]));
+      const target = "new folder/guest's file";
+      await machine.files.write(target, Uint8Array.of(5));
+      differentMount = true;
+      await expect(machine.files.write(target, Uint8Array.of(6))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      differentMount = false;
+      expect(await readFile(join(workspace, target))).toEqual(Buffer.from([5]));
       for (const linked of ["link", "parent/missing"]) {
         await expect(machine.files.write(linked, Uint8Array.of(1))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
       }

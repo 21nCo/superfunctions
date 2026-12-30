@@ -52,7 +52,6 @@ Snapshots hold files and memory. They outlive the machine and cost storage until
 E2B keeps a paused sandbox for at least one hour, and applies the same retention after a resumed run ends. To stay within the original deadline:
 
 - pausing or resuming needs at least 67 minutes before the deadline, otherwise it is `UNSUPPORTED`;
-- pausing also needs the current running timer to leave 65 minutes for retention and cleanup before the deadline;
 - a paused machine is deleted about six minutes before the deadline;
 - after a resume, renewals stop 65 minutes before the deadline.
 

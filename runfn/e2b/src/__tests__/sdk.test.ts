@@ -87,10 +87,18 @@ it("refuses redirects on both a guest file read and a streamed file write", asyn
   // Resolve the same optional Node transport as the pinned SDK.
   const require = createRequire(import.meta.url);
   const { Agent, MockAgent } = createRequire(require.resolve("e2b"))("undici");
-  const agent = new MockAgent();
+  const backingAgent = new Agent();
+  const agent = new MockAgent({ agent: backingAgent });
   agent.disableNetConnect();
-  const dispatch = vi.spyOn(Agent.prototype, "dispatch").mockImplementation(agent.dispatch.bind(agent));
+  const originalDispatch = Agent.prototype.dispatch;
+  const requests: { origin: string; path: string; headers: unknown }[] = [];
+  const dispatch = vi.spyOn(Agent.prototype, "dispatch").mockImplementation(function (this: unknown, request, handler) {
+    if (this === backingAgent) return originalDispatch.call(this, request, handler);
+    requests.push(request as typeof requests[number]);
+    return agent.dispatch(request, handler);
+  });
   try {
+    vi.stubGlobal("fetch", () => { throw new Error("unexpected global fetch"); });
     guestTransport.real = true;
     const sdk = createSdkSandbox({ ...connection, retries: 0 });
     const envdAccessToken = ["test", "guest", "key"].join("-");
@@ -100,14 +108,13 @@ it("refuses redirects on both a guest file read and a streamed file write", asyn
     const path = "/home/user/test-file";
     const pool = agent.get(origin);
     for (const method of ["GET", "POST"]) {
-      pool.intercept({ path: "/files", method, query: { path }, headers: { "X-Access-Token": envdAccessToken } })
+      pool.intercept({ path: "/files", method, query: { path }, headers: { "x-access-token": envdAccessToken } })
         .reply(307, "", { headers: { location: "https://redirect.example.test/files" } });
     }
     pool.intercept({ path: "/health", method: "GET" }).reply(200, {}).persist();
     await expect(guest!.files.read(path, { format: "stream" })).rejects.toThrow();
     await expect(guest!.files.write(path, bytes("fixture"), { useOctetStream: true })).rejects.toThrow();
-    agent.assertNoPendingInterceptors();
-    const requests = dispatch.mock.calls.map(([request]) => request as { origin: string; path: string; headers: unknown });
+    expect(agent.pendingInterceptors().filter((interceptor: { path: string }) => interceptor.path !== "/health")).toEqual([]);
     expect(requests.every(request => String(request.origin) === origin)).toBe(true);
     expect(JSON.stringify(requests)).not.toContain(apiKey);
   } finally {
