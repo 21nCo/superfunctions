@@ -12,12 +12,21 @@ npm install plugfn @plugfn/providers @superfunctions/db@0.3.4 @superfunctions/ht
 
 <!-- region:usage -->
 ```ts
-import { createPlugFnRouter, plugFn } from 'plugfn';
+// plugfn-app.ts
+import { plugfn } from 'plugfn';
+
+export const plugApp = plugfn();
+```
+
+```ts
+// server.ts
+import { createPlugFnRouter } from 'plugfn';
 import { githubProvider, linearProvider } from '@plugfn/providers';
+import { plugApp } from './plugfn-app.js';
 // From your app: `adapter` is its @superfunctions/db adapter, `authProvider` resolves who a request acts for.
 import { adapter, authProvider } from './app';
 
-const plug = plugFn({
+const plug = plugApp.createServer({
   database: adapter,
   auth: authProvider,
   baseUrl: 'https://app.example.com',
@@ -40,8 +49,17 @@ plug.providers.register(linearProvider);
 const router = createPlugFnRouter(plug);
 ```
 
-To use this runtime with the PlugFn CLI, put the setup in `plugfn.config.ts` and export it as `export const plug`
-or as the default export. Select the config with `--config ./plugfn.config.ts --trust-config` when you trust its code.
+To generate the tables, run `npm install --save-dev superfunctions typescript@^5.5.0`, list `./plugfn-app.ts`
+under `libraries` in your Superfunctions config and run `npx superfunctions generate-schema --library plugfn`.
+The CLI can load `plugApp.getSchema()` without a database, network, or encryption key. At runtime, await
+`plug.ready` before serving requests so persisted workflow triggers are restored.
+
+For PlugFn CLI runtime commands, export the configured server as `plug` or as the default export from a
+separate runtime config. Select it with `--config <path> --trust-config` when you trust its code.
+
+The one-step `plugFn(options)` API still works and is deprecated. To migrate, pass its options to
+`plugApp.createServer(options)`. If you create migrations with `superfunctions generate-migration`, keep the
+`plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 <!-- endregion:usage -->
 
 ## Shared foundations
@@ -299,6 +317,9 @@ CLI 0.2.2 uses TypeScript to find the PlugFn initialization in your source files
 npm install --save-dev @superfunctions/cli@0.2.2 typescript
 npx superfunctions generate-migration plugfn
 ```
+
+The command looks for the `plugFn(options)` call in the files listed under `libraries`. It does not find
+`plugApp.createServer(options)` yet, so keep the one-step call in an app that uses this command.
 
 The command defaults to `superfunctions.config.js`. It accepts JavaScript
 (`.js`, `.mjs`, or `.cjs`) and JSON config files. For a different name, pass
