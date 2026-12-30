@@ -29,6 +29,8 @@
   },
   "dependencies": {
     "@uifn/components": "0.0.34",
+    "@uifn/core": "0.0.51",
+    "@uifn/dom": "0.0.50",
     "@uifn/solid": "0.0.50",
     "@uifn/recipes": "0.0.19"
   },

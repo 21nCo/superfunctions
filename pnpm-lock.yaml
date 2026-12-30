@@ -9027,6 +9027,12 @@ importers:
       '@uifn/components':
         specifier: 0.0.34
         version: link:../components
+      '@uifn/core':
+        specifier: 0.0.51
+        version: link:../core
+      '@uifn/dom':
+        specifier: 0.0.50
+        version: link:../dom
       '@uifn/recipes':
         specifier: 0.0.19
         version: link:../recipes
