@@ -1905,9 +1905,18 @@ describe('expiry cleanup of a session whose object another file shares', () => {
       namespace: 'filefn',
     });
 
-    // B uploads the same bytes under another ID; dedup points it at A's object.
+    // B uploads the same bytes under another ID; its version points at A's
+    // object, as an earlier FileFn stored it.
     const b = await app.stage('user_b', undefined, 'shared bytes');
     expect((await b.complete()).status).toBe(200);
+    const { storageKey: keyB, completionVersionId } = (await rawSession(database, b.uploadSessionId))!;
+    await database.update({
+      model: 'fileVersions',
+      where: [{ field: 'versionId', operator: 'eq', value: completionVersionId! }],
+      data: { storageKey: keyA },
+      namespace: 'filefn',
+    });
+    storageFixture.objects.delete(keyB);
     expect(await app.readBytes(b.fileId, 'user_b')).toBe('shared bytes');
 
     // Deleting A removes A's version, keeps the shared object, then fails
@@ -2021,14 +2030,14 @@ describe('expiry cleanup while a completion of the expired session is running', 
     return { database, storageFixture, app, a, keyA, resume, completion };
   }
 
-  it('keeps an object published and shared by dedup after the sweep read the session', async () => {
+  it('keeps an object published after the sweep read the session', async () => {
     // A's claim is stale by the time the sweep reads the session, so the sweep
     // takes it up; A still holds it and publishes.
     const { storageFixture, app, keyA, resume, completion } = await startHeldCompletion(0.05);
     await new Promise((resolve) => setTimeout(resolve, 60));
     const { sweep, resumeSweep } = await pauseSweepAtAbort(storageFixture, app);
 
-    // A publishes, then B's identical bytes dedup onto A's object.
+    // A publishes, then B uploads identical bytes.
     resume();
     expect((await completion).status).toBe(200);
     const b = await app.stage('user_b', undefined, 'shared bytes');
@@ -4480,6 +4489,23 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     }
   }
 
+  /** An earlier FileFn's dedup pointed the session's publication at another upload's object; the call then stopped. */
+  async function publishDuplicateOf(database: Adapter, uploadSessionId: string, source: { uploadSessionId: string }, unusedKeys: string[]) {
+    const { completionVersionId: versionId } = (await rawSession(database, uploadSessionId))!;
+    const { storageKey } = (await rawSession(database, source.uploadSessionId))!;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: {
+        status: 'publishing',
+        fileId: CLIENT_ID,
+        completionClaim: '2020-01-01T00:00:00.000Z testduplicate',
+        completionPublication: { versionId, storageKey, storageTarget: 'durable', checksumSha256Base64: null, baseVersionId: null, unusedKeys },
+      },
+      namespace: 'filefn',
+    });
+  }
+
   /** Imports `key` whenever a delete of it starts: after the lookup that found it unused. */
   function importBeforeDelete(app: ReturnType<typeof createApp>, key: string) {
     const { storage } = app.fixture;
@@ -4496,14 +4522,16 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     ['proxy', 'plain', ''],
     ['multipart', 'plain', ''],
     ['proxy', 'part', '.part1'],
-  ] as const)('completion keeps the unused %s object under the %s key of an old session, which an import may use', async (mode, _kind, suffix) => {
+  ] as const)('completion keeps the unused %s object under the %s key of an old session, which an import may use', async (mode, kind, suffix) => {
     const database = memoryAdapter();
     const app = createApp({ mode, database, dedup: true });
     const { objects } = app.fixture;
-    expect((await (await app.stage('user_a', 'file_dedupSource001', STITCHED)).complete()).status).toBe(200);
+    const source = await app.stage('user_a', 'file_dedupSource001', STITCHED);
+    expect((await source.complete()).status).toBe(200);
     const staged = await app.stage('user_a', CLIENT_ID, STITCHED);
+    if (kind === 'plain') await publishDuplicateOf(database, staged.uploadSessionId, source, [OLD_KEY]);
     await useOldKey(database, objects, staged.uploadSessionId, { completionVersionId: null });
-    if (mode === 'multipart') objects.set(OLD_KEY, Buffer.from(STITCHED));
+    if (kind === 'plain') objects.set(OLD_KEY, Buffer.from(STITCHED));
     const key = `${OLD_KEY}${suffix}`;
     const importKey = importBeforeDelete(app, key);
 
@@ -4951,7 +4979,8 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     const database = memoryAdapter();
     const storageFixture = createStorage('multipart');
     const app = createApp({ mode: 'multipart', database, storageFixture, dedup: true });
-    expect((await (await app.stage('user_a', 'file_dedupSource001', STITCHED)).complete()).status).toBe(200);
+    const source = await app.stage('user_a', 'file_dedupSource001', STITCHED);
+    expect((await source.complete()).status).toBe(200);
     const session = await app.stage('user_a', CLIENT_ID, STITCHED);
     const { storageKey: key } = (await rawSession(database, session.uploadSessionId))!;
     const statObject = vi.spyOn(storageFixture.storage, 'statObject').mockRejectedValue(new Error('test-finalized-object-stat-failed'));
@@ -4959,6 +4988,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     statObject.mockRestore();
     expect(storageFixture.objects.has(key)).toBe(true);
     if (imported) await publishSeededImport(database, key, IMPORT_ID, await seedImportFileRow(database, key, IMPORT_ID));
+    await publishDuplicateOf(database, session.uploadSessionId, source, [key]);
 
     expect((await session.complete()).status).toBe(200);
     expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe(STITCHED);

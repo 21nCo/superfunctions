@@ -70,7 +70,7 @@ flowchart LR
 - [Storage targets](./storage-targets) — durable / temporary tiers and per-policy artifact targets.
 - [Render intents](./render-intents) — `thumbnail` / `preview` / `full` / `download` and the placeholder fallback.
 - [Artifacts](./artifacts) — the processing pipeline output model.
-- [Dedup](./dedup) — content-addressable storage with policy/tenant scoping.
+- [Dedup](./dedup) — every upload keeps its own stored copy in this version.
 - [Grants](./grants) — per-user / per-tenant permission grants.
 - [Share links](./share-links) — tokenised, optionally auth-required, optionally download-capped.
 - [Offline](./offline) — OPFS staging, automatic resume, and pending-local previews.

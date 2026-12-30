@@ -23,7 +23,7 @@ It is intentionally _unopinionated_ where it matters and _opinionated_ where it 
 
 - **Bring your own storage.** filefn talks to any `StorageAdapter` from `@superfunctions/storage` — local disk, S3, GCS, Azure Blob, Cloudflare R2, or a MinIO endpoint. Multipart, signed URLs, and proxy downloads are negotiated at the adapter layer.
 - **Bring your own database.** Files, versions, sessions, parts, permissions, shares, and artifacts are stored through a pluggable adapter contract. In-memory, Drizzle, raw Postgres, or SQLite — all work today.
-- **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, dedup, quotas, and rate limits run only when configured.
+- **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, quotas, and rate limits run only when configured.
 - **Type-safe end to end.** `@filefn/server` (Node), `@filefn/client` (browsers/Node), `filefn` on PyPI, and `FileFnClient` (a SwiftPM product in the repository's root package) speak the same envelopes, error codes, and routes — derived from a single OpenAPI contract.
 - **Resumable by design.** Multipart upload sessions, idempotency keys, anonymous upload session tokens, OPFS-staged offline uploads, HEIC preprocessing, and proxy-mode downloads are wired in by default.
 - **Observable by default.** Every meaningful action emits a structured event (`upload.started`, `part.recorded`, `file:uploaded`, `processing.completed`, …) through a single emitter. Sensitive values — signed URLs, session tokens, auth headers — are redacted before they leave the kernel.
@@ -50,7 +50,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 | Rate limiting | Per-route limits (uploadInit/sign/complete, download, shareDownload, artifactDownload) on top of `@superfunctions/middleware` | opt-in via `rateLimit` |
 | Processing pipeline | Thumbnails, PDF previews, OCR, image transforms, audio waveforms, video posters/transcodes — composable processors with stable artifacts | opt-in via `processing.enabled` |
 | Render intents | Single `getRenderable` API that picks the right artifact (thumbnail/preview/full/download) and falls back to placeholders | bundled |
-| Deduplication | Optional content-addressable storage with checksum-based dedup that respects per-policy/tenant scoping | opt-in via `dedup.enabled` |
+| Checksums | SHA-256 checksum of each completed upload. Every upload keeps its own stored copy in this version | opt-in via `dedup.enabled` |
 | Native handoff | WKWebView bridge with asset-handle uploads, native preview URLs, and a stable handshake protocol | `@filefn/swift-bridge` + `FileFnWebViewBridgeHost` |
 | OpenAPI | One OpenAPI 3.1 client contract shared by the Node, Python and Swift SDKs | [API reference](./api) |
 
@@ -70,7 +70,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 ## How is this different from…
 
 - **UploadThing / Uploadcare / Cloudinary** — those are hosted products. FileFn is an open-source kernel that runs in your own backend with your own storage.
-- **Direct S3 client uploads** — direct uploads work until you need versioning, server-side processing, share links, dedup, OPFS-backed offline mode, or a real permission model. filefn keeps the signed-URL path-of-least-resistance and adds everything else when you turn it on.
+- **Direct S3 client uploads** — direct uploads work until you need versioning, server-side processing, share links, OPFS-backed offline mode, or a real permission model. filefn keeps the signed-URL path-of-least-resistance and adds everything else when you turn it on.
 - **Uppy / TUS / FilePond servers** — those are upload servers. filefn is an upload server _plus_ a downstream model: storage targets per policy, deterministic storage paths, processing artifacts, share-link tokens, render intents, and a Swift native bridge.
 - **Roll your own** — FileFn already handles the parts that take longest to get right: resumable sessions, idempotency, offline recovery and processing.
 
@@ -1219,7 +1219,7 @@ flowchart LR
 - [Storage targets](./storage-targets) — durable / temporary tiers and per-policy artifact targets.
 - [Render intents](./render-intents) — `thumbnail` / `preview` / `full` / `download` and the placeholder fallback.
 - [Artifacts](./artifacts) — the processing pipeline output model.
-- [Dedup](./dedup) — content-addressable storage with policy/tenant scoping.
+- [Dedup](./dedup) — every upload keeps its own stored copy in this version.
 - [Grants](./grants) — per-user / per-tenant permission grants.
 - [Share links](./share-links) — tokenised, optionally auth-required, optionally download-capped.
 - [Offline](./offline) — OPFS staging, automatic resume, and pending-local previews.
@@ -1337,7 +1337,7 @@ The kernel resists three temptations:
 
 1. **It does not know about your auth.** `auth.resolveSession` and `authorizer` plug in, but the kernel itself does not store users. It treats every request as carrying a `principalId` (and optional `tenantId`) — it's your job to derive those from cookies / JWTs / API keys.
 2. **It does not know about your storage layout.** Every `Policy.storagePath` is a function of `(tenantId, principalId, fileId, versionId, fileName)`. There's a sane default; you can swap it per policy without touching the kernel.
-3. **It does not assume you've turned everything on.** Share links, grants, processing, dedup, and quota are all optional. Skipping any of them removes its routes from the surface, removes its tables from the schema, and removes its events from the catalog.
+3. **It does not assume you've turned everything on.** Share links, grants, processing, and quota are all optional. Skipping any of them removes its routes from the surface, removes its tables from the schema, and removes its events from the catalog.
 
 The result is a small, composable kernel where adding a feature is mostly turning on a config flag, and removing one is mostly turning that flag off.
 
@@ -1471,14 +1471,14 @@ Deleting a file deletes its versions and its artifacts. The kernel does not curr
 Source: https://filefn.com/docs/core-concepts/dedup
 
 
-Optional content-addressable storage with policy- and tenant-scoped checksums.
+Every upload keeps its own stored copy in FileFn server 0.10.0.
 
 
 # Deduplication
 
-When two users upload the same 50 MB PDF, you'd rather store one copy than two. filefn ships an optional dedup pipeline that does this *safely* — scoped per policy and per tenant, with explicit visibility into what's shared.
+In `@filefn/server` 0.10.0 every upload keeps its own stored copy, also when an equal file is already stored. Sharing one stored copy between equal uploads is switched off in this version.
 
-## Enabling it
+## The option
 
 ```ts
 const fileFn = createFileFn({
@@ -1487,62 +1487,17 @@ const fileFn = createFileFn({
 });
 ```
 
-That's the entire knob. With dedup off, every upload creates a new storage object.
+`dedup.enabled` stays valid, so you do not have to change your configuration. It has no effect on storage. The server logs one warning about it when it starts. With the option on, FileFn still reads each completed upload once and records its SHA-256 checksum in `fileVersions.checksumSha256Base64`. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails. Proxy downloads use that checksum for their `ETag` when the version also has a recorded storage target (`fileVersions.storageTarget`).
 
-## How it works
+## Copies shared by an earlier version
 
-```mermaid
-flowchart TD
-  A[POST /upload/:id/complete] --> B[Compute SHA-256 of final bytes]
-  B --> C{Existing fileVersions row\nwith same checksum + tenantId + policy?}
-  C -- yes --> D[Reuse existing storageKey]
-  C -- no --> E[Write new storage object + fileVersions row]
-  D --> F[Insert fileVersions row referencing existing storageKey]
-  E --> F
-  F --> G[Insert / update files row]
-```
+Files that already share a stored copy stay as they are and stay readable. FileFn looks for other users of a stored object before it deletes the object, so the shared copy stays until the last file that uses it is deleted. The shared copies themselves need no migration. The update to 0.10.0 does need the [upgrade to schema version 3](../reference/schema#upgrade-to-schema-version-3) before the server starts.
 
-Dedup matches on `(checksumSha256Base64, tenantId, policy)`:
+To find shared copies, look for `fileVersions` rows with the same `storageKey` in the same store; this is only for looking, not for deciding what to delete. The store is the row's `storageTarget`; for an older row without one, it is the storage target of the file's policy. The same key in two stores is two separate objects. If your storage adapter has only one store, comparing the keys is enough.
 
-- Different tenants → different storage objects. Always.
-- Same tenant, different policies → different storage objects. Policies often imply different lifecycle and access; bridging them would surprise operators.
-- Same tenant, same policy → reuse the existing storage object.
+## Storage use
 
-`fileVersions` rows are still 1-to-1 with logical uploads. Only the underlying `storageKey` is shared.
-
-## Why scoped, not global
-
-Global dedup (every byte-identical upload across the whole system points at one object) maximises savings but creates two problems:
-
-1. **Tenant data leaks** — if tenant A's bytes are stored at the same key as tenant B's, audits and compliance get murky. Even with grants enforcing access, the storage layout would pretend they're the same file.
-2. **Lifecycle conflicts** — tenant A's policy says "retain forever," tenant B's policy says "delete in 30 days." Dedup would force you to pick one.
-
-Per-tenant + per-policy scoping avoids both. You give up some savings; you keep auditable separation.
-
-## What dedup *doesn't* do
-
-- It doesn't dedup parts mid-upload. Each session uploads its own bytes.
-- It doesn't dedup across multipart vs. single-shot uploads (different paths, but the same final checksum).
-- It doesn't ship "convergence" — if 100 users upload the same file in parallel, you may briefly write 100 storage objects before the dedup index catches up. The kernel resolves this by keeping the first stored object and orphaning later duplicates (cleaned up by the abort-expired job).
-
-## Verifying dedup is firing
-
-Subscribe to events:
-
-```ts
-fileFn.events.on("file:uploaded", (e) => {
-  console.log("uploaded", e.fileId, e.versionId);
-});
-```
-
-Then look at `fileVersions` rows: if two have the same `storageKey` (and `checksumSha256Base64`), dedup landed correctly.
-
-## When *not* to enable dedup
-
-- You're writing transient content (CI artifacts, transient screenshots) where storage cost is negligible and write bandwidth doesn't matter.
-- You require every upload to have its own storage object for forensic reasons (e.g. immutable audit logs that pin one object per upload).
-
-The default is off precisely because the right answer is workload-specific.
+Plan storage for one object per upload. Equal files uploaded after the update to 0.10.0 are stored once for each upload.
 
 
 ---
@@ -1933,9 +1888,7 @@ Offline, your key becomes the prefix of each staged generation's own key (`<key>
 These are different.
 
 - **Idempotency** prevents accidental duplicate *sessions*. It runs at the protocol layer.
-- **Dedup** (when `dedup.enabled`) prevents accidental duplicate *storage objects*. It runs at the file-version layer, scoped per policy / tenant. See [Dedup](./dedup).
-
-You generally want both turned on.
+- **Dedup** is about duplicate *storage objects*. It is switched off in this version: every upload keeps its own stored copy. See [Dedup](./dedup).
 
 
 ---
@@ -2048,7 +2001,7 @@ If the same part number is completed twice with **different** etags, the server 
 
 ## Verifying upload integrity
 
-If your storage adapter supports it (S3 with `x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, or any adapter that surfaces a final SHA-256), filefn writes the checksum into `fileVersions.checksumSha256Base64`. Dedup uses this directly; clients can verify the upload by recomputing locally.
+With `dedup.enabled: true`, filefn reads the completed object once, computes its SHA-256 checksum and writes it into `fileVersions.checksumSha256Base64`. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails. Clients can verify the upload by recomputing the checksum locally. With the option off, which is the default, no checksum is recorded.
 
 
 ---
@@ -3290,7 +3243,7 @@ The diagram shows the built-in download rules. Supply an `Authorizer` to add rul
 - User-uploaded content the user later shares with one or two others → `shared` + grants.
 - User-uploaded content that's strictly personal → `private`.
 
-You can change a file's visibility after upload (via grants), but not its policy. If you need the same content under different policies, upload it twice — dedup handles the storage cost.
+You can change a file's visibility after upload (via grants), but not its policy. If you need the same content under different policies, upload it twice.
 
 
 ---
@@ -3612,7 +3565,7 @@ The server listens on `:3001`. Hit `GET /health` to confirm DB connectivity. The
 Source: https://filefn.com/docs/features
 
 
-Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, dedup, quotas, offline, HEIC, policies, rate limiting.
+Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, quotas, offline, HEIC, policies, rate limiting.
 
 
 # Features
@@ -3631,7 +3584,7 @@ filefn is composed of a small set of features. The bundled ones are always-on. T
 - [Share links](./share-links) — tokenised, optionally auth-required, optionally download-capped.
 - [Grants](./grants) — per-user / per-tenant permission grants with TTLs.
 - [Processing](./processing) — thumbnails, PDF previews, OCR, image transforms, audio waveforms, video posters.
-- [Deduplication](./dedup) — content-addressable storage with policy/tenant scoping.
+- [Deduplication](./dedup) — what `dedup.enabled` does in this version.
 - [Quota](./quota) — pluggable storage quota that gates uploads.
 - [Offline](./offline) — OPFS-staged uploads, automatic resume, pending-local previews.
 - [HEIC preprocessing](./heic) — automatic HEIC → JPEG conversion in the browser and on iOS.
@@ -3647,67 +3600,25 @@ Each page covers: what the feature does, how to enable it, the routes it adds, t
 Source: https://filefn.com/docs/features/dedup
 
 
-Optional content-addressable storage with policy- and tenant-scoped checksums.
+What dedup.enabled does in FileFn server 0.10.0.
 
 
 # Dedup
 
-See [Core Concepts › Dedup](../core-concepts/dedup) for the conceptual overview. This page is the operator-facing reference.
+In `@filefn/server` 0.10.0 `dedup.enabled` does not share stored copies: every upload keeps its own. See [Core Concepts › Deduplication](../core-concepts/dedup) for what that means for files that already share one.
 
-## Enabling
+## With `dedup.enabled: true`
 
-```ts
-const fileFn = createFileFn({
-  database: db, storage,
-  dedup: { enabled: true },
-});
-```
+- The option is accepted, and the server logs one warning that it has no effect on storage in this version.
+- Completing an upload reads the stored object once and records its SHA-256 checksum on the version. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails.
 
-The kernel checks `(checksumSha256Base64, tenantId, policy)` on `complete` and reuses an existing storage object when there's a match.
-
-## Schema impact
-
-No new tables. Dedup is implemented through the existing `fileVersions` index on `(checksumSha256Base64, tenantId)`. When dedup is on:
-
-- `fileVersions.checksumSha256Base64` is required for every new version.
-- The kernel relies on the storage adapter to compute / surface a SHA-256 of the final bytes.
-
-If your adapter doesn't expose a checksum, dedup turns into a no-op for that adapter.
-
-## Adapter requirements
-
-Adapters that support dedup (S3, GCS, R2 with the appropriate flags, local FS via post-write hash):
-
-- `completeMultipartUpload` returns the final `ETag` and SHA-256 (or filefn computes the SHA-256 on its own from the part list).
-- `put` similarly.
-
-Adapters that don't are still safe — `complete` succeeds, but `checksumSha256Base64` is `null` and dedup skips.
-
-## What happens when dedup hits
-
-```ts
-fileFn.events.on("file:uploaded", (event) => {
-  // event.fileId is new
-  // event.versionId is new
-  // The underlying storageKey may be shared with another fileVersions row.
-});
-```
-
-There's no separate "dedup.hit" event today. Add one in your code by checking whether `versions.findMany({ storageKey })` returns more than one row.
+With the option off, which is the default, no checksum is computed.
 
 ## Cleanup
 
-When deleting the last `fileVersions` row that references a `storageKey`, also delete the storage object. The kernel's default delete already does this — it counts references before issuing the storage delete.
+`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files.
 
-## Caveats
-
-- Dedup is per-tenant, per-policy. Cross-tenant or cross-policy duplicates create separate storage objects.
-- Dedup doesn't compact retroactively. If you turn it on after running for months, existing duplicates stay duplicated.
-- Dedup races at scale: 100 simultaneous identical uploads may briefly write 100 storage objects before the dedup index converges. Orphans are cleaned by the abort/expire job.
-
-## See also
-
-- [Recipes › Storage cost optimisation](../recipes/cdn-integration) — pairing dedup with CDN caching.
+Do not delete stored objects with your own code. Use `deleteFile` and the scheduled cleanup calls: only they can see every use of an object, including uploads and imports that are still being finished.
 
 
 ---
@@ -4608,7 +4519,7 @@ Your client UI can show "you're at 99.5 GiB of 100 GiB; this upload would exceed
 
 ## Quota and dedup
 
-When dedup is on, an upload that hits an existing storage object still counts against quota — the user has a logical file regardless of physical bytes. That's usually what you want; a dedup-aware quota would let one user fill up storage by uploading copies of someone else's file.
+Every upload counts against quota with its full size, also when an equal file is already stored. See [Dedup](./dedup).
 
 ## See also
 
@@ -4978,11 +4889,11 @@ interface FileVersionRecord {
 }
 ```
 
-`storageKey` may be shared across versions when [Dedup](./dedup) is on.
+Versions stored by an earlier FileFn with [Dedup](./dedup) on may share a `storageKey`.
 
 ## Why versioning?
 
-Versioning is free in filefn. You don't pay for it unless you actually keep old versions around (and dedup further reduces the cost when uploads are byte-identical).
+Versioning is free in filefn. You don't pay for it unless you actually keep old versions around.
 
 Common patterns:
 
@@ -5021,7 +4932,7 @@ for (const v of old) {
 }
 ```
 
-When dedup is on, check that no other version references the same `storageKey` before deleting bytes.
+Check that no other version references the same `storageKey` before deleting bytes.
 
 ## Render intents and versions
 
@@ -7429,7 +7340,7 @@ And register a render profile that maps `"preview"` to the `watermarked` artifac
 
 - Processors run sequentially within a single `complete` call (or in a single queue worker). For parallel execution, split into multiple processors with disjoint output `kind`s.
 - Processor failures are isolated — one processor's exception doesn't block the others. A run emits at most one `processing.failed` event, which carries the errors of every processor that failed; a queued job emits it only on its last delivery (see [Events](../reference/events)).
-- With [Dedup](../features/dedup) on, versions can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per owner, version, processor and kind. A result with an unsafe `storageKey` (absolute, or with a `..` segment, say) is refused before anything is stored (see [Artifacts](../core-concepts/artifacts)).
+- Versions stored by an earlier FileFn can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per owner, version, processor and kind. A result with an unsafe `storageKey` (absolute, or with a `..` segment, say) is refused before anything is stored (see [Artifacts](../core-concepts/artifacts)).
 
 ## See also
 
@@ -8903,9 +8814,10 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## 0.10.0
 
+- **Breaking (deduplication):** every upload keeps its own stored copy, also with `dedup.enabled: true`. The option stays valid and still records checksums, but no longer shares stored copies in this version; the server logs one warning about it when it starts (to the console without a host logger). Files that already share a stored copy stay readable, and the copy stays until the last file that uses it is deleted. Plan storage for one object per upload. See [Deduplication](../core-concepts/dedup).
 - **Breaking (schema version 3):** FileFn server 0.10.0 requires the [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) before serving traffic: a nullable `scopedIdempotencyKey` column on the upload sessions table and its unique index. New sessions store their idempotency key there, so a key stored by an earlier server never blocks or answers another caller's key, and a retry of an upload from 0.6 or earlier finds its session even when the key looks like a hashed one, unless a 0.7 or 0.8 server already started another session for it. Keys of earlier servers still replay for their own owner and tenant until their session expires. Stop all older servers before the first 0.10.0 server takes uploads, and stop all 0.10.0 servers before an older one starts again, so uploads pause during the change. If both run at the same time, a file can end up pointing to a version that no longer exists, and a retry that reaches an older server starts a second session.
 - **Breaking (schema version 3, multipart uploads):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `uploadtarget` to `filefn_upload_sessions`. Multipart cleanup uses the original bucket even after the policy moves or is removed. Older sessions use a confirmed policy target or stay recorded for a later cleanup. An owner abort of an older upload whose policy is missing no longer tries the default bucket. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
-- **Breaking (schema version 3, file version storage):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `storageTarget` on `filefn_file_versions`. Downloads, processing, deduplication and deletion use the target recorded when each version was uploaded or imported. Older rows with a null target follow the file policy. Deduplication reuses equal content only when the object is in the upload's store. A version whose recorded target is missing returns `500 FILEFN_STORAGE_TARGET_NOT_CONFIGURED` on download, and file deletion stops until that target is configured again. The server log names the target. When a version is processed again after its policy's artifact target changed, the object in the earlier target stays recorded. FileFn now writes an error to the next lower level of a host logger that has no working `error` method.
+- **Breaking (schema version 3, file version storage):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `storageTarget` on `filefn_file_versions`. Downloads, processing and deletion use the target recorded when each version was uploaded or imported. Older rows with a null target follow the file policy. A version whose recorded target is missing returns `500 FILEFN_STORAGE_TARGET_NOT_CONFIGURED` on download, and file deletion stops until that target is configured again. The server log names the target. When a version is processed again after its policy's artifact target changed, the object in the earlier target stays recorded. FileFn now writes an error to the next lower level of a host logger that has no working `error` method.
 - **Breaking (schema version 3, proxy uploads):** The same upgrade adds the nullable `completionStitchBuckets` column. Each proxy completion records its bucket before writing, so cleanup can find the stitch after a policy moves or goes away. A retake records the first plain stitch in the new column, so the earlier claim format still lists only the suffixed stitches. A stitch written through an unidentifiable adapter default is cleaned up by the call that wrote it. If that cleanup fails, a later sweep keeps its record and logs the unresolved target.
 - **Breaking (schema version 3, replacement uploads):** `@filefn/server` gives each stored file an internal generation mark, so deleting and re-importing the same storage location gives the new file a distinct mark even when its IDs are reused. The same upgrade adds the three nullable `generationId` columns; leave them empty for existing rows. A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Breaking (hosts that pass an `authorizer`):** `createFileFn` and `createFileService` need a `listCursorKey` of at least 32 bytes when you pass an `authorizer`, and throw without one. Hosts on the built-in rules need no change. With an `authorizer`, `GET /` asks it about at most `listScanLimit` files per request (default 500), so a page can be short or empty and still have a `nextCursor`: keep following it until it is absent. Every cursor of that list is sealed. Files with the same `updatedAt` now sort as in the built-in list, by file ID in the database's collation. Cursors from earlier versions still resume when their file exists and the caller can read it, and a tuple cursor only if that file has not been updated since; otherwise the list starts over. A cursor taken between two files with the same `updatedAt` can skip or repeat files with that `updatedAt`, so start the list again after upgrading if that matters. See [Listing with your own authorizer](../core-concepts/visibility#listing-with-your-own-authorizer).
@@ -9113,7 +9025,7 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `dedup.enabled` | `boolean` | `false` | Content-addressable storage. |
+| `dedup.enabled` | `boolean` | `false` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing.enabled` | `boolean` | `false` | Run processors after upload. |
 | `processing.processors` | `Processor[]` | `[]` | Processors to register. |
 | `processing.flowFn` | `FlowFnProvider` | undefined | Queue provider for async processing; FileFn enqueues on `getQueue("filefn.processing")`. |
@@ -9736,7 +9648,6 @@ Include `uploadtarget` in the regenerated definitions. FileFn uses the saved tar
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
-- **Uploads started by 0.3.0 through 0.4.0:** Finish or cancel these uploads on the older server before updating to 0.10.0. If one finishes after the update and deduplication finds an equal copy, the upload's own object can remain in storage unused. The published file uses the copy.
 - **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
 - **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The sweep skips unreadable rows and logs why it kept them. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
@@ -9965,11 +9876,11 @@ Indexes: `(ownerId)`, `(tenantId)`.
 | `storageKey` | string | |
 | `mimeType` | string | |
 | `size` | number | |
-| `checksumSha256Base64` | string? | Required for dedup. |
+| `checksumSha256Base64` | string? | Recorded with `dedup.enabled`. |
 | `tenantId` | string? | |
 | `createdAt` | string | |
 
-Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for dedup lookups.
+Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for lookups by checksum.
 
 ## `filefn_file_artifacts`
 
@@ -10564,8 +10475,8 @@ See [DB adapters](../adapters/db).
 | `defaultChunkSizeBytes` | `number` | `5 MiB` | Multipart chunk floor. |
 | `uploadSessionTtlSeconds` | `number` | `86400` | Session TTL. |
 | `signedUrlTtlSeconds` | `number` | `900` | Per-part signed URL TTL. |
-| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, dedup hashing); a completion taken over publishes nothing. |
-| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Content-addressable storage. |
+| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, checksums); a completion taken over publishes nothing. |
+| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing` | `{ enabled, processors?, flowFn? }` | `{ enabled: false }` | Processing pipeline. |
 
 ## Migrating from 0.1.x
