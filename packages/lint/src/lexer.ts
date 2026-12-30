@@ -32,8 +32,9 @@ const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:
 const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
 const JSX_OPEN = /<([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?(?=[\s/<>])/uy;
 const JSX_CLOSE = /<\/([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?\s*>/uy;
+const ARROW_PARAMETERS = /\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
-const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'])*>/g;
+const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(?!["'\s]))|[^<>=])*>/g;
 const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
 const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\n': '', '\r\n': '' };
 
@@ -202,6 +203,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
         }
         if (index >= end) return -1;
         if (!selfClosing) {
+          if (matchEnd(ARROW_PARAMETERS, index + 1, end) !== -1) return -1;
           // Generic arrows can look like open tags. Avoid repeatedly scanning the
           // rest of the file when there is no possible matching close.
           lastJsxClose ??= new Map(Array.from(source.matchAll(new RegExp(JSX_CLOSE.source, 'gu')),
@@ -297,10 +299,12 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
       if (open[0] === '<!--') {
         const close = source.indexOf('-->', end);
         if (close !== -1) comments.push([open.index, end = close + 3]);
-      } else if (open[1] === 'script' && !open[0].startsWith('</') &&
+      } else if ((open[1] === 'script' || open[1] === 'style') && !open[0].startsWith('</') &&
           (!open[0].endsWith('/>') || UNQUOTED_ATTRIBUTE_END.test(open[0]))) {
-        const length = source.slice(end).search(/<\/script/i);
-        end = addScript(end, length === -1 ? source.length : end + length);
+        const script = open[1] === 'script';
+        const length = source.slice(end).search(script ? /<\/script/i : /<\/style(?=[\s>])/i);
+        const close = length === -1 ? source.length : end + length;
+        end = script ? addScript(end, close) : close;
       }
     }
   }

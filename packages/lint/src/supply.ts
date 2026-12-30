@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { classifySpec, findNodeModulesPaths, inferAdoption, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
+import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
 import { satisfies, type LintProject } from './pack.js';
 import { contains, type createPolicy } from './severity.js';
@@ -74,7 +74,12 @@ async function regularProjectFile(file: string, root: string): Promise<boolean> 
 async function hasPnpLoader(cwd: string): Promise<boolean> {
   for (let directory = cwd; ; directory = dirname(directory)) {
     if (await regularProjectFile(join(directory, '.pnp.cjs'), directory) ||
-        await regularProjectFile(join(directory, '.pnp.js'), directory)) return true;
+        await regularProjectFile(join(directory, '.pnp.js'), directory)) {
+      if (directory === cwd) return true;
+      const workspaces = await readWorkspaces(directory).catch(() => undefined);
+      const members = await Promise.all((workspaces?.directories ?? []).map(member => realpath(member).catch(() => undefined)));
+      return members.includes(cwd);
+    }
     if (dirname(directory) === directory) return false;
   }
 }
@@ -83,13 +88,13 @@ function exactVersion(value: unknown): string | undefined {
   return typeof value === 'string' && VERSION.test(value) ? value.replace(/^v/, '').split('+', 1)[0] : undefined;
 }
 
-/** Use exact declarations as evidence where a workspace has no resolved version. */
-function installedWithPins(installed: VersionFiles, declared: VersionFiles): VersionFiles {
-  const installedFiles = new Set([...installed.values()].flatMap(files => [...files]));
-  const result = new Map(installed);
-  for (const [version, files] of declared) {
-    const unresolved = [...files].filter(file => !installedFiles.has(file));
-    if (unresolved.length) result.set(version, new Set([...(result.get(version) ?? []), ...unresolved]));
+/** Use resolved versions from workspaces that did not declare an exact pin. */
+function pinsWithResolutions(declared: VersionFiles, installed: VersionFiles): VersionFiles {
+  const pinnedFiles = new Set([...declared.values()].flatMap(files => [...files]));
+  const result = new Map(declared);
+  for (const [version, files] of installed) {
+    const unpinned = [...files].filter(file => !pinnedFiles.has(file));
+    if (unpinned.length) result.set(version, new Set([...(result.get(version) ?? []), ...unpinned]));
   }
   return result;
 }
@@ -324,11 +329,11 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     // A stale installation of a single declared version is a different
     // problem from a repository using two versions of the same package.
     const severityAt = async (file: string) => policy.forFile(file)(mixedRule, fn, 'error') ?? 'error';
-    const resolved = installedWithPins(installed, declared);
-    const contributors = await Promise.all([strongestMismatch(declared, severityAt), strongestMismatch(resolved, severityAt)]);
+    const observations = [declared, installed, pinsWithResolutions(declared, installed)].filter(evidence => evidence.size > 1);
+    const contributors = await Promise.all(observations.map(evidence => strongestMismatch(evidence, severityAt)));
     const match = contributors.filter(candidate => candidate !== undefined).sort((a, b) => order(b.severity, a.severity))[0];
     if (!match) continue;
-    const mixed = new Set([...(declared.size > 1 ? declared.keys() : []), ...(resolved.size > 1 ? resolved.keys() : [])]);
+    const mixed = new Set(observations.flatMap(evidence => [...evidence.keys()]));
     const list = [...mixed].sort().join(', ');
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });

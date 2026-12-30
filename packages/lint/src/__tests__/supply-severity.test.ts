@@ -220,6 +220,7 @@ it.each([
   ['=0.0.5', '^0.0.7', '0.0.7', true],
   ['=0.0.5', '0.0.7', undefined, true],
   ['=0.0.5', '*', undefined, false],
+  ['=0.0.5', '0.0.5', undefined, false],
 ])('compares workspace pins %s and %s with available resolved evidence', async (one, two, installed, mixed) => {
   await write({
     'package.json': { workspaces: ['apps/*'] },
@@ -298,18 +299,22 @@ it.each([
   expect(await missing()).toEqual([]);
 });
 
-it.each([['.pnp.cjs', ''], ['.pnp.js', ''], ['.pnp.cjs', 'apps/web/']])(
-  'treats unresolved installations as informational with a %s loader from %j', async (loader, member) => {
-    await write({
-      [member + 'package.json']: { dependencies: { authfn: '*', '@mcpfn/core': '*' } },
-      [member + 'superfunctions.config.json']: { libraries: ['src/server.ts'], lint: { adopt: ['mcpfn'] } },
-      [member + 'src/server.ts']: "import { authfn } from 'authfn'; authfn({});",
-      [loader]: 'throw new Error("Lint must not execute the loader");',
-    });
-    const project = await loadProject({ cwd: join(cwd, member) });
-    const missing = (await runLint({ project })).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
-    expect(missing.map(({ match, severity }) => [match, severity]).sort()).toEqual([['authfn', 'info'], ['mcpfn', 'info']]);
+it.each([
+  ['.pnp.cjs', '', 'info'], ['.pnp.js', '', 'info'],
+  ['.pnp.cjs', 'apps/web/', 'info'], ['.pnp.cjs', 'examples/web/', 'error'],
+])('applies %s to unresolved installations in %j at severity %s', async (loader, member, severity) => {
+  await write({
+    ...(member && { 'package.json': { packageManager: 'yarn@4.12.0', workspaces: ['apps/*'] } }),
+    ...(severity === 'error' && { [member + 'package-lock.json']: {} }),
+    [member + 'package.json']: { dependencies: { authfn: '*', '@mcpfn/core': '*' } },
+    [member + 'superfunctions.config.json']: { libraries: ['src/server.ts'], lint: { adopt: ['mcpfn'] } },
+    [member + 'src/server.ts']: "import { authfn } from 'authfn'; authfn({});",
+    [loader]: 'throw new Error("Lint must not execute the loader");',
   });
+  const project = await loadProject({ cwd: join(cwd, member) });
+  const missing = (await runLint({ project })).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
+  expect(missing.map(finding => [finding.match, finding.severity]).sort()).toEqual([['authfn', severity], ['mcpfn', severity]]);
+});
 
 it.each([{}, { 'apps/web/server/package.yaml': 'name: config-only-server' }])(
   'resolves an initializer alias through a config outside the workspace member set (%j)', async extra => {
@@ -493,8 +498,9 @@ it.each([
 
 it('scans lexer-only TSX generic arrows in proportion to the file length', () => {
   function scans(count: number) {
-    const functions = 'function f() { const g = <T extends object>(x: T) => x; return <span />; }\n'.repeat(count);
-    const file = readFile('index.tsx', functions + '// sfs-lint-disable-next-line authfn/old-call -- SFNS-101\noldCall();');
+    const functions = 'function f() { const g = <Item extends object>(x: Item) => x; return <span />; }\n'.repeat(count);
+    const file = readFile('index.tsx', functions + 'const view = <Item>text</Item>;\n' +
+      '// sfs-lint-disable-next-line authfn/old-call -- SFNS-101\noldCall();');
     const exec = vi.spyOn(RegExp.prototype, 'exec');
     try {
       const result = readDirectives(file);
@@ -503,9 +509,9 @@ it('scans lexer-only TSX generic arrows in proportion to the file length', () =>
       exec.mockRestore();
     }
   }
-  const small = scans(4);
-  const large = scans(16);
-  expect(large.result.disabled.get(18)?.has('authfn/old-call')).toBe(true);
+  const small = scans(64);
+  const large = scans(256);
+  expect(large.result.disabled.get(259)?.has('authfn/old-call')).toBe(true);
   expect(large.count).toBeLessThan(small.count * 5);
 });
 
@@ -522,9 +528,18 @@ it('keeps real TypeScript directives after JSX text and ignores quoted attribute
 it.each([
   ['index.tsx', ['const view = <List<string>>', '// %s', '{oldCall()}', '</List>;']],
   ['index.vue', ['<div title="<!-- %s -->">', '<script>oldCall()</script>', '</div>']],
+  ['index.vue', ['<style>', 'div::before { content: "<!-- %s -->" }', '</style><script>oldCall()</script>']],
 ])('ignores directive-shaped literal text in %s', (path, lines) => {
   const source = lines.join('\n').replace('%s', 'sfs-lint-disable-next-line authfn/old-call -- SFNS-101');
   expect(readDirectives(readFile(path, source)).disabled.size).toBe(0);
+});
+
+it('finds a script after a markup expression with an apostrophe', async () => {
+  await write({ 'src/index.astro': [
+    "<Card title={\`What's new\`} />", '<script>', "import { oldCall } from 'legacy';",
+    'oldCall();', '</script>', "<Card title={\`It's\`} />",
+  ].join('\n') });
+  expect(await lint(pack('authfn'))).toEqual([expect.objectContaining({ rule: 'authfn/old-call', line: 4 })]);
 });
 
 it('formats zero severity counts for clean classified runs and preserves the generic empty output', async () => {
