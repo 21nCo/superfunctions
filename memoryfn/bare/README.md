@@ -36,8 +36,26 @@ Every operation takes an explicit tenant ID and container tags.
 
 Apply [`migrations/0001-initial.sql`](https://github.com/21nCo/superfunctions/blob/dev/memoryfn/typescript/migrations/0001-initial.sql), [`0002-memory-lifecycle.sql`](https://github.com/21nCo/superfunctions/blob/dev/memoryfn/typescript/migrations/0002-memory-lifecycle.sql) and [`0003-document-sources.sql`](https://github.com/21nCo/superfunctions/blob/dev/memoryfn/typescript/migrations/0003-document-sources.sql) in order (they ship in the `@memoryfn/core` package, at `node_modules/@memoryfn/core/migrations/`), using a migration role against the intended application schema. Existing installations apply 0002 after confirming their baseline matches 0001, and apply 0003 before upgrading to a release that includes it: the PostgreSQL adapter reads its columns. Migrations are additive and repeatable. They do not provision a database, grants, or Hyperdrive. The vector dimension is 1536. An approximate vector index is an operational choice after data loading; exact search works without one.
 
-This example uses the `postgres` and `drizzle-orm` packages directly, so install them in the app
-(`npm install postgres drizzle-orm`).
+Pass a `@superfunctions/db` database on Postgres, from its Drizzle or Kysely adapter, as `storage.database`. The app owns the connection.
+This example uses the `postgres`, `drizzle-orm` and `@superfunctions/db` packages directly, so install them in the app
+(`npm install postgres drizzle-orm @superfunctions/db`).
+
+```ts
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+import { memoryfn } from 'memoryfn';
+
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error('DATABASE_URL is required');
+const client = postgres(connectionString, { prepare: false, max: 5 });
+const database = drizzleAdapter({ db: drizzle(client), dialect: 'postgres' });
+const memory = memoryfn({ storage: { kind: 'pg', database } });
+// Supply a supported embedder for vector retrieval.
+// memory.close() does not close this caller-owned client.
+```
+
+**Deprecated, still supported:** a Drizzle database given to `new PostgresAdapter(...)`. It works as before; use `storage.database` in new code.
 
 ```ts
 import postgres from 'postgres';
@@ -54,7 +72,7 @@ const memory = memoryfn({ storage: { kind: 'adapter', adapter: storage } });
 // memory.close() does not close this caller-owned client.
 ```
 
-A URL configured with `kind: 'pg'` creates an owned client; `memory.close()` closes it. Injecting an adapter lets the consumer control request/Worker lifecycle, Hyperdrive connection options, and disposal. Local real-Postgres tests are separate from hosted Hyperdrive qualification.
+**Deprecated, still supported:** `storage.url`. A URL configured with `kind: 'pg'` creates an owned client with the first storage call; `memory.close()` closes it. A URL that cannot be read fails that call, not `memoryfn()`. The `postgres` driver is loaded only then: importing `@memoryfn/core` or `@memoryfn/core/storage/pg` does not load it. Passing a database or an adapter lets the consumer control request/Worker lifecycle, Hyperdrive connection options, and disposal. Local real-Postgres tests are separate from hosted Hyperdrive qualification.
 
 ## Scope and forgetting
 

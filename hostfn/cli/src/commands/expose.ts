@@ -1,6 +1,7 @@
 import ora from 'ora';
 import { Logger } from '../utils/logger.js';
 import { ConfigLoader } from '../config/loader.js';
+import { displayHost } from '../core/server-address.js';
 import { createSSHConnection } from '../core/ssh.js';
 import { NginxConfigGenerator, type NginxServiceConfig } from '../core/nginx.js';
 import type { SSHConnection } from '../core/ssh.js';
@@ -41,7 +42,7 @@ export async function exposeCommand(environment: string, options: {
   try {
     // Connect to server
     const connectSpinner = ora('Connecting to server...').start();
-    ssh = await createSSHConnection(host);
+    ssh = await createSSHConnection(host, { spinner: connectSpinner });
     connectSpinner.succeed('Connected to server');
     Logger.br();
 
@@ -277,7 +278,7 @@ EOF`);
         Logger.kv('URL', `http://${domain}`);
       }
     } else {
-      const hostname = host.includes('@') ? host.split('@')[1] : host;
+      const hostname = displayHost(host);
       Logger.kv('URL', `http://${hostname}`);
     }
 

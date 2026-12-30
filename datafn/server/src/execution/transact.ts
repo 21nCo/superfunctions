@@ -8,13 +8,19 @@ import { scopeKvReads } from "../kv-key-access.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { DFQLMutation } from "./mutation/dfql.js";
 import type { SequenceStore } from "./sync/sequence-store.js";
-import { executeMutation } from "./mutation/execute.js";
+import {
+  executeMutation,
+  settleSearchIndex,
+  updatesSearchIndex,
+  type SearchTarget,
+} from "./mutation/execute.js";
 import { commitEventsWriteMayDelete } from "./mutation/relations.js";
 import { executeQuery } from "./query/execute.js";
 import { DatafnExecutionError } from "./errors.js";
 import { DbDataStore } from "./db-store.js";
 import { ChangeTrackingService } from "./sync/change-tracking.js";
 import type { DatafnLogger } from "../logger.js";
+import type { SearchProvider } from "../search-provider.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
@@ -86,6 +92,7 @@ export async function executeTransaction(
   logger?: DatafnLogger,
   allowUnknownResources = true,
   kvReadIds?: ReadonlySet<string>,
+  searchProvider?: SearchProvider,
 ): Promise<TransactResult> {
   const steps = request.steps;
   const isAtomic = request.atomic !== false; // Default true
@@ -228,6 +235,21 @@ export async function executeTransaction(
     }
   };
 
+  const searchTargets = new Map<string, SearchTarget>();
+  const addSearchTarget = (target: SearchTarget) => {
+    const key = JSON.stringify([target.resource, target.id]);
+    const raised = target.raised && searchTargets.get(key)?.raised !== false;
+    searchTargets.set(key, { ...target, raised });
+  };
+  // A failed step may already have stored a write on a nontransactional
+  // adapter. Use the records reported by execution, even for those failures.
+  const updateSearchAfterSettlement = async () => {
+    if (!searchProvider) return;
+    for (const target of searchTargets.values()) {
+      await settleSearchIndex(searchProvider, target, schema, db, namespace, logger, multiRegionRuntime);
+    }
+  };
+
   // Helper to execute a single step
   const executeStep = async (
     step: TransactStep,
@@ -261,14 +283,15 @@ export async function executeTransaction(
         throw error;
       }
     } else if (step.mutation) {
+      const mutation = step.mutation;
       const stepIdempotencyStore =
         idempotencyStore.withDb?.(stepDb) ?? idempotencyStore;
-      if (eraseFence && insideDatabaseTransaction && step.mutation.clientId && step.mutation.mutationId) {
+      if (eraseFence && insideDatabaseTransaction && mutation.clientId && mutation.mutationId) {
         await stepIdempotencyStore.verifyWriteTransaction?.();
       }
       // Execute mutation
       const mutationResult = await executeMutation(
-        step.mutation,
+        mutation,
         schema,
         stepDb,
         stepIdempotencyStore,
@@ -282,8 +305,9 @@ export async function executeTransaction(
         insideDatabaseTransaction && deferredPermissionDirectorySyncs
           ? (sync) => deferredPermissionDirectorySyncs.push(sync)
           : undefined,
-        prequeuedUnshareTasks.get(step.mutation),
+        prequeuedUnshareTasks.get(mutation),
         kvReadIds !== undefined,
+        searchProvider && updatesSearchIndex(mutation) ? addSearchTarget : undefined,
       );
       // Expose the first error as a top-level `.error` property so that
       // transact callers can access result.results[i].error.code directly
@@ -362,6 +386,7 @@ export async function executeTransaction(
         }
       });
       await reconcilePermissionDirectoryAfterSettlement();
+      await updateSearchAfterSettlement();
       // If we got here, commit happened — TV-REL-006: no rolledBack field
       return { ok: true, result: { ok: true, results } };
     } catch (error: any) {
@@ -424,6 +449,7 @@ export async function executeTransaction(
       const msg = error?.message || "";
       if (!eraseFence && !captureDeletes && (msg.includes("not supported") || msg.includes("not implemented"))) {
         results.length = 0; // Clear any partial results
+        searchTargets.clear();
         // Fall through to sequential execution below
       } else {
         await reconcilePermissionDirectoryAfterSettlement();
@@ -474,6 +500,7 @@ export async function executeTransaction(
 
       if (isAtomic && result?.ok === false) {
         await drainPrequeuedUnshareTasks();
+        await updateSearchAfterSettlement();
         return { ok: true, result: { ok: false, results } };
       }
     } catch (e: any) {
@@ -494,6 +521,7 @@ export async function executeTransaction(
       });
       if (isAtomic) {
         await drainPrequeuedUnshareTasks();
+        await updateSearchAfterSettlement();
         return { ok: true, result: { ok: false, results } };
       }
     }
@@ -507,5 +535,6 @@ export async function executeTransaction(
   });
 
   await drainPrequeuedUnshareTasks();
+  await updateSearchAfterSettlement();
   return { ok: true, result: { ok: !anyFailed, results } };
 }

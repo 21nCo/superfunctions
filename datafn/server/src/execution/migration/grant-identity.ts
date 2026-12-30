@@ -599,8 +599,11 @@ export async function readStoredLegacyGrantClassification(
     if (!sqlite && sql.dialect !== "postgres") {
       throw new TypeError("Grant classification requires SQLite or PostgreSQL raw storage");
     }
+    // Binding can turn an unpaired surrogate into U+FFFD, which names another grant.
     // PostgreSQL text cannot hold U+0000, and binding one fails the query.
-    if (typeof id !== "string" || (!sqlite && id.includes("\0"))) return { status: "unclassified" };
+    if (typeof id !== "string" || /[\uD800-\uDFFF]/u.test(id) || (!sqlite && id.includes("\0"))) {
+      return { status: "unclassified" };
+    }
     const fields = {
       ...SQL_FIELDS,
       ...(column && physicalPartition && { [column]: physicalPartition }),

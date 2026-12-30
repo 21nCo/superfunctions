@@ -1,5 +1,5 @@
 export { ElasticsearchAdapter } from "./elasticsearch";
-export type { ElasticsearchAdapterOptions } from "./elasticsearch";
+export type { ElasticFieldMapping, ElasticsearchAdapterOptions } from "./elasticsearch";
 export type {
   SearchAdapter,
   SearchAdapterCapabilities,

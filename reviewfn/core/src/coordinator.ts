@@ -3,7 +3,7 @@ import { CHANGE_HUNKS_ARTIFACT_KIND, binaryChangePaths, changeHunkPaths, isCommi
 import { ReviewFnError } from "./errors.js";
 import { findingFingerprint } from "./identity.js";
 import { buildReviewPrompt, REVIEW_PROMPT_VERSION } from "./prompt.js";
-import { collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText, verifyHarnessReferences, type KnownHarnessReferences, type SlotIdDigest } from "./redaction.js";
+import { collectRunSecrets, collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText, verifyHarnessReferences, type KnownHarnessReferences, type SlotIdDigest } from "./redaction.js";
 import { combineContextManifests } from "./repository-context.js";
 import { renderMarkdownReport } from "./render.js";
 import type {
@@ -153,7 +153,11 @@ export function fallbackDiagnostics(config: ReviewFnConfig): PreflightDiagnostic
  * Capture the change, its hunk-level detail, the frozen context and the trusted test receipts once for a run.
  * The single-harness review and the panel both prepare through this function.
  */
-export async function prepareReview(dependencies: SharedRunDependencies, request: ReviewRunRequest): Promise<PreparedReview> {
+export async function prepareReview(
+  dependencies: SharedRunDependencies,
+  request: ReviewRunRequest,
+  secrets: readonly string[] = runSecrets([request.config.inference.credentialEnv]),
+): Promise<PreparedReview> {
   const retention = effectiveRetention(request.config, request.policy);
   const now = dependencies.now ?? (() => new Date());
   const change = await dependencies.sourceControl.capture(request.root, request.base, request.head, request.pullRequest);
@@ -176,7 +180,7 @@ export async function prepareReview(dependencies: SharedRunDependencies, request
   const executionPolicy = { ...request.policy, retention, limits: { ...request.policy.limits, testTimeoutMs: Math.min(request.policy.limits.testTimeoutMs, request.config.execution.timeoutMs), maxOutputBytes: Math.min(request.policy.limits.maxOutputBytes, request.config.execution.maxOutputBytes) } };
   let tests: TestReceipt[] = [];
   const executionErrors: string[] = [];
-  try { tests = await dependencies.execution.run(request.root, change.headCommit, request.config.execution.tests, executionPolicy, request.signal); }
+  try { tests = await dependencies.execution.run(request.root, change.headCommit, request.config.execution.tests, executionPolicy, request.signal, secrets); }
   catch (error) { executionErrors.push(`Test execution failed: ${error instanceof Error ? error.message : String(error)}`); }
   return { retention, change, changeDetail, context, contextArtifact, tests, executionErrors, executionPolicy };
 }
@@ -190,6 +194,11 @@ export function reviewRunId(prepared: Pick<PreparedReview, "change" | "context" 
 /** Values to redact from harness output: credential-like environment values plus the named credential variables. */
 export function harnessSecrets(credentialEnvs: readonly (string | undefined)[], environment: NodeJS.ProcessEnv = process.env): string[] {
   return [...collectSecrets(environment), ...credentialEnvs.flatMap(name => name ? [environment[name] ?? ""] : [])];
+}
+
+/** Every credential value the run knows. Stored test output, gate logs and gate displays all hide this one list. */
+export function runSecrets(credentialEnvs: readonly (string | undefined)[], environment: NodeJS.ProcessEnv = process.env): string[] {
+  return [...new Set([...harnessSecrets(credentialEnvs, environment), ...collectRunSecrets(environment)])].filter(Boolean);
 }
 
 const PAYLOAD_KEYS = ["requirements", "assessments", "evidence", "findings", "inspectedPaths", "uninspected"] as const;

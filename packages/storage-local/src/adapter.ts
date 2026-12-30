@@ -181,14 +181,19 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
     name: 'local',
     capabilities,
 
-    /** `key` in the answer, or in the not-found error, is the key's one spelling (see storedKey). */
+    /**
+     * `key` in the answer, or in the not-found error, is the key's one spelling
+     * (see storedKey). `Key` in that error is the key as asked, given only for a
+     * certain miss: without the root folder nothing is known about the file.
+     */
     async statObject(input: { key: string }): Promise<StorageObjectStat> {
       const filePath = resolvePath(input.key);
 
       const stats = await orMissing(validateResolvedPath(filePath).then(() => stat(filePath)));
       const { key, exists } = await storedKey(input.key);
       if (!stats?.isFile() || !exists) {
-        throw Object.assign(createNotFoundError(), { key });
+        const root = await stat(normalizedRoot).catch(() => undefined);
+        throw Object.assign(createNotFoundError(undefined, root?.isDirectory() ? input.key : undefined), { key });
       }
       const result = { key, size: stats.size, lastModifiedAt: stats.mtime.toISOString() };
       // The spelling is relative to the key this adapter received.

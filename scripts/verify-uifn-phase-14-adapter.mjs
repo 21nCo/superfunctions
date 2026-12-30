@@ -9,6 +9,8 @@ const adapterRoot = path.join(repoRoot, 'uifn/adapter-kit');
 const sourceRoot = path.join(adapterRoot, 'src');
 const allowedRuntimeFiles = new Set([
   'conformance.ts',
+  'controller-parts.ts',
+  'events.ts',
   'index.ts',
   'lifecycle.ts',
   'merge-props.ts',
@@ -88,7 +90,8 @@ export function verifyPhase14AdapterKit() {
   if (manifest.engines?.node !== '>=20 <25') {
     issues.push({ code: 'UIFN_PEER_RANGE_UNVERIFIED', path: 'uifn/adapter-kit/package.json', message: 'Adapter-kit Node engine range does not match the Phase 14 matrix.' });
   }
-  if (locked?.dependencies?.['@uifn/dom'] || locked?.dependencies?.['@uifn/core'] !== '0.0.1' || locked?.engines?.node !== '>=20 <25') {
+  const coreDependency = manifest.dependencies?.['@uifn/core'];
+  if (locked?.dependencies?.['@uifn/dom'] || !coreDependency || locked?.dependencies?.['@uifn/core'] !== coreDependency || locked?.engines?.node !== '>=20 <25') {
     issues.push({ code: 'UIFN_ADAPTER_BEHAVIOR_FORK', path: 'package-lock.json#/packages/uifn~1adapter-kit', message: 'Lockfile adapter-kit boundary is stale or owns DOM services.' });
   }
   const output = {

@@ -90,6 +90,8 @@ function toCoreEvent(type: string, event: React.SyntheticEvent<HTMLElement>): UI
     shiftKey: 'shiftKey' in event ? Boolean((event as React.KeyboardEvent<HTMLElement>).shiftKey) : undefined,
     altGraph: nativeEvent.getModifierState?.('AltGraph'),
     relatedTarget: 'relatedTarget' in event ? (event as React.FocusEvent<HTMLElement>).relatedTarget : undefined,
+    // React suppresses blur events caused by removing a focused node during a commit.
+    focusDeparture: type === 'blur' || undefined,
     currentTarget,
     isComposing: typeof nativeEvent.isComposing === 'boolean' ? nativeEvent.isComposing : undefined,
     keyCode: typeof nativeEvent.keyCode === 'number' ? nativeEvent.keyCode : undefined,

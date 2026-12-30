@@ -68,6 +68,20 @@ SSH connection failed: connect ECONNREFUSED
    ssh ubuntu@your-server.com "echo connected"
    ```
 
+## Server Identity Not Confirmed
+
+**Errors:**
+
+```
+Cannot check the identity of your-server.com: HOSTFN_KNOWN_HOSTS is not set. Nothing was sent.
+The identity of your-server.com has changed. Nothing was sent.
+```
+
+**Solutions:**
+
+1. **Setting missing in an automatic run** -- run `hostfn server identity ubuntu@your-server.com` at your terminal and add the line it prints to `HOSTFN_KNOWN_HOSTS`. See [Server Identity in CI/CD](/docs/documentation/deployment/ci-cd#server-identity).
+2. **Identity changed** -- if you did not replace the server or its keys, do not continue: another server may be answering at that address. If you did, follow the steps in the message. See [Server Identity](/docs/documentation/advanced/ssh#server-identity).
+
 ## Health Check Failed
 
 **Error:**

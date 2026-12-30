@@ -9,6 +9,7 @@
         "$TURBO_ROOT$/uifn/catalog/generated/anatomy-types.json",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
         "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/recipes/src/component.ts",
         "$TURBO_ROOT$/uifn/registry/generated/catalog.json",
         "$TURBO_ROOT$/uifn/theme/src/themes/uifn-light.json"
       ]

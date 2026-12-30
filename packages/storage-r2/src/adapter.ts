@@ -3,14 +3,25 @@ import {
   assertValidSignedUrlExpiry,
   createNotFoundError,
   createStorageError,
+  decodeXml,
+  isMissingObjectResponse,
 } from '@superfunctions/storage/internal/errors';
 import type {
   SignedUrlConstraints,
   StorageAdapter,
   StorageAdapterCapabilities,
-  StorageObjectStat,
 } from '@superfunctions/storage';
-import { createBindingUploadStream, type R2BucketBinding } from './binding.js';
+import {
+  bindingStat,
+  createBindingUploadStream,
+  createProxyMultipart,
+  putBindingObject,
+  type ProxyMultipart,
+  type R2BucketBinding,
+  type R2CheckedWriteBinding,
+  type R2ObjectStat,
+  type R2PutObjectInput,
+} from './binding.js';
 import {
   encodeRfc3986,
   encodeS3Key,
@@ -52,11 +63,18 @@ type R2S3Config = Partial<R2Credentials> & R2S3Options;
 
 export interface R2StorageConfig extends R2Credentials, R2S3Options {
   binding?: R2BucketBinding;
+  checkedWrites?: false;
 }
 
 export type R2BindingStorageConfig = R2S3Options & {
   [Field in keyof R2Credentials]?: never;
-} & { binding: R2BucketBinding };
+} & { binding: R2BucketBinding; checkedWrites?: false };
+
+/** Explicitly opts a full R2 binding into SHA-256 checks and atomic create-only writes. */
+export type R2CheckedWriteStorageConfig = (
+  Omit<R2StorageConfig, 'binding' | 'checkedWrites'> |
+  Omit<R2BindingStorageConfig, 'binding' | 'checkedWrites'>
+) & { binding: R2CheckedWriteBinding; checkedWrites: true };
 
 /**
  * Bounded retry for transient failures: network errors (including a response
@@ -94,26 +112,33 @@ export class R2RequestError extends Error {
   }
 }
 
-const CAPABILITIES: StorageAdapterCapabilities = {
+export interface R2StorageAdapter extends StorageAdapter {
+  capabilities: StorageAdapterCapabilities & {
+    proxyMultipart: boolean;
+    storedChecksums: boolean;
+    conditionalWrites: boolean;
+    listObjects: boolean;
+  };
+  proxyMultipart?: ProxyMultipart;
+  statObject(input: { key: string; target?: string }): Promise<R2ObjectStat>;
+  putObject?(input: R2PutObjectInput): Promise<R2ObjectStat>;
+  getObject?(input: { key: string; range?: { start: number; endInclusive: number } }):
+    Promise<R2ObjectStat & { body: ReadableStream<Uint8Array> }>;
+  listObjects?(input: { prefix?: string; cursor?: string; limit?: number }):
+    Promise<{ keys: string[]; cursor?: string }>;
+}
+
+const CAPABILITIES: R2StorageAdapter['capabilities'] = {
   signedUploadUrls: true,
   signedDownloadUrls: true,
   multipart: true,
+  proxyMultipart: false,
+  storedChecksums: false,
+  conditionalWrites: false,
+  listObjects: false,
   proxyStreamingUpload: false,
   proxyStreamingDownload: true,
 };
-
-const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-
-function decodeXml(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, entity: string) => {
-    if (entity.startsWith('#')) {
-      const hex = entity[1] === 'x' || entity[1] === 'X';
-      const codePoint = hex ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
-      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
-    }
-    return XML_ENTITIES[entity.toLowerCase()] ?? match;
-  });
-}
 
 const XML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
 
@@ -225,7 +250,9 @@ function emptyStream(): ReadableStream {
 }
 
 /** Cloudflare R2 storage via a Workers binding, the SigV4 S3 API, or both. */
-export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorageConfig): StorageAdapter {
+export function createR2StorageAdapter(
+  config: R2StorageConfig | R2BindingStorageConfig | R2CheckedWriteStorageConfig,
+): R2StorageAdapter {
   const { binding } = config;
   if (binding === undefined) return createS3Adapter(config);
   if (!binding || !(['head', 'get', 'put', 'delete', 'createMultipartUpload'] as const).every(
@@ -245,6 +272,22 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
   const unsupported = async (): Promise<never> => {
     throw createStorageError('R2 signing requires S3 API credentials', 'STORAGE_CAPABILITY_UNSUPPORTED');
   };
+  const proxyMultipart = typeof binding.resumeMultipartUpload === 'function'
+    ? createProxyMultipart(binding, assertValidKey)
+    : undefined;
+  const checkedWrites = config.checkedWrites === true;
+  const get = async ({ key, range }: { key: string; range?: { start: number; endInclusive: number } }) => {
+    assertValidKey(key);
+    const options = range
+      ? { range: { offset: range.start, length: range.endInclusive - range.start + 1 } }
+      : undefined;
+    const object = await binding.get(key, options);
+    if (!object) throw createNotFoundError();
+    const { body } = object;
+    // The native getter checks the stream brand and preserves its lock state.
+    Reflect.get(ReadableStream.prototype, 'locked', body);
+    return { object, body: body as ReadableStream<Uint8Array> };
+  };
 
   return {
     name: 'r2',
@@ -252,11 +295,16 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
       signedUploadUrls: s3 !== undefined,
       signedDownloadUrls: s3 !== undefined,
       multipart: s3 !== undefined,
+      proxyMultipart: proxyMultipart !== undefined,
+      storedChecksums: checkedWrites,
+      conditionalWrites: checkedWrites,
+      listObjects: typeof binding.list === 'function',
       proxyStreamingUpload: true,
       proxyStreamingDownload: true,
     },
     signUploadUrl: s3?.signUploadUrl ?? unsupported,
     signDownloadUrl: s3?.signDownloadUrl ?? unsupported,
+    proxyMultipart,
     createMultipartUpload: s3?.createMultipartUpload ?? unsupported,
     signMultipartUploadPartUrl: s3?.signMultipartUploadPartUrl ?? unsupported,
     completeMultipartUpload: s3?.completeMultipartUpload ?? unsupported,
@@ -265,14 +313,32 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
     async statObject({ key }) {
       assertValidKey(key);
       const object = await binding.head(key);
-      if (!object) throw createNotFoundError();
-      return {
-        key,
-        size: object.size,
-        contentType: object.httpMetadata?.contentType,
-        etag: object.httpEtag,
-        lastModifiedAt: object.uploaded.toISOString(),
-      };
+      if (!object) throw createNotFoundError(undefined, key);
+      return bindingStat(key, object);
+    },
+
+    async putObject(input) {
+      assertValidKey(input.key);
+      if (!checkedWrites && (input.sha256 !== undefined || input.ifAbsent === true)) {
+        throw createStorageError('R2 binding checked writes are not enabled', 'STORAGE_CAPABILITY_UNSUPPORTED');
+      }
+      return putBindingObject(binding, input, checkedWrites);
+    },
+
+    async getObject(input) {
+      const { object, body } = await get(input);
+      try {
+        return { ...bindingStat(input.key, object), body };
+      } catch (error) {
+        await body.cancel().catch(() => {});
+        throw error;
+      }
+    },
+
+    async listObjects({ prefix, cursor, limit }) {
+      if (!binding.list) throw createStorageError('R2 binding cannot list objects', 'STORAGE_CAPABILITY_UNSUPPORTED');
+      const page = await binding.list({ prefix, cursor, limit });
+      return { keys: page.objects.map(({ key }) => key), ...(page.truncated && { cursor: page.cursor }) };
     },
 
     async deleteObject({ key }) {
@@ -285,22 +351,13 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
       return createBindingUploadStream(binding, key, contentType);
     },
 
-    async openDownloadStream({ key, range }) {
-      assertValidKey(key);
-      const options = range
-        ? { range: { offset: range.start, length: range.endInclusive - range.start + 1 } }
-        : undefined;
-      const object = await binding.get(key, options);
-      if (!object) throw createNotFoundError();
-      const { body } = object;
-      // The native getter checks the stream brand and preserves its lock state.
-      Reflect.get(ReadableStream.prototype, 'locked', body);
-      return body as ReadableStream;
+    async openDownloadStream(input) {
+      return (await get(input)).body;
     },
   };
 }
 
-function createS3Adapter(config: R2S3Config): StorageAdapter {
+function createS3Adapter(config: R2S3Config): R2StorageAdapter {
   function required(field: 'bucket' | 'accessKeyId' | 'secretAccessKey'): string {
     const value = config[field];
     if (typeof value !== 'string' || value.length === 0) {
@@ -430,22 +487,44 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     return headers;
   }
 
+  async function probeMissingObject(url: string, key: string): Promise<void> {
+    let confirmed = false;
+    try {
+      const method = 'GET';
+      const headers = await signRequest(credentials, scope, { method, url, headers: { range: 'bytes=0-0' } });
+      const response = await doFetch(url, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      if (response.status === 404 && response.body) {
+        confirmed = await isMissingObjectResponse(response.body, bucket, key, true);
+      } else {
+        void response.body?.cancel().catch(() => undefined);
+        if (response.ok || response.status === 416) return;
+      }
+    } catch {
+      // A failed probe leaves the original miss unnamed.
+    }
+    throw createNotFoundError(undefined, confirmed ? key : undefined);
+  }
+
   return {
     name: 'r2',
     capabilities: { ...CAPABILITIES },
 
-    async statObject(input: { key: string }): Promise<StorageObjectStat> {
-      const { response, text } = await send('HEAD', objectUrl(input.key));
-      if (response.status === 404) {
-        throw createNotFoundError();
+    async statObject({ key }): Promise<R2ObjectStat> {
+      const url = objectUrl(key);
+      let head = await send('HEAD', url);
+      if (head.response.status === 404) {
+        await probeMissingObject(url, key);
+        head = await send('HEAD', url);
       }
+      const { response, text } = head;
+      if (response.status === 404) throw createNotFoundError();
       if (!response.ok) {
         throw toError('HeadObject', response, text ?? '');
       }
       const lastModified = response.headers.get('last-modified');
       const lastModifiedDate = lastModified ? new Date(lastModified) : undefined;
       return {
-        key: input.key,
+        key,
         size: Number(response.headers.get('content-length') ?? 0),
         contentType: response.headers.get('content-type') ?? undefined,
         etag: response.headers.get('etag') ?? undefined,

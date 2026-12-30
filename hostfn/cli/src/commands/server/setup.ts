@@ -7,6 +7,8 @@ import { Logger } from '../../utils/logger.js';
 import { ConfigLoader } from '../../config/loader.js';
 import { RuntimeRegistry } from '../../runtimes/registry.js';
 import { createSSHConnection, type SSHConnection } from '../../core/ssh.js';
+import { manualTarget } from '../../core/server-address.js';
+import { ServerIdentityError } from '../../core/server-identity.js';
 import { validateSSHConnection, parsePort, validateNodeVersion } from '../../utils/validation.js';
 
 interface SetupOptions {
@@ -71,6 +73,7 @@ export async function serverSetupCommand(
   // Write script to temp file
   const localDirectory = mkdtempSync(join(tmpdir(), 'hostfn-setup-'));
   const scriptPath = join(localDirectory, 'hostfn-setup.sh');
+  const manual = manualTarget(host);
   const quotedScriptPath = `'${scriptPath.replace(/'/g, "'\\''")}'`;
   writeFileSync(scriptPath, setupScript, { mode: 0o700, flag: 'wx' });
   
@@ -93,8 +96,8 @@ export async function serverSetupCommand(
     Logger.info('Setup script saved at: ' + scriptPath);
     Logger.br();
     Logger.info('Run manually with:');
-    Logger.command(`scp ${quotedScriptPath} ${host}:~/hostfn-setup.sh`);
-    Logger.command(`ssh ${host} 'bash ~/hostfn-setup.sh'`);
+    Logger.command(`${manual.scp} ${quotedScriptPath} ${manual.to}:~/hostfn-setup.sh`);
+    Logger.command(`${manual.ssh} 'bash ~/hostfn-setup.sh'`);
     return;
   }
 
@@ -112,6 +115,7 @@ export async function serverSetupCommand(
     // Connect to server
     ssh = await createSSHConnection(host, {
       password: options.password,
+      spinner: connectSpinner,
     });
 
     connectSpinner.succeed('Connected to server');
@@ -198,7 +202,7 @@ export async function serverSetupCommand(
       
       Logger.br();
       Logger.info('To inspect the full log on the server, run:');
-      Logger.command(`ssh ${host} 'cat ${remoteLogPath}'`);
+      Logger.command(`${manual.ssh} 'cat ${remoteLogPath}'`);
       
       process.exitCode = 1;
     }
@@ -207,9 +211,11 @@ export async function serverSetupCommand(
     Logger.error(error instanceof Error ? error.message : String(error));
     Logger.br();
     Logger.info('Setup script saved at: ' + scriptPath);
-    Logger.info('You can try running it manually:');
-    Logger.command(`scp ${quotedScriptPath} ${host}:~/hostfn-setup.sh`);
-    Logger.command(`ssh ${host} 'bash ~/hostfn-setup.sh'`);
+    if (ssh && !(error instanceof ServerIdentityError)) {
+      Logger.info('You can try running it manually:');
+      Logger.command(`${manual.scp} ${quotedScriptPath} ${manual.to}:~/hostfn-setup.sh`);
+      Logger.command(`${manual.ssh} 'bash ~/hostfn-setup.sh'`);
+    }
     process.exitCode = 1;
   } finally {
     if (ssh && remoteDirectory) {

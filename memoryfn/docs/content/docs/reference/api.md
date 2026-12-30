@@ -12,7 +12,7 @@ description: MemoryFn package entry points, methods, input types, and adapters.
 
 ## Factory and pipeline
 
-`memoryfn(config: MemoryFnConfig): MemoryFn` selects process-local storage, an owned PostgreSQL connection, or an injected adapter. Supported factory providers are OpenAI LLM and embeddings. `new MemoryFn(config, storage, embedder?, llm?)` allows custom provider instances.
+`memoryfn(config: MemoryFnConfig): MemoryFn` selects process-local storage, a `@superfunctions/db` database on PostgreSQL (`storage.database`), an owned PostgreSQL connection (`storage.url`, deprecated), or an injected adapter. `new PostgresAdapter(database)` takes a `@superfunctions/db` database; passing a Drizzle database is deprecated. Both deprecated setups keep working: see [storage and migrations](/docs/storage). Supported factory providers are OpenAI LLM and embeddings. `new MemoryFn(config, storage, embedder?, llm?)` allows custom provider instances.
 
 `MemoryFn` methods:
 

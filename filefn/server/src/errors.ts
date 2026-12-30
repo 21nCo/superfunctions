@@ -1,3 +1,5 @@
+import { STORAGE_TARGET_NOT_CONFIGURED } from '@superfunctions/storage';
+
 export class FileFnError extends Error {
   constructor(
     public readonly code: string,
@@ -52,6 +54,7 @@ export const ErrorCodes = {
   SHARE_DOWNLOAD_CONFLICT: 'FILEFN_SHARE_DOWNLOAD_CONFLICT',
   PERMISSION_NOT_FOUND: 'FILEFN_PERMISSION_NOT_FOUND',
   PROCESSING_ENQUEUE_FAILED: 'FILEFN_PROCESSING_ENQUEUE_FAILED',
+  PROCESSING_NOT_AUTHORIZED: 'FILEFN_PROCESSING_NOT_AUTHORIZED',
   INVALID_RENDER_INTENT: 'FILEFN_INVALID_RENDER_INTENT',
   SESSION_TOKEN_REQUIRED: 'FILEFN_SESSION_TOKEN_REQUIRED',
   SESSION_TOKEN_INVALID: 'FILEFN_SESSION_TOKEN_INVALID',
@@ -67,6 +70,7 @@ export const ErrorCodes = {
   ARTIFACT_WRITE_CONFLICT: 'FILEFN_ARTIFACT_WRITE_CONFLICT',
   STORAGE_UPLOAD_UNSUPPORTED: 'FILEFN_STORAGE_UPLOAD_UNSUPPORTED',
   STORAGE_STAT_UNAVAILABLE: 'FILEFN_STORAGE_STAT_UNAVAILABLE',
+  STORAGE_TARGET_NOT_CONFIGURED,
   IMPORT_OBJECT_NOT_FOUND: 'FILEFN_IMPORT_OBJECT_NOT_FOUND',
   IMPORT_SIZE_MISMATCH: 'FILEFN_IMPORT_SIZE_MISMATCH',
   IMPORT_CONFLICT: 'FILEFN_IMPORT_CONFLICT',
@@ -188,6 +192,15 @@ export function storageStatUnavailable(): FileFnError {
   );
 }
 
+export function versionStorageTargetNotConfigured(versionId: string): FileFnError {
+  return new FileFnError(
+    ErrorCodes.STORAGE_TARGET_NOT_CONFIGURED,
+    'The storage target of this file version is not configured',
+    500,
+    { versionId },
+  );
+}
+
 export function sessionNotFound(): FileFnError {
   return new FileFnError(ErrorCodes.SESSION_NOT_FOUND, 'Upload session not found', 404);
 }
@@ -233,6 +246,18 @@ export function processingEnqueueFailed(): FileFnError {
     ErrorCodes.PROCESSING_ENQUEUE_FAILED,
     'Failed to enqueue processing',
     503
+  );
+}
+
+/**
+ * A host's processing service passed a trigger on to FileFn for a stored file
+ * FileFn neither handed out nor authorized during the request.
+ */
+export function processingNotAuthorized(): FileFnError {
+  return new FileFnError(
+    ErrorCodes.PROCESSING_NOT_AUTHORIZED,
+    'To process a stored file from your own processing service, ask FileFn for the file (canReadFile, canWriteFile or getFile) in the same request',
+    409
   );
 }
 

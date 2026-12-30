@@ -4,12 +4,10 @@ import { StorageAdapter } from './storage/adapter';
 import { MemoryStorageAdapter } from './storage/memory/adapter';
 import { PostgresAdapter } from './storage/pg/adapter';
 import { databaseHandle } from './storage/pg/database';
+import { ownedPostgresStorage } from './storage/pg/owned';
 import { OpenAIEmbedder } from './providers/embed/openai';
 import { OpenAILLM } from './providers/llm/openai';
 import { Embedder, LLMProvider } from './providers/types';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
-import * as schema from './storage/pg/schema';
 
 // Simple factory for now
 export function memoryfn(config: MemoryFnConfig): MemoryFn {
@@ -51,9 +49,7 @@ export function memoryfn(config: MemoryFnConfig): MemoryFn {
     if (!config.storage.url) {
       throw new Error('Postgres connection URL is required for kind: pg');
     }
-    const client = postgres(config.storage.url);
-    const db = drizzle(client, { schema });
-    storage = new PostgresAdapter(db, async () => { await client.end(); });
+    storage = ownedPostgresStorage(config.storage.url);
   } else if (config.storage.kind === 'memory') {
       storage = new MemoryStorageAdapter();
   } else if (config.storage.kind === 'sqlite') {
