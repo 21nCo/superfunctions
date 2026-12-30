@@ -28,6 +28,8 @@ Install the scoped core package (no unscoped `watchfn` package is published yet)
 npm install @watchfn/core
 ```
 
+The examples on this page need `@watchfn/core` 0.0.5 or newer. Version 0.0.4 is an older API without `createWatch`, `@watchfn/core/sqlite` or `@watchfn/core/http`.
+
 Add `@watchfn/browser` for browser capture, or `@superfunctions/db` from the [package map](/docs/packages) for SQLite storage and bug-report issue delivery.
 
 With the `@watchfn/core/http` 0.0.5 router, do not use the automatic tracking or `track()` of `@watchfn/browser` 0.0.4: the router rejects their events and the client discards them. Turn tracking off, point the client at `/ingest`, and send events in the WatchFn shape with `capture()`. Your router's `authorize` function decides which browser requests to accept:
