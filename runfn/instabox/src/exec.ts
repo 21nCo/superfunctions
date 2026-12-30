@@ -1,5 +1,5 @@
 import { RunFnError, type AdapterExecOptions } from "@runfn/core";
-import { WORKSPACE, workspacePath } from "./files.js";
+import { WORKSPACE, workspacePath } from "./workspace.js";
 import { discard, record, unknownResult, type Api } from "./http.js";
 
 export const MAX_EXEC_MS = 600_000;

@@ -6,6 +6,7 @@ export const apiKey = "test-api-key";
 export const trafficToken = "test-traffic-token";
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
+const guestHome = "/home/test-guest";
 
 export interface Call {
   readonly method: string;
@@ -77,6 +78,21 @@ export function setup({ options, idempotency = true, intercept }: {
     intercept,
     async run(line: string, { onStdout }: RunOptions) {
       if (line === "exec -- 'printf' '%s' 'runfn suite'") await onStdout?.("runfn suite");
+      const args = [...line.matchAll(/'([^']*)'/g)].map(match => match[1]);
+      if (line.includes('mkdir -- "$1"') && line.includes("pwd -P")) await onStdout?.(guestHome + "\n");
+      if (line.includes('mv -fT -- "$source" "$leaf"')) {
+        const [stage, name, path] = args.slice(-4);
+        const staged = guestHome + "/" + stage + "/" + name;
+        files.set(path, files.get(staged)!);
+        files.delete(staged);
+        await onStdout?.("runfn published\n");
+      }
+      if (line.includes("cp -P --reflink=auto")) {
+        const [stage, name, path] = args.slice(-4);
+        files.set(guestHome + "/" + stage + "/" + name, files.get(path) ?? "");
+        await onStdout?.("runfn staged\n");
+      }
+      if (line.includes('rmdir -- "$1"')) files.delete(guestHome + "/" + args.slice(-2).join("/"));
       return { exitCode: 0 };
     },
     kill: async (_pid: number) => true,
@@ -120,8 +136,10 @@ export function setup({ options, idempotency = true, intercept }: {
           return bytes(files.get(path) ?? "");
         },
         async write(path, source) {
-          await record("write", [path], () => {});
-          files.set(path, await new Response(source).text());
+          return await record("write", [path], async () => {
+            files.set(path, await new Response(source).text());
+            return { path, name: path.split("/").at(-1)! };
+          });
         },
       },
     };

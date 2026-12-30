@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runAdapterSuite } from "@runfn/core/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { instabox } from "../index.js";
@@ -300,15 +304,52 @@ describe("Instabox lease renewal", () => {
   });
 
   it("stops a machine whose delete time passed the life limit", async () => {
+    let renewed = false;
     const { adapter, calls } = leased(async (call, next) => {
       const response = await next();
-      return call.method === "PATCH"
+      if (call.method === "PATCH") renewed = true;
+      return renewed && call.method === "GET" && call.url.pathname === machinePath && response.ok
         ? Response.json({ ...await response.json(), deleteAt: new Date(seconds(182)).toISOString() }) : response;
     });
     await adapter.create(lease);
     vi.setSystemTime(seconds(20));
     await expect(adapter.renew!(machineId, seconds(80))).rejects.toMatchObject({ code: "MACHINE_LOST" });
     expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+    await expect(adapter.get(machineId)).resolves.toBeNull();
+  });
+
+  it("reports the timer read back after another adapter overwrites it", async () => {
+    let renewOther: (() => Promise<number>) | undefined;
+    let otherEnd: number | undefined;
+    const { adapter, fetch, patches } = leased(async (call, next) => {
+      const response = await next();
+      if (call.method === "PATCH" && renewOther) {
+        const overwrite = renewOther;
+        renewOther = undefined;
+        otherEnd = await overwrite();
+      }
+      return response;
+    });
+    const other = instabox({ apiKey, apiOrigin, fetch });
+    await adapter.create(lease);
+    vi.setSystemTime(seconds(20));
+    renewOther = async () => {
+      vi.setSystemTime(seconds(45));
+      return other.renew!(machineId, seconds(110));
+    };
+    await expect(adapter.renew!(machineId, seconds(105))).resolves.toBe(seconds(110));
+    expect(otherEnd).toBe(seconds(110));
+    expect(patches().map(({ init }) => JSON.parse(String(init.body)).deleteAfterSeconds)).toEqual([85, 65]);
+  });
+
+  it("stops when a lost renewal response leaves the previous deadline in place", async () => {
+    const { adapter } = leased((call, next) => {
+      if (call.method === "PATCH") throw new Error("test lost response");
+      return next();
+    });
+    await adapter.create(lease);
+    vi.setSystemTime(seconds(20));
+    await expect(adapter.renew!(machineId, seconds(80))).rejects.toMatchObject({ code: "MACHINE_LOST" });
     await expect(adapter.get(machineId)).resolves.toBeNull();
   });
 
@@ -574,24 +615,79 @@ describe("Instabox files", () => {
     expect(roundTrip).toEqual(bytes);
     const put = calls.find(({ method }) => method === "PUT")!;
     expect(put.url.origin).toBe(apiOrigin);
-    expect(put.url.searchParams.get("path")).toBe(home + "/" + path);
-    expect(put.url.searchParams.get("parents")).toBe("true");
+    const [, stage, name] = put.url.searchParams.get("path")!.slice(home.length).split("/");
+    expect(stage).toMatch(/^\.runfn-transfer-[0-9a-f-]+$/);
+    expect(name).toMatch(/^[0-9a-f-]+$/);
+    expect(put.url.searchParams.has("parents")).toBe(false);
     expect(put.init).toMatchObject({ duplex: "half" });
+    const commands = calls.filter(({ url }) => url.pathname === execPath)
+      .map(({ init }) => JSON.parse(String(init.body)).argv as string[]);
+    expect(commands[1].slice(5)).toEqual([stage, name, path]);
+    expect(commands[1][3]).not.toContain(path);
+    expect(commands[2].slice(5)).toEqual([stage, name]);
     const before = calls.length;
     await expect(machine.files.read("../outside")).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
     expect(calls).toHaveLength(before);
   });
 
-  it("refuses a known dangling symlink before issuing a PUT", async () => {
-    const { create, calls } = setup((call, next) => call.url.pathname === filesPath
-      ? Response.json({
-        path: home, type: "dir", size: 0, mode: "drwxr-xr-x", modTime: new Date().toISOString(),
-        entries: [{ name: "link", target: "/outside", type: "symlink", size: 8,
-          mode: "lrwxrwxrwx", modTime: new Date().toISOString() }],
-      }) : next());
-    const machine = await create();
-    await expect(machine.files.write("link", Uint8Array.of(1))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
-    expect(calls.some(({ method }) => method === "PUT")).toBe(false);
+  it.each(["symlink", "exit", "acknowledgement", "wrong upload path", "lost upload"])(
+    "cleans staged bytes after %s",
+    async outcome => {
+      const { create, files, stages } = setup(async (call, next) => {
+        if (call.method === "PUT" && ["wrong upload path", "lost upload"].includes(outcome)) {
+          const reply = await next();
+          if (outcome === "lost upload") throw new Error("test lost response");
+          return Response.json({ ...await reply.json(), path: home + "/wrong" });
+        }
+        if (call.url.pathname === execPath && JSON.parse(String(call.init.body)).argv[3]?.includes("mv -fT")) {
+          if (outcome === "symlink") return sse(exit(73));
+          if (outcome === "exit") return sse(exit(1));
+          return sse(frame("stdout", { data: "unexpected" }) + exit());
+        }
+        return next();
+      });
+      const machine = await create();
+      await expect(machine.files.write("link", Uint8Array.of(1))).rejects.toMatchObject({
+        code: ["symlink", "wrong upload path"].includes(outcome) ? "PATH_OUTSIDE" : "TRANSFER_FAILED",
+      });
+      expect(files.size).toBe(0);
+      expect(stages.size).toBe(0);
+    },
+  );
+
+  it.runIf(process.platform === "linux")("publishes with the guest command and refuses links and directories", async () => {
+    const root = await mkdtemp(join(tmpdir(), "runfn-instabox-files-"));
+    try {
+      const workspace = join(root, "workspace");
+      await mkdir(workspace);
+      await symlink("../missing", join(workspace, "link"));
+      await symlink("..", join(workspace, "parent"));
+      const { create } = setup(async (call, next) => {
+        if (call.url.pathname === execPath) {
+          const { argv, cwd } = JSON.parse(String(call.init.body));
+          expect(cwd).toBe(home);
+          const result = spawnSync(argv[0], argv.slice(1), { cwd: workspace, timeout: 2_000, encoding: "utf8" });
+          return sse(frame("stdout", { data: result.stdout }) + exit(result.status ?? 1));
+        }
+        if (call.method !== "PUT") return next();
+        const path = call.url.searchParams.get("path")!;
+        const [, stage, name] = path.slice(home.length).split("/");
+        expect((await stat(join(workspace, stage))).mode & 0o777).toBe(0o700);
+        await writeFile(join(workspace, stage, name), new Uint8Array(await new Response(call.init.body).arrayBuffer()));
+        return Response.json({ path }, { status: 201 });
+      });
+      const machine = await create();
+      await machine.files.write("new folder/guest's file", Uint8Array.of(5));
+      expect(await readFile(join(workspace, "new folder/guest's file"))).toEqual(Buffer.from([5]));
+      for (const linked of ["link", "parent/missing"]) {
+        await expect(machine.files.write(linked, Uint8Array.of(1))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+      }
+      await expect(machine.files.write("new folder", Uint8Array.of(1))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      expect((await readdir(workspace)).sort()).toEqual(["link", "new folder", "parent"]);
+      expect(await readdir(root)).toEqual(["workspace"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("rejects a registered credential split across download chunks", async () => {

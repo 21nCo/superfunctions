@@ -5,7 +5,7 @@ import {
   SandboxNotRunningError, SandboxUnreachableError, ServiceBusyError, TemplateError, TemplateNotFoundError,
   type CommandResult, type CommandStartOpts, type ConnectionOpts, type FilesystemReadOpts,
   type FilesystemWriteOpts, Sandbox, type SandboxApiOpts, type SandboxConnectOpts,
-  type SandboxListOpts, type SandboxOpts, type SandboxPauseOpts, type SnapshotListOpts,
+  type SandboxListOpts, type SandboxOpts, type SandboxPauseOpts, type SnapshotListOpts, type WriteInfo,
   type components,
 } from "e2b";
 import { RunFnError, type RunFnErrorCode } from "@runfn/core";
@@ -30,7 +30,7 @@ export interface SandboxHandle {
   };
   readonly files: {
     read(path: string, options: FilesystemReadOpts & { format: "stream" }): Promise<ReadableStream<Uint8Array>>;
-    write(path: string, source: ReadableStream<Uint8Array>, options?: FilesystemWriteOpts): Promise<unknown>;
+    write(path: string, source: ReadableStream<Uint8Array>, options?: FilesystemWriteOpts): Promise<WriteInfo>;
   };
 }
 

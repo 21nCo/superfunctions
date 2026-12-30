@@ -72,6 +72,19 @@ describe("snapshots", () => {
 });
 
 describe("pause and resume", () => {
+  it("reads a paused machine until the provider's paused expiry", async () => {
+    const { adapter, boxes } = setup();
+    const { id, expiresAt } = await adapter.create(request);
+    await adapter.pause!(id, expiresAt);
+    const box = boxes.get(id)!;
+    vi.setSystemTime(box.endAt + 1);
+    await expect(adapter.get(id)).resolves.toMatchObject({ id, state: "paused", expiresAt });
+    await expect(adapter.list()).resolves.toEqual([expect.objectContaining({ id, state: "paused" })]);
+    vi.setSystemTime(box.pausedExpiresAt! + 1);
+    await expect(adapter.get(id)).resolves.toBeNull();
+    await expect(adapter.list()).resolves.toEqual([]);
+  });
+
   it("keeps the machine paused past the minimum and resumes within the original deadline", async () => {
     const { adapter, boxes, calls, last } = setup();
     const run = runfn({ providers: [adapter] });

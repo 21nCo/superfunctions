@@ -84,7 +84,7 @@ export function setup(
 ) {
   const calls: Call[] = [];
   const files = new Map<string, ArrayBuffer>();
-  const directories = new Set([home]);
+  const stages = new Set<string>();
   const other = sandbox(otherMachineId, { team: "other" }, 90);
   other.state = "running";
   let box: ReturnType<typeof sandbox> | undefined;
@@ -149,25 +149,34 @@ export function setup(
     }
     if (route === base) return Response.json(box);
     if (route === base + "/exec") {
+      const { argv } = JSON.parse(String(init.body));
+      if (argv[0] === "/bin/sh" && argv[4] === "runfn") {
+        const [, , , script, , stage, name, destination] = argv;
+        const directory = home + "/" + stage;
+        const staged = directory + "/" + name;
+        if (script.includes("runfn ready")) {
+          stages.add(directory);
+          return sse(frame("stdout", { data: "runfn ready\n" }) + exit());
+        }
+        if (script.includes("mv -fT")) {
+          const content = files.get(staged);
+          if (!content) return sse(exit(1));
+          files.set(home + "/" + destination, content);
+          files.delete(staged);
+          return sse(frame("stdout", { data: "runfn published\n" }) + exit());
+        }
+        files.delete(staged);
+        stages.delete(directory);
+        return sse(exit());
+      }
       return sse(frame("stdout", { data: "runfn suite" }) + exit());
     }
     const path = url.searchParams.get("path") ?? "";
-    if (route === base + "/files" && method === "GET" && directories.has(path)) {
-      const modTime = new Date().toISOString();
-      const entries = [...files.keys()].filter((file) => file.slice(0, file.lastIndexOf("/")) === path)
-        .map((file) => ({ name: file.slice(path.length + 1), type: "file", size: files.get(file)!.byteLength,
-          mode: "-rw-r--r--", modTime }));
-      return Response.json({ path, type: "dir", size: 0, mode: "drwxr-xr-x", modTime, entries });
-    }
     if (route === base + "/files" && method === "PUT") {
+      if (!stages.has(path.slice(0, path.lastIndexOf("/")))) return failure(404, "not_found");
       const body = await new Response(init.body).arrayBuffer();
       const created = !files.has(path);
       files.set(path, body);
-      let parent = path.slice(0, path.lastIndexOf("/"));
-      while (parent.startsWith(home + "/")) {
-        directories.add(parent);
-        parent = parent.slice(0, parent.lastIndexOf("/"));
-      }
       return Response.json({ path, size: body.byteLength, mode: "0644", created,
         sha256: createHash("sha256").update(new Uint8Array(body)).digest("hex") }, { status: created ? 201 : 200 });
     }
@@ -189,5 +198,5 @@ export function setup(
   const adapter = instabox({ apiKey, apiOrigin, fetch, ...options });
   const client = runfn({ providers: [adapter] });
   const create = () => client.machines.create({ provider: adapter.name, maxLifeMs: lifeMs });
-  return { adapter, client, create, calls, fetch };
+  return { adapter, client, create, calls, fetch, stages, files };
 }

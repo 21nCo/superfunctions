@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RunFnError, type AdapterMachine, type MachineMetadata, type RunFnAdapter } from "@runfn/core";
 import { execute, MAX_EXEC_MS } from "./exec.js";
 import { transfers } from "./files.js";
-import { absent, connect, readJson, record, unknownResult, type InstaboxOptions } from "./http.js";
+import { absent, connect, discard, readJson, record, unknownResult, type InstaboxOptions } from "./http.js";
 
 export type { InstaboxOptions } from "./http.js";
 
@@ -180,7 +180,7 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
     }
   }
 
-  async function moveDeadline(id: string, deleteAfterSeconds: number): Promise<Record<string, unknown>> {
+  async function moveDeadline(id: string, deleteAfterSeconds: number): Promise<boolean> {
     try {
       const response = await api.request(machineRoute(id), {
         method: "PATCH",
@@ -188,14 +188,11 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
         headers: { "Content-Type": "application/json", "X-Confirm-Delete": id, "Idempotency-Key": randomUUID() },
         body: JSON.stringify({ deleteAfterSeconds }),
       }, { uncertain: true });
-      const machine = record(await readJson(response, "RESULT_UNKNOWN"));
-      if (machine.id !== id) throw unknownResult();
-      return machine;
+      discard(response);
+      return true;
     } catch (error) {
       if (!(error instanceof RunFnError) || error.code !== "RESULT_UNKNOWN") throw error;
-      const machine = await getRaw(id, AbortSignal.timeout(RENEW_REQUEST_MS));
-      if (!machine) throw new RunFnError("NOT_FOUND");
-      return machine;
+      return false;
     }
   }
 
@@ -215,12 +212,21 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
     const seconds = wanted + MIN_DELETE_SECONDS > most ? most : wanted;
     if (seconds < MIN_DELETE_SECONDS || now + seconds * 1_000 <= leaseExpiresAt) return leaseExpiresAt;
 
-    const updated = await moveDeadline(id, seconds);
-    if (updated.deleteAt == null || overdue(updated, expiresAt)) {
+    const acknowledged = await moveDeadline(id, seconds);
+    // Another instance may have changed the timer since this PATCH.
+    const confirmed = await getRaw(id, AbortSignal.timeout(RENEW_REQUEST_MS)).then(updated => {
+      if (!updated || updated.state === "deleted" || updated.state === "deleting") return null;
+      return updated.deleteAt == null ? Infinity : timestamp(updated.deleteAt);
+    }).catch(async () => {
+      await stopOrUnknown(id);
+      throw new RunFnError("MACHINE_LOST");
+    });
+    if (confirmed === null) throw new RunFnError("NOT_FOUND");
+    if (confirmed > expiresAt || (!acknowledged && confirmed <= leaseExpiresAt)) {
       await stopOrUnknown(id);
       throw new RunFnError("MACHINE_LOST");
     }
-    return Math.min(timestamp(updated.deleteAt), expiresAt);
+    return confirmed;
   }
 
   const adapter: RunFnAdapter = {

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runfn } from "@runfn/core";
@@ -404,6 +404,66 @@ describe("files", () => {
     if (outcome === "success") await write;
     else await expect(write).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
     expect(source.locked).toBe(false);
+  });
+
+  it.each(["bad path", "missing acknowledgement"])("cleans up an upload with %s", async outcome => {
+    const { adapter, id, files, state } = await start();
+    if (outcome === "bad path") {
+      state.intercept = async (call, next) => {
+        const result = await next();
+        return call.method === "write" ? { path: "/elsewhere" } : result;
+      };
+    } else {
+      const run = state.run;
+      state.run = (line, options) => line.includes("mv -fT")
+        ? Promise.resolve({ exitCode: 0 }) : run(line, options);
+    }
+    await expect(adapter.upload!(id, "file", bytes("test"))).rejects.toMatchObject({
+      code: outcome === "bad path" ? "PATH_OUTSIDE" : "TRANSFER_FAILED",
+    });
+    expect(files.size).toBe(0);
+  });
+
+  it.runIf(process.platform === "linux")("publishes and stages reads from regular files and refuses linked paths", async () => {
+    const { adapter, count, id, state } = await start();
+    const root = await mkdtemp(join(tmpdir(), "runfn-guest-files-"));
+    try {
+      await mkdir(join(root, "workspace"));
+      await writeFile(join(root, "outside"), "outside");
+      const workspace = join(root, "workspace");
+      await symlink("../outside", join(workspace, "link"));
+      await symlink("..", join(workspace, "parent"));
+      state.run = async (command, { onStdout }) => {
+        const result = spawnSync("/bin/sh", ["-c", command], { cwd: workspace, timeout: 2_000, encoding: "utf8" });
+        await onStdout?.(result.stdout);
+        return { exitCode: result.status ?? 1 };
+      };
+      state.intercept = async (call, next) => {
+        const path = String(call.args[0]);
+        if (call.method === "write") {
+          const [stage] = path.slice(workspace.length + 1).split("/");
+          expect(await readdir(join(workspace, stage))).toEqual([]);
+          // The SDK sends the stream to this staged path. Supply fixture bytes.
+          await writeFile(path, "sample");
+          return { path };
+        }
+        if (call.method === "read") return bytes(await readFile(path, "utf8"));
+        return next();
+      };
+      const path = "new folder/guest's file";
+      await adapter.upload!(id, path, bytes("sample"));
+      await expect(readFile(join(workspace, path), "utf8")).resolves.toBe("sample");
+      await expect(new Response(await adapter.download!(id, path)).text()).resolves.toBe("sample");
+      for (const linked of ["link", "parent/outside"]) {
+        await expect(adapter.upload!(id, linked, bytes("sample"))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+        await expect(adapter.download!(id, linked)).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+      }
+      expect(count("read")).toBe(1);
+      expect((await readdir(workspace)).sort()).toEqual(["link", "new folder", "parent"]);
+      await expect(readFile(join(root, "outside"), "utf8")).resolves.toBe("outside");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("reports an unsupported archive template before creating a stage", async () => {

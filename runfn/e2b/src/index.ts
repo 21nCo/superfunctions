@@ -7,7 +7,8 @@ import {
 } from "@runfn/core";
 import { runCommand } from "./execution.js";
 import { createSdkSandbox, mapError, wasRefused, type E2BSandbox, type SandboxDetail, type SandboxHandle } from "./sdk.js";
-import { archiveTransfer, guardedStream, uploadTransfer } from "./transfer.js";
+import { singleFile } from "./single-file.js";
+import { archiveTransfer } from "./transfer.js";
 
 export interface E2BOptions {
   readonly apiKey: string;
@@ -502,12 +503,11 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       return runCommand(sandbox, apiKey, options);
     }),
 
-    upload: (id, path, source) => transfer(id, path, undefined, async (sandbox, target, signal) => {
-      await uploadTransfer(sandbox, target, source, keyBytes, signal);
-    }),
+    upload: (id, path, source) => transfer(id, path, undefined, (sandbox, target, signal) =>
+      singleFile(sandbox, keyBytes, signal).upload(target, source)),
 
-    download: (id, path) => transfer(id, path, undefined, async (sandbox, origin, signal) =>
-      guardedStream(await sandbox.files.read(origin, { format: "stream", signal }), keyBytes, undefined, signal)),
+    download: (id, path) => transfer(id, path, undefined, (sandbox, origin, signal) =>
+      singleFile(sandbox, keyBytes, signal).download(origin)),
 
     archiveUpload: (id, path, source, options) => transfer(id, path, options?.signal, (sandbox, target, signal) =>
       archiveTransfer(sandbox, keyBytes, signal).upload(target, source)),

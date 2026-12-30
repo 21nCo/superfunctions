@@ -19,7 +19,7 @@ export async function uploadTransfer(
 ) {
   const checked = guardedStream(source, credential, undefined, signal);
   try {
-    await sandbox.files.write(path, checked, { signal });
+    return await sandbox.files.write(path, checked, { signal });
   } finally {
     if (!checked.locked) await checked.cancel().catch(() => {});
   }

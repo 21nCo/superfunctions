@@ -29,7 +29,7 @@ The template sets the CPU, memory and disk of a sandbox. RunFn has no size optio
 
 Every sandbox starts with the lease as its E2B timeout, the action "kill" and auto-resume off. E2B takes a duration, not a time, so the adapter rounds down and keeps a small reserve for the request itself. A sandbox can therefore end a few seconds before `maxLifeMs`.
 
-RunFn stops an E2B sandbox when a renewal remains unverified so the sandbox cannot run longer than requested.
+RunFn reads the lease end back from E2B after renewal and stops the sandbox if it cannot confirm a timer within the life limit. Two programs that renew the same machine overwrite each other's lease, and the last one counts.
 
 A create whose answer is lost is looked up by its metadata. If E2B lists no matching sandbox, the result remains unknown. Retry with the same operation ID on the same adapter instance to check again without allocating. To clean up a late allocation, call `adapter.stopByOperation(error.operationId)` when the create error includes an operation ID. An empty lookup there also reports `RESULT_UNKNOWN` so you can check again later. A refusal such as a rate limit or a spending limit reports `PROVIDER_BUSY`, with E2B's code or status in `providerCode` and its retry delay when available.
 
@@ -38,6 +38,8 @@ A create whose answer is lost is looked up by its metadata. If E2B lists no matc
 Commands run in a login Bash shell. Relative paths belong to the home directory of the template's user. When the output stream breaks, the result is `RESULT_UNKNOWN`: E2B can reconnect to a process but does not say which output was missed. The adapter then asks E2B to kill the process and never runs the command again. E2B's kill covers the process it started. Children that detach can run until the machine ends.
 
 Output is text. E2B replaces bytes that are not valid UTF-8.
+
+Single-file transfers need `/bin/sh` and GNU `stat`, `mv` and `cp`. Uploads stage a file privately and move it into place on the same filesystem. Downloads stage a copy of the regular file inside the workspace before streaming it, so they need free guest disk space. Both refuse symlinks along the requested path. Processes running as the sandbox user can still change the workspace and staging files during a transfer.
 
 `copyIn` and `copyOut` need `/bin/sh`, GNU `realpath`, `mv` and `tar` in the template. `copyOut` also needs GNU `find` and an `awk` that handles NUL-separated records. The target of `copyIn` must not exist.
 

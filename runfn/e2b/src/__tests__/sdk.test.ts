@@ -2,11 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createSdkSandbox, type SandboxHandle } from "../sdk.js";
 import { apiKey } from "./fixture.js";
 
-const { register, post } = vi.hoisted(() => ({ register: vi.fn(), post: vi.fn() }));
+const { register, post, get } = vi.hoisted(() => ({ register: vi.fn(), post: vi.fn(), get: vi.fn() }));
 vi.mock("e2b", async (load) => ({
   ...await load<typeof import("e2b")>(),
   ApiClient: class {
-    api = { use: register, POST: post };
+    api = { use: register, POST: post, GET: get };
   },
 }));
 
@@ -15,7 +15,8 @@ const data = { sandboxID: "test-sandbox", domain: "e2b.example.test", envdVersio
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
 });
 
 it("requires the authenticated control transport to refuse redirects", async () => {
@@ -38,4 +39,46 @@ it("retains the allocated ID and refuses a late guest endpoint override", async 
   expect(later.sandboxId).toBe("test-sandbox");
   expect(later).not.toHaveProperty("commands");
   expect(later.guest).toBeUndefined();
+});
+
+it("refuses a guest command redirect with only the guest credential attached", async () => {
+  const sdk = createSdkSandbox(connection);
+  const envdAccessToken = ["test", "guest", "key"].join("-");
+  post.mockResolvedValue({ data: { ...data, envdAccessToken } });
+  const { guest } = await sdk.create("base", { timeoutMs: 60_000 });
+  expect(guest).toBeDefined();
+  const redirect = Response.redirect("https://redirect.example.test", 307);
+  const fetch = vi.fn(async (request: Request) => {
+    if (request.redirect === "error") throw new TypeError("test redirect refused");
+    return redirect;
+  });
+  vi.stubGlobal("fetch", fetch);
+  await expect(guest!.commands.run("true", { retainOutput: false })).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const sent = fetch.mock.calls[0][0];
+  expect(new URL(sent.url).hostname).toBe("49983-test-sandbox.e2b.example.test");
+  expect(sent.redirect).toBe("error");
+  expect(sent.headers.get("X-Access-Token")).toBe(envdAccessToken);
+  expect([...sent.headers.values()]).not.toContain(apiKey);
+});
+
+it("requires the guest file transport to refuse redirects at the sandbox origin", async () => {
+  const sdk = createSdkSandbox(connection);
+  post.mockResolvedValue({ data });
+  await sdk.create("base", { timeoutMs: 60_000 });
+  const middleware = register.mock.calls[1][0];
+  const allowed = new Request("https://49983-test-sandbox.e2b.example.test/files");
+  expect(await middleware.onRequest({ request: allowed })).toMatchObject({ redirect: "error" });
+  const other = new Request("https://redirect.example.test/files");
+  expect(() => middleware.onRequest({ request: other })).toThrow();
+});
+
+it("reads both the running timer and the paused expiry from the provider's reply", async () => {
+  const sdk = createSdkSandbox(connection);
+  const endAt = "2030-01-01T00:01:00.000Z";
+  const expiresAt = "2030-01-01T01:00:00.000Z";
+  get.mockResolvedValue({ response: { status: 200 }, data: { ...data, state: "paused", endAt, expiresAt } });
+  await expect(sdk.getInfo(data.sandboxID)).resolves.toMatchObject({
+    state: "paused", endAt: Date.parse(endAt), pausedExpiresAt: Date.parse(expiresAt), guest: undefined,
+  });
 });
