@@ -22,7 +22,7 @@ MdFn is a Markdown-native authoring engine and editor suite where Markdown remai
 npm install @mdfn/facade
 ```
 
-`@mdfn/facade` bundles the headless controller, Markdown parser, safe renderer, and default extensions. For browser UI, add a framework package (`@mdfn/react`, `@mdfn/svelte`, `@mdfn/solid`, or `@mdfn/dom`) and its matching `@mdfn/components-*` package; add `@mdfn/server` or `@mdfn/collab` for persistence and collaboration.
+`@mdfn/facade` bundles the headless controller, Markdown parser, safe renderer, and default extensions. For browser UI, add `@mdfn/dom` for vanilla DOM, or `@mdfn/react`, `@mdfn/svelte`, or `@mdfn/solid`. React, Svelte, and Solid also have optional styled shells in the matching `@mdfn/components-*` package. Add `@mdfn/server` or `@mdfn/collab` for persistence and collaboration.
 
 ## Smallest example
 

@@ -22,7 +22,7 @@ BillFn is a self-hosted billing and entitlement layer. Payment providers remain 
 npm install billfn @superfunctions/db@^0.4.0
 ```
 
-`billfn` re-exports `@billfn/core`, and `@superfunctions/db@^0.4.0` matches its current peer range (use `@superfunctions/db@^0.3.1` if you also install `@superfunctions/queue`). Add `@billfn/provider-dodo` or `@billfn/provider-apple` for payment providers, and `@billfn/client` or `@billfn/svelte` for clients. See [Package map](/docs/packages) for shared package releases.
+`billfn` re-exports `@billfn/core`, and `@superfunctions/db@^0.4.0` matches its current peer range (for queue-backed reconciliation, install `@superfunctions/db@^0.3.1` with `@superfunctions/queue@^0.2.0`). Add `@billfn/provider-dodo` or `@billfn/provider-apple` for payment providers, and `@billfn/client` or `@billfn/svelte` for clients. See [Package map](/docs/packages) for shared package releases.
 
 ## Smallest example
 
