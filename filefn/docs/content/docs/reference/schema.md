@@ -18,7 +18,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `fileName` | string | |
 | `mimeType` | string | |
 | `size` | number | Declared total size. |
-| `uploadMode` | string | `"multipart-signed-url" | "multipart-proxy"` |
+| `uploadMode` | string | `"multipart-signed-url"` or `"proxy"` |
 | `chunkSizeBytes` | number | |
 | `totalParts` | number | |
 | `storageKey` | string | Computed from policy. |
@@ -118,6 +118,7 @@ Include `uploadtarget` in the regenerated definitions. FileFn uses the saved tar
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
 - **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
+- **Uploads begun by server 0.3.0 through 0.4.0:** Finish or cancel these uploads before updating. If a later server already recorded a shared copy for one of these uploads and 0.10.0 finishes it, the upload's own unused object can remain in storage. The published file keeps its bytes. An equal copy by itself no longer causes reuse in 0.10.0.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
 - **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The sweep skips unreadable rows and logs why it kept them. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
 - **Stop older servers first:** do not run 0.10.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.10.0 server take uploads. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
@@ -133,6 +134,8 @@ After the migration is applied, record schema version 3 for the namespace if the
 Do not point an existing policy at another store or bucket. To store new uploads elsewhere, add a policy with a new name and use it for those uploads. Keep the old policy and its storage and artifact targets configured while it has files, artifacts, or uploads still in progress or awaiting cleanup.
 
 Older file versions without a recorded target, staged proxy upload parts, and older artifacts without a recorded target follow the policy's current targets. FileFn has no tool to move a policy's existing files, artifacts, or unfinished uploads to another store.
+
+If you are preparing to retire a bucket, finish or abort multipart uploads begun by an earlier server and sweep their sessions while the original bucket is still reachable through their policy. Confirm with the storage provider that the multipart uploads are closed. Verify the actual store for older versions and fill in their `storageTarget` before changing where their policy resolves. The recorded target must keep pointing to the store that holds the bytes. A null target still means no proxy-download `ETag` and a `412` for an `If-Match` that lists tags.
 
 ### Upgrade to schema version 2
 
