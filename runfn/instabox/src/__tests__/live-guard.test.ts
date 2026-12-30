@@ -4,6 +4,22 @@ import { guardLiveInstabox, MAX_LIFE_MS } from "./live-guard.js";
 
 const run = "test-run";
 
+it("stops a known run machine omitted from the list", async () => {
+  const { adapter, calls } = setup();
+  const live = guardLiveInstabox({ ...adapter, list: async () => [] }, run);
+  await live.adapter.create(request);
+  await live.cleanup();
+  expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+});
+
+it("does not delete a foreign machine mislabelled in the list", async () => {
+  const { adapter, calls } = setup();
+  const [foreign] = await adapter.list({ team: "other" });
+  const list = async () => [{ ...foreign, metadata: { runfnLive: run } }];
+  await expect(guardLiveInstabox({ ...adapter, list }, run).cleanup()).rejects.toThrow("cleanup could not be confirmed");
+  expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(0);
+});
+
 it("admits one overlapping start with Vault off and verifies only its labelled machine is gone", async () => {
   const { adapter, calls } = setup();
   const live = guardLiveInstabox(adapter, run);

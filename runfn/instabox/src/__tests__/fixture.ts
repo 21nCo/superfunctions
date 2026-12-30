@@ -133,6 +133,7 @@ export function setup(
         ? Response.json({ machines: matching(box ? [box] : []), nextCursor: null })
         : Response.json({ machines: matching([other]), nextCursor: "test-next-page" });
     }
+    if (route === "/v1/machines/" + otherMachineId && method === "GET") return Response.json(other);
     const base = "/v1/machines/" + machineId;
     if (route === base && method === "DELETE") {
       if (!box) return failure(404, "not_found");

@@ -3,7 +3,7 @@ import type { Buffer } from "node:buffer";
 import { CommandExitError } from "e2b";
 import { guardTransferStream, quoteArgs, RunFnError, type CopyOptions } from "@runfn/core";
 import { archiveLimits, archiveWireLimit } from "@runfn/core/archive";
-import { mapError, type SandboxHandle } from "./sdk.js";
+import { mapError, wasRefused, type SandboxHandle } from "./sdk.js";
 
 export function guardedStream(
   source: ReadableStream<Uint8Array>,
@@ -32,7 +32,25 @@ const prepareDownload = `
     exit 78
   fi
   umask 077
-  mkdir -- "$1"
+  mkdir -m 0700 -- "$1"
+`;
+
+const publishFolder = `
+  root=$(pwd -P)
+  parent=$(realpath -m -- "$(dirname -- "$2")")
+  case "$parent/" in "$root/"*) ;; *) exit 1 ;; esac
+  mkdir -p -- "$parent"
+  mkdir -- "$1/unpacked"
+  tar --no-same-owner -xf "$1/content.tar" -C "$1/unpacked"
+  exec 8<"$1"
+  exec 9<"$parent"
+  stage_mount=$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/8)
+  target_mount=$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/9)
+  [ -n "$stage_mount" ] && [ "$stage_mount" = "$target_mount" ] || exit 1
+  unpacked=/proc/self/fd/8/unpacked
+  target=/proc/self/fd/9/$(basename -- "$2")
+  mv -T --no-clobber -- "$unpacked" "$target"
+  [ ! -d "$unpacked" ]
 `;
 
 export function archiveTransfer(sandbox: SandboxHandle, credential: Buffer, signal: AbortSignal) {
@@ -44,6 +62,9 @@ export function archiveTransfer(sandbox: SandboxHandle, credential: Buffer, sign
     }).catch(error => {
       if (script === prepareDownload && error instanceof CommandExitError && error.exitCode === 78) {
         throw new RunFnError("UNSUPPORTED");
+      }
+      if (script === publishFolder && !(error instanceof CommandExitError) && !wasRefused(error)) {
+        throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
       }
       throw error;
     });
@@ -58,22 +79,11 @@ export function archiveTransfer(sandbox: SandboxHandle, credential: Buffer, sign
   return {
     async upload(path: string, source: ReadableStream<Uint8Array>) {
       // Core supplies an archive of regular files and directories. Extract
-      // into a private sibling on the same filesystem and publish only once.
-      await command('umask 077; mkdir -- "$1"', stage);
+      // into a private stage and publish only on the same mount.
+      await command('mkdir -m 0700 -- "$1"', stage);
       try {
         await uploadTransfer(sandbox, archive, source, credential, signal);
-        await command(`
-          root=$(pwd -P)
-          parent=$(realpath -m -- "$(dirname -- "$2")")
-          case "$parent/" in "$root/"*) ;; *) exit 1 ;; esac
-          mkdir -p -- "$parent"
-          target=$parent/$(basename -- "$2")
-          if [ -e "$target" ] || [ -L "$target" ]; then exit 1; fi
-          mkdir -- "$1/unpacked"
-          tar --no-same-owner -xf "$1/content.tar" -C "$1/unpacked"
-          mv -T --no-clobber -- "$1/unpacked" "$target"
-          [ ! -d "$1/unpacked" ]
-        `, stage, path);
+        await command(publishFolder, stage, path);
       } finally {
         await cleanup();
       }

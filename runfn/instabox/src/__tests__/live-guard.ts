@@ -6,6 +6,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, template?: st
   const label = { runfnLive: run };
   const attempts = new Set<string>();
   let activeKey: string | undefined;
+  let activeId: string | undefined;
   let uncertain: string | undefined;
   let queue = Promise.resolve();
   let closing = false;
@@ -22,12 +23,14 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, template?: st
   }
 
   async function stop(id: string) {
-    if ((await owned()).some(machine => machine.id === id)) {
+    const current = await real.get(id);
+    if (current?.id === id && current.metadata?.runfnLive === run) {
       await real.stop(id);
       if (await real.get(id)) throw new RunFnError("STOP_FAILED");
+      activeId = undefined;
       activeKey = undefined;
       uncertain = undefined;
-    }
+    } else if (activeId === id) throw new RunFnError("STOP_FAILED");
   }
 
   const adapter: RunFnAdapter = {
@@ -49,6 +52,8 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, template?: st
         const machine = await real.create({
           ...input, ...(template && { template }), metadata: { ...input.metadata, ...label },
         }, signal);
+        if (machine.metadata?.runfnLive !== run) throw new RunFnError("RESULT_UNKNOWN");
+        activeId = machine.id;
         uncertain = undefined;
         return machine;
       } catch (error) {
@@ -68,7 +73,9 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, template?: st
       closing = true;
       await queue;
       const failures: unknown[] = [];
-      for (const { id } of await owned()) await stop(id).catch((error: unknown) => failures.push(error));
+      const ids = new Set((await owned()).map(({ id }) => id));
+      if (activeId !== undefined) ids.add(activeId);
+      for (const id of ids) await stop(id).catch(() => failures.push(new RunFnError("STOP_FAILED")));
       if ((await owned()).length) failures.push(new RunFnError("STOP_FAILED"));
       if (uncertain !== undefined) failures.push(new RunFnError("RESULT_UNKNOWN"));
       if (failures.length) throw new AggregateError(failures, "Instabox live test cleanup could not be confirmed.");

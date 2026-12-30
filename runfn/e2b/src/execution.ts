@@ -33,10 +33,12 @@ const STREAM_GRACE = 5_000;
 
 export async function runCommand(sandbox: SandboxHandle, apiKey: string, options: AdapterExecOptions) {
   const { command, env, cwd, signal, onStart } = options;
-  const line = typeof command === "string" ? command : `exec -- ${quoteArgs(command)}`;
-  if ([line, cwd ?? "", ...Object.entries(env ?? {}).flat()].some(value => value.includes(apiKey))) {
+  const args = typeof command === "string" ? [command] : command;
+  if ([...args, cwd ?? "", ...Object.entries(env ?? {}).flat()].some(value => value.includes(apiKey))) {
     throw new RunFnError("INVALID_INPUT");
   }
+  const line = typeof command === "string" ? command : `exec -- ${quoteArgs(command)}`;
+  if (line.includes(apiKey)) throw new RunFnError("INVALID_INPUT");
   if (signal.aborted) throw new RunFnError("ABORTED");
 
   const stdout = streamOutput(apiKey, options.onStdout);

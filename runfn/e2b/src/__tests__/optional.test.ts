@@ -56,6 +56,17 @@ describe("snapshots", () => {
     expect(count("create")).toBe(1);
   });
 
+  it("recovers a restored sandbox after its snapshot has been deleted", async () => {
+    const { adapter, connect, count } = setup();
+    const { id } = await adapter.create(request);
+    const snapshot = await adapter.createSnapshot!(id, { name: "test-image" });
+    const input = { ...request, idempotencyKey: "test-restore", snapshot: snapshot.id };
+    const restored = await adapter.create(input);
+    await adapter.deleteSnapshot!(snapshot.id);
+    await expect(connect().create(input)).resolves.toEqual(restored);
+    expect(count("create")).toBe(2);
+  });
+
   it("reports a lost answer as unknown and refuses a name E2B would change", async () => {
     const { adapter, count, state } = setup();
     const { id } = await adapter.create(request);
@@ -72,6 +83,16 @@ describe("snapshots", () => {
 });
 
 describe("pause and resume", () => {
+  it("returns a confirmed pause when its optional retention extension is refused", async () => {
+    const { adapter, boxes, count, state } = setup();
+    const { id, expiresAt } = await adapter.create(request);
+    state.intercept = ({ method }, next) => {
+      if (method === "setPausedRetention" && count(method) === 2) throw new E2BResponseError(429);
+      return next();
+    };
+    await expect(adapter.pause!(id, expiresAt)).resolves.toMatchObject({ id, state: "paused", expiresAt });
+    expect(boxes.get(id)?.pausedExpiresAt).toBe(Date.now() + HOUR);
+  });
   it("reads a paused machine until the provider's paused expiry", async () => {
     const { adapter, boxes, state } = setup();
     const { id, expiresAt } = await adapter.create(request);

@@ -45,7 +45,7 @@ Single-file transfers need `/bin/sh` and GNU `stat`, `mv` and `cp`. Uploads also
 
 The upload target's parent folder must be readable.
 
-`copyIn` and `copyOut` need `/bin/sh`, GNU `realpath`, `mv` and `tar` in the template. `copyOut` also needs GNU `find` and an `awk` that handles NUL-separated records. The target of `copyIn` must not exist.
+`copyIn` and `copyOut` need `/bin/sh`, GNU `realpath`, `mv` and `tar` in the template. `copyIn` uses `awk` and Linux `/proc/self/fdinfo` to publish on the same mount. Its target must not exist. `copyOut` also needs GNU `find` and an `awk` that handles NUL-separated records.
 
 ## Snapshots
 

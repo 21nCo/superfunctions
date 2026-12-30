@@ -160,6 +160,22 @@ describe("Instabox lifecycle", () => {
     await client.machines.stop(machine);
   });
 
+  it("recovers an acknowledged create with equivalent labels in a different order", async () => {
+    let lost = false;
+    const { adapter, calls } = setup((call, next) => {
+      if (call.url.pathname.startsWith("/v1/operations/") && !lost) {
+        lost = true;
+        throw new TypeError("test connection lost");
+      }
+      return next();
+    });
+    await expect(adapter.create({ ...request, metadata: { second: "two", first: "one" } }))
+      .rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    await expect(adapter.create({ ...request, metadata: { first: "one", second: "two" } }))
+      .resolves.toMatchObject({ id: machineId });
+    expect(calls.filter(({ method }) => method === "POST")).toHaveLength(1);
+  });
+
   it("passes the create signal and cleans up a machine observed after abort", async () => {
     const controller = new AbortController();
     const { client, calls } = setup(async (call, next) => {
@@ -503,7 +519,7 @@ describe("Instabox streaming exec", () => {
     const stdout = vi.fn();
     const stderr = vi.fn(() => stream.enqueue(flush.encode(exit(3))));
     const result = machine.exec(argv, { cwd: "nested dir", env: { EXAMPLE: "a'$\n" }, timeoutMs: 600_000,
-      onStart, onStdout: stdout, onStderr: stderr });
+      signal: AbortSignal.timeout(2_000), onStart, onStdout: stdout, onStderr: stderr });
     await vi.waitFor(() => expect(stream).toBeDefined());
     const bytes = flush.encode(": ping\r\n\r\n" + frame("stdout", { data: "café" }) + frame("stderr", { data: "warning" }));
     for (const byte of bytes) stream.enqueue(Uint8Array.of(byte));
@@ -539,6 +555,31 @@ describe("Instabox streaming exec", () => {
       ? sse(frame("exit", { stdout: "", stderr: "", truncated: false, timedOut: true, exitCode: 124 })) : next());
     const machine = await create();
     await expect(machine.exec(["printf"], { timeoutMs: 5_000 })).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+  });
+
+  it("keeps the machine when a terminal timeout arrives during cancellation grace", async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const { create, calls } = setup((call, next) => call.url.pathname === execPath
+      ? sse(new ReadableStream({ start(controller) { stream = controller; } })) : next());
+    const machine = await create();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const result = machine.exec(["sleep", "10"], { timeoutMs: 1_000 });
+    const assertion = expect(result).resolves.toMatchObject({ reason: "timeout", exitCode: null });
+    await vi.advanceTimersByTimeAsync(1_001);
+    if (calls.filter(({ method }) => method === "DELETE").length === 0) {
+      stream.enqueue(flush.encode(frame("exit", { timedOut: true, exitCode: 124 })));
+    }
+    await assertion;
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(0);
+  });
+
+  it.each(["split Unicode", "event without data"])("preserves output with %s", async shape => {
+    const frames = shape === "split Unicode"
+      ? frame("stdout", { data: "\ud83d" }) + frame("stdout", { data: "\ude00" })
+      : "event: exit\n\n" + frame("stdout", { data: "😀" });
+    const { create } = setup((call, next) => call.url.pathname === execPath ? sse(frames + exit()) : next());
+    const machine = await create();
+    await expect(machine.exec(["printf"], { timeoutMs: 5_000 })).resolves.toMatchObject({ stdout: "😀" });
   });
 
   it.each(["eof", "stream error", "SSE error"])("reports RESULT_UNKNOWN on %s after output, without replay", async (end) => {
@@ -645,6 +686,7 @@ describe("Instabox files", () => {
     expect(commands[1].slice(5)).toEqual([stage, name, path]);
     expect(commands[1][3]).not.toContain(path);
     expect(commands[2].slice(5)).toEqual([stage, name]);
+    expect(commands[2][3]).toContain('rm -f -- "/proc/self/fd/8/$2"');
     const before = calls.length;
     await expect(machine.files.read("../outside")).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
     expect(calls).toHaveLength(before);

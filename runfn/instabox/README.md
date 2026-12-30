@@ -6,6 +6,8 @@ RunFn adapter for Instabox on Node.js 20.19 or later.
 import { runfn } from "@runfn/core";
 import { instabox } from "@runfn/instabox";
 
+const apiKey = process.env.INSTABOX_API_KEY;
+if (!apiKey) throw new Error("Set INSTABOX_API_KEY.");
 const run = runfn({ providers: [instabox({ apiKey })] });
 await run.machines.use(
   { provider: "instabox", maxLifeMs: 120_000, leaseMs: 120_000 },
@@ -27,7 +29,7 @@ Instabox suspends a machine after 30 idle minutes and wakes it for the next comm
 
 A create refused for capacity, quota, rate or spending gives `PROVIDER_BUSY`. `providerCode` names the reason, such as `spend_limit_reached`, and `retryAfterMs` is set only when Instabox names a wait. The adapter does not repeat a refused create.
 
-Commands use the sandbox's default working directory unless the caller sets `cwd`. Relative working directories and file paths resolve under `/data/home`. File downloads check the resolved path before returning bytes. Uploads use `/bin/sh`, GNU `stat` and `mv`, `awk` and Linux `/proc/self/fdinfo` to publish a privately staged file on the same mount. The publish command refuses symlinks along the destination path. Processes running as the sandbox user can still change the workspace and staging files during a transfer.
+Commands use the sandbox's default working directory unless the caller sets `cwd`. Relative working directories and file paths resolve under `/data/home`. File downloads check the resolved path before returning bytes. Uploads use `/bin/sh`, GNU `stat`, `mv` and `readlink`, `awk` and Linux `/proc/self/fdinfo` to publish a privately staged file on the same mount. The publish command refuses symlinks along the destination path. Processes running as the sandbox user can still change the workspace and staging files during a transfer.
 
 The upload target's parent folder must be readable.
 

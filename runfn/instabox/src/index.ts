@@ -261,7 +261,7 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
       const body = JSON.stringify({
         ...(template !== undefined && { templateId: template }),
         ...spec,
-        metadata: stored,
+        metadata: Object.fromEntries(Object.keys(stored).sort().map(key => [key, stored[key]])),
         deleteAfterSeconds,
         vault: false,
       });

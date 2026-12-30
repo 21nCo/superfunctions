@@ -51,7 +51,10 @@ const publish = `
 `;
 const cleanup = `
   ${checkStage} || exit 1
-  rm -f -- "$1/$2"
+  exec 8<"$1"
+  [ "$(readlink -- /proc/self/fd/8)" = "$(pwd -P)/$1" ] &&
+    [ -O /proc/self/fd/8/. ] && [ "$(stat -c %a -- /proc/self/fd/8/.)" = 700 ] || exit 1
+  rm -f -- "/proc/self/fd/8/$2"
   rmdir -- "$1"
 `;
 
