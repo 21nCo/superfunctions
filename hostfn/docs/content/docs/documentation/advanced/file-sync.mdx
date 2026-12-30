@@ -10,10 +10,17 @@ HostFn uses `rsync` to transfer your project files to the remote server. Rsync i
 During the file sync step of deployment (step 3), HostFn runs rsync to sync your local project directory to the remote server:
 
 ```bash
-rsync -avz --delete -e "ssh -o StrictHostKeyChecking=no -o BatchMode=yes" \
+rsync -avz --delete \
+  -e "ssh -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known_hosts -o BatchMode=yes ..." \
   /path/to/your/project/ \
   ubuntu@your-server.com:/var/www/my-api-production
 ```
+
+The `known_hosts` file here is a temporary one with a single entry: the key the server proved to hold when HostFn connected to it. `ssh` therefore only sends files to that same server. HostFn deletes the file after the sync. See [Server Identity](/docs/documentation/advanced/ssh#server-identity).
+
+`ssh` also reads your own `~/.ssh/config`. Settings there cannot replace the identity check: HostFn sets `StrictHostKeyChecking`, the `known_hosts` files, `KnownHostsCommand`, `HostKeyAlias`, `VerifyHostKeyDNS`, `NoHostAuthenticationForLocalhost`, `NoHostAuthenticationForProxyCommand`, `GSSAPIKeyExchange`, `HostKeyAlgorithms`, `ProxyCommand`, `ProxyJump` and shared connections (`ControlPath`) itself. The sync connects directly, as HostFn's own connection does. If a `HostName` in your file leads to a different server than the one HostFn connected to, the sync stops with `Host key verification failed` and no file is sent. It also stops if your `RevokedHostKeys` list the server's key, or if the server can use its RSA key only with SHA-1. Paths in your file, such as `IdentityFile`, need to be absolute or start with `~`.
+
+For a server given by its IPv6 address, `ssh` gets the address through `HostName`, because not every version of rsync can read one. `Host` entries for that address in `~/.ssh/config` therefore do not apply to the file sync. `Match host` entries do.
 
 ### Rsync Flags
 
@@ -99,10 +106,10 @@ In CI/CD environments, HostFn creates a temporary SSH key file for rsync. When t
 
 1. HostFn decodes the base64-encoded SSH key
 2. Writes it to a temporary file with `0600` permissions
-3. Passes it to rsync via the `-e` flag: `ssh -i /tmp/hostfn-ssh-xxxx/id_rsa`
+3. Passes it to rsync's `ssh` with the `-i` option
 4. Cleans up the temporary key file after the sync completes (even if it fails)
 
-The SSH command in CI/CD mode also includes `-o StrictHostKeyChecking=no` and `-o UserKnownHostsFile=/dev/null` to avoid interactive prompts.
+The server's identity is checked in CI/CD mode too, against the `HOSTFN_KNOWN_HOSTS` setting, so there is nothing to ask. A deploy without the setting, or to a server that does not match it, stops before any file is sent. See [Server Identity in CI/CD](/docs/documentation/deployment/ci-cd#server-identity).
 
 ## Rsync Installation
 

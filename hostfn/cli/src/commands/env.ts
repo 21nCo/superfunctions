@@ -21,7 +21,7 @@ export async function envListCommand(environment: string): Promise<void> {
   const spinner = ora('Connecting to server...').start();
 
   try {
-    const ssh = await createSSHConnection(envConfig.server);
+    const ssh = await createSSHConnection(envConfig.server, { spinner });
     spinner.succeed('Connected');
 
     const remoteDir = `/var/www/${config.name}-${environment}`;
@@ -95,7 +95,7 @@ export async function envSetCommand(
   const spinner = ora('Connecting to server...').start();
 
   try {
-    const ssh = await createSSHConnection(envConfig.server);
+    const ssh = await createSSHConnection(envConfig.server, { spinner });
     spinner.succeed('Connected');
 
     const remoteDir = `/var/www/${config.name}-${environment}`;
@@ -209,7 +209,7 @@ export async function envPushCommand(
 
     const spinner = ora('Connecting to server...').start();
 
-    const ssh = await createSSHConnection(envConfig.server);
+    const ssh = await createSSHConnection(envConfig.server, { spinner });
     spinner.succeed('Connected');
 
     const remoteDir = `/var/www/${config.name}-${environment}`;
@@ -270,7 +270,7 @@ export async function envPullCommand(
   const spinner = ora('Connecting to server...').start();
 
   try {
-    const ssh = await createSSHConnection(envConfig.server);
+    const ssh = await createSSHConnection(envConfig.server, { spinner });
     spinner.succeed('Connected');
 
     const remoteDir = `/var/www/${config.name}-${environment}`;
@@ -335,7 +335,7 @@ export async function envValidateCommand(environment: string): Promise<void> {
   const spinner = ora('Connecting to server...').start();
 
   try {
-    const ssh = await createSSHConnection(envConfig.server);
+    const ssh = await createSSHConnection(envConfig.server, { spinner });
     spinner.succeed('Connected');
 
     const remoteDir = `/var/www/${config.name}-${environment}`;

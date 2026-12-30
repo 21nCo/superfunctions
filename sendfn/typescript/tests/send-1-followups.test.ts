@@ -131,13 +131,13 @@ describe('package metadata and documentation', () => {
 
   it.each(Object.entries(documents))('says what Firebase Admin 14 needs in %s', (_name, text) => {
     expect(text).toMatch(/firebase-admin@\^14`[^|]*?needs\s+Node\.js 22/);
-    expect(text).toMatch(/firebase-admin@\^14`[^|]*?release after 0\.0\.8/);
+    expect(text).toMatch(/firebase-admin@\^14`[^|]*?0\.1\.0 or later/);
   });
 
-  it.each([['readme', documents.readme], ['reference', documents.reference]])('separates 0.0.8 from later releases in %s', (_name, text) => {
-    expect(text).toMatch(/\*\*After 0\.0\.8, or built from source:\*\* the schemas come from `zod\/v3`/);
+  it.each([['readme', documents.readme], ['reference', documents.reference]])('separates 0.0.8 from 0.1.0 and later in %s', (_name, text) => {
+    expect(text).toMatch(/\*\*In 0\.1\.0 and later:\*\* the schemas come from `zod\/v3`/);
     expect(text).toMatch(/\*\*In 0\.0\.8:\*\* the schemas come from SendFn's own zod 3/);
-    expect(text).toContain('After 0.0.8, or built from source, every route accepts request bodies up to');
+    expect(text).toContain('In 0.1.0 and later, every route accepts request bodies up to');
   });
 
   it('documents the zod contract and the minimum release for the Cloudflare provider', () => {

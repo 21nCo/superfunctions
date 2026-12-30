@@ -12,10 +12,17 @@ npm install @filefn/server @superfunctions/storage @superfunctions/db
 ## Top-level API
 
 ```ts
-import { createFileFn, type FileFnConfig, type FileFn } from "@filefn/server";
+import { filefn, type FileFn } from "@filefn/server";
 
-const fileFn: FileFn = createFileFn(config);
+const fileApp = filefn({ namespace: "filefn" });
+const fileFn: FileFn = fileApp.createServer({ database, storage });
 ```
+
+`filefn()` returns a `FileFnApp`. Its `getSchema()` works before you configure any runtime dependencies.
+`createServer()` takes `FileFnServerConfig` and returns a `FileFn` synchronously.
+
+The deprecated `createFileFn({ namespace, database, storage, ... })` accepts `FileFnConfig` and returns the same
+server interface. It accepts the deprecated `db` alias. If both names are present they must reference the same adapter.
 
 `FileFn` exposes:
 
@@ -30,6 +37,10 @@ interface FileFn extends FileProvider {
 ```
 
 ## `FileFnConfig`
+
+Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
+To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
+See [DB adapters](../adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -106,19 +117,44 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it. The sweep deletes and aborts nothing of a
-session whose storage target it cannot confirm: its policy is missing or changed
+target answers `NoSuchUpload` for it. FileFn saves the bucket when it starts a
+multipart upload. The sweep uses that bucket to abort the upload and check and
+delete its final object after a policy moves or is removed. Deleting a file
+also aborts its open multipart sessions in their saved buckets. Keep those
+targets configured until cleanup finishes.
+
+Proxy completions record each attempt's
+bucket in `completionStitchBuckets` before writing. The publication can also
+record buckets by unused object key in `unusedKeyTargets`. The sweep uses those
+buckets even if the policy has changed or been removed. When a record says the
+adapter's default bucket was unknown, the sweep logs a warning and keeps the
+stitch and its session even after the policy returns. If the bucket record is
+unreadable, the sweep logs the session ID and leaves that session and its
+objects in place while it processes the other sessions. After file deletion,
+if an earlier server already removed the part rows for its publication, the
+sweep can recover only unused stitches with a saved bucket name. It leaves
+the other unused keys in the publication even if the policy target is known.
+
+For temporary proxy parts, legacy multipart sessions, and stitches without a
+saved bucket, the sweep uses the policy's target when it
+can confirm it. It skips deletes and aborts when the policy is missing or changed
 target while the sweep ran, or another policy moved onto or off that target
 meanwhile. It keeps the session and its part rows for the next sweep, logs one
 warning with the session ID and the policy name, and never uses the default
 target for a missing policy. A policy that moved before the sweep started is not
-detected. An unfinished session it keeps is ended as
+detected. An unfinished session kept because its target could not be confirmed is ended as
 aborted, so a stale completion claim does not hold up deleting its file; a
-refused one stays refused. One that an earlier FileFn left partly published
-is finished from its version row. If that row is missing, the session stays as it
-is, since its file may use the object, and deleting that file can answer `409`
-until the policy is back. Deleting a file likewise aborts nothing for a session
-without its policy. An expired multipart session's
+refused one stays refused. FileFn can finish a partly published session from
+its version row. If the version row is missing, FileFn needs a saved bucket or a
+confirmed policy target to verify the object. Until then, the session stays as
+it is, since its file may use the object, and deleting that file can answer
+`409`. When deleting a file, FileFn also leaves an upload ID for the sweep if
+the session lacks both a saved bucket and its policy, and it leaves the part
+rows and objects of a proxy upload whose policy is missing. A file service built
+without a policy registry tries the default bucket for a session with no saved
+bucket, but does not take `NoSuchUpload` from it as proof. The sweep finishes
+these sessions from the policy's target once they expire and the policy is
+registered. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that
 references the object keeps it), and a failed delete keeps the session unless
@@ -285,6 +321,7 @@ See [Core Concepts › Events](../core-concepts/events).
 import {
   composeAuthorizers,
   createDefaultAuthorizer,
+  filefn,
   type AuthorizerStrategy,
 } from "@filefn/server";
 
@@ -300,8 +337,9 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({
-  db,
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
+  database: db,
   storage,
   authorizer,
   listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,

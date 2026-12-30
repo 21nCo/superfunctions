@@ -196,7 +196,7 @@ const gateway = createAuthFnCanonicalGateway({
 });
 ```
 
-**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
+**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the public URL and the headers the gateway would send. The runtime's `fetch` can add its own, such as `user-agent`. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). For `AUTHFN_RATE_LIMITED`, a whole number of seconds in `details.retryAfterSeconds` also becomes the `Retry-After` header. An answer can name request headers the backend must not get: `{ admitted: true, dropHeaders: ['authorization'] }`. To check AuthFn's API keys, use the [`admit` that AuthFn makes](#api-keys-and-rate-limits). An answer can also carry a function that hears how the request ended, [`onOutcome`](#the-outcome-of-a-request). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
 
 **Matching.**
 
@@ -229,20 +229,170 @@ With `protectedRoutes` set, a path outside AuthFn's own routes is always refused
 
 **What the backend receives.** The request goes to the configured `baseUrl`, an `http` or `https` origin without a path; nothing in a request can change that. The gateway:
 
-- removes the [reserved headers](#reserved-headers), hop-by-hop headers and those named in `Connection`, `Sec-Fetch-Mode`, `X-Forwarded-Port`, `X-Forwarded-Prefix`, and the headers some frameworks route by instead of the URL (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override` and its variants);
+- removes the [reserved headers](#reserved-headers), hop-by-hop headers and those named in `Connection`, `Sec-Fetch-Mode`, `X-Forwarded-Port`, `X-Forwarded-Prefix`, the headers some frameworks route by instead of the URL (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override` and its variants), and those with which an edge offers to [assemble pages](#protected-routes);
 - sets `X-Forwarded-Host` and `X-Forwarded-Proto` from `publicAuthority`, `x-request-id`, and `Accept-Encoding: identity`, plus `Cache-Control: max-age=0` on a conditional request that has no `Cache-Control`;
-- passes every other header, credentials and cookies included. Normalize `Forwarded` and `X-Forwarded-For` at the ingress, as described above;
+- removes the headers that `admit` names in `dropHeaders`, which for [`createAuthFnGatewayKeyAdmission`](#api-keys-and-rate-limits) are the ones that can hold the API key;
+- passes every other header, other credentials and cookies included. Normalize `Forwarded` and `X-Forwarded-For` at the ingress, as described above;
 - sends no routing assertion and no `x-authfn-caller-*` header, so a backend cannot yet tell the gateway from another sender. Make it reachable only through the gateway.
 
 **Responses.** Request bodies are read in full, up to `maxBodyBytes`, before they are sent; response bodies are streamed. A backend that compresses all the same may use `gzip`, in lower case, which reaches the client uncompressed; any `Content-Encoding` other than `gzip` or `identity` is not a usable response. Redirects go to the client as they are, so a backend should build them from a relative path or the forwarded host. WebSocket upgrades are not supported.
 
 When a backend cannot be reached, closes the connection early or sends something that is not a valid response, the client gets `AUTHFN_BACKEND_UNAVAILABLE` (502) without any detail, and `onEvent` receives `authfn.routing.backend_unavailable` with the backend's ID and the runtime's error code. The backend may have executed the request, so do not repeat it blindly. If the backend breaks off after the response has started, the status is already sent: the body then fails with the same error instead of ending as if it were complete.
 
+**Caches in front of the gateway.** A shared cache, such as a CDN, that follows the HTTP caching rules ([RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html)) does not store an answer or a refusal of a protected route. Otherwise it could give them to clients that `admit` has not seen, and a backend cannot prevent that, because it is not told that the request was checked. Whatever the backend says, the gateway:
+
+- adds `private` to `Cache-Control` and takes out `public`, `s-maxage` and `proxy-revalidate`. Other directives stay, so `public, max-age=60` becomes `private, max-age=60`, which the client's own cache may still use. An answer without `Cache-Control` gets `private`, and one whose `Cache-Control` the gateway cannot read gets `private, no-store` instead;
+- removes the headers that well-known caches obey ahead of `Cache-Control`: `CDN-Cache-Control` and every other name that ends in `-Cache-Control`, `Surrogate-Control`, `Edge-Control` and `X-Accel-Expires`. `Expires` stays, because `private` comes before it;
+- sends its own refusals and errors on these routes, those of `admit` included, with `private, no-store`.
+
+The gateway cannot read a malformed `Cache-Control`, and neither one with an escaped quote, non-ASCII text, an empty list member or a wrong value for a known directive, such as `max-age=soon`. The client's own cache then does not keep the answer either.
+
+**Purge the shared cache when you declare a path as protected.** It keeps what it stored while the path was public, and gives that out without asking the gateway until the entry expires.
+
+Not covered is a cache that its operator has configured to ignore or override these headers, because no response header can prevent that. Examples are Akamai with its "Honor private" option off, a lifetime forced by a rule, and a custom header that the backend and the cache have agreed on. With such a setup, let protected paths bypass the shared cache.
+
+Two things follow for a backend of a protected route:
+
+- Edge includes (ESI or SSI) are not available. The gateway removes `Surrogate-Capability`, `X-LSCACHE` and `X-LITEMAGE` from the request, so a backend that looks for them assembles the page itself. One that writes include tags without looking must not do so here.
+- A backend that signs its responses should leave `Cache-Control` and the removed headers above out of the signature, because the gateway changes them.
+
+No setting turns this off for a route. Answers on public paths are not changed.
+
 The gateway sets no time limit of its own on a backend. Node's `fetch` gives up when no response headers arrive for 300 seconds, which counts as a failure as above; on Cloudflare Workers the platform's limits apply.
+
+### The outcome of a request
+
+`{ admitted: true, onOutcome }` gives the gateway a function that it calls once for this request, as soon as the outcome is known and before the client gets its answer:
+
+| `outcome` | When |
+| --- | --- |
+| `{ type: 'answered', status }` | The backend's status and headers have arrived. The body is still to come. |
+| `{ type: 'refused' }` | The gateway refused the request after `admit`, for the size of its body for example. The backend got nothing. |
+| `{ type: 'failed' }` | The backend gave no usable answer, or none in time. It may have done the work. |
+| `{ type: 'abandoned' }` | The client left after the gateway had called the backend and before the backend answered or failed. The backend may have done the work. |
+
+The function gets nothing else of the request or the answer, and cannot change the answer. Its second argument is a `deadline`, a time of `performance.now()` just before the gateway stops waiting. If your `admit` wraps the one that AuthFn makes and has an `onOutcome` of its own, call AuthFn's with both arguments: it does not ask BillFn after the deadline, and not without one. A request to BillFn that was on its way by then can still take effect. The client waits for it, and for the event about its failure, at most 3 seconds together (`AUTHFN_GATEWAY_OUTCOME_TIMEOUT_MS`), because some platforms stop work that nothing waits for. When it fails or takes longer, the client gets the same answer, `onEvent` receives `authfn.routing.outcome_failed` with the backend's ID and the error's code, and the gateway does not call it again. It is not called for a request that was not admitted. An `onOutcome` that is no function refuses the request with `AUTHFN_INTERNAL_ERROR` (500) before the backend gets it.
+
+### API keys and rate limits
+
+`createAuthFnGatewayKeyAdmission` makes an `admit` that lets a request through when its [API key](../plugins/api-keys) may act now. It verifies the key in the gateway's own process, against the database that holds the keys, and runs your [admission step](../plugins/api-keys#admit-each-request) as part of that verification. With the [rate limit step](../plugins/api-keys#enforcing-it):
+
+```ts
+import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
+import { createAuthFnCanonicalGateway, createAuthFnGatewayKeyAdmission } from '@authfn/multi-region';
+
+const apiKeyRateLimit = { maxLimit: 1000, minWindowSeconds: 60, default: { limit: 100, windowSeconds: 60 } };
+const keys = { database, namespace, scopes, observability, apiKeyRateLimit };
+
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  protectedRoutes: {
+    backends,
+    routes,
+    admit: createAuthFnGatewayKeyAdmission({
+      ...keys,
+      apiKeyAdmission: createApiKeyRateLimitAdmission(keys, { atomicStore }),
+    }),
+  },
+});
+```
+
+- **Use the settings of the server that issues the keys**: the same `database` and `namespace`, and the same `scopes` if you set them. Several gateways that share `atomicStore` share each key's count, also with servers that verify the key with the same step.
+- **Without `apiKeyAdmission` no limit applies**, and every key that may act is let through. A config with `apiKeyRateLimit` and no `apiKeyAdmission` is refused with `AuthFnConfigError`. The step is taken from the config once, when `admit` is created.
+- **It says which key may act, not what for.** The key's scopes are not compared with the route, so any valid key passes on every protected route.
+- **Whose keys.** By default all customer keys of the installation. `rootScope: { type: 'tenant', userId, externalIdentity }` accepts only one tenant's; the others are then unknown keys. `rootScope: undefined` is refused with `AuthFnConfigError`, so a tenant you failed to look up does not open the installation. The gateway needs no root key, and a root key that a client presents is an unknown key. One database is read, so on a multi-region deployment the keys of other regions are unknown too.
+- **Where the key is read.** From `Authorization`, as `Bearer <key>` or `Api-Key <key>`. `headers: ['x-api-key']` reads another header, which holds the key alone; with several names, a request must use exactly one of them. A header sent twice is malformed, and one that `Connection` names is removed first, so it does not count. A header that the gateway itself sets or removes, such as `x-request-id`, cannot be chosen. The URL is never searched for a key.
+- **The backend does not get the key.** All the headers in `headers` are removed before the request is sent. The backend is not told who the caller is either.
+- **One evaluation per request.** Each request for a protected route is verified once, and your step is asked at most once, with or without the [verification cache](../plugins/api-keys#verification-cache). A missing or malformed key is refused without a lookup. Public paths, and requests refused for their path or method, are not evaluated. A request that is admitted and then refused for the size of its body, or fails at the backend, has still used its unit of the limit.
+- **Usage is settled for you.** With the [quota step](../plugins/api-keys#quota-from-billfn), the gateway [counts the reserved usage or gives it back](#usage-of-a-quota) when the backend has answered. It does not pass the reservation on to the backend or the client.
+
+The client gets the usual error envelope, without the ID, the owner or any other detail of a key:
+
+| The key | Answer |
+| --- | --- |
+| Missing, malformed, unknown, or outside `rootScope` | 401 `AUTHFN_UNAUTHENTICATED`, the same for all |
+| Neither revoked nor expired, but disabled, or its owner is disabled or missing | 401 `AUTHFN_API_KEY_DISABLED` |
+| Expired and not revoked | 401 `AUTHFN_API_KEY_EXPIRED` |
+| Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
+| Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
+| Refused by the [quota step](../plugins/api-keys#quota-from-billfn), or one of your own, with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
+| Refused with `operation_repeated`, because an earlier request with the same [operation key](#usage-of-a-quota) holds its units or was counted | 409 `AUTHFN_CONFLICT`, with `active` or `committed` as `details.state` |
+| Sent with an operation key that is empty, malformed or there twice | 400 `AUTHFN_VALIDATION_ERROR`, before the key is looked up |
+| Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
+
+None of these requests reaches a backend, and their bodies are not read. A 500 can come after your step has counted the request, for example when the store or the event sink is slow, so a retry can use another unit of the limit. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
+
+### Usage of a quota
+
+With the [quota step](../plugins/api-keys#quota-from-billfn) as `apiKeyAdmission`, `createAuthFnGatewayKeyAdmission` settles each reservation once, by what the backend answered:
+
+| The request | Its usage |
+| --- | --- |
+| The backend answers 2xx or 3xx, 304 included | is counted |
+| The backend answers 4xx or 5xx, 429 included | is given back |
+| The gateway refuses the body | is given back |
+| The backend fails, times out or gives no usable answer | is given back. The backend may still have done the work, which then goes uncounted. |
+| The client leaves before the gateway has called the backend, during its upload for example | is given back |
+| The client leaves after that and before the backend answers or fails | is counted. A client cannot avoid the charge by hanging up. |
+| The answer breaks off after a 2xx or 3xx status | stays counted. The status decides, so a client cannot avoid the charge by reading slowly. |
+
+So a backend says with its status whether a request counts: one that finds out halfway through a streamed answer that the work failed can no longer take the charge back.
+
+**A client that leaves while the gateway waits for the backend is charged**, whatever becomes of the work. The gateway knows that it started the call, not that the request arrived, so this also holds while it is still connecting. When the call fails or is answered in the same instant as the client leaves, the failure or the answer decides, except when clients that share one call to the same backend leave together and the gateway ends that call: they are all charged. The gateway cannot see which requests share a call, so when two clients of the same backend leave in the same instant and the second one's call fails by itself, the second is charged too. A client that is still connected is never charged because another one left, also when your own `fetch` shares one call between requests.
+
+The gateway learns that the client left from the abort signal of the `Request` you give it:
+
+- **Pass on only the client's disconnect.** The gateway cannot tell why the signal ended. If you add a time limit of your own to it, such as `AbortSignal.timeout()`, a request that runs into the limit is charged as if its client had left.
+- **When your server passes no signal on**, the gateway finishes the request and the backend's answer decides.
+
+**On Cloudflare Workers**, two settings let the gateway notice a client that leaves and still count its usage:
+
+1. The compatibility date 2026-11-17 or later, or the flag `enable_request_signal`. The [signal of the request](https://developers.cloudflare.com/workers/runtime-apis/request/) then tells the gateway that the client left.
+2. [`ctx.waitUntil`](https://developers.cloudflare.com/workers/runtime-apis/context/) around the gateway's answer, which keeps the Worker running while the gateway settles the usage. The gateway waits at most 3 seconds for that; Cloudflare can stop a write that is still under way then:
+
+```ts
+export default {
+  async fetch(request, env, ctx) {
+    const answer = gateway.handle(request);
+    ctx.waitUntil(answer);
+    return answer;
+  },
+};
+```
+
+Without `waitUntil`, Cloudflare can stop the Worker when the client leaves; the usage is then not counted, and the hold expires. Without the signal, the backend's answer decides, if it comes before Cloudflare stops the Worker: with `waitUntil`, at most 30 seconds after the client left.
+
+**Give the hold more time than your slowest answer.** The units are held from the admission on, for `holdSeconds` of the quota step, 60 seconds by default. An answer that arrives later, or too shortly before the end, still reaches the client, but its usage cannot be counted. Allow another 5 seconds for a request body to arrive and 3 to settle. The gateway cannot check this for you: it sets no time limit on a backend.
+
+**When settling fails**, the client's answer stays as it is. The gateway asks once, for at most 3 seconds, and does not try again. `onEvent` receives `authfn.routing.outcome_failed` with one of these as `errorType`; the usage then goes uncounted. Only when BillFn was asked and its answer failed or came too late is the result unknown: BillFn can have counted the usage, or still count it a moment later. The gateway does not ask BillFn after its 3 seconds:
+
+| `errorType` | Meaning |
+| --- | --- |
+| `AUTHFN_USAGE_EXPIRED` | The hold ended before the usage could be counted. |
+| `AUTHFN_USAGE_NOT_FOUND` | The key was deleted or moved to another owner, tenant or payer meanwhile, or a step of your own made the reservation. The gateway settles only those of the quota step. |
+| `AUTHFN_USAGE_CANCELLED` | The hold was given back by something else. |
+| `AUTHFN_CONFIG_INVALID` | Your step calls the quota step but has no [`settle`](../plugins/api-keys#counting-the-usage). |
+| `AUTHFN_INTERNAL_ERROR`, `ETIMEDOUT` | BillFn or the database failed or took too long. |
+
+**A client that sends a request again** names its operation in the `Idempotency-Key` header, so that it is not [charged twice](../plugins/api-keys#retrying-an-operation). The value has 1 to 256 visible ASCII characters, without spaces or commas: a header that is sent twice arrives as one with a comma, and is refused.
+
+| The last request with this API key and operation key | This request |
+| --- | --- |
+| None, or its usage was given back or its hold expired | is a new attempt |
+| Still holds its units, because it is being worked on or settling failed | 409 `AUTHFN_CONFLICT`, `details.state` is `active` |
+| Was counted, also because its client left | 409 `AUTHFN_CONFLICT`, `details.state` is `committed` |
+
+- **The operation belongs to the key as it is.** When the key's owner, `externalIdentity`, payer or resource has changed between two requests, the second is a new operation and is charged. When your `units` function returns another number for an operation that is held or counted, the request fails with `AUTHFN_INTERNAL_ERROR` (500).
+- **A repeat does not get the first answer again.** The gateway stores no answers, and the backend does not get the request.
+- **It is compared for equality only.** It chooses no amount, payer, resource or tenant, and the gateway does not look at the rest of the request: the same operation key on another path or with another body is the same operation. Clients need a new one for each operation.
+- **The backend gets the header as it came**, and can use it for its own retries, but not alone: clients with different API keys can send the same value, and the gateway does not tell the backend whose request it is. Use it together with something in the request that identifies the client. `operationKeyHeader: 'x-operation-key'` reads the operation key from another header, and `operationKeyHeader: false` from none; neither removes anything from the request. A header that can hold the API key, or that the gateway sets or removes, cannot be chosen.
+- **It is checked for every key**, also one without a quota, for which it changes nothing else.
 
 ## Request binding
 
 The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
+
+A TypeScript gateway running on Bun encodes a literal `^` in the path as `%5E` in the Fetch URL it binds. If the Python cell receives the path with a literal `^`, it returns `401` (`AUTHFN_ROUTING_ASSERTION_INVALID`). Keep the gateway's encoded path intact when forwarding to the cell.
 
 Earlier releases bound the request with the clear path and query plus an unkeyed body digest (the legacy binding). Two settings cover a mixed-version deployment:
 
@@ -251,15 +401,15 @@ Earlier releases bound the request with the clear path and query plus an unkeyed
 | Gateway: binding to send | `requestBinding: 'keyed' \| 'legacy'` | `CanonicalGatewayOptions(request_binding="keyed" \| "legacy")` | `keyed` |
 | Cell: accept the legacy binding | `routing.cell.acceptLegacyRequestBinding` | `CanonicalRoutingConfig(accept_legacy_request_binding=...)` | `true` |
 
-A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. The binding never changes routing, placement, retry, or mismatch behavior.
+A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. A Python cell also refuses a legacy assertion before running any handler if the legacy binding omits semicolon parameters from the received path, including a bare trailing `;`. The binding never changes routing, placement, retry, or mismatch behavior.
 
 Change bindings in this order, finishing each step everywhere before the next:
 
-1. Upgrade every cell. Cells keep accepting the legacy binding, so gateways not yet upgraded keep working. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'`.
+1. Upgrade every cell. Cells keep accepting legacy assertions by default, except that upgraded Python cells return 401 when the legacy binding omits semicolon parameters from the received path. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'` (Python: `request_binding="legacy"`).
 2. Switch every gateway to the keyed binding (the default). In TypeScript, the cell's `authfn.routing.placement_lookup` event (`outcome: 'validated'`) and the gateway's `authfn.routing.forwarded` event carry `requestBinding`, so you can confirm that no legacy assertions remain. The Python gateway and cell emit no routing events: confirm that every Python gateway instance runs a release with the keyed binding and does not set `request_binding="legacy"` (an earlier release sends the legacy binding whatever its configuration), and for TypeScript cells that receive Python gateway traffic, check the cell events as well.
-3. Set `acceptLegacyRequestBinding: false` on every cell.
+3. Set `acceptLegacyRequestBinding: false` (Python: `accept_legacy_request_binding=False`) on every cell.
 
-Roll back in the reverse order: set `acceptLegacyRequestBinding` back to `true` on every cell before any gateway sends the legacy binding again, and switch gateways to `requestBinding: 'legacy'` before rolling back a cell to an earlier release. A step taken out of order refuses requests before execution; it never runs a request that does not match its assertion.
+Roll back in the reverse order: set `acceptLegacyRequestBinding` back to `true` on every cell before any gateway sends the legacy binding again, and switch gateways to `requestBinding: 'legacy'` (Python: `request_binding="legacy"`) before rolling back a cell to an earlier release. A step taken out of order refuses requests before execution; it never runs a request that does not match its assertion.
 
 ## Route ownership matrix
 

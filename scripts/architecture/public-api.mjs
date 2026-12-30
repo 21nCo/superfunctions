@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { exportEntries, matchExport, literalTargets } from "./package-exports.mjs";
+import { exportEntries, matchExport, literalTargets } from "../package-exports.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));

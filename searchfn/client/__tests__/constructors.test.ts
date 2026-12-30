@@ -42,6 +42,24 @@ describe("createMemorySearchClient", () => {
     expect(await client.search({ resource: "tasks", query: "alpha" })).toEqual(["second"]);
   });
 
+  it.each([
+    ["first", ["first", "second"]],
+    ["second", ["second"]],
+  ])("applies a clear by the getter of the %s document before that document is stored", async (clearing, left) => {
+    const client = createMemorySearchClient();
+    const add = (ids: string[]) => client.index({
+      resource: "tasks",
+      documents: ids.map((id, i) => ({
+        id,
+        get fields() { if (id === clearing) void client.clear("tasks"); return { title: "alpha" }; },
+        metadata: { __ns: `group-${i}` },
+      })),
+    });
+    await add(["stored before"]);
+    await add(["first", "second"]);
+    expect(await client.search({ resource: "tasks", query: "alpha" })).toEqual(left);
+  });
+
   it("leaves versions to an adapter the app passes to createSearchClient", async () => {
     const client = createSearchClient({ adapter: new MemoryAdapter() });
     expect(client.adapterInfo().capabilities?.versionedWrites).toBe(true);

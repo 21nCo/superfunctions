@@ -5,6 +5,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { advancePatterns, compilePattern, expandBraces, matchesFile, type PatternCursor } from './patterns.js';
 
+export { readProjectSourceFile } from './metadata-read.mjs';
+
 const execFileAsync = promisify(execFile);
 const filesystemMayFoldCase = process.platform === 'darwin' || process.platform === 'win32';
 

@@ -165,6 +165,7 @@ describe('failures', () => {
     ['the store cannot be written', () => failing({ compareAndSet: down }), 'RATE_LIMIT_STORE_FAILED'],
     ['the stored count is not usable', () => failing({ get: async () => '{"count":"many"}' }), 'RATE_LIMIT_STORE_FAILED'],
     ['other servers always win', () => failing({ compareAndSet: async () => ({ updated: false }) }), 'RATE_LIMIT_STORE_FAILED'],
+    ['the store answers with the text false', () => failing({ compareAndSet: async () => ({ updated: 'false' }) as never }), 'RATE_LIMIT_STORE_FAILED'],
     ['the store cannot charge the cost', () => ({ atomicStore: createMemoryAtomicKVStore() as SqlAtomicKVStore, cost: () => 2 }), 'RATE_LIMIT_COST_UNSUPPORTED'],
     ['the cost function throws', () => ({ cost: () => { throw new Error('test-private-detail'); } }), 'no error code']
   ])('gives a service error when %s, with the cache off and on', async (_name, options, cause) => {
