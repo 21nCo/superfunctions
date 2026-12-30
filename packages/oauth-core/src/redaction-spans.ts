@@ -101,17 +101,17 @@ const ENCODED_VALUE_END = /^%(?:2[0267c]|3b)/i;
 
 export function maskCredentialSpans(text: string, context: CredentialSpanContext, whole?: string): string {
   const scan = collectSpans(text, context);
+  const cut = whole !== undefined && text.endsWith(TRUNCATION) ? text.length - TRUNCATION.length : text.length;
   if (whole !== undefined) {
     // Values that go on behind the cut are found in the whole text, up to where both are the same.
     // The `…` that marks the cut is no part of a value.
-    const cut = text.endsWith(TRUNCATION) ? text.length - TRUNCATION.length : text.length;
     let same = 0;
     while (same < cut && text[same] === whole[same]) same += 1;
     for (const span of collectSpans(whole, context).spans) {
       if (span.start < same) scan.spans.push({ ...span, end: Math.min(span.end, same) });
     }
   }
-  return applySpans(scan);
+  return applySpans(scan, cut);
 }
 
 function collectSpans(text: string, context: CredentialSpanContext): Scan {
@@ -640,7 +640,7 @@ function collectTruncatedTail(scan: Scan): void {
  * resumes after it, and one that is exactly a marker is left as it is. A
  * value that merely starts with the marker is masked whole.
  */
-function applySpans(scan: Scan): string {
+function applySpans(scan: Scan, cut: number): string {
   const { text, context } = scan;
   if (scan.spans.length === 0) return text;
   const markers = markerRanges(text, context);
@@ -657,7 +657,8 @@ function applySpans(scan: Scan): string {
     // A span that ends inside a marker covers the rest of it.
     const last = markerContaining(markers, end - 1);
     if (last && last[0] > start) end = Math.max(end, last[1]);
-    spans.push({ start, end, kind: span.kind });
+    end = Math.min(end, cut);
+    if (start < end) spans.push({ start, end, kind: span.kind });
   }
   // Inside a URL embedded in text, a marker with URL delimiters is encoded.
   const urls = context.inUrl ? [] : Array.from(

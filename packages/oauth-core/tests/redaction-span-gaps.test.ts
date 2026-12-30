@@ -321,6 +321,12 @@ it("keeps the shortening mark when the text has the same character at the cut", 
   expect(redactOAuthValue(input, { maxStringLength: input.indexOf("…") })).toBe(`api.key='${MASK}…`);
 });
 
+it("keeps the shortening mark when an escaped-line option is cut", () => {
+  const prefix = String.raw`run\n--token `;
+  const input = `${prefix}test-token-one --verbose`;
+  expect(redactOAuthValue(input, { maxStringLength: prefix.length + MASK.length })).toBe(`${prefix}${MASK}…`);
+});
+
 it("shows only the marker for a word too long to scan", () => {
   const input = `ordinary context ${"a_b_c_".repeat(1_400_000)}`;
   expect(redact(input)).toBe(MASK);
