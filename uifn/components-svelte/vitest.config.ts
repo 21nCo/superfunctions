@@ -10,5 +10,9 @@ export default defineConfig({
     // The packed-package test installs the tarball under a .pack-test-* node_modules; its .svelte files need compiling.
     server: { deps: { inline: [/[\\/]\.pack-test-[^\\/]+[\\/]/] } },
   },
-  resolve: { conditions: ['browser'] },
+  resolve: {
+    conditions: ['browser'],
+    // Imported Svelte fixtures use the dependencies installed for this test run.
+    dedupe: ['@sveltejs/vite-plugin-svelte', '@testing-library/svelte', '@uifn/adapter-kit', '@uifn/core', '@uifn/dom', 'svelte', 'vite'],
+  },
 });
