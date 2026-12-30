@@ -332,7 +332,7 @@ function closesOnLine(text: string, start: number, level: number): boolean {
     if (char === "\n" || char === "\r") return false;
     if (depth > 0 && (char === "n" || char === "r") && run % (2 * depth) === depth) return false;
     if (char === "'" && run >= level && (run - level) % (2 * (level + 1)) === 0) {
-      return index + 1 === text.length || /[\s\\,}\]):]/.test(text[index + 1]);
+      return index + 1 === text.length || /[\s\\,}\]):+]/.test(text[index + 1]);
     }
     run = 0;
   }

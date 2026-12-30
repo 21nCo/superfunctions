@@ -26,6 +26,7 @@ it.each([0, 1, 2, 3, 4])("masks line-start single-quoted array elements at escap
 
 it.each([
   String.raw`'test-first\n' +` + "\n    " + String.raw`'te]st-second:\n'`,
+  "'test-]token-one'+'-part',\n  'test-token-two'",
   "'tis test-value",
   "'tis [note's text]\n  test-secret",
 ])("masks the whole array containing %s", (element) => {
