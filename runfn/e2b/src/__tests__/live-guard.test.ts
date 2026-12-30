@@ -45,6 +45,28 @@ it("stops an acknowledged machine that is missing from the list", async () => {
   expect(boxes.has(machine.id)).toBe(false);
 });
 
+it("stops a machine only visible in the first cleanup poll", async () => {
+  let lists = 0;
+  const { adapter, sdk, add, boxes } = setup({ intercept: ({ method }, next) => {
+    const result = next();
+    return method === "list" && ++lists !== 2 ? [] : result;
+  } });
+  const machine = add("base", { runfnLive: run }, HOUR);
+  await guardLiveE2B(adapter, sdk, run).cleanup();
+  expect(boxes.has(machine.id)).toBe(false);
+});
+
+it("reports only a validated RunFn error for a cleanup failure", async () => {
+  const { adapter, sdk, state } = setup();
+  const clean = new RunFnError("PROVIDER_BUSY");
+  state.intercept = vi.fn().mockImplementationOnce(() => {
+    throw Object.assign(new Error("test provider text"), { code: clean.code, requestId: "test-request" });
+  }).mockImplementation((_, next) => next());
+  const cleanup = guardLiveE2B(adapter, sdk, run).cleanup();
+  await expect(cleanup).rejects.toHaveProperty("errors", [clean]);
+  await expect(cleanup).rejects.not.toHaveProperty("errors.0.requestId");
+});
+
 it.each([
   { staleMs: 1_500, listDelayMs: 0, elapsed: 1_500 },
   { staleMs: Infinity, listDelayMs: 0, elapsed: 10_000 },

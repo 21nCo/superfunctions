@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import { RunFnError, type RunFnAdapter } from "@runfn/core";
 import type { E2BSandbox } from "../sdk.js";
 
@@ -115,16 +116,26 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
     async cleanup() {
       closing = true;
       await queue;
-      const failures: unknown[] = [];
+      const failures: RunFnError[] = [];
       async function record(action: () => Promise<void>) {
         try { await action(); }
-        catch (error) { failures.push(error); }
+        catch (error) {
+          const code = typeof error === "object" && error !== null && !types.isProxy(error)
+            ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+          failures.push(new RunFnError(code));
+        }
+      }
+      const stopped = new Set<string>();
+      async function stopOnce(id: string) {
+        if (stopped.has(id)) return;
+        await stop(id);
+        stopped.add(id);
       }
       const ids = new Set(createdIds);
       await record(async () => {
         for (const id of await ownedMachines()) ids.add(id);
       });
-      for (const id of ids) await record(() => stop(id));
+      for (const id of ids) await record(() => stopOnce(id));
       for (const name of names) {
         await record(async () => {
           const matches = await snapshotIds(name);
@@ -149,7 +160,10 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         const timeout = new Promise<false>(resolve => { timer = setTimeout(resolve, 10_000, false); });
         async function waitForEmptyList() {
           while (waiting) {
-            if (!(await ownedMachines()).size) return true;
+            const listed = await ownedMachines();
+            if (!waiting) return false;
+            if (!listed.size) return true;
+            await Promise.all([...listed].map(stopOnce));
             if (waiting) await new Promise(resolve => setTimeout(resolve, 250));
           }
           return false;
