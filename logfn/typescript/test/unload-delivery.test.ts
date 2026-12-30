@@ -78,6 +78,17 @@ describe("memory queue of a hidden or closing page", () => {
     return { sink, logger };
   }
 
+  /** The event "b" of the sink is still queued without a request, and goes out when the page is visible again */
+  async function expectSentOnceVisible({ requests, replies, seen }: ReturnType<typeof openFetch>, sink: ReturnType<typeof http>) {
+    expect(requests).toEqual([]);
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
+    show();
+    expect(seen()).toEqual([["b", false]]);
+    replies[0].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, dropped: 0 });
+  }
+
   it.each([["hidden", () => hide()], ["about to unload", () => unload()]])(
     "is handed over with the usual request rules when the page is %s, and counts as sent once confirmed",
     async (_name, leave) => {
@@ -181,14 +192,7 @@ describe("memory queue of a hidden or closing page", () => {
     hide();
     unload();
     await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
-    expect(second.requests).toEqual([]);
-    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
-
-    show();
-    expect(second.seen()).toEqual([["b", false]]);
-    second.replies[0].resolve(ok);
-    await settle();
-    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, dropped: 0 });
+    await expectSentOnceVisible(second, sink);
   });
 
   it.each([["the ordinary request", [0, 1]], ["the handover", [1, 0]]])(
@@ -624,14 +628,7 @@ describe("memory queue of a hidden or closing page", () => {
     hide();
     await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
     expect(flushed).toHaveBeenCalledTimes(1);
-    expect(second.requests).toEqual([]);
-    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
-
-    show();
-    expect(second.seen()).toEqual([["b", false]]);
-    second.replies[0].resolve(ok);
-    await settle();
-    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, dropped: 0 });
+    await expectSentOnceVisible(second, sink);
   });
 
   it.each([
