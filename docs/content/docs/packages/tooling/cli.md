@@ -15,18 +15,33 @@ Use the `superfunctions` npm package for the terminal command:
 npm install -D superfunctions
 ```
 
-Install `@superfunctions/cli` directly if your project imports `defineConfig`. Both packages provide the `superfunctions` and `sfs` commands. Install your adapter and ORM separately when you use schema generation.
+Install `@superfunctions/cli` directly if your project imports `defineConfig`. Both packages provide the `superfunctions` and `sfs` commands.
+
+For schema generation, install your adapter and ORM separately. Both `generate-schema` and `generate-migration` also require TypeScript 5.5 or later, below 7:
+
+```sh
+npm install -D 'typescript@>=5.5 <7'
+```
 
 ## Initialize and validate configuration
 
-From your project directory, run:
+In a project with `"type": "module"` in `package.json`, run these commands from the project directory:
 
 ```sh
 npx superfunctions init
 npx superfunctions validate
 ```
 
-The first command writes `superfunctions.config.js` if it is absent. It detects the ORM from `package.json` and defaults to Drizzle. The second checks the configuration structure. Add your library declarations and adapter settings before generating migrations.
+The first command writes an ES module, `superfunctions.config.js`, if it is absent. It detects the ORM from `package.json` and defaults to Drizzle. The second checks the configuration structure.
+
+If your project declares `"type": "commonjs"` or omits `type`, run `npx superfunctions init`, then rename the generated file and validate it:
+
+```sh
+mv superfunctions.config.js superfunctions.config.mjs
+npx superfunctions validate --config superfunctions.config.mjs
+```
+
+Use `--config superfunctions.config.mjs` with each command that reads the renamed file. Add your library declarations and adapter settings before generating migrations.
 
 | Command | What it does |
 | --- | --- |

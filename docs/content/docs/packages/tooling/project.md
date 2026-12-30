@@ -13,7 +13,7 @@ Build the package from the [public source](https://github.com/21nCo/superfunctio
 
 ## Find and read the project configuration
 
-Run this in a directory that has a trusted `superfunctions.config.*` file, such as the one created by [CLI init](/docs/packages/tooling/cli).
+Run this in a directory that has a trusted `superfunctions.config.*` file, such as the one created by [CLI init](/docs/packages/tooling/cli). If your project declares `"type": "commonjs"` or omits `type`, rename the generated file to `superfunctions.config.mjs` first.
 
 ```js
 import { findConfig, loadConfigModule } from "@superfunctions/project";
@@ -21,8 +21,8 @@ import { findConfig, loadConfigModule } from "@superfunctions/project";
 const { configPath } = await findConfig(process.cwd());
 if (configPath === null) throw new Error("No Superfunctions config in this directory");
 
-const { value } = await loadConfigModule(configPath);
-console.log(value);
+await loadConfigModule(configPath);
+console.log("Loaded configuration from", configPath);
 ```
 
 `findConfig` also reports nested configs separately. Loading a JavaScript or TypeScript config can execute that file, so use a checkout you trust. Install the optional `jiti` peer when loading `.ts` or `.mts` configs.
