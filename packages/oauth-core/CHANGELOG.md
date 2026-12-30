@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- Mask complete multiline credential arrays with single-quoted elements, give
-  bare and quoted credential names independent bracket scan budgets, and mask
-  command-line credentials after escaped line breaks without shortening masks.
-- Hide credentials before a long text is shortened to `maxStringLength`.
+- Mask multiline arrays and objects in credential assignments before removing
+  their opening brackets, including single-quoted elements joined by `+`. Give
+  bare and quoted credential names independent bracket scan budgets.
+- Mask command-line credential values after escaped line breaks and tabs,
+  including quoted values that start with a blank.
+- Find credential spans before shortening long text to `maxStringLength`.
+  Keep the shortening mark when a credential span reaches the cut.
 - Return only the redaction marker for a text with a word of several million
   characters that the patterns cannot scan. An empty marker gives `[REDACTED]`.
 

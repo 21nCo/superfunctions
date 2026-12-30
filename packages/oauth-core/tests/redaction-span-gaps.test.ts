@@ -116,7 +116,7 @@ it.each([
   const pad = "x".repeat(2048 - template.indexOf('"state": 1') - cutoff.length);
   const input = JSON.stringify({ ...record, pad }, null, 2);
   const expected = JSON.stringify({ ...record, log: maskedCommand(redactionMarker), pad }, null, 2)
-    .replace('"state": 1\n}', `"state": ${redactionMarker}`);
+    .replace('"state": 1\n}', `"state": ${redactionMarker}…`);
   expect(redactOAuthValue(input, { redactionMarker })).toBe(expected);
 });
 
@@ -138,6 +138,7 @@ it.each(["", MASK])("finds both options after masking a field with %j", (marker)
 
 it("finds both options after a quoted URL changes the log's closing quotes", () => {
   const input = JSON.stringify({ log: `curl "https://host.test/api" ${COMMAND}` });
+  // The original URL pass consumes the escape before the closing quote.
   const expected = String.raw`{"log":"curl \"https://host.test/api/" run --token [REDACTED]\" \"[REDACTED]\""}`;
   expect(redact(input)).toBe(expected);
 });
