@@ -10,7 +10,7 @@
   "dependencies": {
     "@filefn/server": "*",
     "@filefn/processing": "*",
-    "@superfunctions/db": "0.6.1"
+    "@superfunctions/db": "0.6.2"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

@@ -1,0 +1,37 @@
+name: SecFn keychain on Windows
+
+# Saves, reads and removes made-up values in the Credential Manager of a Windows runner.
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - "secfn/keychain/**"
+      - ".github/workflows/secfn-keychain.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: secfn-keychain-${{ github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: SecFn keychain (Windows)
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+      - run: pnpm --filter "@secfn/keychain" install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter "@secfn/keychain" test src/__tests__/system.test.ts
+        env:
+          SECFN_KEYCHAIN_SYSTEM_TEST: "1"

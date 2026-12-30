@@ -9,6 +9,15 @@ export function escapeLikeWildcards(value: string): string {
   return value.replace(/[\\!%_]/g, '!$&');
 }
 
+/** `column LIKE pattern` for a pattern whose literal text went through `escapeLikeWildcards`. */
+export function escapedLikeSql<T>(
+  sql: (strings: TemplateStringsArray, ...values: unknown[]) => T,
+  column: unknown,
+  pattern: string,
+): T {
+  return sql`${column} LIKE ${pattern} ESCAPE '!'`;
+}
+
 const icontainsPattern = (value: string) => `%${escapeLikeWildcards(value)}%`;
 
 /** Cloudflare D1 refuses a LIKE pattern over 50 bytes, far below SQLite's own limit. */
