@@ -28,7 +28,7 @@ import type {
   OrderBy,
 } from '../../adapter/types.js';
 import { exactTextSql } from '../exact-text-sql.js';
-import { icontainsSql } from '../icontains-sql.js';
+import { escapedLikeSql, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { ICONTAINS, MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { assertNoWhereGroups, listWhereClauses } from '../../adapter/where-groups.js';
@@ -61,14 +61,6 @@ export interface KyselyAdapterConfig {
 }
 
 /**
- * Escape SQL LIKE wildcards to prevent SQL injection
- * Escapes % and _ characters that have special meaning in LIKE patterns
- */
-function escapeLikeWildcards(value: string): string {
-  return value.replace(/[%_]/g, '\\$&');
-}
-
-/**
  * Reference a column inside a raw SQL fragment.
  */
 function textColumn(eb: any, field: string, dialect: KyselyDialect, table: string): any {
@@ -79,6 +71,17 @@ function textColumn(eb: any, field: string, dialect: KyselyDialect, table: strin
   const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
   // Kysely's dotted reference parser trims its parts. Preserve the bare field's spelling.
   return sql`${qualifier}.${sql.id(field)}`;
+}
+
+/** `column LIKE before + text + after`, where every character of `text` stands for itself. */
+function textSearch(
+  eb: any, field: string, dialect: KyselyDialect, table: string, before: string, text: string, after: string,
+): any {
+  const column = textColumn(eb, field, dialect, table);
+  // Without ESCAPE, PostgreSQL accepts bytea columns, and SQLite calls a replaced
+  // two-argument like() and can use a trigram index. Only these characters need it.
+  if (!/[\\%_]/.test(text)) return eb(column, 'like', `${before}${text}${after}`);
+  return escapedLikeSql(getKyselySql(), column, `${before}${escapeLikeWildcards(text)}${after}`);
 }
 
 /**
@@ -110,11 +113,11 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
     case 'not_in':
       return eb(field, 'not in', Array.isArray(value) ? value : [value]);
     case 'contains':
-      return eb(field, 'like', `%${escapeLikeWildcards(String(value))}%`);
+      return textSearch(eb, field, dialect, table, '%', String(value), '%');
     case 'starts_with':
-      return eb(field, 'like', `${escapeLikeWildcards(String(value))}%`);
+      return textSearch(eb, field, dialect, table, '', String(value), '%');
     case 'ends_with':
-      return eb(field, 'like', `%${escapeLikeWildcards(String(value))}`);
+      return textSearch(eb, field, dialect, table, '%', String(value), '');
     case 'icontains':
       return icontainsSql(getKyselySql(), dialect, textColumn(eb, field, dialect, table), value);
     case 'json_array_contains_any': {

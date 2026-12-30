@@ -2,6 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
+import { versionCore, type VersionLagCandidate } from './lag.js';
 import { satisfies, type LintProject } from './pack.js';
 import { contains, type createPolicy } from './severity.js';
 
@@ -99,14 +100,37 @@ function pinsWithResolutions(declared: VersionFiles, installed: VersionFiles): V
   return result;
 }
 
-function incompatible(version: string, range: string): boolean {
-  const exact = exactVersion(range.replace(/^=\s*/, ''));
-  if (exact) return version !== exact;
+function npmComparator(comparator: string): string {
+  const [, operator, spec] = /^(\^|~|[<>]=?|=)?(.*)$/.exec(comparator)!;
+  if (VERSION.test(spec) && versionCore(spec)) return (operator ?? '') + spec;
+  if ((spec === '' && !operator) || /^[x*]$/i.test(spec)) return comparator;
+  const partial = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[xX*]))?(?:\.[xX*])?$/.exec(spec);
+  if (!partial) throw new Error('Unsupported npm comparator');
+
+  // Expand partial lower bounds before comparing a prerelease to the stable boundary.
+  if (operator !== '>' && operator !== '>=') return comparator;
+  const major = Number(partial[1]);
+  const hasMinor = /^\d+$/.test(partial[2] ?? '');
+  const minor = hasMinor ? Number(partial[2]) : 0;
+  const lower = operator === '>=' ? [major, minor, 0] : hasMinor ? [major, minor + 1, 0] : [major + 1, 0, 0];
+  if (!lower.every(Number.isSafeInteger)) throw new Error('Unsupported npm comparator');
+  return '>=' + lower.join('.');
+}
+
+/** An unsupported range provides no evidence about the installed version. */
+function matchesRange(version: string, range: string, verifyNpm = false): boolean | undefined {
+  const pin = range.replace(/^=\s*/, '');
+  const exact = !verifyNpm || versionCore(pin) ? exactVersion(pin) : undefined;
+  if (exact) return version === exact;
   const [, release, prerelease] = VERSION.exec(version)!;
   try {
-    return !range.split('||').some(branch => {
-      const comparators = branch.trim().replace(/(\S+)\s+-\s+(\S+)/g, '>=$1 <=$2')
-        .replace(/([<>=~^]+)\s+/g, '$1').split(/\s+/);
+    const branches = range.split('||').map(branch => {
+      // Start hyphen ranges at a token boundary so a failed match cannot rescan a token's suffixes.
+      const comparators = branch.trim().replace(/(^|\s)(\S+)\s+-\s+(\S+)/g, '$1>=$2 <=$3')
+        .replace(/([<>=~^])\s+/g, '$1').split(/\s+/);
+      return verifyNpm ? comparators.map(npmComparator) : comparators;
+    });
+    return branches.some(comparators => {
       let allowsPrerelease = !prerelease;
       const matches = comparators.map(comparator => {
         const [, operator, spec] = /^([<>=~^]*)(.*)$/.exec(comparator)!;
@@ -123,8 +147,7 @@ function incompatible(version: string, range: string): boolean {
       return allowsPrerelease && matches.every(Boolean);
     });
   } catch {
-    // An unsupported range cannot prove a mismatch.
-    return false;
+    return undefined;
   }
 }
 
@@ -148,8 +171,9 @@ function comparePrerelease(left?: string, right?: string): number {
 
 export async function checkSupply(project: LintProject, includeAdoptionNotes: boolean,
   policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>, physicalRoot: string,
-  sourcePaths: () => Promise<string[]>): Promise<SupplyFinding[]> {
+  sourcePaths: () => Promise<string[]>) {
   const findings: SupplyFinding[] = [];
+  const versionCandidates: VersionLagCandidate[] = [];
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
@@ -245,8 +269,18 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       }
 
       const declaredVersion = 'range' in source ? exactVersion(source.range.replace(/^=\s*/, '')) : undefined;
+      const installedVersion = exactVersion(installed?.manifest.version);
       recordVersion(target, fn, file, 'declared', declaredVersion);
-      recordVersion(target, fn, file, 'installed', exactVersion(installed?.manifest.version));
+      recordVersion(target, fn, file, 'installed', installedVersion);
+      if (source.kind === 'npm' || source.kind === 'alias') {
+        const pin = source.range.replace(/^=\s*/, '');
+        const version = versionCore(pin) ? declaredVersion
+          : installedVersion && versionCore(installed?.manifest.version) && installed?.manifest.name === target &&
+            matchesRange(installedVersion, source.range, true) === true ? installedVersion : undefined;
+        versionCandidates.push({ name: target, fn, file, version });
+      } else if (source.kind === 'catalog') {
+        versionCandidates.push({ name: target, fn, file });
+      }
     }
   }
 
@@ -260,7 +294,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       const coreSource = declaredCore && resolvedSource(declaredCore);
       const core = exactVersion((await lookup(root, 'authfn'))?.manifest.version)
         ?? (coreSource && 'range' in coreSource ? exactVersion(coreSource.range) : undefined);
-      if (core && incompatible(core, range)) {
+      if (core && matchesRange(core, range) === false) {
         findings.push({ rule: mixedRule, file, fn: 'authfn', severity: 'error', match: `${packageName}@${range} vs authfn@${core}`,
           message: `${packageName} requires authfn ${range}, but this scope resolves authfn ${core}.` });
       }
@@ -382,5 +416,5 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
-  return findings;
+  return { findings, versionCandidates };
 }
