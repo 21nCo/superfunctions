@@ -231,12 +231,13 @@ const books = await adapter.findMany({
 - SQLite's `LIKE` reads stored text only up to a NUL character, so a match after
   one is not found.
 - `icontains` often matches several rows. On the SQL adapters, `update` and `delete`
-  change every matching row, as they do for every operator; memory changes only the
-  first. To change one row, filter on a field that identifies it, such as its ID.
-- On MySQL, `update` reads the row back with the same filter, as it does for every
-  operator. If it changes the searched field so that the filter no longer matches,
-  the write succeeds but the call can throw `NotFoundError` or return another
-  matching row. Filter on a field the update does not change.
+  with a flat list change every matching row, as they do for every operator; memory
+  changes only the first. To change one row, filter on a field that identifies it,
+  such as its ID.
+- On MySQL, `update` with a flat list reads the row back with the same filter, as it
+  does for every operator. If it changes the searched field so that the filter no
+  longer matches, the write succeeds but the call can throw `NotFoundError` or return
+  another matching row. Filter on a field the update does not change.
 - A value that is not a string, or that has a NUL character or an unpaired
   surrogate, is rejected with `SchemaValidationError` before any query runs.
 - `upsert` and the transaction-only `deleteManyReturning` reject the operator
@@ -335,14 +336,38 @@ const tasks = await adapter.findMany({
   most 256 clauses. An empty group counts as one clause. Beyond either limit the
   adapter throws `WhereGroupLimitError` before any read or write. Flat lists
   have no limit.
-- `update` and `delete` refuse a tree without clauses that selects every row, as
-  they refuse an empty list.
+- On Cloudflare D1, Drizzle reports `whereGroups: false` and throws
+  `OperationNotSupportedError` for any filter containing a group before sending
+  a query. Flat filters work as before.
+- `update` and `delete` refuse a tree without clauses that selects every row, such
+  as an empty `and` group, before any read or write. The error is
+  `OperationNotSupportedError` from an adapter that refuses groups there, or the
+  plain "requires a non-empty where clause" `Error` that an empty list gets, from
+  an adapter that accepts them or from the row-level namespace wrapper.
+- Drizzle supports groups in reads, counts, `updateMany` and `deleteMany` on
+  PostgreSQL, SQLite and MySQL. A grouped single-row `update` throws
+  `OperationNotSupportedError` before running any SQL on all three.
+- With Drizzle on MySQL, a grouped single-row `delete` removes at most one row
+  in a single statement. On PostgreSQL and SQLite it throws
+  `OperationNotSupportedError` before running any SQL.
+- In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
+  around it leaves out that row. The memory adapter decides it as true or false:
+  `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.
+  Without `not`, `ne` with a value and `not_in` with a list of values also leave out
+  a row whose field is `NULL` in SQL, while the memory adapter returns it; flat
+  clauses already behave this way, and groups do not change it.
+  Comparing with `null` itself (`eq` or `ne`) works the same everywhere. Name the
+  `NULL` case yourself when it matters. `icontains` on PostgreSQL and SQLite, and
+  `eq_exact` on SQLite, are false for `NULL`, so `not` around them returns the row.
+  On MySQL, `not` around `icontains` leaves it out.
 - The row-level namespace wrapper joins the namespace to the whole tree with AND.
   A group that filters on the namespace column is rejected with a `TypeError`.
 
 Check `adapter.capabilities.operations.whereGroups === true` before using
-groups. Only the memory adapter supports them; Drizzle, Kysely and Prisma throw
-`OperationNotSupportedError`. A custom adapter that handles only flat lists can
+groups. The memory adapter and Drizzle on PostgreSQL, SQLite and MySQL support
+them. Kysely, Prisma and Drizzle on D1 throw `OperationNotSupportedError`.
+With Drizzle, `upsert` and `deleteManyReturning`
+still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
 narrows the list to `WhereClause[]`.
 
@@ -847,6 +872,47 @@ or increment can reuse them. Expired rows remain stored until they are
 overwritten or deleted. Keep all writes to `sf_kv` behind the adapter.
 The `cas_applied` column is internal and lets a conditional write return its
 outcome and the current value from the same SQL statement.
+
+#### Sweep expired SQL KV rows
+
+For a new database, apply `SQL_ATOMIC_KV_DDL` first. Add this index in a
+migration on PostgreSQL or SQLite/D1, including databases with an existing
+`sf_kv` table. The migration can be run again safely.
+
+```sql
+CREATE INDEX IF NOT EXISTS sf_kv_sweep_idx
+  ON sf_kv (key, expires_at) WHERE expires_at IS NOT NULL;
+```
+
+The same statement is exported as `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` from
+`@superfunctions/db/adapters/sql-kv`. The sweep also works without the index.
+Leave it out on PostgreSQL if keys can come close to the size limit of an index
+entry (about 2,700 bytes). The entry also holds `expires_at`, so a key that
+just fits the primary key can make the migration or a later write fail.
+
+The store checks the database encoding on its first sweep. UTF-8 databases
+use indexable key ranges. Other encodings use a literal prefix comparison.
+On PostgreSQL databases with another encoding, a prefix the encoding cannot
+represent matches nothing. The same holds for the few characters PostgreSQL
+changes when it stores them, such as `¦` in EUC_JP, so avoid them in prefixes.
+The sweep does not support the PostgreSQL server encoding `MULE_INTERNAL`. It
+fails there without deleting anything.
+
+```typescript
+const deleted = await atomicStore.sweepExpired({ prefix: 'ratelimit-epoch:', limit: 500 });
+```
+
+`prefix` must be non-empty. Matching starts at the beginning of the key, is
+case-sensitive, and treats wildcard characters as ordinary text. `limit` must
+be an integer from 1 to 1000. Each call deletes up to that many rows in key
+order and returns the number actually removed. It uses the database's
+statement time, including rows that expire at that instant. Renewed live rows
+and rows without an expiry stay in the table.
+
+Schedule the call periodically for each prefix you manage. Start with one
+batch per scheduled run and call again when the batch is full if you need to
+drain a backlog. Another scheduled run can pick up any rows left after
+concurrent activity.
 
 `incr` starts an absent counter at zero. The amount, stored base-10 integer,
 and result must be JavaScript safe integers. Invalid counters and overflow

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Dodo payment event that names no single subscription no longer turns off the
+  renewal of the subscription it belongs to, and the app no longer receives
+  `subscription.canceled` for it. A payment whose money went back still does
+  both. One-time purchases work as before.
 - Billing account IDs are compared exactly, also when the database ignores case,
   accents or trailing spaces. An account stored under another spelling counts as
   not found, so its plan, usage and quota no longer reach a caller who asked for

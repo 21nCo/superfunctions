@@ -81,7 +81,7 @@ describe("DFQL Htree (Phase 13)", () => {
     return body.result.data[0].children;
   }
 
-  it("keeps exact stored-path children with shared-prefix roots and excludes FK-only rows", async () => {
+  it("keeps exact stored-path and FK-only children with shared-prefix roots", async () => {
     const root = "goal:g1-alt";
     await seedFixture(adapter, { records: { goal: [
       { id: root, label: "Another root", ancestry: "" },
@@ -89,7 +89,7 @@ describe("DFQL Htree (Phase 13)", () => {
       { id: "goal:linked", label: "FK-only child", parentId: root },
     ] } });
     expect(await storedChildren(router, root, { includeAncestorInactive: null }))
-      .toMatchObject([{ id: "goal:stored" }]);
+      .toMatchObject([{ id: "goal:linked" }, { id: "goal:stored" }]);
     expect(await storedChildren(router, "goal:stored")).toEqual([]);
   });
 

@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { once } from 'node:events';
+import { createReadStream, existsSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
 import { SHIM_FILE, TEMPLATE, bareKind, checkPackedBare, gitFile } from './assert-bare-release.mjs';
 import { REPOS } from './owners.mjs';
@@ -38,9 +39,57 @@ for (const script of ['build', 'test']) {
 // Generated release inputs must already be committed at the immutable tag.
 // In particular, generating registry catalogs here would invalidate their signature.
 const typecheck = manifest.scripts?.typecheck ? 'typecheck' : 'type-check';
-for (const script of ['generate:check', 'build', typecheck, 'test']) {
-  if (manifest.scripts?.[script]) npm('run', script);
+const parent = path.dirname(cwd);
+const parentModules = path.join(parent, 'node_modules');
+const packageModules = path.join(cwd, 'node_modules');
+let linkedModules = false;
+let interrupted;
+let check;
+const useProcessGroup = process.platform !== 'win32';
+const stopCheck = signal => {
+  interrupted ??= signal;
+  if (!check?.pid) return;
+  try {
+    if (useProcessGroup) process.kill(-check.pid, signal);
+    else check.kill(signal);
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+};
+try {
+  // Sibling sources need the isolated install. Keep it below the root so checks
+  // that detect a root workspace installation still take their isolated path.
+  if (parent !== root && cwd !== root && !existsSync(path.join(root, 'node_modules')) && existsSync(packageModules)) {
+    process.on('SIGINT', stopCheck);
+    process.on('SIGTERM', stopCheck);
+    linkedModules = await symlink(packageModules, parentModules, 'junction').then(() => true, error => {
+      if (error.code !== 'EEXIST') throw error;
+      return false;
+    });
+  }
+  for (const script of ['generate:check', 'build', typecheck, 'test']) {
+    if (interrupted) break;
+    if (!manifest.scripts?.[script]) continue;
+    if (!linkedModules) {
+      npm('run', script);
+      continue;
+    }
+    check = spawn('npm', ['run', script], {
+      cwd, stdio: 'inherit', env: { ...process.env, CI: 'true' }, detached: useProcessGroup,
+    });
+    const [status, signal] = await once(check, 'exit');
+    check = undefined;
+    if (!interrupted && status !== 0) throw new Error(`npm run ${script} failed (${signal ?? status})`);
+  }
+} finally {
+  try {
+    if (linkedModules) await unlink(parentModules);
+  } finally {
+    process.off('SIGINT', stopCheck);
+    process.off('SIGTERM', stopCheck);
+  }
 }
+if (interrupted) process.exit(128 + constants.signals[interrupted]);
 // A bare package's front-door test runs on what the tag committed, not on the working tree an install, build or test
 // hook may have changed: a fresh folder holds only the package's committed manifest, re-export files, shim and test
 // (which must be the committed template), npm installs the pinned core and CLI there from the registry, and the test

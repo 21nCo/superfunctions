@@ -23,7 +23,7 @@ It is intentionally _unopinionated_ where it matters and _opinionated_ where it 
 
 - **Bring your own storage.** filefn talks to any `StorageAdapter` from `@superfunctions/storage` — local disk, S3, GCS, Azure Blob, Cloudflare R2, or a MinIO endpoint. Multipart, signed URLs, and proxy downloads are negotiated at the adapter layer.
 - **Bring your own database.** Files, versions, sessions, parts, permissions, shares, and artifacts are stored through a pluggable adapter contract. In-memory, Drizzle, raw Postgres, or SQLite — all work today.
-- **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, dedup, quotas, and rate limits run only when configured.
+- **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, quotas, and rate limits run only when configured.
 - **Type-safe end to end.** `@filefn/server` (Node), `@filefn/client` (browsers/Node), `filefn` on PyPI, and `FileFnClient` (a SwiftPM product in the repository's root package) speak the same envelopes, error codes, and routes — derived from a single OpenAPI contract.
 - **Resumable by design.** Multipart upload sessions, idempotency keys, anonymous upload session tokens, OPFS-staged offline uploads, HEIC preprocessing, and proxy-mode downloads are wired in by default.
 - **Observable by default.** Every meaningful action emits a structured event (`upload.started`, `part.recorded`, `file:uploaded`, `processing.completed`, …) through a single emitter. Sensitive values — signed URLs, session tokens, auth headers — are redacted before they leave the kernel.
@@ -50,7 +50,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 | Rate limiting | Per-route limits (uploadInit/sign/complete, download, shareDownload, artifactDownload) on top of `@superfunctions/middleware` | opt-in via `rateLimit` |
 | Processing pipeline | Thumbnails, PDF previews, OCR, image transforms, audio waveforms, video posters/transcodes — composable processors with stable artifacts | opt-in via `processing.enabled` |
 | Render intents | Single `getRenderable` API that picks the right artifact (thumbnail/preview/full/download) and falls back to placeholders | bundled |
-| Deduplication | Optional content-addressable storage with checksum-based dedup that respects per-policy/tenant scoping | opt-in via `dedup.enabled` |
+| Checksums | SHA-256 checksum of each completed upload. Every upload keeps its own stored copy in this version | opt-in via `dedup.enabled` |
 | Native handoff | WKWebView bridge with asset-handle uploads, native preview URLs, and a stable handshake protocol | `@filefn/swift-bridge` + `FileFnWebViewBridgeHost` |
 | OpenAPI | One OpenAPI 3.1 client contract shared by the Node, Python and Swift SDKs | [API reference](./api) |
 
@@ -70,7 +70,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 ## How is this different from…
 
 - **UploadThing / Uploadcare / Cloudinary** — those are hosted products. FileFn is an open-source kernel that runs in your own backend with your own storage.
-- **Direct S3 client uploads** — direct uploads work until you need versioning, server-side processing, share links, dedup, OPFS-backed offline mode, or a real permission model. filefn keeps the signed-URL path-of-least-resistance and adds everything else when you turn it on.
+- **Direct S3 client uploads** — direct uploads work until you need versioning, server-side processing, share links, OPFS-backed offline mode, or a real permission model. filefn keeps the signed-URL path-of-least-resistance and adds everything else when you turn it on.
 - **Uppy / TUS / FilePond servers** — those are upload servers. filefn is an upload server _plus_ a downstream model: storage targets per policy, deterministic storage paths, processing artifacts, share-link tokens, render intents, and a Swift native bridge.
 - **Roll your own** — FileFn already handles the parts that take longest to get right: resumable sessions, idempotency, offline recovery and processing.
 
@@ -1219,7 +1219,7 @@ flowchart LR
 - [Storage targets](./storage-targets) — durable / temporary tiers and per-policy artifact targets.
 - [Render intents](./render-intents) — `thumbnail` / `preview` / `full` / `download` and the placeholder fallback.
 - [Artifacts](./artifacts) — the processing pipeline output model.
-- [Dedup](./dedup) — content-addressable storage with policy/tenant scoping.
+- [Dedup](./dedup) — every upload keeps its own stored copy in this version.
 - [Grants](./grants) — per-user / per-tenant permission grants.
 - [Share links](./share-links) — tokenised, optionally auth-required, optionally download-capped.
 - [Offline](./offline) — OPFS staging, automatic resume, and pending-local previews.
@@ -1337,7 +1337,7 @@ The kernel resists three temptations:
 
 1. **It does not know about your auth.** `auth.resolveSession` and `authorizer` plug in, but the kernel itself does not store users. It treats every request as carrying a `principalId` (and optional `tenantId`) — it's your job to derive those from cookies / JWTs / API keys.
 2. **It does not know about your storage layout.** Every `Policy.storagePath` is a function of `(tenantId, principalId, fileId, versionId, fileName)`. There's a sane default; you can swap it per policy without touching the kernel.
-3. **It does not assume you've turned everything on.** Share links, grants, processing, dedup, and quota are all optional. Skipping any of them removes its routes from the surface, removes its tables from the schema, and removes its events from the catalog.
+3. **It does not assume you've turned everything on.** Share links, grants, processing, and quota are all optional. Skipping any of them removes its routes from the surface, removes its tables from the schema, and removes its events from the catalog.
 
 The result is a small, composable kernel where adding a feature is mostly turning on a config flag, and removing one is mostly turning that flag off.
 
@@ -1471,14 +1471,14 @@ Deleting a file deletes its versions and its artifacts. The kernel does not curr
 Source: https://filefn.com/docs/core-concepts/dedup
 
 
-Optional content-addressable storage with policy- and tenant-scoped checksums.
+Every upload keeps its own stored copy in FileFn server 0.10.0.
 
 
 # Deduplication
 
-When two users upload the same 50 MB PDF, you'd rather store one copy than two. filefn ships an optional dedup pipeline that does this *safely* — scoped per policy and per tenant, with explicit visibility into what's shared.
+In `@filefn/server` 0.10.0 every upload keeps its own stored copy, also when an equal file is already stored. Sharing one stored copy between equal uploads is switched off in this version.
 
-## Enabling it
+## The option
 
 ```ts
 const fileFn = createFileFn({
@@ -1487,62 +1487,17 @@ const fileFn = createFileFn({
 });
 ```
 
-That's the entire knob. With dedup off, every upload creates a new storage object.
+`dedup.enabled` stays valid, so you do not have to change your configuration. It has no effect on storage. The server logs one warning about it when it starts. With the option on, FileFn still reads each completed upload once and records its SHA-256 checksum in `fileVersions.checksumSha256Base64`. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails. Proxy downloads use that checksum for their `ETag` when the version also has a recorded storage target (`fileVersions.storageTarget`).
 
-## How it works
+## Copies shared by an earlier version
 
-```mermaid
-flowchart TD
-  A[POST /upload/:id/complete] --> B[Compute SHA-256 of final bytes]
-  B --> C{Existing fileVersions row\nwith same checksum + tenantId + policy?}
-  C -- yes --> D[Reuse existing storageKey]
-  C -- no --> E[Write new storage object + fileVersions row]
-  D --> F[Insert fileVersions row referencing existing storageKey]
-  E --> F
-  F --> G[Insert / update files row]
-```
+Files that already share a stored copy stay as they are and stay readable. FileFn looks for other users of a stored object before it deletes the object, so the shared copy stays until the last file that uses it is deleted. The shared copies themselves need no migration. The update to 0.10.0 does need the [upgrade to schema version 3](../reference/schema#upgrade-to-schema-version-3) before the server starts.
 
-Dedup matches on `(checksumSha256Base64, tenantId, policy)`:
+To find shared copies, look for `fileVersions` rows with the same `storageKey` in the same store; this is only for looking, not for deciding what to delete. The store is the row's `storageTarget`; for an older row without one, it is the storage target of the file's policy. The same key in two stores is two separate objects. If your storage adapter has only one store, comparing the keys is enough.
 
-- Different tenants → different storage objects. Always.
-- Same tenant, different policies → different storage objects. Policies often imply different lifecycle and access; bridging them would surprise operators.
-- Same tenant, same policy → reuse the existing storage object.
+## Storage use
 
-`fileVersions` rows are still 1-to-1 with logical uploads. Only the underlying `storageKey` is shared.
-
-## Why scoped, not global
-
-Global dedup (every byte-identical upload across the whole system points at one object) maximises savings but creates two problems:
-
-1. **Tenant data leaks** — if tenant A's bytes are stored at the same key as tenant B's, audits and compliance get murky. Even with grants enforcing access, the storage layout would pretend they're the same file.
-2. **Lifecycle conflicts** — tenant A's policy says "retain forever," tenant B's policy says "delete in 30 days." Dedup would force you to pick one.
-
-Per-tenant + per-policy scoping avoids both. You give up some savings; you keep auditable separation.
-
-## What dedup *doesn't* do
-
-- It doesn't dedup parts mid-upload. Each session uploads its own bytes.
-- It doesn't dedup across multipart vs. single-shot uploads (different paths, but the same final checksum).
-- It doesn't ship "convergence" — if 100 users upload the same file in parallel, you may briefly write 100 storage objects before the dedup index catches up. The kernel resolves this by keeping the first stored object and orphaning later duplicates (cleaned up by the abort-expired job).
-
-## Verifying dedup is firing
-
-Subscribe to events:
-
-```ts
-fileFn.events.on("file:uploaded", (e) => {
-  console.log("uploaded", e.fileId, e.versionId);
-});
-```
-
-Then look at `fileVersions` rows: if two have the same `storageKey` (and `checksumSha256Base64`), dedup landed correctly.
-
-## When *not* to enable dedup
-
-- You're writing transient content (CI artifacts, transient screenshots) where storage cost is negligible and write bandwidth doesn't matter.
-- You require every upload to have its own storage object for forensic reasons (e.g. immutable audit logs that pin one object per upload).
-
-The default is off precisely because the right answer is workload-specific.
+Plan storage for one object per upload. Equal files uploaded after the update to 0.10.0 are stored once for each upload.
 
 
 ---
@@ -1878,15 +1833,15 @@ An `in_progress` replay whose completion was already decided adds `completionSta
 
 An offline replay (`@filefn/client`'s queue) also sends `x-filefn-replay-scope` on every `upload/init`, its first included: the scope of the owner and tenant it must act for (`rs_` and the hex SHA-256 of `["filefn-replay-scope", principalId, tenantId ?? null]` as JSON), which the response echoes as `replayScope`. A marked init whose caller is not authenticated or is the shared `anonymous` principal is refused with 401, also where auth is optional, and one whose caller has another owner or tenant with 409 `FILEFN_REPLAY_SCOPE_MISMATCH`; neither creates anything. Unmarked requests are unchanged.
 
-Servers before 0.8 read the key only from the header. 0.8 also honors an `idempotencyKey` in the JSON body (what `@filefn/client` 0.4 and earlier sent) for one minor version, with a deprecation warning; a request giving both must give the same value. A body-only key (no header and no `x-filefn-replay-scope`, the pre-0.5 form) returns its session while parts can still be uploaded (`pending`, or `in_progress` with no completion started): such a client ignores the replay fields and signs parts `1..totalParts`, then completes. A session that completed or whose completion started is returned with `totalParts: 0`, so the client signs no part and its completion call returns (or finishes) the one publication (a completed session that recorded no version of its own gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED`). For an aborted or expired session, which published nothing, or a different payload under the key, it gets a fresh session without the key, as servers before 0.8 did. The header form replays every outcome.
+Servers before 0.8 read the key only from the header. Servers 0.8 and 0.10.0 also accept an `idempotencyKey` in the JSON body (what `@filefn/client` 0.4 and earlier sent), with a deprecation warning. The warning says the server will ignore the body key after the next minor release. Send the `x-idempotency-key` header. A request giving both must give the same value. A body-only key (no header and no `x-filefn-replay-scope`, the pre-0.5 form) returns its session while parts can still be uploaded (`pending`, or `in_progress` with no completion started): such a client ignores the replay fields and signs parts `1..totalParts`, then completes. A session that completed or whose completion started is returned with `totalParts: 0`, so the client signs no part and its completion call returns (or finishes) the one publication (a completed session that recorded no version of its own gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED`). For an aborted or expired session, which published nothing, or a different payload under the key, it gets a fresh session without the key, as servers before 0.8 did. The header form replays every outcome.
 
 Unauthenticated (anonymous) callers get no idempotency: they all share one scope, and only the caller that created a session holds its `uploadSessionToken`, so a retry always creates a fresh session with its own token. The abandoned session expires on its own.
 
 ## Sessions stored by earlier servers
 
-Before 0.9.0, `idempotencyKey` held the key: raw in 0.6 and earlier, hashed in 0.7 and 0.8. 0.9.0 stores new keys in `scopedIdempotencyKey` and only reads the old column, always requiring the session's owner and tenant to match the caller's. A raw key is matched whatever its shape, so one that looks like `idem_<sha256>` also replays its original session, unless a 0.7 or 0.8 server already started another session for a retry with it: that later session is then the one replayed. Another caller's old key never blocks or answers yours.
+Before 0.10.0, `idempotencyKey` held the key: raw in 0.6 and earlier, hashed in 0.7 and 0.8. 0.10.0 stores new keys in `scopedIdempotencyKey` and only reads the old column, always requiring the session's owner and tenant to match the caller's. A raw key is matched whatever its shape, so one that looks like `idem_<sha256>` also replays its original session, unless a 0.7 or 0.8 server already started another session for a retry with it: that later session is then the one replayed. Another caller's old key never blocks or answers yours.
 
-The expiry sweep clears the old key of a completed session once the session expires, up to 900 sessions per sweep; the session itself stays, and a later retry with that key starts a new upload. The new column needs a migration before 0.9.0 serves traffic: see [Schema](../reference/schema#upgrade-to-schema-version-3).
+The expiry sweep clears the old key of a completed session once the session expires, up to 900 sessions per sweep; the session itself stays, and a later retry with that key starts a new upload. The new column needs a migration before 0.10.0 serves traffic: see [Schema](../reference/schema#upgrade-to-schema-version-3).
 
 ## What's in the payload hash
 
@@ -1933,9 +1888,7 @@ Offline, your key becomes the prefix of each staged generation's own key (`<key>
 These are different.
 
 - **Idempotency** prevents accidental duplicate *sessions*. It runs at the protocol layer.
-- **Dedup** (when `dedup.enabled`) prevents accidental duplicate *storage objects*. It runs at the file-version layer, scoped per policy / tenant. See [Dedup](./dedup).
-
-You generally want both turned on.
+- **Dedup** is about duplicate *storage objects*. It is switched off in this version: every upload keeps its own stored copy. See [Dedup](./dedup).
 
 
 ---
@@ -2048,7 +2001,7 @@ If the same part number is completed twice with **different** etags, the server 
 
 ## Verifying upload integrity
 
-If your storage adapter supports it (S3 with `x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, or any adapter that surfaces a final SHA-256), filefn writes the checksum into `fileVersions.checksumSha256Base64`. Dedup uses this directly; clients can verify the upload by recomputing locally.
+With `dedup.enabled: true`, filefn reads the completed object once, computes its SHA-256 checksum and writes it into `fileVersions.checksumSha256Base64`. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails. Clients can verify the upload by recomputing the checksum locally. With the option off, which is the default, no checksum is recorded.
 
 
 ---
@@ -3003,11 +2956,11 @@ You also frequently want artifacts (thumbnails, PDF previews, OCR text) to land 
 
 Read with `resolveStorageTarget(policy)` and `resolveArtifactStorageTarget(policy)` in code.
 
-FileFn records the target of each uploaded or imported version. A replacement can use a different target while the file keeps its original policy. Downloads, processing, object reuse, and deletion use the version's recorded target.
+FileFn records the target of each uploaded or imported version. The file keeps its original policy even if a replacement used a different target. Downloads, processing, object reuse, and deletion use the version's recorded target.
 
-Versions stored before [schema version 3](../reference/schema#upgrade-to-schema-version-3) keep following the file policy while their target is null. Before changing a policy's target, fill in the old target for those versions wherever you know where their objects are stored. Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
+Versions stored before [schema version 3](../reference/schema#upgrade-to-schema-version-3) keep following the file policy while their target is null. See [Using a different store for new uploads](../reference/schema#using-a-different-store-for-new-uploads). Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
 
-New multipart sessions also record the target where the upload started. Keep that target configured until the upload finishes and FileFn can clean up its session. See [expiry cleanup](../sdk/server#expired-upload-sessions).
+New multipart sessions also record the target name where the upload started. Keep that name mapped to its original bucket until FileFn finishes cleaning up the sessions that recorded it. See [expiry cleanup](../sdk/server#expired-upload-sessions).
 
 ## How the adapter sees it
 
@@ -3290,7 +3243,7 @@ The diagram shows the built-in download rules. Supply an `Authorizer` to add rul
 - User-uploaded content the user later shares with one or two others → `shared` + grants.
 - User-uploaded content that's strictly personal → `private`.
 
-You can change a file's visibility after upload (via grants), but not its policy. If you need the same content under different policies, upload it twice — dedup handles the storage cost.
+You can change a file's visibility after upload (via grants), but not its policy. If you need the same content under different policies, upload it twice.
 
 
 ---
@@ -3612,7 +3565,7 @@ The server listens on `:3001`. Hit `GET /health` to confirm DB connectivity. The
 Source: https://filefn.com/docs/features
 
 
-Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, dedup, quotas, offline, HEIC, policies, rate limiting.
+Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, quotas, offline, HEIC, policies, rate limiting.
 
 
 # Features
@@ -3631,7 +3584,7 @@ filefn is composed of a small set of features. The bundled ones are always-on. T
 - [Share links](./share-links) — tokenised, optionally auth-required, optionally download-capped.
 - [Grants](./grants) — per-user / per-tenant permission grants with TTLs.
 - [Processing](./processing) — thumbnails, PDF previews, OCR, image transforms, audio waveforms, video posters.
-- [Deduplication](./dedup) — content-addressable storage with policy/tenant scoping.
+- [Deduplication](./dedup) — what `dedup.enabled` does in this version.
 - [Quota](./quota) — pluggable storage quota that gates uploads.
 - [Offline](./offline) — OPFS-staged uploads, automatic resume, pending-local previews.
 - [HEIC preprocessing](./heic) — automatic HEIC → JPEG conversion in the browser and on iOS.
@@ -3647,67 +3600,25 @@ Each page covers: what the feature does, how to enable it, the routes it adds, t
 Source: https://filefn.com/docs/features/dedup
 
 
-Optional content-addressable storage with policy- and tenant-scoped checksums.
+What dedup.enabled does in FileFn server 0.10.0.
 
 
 # Dedup
 
-See [Core Concepts › Dedup](../core-concepts/dedup) for the conceptual overview. This page is the operator-facing reference.
+In `@filefn/server` 0.10.0 `dedup.enabled` does not share stored copies: every upload keeps its own. See [Core Concepts › Deduplication](../core-concepts/dedup) for what that means for files that already share one.
 
-## Enabling
+## With `dedup.enabled: true`
 
-```ts
-const fileFn = createFileFn({
-  database: db, storage,
-  dedup: { enabled: true },
-});
-```
+- The option is accepted, and the server logs one warning that it has no effect on storage in this version.
+- Completing an upload reads the stored object once and records its SHA-256 checksum on the version. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails.
 
-The kernel checks `(checksumSha256Base64, tenantId, policy)` on `complete` and reuses an existing storage object when there's a match.
-
-## Schema impact
-
-No new tables. Dedup is implemented through the existing `fileVersions` index on `(checksumSha256Base64, tenantId)`. When dedup is on:
-
-- `fileVersions.checksumSha256Base64` is required for every new version.
-- The kernel relies on the storage adapter to compute / surface a SHA-256 of the final bytes.
-
-If your adapter doesn't expose a checksum, dedup turns into a no-op for that adapter.
-
-## Adapter requirements
-
-Adapters that support dedup (S3, GCS, R2 with the appropriate flags, local FS via post-write hash):
-
-- `completeMultipartUpload` returns the final `ETag` and SHA-256 (or filefn computes the SHA-256 on its own from the part list).
-- `put` similarly.
-
-Adapters that don't are still safe — `complete` succeeds, but `checksumSha256Base64` is `null` and dedup skips.
-
-## What happens when dedup hits
-
-```ts
-fileFn.events.on("file:uploaded", (event) => {
-  // event.fileId is new
-  // event.versionId is new
-  // The underlying storageKey may be shared with another fileVersions row.
-});
-```
-
-There's no separate "dedup.hit" event today. Add one in your code by checking whether `versions.findMany({ storageKey })` returns more than one row.
+With the option off, which is the default, no checksum is computed.
 
 ## Cleanup
 
-When deleting the last `fileVersions` row that references a `storageKey`, also delete the storage object. The kernel's default delete already does this — it counts references before issuing the storage delete.
+`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files.
 
-## Caveats
-
-- Dedup is per-tenant, per-policy. Cross-tenant or cross-policy duplicates create separate storage objects.
-- Dedup doesn't compact retroactively. If you turn it on after running for months, existing duplicates stay duplicated.
-- Dedup races at scale: 100 simultaneous identical uploads may briefly write 100 storage objects before the dedup index converges. Orphans are cleaned by the abort/expire job.
-
-## See also
-
-- [Recipes › Storage cost optimisation](../recipes/cdn-integration) — pairing dedup with CDN caching.
+Do not delete stored objects with your own code. Use `deleteFile` and the scheduled cleanup calls: only they can see every use of an object, including uploads and imports that are still being finished.
 
 
 ---
@@ -4608,7 +4519,7 @@ Your client UI can show "you're at 99.5 GiB of 100 GiB; this upload would exceed
 
 ## Quota and dedup
 
-When dedup is on, an upload that hits an existing storage object still counts against quota — the user has a logical file regardless of physical bytes. That's usually what you want; a dedup-aware quota would let one user fill up storage by uploading copies of someone else's file.
+Every upload counts against quota with its full size, also when an equal file is already stored. See [Dedup](./dedup).
 
 ## See also
 
@@ -4978,11 +4889,11 @@ interface FileVersionRecord {
 }
 ```
 
-`storageKey` may be shared across versions when [Dedup](./dedup) is on.
+Versions stored by an earlier FileFn with [Dedup](./dedup) on may share a `storageKey`.
 
 ## Why versioning?
 
-Versioning is free in filefn. You don't pay for it unless you actually keep old versions around (and dedup further reduces the cost when uploads are byte-identical).
+Versioning is free in filefn. You don't pay for it unless you actually keep old versions around.
 
 Common patterns:
 
@@ -5021,7 +4932,7 @@ for (const v of old) {
 }
 ```
 
-When dedup is on, check that no other version references the same `storageKey` before deleting bytes.
+Check that no other version references the same `storageKey` before deleting bytes.
 
 ## Render intents and versions
 
@@ -7429,7 +7340,7 @@ And register a render profile that maps `"preview"` to the `watermarked` artifac
 
 - Processors run sequentially within a single `complete` call (or in a single queue worker). For parallel execution, split into multiple processors with disjoint output `kind`s.
 - Processor failures are isolated — one processor's exception doesn't block the others. A run emits at most one `processing.failed` event, which carries the errors of every processor that failed; a queued job emits it only on its last delivery (see [Events](../reference/events)).
-- With [Dedup](../features/dedup) on, versions can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per owner, version, processor and kind. A result with an unsafe `storageKey` (absolute, or with a `..` segment, say) is refused before anything is stored (see [Artifacts](../core-concepts/artifacts)).
+- Versions stored by an earlier FileFn can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per owner, version, processor and kind. A result with an unsafe `storageKey` (absolute, or with a `..` segment, say) is refused before anything is stored (see [Artifacts](../core-concepts/artifacts)).
 
 ## See also
 
@@ -8889,12 +8800,6 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
-- `@filefn/server` and `filefn` serve single byte ranges on proxy file and version downloads. A satisfiable range returns `206` and streams only the requested bytes. An unsatisfiable range returns an empty `416` with `Content-Range: bytes */<size>`. A version with a recorded SHA-256 checksum and a recorded storage target sends an ETag for `If-Range` and `If-Match`. An `If-Match` that does not match returns an empty `412`. Custom download handlers can use the exported `resolveDownloadRange` and `buildDownloadRangeHeaders` helpers.
-
-- `@filefn/server` now exports `filefn({ namespace, relatedPaging })`. Export the declaration for `superfunctions generate-schema`, pass its `getSchema()` to your adapter, then start the server synchronously with `fileApp.createServer({ database, storage, ... })`. The one-step `createFileFn()` is deprecated and still accepts `db`. It now rejects two different adapters passed as `database` and `db`; previously it silently used `database`.
-- **Breaking (`@filefn/server`, for processors):** a processor result is refused whole, before anything is stored, when an artifact's `storageKey` is absolute, contains a backslash, a control character or an empty, `.` or `..` segment, or is under `filefn/generated-artifacts/`. New generated artifacts are stored under `filefn/generated-artifacts/art_v2<id>-<kind><extension>`, where `<id>` also covers the file's tenant and owner, the processor instance and the source version's generation mark, so two processors that emit the same kind no longer overwrite one object. Artifacts on unmarked versions remain readable when the artifact row is also unmarked; processing their version again (with a queue configured, by a forced run) records the new key. The old object stays recorded and is not deleted, even when its file is. A standalone `runProcessing` for a version without a file row binds the key to the new `owner` option (`{ ownerId, tenantId }`) or, without it, to the signed-in caller and their tenant; with neither, or when the input's `tenantId` is not that caller's tenant, it reports an error and stores nothing. A run FileFn starts for its own files (an upload, a trigger or a backfill) uses only the owner on the file's row; when the file or version is deleted before a run without a queue finishes, even if the same object is imported again meanwhile, the old run leaves its output invisible to the new file, keeps any object it had uploaded recorded, and emits no `processing.completed` or `processing.failed`. Processing triggered without a queue now emits `processing.failed` with the errors of its processors, such as a refused key, after `processing.completed`; before, those errors were dropped. See [Artifacts](../core-concepts/artifacts).
-- **Breaking (`@filefn/server`, artifacts written by 0.9.0):** an artifact is returned only when its row has the same generation mark as its file version. Server 0.9.0 marked files and versions but not artifacts, so the artifacts it stored for files uploaded or imported on 0.9.0 are no longer listed, downloaded or used for renders. Process those versions again to get the generated ones back; an artifact a client supplied has to be uploaded again.
-- **Breaking (`@filefn/server`, queued processing):** a queued job now carries the marks of the file and version it is for. Let the processing queue run empty before you update, then update the servers that queue jobs and the consumers or processing containers together. A job that 0.9.0 queued for a marked version cannot be told apart from one for a deleted file with the same IDs, so it is not run: it ends as `failed` with a `processing.failed` event, and the version has to be processed again. A job queued before its version is stored carries no marks, so store the version before you trigger its processing.
 - **Python `filefn`:** in a database shared with `@filefn/server`, artifact reads refuse a row that server wrote when its generation mark is missing or differs from the mark of its version, and never return that server's internal rows or the mark itself. Artifacts written by Python have no mark and stay readable through the Python server. `@filefn/server` does not return them for a file that has a mark, and processing the file again in Python does not change that until a later Python release writes the mark; use one server to process the files of a shared database until then. An adapter for a shared database must return the `generationId` column of `fileArtifacts`.
 - `@filefn/server` renders SVG images from their raster artifacts. For an `image/svg+xml` version, the `thumbnail`, `preview` and `full` render intents name its `thumbnail-small`/`thumbnail-medium`, `thumbnail-large`/`render-full` and `render-full`/`thumbnail-large` PNG artifacts when they exist. Before, `preview` looked only for `thumbnail-large` and `full` always returned the original, which is served as a download. Without artifacts the descriptors are unchanged. The `download` intent and every original download still serve the SVG as an `application/octet-stream` attachment. The SVG check ignores case and parameters. The new `fileFn.services.processing.backfillMissingRenders({ mimeTypes, limit, after })` triggers processing for current versions stored before they could be rendered, SVGs by default. It skips versions that already have a `render-full` artifact and pages with a cursor. It is safe to re-run and never changes or deletes originals. See [Processing › Backfilling existing versions](../features/processing#backfilling-existing-versions).
 - Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. With `getSchemaMap({ relatedPaging: true })` declared on an adapter that serves `findRelatedPage` (`@superfunctions/db` 0.4.3 or later; the memory adapter or Drizzle on PostgreSQL), the store selects the page in one bounded read, grants included, however many grants the caller holds; other adapters use portable reads. Schema version 2 adds two list indexes, and `relatedPaging` declares the relation from `filePermissions.fileId` to `files.fileId` and adds two grant indexes, and you create a files list index by hand (see the visibility page). Run `superfunctions generate-migration filefn` and apply the migration.
@@ -8906,6 +8811,31 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
 - A processing service built on its own with `createProcessingService` never serves an artifact whose parent file row is missing. `getArtifactDownloadUrl` answers `404 FILEFN_NOT_FOUND` (`Artifact not found`) for it with or without a `readChecker`; before, a service without a `readChecker` signed a URL for it. An artifact whose file row exists is served as before. `createFileFn` always configured a `readChecker`, so it already behaved this way. Standalone hosts that create artifact rows without a `files` row must create the file row first.
+
+## 0.10.0
+
+- **Breaking (deduplication):** every upload keeps its own stored copy, also with `dedup.enabled: true`. The option stays valid and still records checksums, but no longer shares stored copies in this version; the server logs one warning about it when it starts (to the console without a host logger). Files that already share a stored copy stay readable, and the copy stays until the last file that uses it is deleted. Plan storage for one object per upload. See [Deduplication](../core-concepts/dedup).
+- **Breaking (schema version 3):** FileFn server 0.10.0 requires the [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) before serving traffic: a nullable `scopedIdempotencyKey` column on the upload sessions table and its unique index. New sessions store their idempotency key there, so a key stored by an earlier server never blocks or answers another caller's key, and a retry of an upload from 0.6 or earlier finds its session even when the key looks like a hashed one, unless a 0.7 or 0.8 server already started another session for it. Keys of earlier servers still replay for their own owner and tenant until their session expires. Stop all older servers before the first 0.10.0 server takes uploads, and stop all 0.10.0 servers before an older one starts again, so uploads pause during the change. If both run at the same time, a file can end up pointing to a version that no longer exists, and a retry that reaches an older server starts a second session.
+- **Breaking (schema version 3, multipart uploads):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `uploadtarget` to `filefn_upload_sessions`. Multipart cleanup uses the original bucket even after the policy moves or is removed. Older sessions use a confirmed policy target or stay recorded for a later cleanup. An owner abort of an older upload whose policy is missing no longer tries the default bucket. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
+- **Breaking (schema version 3, file version storage):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `storageTarget` on `filefn_file_versions`. Downloads, processing and deletion use the target recorded when each version was uploaded or imported. Older rows with a null target follow the file policy. A version whose recorded target is missing returns `500 FILEFN_STORAGE_TARGET_NOT_CONFIGURED` on download, and file deletion stops until that target is configured again. The server log names the target. When a version is processed again after its policy's artifact target changed, the object in the earlier target stays recorded. FileFn now writes an error to the next lower level of a host logger that has no working `error` method.
+- **Breaking (schema version 3, proxy uploads):** The same upgrade adds the nullable `completionStitchBuckets` column. Each proxy completion records its bucket before writing, so cleanup can find the stitch after a policy moves or goes away. A retake records the first plain stitch in the new column, so the earlier claim format still lists only the suffixed stitches. A stitch written through an unidentifiable adapter default is cleaned up by the call that wrote it. If that cleanup fails, a later sweep keeps its record and logs the unresolved target.
+- **Breaking (schema version 3, replacement uploads):** `@filefn/server` gives each stored file an internal generation mark, so deleting and re-importing the same storage location gives the new file a distinct mark even when its IDs are reused. The same upgrade adds the three nullable `generationId` columns; leave them empty for existing rows. A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
+- **Breaking (hosts that pass an `authorizer`):** `createFileFn` and `createFileService` need a `listCursorKey` of at least 32 bytes when you pass an `authorizer`, and throw without one. Hosts on the built-in rules need no change. With an `authorizer`, `GET /` asks it about at most `listScanLimit` files per request (default 500), so a page can be short or empty and still have a `nextCursor`: keep following it until it is absent. Every cursor of that list is sealed. Files with the same `updatedAt` now sort as in the built-in list, by file ID in the database's collation. Cursors from earlier versions still resume when their file exists and the caller can read it, and a tuple cursor only if that file has not been updated since; otherwise the list starts over. A cursor taken between two files with the same `updatedAt` can skip or repeat files with that `updatedAt`, so start the list again after upgrading if that matters. See [Listing with your own authorizer](../core-concepts/visibility#listing-with-your-own-authorizer).
+- **Breaking (`importObject` callers):** `@filefn/server` refuses a new import of a key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32 characters, in any letter case), or that ends like a stitched proxy upload object (`.c` followed by 12 hexadecimal characters, in any letter case, with or without a version ID), with `400 FILEFN_INVALID_REQUEST`. Such a key belongs to an upload, and before, an import that ran while cleanup was deleting the object could succeed and then lose its bytes. An import the same owner and tenant already registered still returns its file or resumes, unless its file was deleted or, before the import finished, replaced. One of an upload's part does not resume (next entry). Copy an object that another FileFn installation wrote to a new key before importing it. Other keys import as before, including other upload keys whose version ID has the earlier format.
+- **Breaking (`importObject` callers with unfinished imports of upload parts):** `@filefn/server` no longer finishes an import of a proxy upload's part object (an upload key ending in `.part<number>`), and upload cleanup does not keep a part for one. An import an earlier version registered but did not finish now fails with `400 FILEFN_INVALID_REQUEST`. Cleanup can delete the part at any time, so copy it to a new key before anything else and import the copy. A final object whose own file name ends that way, such as `movie.part1`, has the same kind of key: an unfinished import of it is refused too, but cleanup keeps that object while the import's file still points at the unfinished import. Servers on an earlier version do not follow these rules, so stop them all before 0.10.0 starts (first entry), and only then try unfinished imports again.
+- **Breaking (`@filefn/server`, for processors):** a processor result is refused whole, before anything is stored, when an artifact's `storageKey` is absolute, contains a backslash, a control character or an empty, `.` or `..` segment, or is under `filefn/generated-artifacts/`. New generated artifacts are stored under `filefn/generated-artifacts/art_v2<id>-<kind><extension>`, where `<id>` also covers the file's tenant and owner, the processor instance and the source version's generation mark, so two processors that emit the same kind no longer overwrite one object. Artifacts on unmarked versions remain readable when the artifact row is also unmarked; processing their version again (with a queue configured, by a forced run) records the new key. The old object stays recorded and is not deleted, even when its file is. A standalone `runProcessing` for a version without a file row binds the key to the new `owner` option (`{ ownerId, tenantId }`) or, without it, to the signed-in caller and their tenant; with neither, or when the input's `tenantId` is not that caller's tenant, it reports an error and stores nothing. A run FileFn starts for its own files (an upload, a trigger or a backfill) uses only the owner on the file's row; when the file or version is deleted before a run without a queue finishes, even if the same object is imported again meanwhile, the old run leaves its output invisible to the new file, keeps any object it had uploaded recorded, and emits no `processing.completed` or `processing.failed`. Processing triggered without a queue now emits `processing.failed` with the errors of its processors, such as a refused key, after `processing.completed`; before, those errors were dropped. See [Artifacts](../core-concepts/artifacts).
+- **Breaking (`@filefn/server`, queued processing):** a queued job now carries the marks of the file and version it is for. Let the processing queue run empty before you update, then update the servers that queue jobs and the consumers or processing containers together. A job queued by an earlier development build for a marked version may lack those marks. FileFn cannot distinguish that job from one for a deleted file whose IDs were reused. The job ends as `failed` with a `processing.failed` event, and the version has to be processed again. A job queued before its version is stored carries no marks, so store the version before you trigger its processing.
+- **Breaking (`@filefn/server`, wrapped processing services):** hosts that pass FileFn triggers through their own service may need to update their getters. See [Upgrading a wrapped processing service](#upgrading-a-wrapped-processing-service).
+- `@filefn/server` now exports `filefn({ namespace, relatedPaging })`. Export the declaration for `superfunctions generate-schema`, pass its `getSchema()` to your adapter, then start the server synchronously with `fileApp.createServer({ database, storage, ... })`. The one-step `createFileFn()` is deprecated and still accepts `db`. It now rejects two different adapters passed as `database` and `db`; previously it silently used `database`.
+- `@filefn/server` and `filefn` serve single byte ranges on proxy file and version downloads. A satisfiable range returns `206` and streams only the requested bytes. An unsatisfiable range returns an empty `416` with `Content-Range: bytes */<size>`. A version with a recorded SHA-256 checksum and a recorded storage target sends an ETag for `If-Range` and `If-Match`. An `If-Match` that does not match returns an empty `412`. Custom download handlers can use the exported `resolveDownloadRange` and `buildDownloadRangeHeaders` helpers.
+- `@filefn/server` keeps a part object that a finished import uses when the upload expires, completes, is aborted or refused, or its file is deleted. Before, that cleanup deleted the part and the imported file lost its bytes. A completed proxy upload runs one more indexed read for this for up to 90 parts and storage targets, and none over a whole table. If that read fails, no part is deleted and cleanup tries again later; only a part that was still being written when its session ended may have no later cleanup. Its delete is tried three times, then a warning gives its version ID and part number, and the part can stay in storage. The check looks on the default storage target, the upload's own and those of the registered policies: keep a policy registered for a target you imported parts from.
+- `@filefn/server` no longer reports success for a resumed import of an upload's object that cleanup deleted meanwhile. Before, when the import's file was replaced or deleted right before the import wrote its version, cleanup could find the object unused and delete it, and the import then published a version without bytes. The import now reads its file again after writing the version. If the file moved on, it removes the version, takes its usage back and fails; if the file is being deleted at that moment, the usage can stay counted or, rarely, be taken back twice. No file or object is affected by that. Rarely, a cleanup that saw that version just before it was removed forgets the object, which then stays in storage unused. An import of an upload's object that was already finished now also checks that the object still exists, and fails with `404 FILEFN_IMPORT_OBJECT_NOT_FOUND` if it does not. These checks need reads that see the latest writes: give FileFn the primary database, not a replica that may lag behind it.
+- `@filefn/server` keeps a stitched proxy upload object (`<key>.c<nonce>`) that a published file version or artifact uses. Before, the expiry sweep, a refusal, an abort, or a failed or later completion of the upload deleted it, even when an import made by an earlier version was reading it. The import then owns the object, and the upload session is removed as usual. Unused stitched objects are deleted as before, and one that a completed proxy upload could not delete is now retried by the expiry sweep.
+- `@filefn/server` upload cleanup keeps an upload's object, and the upload rows that record it, while an import an earlier version registered for that object is unfinished (its file exists, but the version does not yet). Before, cleanup deleted the object under the import. Once the import publishes, the object stays and the next expiry sweep removes those rows. Once the import's file is deleted, the sweep removes both. The rows are the session of an unfinished upload and the part rows of a completed one, whose session stays as before. This covers final and stitched objects, not parts, and only those cleanup may delete: one whose key a new import may use is always kept, as described below, and its rows are removed without waiting for the import.
+- The `@filefn/server` expiry sweep skips objects without a saved bucket when it cannot confirm the policy target, and keeps its record for the next sweep: the session's policy is missing or changed target while the sweep ran, or another policy moved onto or off that target meanwhile. It logs one warning per kept session with its ID and policy name. Before, it deleted a proxy upload's objects in the default target when the policy was missing and removed the session, so the real bytes had no record. An unfinished session it keeps is still ended as aborted (except one an earlier FileFn left partly published without its version row, which waits for its policy), an expired publication is still finished, and part rows a completed multipart upload left still go.
+- `@filefn/server` upload cleanup and `deleteFile` no longer delete an upload's part objects or unused objects when their key has no FileFn version ID and does not end like a stitched upload object, since `importObject` can accept such a key. Before, an import of such a key that landed between the cleanup's check and its delete succeeded and then lost its object. Only upload sessions started before server 0.4.1 have such keys. Their unused objects now stay in storage, so remove them yourself if you upgrade with such sessions still open.
+- `@filefn/server` orders upload replays and part signing against a concurrent file delete, abort, expiry or completion of the same session. A keyed `upload/init` replay reads the session again after its version and file reads: when a file delete marked the session, the HTTP replay gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED` (marked or not; clients replay it later under the same key), so no published client reads back a version whose delete already won, and `fileFn.createUploadSession` reports `versionConfirmed: false`. `versionConfirmed` left out still means unknown. `signPart` reads the session again after storage signs the URL and discards it with the error a later request would get (`FILEFN_UPLOAD_ABORTED`, `FILEFN_UPLOAD_EXPIRED`, `FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` or `FILEFN_UPLOAD_ALREADY_COMPLETED`); a discarded URL is not revoked at storage and expires after `signedUrlTtlSeconds`. A session an earlier FileFn left partly published now has its completion decided before its expiry too: init replay and the status read report `in_progress` with `completionStarted: true`, and `signPart` refuses it with `FILEFN_UPLOAD_COMPLETION_IN_PROGRESS`, also while that check is inconclusive. A pre-0.5 client that sends its key only in the body and replays a session that completed or whose completion started gets that session back with `totalParts: 0`, so it signs no part and its completion call returns the one publication; before, it got a fresh session that published a second file or version. A completed session that recorded no version of its own gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED` instead, so it never resolves to a later upload's version. `@filefn/client` treats `versionConfirmed: false` as a won delete: it reads no version back and keeps the upload provisional under its key. A failed read while checking for an earlier publication now fails the request (retryable) instead of being reported as a decided completion.
+- The `@filefn/server` expiry sweep keeps an upload session until storage confirms its cleanup. A multipart upload whose abort fails stays recorded for the next sweep, including the unkeyed row a keyed init that lost admission keeps when its own abort fails, until an abort succeeds or the session's storage target answers `NoSuchUpload` for that upload; without the session's policy, which names that target, the sweep neither aborts the upload nor deletes the session's own object, and keeps the record. An unfinished session the sweep keeps is ended as aborted, so a stale completion claim does not hold up deleting its file; a refused one stays refused. Deleting a file likewise aborts nothing for a session without its policy. Before, the sweep dropped the row after one failed abort and the upload was left behind. The sweep also deletes the object a failed or stalled multipart completion finalized but never published, after ending the session as aborted with a write conditional on the status and claim it read; a session another completion claimed meanwhile keeps its row and object. A failed delete keeps the session unless storage names that object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or `ENOENT`): an HTTP 404 without one, such as the AWS SDK's `NotFound` for an empty or HTML response, is retried. Deleting a file keeps an open multipart session whose abort storage has not confirmed, or whose own object a failed completion may have finalized, as an aborted row detached from the file, for the sweep to finish. An owner abort whose multipart abort succeeds clears the session's upload ID, so later sweeps do not abort it again.
 
 ### Upgrading a wrapped processing service
 
@@ -8919,24 +8849,10 @@ Use `canWriteFile` for a forced run. Without it a trigger for a stored file is r
 
 **New: `deferProcessing(service, input, ctx)`.** A wrapper that rebuilds a trigger and sends it later on its own is not bound to the request. Call `deferProcessing` with FileFn's own processing service before your `triggerProcessing` returns instead: it returns a function that starts exactly that run once, from your own worker in the same process. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function cannot be serialized or stored. For work that leaves the process, use FileFn's own queue (`flowFn`).
 
-## 0.9.0
+### `@filefn/client` 0.6.0
 
-- **Breaking (schema version 3, multipart uploads):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `uploadtarget` to `filefn_upload_sessions`. Multipart cleanup uses the original bucket even after the policy moves or is removed. Older sessions use a confirmed policy target or stay recorded for a later cleanup. An owner abort of an older upload whose policy is missing no longer tries the default bucket. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
-- **Breaking (schema version 3, file version storage):** The [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) adds nullable `storageTarget` on `filefn_file_versions`. Downloads, processing, deduplication and deletion use the target recorded when each version was uploaded or imported. Older rows with a null target follow the file policy. Deduplication reuses equal content only when the object is in the upload's store. A version whose recorded target is missing returns `500 FILEFN_STORAGE_TARGET_NOT_CONFIGURED` on download, and file deletion stops until that target is configured again. The server log names the target. When a version is processed again after its policy's artifact target changed, the object in the earlier target stays recorded. FileFn now writes an error to the next lower level of a host logger that has no working `error` method.
-- **Breaking (schema version 3):** FileFn server 0.9.0 requires the [schema version 3 upgrade](./schema#upgrade-to-schema-version-3) before serving traffic: a nullable `scopedIdempotencyKey` column on the upload sessions table and its unique index. New sessions store their idempotency key there, so a key stored by an earlier server never blocks or answers another caller's key, and a retry of an upload from 0.6 or earlier finds its session even when the key looks like a hashed one, unless a 0.7 or 0.8 server already started another session for it. Keys of earlier servers still replay for their own owner and tenant until their session expires. Stop all older servers before the first 0.9.0 server takes uploads, and stop all 0.9.0 servers before an older one starts again, so uploads pause during the change. If both run at the same time, a file can end up pointing to a version that no longer exists, and a retry that reaches an older server starts a second session.
-- **Breaking (schema version 3, proxy uploads):** The same upgrade adds the nullable `completionStitchBuckets` column. Each proxy completion records its bucket before writing, so cleanup can find the stitch after a policy moves or goes away. A retake records the first plain stitch in the new column, so the earlier claim format still lists only the suffixed stitches. A stitch written through an unidentifiable adapter default is cleaned up by the call that wrote it. If that cleanup fails, a later sweep keeps its record and logs the unresolved target.
-- **Breaking (schema version 3, replacement uploads):** `@filefn/server` gives each stored file an internal generation mark, so deleting and re-importing the same storage location gives the new file a distinct mark even when its IDs are reused. The same upgrade adds the three nullable `generationId` columns; leave them empty for existing rows. A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
-- **Breaking (hosts that pass an `authorizer`):** `createFileFn` and `createFileService` need a `listCursorKey` of at least 32 bytes when you pass an `authorizer`, and throw without one. Hosts on the built-in rules need no change. With an `authorizer`, `GET /` asks it about at most `listScanLimit` files per request (default 500), so a page can be short or empty and still have a `nextCursor`: keep following it until it is absent. Every cursor of that list is sealed. Files with the same `updatedAt` now sort as in the built-in list, by file ID in the database's collation. Cursors from earlier versions still resume when their file exists and the caller can read it, and a tuple cursor only if that file has not been updated since; otherwise the list starts over. A cursor taken between two files with the same `updatedAt` can skip or repeat files with that `updatedAt`, so start the list again after upgrading if that matters. See [Listing with your own authorizer](../core-concepts/visibility#listing-with-your-own-authorizer).
-- **Breaking (`importObject` callers):** `@filefn/server` refuses a new import of a key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32 characters, in any letter case), or that ends like a stitched proxy upload object (`.c` followed by 12 hexadecimal characters, in any letter case, with or without a version ID), with `400 FILEFN_INVALID_REQUEST`. Such a key belongs to an upload, and before, an import that ran while cleanup was deleting the object could succeed and then lose its bytes. An import the same owner and tenant already registered still returns its file or resumes, unless its file was deleted or, before the import finished, replaced. One of an upload's part does not resume (next entry). Copy an object that another FileFn installation wrote to a new key before importing it. Other keys import as before, including other upload keys whose version ID has the earlier format.
-- **Breaking (`importObject` callers with unfinished imports of upload parts):** `@filefn/server` no longer finishes an import of a proxy upload's part object (an upload key ending in `.part<number>`), and upload cleanup does not keep a part for one. An import an earlier version registered but did not finish now fails with `400 FILEFN_INVALID_REQUEST`. Cleanup can delete the part at any time, so copy it to a new key before anything else and import the copy. A final object whose own file name ends that way, such as `movie.part1`, has the same kind of key: an unfinished import of it is refused too, but cleanup keeps that object while the import's file still points at the unfinished import. Servers on an earlier version do not follow these rules, so stop them all before 0.9.0 starts (first entry), and only then try unfinished imports again.
-- `@filefn/server` keeps a part object that a finished import uses when the upload expires, completes, is aborted or refused, or its file is deleted. Before, that cleanup deleted the part and the imported file lost its bytes. A completed proxy upload runs one more indexed read for this for up to 90 parts and storage targets, and none over a whole table. If that read fails, no part is deleted and cleanup tries again later; only a part that was still being written when its session ended may have no later cleanup. Its delete is tried three times, then a warning gives its version ID and part number, and the part can stay in storage. The check looks on the default storage target, the upload's own and those of the registered policies: keep a policy registered for a target you imported parts from.
-- `@filefn/server` no longer reports success for a resumed import of an upload's object that cleanup deleted meanwhile. Before, when the import's file was replaced or deleted right before the import wrote its version, cleanup could find the object unused and delete it, and the import then published a version without bytes. The import now reads its file again after writing the version. If the file moved on, it removes the version, takes its usage back and fails; if the file is being deleted at that moment, the usage can stay counted or, rarely, be taken back twice. No file or object is affected by that. Rarely, a cleanup that saw that version just before it was removed forgets the object, which then stays in storage unused. An import of an upload's object that was already finished now also checks that the object still exists, and fails with `404 FILEFN_IMPORT_OBJECT_NOT_FOUND` if it does not. These checks need reads that see the latest writes: give FileFn the primary database, not a replica that may lag behind it.
-- `@filefn/server` keeps a stitched proxy upload object (`<key>.c<nonce>`) that a published file version or artifact uses. Before, the expiry sweep, a refusal, an abort, or a failed or later completion of the upload deleted it, even when an import made by an earlier version was reading it. The import then owns the object, and the upload session is removed as usual. Unused stitched objects are deleted as before, and one that a completed proxy upload could not delete is now retried by the expiry sweep.
-- `@filefn/server` upload cleanup keeps an upload's object, and the upload rows that record it, while an import an earlier version registered for that object is unfinished (its file exists, but the version does not yet). Before, cleanup deleted the object under the import. Once the import publishes, the object stays and the next expiry sweep removes those rows. Once the import's file is deleted, the sweep removes both. The rows are the session of an unfinished upload and the part rows of a completed one, whose session stays as before. This covers final and stitched objects, not parts, and only those cleanup may delete: one whose key a new import may use is always kept, as described below, and its rows are removed without waiting for the import.
-- The `@filefn/server` expiry sweep skips objects without a saved bucket when it cannot confirm the policy target, and keeps its record for the next sweep: the session's policy is missing or changed target while the sweep ran, or another policy moved onto or off that target meanwhile. It logs one warning per kept session with its ID and policy name. Before, it deleted a proxy upload's objects in the default target when the policy was missing and removed the session, so the real bytes had no record. An unfinished session it keeps is still ended as aborted (except one an earlier FileFn left partly published without its version row, which waits for its policy), an expired publication is still finished, and part rows a completed multipart upload left still go.
-- `@filefn/server` upload cleanup and `deleteFile` no longer delete an upload's part objects or unused objects when their key has no FileFn version ID and does not end like a stitched upload object, since `importObject` can accept such a key. Before, an import of such a key that landed between the cleanup's check and its delete succeeded and then lost its object. Only upload sessions started before server 0.4.1 have such keys. Their unused objects now stay in storage, so remove them yourself if you upgrade with such sessions still open.
-- `@filefn/server` orders upload replays and part signing against a concurrent file delete, abort, expiry or completion of the same session. A keyed `upload/init` replay reads the session again after its version and file reads: when a file delete marked the session, the HTTP replay gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED` (marked or not; clients replay it later under the same key), so no published client reads back a version whose delete already won, and `fileFn.createUploadSession` reports `versionConfirmed: false`. `versionConfirmed` left out still means unknown. `signPart` reads the session again after storage signs the URL and discards it with the error a later request would get (`FILEFN_UPLOAD_ABORTED`, `FILEFN_UPLOAD_EXPIRED`, `FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` or `FILEFN_UPLOAD_ALREADY_COMPLETED`); a discarded URL is not revoked at storage and expires after `signedUrlTtlSeconds`. A session an earlier FileFn left partly published now has its completion decided before its expiry too: init replay and the status read report `in_progress` with `completionStarted: true`, and `signPart` refuses it with `FILEFN_UPLOAD_COMPLETION_IN_PROGRESS`, also while that check is inconclusive. A pre-0.5 client that sends its key only in the body and replays a session that completed or whose completion started gets that session back with `totalParts: 0`, so it signs no part and its completion call returns the one publication; before, it got a fresh session that published a second file or version. A completed session that recorded no version of its own gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED` instead, so it never resolves to a later upload's version. `@filefn/client` treats `versionConfirmed: false` as a won delete: it reads no version back and keeps the upload provisional under its key. A failed read while checking for an earlier publication now fails the request (retryable) instead of being reported as a decided completion.
-- The `@filefn/server` expiry sweep keeps an upload session until storage confirms its cleanup. A multipart upload whose abort fails stays recorded for the next sweep, including the unkeyed row a keyed init that lost admission keeps when its own abort fails, until an abort succeeds or the session's storage target answers `NoSuchUpload` for that upload; without the session's policy, which names that target, the sweep neither aborts the upload nor deletes the session's own object, and keeps the record. An unfinished session the sweep keeps is ended as aborted, so a stale completion claim does not hold up deleting its file; a refused one stays refused. Deleting a file likewise aborts nothing for a session without its policy. Before, the sweep dropped the row after one failed abort and the upload was left behind. The sweep also deletes the object a failed or stalled multipart completion finalized but never published, after ending the session as aborted with a write conditional on the status and claim it read; a session another completion claimed meanwhile keeps its row and object. A failed delete keeps the session unless storage names that object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or `ENOENT`): an HTTP 404 without one, such as the AWS SDK's `NotFound` for an empty or HTML response, is retried. Deleting a file keeps an open multipart session whose abort storage has not confirmed, or whose own object a failed completion may have finalized, as an aborted row detached from the file, for the sweep to finish. An owner abort whose multipart abort succeeds clears the session's upload ID, so later sweeps do not abort it again.
+- **New, opt-in: `createDownloadDescriptorCache`.** An in-memory cache for download descriptors. Its entries belong to one signed-in scope (authority, principal, tenant and session generation) and are dropped, with any loads still running, when that scope changes. A request without a `versionId` or `variant` is loaded every time, and a descriptor with no expiry or TTL is not reused. Nothing changes unless you create the cache: `downloadDescriptor` and `downloadUrl` behave as before.
+- A replayed `upload/init` that reports a completed session with `versionConfirmed: false` (the file was deleted) is no longer settled by reading the version back. The upload fails with `FILEFN_UPLOAD_RECONCILE_FAILED`, and an offline generation stays provisional under its key. The built-in `@filefn/server` HTTP route answers `409 FILEFN_UPLOAD_ALREADY_COMPLETED` to this client instead, so only a custom server path sends this answer. If yours sends `false` when it could not check the version, leave the flag out instead: client 0.5.1 read the version back on `false`, and 0.6.0 does not. An answer without the flag is still read back.
 
 ## 0.8.4
 
@@ -9109,7 +9025,7 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `dedup.enabled` | `boolean` | `false` | Content-addressable storage. |
+| `dedup.enabled` | `boolean` | `false` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing.enabled` | `boolean` | `false` | Run processors after upload. |
 | `processing.processors` | `Processor[]` | `[]` | Processors to register. |
 | `processing.flowFn` | `FlowFnProvider` | undefined | Queue provider for async processing; FileFn enqueues on `getQueue("filefn.processing")`. |
@@ -9641,12 +9557,12 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `uploadtarget` | string? | The bucket where FileFn started a multipart upload. Null on legacy and proxy sessions. See [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
-| `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.9.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
-| `idempotencyKey` | string? (max 255) | Keys stored by earlier servers: the client's raw key (0.6 and earlier) or the hashed one (0.7 and 0.8); unique. 0.9.0 reads it for the session's own owner and tenant and never gives it a value; the expiry sweep clears it. |
+| `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.10.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
+| `idempotencyKey` | string? (max 255) | Keys stored by earlier servers: the client's raw key (0.6 and earlier) or the hashed one (0.7 and 0.8); unique. 0.10.0 reads it for the session's own owner and tenant and never gives it a value; the expiry sweep clears it. |
 | `idempotencyPayloadHash` | string? | |
 | `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, `"cleanup:<n>"` (an internal cleanup revision) once the sweep removed unused stitches of a completed session marked `file-deleted`, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
-| `completionStitchBuckets` | json? | Buckets of proxy completion attempts, recorded with the claim nonce before writing. A retake also records the first plain key's nonce here, using the policy fallback for an older attempt whose bucket is absent. A null bucket means the adapter accepted an omitted target and did not expose a known name. Added in `@filefn/server` 0.9.0 (schema version 3). |
+| `completionStitchBuckets` | json? | Buckets of proxy completion attempts, recorded with the claim nonce before writing. A retake also records the first plain key's nonce here, using the policy fallback for an older attempt whose bucket is absent. A null bucket means the adapter accepted an omitted target and did not expose a known name. Added in `@filefn/server` 0.10.0 (schema version 3). |
 | `completionPublication` | json? | Internal journal. Init records the file the upload replaces, or that there is none, with `targetAtInit`. On the move to `publishing`, the journal records `{ versionId, storageKey, checksumSha256Base64, baseVersionId, baseGenerationId, unusedKeys }`. The optional `unusedKeyTargets` records the buckets of unused stitches separately, including after file deletion. The base fields identify the file row and version this upload replaces. They are null for a new file. A file without a mark gets its `gen_legacy_` mark before it is recorded. The journal records `createdGenerationId` before inserting a new file, `finishedBy` at completion, and `fileDeleted` and `fileDeletedAt` on delete. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
 | `createdAt` | string | ISO. |
@@ -9679,7 +9595,7 @@ On the move to `publishing`, the `completionPublication` journal also records th
 
 ### Upgrade to schema version 3
 
-`@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
+`@filefn/server` 0.10.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
 
 The migration also adds nullable `storageTarget` on `filefn_file_versions` and nullable `uploadtarget` on `filefn_upload_sessions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
 
@@ -9724,22 +9640,30 @@ ALTER TABLE filefn_file_versions ADD COLUMN storageTarget TEXT NULL;
 ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
 ```
 
-Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
+Before starting 0.10.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
 
-Include `storageTarget` in the regenerated definitions and leave it null on existing rows. Before moving a policy to another target, fill in the old target on versions with a null column wherever you know where their bytes are stored. Otherwise those versions follow the policy. Rolling back needs no schema change. The older server ignores `storageTarget` and reads replacements from the file policy's target again.
+Include `storageTarget` in the regenerated definitions. A version with a null target follows the file policy and its proxy downloads send no `ETag`, even if the version has a stored checksum. An `If-Match` header that lists entity tags gets `412 Precondition Failed` for that version. With a verified target recorded, FileFn can send an `ETag` when the version also has a valid stored SHA-256 checksum.
 
-Include `uploadtarget` in the regenerated definitions. FileFn uses the saved bucket to abort a multipart upload and check and delete its unpublished object. A legacy session with a null column uses the policy’s current bucket. If FileFn cannot confirm that bucket, it keeps the session and logs a warning. Before rolling back, keep the older server away from multipart sessions whose policies moved until the current server has cleaned them up.
+Include `uploadtarget` in the regenerated definitions. FileFn uses the saved target to sign parts and abort a multipart upload, and to check and delete its unpublished object. A legacy session with a null column relies on the policy's current bucket. If cleanup cannot confirm that bucket, FileFn keeps the session and logs a warning.
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
 - **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
 - **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The sweep skips unreadable rows and logs why it kept them. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
-- **Stop older servers first:** do not run 0.9.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.9.0 server take uploads. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
+- **Stop older servers first:** do not run 0.10.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.10.0 server take uploads. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
 
-  For a rollback, pause uploads and let running requests finish. Keep 0.9.0 available to run `cleanupExpiredSessions()` until a sweep reports `deletedSessions: 0` and `abortedMultipart: 0`. These counts cover removed sessions and successful multipart aborts. Check the cleanup warnings and any remaining uploads before stopping all 0.9.0 servers and starting the earlier version. A zero count can coincide with work on completed publications or with unexpired sessions and sessions that are still held for later cleanup.
+  For a rollback, pause uploads and let running requests finish. Use 0.10.0 to finish or abort outstanding multipart uploads whose policies moved, and to sweep their sessions. Keep 0.10.0 available to run `cleanupExpiredSessions()` until a sweep reports `deletedSessions: 0` and `abortedMultipart: 0`. These counts cover removed sessions and successful multipart aborts. Check the cleanup warnings and any remaining uploads before stopping all 0.10.0 servers and starting the earlier version. A zero count can coincide with work on completed publications or with unexpired sessions and sessions that are still held for later cleanup.
 
-  An earlier server cleans unused stitches only in the bucket the policy names at cleanup time. After a policy move it can delete an unused copy in that bucket and drop the cleanup record, leaving the original unused object in the first bucket. After a retake the earlier claim format lists only the suffixed stitches. If you return to 0.9.0, it can recover the first plain stitch from the saved bucket data only while the session row and the recorded nonce still connect it to the upload. If the earlier server removed the session or took it over and dropped the nonce, the unused object remains in storage.
+  Rolling back needs no schema change. The older server ignores `storageTarget`, so confirm that each file policy still routes downloads to the stored objects before restarting it. Keep older servers offline if versions served by a single policy are spread across stores that policy cannot reach. A retry of a session keyed by 0.10.0 can start a new upload on the older server, which cannot read `scopedIdempotencyKey`.
+
+  An earlier server cleans unused stitches only in the bucket the policy names at cleanup time. After a policy move it can delete an unused copy in that bucket and drop the cleanup record, leaving the original unused object in the first bucket. After a retake the earlier claim format lists only the suffixed stitches. If you return to 0.10.0, it can recover the first plain stitch from the saved bucket data only while the session row and the recorded nonce still connect it to the upload. If the earlier server removed the session or took it over and dropped the nonce, the unused object remains in storage.
+
+#### Using a different store for new uploads
+
+Do not point an existing policy at another store or bucket. To store new uploads elsewhere, add a policy with a new name and use it for those uploads. Keep the old policy and its storage and artifact targets configured while it has files, artifacts, or uploads still in progress or awaiting cleanup.
+
+Older file versions without a recorded target, staged proxy upload parts, and older artifacts without a recorded target follow the policy's current targets. FileFn has no tool to move a policy's existing files, artifacts, or unfinished uploads to another store.
 
 ### Upgrade to schema version 2
 
@@ -9952,11 +9876,11 @@ Indexes: `(ownerId)`, `(tenantId)`.
 | `storageKey` | string | |
 | `mimeType` | string | |
 | `size` | number | |
-| `checksumSha256Base64` | string? | Required for dedup. |
+| `checksumSha256Base64` | string? | Recorded with `dedup.enabled`. |
 | `tenantId` | string? | |
 | `createdAt` | string | |
 
-Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for dedup lookups.
+Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for lookups by checksum.
 
 ## `filefn_file_artifacts`
 
@@ -10551,8 +10475,8 @@ See [DB adapters](../adapters/db).
 | `defaultChunkSizeBytes` | `number` | `5 MiB` | Multipart chunk floor. |
 | `uploadSessionTtlSeconds` | `number` | `86400` | Session TTL. |
 | `signedUrlTtlSeconds` | `number` | `900` | Per-part signed URL TTL. |
-| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, dedup hashing); a completion taken over publishes nothing. |
-| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Content-addressable storage. |
+| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, checksums); a completion taken over publishes nothing. |
+| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing` | `{ enabled, processors?, flowFn? }` | `{ enabled: false }` | Processing pipeline. |
 
 ## Migrating from 0.1.x
@@ -10638,7 +10562,12 @@ its version row. If the version row is missing, FileFn needs a saved bucket or a
 confirmed policy target to verify the object. Until then, the session stays as
 it is, since its file may use the object, and deleting that file can answer
 `409`. When deleting a file, FileFn also leaves an upload ID for the sweep if
-the session lacks both a saved bucket and its policy. An expired multipart session's
+the session lacks both a saved bucket and its policy, and it leaves the part
+rows and objects of a proxy upload whose policy is missing. A file service built
+without a policy registry tries the default bucket for a session with no saved
+bucket, but does not take `NoSuchUpload` from it as proof. The sweep finishes
+these sessions from the policy's target once they expire and the policy is
+registered. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that
 references the object keeps it), and a failed delete keeps the session unless

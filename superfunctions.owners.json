@@ -249,6 +249,7 @@
     "superfunctions-http-next": "public",
     "superfunctions-http-openapi": "public",
     "superfunctions-http-sveltekit": "public",
+    "superfunctions-lint": "public",
     "superfunctions-metrics": "public",
     "superfunctions-middleware": "public",
     "superfunctions-oauth-core": "public",

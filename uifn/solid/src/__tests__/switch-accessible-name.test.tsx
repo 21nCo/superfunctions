@@ -56,4 +56,20 @@ describe('Solid Switch beside a rendered Switch.Label', () => {
     expect(control.getAttribute('aria-checked')).toBe('true');
     expect(onCheckedChange).toHaveBeenCalledTimes(1);
   });
+
+  it.each([false, true])('submits what a read-only switch shows after a click on its label (on: %s)', async (on) => {
+    const { control, label } = mount(() => (
+      <form>
+        <Switch.Root name="alerts" readOnly defaultChecked={on}>
+          <Switch.HiddenInput />
+          <Switch.Control />
+          <Switch.Label data-testid="label">Notify me</Switch.Label>
+        </Switch.Root>
+      </form>
+    ));
+    label.click();
+    await Promise.resolve();
+    expect(control.getAttribute('aria-checked')).toBe(String(on));
+    expect([...new FormData(document.querySelector('form')!)]).toEqual(on ? [['alerts', 'on']] : []);
+  });
 });
