@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Queries against the local copy include a row without a stored tree path under
+  its readable parent in `children.*` and `children.**`. Deleting a parent
+  refreshes inherited inactivity for rows linked to it (DATA-192).
+
 ## 0.3.1
 
 ### Added
@@ -68,6 +76,11 @@
   programs that do not use the DataFn client. Update `@datafn/server` before or
   together with `@datafn/client`. An older server replaces stored text, a number,
   or a list with the patch (DATA-212).
+
+### Fixed
+
+- Remote `client.search()` returns `{ results }` directly. Server errors reject
+  with their DataFn code and message (DATA-28).
 
 ## 0.3.0
 
