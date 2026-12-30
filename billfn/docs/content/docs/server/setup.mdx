@@ -155,12 +155,13 @@ can supply a billing address directly with `billfn.createCheckout()`.
 ### One open checkout per account
 
 Set `checkout.singleOpenCheckout: { ttlMs: 15 * 60_000 }` to reserve one checkout
-per billing account, across plans and prices. The setting does not cover Apple:
-an Apple checkout or purchase neither takes nor ends a reservation and is never
-refused because of one. Dodo accepts whole minutes from 15 to 1440 and starts
-counting when it creates the session. Use a short duration so a customer who
-changes their mind can try another price soon. They can follow the existing link
-or wait for it to expire.
+per billing account, across plans and prices. The setting covers Dodo only: a
+config with a provider other than Dodo and Apple is refused at start-up with
+`BILLFN_VALIDATION_ERROR`. An Apple checkout or purchase neither takes nor ends
+a reservation and is never refused because of one. Dodo accepts whole minutes
+from 15 to 1440 and starts counting when it creates the session. Use a short
+duration so a customer who changes their mind can try another price soon. They
+can follow the existing link or wait for it to expire.
 
 While the reservation holds, a second request returns HTTP 409 with
 `BILLFN_CHECKOUT_NOT_AVAILABLE` and `details.reason: "checkout_open"`.
@@ -170,12 +171,11 @@ terminal checkout failure frees the reservation. A declined Dodo payment can
 still be retried on the same link, so its reservation holds until expiry or
 completion. Subscription changes use the existing subscription directly.
 
-BillFn forwards the expiry to adapters that support it. A payment can still
-settle after expiry, including one already in progress or made through an
-adapter that cannot expire a link. BillFn records the purchase and access as
-usual. When the provider supplies payment timing that confirms settlement after
-expiry, BillFn writes one `checkout.paid_after_expiry` billing event for that
-checkout. Any refund is a separate host decision.
+BillFn sends the expiry to Dodo. A payment already in progress can still settle
+after expiry. BillFn records the purchase and access as usual. When Dodo's
+payment notice confirms settlement after expiry, BillFn writes one
+`checkout.paid_after_expiry` billing event for that checkout. Any refund is a
+separate host decision.
 
 ## Refunds Through the Router
 

@@ -531,8 +531,8 @@ export interface BillFnProviderCapabilities {
   createCheckout: boolean;
   /** Opts into BillFn-managed catalog trials and supports applying or disabling them. */
   checkoutTrialOverride?: boolean;
-  /** Accepted checkout lifetimes, in milliseconds. A relative expiry starts when the provider creates the session. */
-  checkoutExpiry?: { minMs: number; maxMs: number; stepMs: number; relative?: boolean };
+  /** Accepted checkout lifetimes, in milliseconds, counted from when the provider creates the session. */
+  checkoutExpiry?: { minMs: number; maxMs: number; stepMs: number };
   /** A declined payment leaves its checkout link usable for another attempt. */
   checkoutRetriesPayment?: boolean;
   verifyCheckout: boolean;
@@ -576,12 +576,6 @@ export interface BillFnVerifiedBillingState {
    * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
    */
   paymentConfirmed?: boolean;
-  /**
-   * When the provider settled `providerChargeId`, set only when that charge is the payment that paid the checkout, not
-   * a renewal. BillFn compares it with the checkout's expiry to record `checkout.paid_after_expiry`. Without it, only
-   * an event of type `payment.succeeded` gives that time, by its `occurredAt`.
-   */
-  checkoutPaidAt?: string;
   /**
    * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
    * another account than the purchase's proves nothing.
@@ -705,7 +699,7 @@ export interface BillFnCreateCheckoutInput {
   /** Trial decision for adapters that opt into BillFn-managed catalog trials. */
   applyTrial?: boolean;
   /** Supplied when the host has enabled single-open checkout and this adapter supports expiry. */
-  expiry?: { expiresAt: string; ttlMs: number };
+  expiry?: { ttlMs: number };
   metadata?: Record<string, unknown>;
   customer?: {
     email?: string;
@@ -1023,7 +1017,10 @@ export interface BillFnConfig {
    */
   region?: BillFnRegionConfig;
   checkout?: {
-    /** Allow one open checkout per billing account across all prices for this duration, in milliseconds. Apple is not covered. */
+    /**
+     * Allow one open Dodo checkout per billing account across all prices for this duration, in milliseconds. Apple
+     * takes no part, and any other configured provider is refused at start-up.
+     */
     singleOpenCheckout?: { ttlMs: number };
     /** Exact origins permitted for HTTP checkout return URLs, including the port when nondefault. */
     allowedReturnOrigins?: string[];

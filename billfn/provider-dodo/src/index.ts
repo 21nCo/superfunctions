@@ -353,7 +353,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     capabilities: {
       createCheckout: true,
       checkoutTrialOverride: true,
-      checkoutExpiry: { minMs: 15 * MINUTE_MS, maxMs: 1440 * MINUTE_MS, stepMs: MINUTE_MS, relative: true },
+      checkoutExpiry: { minMs: 15 * MINUTE_MS, maxMs: 1440 * MINUTE_MS, stepMs: MINUTE_MS },
       checkoutRetriesPayment: true,
       verifyCheckout: true,
       cancelSubscription: true,

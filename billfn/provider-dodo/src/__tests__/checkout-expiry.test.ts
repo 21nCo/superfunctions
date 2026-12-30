@@ -17,10 +17,7 @@ const checkout = {
 it.each([undefined, 15, 1440])('sets Dodo session expiry only when requested (%s minutes)', async (minutes) => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ session_id: 'test-dodo-session' }));
   const provider = createDodoProvider({ apiKey: 'test-dodo-api-key', fetch });
-  const expiry = minutes === undefined ? undefined : {
-    ttlMs: minutes * minute,
-    expiresAt: new Date(Date.parse(now) + minutes * minute).toISOString()
-  };
+  const expiry = minutes === undefined ? undefined : { ttlMs: minutes * minute };
   await provider.createCheckout!({ ...checkout, expiry });
   const request = fetch.mock.calls[0]?.[1];
   expect(request?.method).toBe('POST');

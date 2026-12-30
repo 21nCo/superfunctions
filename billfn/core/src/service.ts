@@ -492,7 +492,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   const regionId = config.region?.id;
   const checkoutTtl = config.checkout?.singleOpenCheckout?.ttlMs;
   if (config.checkout?.singleOpenCheckout !== undefined) {
-    validateCheckoutTtl(checkoutTtl, now(), config.providers ?? {});
+    validateSingleOpenCheckout(checkoutTtl, now(), config.providers ?? {});
   }
 
   const deps: ServiceDeps = {
@@ -1566,7 +1566,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         price,
         ...(managesCatalogTrials ? { applyTrial } : {}),
         ...(reservation && provider.capabilities.checkoutExpiry && reservedTtl !== undefined
-          ? { expiry: { expiresAt: reservation.expiresAt, ttlMs: reservedTtl } }
+          ? { expiry: { ttlMs: reservedTtl } }
           : {}),
         metadata,
         customer: input.customer,
@@ -1594,7 +1594,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       };
       const checkoutSession = reservation
         ? await writeReservedCheckoutResult(
-            deps, created, patch, reservation, provider.capabilities.checkoutExpiry?.relative ? reservedTtl : undefined
+            deps, created, patch, reservation, provider.capabilities.checkoutExpiry ? reservedTtl : undefined
           )
         : await updateCheckoutSession(deps, checkoutSessionId, patch);
 
@@ -3920,7 +3920,7 @@ async function updateCheckoutSession(
 
 type CheckoutReservation = Pick<BillFnCheckoutSession, 'checkoutSessionId'> & { expiresAt: string };
 
-function validateCheckoutTtl(ttlMs: number | undefined, now: Date, providers: ServiceDeps['providers']) {
+function validateSingleOpenCheckout(ttlMs: number | undefined, now: Date, providers: ServiceDeps['providers']) {
   if (typeof ttlMs !== 'number' || !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
     throw createBillFnError({
       code: 'BILLFN_VALIDATION_ERROR',
@@ -3928,8 +3928,16 @@ function validateCheckoutTtl(ttlMs: number | undefined, now: Date, providers: Se
     });
   }
   checkoutExpiry(now, ttlMs);
-  for (const provider of Object.values(providers)) {
-    const expiry = provider?.capabilities.checkoutExpiry;
+  for (const [name, provider] of Object.entries(providers)) {
+    if (!provider) continue;
+    const uncovered = [name, provider.provider].find((value) => value !== 'dodo' && value !== 'apple');
+    if (uncovered) {
+      throw createBillFnError({
+        code: 'BILLFN_VALIDATION_ERROR',
+        message: `checkout.singleOpenCheckout covers Dodo only and cannot be used with the provider ${uncovered}`
+      });
+    }
+    const expiry = provider.capabilities.checkoutExpiry;
     if (expiry && (ttlMs < expiry.minMs || ttlMs > expiry.maxMs || ttlMs % expiry.stepMs !== 0)) {
       throw createBillFnError({
         code: 'BILLFN_VALIDATION_ERROR',
@@ -4124,15 +4132,15 @@ async function writeReservedCheckoutResult(
   checkout: BillFnCheckoutSession,
   patch: Partial<BillFnCheckoutSession>,
   reservation: CheckoutReservation,
-  relativeTtl: number | undefined
+  providerTtl: number | undefined
 ) {
   // Dodo starts counting at creation. The receipt time bounds that instant from above.
   // Keep the link private until its entire payable lifetime is covered by this reservation.
   const current = await getCheckoutSession(deps, checkout.checkoutSessionId);
   if (current && current.status !== 'pending') return current;
   const stored = await requireCheckoutReservation(deps, checkout, reservation);
-  if (relativeTtl !== undefined && (patch.checkoutUrl || patch.clientAction)) {
-    const expiresAt = checkoutExpiry(deps.now(), relativeTtl);
+  if (providerTtl !== undefined && (patch.checkoutUrl || patch.clientAction)) {
+    const expiresAt = checkoutExpiry(deps.now(), providerTtl);
     if (expiresAt !== reservation.expiresAt &&
       !await swapCheckoutReservation(deps, checkout.billingAccountId, stored, { ...reservation, expiresAt })) {
       throw checkoutReservationChanged();
@@ -5052,7 +5060,7 @@ async function applyVerificationState(
     let settlement: Awaited<ReturnType<typeof checkoutSettlement>> = {};
     if (checkout?.expiresAt && checkout.billingAccountId === input.billingAccount.id && checkout.provider === provider &&
       input.state.checkoutStatus === 'succeeded' && !awaitsPayment(status) && !observing &&
-      (checkout.provider !== 'dodo' || priceKind !== 'one_time' || checkoutPaymentCharge(checkout, input.state, input.providerEventType))) {
+      (priceKind !== 'one_time' || checkoutPaymentCharge(checkout, input.state, input.providerEventType))) {
       settlement = await checkoutSettlement(deps, checkout, baseSubscription);
     }
     const storedChargePrice = baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY];
@@ -5243,25 +5251,24 @@ async function applyVerificationState(
   };
 }
 
+/** The charge that paid this reserved checkout. Only Dodo checkouts are reserved. */
 function checkoutPaymentCharge(checkout: BillFnCheckoutSession, state: VerifiedBillingState, eventType?: string) {
   const charge = state.providerChargeId;
   if (!charge || state.checkoutStatus !== 'succeeded' ||
     (state.subscriptionStatus !== 'active' && !provesPayment(checkout.billingAccountId, state))) return;
-  if (checkout.provider === 'dodo') {
-    // Recurring payments can share the initial payment's subscription and metadata. Only the
-    // original payment names this checkout's native session or its already established charge.
-    const nativeId = readString(state.raw ?? {}, 'checkout_session_id');
-    if (nativeId && checkout.providerCheckoutId && nativeId !== checkout.providerCheckoutId) return;
-    const sameSession = nativeId && nativeId === checkout.providerCheckoutId;
-    const recurring = chargesSubscription(state);
-    if (eventType) {
-      if (eventType !== 'payment.succeeded') return;
-      const knownPayment = checkout.status === 'succeeded' && checkout.providerChargeId === charge;
-      if ((recurring || checkout.providerCheckoutId) && !sameSession && !knownPayment) return;
-    } else if (!recurring && checkout.providerCheckoutId && !sameSession && !provesPayment(checkout.billingAccountId, state)) {
-      // A live Dodo read can return a one-time payment from elsewhere with its checkout proof removed.
-      return;
-    }
+  // Recurring payments can share the initial payment's subscription and metadata. Only the
+  // original payment names this checkout's native session or its already established charge.
+  const nativeId = readString(state.raw ?? {}, 'checkout_session_id');
+  if (nativeId && checkout.providerCheckoutId && nativeId !== checkout.providerCheckoutId) return;
+  const sameSession = nativeId && nativeId === checkout.providerCheckoutId;
+  const recurring = chargesSubscription(state);
+  if (eventType) {
+    if (eventType !== 'payment.succeeded') return;
+    const knownPayment = checkout.status === 'succeeded' && checkout.providerChargeId === charge;
+    if ((recurring || checkout.providerCheckoutId) && !sameSession && !knownPayment) return;
+  } else if (!recurring && checkout.providerCheckoutId && !sameSession && !provesPayment(checkout.billingAccountId, state)) {
+    // A live Dodo read can return a one-time payment from elsewhere with its checkout proof removed.
+    return;
   }
   return charge;
 }
@@ -5317,8 +5324,7 @@ async function recordLateCheckoutPayment(
   const charge = checkoutPaymentCharge(checkout, state, event.type);
   if (!charge || checkout.providerChargeId !== charge) return;
   // A read can grant access before a dated payment arrives. Use the payment's time, never the read's time.
-  // Another event can carry the same charge long after it was paid, so its own time counts only for the payment event.
-  const occurredAt = state.checkoutPaidAt ?? (event.type === 'payment.succeeded' ? event.occurredAt : undefined);
+  const occurredAt = event.type === 'payment.succeeded' ? event.occurredAt : undefined;
   const { expiresAt } = checkout;
   if (!occurredAt || !expiresAt || !(Date.parse(occurredAt) >= Date.parse(expiresAt))) return;
   await recordBillingEvent(deps, {

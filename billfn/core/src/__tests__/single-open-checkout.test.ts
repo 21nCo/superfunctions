@@ -30,7 +30,6 @@ const lifetime = { ...monthly, priceId: 'test-lifetime', providerProductId: 'tes
 const other = { ...monthly, priceId: 'test-other', providerProductId: 'test-other-product' } as const;
 const appleMonthly = { ...monthly, provider: 'apple', priceId: 'test-apple-monthly', providerProductId: 'test-apple-monthly-product' } as const;
 const appleYearly = { ...appleMonthly, priceId: 'test-apple-yearly', providerProductId: 'test-apple-yearly-product', interval: 'year' } as const;
-const customPrice = { ...monthly, provider: 'stripe', priceId: 'test-custom', providerProductId: 'test-custom-product' } as const;
 const trialPrice = { ...monthly, trialDays: 7 };
 const restrictedPrice = { ...monthly, eligibility: 'test-first-purchase' };
 const plan = { productKey: 'test-billing', displayName: 'Pro', planKey: 'pro', features: { sync: true }, limits: {} };
@@ -70,17 +69,17 @@ function paymentEvent(checkout: BillFnCheckoutSession, occurredAt: string): Bill
 function setup({
   ttl = ttlMs,
   enabled = true,
-  relative = false,
   supportsExpiry = true,
   retriesPayment = false,
+  otherProvider = false,
   price = monthly,
   isPriceEligible
 }: {
   ttl?: number;
   enabled?: boolean;
-  relative?: boolean;
   supportsExpiry?: boolean;
   retriesPayment?: boolean;
+  otherProvider?: boolean;
   price?: BillFnCatalog['plans'][number]['prices'][number];
   isPriceEligible?: NonNullable<BillFnConfig['checkout']>['isPriceEligible'];
 } = {}) {
@@ -117,7 +116,7 @@ function setup({
       changeSubscription: true,
       checkoutTrialOverride: true,
       checkoutRetriesPayment: retriesPayment,
-      ...(supportsExpiry ? { checkoutExpiry: { minMs: 15 * minute, maxMs: 1440 * minute, stepMs: minute, relative } } : {})
+      ...(supportsExpiry ? { checkoutExpiry: { minMs: 15 * minute, maxMs: 1440 * minute, stepMs: minute } } : {})
     },
     createCheckout,
     verifyCheckout,
@@ -138,15 +137,14 @@ function setup({
     return createBillFn({
       db,
       catalog: { plans },
-      providers: { dodo: provider, apple, stripe: { ...provider, provider: 'stripe' } },
+      providers: { dodo: provider, apple, ...(otherProvider ? { stripe: { ...provider, provider: 'stripe' } } : {}) },
       now: () => new Date(time),
       generateId: (prefix) => `${prefix}-${++id}`,
       checkout: enabled ? { singleOpenCheckout: { ttlMs: ttl }, isPriceEligible } : undefined
     });
   }
   const billfn = server();
-  const providerOf = (priceId: string) => priceId.startsWith('test-apple') ? 'apple' as const
-    : priceId === customPrice.priceId ? 'stripe' as const : 'dodo' as const;
+  const providerOf = (priceId: string) => priceId.startsWith('test-apple') ? 'apple' as const : 'dodo' as const;
   const checkout = (priceId: string = monthly.priceId, buyer = subject, instance = billfn) => instance.createCheckout({
     provider: providerOf(priceId), planKey: priceId === other.priceId ? 'other' : 'pro', priceId, subject: buyer
   });
@@ -158,7 +156,7 @@ function setup({
     verify: (checkoutSessionId: string) => billfn.verifyCheckout({ subject, checkoutSessionId }),
     restore: (priceId: string, purchaseReference: string) =>
       billfn.restorePurchases({ subject, provider: providerOf(priceId), planKey: 'pro', priceId, purchaseReference }),
-    webhook: (providerName: 'apple' | 'dodo' | 'stripe' = 'dodo') => billfn.handleWebhook({ provider: providerName, rawBody: '{}', headers: new Headers() }),
+    webhook: (providerName: 'apple' | 'dodo' = 'dodo') => billfn.handleWebhook({ provider: providerName, rawBody: '{}', headers: new Headers() }),
     latePayments: async () => (await db.findMany({ model: 'billingEvents', namespace: 'billfn' }))
       .filter(({ type }) => type === 'checkout.paid_after_expiry')
   };
@@ -415,32 +413,6 @@ describe('one open checkout per billing account', () => {
     await expect(s.checkout()).rejects.toMatchObject({
       ...unavailable, details: { ...unavailable.details, checkoutSessionId: next.checkoutSessionId }
     });
-  });
-
-  it.each([true, false])('audits a payment by the time a custom adapter names, whatever its events are called (late: %s)', async (late) => {
-    const s = setup({ price: customPrice });
-    const checkout = await opened(s.checkout(customPrice.priceId));
-    const checkoutPaidAt = new Date(start + ttlMs + (late ? minute : -minute)).toISOString();
-    s.advance(ttlMs + 2 * minute);
-    const settled: BillFnParsedWebhookEvent = {
-      ...paymentEvent(checkout, s.now()),
-      type: 'test.order.completed',
-      billingState: { ...stateFor(checkout), checkoutPaidAt }
-    };
-    // An update that repeats the charge without its paid time proves nothing about when it was paid.
-    const update = { ...settled, providerEventId: 'test-custom-update', type: 'test.subscription.updated', billingState: stateFor(checkout) };
-    s.parseWebhook.mockResolvedValueOnce([update]);
-    await expect(s.webhook('stripe')).resolves.toMatchObject({ ok: true });
-    expect(await s.latePayments()).toEqual([]);
-    for (const providerEventId of ['test-custom-payment', 'test-custom-payment', 'test-custom-redelivery']) {
-      s.advance(minute);
-      s.parseWebhook.mockResolvedValueOnce([{ ...settled, providerEventId, occurredAt: s.now() }]);
-      await expect(s.webhook('stripe')).resolves.toMatchObject({ ok: true });
-    }
-    expect(await s.rows('subscriptions')).toEqual([expect.objectContaining({ status: 'active', provider: 'stripe' })]);
-    expect(await s.latePayments()).toEqual(late ? [expect.objectContaining({
-      payload: expect.objectContaining({ checkoutSessionId: checkout.checkoutSessionId, provider: 'stripe', occurredAt: checkoutPaidAt })
-    })] : []);
   });
 
   it.each([false, true])('links an original Dodo payment after a charge-free subscription update (late: %s)', async (late) => {
@@ -783,7 +755,7 @@ describe('one open checkout per billing account', () => {
   });
 
   it('sends the expiry and covers the full relative provider lifetime before returning its link', async () => {
-    const s = setup({ relative: true });
+    const s = setup();
     const pause = pauseStoreCall(() => true);
     const create = s.createCheckout.getMockImplementation()!;
     s.createCheckout.mockImplementationOnce(async (input) => {
@@ -794,7 +766,7 @@ describe('one open checkout per billing account', () => {
       s.advance(minute);
       await expect(s.checkout()).rejects.toMatchObject(unavailable);
     }));
-    expect(s.createCheckout.mock.calls[0]?.[0].expiry).toEqual({ ttlMs, expiresAt: new Date(start + ttlMs).toISOString() });
+    expect(s.createCheckout.mock.calls[0]?.[0].expiry).toEqual({ ttlMs });
     expect(first.expiresAt).toBe(new Date(start + ttlMs + minute).toISOString());
     s.advance(ttlMs - minute);
     await expect(s.checkout()).rejects.toMatchObject(unavailable);
@@ -803,7 +775,7 @@ describe('one open checkout per billing account', () => {
   });
 
   it('keeps a slow provider response private after a different checkout takes the reservation', async () => {
-    const s = setup({ relative: true });
+    const s = setup();
     const pause = pauseStoreCall(() => true);
     const create = s.createCheckout.getMockImplementation()!;
     s.createCheckout.mockImplementationOnce(async (input) => {
@@ -823,6 +795,13 @@ describe('one open checkout per billing account', () => {
     'rejects unsupported lifetime %s at startup',
     (ttl) => expect(() => setup({ ttl })).toThrow(expect.objectContaining({ code: 'BILLFN_VALIDATION_ERROR' }))
   );
+
+  it('refuses a provider other than Dodo and Apple at startup only with the setting', () => {
+    expect(() => setup({ otherProvider: true })).toThrow(expect.objectContaining({
+      code: 'BILLFN_VALIDATION_ERROR', message: expect.stringContaining('stripe')
+    }));
+    expect(() => setup({ otherProvider: true, enabled: false })).not.toThrow();
+  });
 
   it('allows other accounts and plan changes while an account has an open checkout', async () => {
     const s = setup();

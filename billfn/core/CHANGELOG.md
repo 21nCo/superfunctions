@@ -38,11 +38,10 @@
   their indexes, and the nullable `billingAccounts.checkoutReservation` and
   `checkoutSessions.expiresAt` columns. Update your ORM mappings, even if you
   use only the legacy quota provider. Existing rows need no backfill.
-- `checkout.singleOpenCheckout` reserves one checkout per billing account, Apple excepted.
-  While the reservation holds, a second request returns
-  `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its link once available.
-  A custom provider adapter whose payment event is not named `payment.succeeded` sets
-  `checkoutPaidAt` in the billing state, so that a payment after expiry is recorded.
+- `checkout.singleOpenCheckout` reserves one Dodo checkout per billing account. Apple takes no
+  part, and a config with any other provider is refused at start-up. While the reservation holds,
+  a second request returns `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its
+  link once available.
 - A plan limit can refill on the first of each calendar month (UTC): list it in
   the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
   Other limits keep their running total. Upgrade every process that runs
