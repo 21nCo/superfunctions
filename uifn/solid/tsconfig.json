@@ -3,6 +3,10 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "paths": {
+      "@uifn/core/primitives": ["./node_modules/@uifn/core/dist/primitives/index.d.ts"],
+      "vitest": ["./node_modules/vitest/dist/index.d.ts"]
+    },
     "jsx": "preserve",
     "jsxImportSource": "solid-js",
     "strict": true,
