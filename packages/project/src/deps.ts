@@ -12,8 +12,8 @@ export type DependencySpec = { spec: string } & (
 );
 
 /** A tag or other non-range spec has no version constraint to verify. */
-export function satisfiesNpmRange(version: string | undefined, range: string): boolean | undefined {
-  return validRange(range) === null ? undefined : satisfies(version ?? '', range);
+export function satisfiesNpmRange(version: unknown, range: string): boolean | undefined {
+  return validRange(range) === null ? undefined : typeof version === 'string' && satisfies(version, range);
 }
 
 function isHttpGitRepository(spec: string): boolean {
