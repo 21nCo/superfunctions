@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.53
+
+- Run the registry CLI with the updated Solid preset dependencies.
+
 ## 0.0.52
 
 - Keep the UIfn front door, Core and Registry aligned for this release.
