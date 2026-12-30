@@ -219,7 +219,7 @@ export function createSdkSandbox(options: ConnectionOpts): E2BSandbox {
         body: {
           templateID: template,
           metadata: request.metadata,
-          timeout: request.timeoutMs! / 1000,
+          timeout: (request.timeoutMs!) / 1000,
           autoPause: false,
           autoResume: { enabled: false },
           network: { allowPublicTraffic: false },
