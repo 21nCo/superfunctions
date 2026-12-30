@@ -2,11 +2,13 @@ import { RunFnError, type RunFnAdapter } from "@runfn/core";
 import { connect, getMachine, record } from "../http.js";
 
 export const MAX_LIFE_MS = 240_000;
+const READBACK_MS = 10_000;
 
 export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: Parameters<typeof connect>[0], template?: string) {
   const api = connect(connection);
   const label = { runfnLive: run };
   const attempts = new Set<string>();
+  const knownIds = new Set<string>();
   let activeKey: string | undefined;
   let activeId: string | undefined;
   let uncertain: string | undefined;
@@ -24,19 +26,56 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     return (await real.list(label)).filter(({ metadata }) => metadata?.runfnLive === run);
   }
 
+  function details(id: string, signal = AbortSignal.timeout(READBACK_MS)) {
+    return getMachine(api, id, signal);
+  }
+
+  function clearActive(id: string) {
+    if (activeId !== id) return;
+    activeId = undefined;
+    activeKey = undefined;
+    uncertain = undefined;
+  }
+
   async function stop(id: string) {
-    const details = () => getMachine(api, id, AbortSignal.timeout(10_000));
-    const current = await details();
-    if (current && record(current.metadata).runfnLive === run) {
-      if (current.state !== "deleted") {
-        await real.stop(id);
-        const remaining = await details();
-        if (remaining && remaining.state !== "deleted") throw new RunFnError("STOP_FAILED");
+    const current = await details(id);
+    if (current && record(current.metadata).runfnLive !== run) {
+      if (knownIds.has(id)) throw new RunFnError("STOP_FAILED");
+      return;
+    }
+    if (current && current.state !== "deleted") {
+      await real.stop(id);
+      const remaining = await details(id);
+      if (remaining && remaining.state !== "deleted") throw new RunFnError("STOP_FAILED");
+    }
+    clearActive(id);
+  }
+
+  async function verifyGone(ids: Set<string>) {
+    if (ids.size === 0) return true;
+    const pending = new Set(ids);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<false>(resolve => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve(false);
+      }, READBACK_MS);
+    });
+    async function readBack() {
+      while (pending.size && !controller.signal.aborted) {
+        await Promise.allSettled([...pending].map(async id => {
+          const current = await details(id, controller.signal);
+          if (!current || current.state === "deleted") {
+            pending.delete(id);
+            clearActive(id);
+          }
+        }));
+        if (pending.size && !controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 250));
       }
-      activeId = undefined;
-      activeKey = undefined;
-      uncertain = undefined;
-    } else if (activeId === id) throw new RunFnError("STOP_FAILED");
+      return pending.size === 0;
+    }
+    return Promise.race([timeout, readBack()]).finally(() => clearTimeout(timer));
   }
 
   const adapter: RunFnAdapter = {
@@ -59,6 +98,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
           ...input, ...(template && { template }), metadata: { ...input.metadata, ...label },
         }, signal);
         if (machine.metadata?.runfnLive !== run) throw new RunFnError("RESULT_UNKNOWN");
+        knownIds.add(machine.id);
         activeId = machine.id;
         uncertain = undefined;
         return machine;
@@ -79,10 +119,19 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       closing = true;
       await queue;
       const failures: unknown[] = [];
-      const ids = new Set((await owned()).map(({ id }) => id));
-      if (activeId !== undefined) ids.add(activeId);
-      for (const id of ids) await stop(id).catch(() => failures.push(new RunFnError("STOP_FAILED")));
-      if ((await owned()).length) failures.push(new RunFnError("STOP_FAILED"));
+      const ids = new Set(knownIds);
+      try {
+        for (const { id } of await owned()) ids.add(id);
+      } catch {
+        failures.push(new RunFnError("STOP_FAILED"));
+      }
+      await Promise.allSettled([...ids].map(stop));
+      const gone = await verifyGone(ids);
+      try {
+        if ((await owned()).length || !gone) failures.push(new RunFnError("STOP_FAILED"));
+      } catch {
+        failures.push(new RunFnError("STOP_FAILED"));
+      }
       if (uncertain !== undefined) failures.push(new RunFnError("RESULT_UNKNOWN"));
       if (failures.length) throw new AggregateError(failures, "Instabox live test cleanup could not be confirmed.");
     },
