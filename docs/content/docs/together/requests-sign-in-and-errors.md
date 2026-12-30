@@ -15,7 +15,7 @@ Superfunctions routers use the web `Request` and `Response` types. A framework a
 | Service and database | Run the operation using the configured database adapter or other runtime dependencies. |
 | Response | Send the function's status, headers and body to the caller. Preserve headers such as `Set-Cookie` and `Retry-After` when they are present. |
 
-For AuthFn, check what path the router actually receives. If an Express mount strips `/api/auth`, a direct session request reaches the router as `/session`. If AuthFn generates OAuth callback URLs from `basePath`, forward the complete path and set `basePath` to the public prefix. Use the framework's [HTTP adapter guide](/docs/packages/http/overview) and [AuthFn's docs](https://authfn.com/docs) for the mount you choose.
+For AuthFn, check what path the router actually receives. If an Express mount strips `/api/auth`, a direct session request reaches the router as `/session`. Set `basePath: "/"` in the AuthFn declaration for that mount. If AuthFn generates OAuth callback URLs from `basePath`, use an adapter mount that preserves the complete path and set `basePath` to the public prefix. Use the framework's [HTTP adapter guide](/docs/packages/http/overview) and [AuthFn's docs](https://authfn.com/docs) for the mount you choose.
 
 The session endpoint can return HTTP 200 with a null session when the caller is signed out. A route that requires sign-in should reject a missing or invalid identity. Once it has an identity, check permissions and resource ownership separately. Cookie-authenticated mutations must use the CSRF protection required by the function.
 
@@ -31,7 +31,9 @@ An AuthFn sign-in creates an application session. A third-party OAuth connection
 | Store and use | `oauth-storage` supplies state stores and token vaults. Use an encrypted vault for durable credentials, and keep provider tokens on the server. |
 | Refresh or disconnect | The flow calls the provider transport as needed and updates or removes the local token set. Application hooks own identity mapping and other app-specific behavior. |
 
-Use the route factories with your framework adapter, and put the provider credentials and vault key in runtime configuration. The shared OAuth package family and its testing utilities are listed in the [package map](/docs/packages).
+Use the route factories with your framework adapter, and put the provider credentials and vault key in runtime configuration. The default JSON callback includes the provider token set. Configure `serializeCallbackResult` to return only application-safe fields, such as a connection ID. The browser route factory also supports redirecting to an application page without putting provider credentials in the URL.
+
+Route auth metadata describes the required authentication. Enforce it in the application before running connection management operations. For example, before calling disconnect, authenticate the caller and verify that they can manage the connection in its owning account or tenant. The shared OAuth package family and its testing utilities are listed in the [package map](/docs/packages).
 
 ## Return a stable error
 

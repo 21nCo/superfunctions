@@ -3,7 +3,7 @@ title: Database and migrations
 description: Trace a request to the database and plan schema changes for the functions your app uses.
 ---
 
-A function defines the tables its features need. Your application supplies a database and is responsible for bringing its schema up to date. If you enable a plugin that adds tables, include that plugin in the configuration you use to generate migrations.
+A function defines the tables its features need. Your application supplies a database and is responsible for bringing its schema up to date. Include plugins that add tables in the declaration you use to generate the schema.
 
 ## From request to rows
 
@@ -25,7 +25,7 @@ A shared connection can serve more than one function. Keep each function's names
 | Your application's tables | Manage them with your application's migration tool. Keep any dependencies on function-owned tables in mind when ordering changes. |
 | Server that owns no tables | There is no function schema to migrate. Provision the services its setup guide calls for. |
 
-Here is an AuthFn declaration with no sign-in plugins. Importing the module or inspecting its schema needs no database connection. Enable the same plugins here that you intend to run so tooling sees their tables too.
+Here is an AuthFn declaration with no sign-in plugins. Importing the module or inspecting its schema needs no database connection. Before enabling plugins at runtime, include them in the declaration and run `generate-schema` to load their tables into the ORM schema. Use your ORM's migration tool to generate and apply the changes, for example `drizzle-kit generate` and `drizzle-kit migrate`. The Superfunctions `generate-migration` command parses initialization files statically and can miss plugin tables or refuse to plan when it cannot resolve a plugin factory.
 
 ```ts
 import { authfn } from "authfn";
@@ -41,7 +41,7 @@ Save the sample as `src/auth.ts` for the CLI example below. The [common pattern]
 ## Generate, review and apply
 
 1. **Configure the CLI and ORM.** Install [the Superfunctions CLI](https://github.com/21nCo/superfunctions/tree/dev/packages/cli#for-downstream-users-using-superfunctions-libraries), set the dialect to match the destination and point the Superfunctions config at your function initialization files. The CLI guide describes which inputs each command reads.
-2. **Generate the schema or migration.** For a Drizzle project using PostgreSQL, `npx superfunctions generate-schema --adapter drizzle --dialect postgres` writes ORM definitions. With a configured development database, `npx superfunctions generate-migration --dry-run` previews migration changes. Schema definitions describe the desired tables. Applying a migration changes the database.
+2. **Generate the schema or migration.** For a Drizzle project using PostgreSQL, `npx superfunctions generate-schema --adapter drizzle --dialect postgres` writes ORM definitions. Before the first migration preview for the plugin-free sample, [create the persistent version table and set `adapter.drizzle.schemaVersionsTable`](https://github.com/21nCo/superfunctions/tree/dev/packages/cli#4-apply-migrations) in the development setup. Then run `npx superfunctions generate-migration --dry-run` to preview the changes. Schema definitions describe the desired tables. Applying a migration changes the database.
 3. **Read and exercise the migration.** Review the SQL, schema version tracking and any data backfill. Apply it to a clean database and to a copy at the previous deployed schema version. Check that the existing and updated servers can overlap during a rolling deployment.
 4. **Apply once and verify.** Run the supported migration command as a deployment step before servers need the new schema. Give that step the privileges it needs and verify the schema version afterwards. Keep breaking changes in separate steps when old code still needs the original columns.
 
