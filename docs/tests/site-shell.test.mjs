@@ -59,7 +59,7 @@ test("the README covers each required live docs site and is the source of the pu
   const rendered = (await render(statuses))["functions/index.md"];
   assert.ok(rendered.includes(`Browse ${index.length} functions`));
   for (const { name, slug, href } of index) {
-    assert.ok(rendered.includes(`| ${name} | ${statuses.get(slug).status} |`));
+    assert.ok(rendered.includes(`| ${name}<br><small>${statuses.get(slug).status}</small> |`));
     assert.ok(rendered.includes(`[Docs](${href})`));
   }
   const entry = index.find(({ slug }) => slug === "authfn");
@@ -71,7 +71,7 @@ test("the README covers each required live docs site and is the source of the pu
 `;
   const changedReadme = statusReadme.replace(`| ${entry.status} |`, `| ${changedStatus} |`);
   assert.notEqual(changedReadme, statusReadme);
-  assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn | ${changedStatus} |`));
+  assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn<br><small>${changedStatus}</small> |`));
   const internal = new Map(statuses).set("authfn", { ...statuses.get("authfn"), description: "See SFNS-1." });
   await assert.rejects(render(internal), /internal text from README\.md: "SFNS-1"/);
 });
