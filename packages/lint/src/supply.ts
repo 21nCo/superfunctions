@@ -125,8 +125,9 @@ function matchesRange(version: string, range: string, verifyNpm = false): boolea
   const [, release, prerelease] = VERSION.exec(version)!;
   try {
     const branches = range.split('||').map(branch => {
-      const comparators = branch.trim().replace(/(\S+)\s+-\s+(\S+)/g, '>=$1 <=$2')
-        .replace(/([<>=~^]+)\s+/g, '$1').split(/\s+/);
+      // Start hyphen ranges at a token boundary so a failed match cannot rescan a token's suffixes.
+      const comparators = branch.trim().replace(/(^|\s)(\S+)\s+-\s+(\S+)/g, '$1>=$2 <=$3')
+        .replace(/([<>=~^])\s+/g, '$1').split(/\s+/);
       return verifyNpm ? comparators.map(npmComparator) : comparators;
     });
     return branches.some(comparators => {

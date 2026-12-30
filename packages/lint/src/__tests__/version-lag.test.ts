@@ -134,6 +134,9 @@ it('returns an unknown warning for an uninstalled range without guessing its ver
 
 it.each([
   ['authfn', '^0.4.0', 'authfn', '0.10.0', unknownRule],
+  ['authfn', '0.4.0 - 0.4.9', 'authfn', '0.4.3', lagRule],
+  ['authfn', '>= 0.4.0\t0.4.1 - 0.4.9', 'authfn', '0.4.3', lagRule],
+  ['authfn', '0.4.0 - 0.4.9', 'authfn', '0.5.0', unknownRule],
   ['authfn', 'next', 'authfn', '0.10.0', unknownRule],
   ['oldMcp', 'npm:@mcpfn/core@^0.3.0', 'authfn', '0.3.0', unknownRule],
   ['authfn', '>=0.4 >=0.4.0-beta.1', 'authfn', '0.4.0-beta.2', unknownRule],
