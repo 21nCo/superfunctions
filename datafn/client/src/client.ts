@@ -1340,10 +1340,12 @@ function _buildRawClient<S extends DatafnSchema>(
 
   const schedulePush: MutationPushScheduler | undefined = nativeSyncController
     ? async () => {
-        await awaitNativeBridgeReady();
         // A request queued behind a native push can return early. The call
         // draining the queue keeps its write guard until that drain settles.
-        await duringSignalWrite(() => nativeSyncController.schedulePush());
+        await duringSignalWrite(async () => {
+          await awaitNativeBridgeReady();
+          await nativeSyncController.schedulePush();
+        });
       }
     : syncEngine
       ? () => {
@@ -1933,20 +1935,22 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async clear() {
       guardDestroyed();
-      await awaitNativeBridgeReady();
 
       if (resolvedStorage) {
         // 1. Clear all data. Debounced edits that wait to publish are dropped with it.
-        debouncerMap.discard();
-        await duringSignalWrite(() =>
-          syncEngine ? syncEngine.clearLocalStorage() : resolvedStorage.clearAll(),
-        );
+        await duringSignalWrite(async () => {
+          await awaitNativeBridgeReady();
+          debouncerMap.discard();
+          await (syncEngine ? syncEngine.clearLocalStorage() : resolvedStorage.clearAll());
+        });
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources
         // are implicitly back to "notStarted" (the default)
         // No need to explicitly set them
         await syncStatusController.refreshStatus();
+      } else {
+        await awaitNativeBridgeReady();
       }
     },
 
@@ -1996,45 +2000,47 @@ function _buildRawClient<S extends DatafnSchema>(
       options?: { triggerCloneUp?: boolean },
     ): Promise<DatafnImportResult> {
       guardDestroyed();
-      await awaitNativeBridgeReady();
+      return duringSignalWrite(async () => {
+        await awaitNativeBridgeReady();
 
-      if (!resolvedStorage) {
-        throw createClientError(
-          "DFQL_INVALID",
-          "Import requires storage adapter",
-          { path: "importData", context: "importData" },
-        );
-      }
-
-      const storage = resolvedStorage;
-      return duringSignalWrite(() => importData(storage, schema, sync, data, options, async (imported, related) => {
-        await indexImportedRecords(storage, imported);
-        // Announce the imported records and join rows as local writes so open
-        // live queries (in this tab and, through the relay, in others)
-        // refresh. An import is not a sync, so it does not touch the sync
-        // status.
-        const timestampMs = getTimestamp();
-        const announce = (resource: string, ids: string[], action: string) =>
-          eventBus.emit({
-            type: "mutation_applied",
-            resource,
-            ids,
-            action,
-            clientId: config.clientId,
-            timestampMs,
-            context: IMPORT_CONTEXT,
-          });
-        for (const [resource, records] of Object.entries(imported)) {
-          announce(
-            resource,
-            records.map((record) => record.id).filter((id): id is string => typeof id === "string"),
-            "replace",
+        if (!resolvedStorage) {
+          throw createClientError(
+            "DFQL_INVALID",
+            "Import requires storage adapter",
+            { path: "importData", context: "importData" },
           );
         }
-        for (const [resource, ids] of Object.entries(related)) {
-          if (ids.length > 0) announce(resource, ids, "relate");
-        }
-      }));
+
+        const storage = resolvedStorage;
+        return importData(storage, schema, sync, data, options, async (imported, related) => {
+          await indexImportedRecords(storage, imported);
+          // Announce the imported records and join rows as local writes so open
+          // live queries (in this tab and, through the relay, in others)
+          // refresh. An import is not a sync, so it does not touch the sync
+          // status.
+          const timestampMs = getTimestamp();
+          const announce = (resource: string, ids: string[], action: string) =>
+            eventBus.emit({
+              type: "mutation_applied",
+              resource,
+              ids,
+              action,
+              clientId: config.clientId,
+              timestampMs,
+              context: IMPORT_CONTEXT,
+            });
+          for (const [resource, records] of Object.entries(imported)) {
+            announce(
+              resource,
+              records.map((record) => record.id).filter((id): id is string => typeof id === "string"),
+              "replace",
+            );
+          }
+          for (const [resource, ids] of Object.entries(related)) {
+            if (ids.length > 0) announce(resource, ids, "relate");
+          }
+        });
+      });
     },
 
     async search(params: unknown): Promise<DatafnSearchResult> {
@@ -2598,6 +2604,7 @@ function _buildRawClient<S extends DatafnSchema>(
     eventBus,
     clientId: config.clientId,
     debouncerMap,
+    duringWrite: duringSignalWrite,
   });
   (client as any).kv = kvApi;
 
