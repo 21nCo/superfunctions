@@ -457,7 +457,7 @@ function collectOptions(scan: Scan): void {
     }
     if (!span) continue;
     if (!resumed && span.quoted && closesString(text, span.start)) {
-      if (!/[\s,;/>}\]):]/.test(text[span.start])) continue;
+      if (!/\s/.test(text[span.start])) continue;
       nextQuote ??= quotes.next();
       while (!nextQuote.done && nextQuote.value.index + nextQuote.value[0].length < span.start) {
         const { 0: quote, index } = nextQuote.value;
