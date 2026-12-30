@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SHIM_FILE, TEMPLATE, bareKind, checkPackedBare, gitFile } from './assert-bare-release.mjs';
@@ -36,8 +37,22 @@ for (const script of ['build', 'test']) {
 // Generated release inputs must already be committed at the immutable tag.
 // In particular, generating registry catalogs here would invalidate their signature.
 const typecheck = manifest.scripts?.typecheck ? 'typecheck' : 'type-check';
-for (const script of ['generate:check', 'build', typecheck, 'test']) {
-  if (manifest.scripts?.[script]) npm('run', script);
+const rootModules = path.join(root, 'node_modules');
+const packageModules = path.join(cwd, 'node_modules');
+let linkedModules = false;
+// Checks can import sibling workspace sources, which need to see the isolated install.
+if (rootModules !== packageModules && existsSync(packageModules)) {
+  linkedModules = await symlink(packageModules, rootModules, 'junction').then(() => true, error => {
+    if (error.code !== 'EEXIST') throw error;
+    return false;
+  });
+}
+try {
+  for (const script of ['generate:check', 'build', typecheck, 'test']) {
+    if (manifest.scripts?.[script]) npm('run', script);
+  }
+} finally {
+  if (linkedModules) await unlink(rootModules);
 }
 // A bare package's front-door test runs on what the tag committed, not on the working tree an install, build or test
 // hook may have changed: a fresh folder holds only the package's committed manifest, re-export files, shim and test
