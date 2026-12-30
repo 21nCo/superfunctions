@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.52
+
+- Keep the UIfn front door, Core and Registry aligned for this release.
+
 ## 0.0.51
 
 - Every part's props include `data-scope` and `data-part`, so an app can style headless parts from any CSS.
