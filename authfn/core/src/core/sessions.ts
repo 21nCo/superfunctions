@@ -479,6 +479,23 @@ export async function revokeSessionsForUser(
   return revoked;
 }
 
+/**
+ * One write that does not depend on an earlier read: inside a MySQL
+ * transaction such a read can miss a session stored since the transaction began.
+ */
+export async function endSessionsForUser(config: AuthFnRuntimeConfig, userId: string): Promise<void> {
+  const now = new Date();
+  await config.database.updateMany({
+    model: 'sessions',
+    where: [
+      { field: 'userId', operator: 'eq', value: userId },
+      { field: 'revokedAt', operator: 'eq', value: null }
+    ],
+    data: { revokedAt: now, updatedAt: now },
+    namespace: namespace(config)
+  });
+}
+
 export function hashSecret(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }

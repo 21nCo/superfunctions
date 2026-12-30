@@ -2,6 +2,13 @@
 export interface ManagedDatafnClientAdapter<Client> {
   readonly client: Client;
   /**
+   * Optional foreground catch-up, for example by calling client.sync.reconcileNow().
+   * Use the generation signal to cancel work or discard stale results before
+   * publishing them. Retirement preparation must account for any reconcile
+   * work that still uses the adapter's resources after the signal is aborted.
+   */
+  reconcile?(signal: AbortSignal): void | Promise<void>;
+  /**
    * Quiesce writes, wait for admitted work, and either drain pending writes or
    * leave them recoverable in durable storage for this identity. Throw if that
    * cannot be confirmed. The manager keeps the adapter for a retry in that case,
@@ -13,6 +20,8 @@ export interface ManagedDatafnClientAdapter<Client> {
 }
 
 export interface ManagedDatafnClientOptions<Context, Client> {
+  /** Pass a document or a document-like event source for automatic catch-up. */
+  visibilitySource?: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
   /**
    * Create a fresh adapter for an immutable, trusted host context. The host
    * supplies identity, authorization, namespace, storage and transport policy.
@@ -48,8 +57,15 @@ export interface ManagedDatafnClient<Context, Client> {
    */
   transition(context: Context | null): Promise<ManagedDatafnClientGeneration<Client> | undefined>;
   /**
+   * Catch up the active generation. Overlapping calls share one attempt.
+   * Fulfills with undefined when reconcile is unavailable or superseded.
+   * Check the returned generation's signal before using it.
+   */
+  foreground(): Promise<ManagedDatafnClientGeneration<Client> | undefined>;
+  /**
    * Fence immediately and retire through the same queue. A preparation failure
-   * can be retried with dispose(); a failed teardown is reported without retrying it.
+   * or visibility listener removal failure can be retried with dispose().
+   * A failed adapter teardown is reported without retrying it.
    */
   dispose(): Promise<void>;
 }
@@ -68,7 +84,10 @@ export function createManagedDatafnClient<Context, Client>(
   let queue = Promise.resolve();
   let disposeRequested = false;
   let disposal: Promise<void> | undefined;
+  let catchingUp: Promise<ManagedDatafnClientGeneration<Client> | undefined> | undefined;
   const listeners = new Set<() => void>();
+  const visibility = options.visibilitySource;
+  let visibilityToDetach = visibility;
 
   function enqueue<Result>(work: () => Promise<Result>): Promise<Result> {
     const result = queue.then(work);
@@ -87,12 +106,16 @@ export function createManagedDatafnClient<Context, Client>(
     owned = undefined;
   }
 
-  function reportListenerError(error: unknown) {
+  function reportError(message: string, error: unknown) {
     try {
-      console.error("[datafn] Managed client listener failed:", error);
+      console.error(message, error);
     } catch {
-      // A failing logger must not interrupt notification or reject the error handler.
+      // A failing logger must not interrupt lifecycle work.
     }
+  }
+
+  function reportListenerError(error: unknown) {
+    reportError("[datafn] Managed client listener failed:", error);
   }
 
   function notify() {
@@ -112,9 +135,49 @@ export function createManagedDatafnClient<Context, Client>(
   function fence(previous: AbortController | undefined) {
     const hadCurrent = current !== undefined;
     current = undefined;
+    catchingUp = undefined;
     previous?.abort();
     if (hadCurrent) notify();
   }
+
+  function foreground(): Promise<ManagedDatafnClientGeneration<Client> | undefined> {
+    const generation = current;
+    const adapter = owned?.adapter;
+    if (!generation || !adapter) return Promise.resolve(undefined);
+    if (catchingUp) return catchingUp;
+
+    // Register the attempt before invoking host code, which can reenter the manager.
+    const attempt = Promise.resolve().then(async () => {
+      if (generation !== current) return undefined;
+      const reconcile = adapter.reconcile;
+      if (!reconcile || generation !== current) return undefined;
+      await reconcile.call(adapter, generation.signal);
+      return generation;
+    }).then(
+      (result) => {
+        if (generation !== current) return undefined;
+        catchingUp = undefined;
+        return result;
+      },
+      (error: unknown) => {
+        if (generation !== current) return undefined;
+        catchingUp = undefined;
+        throw error;
+      },
+    );
+    catchingUp = attempt;
+    return attempt;
+  }
+
+  function onVisibilityChange() {
+    if (visibility?.visibilityState !== "visible" || !current || catchingUp) return;
+    const generation = current;
+    void foreground().catch((error: unknown) => {
+      if (generation === current) reportError("[datafn] Managed client foreground catch-up failed:", error);
+    });
+  }
+
+  visibility?.addEventListener("visibilitychange", onVisibilityChange);
 
   return {
     getCurrent: () => current,
@@ -169,18 +232,36 @@ export function createManagedDatafnClient<Context, Client>(
       fence(previous);
       return result.then((generation) => request.signal.aborted ? undefined : generation);
     },
+    foreground,
     dispose() {
       if (disposal) return disposal;
       disposeRequested = true;
       const previous = requested;
       requested = undefined;
-      disposal = enqueue(() => {
+      disposal = enqueue(async () => {
         // An abort handler can request disposal before the outer fence notifies.
         listeners.clear();
-        return retire();
+        let removalFailure: { error: unknown } | undefined;
+        try {
+          if (visibilityToDetach) {
+            visibilityToDetach.removeEventListener("visibilitychange", onVisibilityChange);
+            visibilityToDetach = undefined;
+          }
+        } catch (error) {
+          removalFailure = { error };
+        }
+        try {
+          await retire();
+        } catch (error) {
+          if (removalFailure) {
+            throw new AggregateError([removalFailure.error, error], "Managed DataFn client disposal failed");
+          }
+          throw error;
+        }
+        if (removalFailure) throw removalFailure.error;
       }).catch((error: unknown) => {
-        // Allow retrying preparation. Once teardown starts its outcome is final.
-        if (!owned?.teardown) disposal = undefined;
+        // Allow pending cleanup to retry. Once teardown starts its outcome is final.
+        if (visibilityToDetach || !owned?.teardown) disposal = undefined;
         throw error;
       });
       fence(previous);

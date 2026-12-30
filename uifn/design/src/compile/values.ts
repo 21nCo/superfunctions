@@ -113,6 +113,11 @@ const dateLocale: Rule = [
   (value: string) => validLocale(value) && validLocale(`${value}-u-ca-gregory`),
   'A date locale must be valid without a Unicode extension, such as "en-US".',
 ];
+/** A date picker draws six full weeks around a month, and those of the two end months pass the limits of a JavaScript date. */
+const monthGrid: Rule = [
+  ({ year, month }: { year: number; month: number }) => !(year === -271821 && month === 4) && !(year === 275760 && month === 9),
+  'A date picker cannot show the first or last month that a JavaScript date can hold.',
+];
 
 /** Values of the right type that the component still refuses, by throwing when it renders. */
 const RULES: Record<string, Rule> = {
@@ -120,7 +125,9 @@ const RULES: Record<string, Rule> = {
   'color-picker.defaultValue': color,
   'color-picker.value': color,
   'date-input.locale': dateLocale,
+  'date-picker.defaultValue': monthGrid,
   'date-picker.locale': dateLocale,
+  'date-picker.value': monthGrid,
   'image-cropper.src': notEmpty,
   'number-input.locale': locale,
   'pagination.count': notNegative,

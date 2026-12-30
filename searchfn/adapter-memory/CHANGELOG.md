@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- When code of the app (a getter of a document or a pipeline stage) calls `clear` during `index`, the documents whose turn comes after the clear are stored. When it calls `dispose`, the write rejects with `SEARCH_ADAPTER_DISPOSED`.
+
 ## 0.2.1
 
 - **Scores and order can change** in a search with `fields`, `namespaceFilter` or `regionFilter`. Its scores are computed from the documents the filters allow and from the searched fields: the number of documents with a word, the average length, the length of each document, and the words that `prefix` and `fuzzy` match.

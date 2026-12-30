@@ -1,7 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Adapter, WhereClause } from '@superfunctions/db';
 import { createBillFnError } from './errors.js';
-import type { BillFnCatalog, BillFnLimitRefill, BillFnUsageLedgerEntry, BillFnUsageMeter } from './types.js';
+import { isSameAccountId } from './helpers.js';
+import type {
+  BillFnCatalog,
+  BillFnLimitRefill,
+  BillFnUsageConflictReason,
+  BillFnUsageLedgerEntry,
+  BillFnUsageMeter,
+  BillFnUsageReservationResult,
+  BillFnUsageReservationState
+} from './types.js';
 import { catalogRefills, countInPeriod, samePeriod } from './usage-period.js';
 
 type UsageScope = { billingAccountId: string; resource: string };
@@ -20,17 +29,17 @@ type UsageDeps = {
   readLimitRefill: ReadLimitRefill;
 };
 
-type ReservationStatus = 'active' | 'denied' | 'committed' | 'released' | 'expired';
 type Reservation = UsageScope & {
   id: string;
   amount: number;
-  status: ReservationStatus;
+  status: BillFnUsageReservationState;
   expiresAt: string;
 };
 
 type UsageWrite =
   | { kind: 'admit'; reservation: Reservation; requestedResource: string }
-  | { kind: 'reserve'; reservation: Reservation }
+  // `admitted` is the revision of the `admit` write that this one decided.
+  | { kind: 'reserve'; reservation: Reservation; admitted?: string | null }
   | { kind: 'finish'; reservationId: string; status: 'committed' | 'released'; ledger?: BillFnUsageLedgerEntry }
   // Expires every active hold of the meter up to and including this time.
   | { kind: 'expire'; before: string }
@@ -102,10 +111,27 @@ export const pendingWrite = (meter: StoredUsageMeter | null) =>
 
 const holdTotal = (holds: Reservation[]) => holds.reduce((sum, { amount }) => sum + amount, 0);
 
+/** The one place that tells a reservation's state: a hold ends when it expires, also before its row says so. */
+const stateAt = ({ status, expiresAt }: Reservation, at: string): BillFnUsageReservationState =>
+  status === 'active' && expiresAt <= at ? 'expired' : status;
+
+// The first attempt of an idempotency key has the ID made from the key. Later
+// ones add their number, in digits of one width, so the newest has the highest ID.
+// 15 digits are exact in a number and more than any table has rows.
+const ATTEMPT_DIGITS = 15;
+const lastAttemptId = (firstId: string) => firstId + '9'.repeat(ATTEMPT_DIGITS);
+const nextAttemptId = (firstId: string, latest: Reservation | undefined) => latest
+  ? firstId + String(Number(latest.id.slice(firstId.length)) + 1).padStart(ATTEMPT_DIGITS, '0')
+  : firstId;
+
 export const usageMeterId = (scope: UsageScope) => scopedId('usm', scope, '');
 
-function reservationConflict(message: string) {
-  return createBillFnError({ code: 'BILLFN_CONFLICT', message });
+function usageConflict(reason: BillFnUsageConflictReason, message: string) {
+  return createBillFnError({ code: 'BILLFN_CONFLICT', message, details: { reason } });
+}
+
+function reservationNotFound() {
+  return createBillFnError({ code: 'BILLFN_NOT_FOUND', message: 'Usage reservation not found' });
 }
 
 function unknownUsageResult(idempotencyKey: string, cause: unknown) {
@@ -138,6 +164,18 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
   const findReservation = (id: string) => db.findOne<Reservation>({
     model: 'usageReservations', where: [eq('id', id)], namespace
   });
+
+  // One read, however many attempts there are.
+  async function findLatestAttempt(firstId: string) {
+    const [latest] = await db.findMany<Reservation>({
+      model: 'usageReservations',
+      where: [{ field: 'id', operator: 'gte', value: firstId }, { field: 'id', operator: 'lte', value: lastAttemptId(firstId) }],
+      orderBy: [{ field: 'id', direction: 'desc' }],
+      limit: 1,
+      namespace
+    });
+    return latest;
+  }
 
   async function insertOnce(model: string, data: Reservation | BillFnUsageLedgerEntry) {
     try {
@@ -195,7 +233,7 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         ...counted,
         reserved: granted ? reserved + reservation.amount : reserved,
         usageRevision: randomUUID(),
-        pendingUsage: { kind: 'reserve', reservation: { ...reservation, status: granted ? 'active' : 'denied' } }
+        pendingUsage: { kind: 'reserve', reservation: { ...reservation, status: granted ? 'active' : 'denied' }, admitted: meter.usageRevision }
       };
       const affected = await db.updateMany({
         model: 'usageMeters',
@@ -222,9 +260,12 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         await insertOnce('usageLedger', write.ledger);
       }
       if (write.kind === 'finish') {
+        // The row was active under the meter's fence, so it has no other finish. A
+        // delayed helper can have marked it expired since: a counted commit wins, or
+        // its idempotency key could be reserved and counted again.
         await db.updateMany({
           model: 'usageReservations',
-          where: [eq('id', write.reservationId), eq('status', 'active')],
+          where: [eq('id', write.reservationId)],
           data: { status: write.status },
           namespace
         });
@@ -250,7 +291,7 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
       }
       await settle(meter!);
     }
-    throw reservationConflict('Unable to read a settled usage meter after multiple retries');
+    throw usageConflict('concurrent_writes', 'Unable to read a settled usage meter after multiple retries');
   }
 
   type Outcome<T> = { result: T };
@@ -259,7 +300,8 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
     // The new count, with the start of its period when this write refills.
     counted?: { current: number; periodStart?: string };
     reserved?: number;
-    recover: () => Promise<Outcome<T> | undefined>;
+    // `published` is true when this call's own write is known to have been published.
+    recover: (published: boolean) => Promise<Outcome<T> | undefined>;
     // Set when the caller passed no key, so its own retry would be a new write.
     // Once the write is published, report success even if settling fails: the
     // next reader or writer completes it. If that stays unknown, throw this key.
@@ -271,9 +313,10 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
     scope: UsageScope,
     { recover, createdKey }: Change<T>,
     result: T,
-    revision: string
+    revision: string,
+    applied: boolean
   ): Promise<Outcome<T> | undefined> {
-    let published = false;
+    let published = applied;
     for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
       try {
         // Read the meter before the outcome: no marker and no outcome then
@@ -285,13 +328,14 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
           // Only this read can show that the write was published.
           return readMeter(scope);
         });
-        published ||= meter?.usageRevision === revision;
-        const outcome = await recover();
+        const last = meter?.pendingUsage;
+        published ||= meter?.usageRevision === revision || (last?.kind === 'reserve' && last.admitted === revision);
+        const outcome = await recover(published);
         if (outcome || !meter || !pendingWrite(meter)) {
           return outcome;
         }
         await settle(meter);
-        const settled = await recover();
+        const settled = await recover(published);
         if (settled) {
           return settled;
         }
@@ -300,7 +344,7 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
           return { result };
         }
         // The caller's write can be durable even though this step failed.
-        const completed = await recover();
+        const completed = await recover(published);
         if (completed) {
           return completed;
         }
@@ -351,7 +395,7 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
     // D1 0.2 can report zero for a successful CAS. Check the caller's
     // durable outcome before helping another pending write, including on
     // the last attempt.
-    return recoverChange(storedScope, change, result, meter.usageRevision);
+    return recoverChange(storedScope, change, result, meter.usageRevision, applied);
   }
 
   async function changeMeter<T>(
@@ -391,7 +435,7 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         throw change.createdKey ? unknownUsageResult(change.createdKey, error) : error;
       }
     }
-    throw reservationConflict('Unable to update usage after multiple retries');
+    throw usageConflict('concurrent_writes', 'Unable to update usage after multiple retries');
   }
 
   async function finishReservation(
@@ -402,16 +446,16 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
   ) {
     await changeMeter(scope, async (meter) => {
       const reservation = await findReservation(id);
-      if (!reservation || reservation.status !== 'active') {
-        if (action === 'commit' && reservation?.status !== 'committed') {
-          throw reservationConflict('Usage reservation is no longer active');
-        }
-        return { result: undefined };
-      }
       const since = now();
       const timestamp = since.toISOString();
-      if (action === 'commit' && reservation.expiresAt <= timestamp) {
-        throw reservationConflict('Usage reservation has expired');
+      const state = reservation ? stateAt(reservation, timestamp) : 'released';
+      if (action === 'commit' && state !== 'active' && state !== 'committed') {
+        throw state === 'expired' ? usageConflict('reservation_expired', 'Usage reservation has expired')
+          : usageConflict('reservation_inactive', 'Usage reservation is no longer active');
+      }
+      // A release still frees a hold that has expired but is not marked yet.
+      if (reservation?.status !== 'active') {
+        return { result: undefined };
       }
       // Usage counts in the period in which it is committed. A release counts nothing.
       const refill = action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined;
@@ -547,13 +591,20 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
     return readSettled(scope);
   }
 
-  async function lookupReservation(id: string) {
+  // With an owner, the hold of another account or resource is answered like an
+  // unknown ID. Another account's costs no more queries than an unknown one.
+  async function lookupReservation(id: string, owner?: UsageScope) {
     if (typeof id !== 'string' || id.length === 0) {
       throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'reservationId must be a non-empty string' });
     }
     const row = await findReservation(id);
-    if (!row) {
-      throw createBillFnError({ code: 'BILLFN_NOT_FOUND', message: 'Usage reservation not found' });
+    if (!row || (owner && !isSameAccountId(owner.billingAccountId, row.billingAccountId))) {
+      throw reservationNotFound();
+    }
+    // A reservation has the meter's spelling of the resource, which can differ
+    // from the one asked for when the database compares names without case.
+    if (owner && owner.resource !== row.resource && (await readMeter(owner))?.resource !== row.resource) {
+      throw reservationNotFound();
     }
     return { billingAccountId: row.billingAccountId, resource: row.resource };
   }
@@ -582,25 +633,45 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
       amount: number,
       key: string,
       ttlSeconds = DEFAULT_RESERVATION_TTL_SECONDS
-    ) {
+    ): Promise<BillFnUsageReservationResult> {
       const digest = keyDigest(key);
       const expiresAt = reservationExpiry(now(), ttlSeconds);
       return changeMeter(scope, async (meter, reserved, storedScope) => {
-        const id = scopedId('usr', storedScope, digest);
-        const reservationResult = (row: Reservation) => ({
-          reservationId: id, granted: row.status === 'active' && row.expiresAt > now().toISOString()
-        });
-        const existing = await findReservation(id);
-        if (existing) {
-          return { result: reservationResult(existing) };
+        const firstId = scopedId('usr', storedScope, digest);
+        const answer = (row: Reservation, repeated: boolean): Outcome<BillFnUsageReservationResult> => {
+          const state = stateAt(row, now().toISOString());
+          return { result: { reservationId: row.id, granted: state === 'active', state, amount: row.amount, expiresAt: row.expiresAt, repeated } };
+        };
+        // Finds an attempt that is held or counted. One that ended uncounted makes room for a new attempt.
+        const repeat = (row: Reservation) => {
+          const found = answer(row, true);
+          if (found.result.state !== 'active' && found.result.state !== 'committed') {
+            return undefined;
+          }
+          if (row.amount !== amount) {
+            throw createBillFnError({
+              code: 'BILLFN_VALIDATION_ERROR',
+              message: 'amount differs from the reservation that has this idempotencyKey',
+              details: { reason: 'reservation_amount_mismatch' }
+            });
+          }
+          return found;
+        };
+        const latest = await findLatestAttempt(firstId);
+        const found = latest && repeat(latest);
+        // A hold that expired just now is first marked, by starting over: no
+        // server with a slower clock can then commit it beside a new attempt.
+        if (found || latest?.status === 'active') {
+          return found;
         }
+        const id = nextAttemptId(firstId, latest);
         const since = now();
         const { limit, refill } = await readUsageLimit(storedScope.billingAccountId, storedScope.resource, scope.resource);
         if (limit === undefined) {
           throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'resource must resolve to a configured usage scope' });
         }
         if (expiresAt <= now().toISOString()) {
-          throw reservationConflict('Usage reservation expired before it could be admitted');
+          throw usageConflict('reservation_expired', 'Usage reservation expired before it could be admitted');
         }
         const counted = countInPeriod(meter, refill, since);
         if (limit !== null && await blockedByExpired(storedScope, counted.current, reserved, amount, limit)) {
@@ -615,27 +686,36 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         }
         const reservation: Reservation = { ...storedScope, id, amount, status: granted ? 'active' : 'denied', expiresAt };
         return {
-          result: { reservationId: id, granted },
+          result: answer(reservation, false).result,
           change: {
             // The count stays: only the check behind the marker may refill, by the
             // plan that also gives the limit it decides with.
             write: granted ? { kind: 'admit', reservation, requestedResource: scope.resource } : { kind: 'reserve', reservation },
-            async recover() {
-              const settled = await findReservation(id);
-              return settled ? { result: reservationResult(settled) } : undefined;
+            async recover(published) {
+              // Another call can already have settled this one and made a later attempt.
+              if (published) {
+                const own = await findReservation(id);
+                return own ? answer(own, false) : undefined;
+              }
+              const settled = await findLatestAttempt(firstId);
+              if (!settled || settled.id === latest?.id) {
+                return undefined;
+              }
+              // A refusal made since this call looked is shared, not repeated.
+              return settled.status === 'denied' && settled.amount === amount ? answer(settled, true) : repeat(settled);
             }
           }
         };
       }, true);
     },
-    async commit(id: string, amount?: number) {
+    async commit(id: string, amount?: number, owner?: UsageScope) {
       if (amount !== undefined) {
         assertUsageUnits(amount);
       }
-      await finishReservation(await lookupReservation(id), id, 'commit', amount);
+      await finishReservation(await lookupReservation(id, owner), id, 'commit', amount);
     },
-    async release(id: string) {
-      await finishReservation(await lookupReservation(id), id, 'release');
+    async release(id: string, owner?: UsageScope) {
+      await finishReservation(await lookupReservation(id, owner), id, 'release');
     },
     async record(scope: UsageScope, amount: number, key?: string) {
       if (amount === 0 && key === undefined) {

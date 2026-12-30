@@ -3,13 +3,13 @@ title: Providers
 description: Set up AWS SES, Resend, Cloudflare Email, a connected mailbox, Meta WhatsApp, APNS and FCM, and keep their credentials out of code.
 ---
 
-Pass one provider per channel to `sendfn({ ... })` and leave out channels you don't use. Read
+Pass one provider per channel or an ordered list for email, and leave out channels you don't use. Read
 credentials from your secret store or environment, and check they are set before you build the
 client.
 
 On Cloudflare Workers with `sendfn` 0.0.8, use [Cloudflare Email](#email-cloudflare-email) as the only
-email provider: that version does not accept a list of providers. With a later release, or a build from
-source, the recommended setup is Cloudflare Email first with Resend as the fallback, in one client: see
+email provider: that version does not accept a list of providers. With `sendfn` 0.1.0 or later, the recommended
+setup is Cloudflare Email first with Resend as the fallback, in one client. See
 [provider fallback](/docs/channels#provider-fallback).
 
 ## Email: AWS SES
@@ -156,7 +156,7 @@ the customer service window; outside it, Meta requires an approved template.
 Push providers are keyed by platform. Install the SDK for each one you use:
 
 - APNs on iOS uses `npm install apns2@^11`. The SendFn suite uses 11.8.0.
-- FCM on Android and the web uses `npm install firebase-admin@^12`. The SendFn suite uses 12.7.0. `firebase-admin@^14` also works with a `sendfn` release after 0.0.8 or a source build, and needs Node.js 22 or later; the packed check covers 14.6.0. On Node.js 20, or with `sendfn` 0.0.8, use version 12.
+- FCM on Android and the web uses `npm install firebase-admin@^12`. The SendFn suite uses 12.7.0. `firebase-admin@^14` also works with `sendfn` 0.1.0 or later, and needs Node.js 22 or later; the packed check covers 14.6.0. On Node.js 20, or with `sendfn` 0.0.8, use version 12.
 
 ```ts
 import { sendfn } from "sendfn";

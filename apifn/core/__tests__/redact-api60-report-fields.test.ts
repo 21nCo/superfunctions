@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
   REDACTED, WITHHELD, contextOf, createCredentialRegistry, redactBody, redactHeaderMap, redactHeaders,
@@ -5,6 +6,7 @@ import {
 } from "../src/redact.js";
 import { readHeaderMap } from "../src/header-map.js";
 import { TOO_LARGE } from "../src/redact-text.js";
+import { finalUrl } from "../src/redact.js";
 
 const marker = "test-fixture-123";
 const neighbor = "test-neighbor-value";
@@ -123,6 +125,31 @@ describe("walkjson-unbounded-container-expansion", () => {
     };
     expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker} / ${neighbor}`, `echo ${REDACTED} / ${first}`, incomplete);
     expect(JSON.stringify(redactJsonValue(body()))).not.toContain(marker);
+  });
+
+  /** A Proxy that runs write at the given descriptor read of one key. */
+  const writingAt = (target: object, key: string, nth: number, write: () => void) => {
+    let reads = 0;
+    return new Proxy(target, { getOwnPropertyDescriptor: (from, name) => {
+      if (name === key && (reads += 1) === nth) write();
+      return Reflect.getOwnPropertyDescriptor(from, name);
+    } });
+  };
+  const hops = () => [{ url: "https://example.test/a", location: "/b" }];
+  it.each<[string, () => object, string, number, (held: object, record: object) => object]>([
+    ["a list after the record", () => ["a", "b"], "0", 2, (held, record) => ({ body: { record, x: held, y: held } })],
+    ["a list before the record", () => ["a", "b"], "0", 2, (held, record) => ({ body: { x: held, y: held, record } })],
+    ["a record after the record", () => ({ a: "a", b: "b" }), "a", 4, (held, record) => ({ body: { record, x: held, y: held } })],
+    ["a record before the record", () => ({ a: "a", b: "b" }), "a", 4, (held, record) => ({ body: { x: held, y: held, record } })],
+    ["a redirect list after the record", hops, "0", 1, (held, record) => ({ body: { record }, redirects: held })],
+    ["a redirect list before the record", hops, "0", 1, (held, record) => ({ redirects: held, body: { record } })],
+  ])("reads a Proxy no more often than its values need: %s", (_kind, target, key, nth, place) => {
+    const record = { password: neighbor };
+    const write = vi.fn(() => { record.password = marker; });
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ url: "https://example.test/a", ...place(writingAt(target(), key, nth, write), record) });
+    expect(write).not.toHaveBeenCalled();
+    expect(registry.scrub(`echo ${neighbor}`)).toBe(`echo ${REDACTED}`);
   });
 
   it("captures a value written in the middle of the reading under a credential name", () => {
@@ -608,5 +635,119 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     ] as const)("masks a local echo of %s", (_shape, value, url) => {
       expectLocalEcho(wrap(url(value)), value, masked);
     });
+  });
+});
+
+describe("redirect-record-incomplete-sibling-capture", () => {
+  /** Gives the answers in turn, then the last one again. */
+  const inTurn = <T>(...answers: T[]) => vi.fn(() => (answers.length > 1 ? answers.shift()! : answers[0]));
+
+  it("resolves the final URL from the later reads of each hop", () => {
+    const url = inTurn("http://example.test/a", "https://example.test/a", "http://example.test/a");
+    const hop = { get url() { return url(); }, location: "/b" };
+    // An http base reads this Location as a path with a token parameter, an https base as a host name.
+    const headers = { location: `http:/token=${marker}` };
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ url: "https://example.test/a", redirects: [hop], headers });
+    expect(url).toHaveBeenCalledTimes(3);
+    expect(registry.scrub(marker)).toBe(REDACTED);
+    const unredirected = createCredentialRegistry();
+    unredirected.collectResponse({ url: "https://example.test/a", headers });
+    expect(unredirected.scrub(marker)).toBe(marker);
+  });
+
+  const [first, second] = [{ url: "https://example.test/a", location: "/b" }, { url: "https://example.test/b", location: `/next?token=${neighbor}` }];
+  const collectHops = (redirects: unknown[]) => createCredentialRegistry().collectResponse({ url: "https://example.test/a", redirects });
+
+  it.each<[string, () => { redirects: unknown }]>([
+    ["a hop adds another hop", () => {
+      const list: unknown[] = [];
+      list.push({ url: first.url, get location() {
+        if (list.length === 1) list.push(second);
+        return first.location;
+      } });
+      return { redirects: list };
+    }],
+    ["the list has its own iterator", () => ({ redirects: Object.assign([first], { *[Symbol.iterator]() { yield first; yield second; } }) })],
+    ["the list is empty at the first read", () => {
+      const redirects = inTurn<unknown[]>([], [second]);
+      return { get redirects() { return redirects(); } };
+    }],
+    ["the first read of the list replaces it", () => {
+      const response = { get redirects(): unknown[] {
+        Object.defineProperty(response, "redirects", { value: [second] });
+        return [first];
+      } };
+      return response;
+    }],
+  ])("collects the hops a response gives when %s", (_kind, make) => {
+    const registry = createCredentialRegistry();
+    registry.collectResponse(make());
+    expect(registry.scrub(`echo ${neighbor}`)).toBe(`echo ${REDACTED}`);
+  });
+
+  it("reports a collection as incomplete when the property that holds the list changes", () => {
+    const response = { url: first.url, get redirects() {
+      Object.defineProperty(response, "redirects", { value: 1 });
+      return [first];
+    } };
+    expect(() => createCredentialRegistry().collectResponse(response)).toThrow("A source could not be read completely");
+  });
+
+  it("keeps a collection complete when a getter stores the list it returned", () => {
+    const response = { url: first.url, get redirects() {
+      const value = [first, second];
+      Object.defineProperty(response, "redirects", { value });
+      return value;
+    } };
+    expect(() => createCredentialRegistry().collectResponse(response)).not.toThrow();
+  });
+
+  it.each<[string, () => unknown[]]>([
+    ["a list", () => [first, second, first]],
+    ["a frozen list", () => Object.freeze([Object.freeze({ ...first }), second]) as unknown[]],
+    ["a list with a getter that keeps its value", () => [{ url: first.url, get location() { return first.location; } }, second]],
+    ["a list of another realm", () => Object.assign(runInNewContext("[]") as unknown[], [first, second, first])],
+  ])("keeps a collection complete for %s with several hops", (_kind, make) => {
+    expect(() => collectHops(make())).not.toThrow();
+  });
+
+  /** A list whose iterator gives the hops of the first pass and then fails, or gives hops without an end from the pass given on. */
+  const iterated = (firstPass: unknown[], endlessFrom: number) => {
+    let passes = 0;
+    const next = vi.fn<(pass: number, at: number) => IteratorResult<unknown>>((pass, at) => {
+      if (pass >= endlessFrom || at < firstPass.length) return { done: false, value: pass === 1 && at < firstPass.length ? firstPass[at] : first };
+      throw new Error("test-iterator-throws");
+    });
+    const redirects = Object.assign([first, second], { [Symbol.iterator]: () => {
+      const pass = (passes += 1);
+      let at = 0;
+      return { next: () => next(pass, at++) };
+    } });
+    return { redirects, next };
+  };
+  const unreadable = { get url(): string { throw new Error("test-getter-throws"); }, location: "/b" };
+
+  it("reads a list once when its iterator throws, and still collects the hops behind", () => {
+    const { redirects, next } = iterated([], Infinity);
+    const registry = createCredentialRegistry();
+    expect(() => registry.collectResponse({ url: first.url, redirects })).toThrow("A source could not be read completely");
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(registry.scrub(`echo ${neighbor}`)).toBe(`echo ${REDACTED}`);
+  });
+
+  it.each<[string, unknown[], number]>([
+    ["a second pass", [], 2],
+    ["the rest of the pass after a hop that throws", [unreadable], 1],
+  ])("returns when %s would never end", (_kind, firstPass, endlessFrom) => {
+    const { redirects } = iterated(firstPass, endlessFrom);
+    // The runner cannot stop a loop that never yields; the time limit of a vm context can.
+    const collect = () => runInNewContext("collect()", { collect: () => collectHops(redirects) }, { timeout: 2_000 }) as void;
+    expect(collect).toThrow("A source could not be read completely");
+  }, 5_000);
+
+  it.each([["a string", "https://example.test/x"], ["a list", ["https://example.test/x"]], ["null", null], ["a hole", undefined]])("reads %s in place of a hop as a hop without its URL", (_kind, entry) => {
+    expect(finalUrl("https://example.test/a", [entry])).toBeUndefined();
+    expect(finalUrl("https://example.test/a", [entry, { url: "https://b.test/x", location: "/y" }])).toBe("https://b.test/y");
   });
 });

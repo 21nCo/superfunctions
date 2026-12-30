@@ -10,7 +10,7 @@ import * as ts from 'typescript';
 import fs from 'node:fs';
 import type { PackageRegistry } from '../packages/discover.js';
 import {
-  evaluateLiteral, findCalls, getPropertyName, isExpressionWrapper, parseSourceFile, unwrapExpression,
+  evaluateLiteral, findCalls, getPropertyName, isExpressionWrapper, parseSourceFile, sourceTypeChecker, unwrapExpression,
   type ResolveInitializer,
 } from './ts.js';
 
@@ -44,17 +44,6 @@ export function parseLibraryInitializations(
   const results: ParsedLibraryInit[] = [];
   let checker: ts.TypeChecker | undefined;
   let bindingReferences: ReadonlyMap<ts.Symbol, ts.Identifier[]> | undefined;
-  function getChecker(): ts.TypeChecker {
-    if (!checker) {
-      const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
-      const host = ts.createCompilerHost(options);
-      const canonicalFileName = host.getCanonicalFileName(canonicalPath);
-      host.getSourceFile = (name) => host.getCanonicalFileName(normalizePath(name)) === canonicalFileName
-        ? sourceFile : undefined;
-      checker = ts.createProgram([canonicalPath], options, host).getTypeChecker();
-    }
-    return checker;
-  }
   
   let skippedEnd = 0;
   for (const node of findCalls(sourceFile, (name) => name in registry)) {
@@ -73,7 +62,7 @@ export function parseLibraryInitializations(
     }
     try {
       if (!configArg) throw new Error('Missing config argument');
-      const authFnChecker = libraryName === 'authfn' ? getChecker() : undefined;
+      const authFnChecker = libraryName === 'authfn' ? (checker ??= sourceTypeChecker(sourceFile)) : undefined;
       const config = extractConfigObject(configArg, (identifier) =>
         authFnChecker
           ? bindingDeclaration(identifier, authFnChecker)?.initializer ?? null

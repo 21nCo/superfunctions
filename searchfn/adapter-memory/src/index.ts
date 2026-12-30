@@ -457,13 +457,19 @@ export class MemoryAdapter implements SearchAdapter {
         for (const doc of chunk) {
           this.assertNotAborted(signal, "Index operation");
           const version = normalizeWriteVersion(doc.version);
-          if (!this.isNewer(engine, doc.id, version)) continue;
+          const docId = doc.id;
+          if (!this.isNewer(this.getOrCreateResource(resource), docId, version)) continue;
           // Analyze first: a failing pipeline leaves the stored document and version untouched.
-          const ingest = engine.indexer.ingest({ docId: doc.id, fields: doc.fields });
-          this.removeDocFromEngine(engine, doc.id);
-          this.addDocToEngine(engine, doc.id, ingest, doc.metadata);
+          const ingest = engine.indexer.ingest({ docId, fields: doc.fields });
+          const metadata = doc.metadata;
+          // Code of the app that ran since can have cleared the resource. The document then goes into the
+          // engine the resource has now.
+          this.assertNotDisposed();
+          const current = this.getOrCreateResource(resource);
+          this.removeDocFromEngine(current, docId);
+          this.addDocToEngine(current, docId, ingest, metadata);
           // Recorded only once the write applied, so a failed write can be retried at its version.
-          if (version !== undefined) engine.versions.set(this.toKey(doc.id), version);
+          if (version !== undefined) current.versions.set(this.toKey(docId), version);
         }
       }
       return Promise.resolve();

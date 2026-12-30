@@ -105,7 +105,7 @@ export interface ProcessingJobIdentity {
 }
 
 export type ProcessingRequestRefusalReason =
-  /** The message has no usable file or version id. */
+  /** The message has no usable file or version id, or malformed marks. */
   | 'invalid-envelope'
   /** The caller's attempt number is not one the container accepts. */
   | 'invalid-attempts'
@@ -145,6 +145,8 @@ export type ProcessingRequestBuilder = (
 ) => Promise<ProcessingRequestResult>;
 
 type Envelope = Omit<ProcessingJobAuthorizationRequest, 'attempts'>;
+/** The marks of the stored file and version FileFn enqueued the job for; null when that row has none. */
+type VersionMarks = { file: string | null; version: string | null };
 type ApprovedRun = Pick<ProcessingJobIdentity, 'force' | 'idempotencyKey' | 'tenantId'>;
 
 function refuse(reason: ProcessingRequestRefusalReason, message: string, retryable = false): RefusedProcessingRequest {
@@ -163,17 +165,31 @@ function isTenantId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+/** The message's marks, `undefined` when it has none, or `null` when the server would refuse them. */
+function parseMarks(input: unknown): VersionMarks | undefined | null {
+  if (input === undefined) return undefined;
+  if (typeof input !== 'object' || input === null) return null;
+  const { file, version } = input as Record<string, unknown>;
+  const isMark = (value: unknown): value is string | null => value === null || isJobField(value);
+  return isMark(file) && isMark(version) ? { file, version } : null;
+}
+
 /**
- * Follows the server's own job rules: only a bad file or version id makes a
- * message invalid, and another field out of bounds counts as absent. The file
+ * Follows the server's own job rules: only a bad file or version id, or
+ * malformed marks, make a message invalid, and another field out of bounds
+ * counts as absent. The marks are passed on unchanged and not shown to the
+ * host: the container runs the job only while its database still has both, so
+ * a job for a deleted file never runs for one imported again. The file
  * details in a message are ignored, because the container reads them from its
  * database. Each field is read once, so the value checked is the value used.
  */
-function parseEnvelope(input: unknown): Envelope | null {
+function parseEnvelope(input: unknown): { envelope: Envelope; generation?: VersionMarks } | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
-  const { fileId, versionId, force, idempotencyKey, tenantId, jobId, requestId } = input as Record<string, unknown>;
+  const { fileId, versionId, force, idempotencyKey, tenantId, jobId, requestId, generation } = input as Record<string, unknown>;
   if (!isJobField(fileId) || !isJobField(versionId)) return null;
-  return {
+  const marks = parseMarks(generation);
+  if (marks === null) return null;
+  const envelope: Envelope = {
     fileId,
     versionId,
     force: force === true,
@@ -182,6 +198,7 @@ function parseEnvelope(input: unknown): Envelope | null {
     jobId: optionalJobField(jobId),
     requestId: optionalJobField(requestId),
   };
+  return { envelope, generation: marks };
 }
 
 function isOptionalBoolean(value: unknown): value is boolean | undefined {
@@ -273,8 +290,9 @@ export function createProcessingRequestBuilder(options: ProcessingRequestBuilder
   }
 
   return async (input, { attempts = 1 } = {}) => {
-    const envelope = parseEnvelope(input);
-    if (!envelope) return refuse('invalid-envelope', 'the message needs a valid fileId and versionId');
+    const parsed = parseEnvelope(input);
+    if (!parsed) return refuse('invalid-envelope', 'the message needs a valid fileId and versionId, and valid marks if it has any');
+    const { envelope, generation } = parsed;
     if (!Number.isInteger(attempts) || attempts < 1 || attempts > MAX_JOB_ATTEMPTS) {
       return refuse('invalid-attempts', `attempts must be an integer from 1 to ${MAX_JOB_ATTEMPTS}`);
     }
@@ -284,7 +302,7 @@ export function createProcessingRequestBuilder(options: ProcessingRequestBuilder
 
     const { fileId, versionId, jobId, requestId } = envelope;
     const { force, idempotencyKey, tenantId } = run;
-    const job = { fileId, versionId, idempotencyKey, jobId, requestId, force: force || undefined };
+    const job = { fileId, versionId, idempotencyKey, jobId, requestId, force: force || undefined, generation };
     const body = JSON.stringify({ job, attempts });
     // Measured only now: the message's own key may be longer than the one that replaced it.
     if (new TextEncoder().encode(body).byteLength > maxRequestBytes) {

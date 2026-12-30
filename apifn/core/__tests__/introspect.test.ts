@@ -217,4 +217,16 @@ describe("introspectRouter", () => {
       schema: { type: "string" },
     });
   });
+
+  it.each([
+    ["/api", "/api/users"],
+    ["/api///", "/api/users"],
+    ["api/", "/api/users"],
+    ["/api//v1/", "/api//v1/users"],
+    ["/", "/users"],
+    ["///", "/users"],
+  ])("joins the base path %j and a route path", (basePath, path) => {
+    const router = createRouter({ routes: [{ method: "GET", path: "/users", handler: async () => Response.json({}) }] });
+    expect(introspectRouter(router, { basePath })[0].path).toBe(path);
+  });
 });
