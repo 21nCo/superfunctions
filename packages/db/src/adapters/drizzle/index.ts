@@ -225,12 +225,20 @@ function buildOrder(
   drizzleOps: typeof import('drizzle-orm'),
   tbl: any,
   orderBy: OrderBy[] | undefined,
+  dialect: DrizzleDialect,
 ) {
   if (!orderBy || orderBy.length === 0) return undefined;
-  const { asc, desc } = drizzleOps;
-  return orderBy.map((o) => {
+  const { asc, desc, sql } = drizzleOps;
+  return orderBy.flatMap((o) => {
     const col = tbl[o.field];
-    return o.direction === 'desc' ? desc(col) : asc(col);
+    const order = o.direction === 'desc' ? desc(col) : asc(col);
+    if (!o.nulls) return [order];
+    if (dialect === 'mysql') {
+      // MySQL has no NULLS FIRST or NULLS LAST; ISNULL is 1 for NULL and 0 otherwise.
+      const isNull = sql`isnull(${col})`;
+      return [o.nulls === 'first' ? desc(isNull) : asc(isNull), order];
+    }
+    return [o.nulls === 'first' ? sql`${order} nulls first` : sql`${order} nulls last`];
   });
 }
 
@@ -388,7 +396,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         let q = db.select(selection as any).from(tbl);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
         if (cond) q = q.where(cond) as any;
-        const order = buildOrder(drizzleOps, tbl, orderBy);
+        const order = buildOrder(drizzleOps, tbl, orderBy, dialect);
         if (order && order.length > 0) q = q.orderBy(...order) as any;
         if (typeof limit === 'number') q = q.limit(limit) as any;
         if (typeof offset === 'number') q = q.offset(offset) as any;
@@ -669,7 +677,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, whereGroups: sqlitePlatform !== 'd1' },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, whereGroups: sqlitePlatform !== 'd1', orderNullPlacement: true },
         transactions: {
           supported: config.dialect !== 'sqlite',
           nested: false,
