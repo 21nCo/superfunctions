@@ -21,8 +21,11 @@ import type { Adapter, TableSchema } from '../src/adapter/types.js';
  * drivers parse, to the JSON text codec of the adapter schema.
  *
  * - SUPERFUNCTIONS_TEST_MYSQL_URL and SUPERFUNCTIONS_TEST_POSTGRES_URL name a
- *   server and a user that may create databases. On MySQL the user also needs
- *   the global PROCESS privilege, to see in `innodb_trx` that a write waits.
+ *   server and its user. On PostgreSQL the user needs CREATEDB; on MySQL all
+ *   privileges on databases named `sf_live_%`, DROP included, and the global
+ *   PROCESS privilege, to see in `innodb_trx` that a write waits.
+ *   A user's first password login to a fresh MySQL 8.4 server needs TLS, which
+ *   this fixture does not use: log in once with `mysql --ssl-mode=REQUIRED`.
  * - SUPERFUNCTIONS_TEST_PRISMA_CLI is the path of an installed
  *   `prisma/build/index.js` with `@prisma/client` beside it, both version 6:
  *   Prisma 7 refuses the `url` that the fixture writes into the schema file.
@@ -71,7 +74,10 @@ export async function openLiveSqlDatabase(entry: LiveSqlCase, library: string, s
   const server = await openKysely(entry.dialect, url.href);
   const undo: Array<() => Promise<unknown>> = [() => server.db.destroy()];
   const close = async () => {
-    for (const step of undo.splice(0).reverse()) await step();
+    const errors: unknown[] = [];
+    // A step that fails, such as the drop, does not keep the others from closing.
+    for (const step of undo.splice(0).reverse()) await step().catch((error) => errors.push(error));
+    if (errors.length > 0) throw errors[0];
   };
   const { sql } = await import('kysely');
   try {
@@ -173,7 +179,9 @@ async function openKysely(dialect: LiveSqlCase['dialect'], url: string, changedR
     });
     return { pool, db: new Kysely({ dialect: new MysqlDialect({ pool }) }) };
   }
-  const pool = new (await import('pg')).default.Pool({ connectionString: url, max: 4 });
+  const pool = new (await import('pg')).default.Pool({
+    connectionString: url, max: 4, connectionTimeoutMillis: 5_000, statement_timeout: 5_000
+  });
   return { pool, db: new Kysely({ dialect: new PostgresDialect({ pool }) }) };
 }
 

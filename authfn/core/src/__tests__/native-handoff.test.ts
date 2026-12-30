@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCookieJar } from './cookie-jar.js';
 import { createTestServer } from './test-server.js';
 import { NotFoundError } from '../../../../packages/db/src/index.js';
@@ -29,7 +29,58 @@ function createConfig(database = memoryAdapter({ debug: false })): AuthFnRuntime
   };
 }
 
+type Database = AuthFnRuntimeConfig['database'];
+
+/** A server on the memory adapter with a fresh native handoff code. */
+async function startNativeHandoff(operations: object, overrides: (memory: Database) => Partial<Database>) {
+  const memory: Database = memoryAdapter({ debug: false });
+  const events: Array<{ type: string; outcome?: string }> = [];
+  const auth = createTestServer({
+    ...createConfig({
+      ...memory,
+      capabilities: { ...memory.capabilities, operations: { ...memory.capabilities.operations, ...operations } },
+      ...overrides(memory)
+    } as never),
+    observability: { events: { emit: async (event: never) => { events.push(event); } } } as never
+  });
+  const post = (path: string, body: object, token?: string) => auth.router.handle(
+    new Request(`https://us.account.example.com/auth${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body)
+    })
+  );
+  const signUp = await post('/sign-up/password', {
+    email: 'test-handoff@example.com', password: 'Test-passphrase-123!', sessionMode: 'hybrid'
+  });
+  const start = await post('/handoff/native/start', {}, (await signUp.json()).data.token);
+  const { code, expiresAt } = (await start.json()).data;
+  return { memory, events, expiresAt, exchange: () => post('/handoff/native/exchange', { code }) };
+}
+
 describe('authfn native handoff plugin', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([true, false])('refuses a code that expires during the lookups, returning %s', async (returning) => {
+    let expireAt: string | undefined;
+    const { memory, events, expiresAt, exchange } = await startNativeHandoff({ returning, batch: true }, (memory) => ({
+      async findOne(params) {
+        // The user is looked up last before the write.
+        if (params.model === 'users' && expireAt) vi.setSystemTime(new Date(expireAt));
+        return memory.findOne(params);
+      }
+    }));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    expireAt = expiresAt;
+
+    const refused = await exchange();
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error.message).toBe('Handoff code has expired');
+    expect(events).toContainEqual(expect.objectContaining({ type: 'authfn.handoff.failed', outcome: 'expired' }));
+    expect(await memory.findMany({ model: 'native_handoff_codes', where: [], namespace: 'authfn' }))
+      .toEqual([expect.objectContaining({ consumedAt: null })]);
+  });
+
   // Each adapter offers the other write as well, with an answer that cannot be
   // used: update() reads the written row back with the guard of the write and
   // misses it, and updateMany() writes but counts NaN.
@@ -42,11 +93,8 @@ describe('authfn native handoff plugin', () => {
     { returning: true, batch: true, write: 'update', status: 200 },
     { returning: false, batch: true, write: 'update', status: 409 }
   ] as const)('exchanges a code once: $write works, returning $returning, batch $batch', async ({ returning, batch, write, status }) => {
-    const memory = memoryAdapter({ debug: false });
     const isCode = (params: { model: string }) => params.model === 'native_handoff_codes';
-    const auth = createTestServer(createConfig({
-      ...memory,
-      capabilities: { ...memory.capabilities, operations: { ...memory.capabilities.operations, returning, batch } as never },
+    const { exchange } = await startNativeHandoff({ returning, batch }, (memory) => ({
       async update(params) {
         const row = await memory.update(params);
         if (isCode(params) && write !== 'update') throw new NotFoundError(params.model, params.where);
@@ -57,24 +105,12 @@ describe('authfn native handoff plugin', () => {
         return isCode(params) && write !== 'updateMany' ? Number.NaN : count;
       }
     }));
-    const post = (path: string, body: object, token?: string) => auth.router.handle(
-      new Request(`https://us.account.example.com/auth${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify(body)
-      })
-    );
-    const signUp = await post('/sign-up/password', {
-      email: 'test-handoff@example.com', password: 'Test-passphrase-123!', sessionMode: 'hybrid'
-    });
-    const start = await post('/handoff/native/start', {}, (await signUp.json()).data.token);
-    const { code } = (await start.json()).data;
 
-    const exchange = await post('/handoff/native/exchange', { code });
-    const body = await exchange.json();
-    expect(exchange.status, JSON.stringify(body.error)).toBe(status);
+    const first = await exchange();
+    const body = await first.json();
+    expect(first.status, JSON.stringify(body.error)).toBe(status);
     if (status === 200) expect(body.data.token).toMatch(/^st_/);
-    expect((await post('/handoff/native/exchange', { code })).status).toBe(409);
+    expect((await exchange()).status).toBe(409);
   });
 
   it('can create native handoff codes from bearer web sessions for embedded WebViews', async () => {

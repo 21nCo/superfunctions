@@ -428,12 +428,14 @@ async function consumeHandoffCode(
     });
   }
 
-  if (record.expiresAt.getTime() <= Date.now()) {
+  const refuseExpired = async (now: Date) => {
+    if (record.expiresAt.getTime() > now.getTime()) return;
     await emitHandoffFailure(ctx, request, target, 'expired', record);
     throw new AuthFnValidationError('Handoff code has expired', {
       handoffId: record.id
     });
-  }
+  };
+  await refuseExpired(new Date());
 
   await verify?.(record);
 
@@ -455,7 +457,9 @@ async function consumeHandoffCode(
     throw new AuthFnSessionRevokedError('Handoff user is disabled');
   }
 
+  // The code can expire during the lookups above. Nothing changes `expiresAt` after the code is made.
   const consumedAt = new Date();
+  await refuseExpired(consumedAt);
   const consumedRecord = await consumeHandoffRecordAtomically(ctx, request, target, record, consumedAt);
 
   return {

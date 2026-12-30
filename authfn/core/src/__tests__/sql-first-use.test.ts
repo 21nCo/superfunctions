@@ -144,7 +144,8 @@ for (const entry of liveSqlCases) {
           holderHasRow();
           await released;
         });
-        await held;
+        // Stops at once when the holder fails before it has the row.
+        await Promise.race([held, holder]);
         let seen: number | undefined;
         const waiting = live.adapter.transaction(async (transaction) => {
           const consumed = await stateStore(transaction).consume('app-child', now());
@@ -153,7 +154,7 @@ for (const entry of liveSqlCases) {
           return consumed;
         });
         try {
-          await expect.poll(async () => {
+          const waits = expect.poll(async () => {
             // Only the update of this test: the database is its own.
             const { rows } = await sql`select trx_id from information_schema.innodb_trx
               join information_schema.processlist on id = trx_mysql_thread_id
@@ -161,6 +162,7 @@ for (const entry of liveSqlCases) {
             return rows.length;
             // InnoDB refreshes innodb_trx only when nobody has read it for 100 ms.
           }, { interval: 250, timeout: 10_000, message: 'the write waits for the holder' }).toBe(1);
+          await Promise.race([waits, waiting.then(() => { throw new Error('the write did not wait for the holder'); })]);
           expect(seen).toBeUndefined();
         } finally {
           release();
