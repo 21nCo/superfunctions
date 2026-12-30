@@ -68,7 +68,7 @@ for (const entry of liveSqlCases) {
         .toEqual([{ version: 1 }, { version: 2 }]);
     }, 30_000);
 
-    it.runIf(entry.dialect === "postgres" && entry.orm === "prisma").each(["save", "delete"] as const)(
+    it.runIf(entry.orm === "prisma").each(["save", "delete"] as const)(
       "clears every revision and receipt when %s locks the document first",
       async (first) => {
         const { id } = await create("save and delete");
@@ -106,10 +106,15 @@ for (const entry of liveSqlCases) {
           await Promise.race([locked, started.then(() => { throw new Error("First write finished without a lock"); })]);
           waiting = Promise.allSettled([run(first === "save" ? "delete" : "save", service)]);
           await expect.poll(async () => {
-            const { rows } = await sql`select 1 from pg_stat_activity where datname = current_database()
-              and wait_event_type = 'Lock' and query like '%mdfn_documents%'`.execute(live.db);
+            const locks = entry.dialect === "mysql"
+              ? sql`select 1 from information_schema.innodb_trx
+                  join information_schema.processlist on id = trx_mysql_thread_id
+                  where trx_state = 'LOCK WAIT' and db = database() and trx_query like '%mdfn_documents%'`
+              : sql`select 1 from pg_stat_activity where datname = current_database()
+                  and wait_event_type = 'Lock' and query like '%mdfn_documents%'`;
+            const { rows } = await locks.execute(live.db);
             return rows.length;
-          }, { timeout: 2_000 }).toBe(1);
+          }, { interval: 250, timeout: 3_000 }).toBe(1);
         } finally {
           release();
           await Promise.allSettled([started, waiting]);
