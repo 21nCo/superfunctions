@@ -1,4 +1,4 @@
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { validateLintConfig, type LintConfig, type LintConfigError, type LintSeverity, type ProjectScope } from '@superfunctions/project';
 import { createFileMatcher } from '@superfunctions/project/files';
 import type { LintProject } from './pack.js';
@@ -98,7 +98,7 @@ export function createPolicy(project: LintProject, today: string) {
       for (const { config } of ancestors) {
         if (config.rules && Object.hasOwn(config.rules, rule)) return config.rules[rule];
       }
-      return inScope ? (fallback === 'info' ? fallback : adoption ?? fallback) : 'info';
+      return inScope ? (fallback === 'info' || fallback === 'warn' ? fallback : adoption ?? fallback) : 'info';
     }
 
     return (rule: string, fn?: string, fallback?: LintSeverity) => {
@@ -108,5 +108,15 @@ export function createPolicy(project: LintProject, today: string) {
     };
   }
 
-  return { functions, expired, forFile, hasAdoptionDecision };
+  function versionLagForFile(file: string, name: string) {
+    const settings = scopes.filter(({ scope }) => contains(scope.cwd, file));
+    const configured = settings.some(({ config }) => config.versionLag !== undefined);
+    const maxMinorsBehind = settings.find(({ config }) => config.versionLag?.maxMinorsBehind !== undefined)
+      ?.config.versionLag?.maxMinorsBehind;
+    const ignored = settings.some(({ scope, config }) => config.versionLag?.ignore &&
+      matches(scope.cwd, config.versionLag.ignore, join(scope.cwd, name)));
+    return { configured, maxMinorsBehind, ignored };
+  }
+
+  return { functions, expired, forFile, hasAdoptionDecision, versionLagForFile };
 }

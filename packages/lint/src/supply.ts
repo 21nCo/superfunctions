@@ -2,6 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
+import type { VersionLagCandidate } from './lag.js';
 import { satisfies, type LintProject } from './pack.js';
 import { contains, type createPolicy } from './severity.js';
 
@@ -148,8 +149,9 @@ function comparePrerelease(left?: string, right?: string): number {
 
 export async function checkSupply(project: LintProject, includeAdoptionNotes: boolean,
   policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>, physicalRoot: string,
-  sourcePaths: () => Promise<string[]>): Promise<SupplyFinding[]> {
+  sourcePaths: () => Promise<string[]>) {
   const findings: SupplyFinding[] = [];
+  const versionCandidates: VersionLagCandidate[] = [];
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
@@ -245,8 +247,12 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       }
 
       const declaredVersion = 'range' in source ? exactVersion(source.range.replace(/^=\s*/, '')) : undefined;
+      const installedVersion = exactVersion(installed?.manifest.version);
       recordVersion(target, fn, file, 'declared', declaredVersion);
-      recordVersion(target, fn, file, 'installed', exactVersion(installed?.manifest.version));
+      recordVersion(target, fn, file, 'installed', installedVersion);
+      if (source.kind === 'npm' || source.kind === 'alias') {
+        versionCandidates.push({ name: target, fn, file, version: declaredVersion ?? installedVersion });
+      }
     }
   }
 
@@ -382,5 +388,5 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
-  return findings;
+  return { findings, versionCandidates };
 }

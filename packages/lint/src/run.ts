@@ -1,13 +1,14 @@
 import { realpath } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join, relative } from 'node:path';
-import { inferAdoption, type LintSeverity } from '@superfunctions/project';
+import { inferAdoption, type LintSeverity, type RegistryOptions } from '@superfunctions/project';
 import { DEFAULT_EXCLUDE, readProjectSourceFile } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
 import { readDirectives } from './directives.js';
 import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
 import { markClassified } from './format/json.js';
+import { checkVersionLag } from './lag.js';
 import { compile } from './match.js';
 import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
@@ -50,8 +51,14 @@ function prepare(pack: Pack, rule: Rule) {
   }
 }
 
-/** Runs every rule of the packs over the project's source files. Findings are in file and line order. */
-export async function runLint({ project, packs = [], includeTests = false, includeAdoptionNotes }: LintOptions): Promise<Finding[]> {
+/** Runs packs and supply rules in file and line order. Set lint.versionLag to enable npm lookups. */
+export function runLint(options: LintOptions): Promise<Finding[]> {
+  return runLintWithVersionLag(options);
+}
+
+/** Command runners pass registry options to enable version lag even without a project setting. */
+export async function runLintWithVersionLag({ project, packs = [], includeTests = false, includeAdoptionNotes }: LintOptions,
+  registryOptions?: RegistryOptions): Promise<Finding[]> {
   const host = platform();
   if (host !== 'linux' && host !== 'darwin') throw new Error('Superfunctions lint currently runs only on macOS and Linux.');
   for (const { id, engine } of packs) {
@@ -94,7 +101,9 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
   const sourcePaths = () => files ??= project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] });
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
-  for (const { rule, file, fn, severity, message, match, severityResolved } of await checkSupply(project, notes, policy, root, sourcePaths)) {
+  const supply = await checkSupply(project, notes, policy, root, sourcePaths);
+  const versionLag = await checkVersionLag(supply.versionCandidates, policy, registryOptions);
+  for (const { rule, file, fn, severity, message, match, severityResolved } of [...supply.findings, ...versionLag]) {
     const path = relativePath(project.cwd, file);
     const configured = severityResolved ? severity : policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
@@ -171,6 +180,6 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
   const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
   const result = [...findings.values()].sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
-  if (packs.length === 0 || packFunctions.size > 0 || notes) markClassified(result);
+  if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.length > 0) markClassified(result);
   return result;
 }
