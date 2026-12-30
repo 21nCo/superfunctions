@@ -144,7 +144,8 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/styles.css",
-        "$TURBO_ROOT$/uifn/components/src/styles.css"
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#typecheck": {
@@ -152,7 +153,8 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/styles.css",
-        "$TURBO_ROOT$/uifn/components/src/styles.css"
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#test": {
@@ -161,7 +163,8 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/styles.css",
-        "$TURBO_ROOT$/uifn/components/src/styles.css"
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#lint": {
@@ -169,7 +172,8 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/styles.css",
-        "$TURBO_ROOT$/uifn/components/src/styles.css"
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/react#build": {
