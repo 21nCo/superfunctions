@@ -332,3 +332,36 @@ it.each([undefined, ""])("clears a self-linked row's inherited flag after offlin
   }
   expect(await storage.getRecord("objective", "self")).toMatchObject({ isAncestorInactive: false, isArchived: false });
 });
+
+it("refreshes linked descendants when another relation changes an already visited flag", async () => {
+  const storage = new MemoryStorageAdapter();
+  const [objective] = schema.resources;
+  const [tree] = schema.relations!;
+  const mixedSchema: DatafnSchema = {
+    ...schema,
+    resources: [
+      { ...objective, fields: [...objective.fields, { name: "projectId", type: "string", required: false }] },
+      { ...objective, name: "project" },
+    ],
+    relations: [
+      tree,
+      { ...tree, from: "project", to: "project" },
+      { type: "many-one", from: "objective", to: "project", relation: "project", fkField: "projectId", inheritsInactive: true },
+    ],
+  };
+  const projects = ["first", "second", "third", "fourth"];
+  for (const [index, id] of projects.entries()) {
+    await storage.upsertRecord("project", { id, upperId: projects[index - 1], isAncestorInactive: false });
+  }
+  for (const row of [
+    { id: "starter", projectId: "first" },
+    { id: "shared", upperId: "starter", projectId: "fourth" },
+    { id: "leaf", upperId: "shared" },
+  ]) {
+    await storage.upsertRecord("objective", { ...row, isAncestorInactive: false });
+  }
+  for (const operation of ["archive", "unarchive"] as const) {
+    await applyOptimisticMutationToStorage(storage, mixedSchema, { resource: "project", version: 1, operation, id: "first" }, 1);
+    expect(await storage.getRecord("objective", "leaf")).toMatchObject({ isAncestorInactive: operation === "archive" });
+  }
+});

@@ -29,8 +29,8 @@ export function linkedHtreeChildren(
 }
 
 /**
- * Whether the row names itself as parent or a chain of pathless links leads
- * back to it. Passing inactivity through these links would keep the rows inactive.
+ * Whether the row names itself as parent or the linked parent chain leads
+ * back to it. A stored path ends the walk and can place the parent below the row.
  */
 export async function htreeLinkClosesCycle(
   relation: DatafnRelationSchema,
@@ -39,12 +39,17 @@ export async function htreeLinkClosesCycle(
 ): Promise<boolean> {
   const parentId = selfHtreeParentId(relation, row);
   if (parentId !== undefined && parentId === row.id) return true;
+  const pathField = relation.pathField || "parentPath";
   const seen = new Set<string>();
-  let id = row[relation.pathField || "parentPath"] == null ? parentId : undefined;
+  let id = row[pathField] == null ? parentId : undefined;
   while (id !== undefined && !seen.has(id)) {
     if (id === row.id) return true;
     seen.add(id);
     const parent = await load(id);
+    const parentPath = parent?.[pathField];
+    if (typeof parentPath === "string" && typeof row.id === "string") {
+      return parentPath === row.id || parentPath.startsWith(`${row.id}-`);
+    }
     id = parent ? linkedHtreeParentId(relation, parent) : undefined;
   }
   return false;

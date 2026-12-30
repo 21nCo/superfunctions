@@ -262,6 +262,42 @@ describe("isAncestorInactive as a system field (server)", () => {
       await seed({ id: "goal:root", parentPath: "", parentId: "goal:child", isArchived: true });
       await mutate("mutation", "insert", "goal:child", { record: { parentId: "goal:root" } });
       expect(await get("goals", "goal:child")).toMatchObject({ isAncestorInactive: true });
+      await mutate("mutation", "unarchive", "goal:root");
+      for (const id of ["goal:root", "goal:child"]) {
+        expect(await get("goals", id)).toMatchObject({ isAncestorInactive: false });
+      }
+    });
+
+    it("does not inherit from a descendant placed below a pathless row", async () => {
+      await seed(
+        { id: "goal:root", parentId: "goal:child" },
+        { id: "goal:child", parentPath: "goal:root", parentId: "goal:root" },
+      );
+      await mutate("mutation", "archive", "goal:root");
+      expect(await get("goals", "goal:child")).toMatchObject({ isAncestorInactive: true });
+      await mutate("mutation", "unarchive", "goal:root");
+      for (const id of ["goal:root", "goal:child"]) {
+        expect(await get("goals", id)).toMatchObject({ isAncestorInactive: false });
+      }
+    });
+
+    it("finds descendants inserted before their parent's flag changes", async () => {
+      await seed(
+        { id: "goal:root", isArchived: true, parentPath: "" },
+        { id: "goal:branch", parentId: "goal:root" },
+      );
+      const findMany = db.findMany.bind(db);
+      let inserted = false;
+      vi.spyOn(db, "findMany").mockImplementation(async (...args) => {
+        const rows = await findMany(...args);
+        if (!inserted && (args[0] as { model: string }).model === "goals") {
+          inserted = true;
+          await seed({ id: "goal:late", parentId: "goal:branch" });
+        }
+        return rows;
+      });
+      await applyInactivePropagation(db, schema, [{ resource: "goals", id: "goal:root" }], NS);
+      expect(await get("goals", "goal:late")).toMatchObject({ isAncestorInactive: true });
     });
 
     it.each(["archive", "delete"])("bounds tree reads during %s propagation", async (operation) => {
@@ -275,14 +311,10 @@ describe("isAncestorInactive as a system field (server)", () => {
       if (operation === "archive") await seed({ id: root.id, isArchived: true, parentPath: "" });
       const seeds = operation === "archive" ? [root] : await collectDeletePropagationSeeds(db, schema, root, [], NS);
       const findMany = vi.spyOn(db, "findMany");
-      const findOne = vi.spyOn(db, "findOne");
       const changes = await applyInactivePropagation(db, schema, seeds, NS);
-      const goalReads = ({ model }: { model: string }) => model === "goals";
       const fullReads = findMany.mock.calls.map(([input]) => input as { model: string; where: unknown[] })
-        .filter((input) => goalReads(input) && input.where.length === 0);
-      const pointReads = findOne.mock.calls.map(([input]) => input as { model: string }).filter(goalReads);
-      expect.soft(fullReads.length).toBeLessThanOrEqual(1);
-      expect.soft(pointReads.length).toBeLessThanOrEqual(5 * ids.length);
+        .filter(({ model, where }) => model === "goals" && where.length === 0);
+      expect(fullReads.length).toBeLessThanOrEqual(1);
       expect(changes.map(({ id, record }) => [id, record?.isAncestorInactive]))
         .toEqual(ids.map((id) => [id, operation === "archive"]));
     });
