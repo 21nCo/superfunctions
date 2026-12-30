@@ -1,14 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { RegistryOptions } from '@superfunctions/project';
-import { changedSince } from './changed.js';
+import { changedSince, resolveProjectPath } from './changed.js';
 import { coverIncreases, isIssueKey, parseAdoptionExceptions, readExceptionText } from './exceptions.js';
-import { fingerprint } from './fingerprint.js';
 import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
-import { isRegistryUnknown, runLintWithVersionLag, type Finding, type LintOptions } from './run.js';
-import { createPolicy } from './severity.js';
+import { scanLint, type LintOptions } from './run.js';
+import { contains, createPolicy } from './severity.js';
 
 export const DEFAULT_BASELINE = '.superfunctions/lint-baseline.json';
 
@@ -22,6 +21,8 @@ interface Count {
   count: number;
   issue?: string;
   at?: string;
+  /** Registry package identity for version-lag entries. */
+  dependency?: string;
 }
 
 type BaselineEntry = Identity & Count;
@@ -70,8 +71,11 @@ function parseBaseline(text: string): BaselineEntry[] {
             !Number.isSafeInteger(entry.count) || entry.count <= 0) {
           throw new Error(`Expected a positive count for ${JSON.stringify([file, rule, fingerprint])}.`);
         }
-        const { count, issue, at } = entry;
-        const identity = { file, rule, fingerprint };
+        const { count, issue, at, dependency } = entry;
+        if (dependency !== undefined && (typeof dependency !== 'string' || !dependency)) {
+          throw new Error(`Expected a dependency name for ${JSON.stringify([file, rule, fingerprint])}.`);
+        }
+        const identity = { file, rule, fingerprint, ...(dependency && { dependency }) };
         if (issue === undefined && at === undefined) entries.push({ ...identity, count });
         else if (typeof issue === 'string' && isIssueKey(issue) && isTimestamp(at)) {
           entries.push({ ...identity, count, issue, at });
@@ -125,16 +129,17 @@ async function writeBaseline(file: string, entries: Iterable<BaselineEntry>, at:
   }
 }
 
-function countFindings(findings: Finding[]) {
+function countFindings({ findings, lagEvidence }: Awaited<ReturnType<typeof scanLint>>) {
   const counts = new Map<string, BaselineEntry & { fn?: string }>();
-  const inconclusive = new Set<string>();
+  const inconclusive = new Map<string, Set<string>>();
   for (const finding of findings) {
     const { file, rule, fn, severity } = finding;
-    if (isRegistryUnknown(finding)) {
-      finding.severity = 'warn';
-      inconclusive.add(key({
-        file, rule: VERSION_LAG_RULE, fingerprint: fingerprint(VERSION_LAG_RULE, file, finding.match),
-      }));
+    const evidence = lagEvidence.get(finding);
+    if (evidence?.registryUnavailable) {
+      if (severity !== 'off') finding.severity = 'warn';
+      const dependencies = inconclusive.get(file) ?? new Set<string>();
+      dependencies.add(evidence.dependency);
+      inconclusive.set(file, dependencies);
       continue;
     }
     if (severity === 'off') continue;
@@ -142,9 +147,22 @@ function countFindings(findings: Finding[]) {
     const id = key(identity);
     const entry = counts.get(id);
     if (entry) entry.count++;
-    else counts.set(id, { ...identity, count: 1, fn });
+    else counts.set(id, { ...identity, count: 1, fn,
+      ...(rule === VERSION_LAG_RULE && evidence && { dependency: evidence.dependency }),
+    });
   }
   return { counts, inconclusive };
+}
+
+async function missingFile(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return false;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
+    throw error;
+  }
 }
 
 /** Compare the engine's findings to the shared baseline for command runners. */
@@ -154,10 +172,10 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const at = new Date().toISOString();
   const policy = createPolicy(project, at.slice(0, 10));
   const mode = flags.ratchet ?? policy.ratchet?.scope ?? 'adopted';
-  const file = resolve(cwd, flags.baseline ?? policy.ratchet?.baseline ?? DEFAULT_BASELINE);
+  const file = resolveProjectPath(cwd, flags.baseline ?? policy.ratchet?.baseline ?? DEFAULT_BASELINE, 'lint baseline');
   const [changed, exceptionText] = await Promise.all([
     flags.changedSince === undefined ? undefined : changedSince(cwd, flags.changedSince),
-    readExceptionText(cwd, flags.exceptionText),
+    flags.changedSince === undefined ? '' : readExceptionText(cwd, flags.exceptionText),
   ]);
   // A change under review cannot raise its own allowance. Updates still modify the local baseline.
   const atBase = flags.updateBaseline ? undefined : changed?.baseFile(file);
@@ -165,16 +183,34 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     readBaseline(file, atBase),
     atBase ? readBaseline(file) : undefined,
   ]);
-  const findings = await runLintWithVersionLag(options, registry, changed?.files);
-  const { counts, inconclusive } = countFindings(findings);
+  const scan = await scanLint(options, registry, changed?.files);
+  const { counts, inconclusive } = countFindings(scan);
+  const missing = new Map<string, Promise<boolean>>();
+  async function canDecrease({ file, rule, dependency }: BaselineEntry) {
+    const absolute = resolve(cwd, file);
+    if (rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE) {
+      const unavailable = inconclusive.get(file);
+      // Older baselines cannot associate an opaque fingerprint with a dependency.
+      if (rule === VERSION_LAG_RULE && unavailable && (!dependency || unavailable.has(dependency))) return false;
+      const settings = policy.versionLagForFile(absolute, dependency ?? '');
+      return !settings.ignored && (settings.configured || registry !== undefined);
+    }
+    if (scan.projectRules.has(rule)) return true;
+    if (!scan.sourceRules.has(rule)) return false;
+    if (scan.scannedSources.has(file)) return true;
+    if (!contains(cwd, absolute)) return false;
+    const absent = missing.get(file) ?? missingFile(absolute);
+    missing.set(file, absent);
+    return absent;
+  }
   const increases: BaselineIncrease[] = [];
   const blocking = new Set<BaselineIncrease>();
   const updated = new Map(previous);
   let shrinkBy = 0;
   for (const [id, entry] of previous) {
-    if (inconclusive.has(id) || (changed && !changed.files.has(entry.file))) continue;
+    if (changed && !changed.files.has(entry.file)) continue;
     const count = counts.get(id)?.count ?? 0;
-    if (count >= entry.count) continue;
+    if (count >= entry.count || !await canDecrease(entry)) continue;
     shrinkBy += entry.count - count;
     if (count > 0) updated.set(id, { ...entry, count });
     else updated.delete(id);
@@ -189,15 +225,18 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   }
   const approvedIssue = flags.allowIncrease && isIssueKey(flags.issue) ? flags.issue : undefined;
   for (const [id, entry] of counts) {
-    const { file, rule, fingerprint, count: after, fn } = entry;
-    const before = previous.get(id)?.count ?? 0;
+    const { file, rule, fingerprint, count: after, fn, dependency } = entry;
+    const atMergeBase = previous.get(id)?.count ?? 0;
+    const before = proposed ? Math.min(atMergeBase, proposed.get(id)?.count ?? 0) : atMergeBase;
     if (after <= before) continue;
     const increase = { file, rule, fingerprint, before, after };
     increases.push(increase);
     const ignoreAdoptionPaths = rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE;
     if (raised.has(id) || mode === 'all' ||
         (fn && policy.isAdopted(resolve(cwd, file), fn, { ignoreAdoptionPaths }))) blocking.add(increase);
-    if (approvedIssue) updated.set(id, { file, rule, fingerprint, count: after, issue: approvedIssue, at });
+    if (approvedIssue) updated.set(id, { file, rule, fingerprint, count: after, issue: approvedIssue, at,
+      ...(dependency && { dependency }),
+    });
   }
   const exceptions = parseAdoptionExceptions(`${changed?.messages ?? ''}\n${exceptionText}`);
   const coverage = coverIncreases(increases, exceptions);
@@ -209,5 +248,5 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   if (didUpdate) await writeBaseline(file, updated.values(), at);
   const uncovered = [...blocking];
   const exitCode = refused.length || (uncovered.length && !(flags.updateBaseline && approvedIssue)) ? 1 : 0;
-  return { findings, increases, uncovered, refused, coverage, shrinkBy, didUpdate, exitCode } as const;
+  return { findings: scan.findings, increases, uncovered, refused, coverage, shrinkBy, didUpdate, exitCode } as const;
 }

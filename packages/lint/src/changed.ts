@@ -1,8 +1,17 @@
 import { execFile } from 'node:child_process';
-import { join, relative } from 'node:path';
+import { realpath } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { contains } from './severity.js';
 
 const exec = promisify(execFile);
+const physicalPath = promisify(realpath.native);
+
+export function resolveProjectPath(cwd: string, path: string, label: string): string {
+  const file = resolve(cwd, path);
+  if (file === resolve(cwd) || !contains(cwd, file)) throw new Error(`The ${label} must be a file within the project directory.`);
+  return file;
+}
 
 /** Changed paths relative to cwd, and commit bodies in ref..HEAD. */
 export async function changedSince(cwd: string, ref: string) {
@@ -30,5 +39,17 @@ export async function changedSince(cwd: string, ref: string) {
   }
 
   // Keep deleted paths so an update can remove their baseline entries.
-  return { files: new Set(`${paths}${untracked}`.split('\0').filter(Boolean)), messages, baseFile };
+  const files = new Set(`${paths}${untracked}`.split('\0').filter(Boolean));
+  if (process.platform === 'darwin' && files.size > 0) {
+    const root = await physicalPath(cwd);
+    const aliases = await Promise.all([...files].map(async file => {
+      const physical = await physicalPath(join(root, file)).catch(() => undefined);
+      if (!physical || !contains(root, physical)) return;
+      const spelling = relative(root, physical);
+      // Only add alternate filesystem spellings of the same path, never a symlink's unrelated target.
+      if (spelling.normalize('NFC').toLowerCase() === file.normalize('NFC').toLowerCase()) return spelling;
+    }));
+    for (const alias of aliases) if (alias !== undefined) files.add(alias);
+  }
+  return { files, messages, baseFile };
 }

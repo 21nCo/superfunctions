@@ -140,6 +140,36 @@ describe('baseline counts', () => {
     expect(await readFile(baselinePath, 'utf8')).toBe(malformed);
   });
 
+  it('rejects a baseline outside the project from either configuration or an override', async () => {
+    await write(source, 'legacy();');
+    await write('superfunctions.config.json', JSON.stringify({ lint: {
+      adopt: ['uifn'], ratchet: { baseline: '../outside-baseline.json' },
+    } }));
+    for (const flags of [allow, { ...allow, baseline: join(cwd, '..', 'outside-baseline.json') }]) {
+      await expect(lint(flags)).rejects.toThrow('The lint baseline must be a file within the project directory.');
+    }
+    expect(vi.mocked(rename)).not.toHaveBeenCalled();
+  });
+
+  it('preserves debt from unloaded rules and excluded tests while removing scanned and deleted debt', async () => {
+    const testFile = 'src/view.test.ts';
+    const deleted = 'src/deleted.test.ts';
+    const otherRule = { ...pack.rules[0], id: 'authfn/legacy' };
+    const packs = [pack, { ...pack, id: 'authfn', fn: 'authfn', rules: [otherRule] }];
+    for (const file of [source, testFile, deleted]) await write(file, 'legacy();');
+    await runLintRatchet({ project: await loadProject({ cwd }), packs, includeTests: true }, allow);
+    const before = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
+    await write(source, 'modern();');
+    await rm(join(cwd, deleted));
+    expect(await lint({ updateBaseline: true })).toMatchObject({ shrinkBy: 2, didUpdate: true });
+    const after = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
+    expect(after).toEqual({
+      [source]: { [otherRule.id]: before[source][otherRule.id] },
+      [deleted]: { [otherRule.id]: before[deleted][otherRule.id] },
+      [testFile]: before[testFile],
+    });
+  });
+
   it('sorts file, rule and fingerprint keys and preserves bytes when counts are unchanged', async () => {
     const custom = {
       ...pack,
@@ -226,6 +256,31 @@ describe('version lag in the ratchet', () => {
     expect(result).toMatchObject({ exitCode: 1, refused: [increase], uncovered: [increase] });
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('keeps lag debt after an offline version change and respects an explicit off override', async () => {
+    await lint(allow, [pack], cwd, registry);
+    const saved = await readFile(baselinePath, 'utf8');
+    await write('package.json', JSON.stringify({ dependencies: { authfn: '0.4.1', '@uifn/core': '0.1.0' } }));
+    await write('superfunctions.config.json', JSON.stringify({ lint: {
+      adopt: ['authfn', 'uifn'], versionLag: { ignore: ['@uifn/*'] }, rules: { [unknownRule]: 'off' },
+    } }));
+    expect(await lint({ updateBaseline: true }, [pack], cwd, { offline: true })).toMatchObject({
+      exitCode: 0, didUpdate: false, shrinkBy: 0, findings: [{ rule: unknownRule, severity: 'off' }],
+    });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
+
+  it('does not reduce saved lag debt when the lag check is disabled', async () => {
+    await write(source, 'legacy();');
+    await lint(allow, [pack], cwd, registry);
+    const before = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
+    await write('superfunctions.config.json', JSON.stringify({ lint: { adopt: ['authfn', 'uifn'] } }));
+    await write(source, 'modern();');
+    expect(await lint({ updateBaseline: true })).toMatchObject({ shrinkBy: 1, didUpdate: true });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
+      'package.json': before['package.json'],
+    });
+  });
 });
 
 describe('changed files and exception evidence', () => {
@@ -259,6 +314,37 @@ describe('changed files and exception evidence', () => {
     expect(await lint({ changedSince: base })).toMatchObject({
       exitCode: 1, findings: [{ file: source }], uncovered: [{ file: source, before: 0, after: 1 }],
     });
+  });
+
+  it.runIf(process.platform === 'darwin')('uses the filesystem spelling when Git precomposes a path on macOS', async () => {
+    git('config', 'core.precomposeUnicode', 'true');
+    const decomposed = 'src/cafe\u0301.ts';
+    await write(decomposed, 'legacy(); legacy();');
+    const base = commit('Base');
+    expect(git('ls-files', '-z').split('\0')).toContain(decomposed.normalize('NFC'));
+    await lint(allow);
+    await write(decomposed, 'legacy();');
+    expect(await lint({ changedSince: base, updateBaseline: true })).toMatchObject({
+      shrinkBy: 1, didUpdate: true, findings: [{ file: decomposed }],
+    });
+  });
+
+  it.each([0, 1])('enforces a checkout allowance lowered to %s against changed source', async remaining => {
+    await write(source, 'legacy(); legacy();');
+    await lint(allow);
+    const base = commit('Base with two allowances');
+    if (remaining) {
+      await write(source, 'legacy();');
+      await lint({ updateBaseline: true });
+    } else {
+      await rm(baselinePath);
+    }
+    await write(source, '// changed\nlegacy(); legacy();');
+    commit('Restore both occurrences after lowering the allowance');
+    const increase = { file: source, rule, before: remaining, after: 2 };
+    expect(await lint({ changedSince: base })).toMatchObject({ exitCode: 1, uncovered: [increase] });
+    commit('Record exception', `adoption-exception: ${issue} ${rule}`);
+    expect(await lint({ changedSince: base })).toMatchObject({ exitCode: 0, coverage: [{ issue, increases: [increase] }] });
   });
 
   it('requires an exception for a raised allowance even without a changed source file', async () => {
@@ -315,6 +401,27 @@ describe('changed files and exception evidence', () => {
     expect(await lint({ changedSince: base, exceptionText: 'exception.txt' }, packs)).toMatchObject({
       exitCode: 0, coverage: [{ issue: 'UIF-83' }, { issue: 'UIF-84', increases: [{ rule }] }],
     });
+  });
+
+  it('applies exception text only in a change range and contains the explicit text path', async () => {
+    const base = commit('Base');
+    await write(source, 'legacy();');
+    const body = `adoption-exception: ${issue}\n`;
+    await write('exception.txt', body);
+    const ci = await mkdtemp(join(tmpdir(), 'sfs-ratchet-event-'));
+    try {
+      const event = join(ci, 'event.json');
+      await writeFile(event, JSON.stringify({ pull_request: { body } }));
+      vi.stubEnv('GITHUB_EVENT_PATH', event);
+      for (const flags of [{}, { exceptionText: 'exception.txt' }]) {
+        expect(await lint(flags)).toMatchObject({ exitCode: 1, coverage: [], uncovered: [{ rule }] });
+        expect(await lint({ ...flags, changedSince: base })).toMatchObject({ exitCode: 0, coverage: [{ issue }] });
+      }
+      await expect(lint({ changedSince: base, exceptionText: '../exception.txt' }))
+        .rejects.toThrow('The exception text must be a file within the project directory.');
+    } finally {
+      await rm(ci, { recursive: true, force: true });
+    }
   });
 
   it('removes deleted-file debt and preserves untouched entries for a subproject', async () => {

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { BaselineIncrease } from './baseline.js';
+import { resolveProjectPath } from './changed.js';
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
 
@@ -35,7 +36,7 @@ export function parseAdoptionExceptions(text: string): AdoptionException[] {
 
 /** An explicit text file takes precedence over the CI event. */
 export async function readExceptionText(cwd: string, file?: string, eventPath = process.env.GITHUB_EVENT_PATH): Promise<string> {
-  if (file !== undefined) return readFile(resolve(cwd, file), 'utf8');
+  if (file !== undefined) return readFile(resolveProjectPath(cwd, file, 'exception text'), 'utf8');
   if (!eventPath) return '';
   const event = JSON.parse(await readFile(resolve(cwd, eventPath), 'utf8')) as { pull_request?: { body?: unknown } } | null;
   const body = event?.pull_request?.body;

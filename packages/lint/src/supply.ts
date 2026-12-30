@@ -169,6 +169,13 @@ function comparePrerelease(left?: string, right?: string): number {
   return firstDifference ?? left.split('.').length - parts.length;
 }
 
+export const SUPPLY_RULES = {
+  localSource: 'superfunctions/no-local-source',
+  mixedVersions: 'superfunctions/mixed-versions',
+  dependencyAdoption: 'superfunctions/adopted-by-dependency-only',
+  declaredNotInstalled: 'superfunctions/declared-not-installed',
+} as const;
+
 export async function checkSupply(project: LintProject, includeAdoptionNotes: boolean,
   policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>, physicalRoot: string,
   sourcePaths: () => Promise<string[]>) {
@@ -178,7 +185,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
   if (project.localWorktreeLock) {
-    findings.push({ rule: 'superfunctions/no-local-source', file: join(project.cwd, 'superfunctions.lock.json'),
+    findings.push({ rule: SUPPLY_RULES.localSource, file: join(project.cwd, 'superfunctions.lock.json'),
       match: 'local-worktree', message: 'Replace the local-worktree lock with npm releases.', severity: 'error' });
   }
   const installedByScope = new Map<string, Set<string>>();
@@ -220,7 +227,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const installedName = installed.manifest.name;
     pending.push({ ...installed, name: typeof installedName === 'string' ? installedName : name, cwd });
   }
-  const mixedRule = 'superfunctions/mixed-versions';
+  const mixedRule = SUPPLY_RULES.mixedVersions;
   const scopes = [...project.scopes].sort((a, b) => b.cwd.length - a.cwd.length);
   // Like loadProject, only pnpm workspace members use alternate manifests.
   const pnpmMembers = project.workspaces?.directories.length &&
@@ -264,7 +271,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       if (installed) functions.add(fn);
       if (source.kind === 'local' || source.kind === 'git') {
         const spec = dependency.source.spec === source.spec ? source.spec : `${dependency.source.spec} → ${source.spec}`;
-        findings.push({ rule: 'superfunctions/no-local-source', file, severity: 'error', fn,
+        findings.push({ rule: SUPPLY_RULES.localSource, file, severity: 'error', fn,
           match: `${section}: ${name}@${spec}`, message: `Use an npm release for ${name} instead of ${spec}.` });
       }
 
@@ -390,12 +397,12 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const file = manifestAt(cwd);
     for (const [fn, { sources, paths, scopePaths }] of Object.entries(adoption)) {
       if (includeAdoptionNotes && sources.length === 1 && sources[0] === 'dependency' && !policy.hasAdoptionDecision(cwd, fn)) {
-        findings.push({ rule: 'superfunctions/adopted-by-dependency-only', file, match: fn, fn, severity: 'info',
+        findings.push({ rule: SUPPLY_RULES.dependencyAdoption, file, match: fn, fn, severity: 'info',
           message: `Confirm ${fn} in lint.adopt or lint.decline. Adoption currently comes only from a dependency field or package name.` });
       }
       const missingExplicit = sources.includes('lint.adopt') && await missingExplicitInstall(cwd, fn, paths, scopePaths);
       if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
-        findings.push({ rule: 'superfunctions/declared-not-installed', file: configPath ?? file, match: fn, fn,
+        findings.push({ rule: SUPPLY_RULES.declaredNotInstalled, file: configPath ?? file, match: fn, fn,
           severity: pnp ? 'info' : 'error',
           message: pnp ? `Verify that Yarn Plug'n'Play can resolve a dependency for ${fn}.`
             : `Install a dependency for ${fn} or remove its adoption declaration.` });

@@ -12,7 +12,7 @@ import { checkVersionLag } from './lag.js';
 import { compile } from './match.js';
 import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
-import { checkSupply } from './supply.js';
+import { checkSupply, SUPPLY_RULES } from './supply.js';
 
 export interface Finding {
   rule: string;
@@ -39,11 +39,8 @@ export interface LintOptions {
 
 const PATTERNS = ['**/*.{ts,tsx,js,jsx,mjs,cjs,svelte,vue,astro,sql}'];
 const OUTPUT = DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern));
-const registryUnknowns = new WeakSet<Finding>();
-
-export function isRegistryUnknown(finding: Finding): boolean {
-  return registryUnknowns.has(finding);
-}
+const DIRECTIVE_RULE = 'superfunctions/disable-needs-issue';
+const STALE_EXCEPTION_RULE = 'superfunctions/stale-exception';
 
 function prepare(pack: Pack, rule: Rule) {
   if (rule.check !== undefined && typeof rule.check !== 'function') throw new Error(`Pack ${pack.id} rule ${rule.id} needs a callable check`);
@@ -62,8 +59,13 @@ export function runLint(options: LintOptions): Promise<Finding[]> {
 }
 
 /** Command runners pass registry options to enable version lag even without a project setting. */
-export async function runLintWithVersionLag({ project, packs = [], includeTests = false, includeAdoptionNotes }: LintOptions,
-  registryOptions?: RegistryOptions, onlyFiles?: ReadonlySet<string>): Promise<Finding[]> {
+export async function runLintWithVersionLag(options: LintOptions, registryOptions?: RegistryOptions): Promise<Finding[]> {
+  return (await scanLint(options, registryOptions)).findings;
+}
+
+/** Keep scan coverage separate from findings so an update can tell skipped debt from cleared debt. */
+export async function scanLint({ project, packs = [], includeTests = false, includeAdoptionNotes }: LintOptions,
+  registryOptions?: RegistryOptions, onlyFiles?: ReadonlySet<string>) {
   const host = platform();
   if (host !== 'linux' && host !== 'darwin') throw new Error('Superfunctions lint currently runs only on macOS and Linux.');
   for (const { id, engine } of packs) {
@@ -99,6 +101,8 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
   const loaded = await loadSource();
   const typescript = loaded.status === 'loaded' ? loaded.source : undefined;
   const findings = new Map<string, Finding>();
+  const lagEvidence = new Map<Finding, { dependency: string; registryUnavailable?: boolean }>();
+  const scannedSources = new Set<string>();
   const root = await realpath(project.cwd);
   // Only directly inside a scope, because a route such as `app/tests` is not a test.
   const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
@@ -106,6 +110,9 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
   const sourcePaths = () => files ??= project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] });
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
+  const sourceRules = new Set([DIRECTIVE_RULE, ...rulePacks.keys()]);
+  const projectRules = new Set<string>([STALE_EXCEPTION_RULE, ...Object.values(SUPPLY_RULES)]);
+  if (!notes) projectRules.delete(SUPPLY_RULES.dependencyAdoption);
   const supply = await checkSupply(project, notes, policy, root, sourcePaths);
   const versionLag = await checkVersionLag(supply.versionCandidates, policy, registryOptions);
   for (const diagnostic of [...supply.findings, ...versionLag.findings]) {
@@ -116,11 +123,11 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
     const finding: Finding = { rule, pack: 'superfunctions', file: path, line: 1, column: 1, match, message,
       fingerprint: fingerprint(rule, path, match), severity: configured, ...(fn && { fn }),
     };
-    if ('registryUnavailable' in diagnostic && diagnostic.registryUnavailable) registryUnknowns.add(finding);
+    if ('dependency' in diagnostic) lagEvidence.set(finding, diagnostic);
     findings.set(key, finding);
   }
   for (const { scope, exception } of policy.expired) {
-    const rule = 'superfunctions/stale-exception';
+    const rule = STALE_EXCEPTION_RULE;
     const absolute = scope.configPath ?? join(scope.cwd, 'package.json');
     const file = relativePath(project.cwd, absolute);
     const severity = policy.forFile(absolute)(rule, undefined, 'warn');
@@ -137,6 +144,7 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
     if (onlyFiles && !onlyFiles.has(path)) continue;
     const source = await readProjectSourceFile(absolute, root);
     if (source === undefined) continue;
+    scannedSources.add(path);
     const file = readFile(path, source, facets, typescript);
     const scopes = project.scopes.filter(({ cwd }) => contains(cwd, absolute));
     const severityFor = policy.forFile(absolute);
@@ -156,7 +164,7 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
     };
 
     if (invalid.length) {
-      const rule = 'superfunctions/disable-needs-issue';
+      const rule = DIRECTIVE_RULE;
       const severity = severityFor(rule, undefined, 'error');
       for (const invalidDirective of invalid) {
         report(rule, 'superfunctions', {
@@ -191,5 +199,5 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
     .sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
   if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.checked) markClassified(result);
-  return result;
+  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence };
 }
