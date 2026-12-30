@@ -37,7 +37,9 @@ for (const entry of liveSqlCases) {
     const runtime = () => new AdapterRuntimeStorage(storage);
 
     beforeAll(async () => {
-      live = await openLiveSqlDatabase(entry, 'plugfn', schemas);
+      // The MySQL migration generator leaves this reserved column unquoted.
+      live = await openLiveSqlDatabase(entry, 'plugfn', schemas, (ddl) =>
+        entry.dialect === 'mysql' ? ddl.replace(/^(\s*)cursor(?= TEXT)/m, '$1`cursor`') : ddl);
       storage = createPlugFnDatabaseAdapter({ database: live.adapter as any });
     }, 90_000);
     afterAll(async () => { await live?.close(); }, 90_000);

@@ -67,7 +67,9 @@ export interface LiveSqlDatabase {
 }
 
 /** Creates a database with a name of its own, the tables the CLI generates for `library`, and the adapter of `entry` on it. */
-export async function openLiveSqlDatabase(entry: LiveSqlCase, library: string, schemas: TableSchema[]): Promise<LiveSqlDatabase> {
+export async function openLiveSqlDatabase(
+  entry: LiveSqlCase, library: string, schemas: TableSchema[], prepareDdl: (statement: string) => string = (statement) => statement,
+): Promise<LiveSqlDatabase> {
   const mysql = entry.dialect === 'mysql';
   const url = new URL(servers[entry.dialect]!);
   const name = `sf_live_${randomBytes(6).toString('hex')}`;
@@ -97,7 +99,7 @@ export async function openLiveSqlDatabase(entry: LiveSqlCase, library: string, s
     undo.push(() => db.destroy());
     const plan = createMigrationPlan(library, 0, 1, diffTables(schemas, [], library));
     for (const statement of generateMigrationStatements(plan, schemas, entry.dialect).filter(Boolean)) {
-      await sql.raw(statement).execute(db);
+      await sql.raw(prepareDdl(statement)).execute(db);
     }
 
     if (entry.orm === 'prisma') {
