@@ -7,7 +7,7 @@ description: Choose which public Superfunctions adapters an installation can ope
 
 ## Modules in the representative installation
 
-The source composition lists the following public modules. “Enabled in the example” describes the representative composition once you supply the corresponding services. Your own installation decides what to enable.
+The table covers the representative installation's modules documented on this site. The source composition also enables one adapter omitted here because this site does not cover that function. “Enabled in the example” describes the representative composition once you supply the corresponding services. Your own installation decides what to enable.
 
 | Module ID | Example status | What operators can manage |
 | --- | --- | --- |

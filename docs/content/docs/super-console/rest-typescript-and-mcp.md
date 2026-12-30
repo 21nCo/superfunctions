@@ -24,7 +24,7 @@ curl --fail-with-body \
 | `POST /confirmations` | Request a confirmation for an authorized destructive operation. |
 | `GET /mcp` | Discover MCP metadata, the endpoint and projected tools. |
 
-Scope can be supplied through `installationId`, `workspaceId`, `projectId` and `environmentId` query parameters. The provider checks the requested scope. For writes, follow the provider's mutation requirements and the operation's [audit, idempotency and confirmation rules](/docs/super-console/permissions-audit-and-confirmations).
+Scope can be supplied through `installationId`, `workspaceId`, `projectId` and `environmentId` query parameters. The provider checks the requested scope. REST applies the provider's mutation authorization by HTTP method. With cookie authentication, include the provider's CSRF header on every `POST /operations/{operationId}` request, including reads and calls through the TypeScript client's `invokeOperation`. To read without a POST, use the operation's declared GET route when available. For writes, also follow the operation's [audit, idempotency and confirmation rules](/docs/super-console/permissions-audit-and-confirmations).
 
 ## TypeScript
 

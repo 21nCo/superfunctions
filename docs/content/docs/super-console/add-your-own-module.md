@@ -82,7 +82,7 @@ export function createRecordsAdapter(service: {
 
 1. Instantiate `createRecordsAdapter` with your scoped service. Add it to the [installation's](/docs/super-console/install-and-connect) `adapters` list and add `example` to `enabledModules`.
 2. Grant `example.records.read` to operators who should use it and authorize the installation, workspace and project chain. Use the operation's scope when accessing data.
-3. Sign in and open **Example records** from the console. Check that the resource list, authorized REST registry and operation dispatch agree. Repeat with an operator lacking the permission and with a project they cannot access. For MCP, confirm that a permitted operator can discover and invoke the read tool.
+3. Sign in and open **Example records** from the console. Check that the resource list, authorized REST registry and operation dispatch agree. Repeat with an operator lacking the permission and with a project they cannot access. For MCP, also authorize the `mcp` surface in the installation's `shellPolicy` for the intended operators and scope. The local starter only grants the registry and overview surfaces. With that MCP access and the operation permission, confirm that the operator can discover and invoke the read tool.
 
 Use optional resource `presentation` metadata to identify list and detail operations, columns and titles. The console renders these through its generic pages. Keep authorization, ownership and validation in the operation and service contracts.
 
