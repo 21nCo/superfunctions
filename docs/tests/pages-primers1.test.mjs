@@ -90,6 +90,11 @@ test("all ten data and application function primers render, link from the index,
       assert.match(setupSection, /does not (?:yet )?follow/i, `${file} should state it does not follow the common pattern`);
     }
 
+    if (slug === "plugfn") {
+      assert.match(setupSection, /published `plugfn` \S+ does not yet follow/, `${file} must limit the statement to the published package`);
+      assert.match(setupSection, /current source does support the common pattern/, `${file} must say the current source supports the pattern`);
+    }
+
     assert.deepEqual(
       findInternalTerms(body, { site: "superfunctions" }),
       [],

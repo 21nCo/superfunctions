@@ -13,7 +13,7 @@ AuthFn is a self-hosted authentication and session kernel you mount on your own 
 
 ## When not to use it
 
-- You only need to validate tokens from an existing external identity provider; use `@superfunctions/auth` or the OAuth packages from the [Package map](/docs/packages).
+- You only need to validate tokens from an existing external identity provider; use the token verifier that provider supports. `@superfunctions/auth` can wrap a verifier you supply, and the shared OAuth packages in the [Package map](/docs/packages) are for connection flows, not token validation.
 - You want a hosted authentication service with pre-hosted sign-in pages and managed email delivery.
 
 ## Install

@@ -55,7 +55,9 @@ Expect HTTP 200 with the registered `github` provider metadata. In production, s
 
 ## Server setup
 
-PlugFn does not follow the [common pattern](/docs/common-pattern). It starts in one step with `plugFn({ database, auth, baseUrl, encryptionKey, integrations })`, awaits `plug.ready`, and creates routes with `createPlugFnRouter(plug)`. `getSchema()` is exported separately for migrations.
+The published `plugfn` 0.3.2 does not yet follow the [common pattern](/docs/common-pattern). It starts in one step with `plugFn({ database, auth, baseUrl, encryptionKey, integrations })`, awaits `plug.ready`, and creates routes with `createPlugFnRouter(plug)`. `getSchema()` is exported separately for migrations.
+
+The current source does support the common pattern: `plugfn()` returns a declaration with `getSchema()` and `createServer({ database, ... })`, and `plugFn()` is deprecated there. The PlugFn docs describe this newer form, which 0.3.2 does not export.
 
 ## What it works with
 
