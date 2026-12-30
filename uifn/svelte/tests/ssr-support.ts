@@ -25,7 +25,8 @@ export function useSsrHarness(entry: string, exportName: string, harness: Compon
       logLevel: 'error',
       plugins: [svelte()],
       resolve: { dedupe: ['@uifn/adapter-kit', '@uifn/core', '@uifn/dom', 'svelte'] },
-      ssr: { noExternal: ['@uifn/svelte'] },
+      // The renderer and compiled fixtures must share the same Svelte server module instance.
+      ssr: { noExternal: ['@uifn/svelte', 'svelte'], optimizeDeps: { exclude: ['svelte'] } },
       server: { middlewareMode: true, hmr: false },
     });
     const modulePath = entry.startsWith('/tests/') ? path.join(fixtureRoot, entry) : entry;
