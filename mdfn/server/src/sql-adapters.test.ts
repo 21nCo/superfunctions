@@ -1,13 +1,13 @@
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { liveSqlCases, openLiveSqlDatabase, type LiveSqlDatabase } from "../../../packages/db/test-support/live-sql.js";
 import { createMdfnService, getSchema, type MdfnService } from "./index";
 
 const schemas = getSchema().schemas
-  .filter(({ modelName }) => ["mdfnDocuments", "mdfnVersions", "mdfnReceipts"].includes(modelName))
   .map((table) => {
     // MySQL's unique indexes need bounded strings. Keep the declared column names.
     const fields = { ...table.fields };
-    for (const name of ["id", "documentId", "idempotencyKey"]) {
+    for (const name of ["id", "documentId", "idempotencyKey", "documentGeneration", "cursorKey"]) {
       if (fields[name]) fields[name] = { ...fields[name], maxLength: 191 };
     }
     return { ...table, fields };
@@ -21,6 +21,10 @@ for (const entry of liveSqlCases) {
 
     beforeAll(async () => {
       live = await openLiveSqlDatabase(entry, "mdfn", schemas as never);
+      // Match the restrictive foreign key emitted by the generated Drizzle schema.
+      await live.db.schema.alterTable("mdfn_collaboration_updates")
+        .addForeignKeyConstraint("mdfn_collab_document_fk", ["documentId"], "mdfn_documents", ["id"])
+        .execute();
       service = createMdfnService({ database: live.adapter as never, authorize: () => true });
     }, 90_000);
     afterAll(async () => { await live?.close(); }, 90_000);
@@ -55,5 +59,100 @@ for (const entry of liveSqlCases) {
       expect(await live.db.selectFrom("mdfn_versions").select("version").where("documentId", "=", id).orderBy("version").execute())
         .toEqual([{ version: 1 }, { version: 2 }]);
     }, 30_000);
+
+    it.runIf(entry.dialect === "postgres" && entry.orm === "prisma").each(["save", "delete"] as const)(
+      "clears every revision and receipt when %s locks the document first",
+      async (first) => {
+        const { id } = await create("save and delete");
+        await service.appendCollaborationUpdate(author, id, "first update");
+        const edit = { expectedVersion: 1, markdown: "# Saved", idempotencyKey: "test-racing-save" };
+        let signalLocked!: () => void;
+        const locked = new Promise<void>((resolve) => { signalLocked = resolve; });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        const holdDocumentLock = async () => {
+          signalLocked();
+          await released;
+        };
+        const adapter: LiveSqlDatabase["adapter"] = {
+          ...live.adapter,
+          transaction: (callback) => live.adapter.transaction((storage) => callback({
+            ...storage,
+            async updateMany(params) {
+              const count = await storage.updateMany(params);
+              if (first === "save" && params.model === "mdfnDocuments") await holdDocumentLock();
+              return count;
+            },
+            async delete(params) {
+              await storage.delete(params);
+              if (first === "delete" && params.model === "mdfnDocuments") await holdDocumentLock();
+            },
+          })),
+        };
+        const holder = createMdfnService({ database: adapter, authorize: () => true });
+        const run = (action: "save" | "delete", target: MdfnService) => action === "save"
+          ? target.update(author, id, edit) : target.delete(author, id);
+        const started = run(first, holder);
+        let waiting: Promise<PromiseSettledResult<unknown>[]> | undefined;
+        try {
+          await Promise.race([locked, started.then(() => { throw new Error("First write finished without a lock"); })]);
+          waiting = Promise.allSettled([run(first === "save" ? "delete" : "save", service)]);
+          await expect.poll(async () => {
+            const { rows } = await sql`select 1 from pg_stat_activity where datname = current_database()
+              and wait_event_type = 'Lock' and query like '%mdfn_documents%'`.execute(live.db);
+            return rows.length;
+          }, { timeout: 2_000 }).toBe(1);
+        } finally {
+          release();
+          await Promise.allSettled([started, waiting]);
+        }
+        if (first === "save") {
+          await expect(started).resolves.toMatchObject({ id, version: 2 });
+          expect(await waiting).toEqual([{ status: "fulfilled", value: undefined }]);
+        } else {
+          await expect(started).resolves.toBeUndefined();
+          expect(await waiting).toEqual([{ status: "rejected", reason: expect.objectContaining({ name: "NotFoundError" }) }]);
+        }
+        await expect(service.read(author, id)).rejects.toMatchObject({ code: "MDFN_DOCUMENT_NOT_FOUND" });
+        for (const table of ["mdfn_collaboration_updates", "mdfn_versions", "mdfn_receipts"]) {
+          expect(await live.db.selectFrom(table).select("id").where("documentId", "=", id).execute()).toEqual([]);
+        }
+      },
+      30_000,
+    );
+
+    it.runIf(entry.orm === "kysely" && !entry.changedRows)(
+      "rolls back the delete when a collaboration update arrives after cleanup",
+      async () => {
+        const { id } = await create("collaboration and delete");
+        await service.appendCollaborationUpdate(author, id, "first update");
+        const edit = { expectedVersion: 1, markdown: "# Saved", idempotencyKey: "test-before-delete" };
+        await service.update(author, id, edit);
+        const adapter: LiveSqlDatabase["adapter"] = {
+          ...live.adapter,
+          transaction: (callback) => live.adapter.transaction((storage) => callback({
+            ...storage,
+            async deleteMany(params) {
+              const count = await storage.deleteMany(params);
+              if (params.model === "mdfnCollaborationUpdates") {
+                await service.appendCollaborationUpdate(author, id, "second update");
+              }
+              return count;
+            },
+          }), { isolationLevel: "read_committed" }),
+        };
+        const deleter = createMdfnService({ database: adapter, authorize: () => true });
+        await expect(deleter.delete(author, id)).rejects.toMatchObject({
+          code: entry.dialect === "mysql" ? "ER_ROW_IS_REFERENCED_2" : "23503",
+        });
+        expect(await service.read(author, id)).toMatchObject({ version: 2, markdown: "# Saved" });
+        expect(await service.collaborationUpdates(author, id)).toMatchObject({ updates: ["first update", "second update"] });
+        expect((await service.versions(author, id)).versions.map(({ version }) => version)).toEqual([2, 1]);
+        await expect(service.update(author, id, edit)).resolves.toMatchObject({ version: 2 });
+        await service.delete(author, id);
+        await expect(service.read(author, id)).rejects.toMatchObject({ code: "MDFN_DOCUMENT_NOT_FOUND" });
+      },
+      30_000,
+    );
   });
 }
