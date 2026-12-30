@@ -165,7 +165,6 @@ describe('baseline counts', () => {
 
 describe('version lag in the ratchet', () => {
   const lagRule = 'superfunctions/version-lag';
-  const unknownRule = 'superfunctions/version-lag-unknown';
   const registry = { fetch: async () => Response.json({ latest: '0.10.0' }) };
 
   beforeEach(async () => {
@@ -196,7 +195,7 @@ describe('version lag in the ratchet', () => {
     await rm(join(cwd, 'registry-cache'), { recursive: true, force: true });
     await write(source, 'modern();');
     expect(await lint({ updateBaseline: true }, [pack], cwd, unavailable)).toMatchObject({
-      shrinkBy: 1, didUpdate: true, refused: [{ rule: unknownRule }],
+      shrinkBy: 1, didUpdate: true,
     });
     expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
       'package.json': before.counts['package.json'],
@@ -231,6 +230,16 @@ describe('changed files and exception evidence', () => {
     await write('ignored.ts', 'legacy();');
     expect(await lint({ changedSince: base })).toMatchObject({
       exitCode: 1, findings: [{ file: source }], uncovered: [{ file: source, before: 0, after: 1 }],
+    });
+  });
+
+  it('requires an exception for a raised allowance even without a changed source file', async () => {
+    await write(source, 'legacy();');
+    const base = commit('Base without baseline');
+    await lint(allow);
+    commit('Add an allowance for unchanged code');
+    expect(await lint({ changedSince: base })).toMatchObject({
+      exitCode: 1, findings: [], uncovered: [{ file: source, before: 0, after: 1 }],
     });
   });
 

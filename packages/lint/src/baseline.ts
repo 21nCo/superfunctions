@@ -153,7 +153,10 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   // A change under review cannot raise its own allowance. Updates still modify the local baseline.
   const atBase = changed && !flags.updateBaseline && contains(changed.repository, file)
     ? changed.readBaseFile : undefined;
-  const previous = await readBaseline(file, atBase);
+  const [previous, proposed] = await Promise.all([
+    readBaseline(file, atBase),
+    atBase ? readBaseline(file) : undefined,
+  ]);
   const findings = await runLintWithVersionLag(options, registry, changed?.files);
   const counts = countFindings(findings);
   const inconclusive = new Set<string>();
@@ -176,6 +179,14 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     if (count > 0) updated.set(id, { ...entry, count });
     else updated.delete(id);
   }
+  // A raised allowance needs an exception even if no changed source uses it yet.
+  const raised = new Set<string>();
+  for (const [id, entry] of proposed ?? []) {
+    if (entry.count <= (previous.get(id)?.count ?? 0)) continue;
+    raised.add(id);
+    const observed = counts.get(id);
+    if (!observed || entry.count > observed.count) counts.set(id, { ...entry, fn: observed?.fn });
+  }
   const approvedIssue = flags.allowIncrease && isIssueKey(flags.issue) ? flags.issue : undefined;
   for (const [id, entry] of counts) {
     const { file, rule, fingerprint, count: after, fn } = entry;
@@ -184,7 +195,8 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     const increase = { file, rule, fingerprint, before, after };
     increases.push(increase);
     const ignoreAdoptionPaths = rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE;
-    if (mode === 'all' || (fn && policy.isAdopted(resolve(cwd, file), fn, { ignoreAdoptionPaths }))) blocking.add(increase);
+    if (raised.has(id) || mode === 'all' ||
+        (fn && policy.isAdopted(resolve(cwd, file), fn, { ignoreAdoptionPaths }))) blocking.add(increase);
     if (approvedIssue) updated.set(id, { file, rule, fingerprint, count: after, issue: approvedIssue, at });
   }
   const exceptions = parseAdoptionExceptions(`${changed?.messages ?? ''}\n${exceptionText}`);
