@@ -35,7 +35,7 @@ With the `@watchfn/core/http` 0.0.5 router, do not use the automatic tracking or
 ```js
 import { BrowserClient } from "@watchfn/browser";
 
-const client = new BrowserClient({ endpoint: "/ingest", autoTrack: false });
+const client = new BrowserClient({ endpoint: "/ingest", projectId: "checkout", autoTrack: false });
 await client.capture({ type: "ui.click", attributes: { button: "save" } });
 ```
 
@@ -64,8 +64,7 @@ await watch.stop();
 
 - [`@superfunctions/http`](/docs/packages/http) through `@watchfn/core/http` and framework adapters (Express, Fastify, Hono, Next.js, SvelteKit).
 - `@superfunctions/db` from the [package map](/docs/packages) for SQLite storage (`@watchfn/core/sqlite`) and bug-report delivery (`@watchfn/core/bug-reports`).
-- [CatchFn](/docs/functions/catchfn) for browser diagnostic evidence, sent as the `data` of a WatchFn event.
-- [ApiFn](/docs/functions/apifn) for per-endpoint telemetry, through an adapter you write. `@apifn/core` 0.3.0 calls `/api/events` and `/api/metrics` with its own payloads, which this router does not serve.
+- [CatchFn](/docs/functions/catchfn) for browser diagnostic evidence, sent as the `data` of a WatchFn event, and [ApiFn](/docs/functions/apifn) for per-endpoint telemetry, through an adapter you write. `@apifn/core` 0.3.0 calls `/api/events` and `/api/metrics` with its own payloads, which this router does not serve.
 
 ## Full documentation
 

@@ -53,9 +53,8 @@ await logger.flush();
 ## What it works with
 
 - Browsers and Node.js runtimes with zero runtime dependencies.
-- [AuthFn](https://authfn.com/docs) for structured API key-decision events and [ApiFn](/docs/functions/apifn) for collection run reporting. The `logfnReporter` in `@apifn/core` 0.3.0 passes request URLs, failed assertions, and error text to your logger without sanitizing them, and printing them to the console exposes any credential they hold. Add `redactSecFn()` to that logger's pipeline before any sink, and keep credentials out of URLs and assertion values, because pattern-based redaction does not catch every secret.
-- HTTP collector endpoints that accept a `{ "events": [...] }` JSON body, via `sinkHttp`.
-- [WatchFn](/docs/functions/watchfn) for development telemetry storage, behind an adapter you write. Its `/ingest` route rejects LogFn batches, so the adapter must accept them and map each event to a WatchFn event.
+- [AuthFn](https://authfn.com/docs) for structured API key-decision events and [ApiFn](/docs/functions/apifn) for collection run reporting. The `logfnReporter` in `@apifn/core` 0.3.0 does not take a LogFn logger as is: pass it a `LogFnClient` adapter you write, which turns `child(context)` into LogFn's `child({ ctx: context })` and `error(event, error, payload)` into `error(event, { ...payload, error })`. The reporter passes request URLs, failed assertions, and error text without sanitizing them, and printing them to the console exposes any credential they hold. Add `redactSecFn()` to that logger's pipeline before any sink, and keep credentials out of URLs and assertion values, because pattern-based redaction does not catch every secret.
+- HTTP collector endpoints that accept a `{ "events": [...] }` JSON body, via `sinkHttp`, plus [WatchFn](/docs/functions/watchfn) for development telemetry storage, behind an adapter you write. Its `/ingest` route rejects LogFn batches, so the adapter must accept them and map each event to a WatchFn event.
 
 ## Full documentation
 
