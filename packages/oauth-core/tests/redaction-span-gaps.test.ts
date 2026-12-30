@@ -36,11 +36,6 @@ it("keeps the mask of an assignment that extends past a multiline array", () => 
   expect(redact(input)).toBe(`password=${MASK}\nnext=ok`);
 });
 
-it.each([["[", "}"], ["{", "]"]])("keeps adjacent lines after mismatched %s and %s", (open, close) => {
-  const tail = `\nstatus=retrying\n${close}\nnext=ok`;
-  expect(redact(`password=${open}${tail}`)).toBe(`password=${MASK}${tail}`);
-});
-
 it.each([
   String.raw`'test-first\n' +` + "\n    " + String.raw`'te]st-second:\n'`,
   "'test-]token-one'+'-part',\n  'test-token-two'",

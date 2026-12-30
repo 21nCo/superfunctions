@@ -272,16 +272,15 @@ export function bracketValueEnd(text: string): (start: number) => number {
   let unclosed = 0;
   return (start) => {
     if (start < through || unclosed >= MAX_UNCLOSED_BRACKET_SCANS || !/[\[{]/.test(text[start])) return start;
-    const end = bracketEnd(text, start, true, true);
+    const end = bracketEnd(text, start, true);
     if (end === undefined) unclosed += 1;
     else through = end;
     return end !== undefined && /[\r\n]/.test(text.slice(start, end)) ? end : start;
   };
 }
 
-function bracketEnd(text: string, start: number, multiline: boolean, requireMatching = false): number | undefined {
+function bracketEnd(text: string, start: number, multiline: boolean): number | undefined {
   let depth = 0;
-  const openings: string[] | undefined = requireMatching ? [] : undefined;
   let quote: string | undefined;
   let level = 0;
   let backslashes = 0;
@@ -311,13 +310,8 @@ function bracketEnd(text: string, start: number, multiline: boolean, requireMatc
         lastClose = index;
       }
     } else if (quote === undefined) {
-      if (char === "{" || char === "[") {
-        depth += 1;
-        openings?.push(char);
-      } else if (char === "}" || char === "]") {
-        if (openings && openings.pop() !== (char === "}" ? "{" : "[")) return undefined;
-        if (--depth === 0) return index + 1;
-      }
+      if (char === "{" || char === "[") depth += 1;
+      else if ((char === "}" || char === "]") && --depth === 0) return index + 1;
     }
   }
   return undefined;
