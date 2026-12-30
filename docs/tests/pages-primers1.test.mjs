@@ -63,7 +63,7 @@ test("all ten data and application function primers render, link from the index,
 
     const liveDocs = `https://${docsProducts[slug].hosts.live}/docs`;
     assert.ok(
-      functionIndex.includes(`[Primer](/docs/functions/${slug}) · [Docs](${liveDocs})`),
+      functionIndex.includes(`[Primer](/docs/functions/${slug})<br>[Docs](${liveDocs})`),
       `functions/index.md must link primer and full docs for ${slug}`,
     );
 
