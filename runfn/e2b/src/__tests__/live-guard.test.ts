@@ -82,12 +82,16 @@ it.each([false, true])("keeps the snapshot ID when deletion is acknowledged but 
     const name = "runfn-suite-00000000-0000-4000-8000-000000000001";
     const snapshot = await live.adapter.createSnapshot!(machine.id, { name });
     const item = snapshots[0];
+    if (explicit) {
+      await live.adapter.deleteSnapshot!(snapshot.id);
+      await expect(live.adapter.deleteSnapshot!(snapshot.id)).resolves.toBeUndefined();
+      snapshots.push(item);
+    }
     state.intercept = ({ method }, next) => {
       const result = next();
       if (method === "deleteSnapshot") snapshots.push(item);
       return result;
     };
-    if (explicit) await live.adapter.deleteSnapshot!(snapshot.id);
     await expect(live.cleanup()).rejects.toThrow(snapshot.id);
   },
 );

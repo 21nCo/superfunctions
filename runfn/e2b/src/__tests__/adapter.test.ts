@@ -151,10 +151,11 @@ describe("create", () => {
     expect(boxes.get(id)?.endAt).toBe(expiresAt - 8_000);
   });
 
-  it("stops an acknowledged renewal that reads back an overrun after the deadline", async () => {
+  it.each([false, true])("stops an acknowledged renewal that reads back an overrun (stop fails: %s)", async stopFails => {
     const { adapter, boxes, count, state } = setup();
     const { id, expiresAt } = await adapter.create(request);
     state.intercept = (call, next) => {
+      if (call.method === "kill" && stopFails) throw lostAnswer();
       const result = next();
       if (call.method === "setTimeout") {
         boxes.get(id)!.endAt = expiresAt + MINUTE;
@@ -162,9 +163,11 @@ describe("create", () => {
       }
       return result;
     };
-    await expect(adapter.renew!(id, expiresAt)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    await expect(adapter.renew!(id, expiresAt)).rejects.toMatchObject({
+      code: stopFails ? "STOP_FAILED" : "RESULT_UNKNOWN", mayHaveRun: true,
+    });
     expect(count("kill")).toBe(1);
-    expect(boxes.has(id)).toBe(false);
+    expect(boxes.has(id)).toBe(stopFails);
   });
 
   it.each(["confirmed", "overdue", "unconfirmed", "already overdue"])(
@@ -306,7 +309,7 @@ describe("create", () => {
     const input = { ...request, maxLifeMs: 5 * MINUTE };
     const deadline = Date.now() + input.maxLifeMs;
     const refusal = { code: "PROVIDER_BUSY", providerCode: "429", retryAfterMs: 30_000 };
-    await expect(adapter.create(input)).rejects.toMatchObject(refusal);
+    await expect(adapter.create(input)).rejects.toMatchObject({ ...refusal, mayHaveRun: false });
     vi.setSystemTime(Date.now() + 30_000);
     state.intercept = (call, next) => {
       if (call.method === "list") throw new E2BResponseError(500);
@@ -315,7 +318,7 @@ describe("create", () => {
     await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
 
     state.intercept = undefined;
-    await expect(adapter.create(input)).rejects.toMatchObject(refusal);
+    await expect(adapter.create(input)).rejects.toMatchObject({ ...refusal, mayHaveRun: true });
     const { metadata } = last("create")[1] as { metadata: Record<string, string> };
     const winner = add("base", metadata, MINUTE);
     await expect(adapter.create(input)).resolves.toMatchObject({ id: winner.id, expiresAt: deadline });
