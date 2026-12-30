@@ -164,8 +164,10 @@ for (const entry of liveSqlCases) {
           expect(seen).toBeUndefined();
         } finally {
           release();
-          await holder;
+          // The write ends before the connections close, also when the check above failed.
+          await Promise.allSettled([holder, waiting]);
         }
+        await holder;
         const consumed = await waiting;
         expect(seen).toBe(1);
         expect(await countChildren(live.adapter, 'app-child')).toBe(1);
