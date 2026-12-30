@@ -1,9 +1,11 @@
-import type { DeleteQueryBuilder, DeleteQueryNode, Kysely, KyselyPlugin, OperationNode } from 'kysely';
+import type { DeleteQueryBuilder, DeleteQueryNode, Kysely, KyselyPlugin, OperationNode, RawNode as RawQueryNode } from 'kysely';
 import type { DeleteReturningScope } from '../../adapter/delete-returning-scope.js';
 import { exactTextSql } from '../exact-text-sql.js';
+import { escapedLikeSql } from '../icontains-sql.js';
 import { isOrdinaryPostgresIdentifier, isPostgresSystemColumn } from '../postgres-identifiers.js';
 
 const exactTextFragments = exactTextSql((strings) => strings, 'postgres', undefined, '');
+const likeFragments = escapedLikeSql((strings) => strings, undefined, '');
 const comparisons = new Set(['=', '!=', '>', '>=', '<', '<=', 'is', 'is not', 'in', 'not in', 'like']);
 const deleteKeys = new Set(['kind', 'from', 'where', 'returning']);
 
@@ -125,6 +127,9 @@ function validateDelete(
   }
 
   const isBound = (node: OperationNode) => ValueNode.is(node) && !node.immediate;
+  const hasFragments = (node: RawQueryNode, fragments: readonly string[]) => node.sqlFragments.length === fragments.length
+    && node.parameters.length === fragments.length - 1
+    && fragments.every((fragment, index) => fragment === node.sqlFragments[index]);
   const required = new Set<string>();
   function visit(node: OperationNode, conjunctive: boolean, grouped = false): boolean {
     if (ParensNode.is(node)) return visit(node.node, conjunctive, true);
@@ -132,9 +137,12 @@ function validateDelete(
     // Kysely emits AND and OR without inserting parentheses around their operands.
     if (OrNode.is(node)) return grouped && visit(node.left, false, true) && visit(node.right, false, true);
     if (RawNode.is(node)) {
+      // The adapter's text search: one plain column and its bound pattern.
+      if (hasFragments(node, likeFragments)) {
+        return column(node.parameters[0]) !== undefined && isBound(node.parameters[1]);
+      }
       // Match the adapter's exact-text fragment, including both references and its bound hex string.
-      if (node.sqlFragments.length !== exactTextFragments.length || node.parameters.length !== 3
-        || !exactTextFragments.every((fragment, index) => fragment === node.sqlFragments[index])) return false;
+      if (!hasFragments(node, exactTextFragments)) return false;
       const [typeRef, textRef, value] = node.parameters;
       const name = column(typeRef);
       if (name === undefined || column(textRef) !== name || !ValueNode.is(value) || value.immediate

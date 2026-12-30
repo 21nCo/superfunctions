@@ -9,6 +9,7 @@
       "cache": false,
       "dependsOn": [
         "^build",
+        "authfn#build",
         "@superfunctions/admin#build",
         "@superfunctions/config#build",
         "@superfunctions/db#build",

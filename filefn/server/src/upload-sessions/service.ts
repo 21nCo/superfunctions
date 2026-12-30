@@ -1018,11 +1018,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return storageRef(target ?? resolveStorageTarget({}), key);
   }
 
-  // 'claimed' while an unfinished import may still publish the object, or be
-  // deleted and leave nothing that names it: the object and the session row
-  // that records it both stay. It wins over a reference, which may be to a copy
-  // under the same key on another target. 'referenced' when a version or
-  // artifact uses the object: its file owns it.
+  // 'claimed' while the file of an import an earlier version left unfinished
+  // exists: the import is never finished, but the object can still be copied, so
+  // it and the session row that records it both stay. It wins over a reference,
+  // which may be to a copy under the same key on another target. 'referenced'
+  // when a version or artifact uses the object: its file owns it.
   function objectUse(check: ReferenceCheck, key: string): 'referenced' | 'claimed' | 'unused' {
     const ref = attemptRef(key, check.target);
     if (check.use.claimed.has(ref)) return 'claimed';
