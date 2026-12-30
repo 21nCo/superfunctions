@@ -34,26 +34,3 @@ Commands use the sandbox's default working directory unless the caller sets `cwd
 The upload target's parent folder must be readable.
 
 Exec streams output for up to 600,000 ms and requires a terminal exit event. When cancellation leaves the exit unconfirmed, RunFn verifies the sandbox's deletion.
-
-
-## Manual live checks (RUN-16)
-
-Use a dedicated key file and an otherwise idle free-plan slot. The ordinary live suite uses the account’s default size when `RUNFN_INSTABOX_DEFAULT_SIZE=1`. Use `agent-browser`, the documented standard Linux template. The manual script also omits explicit sizing. [InstaBox templates](https://instabox.sh/docs/machines/templates)
-
-Run the live suite first. Start the manual script only after it passes.
-
-```sh
-npm run build --workspace @runfn/core
-npm exec --no -- tsc -p runfn/instabox/tsconfig.live.json
-RUNFN_INSTABOX_LIVE=1 RUNFN_INSTABOX_DEFAULT_SIZE=1 RUNFN_INSTABOX_TEMPLATE=agent-browser \
-  RUNFN_INSTABOX_KEY_FILE='<key file>' npm test --workspace @runfn/instabox -- src/__tests__/live.test.ts
-RUNFN_INSTABOX_KEY_FILE='<key file>' node runfn/instabox/build/live/scripts/live.js \
-  --vault-name '<vault entry name>' --vault-value '<vault entry value>' \
-  --secret-name '<Secret name>' --secret-value '<Secret value>'
-```
-
-Repeat `--only POINT` to select any of `killed-caller`, `credentials`, and `stopped-command`. The credentials point uses two distinct synthetic names starting with `RUNFN_` and harmless values starting with `test-`. Prepare an existing legacy Vault entry delivered as an environment variable, and an Org Secret saved with direct environment delivery. The comparison machine selects only that direct Secret and enables the legacy Vault. The credential check reads the named login environment variable, any home-relative file with that name, and the Org Secrets env delivery file. It reports presence and a verdict without printing contents or placeholder values. A comparison that lacks the expected value leaves that entry unproven. [Legacy Vault SDK documentation](https://www.npmjs.com/package/@insforge/instabox-sdk) · [Org Secrets](https://instabox.sh/docs/security/secrets#vault-and-opting-out) · [Direct Secrets](https://instabox.sh/docs/security/direct-secrets#how-it-works)
-
-RunFn creates with `vault: false` and omits Secret selection fields, so a newly created machine is excluded from both stores under the documented defaults. Explicit selection is independent of the legacy Vault flag. [Org Secrets HTTP API](https://instabox.sh/docs/security/secrets#select-secrets-over-the-http-api) · [API key security](https://instabox.sh/docs/security/api-keys)
-
-The script makes at most four allocations, keeps one machine at a time, and begins cleanup at its ten-minute run limit or on SIGINT or SIGTERM. Each allocation has a 60-second provider delete timer and the script sends no renewals. The killed caller also has a three-minute RunFn hard deadline. The stopped-command point sends a signal to the marked guest process via a second RunFn exec call and confirms its exit and absence. Provider deletion can wait behind an in-flight lifecycle operation. [Storage and retention](https://instabox.sh/docs/machines/storage)

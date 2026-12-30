@@ -1,11 +1,13 @@
 import { fork } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
-import { runfn, type Machine } from "@runfn/core";
+import { runfn } from "@runfn/core";
+import { record } from "../src/http.js";
 import { LiveFailure, MINUTE, READBACK_MS, openSession, validId, type Connection, type Entry, type Point,
   type PointSession } from "./run.js";
 
 const CALLER_LIFE = 3 * MINUTE;
+const BEFORE_LEASE_END = 3_000;
 const RUN_GUEST = 'printf "%s\\n" "$$"; exec -a "$1" sleep 120';
 const INSPECT_GUEST = `
   args=$(ps -p "$1" -o args=) || exit 3
@@ -42,12 +44,15 @@ async function poll(check: (signal: AbortSignal) => Promise<boolean>, signal: Ab
   }
 }
 
-async function processPresent(machine: Machine, pid: string, mark: string, signal: AbortSignal, action = "inspect") {
+type ProcessExec = (argv: string[], options: { timeoutMs: number; signal: AbortSignal }) =>
+  Promise<{ exitCode: number | null; reason?: string }>;
+
+async function processPresent(exec: ProcessExec, pid: string, mark: string, signal: AbortSignal, action = "inspect") {
   signal.throwIfAborted();
-  const result = await machine.exec(["bash", "-c", INSPECT_GUEST, "runfn", pid, mark, action], {
+  const result = await exec(["bash", "-c", INSPECT_GUEST, "runfn", pid, mark, action], {
     timeoutMs: 5_000, signal,
   });
-  if (result.reason !== "exited" || (result.exitCode !== 0 && result.exitCode !== 3)) {
+  if ((result.reason !== undefined && result.reason !== "exited") || (result.exitCode !== 0 && result.exitCode !== 3)) {
     throw new LiveFailure("The process query failed.");
   }
   return result.exitCode === 0;
@@ -78,8 +83,17 @@ export async function callerChild(connection: Connection, run: string, {
   });
 }
 
-export async function confirmLeaseGone(ctx: Pick<PointSession, "detail" | "list" | "signal">, allocation: Allocation) {
+export async function confirmLeaseGone(ctx: Pick<PointSession, "detail" | "list" | "run" | "signal">, allocation: Allocation) {
   const { id, leaseEnd, hardEnd } = allocation;
+  await delay(Math.max(0, leaseEnd - BEFORE_LEASE_END - Date.now()), undefined, { signal: ctx.signal });
+  const before = await ctx.detail(id, ctx.signal);
+  if (before?.state === "running" && Date.now() >= hardEnd) {
+    throw new LiveFailure("The machine was still running after its hard end.");
+  }
+  if (before?.state !== "running" || record(before.metadata).runfnLive !== ctx.run ||
+      Date.parse(String(before.deleteAt)) !== leaseEnd || Date.now() >= leaseEnd) {
+    throw new LiveFailure("The machine and its deadline were not confirmed shortly before lease expiry.");
+  }
   await delay(Math.max(0, leaseEnd - Date.now()), undefined, { signal: ctx.signal });
   await poll(async signal => {
     const detail = await ctx.detail(id, signal);
@@ -125,13 +139,14 @@ export function killedCaller(entry: string, keyFile: string, launch = fork): Poi
         exit.then(() => { throw new LiveFailure("The caller exited before the process check."); }),
       ]);
       if (!allocation || !pid) throw new LiveFailure("The caller did not report a running command.");
-      const machine = await ctx.attach(allocation.id);
+      const id = allocation.id;
+      const exec: ProcessExec = (command, options) => ctx.guard.adapter.exec!(id, { command, ...options });
       const mark = "runfn-" + ctx.run;
-      await poll(signal => processPresent(machine, pid!, mark, signal), ctx.signal, "The command was not running before SIGKILL.");
+      await poll(signal => processPresent(exec, pid!, mark, signal), ctx.signal, "The command was not running before SIGKILL.");
       kill();
       if (!killed || await exit !== "SIGKILL") throw new LiveFailure("The caller did not exit by SIGKILL.");
       ctx.signal.throwIfAborted();
-      if (!await processPresent(machine, pid, mark, ctx.signal)) {
+      if (!await processPresent(exec, pid, mark, ctx.signal)) {
         throw new LiveFailure("The command did not survive the caller exit.");
       }
       await confirmLeaseGone(ctx, allocation);
@@ -154,11 +169,11 @@ export const stoppedCommand: Point = ({ use, log }) => use(async ctx => {
     onStdout(chunk) { if (!first.includes("\n")) first += chunk; },
   });
   void command.catch(() => {});
-  await poll(async signal => first.includes("\n") && processPresent(machine, pidFrom(first), mark, signal),
+  await poll(async signal => first.includes("\n") && processPresent(machine.exec, pidFrom(first), mark, signal),
     ctx.signal, "The marked command was not found.");
   const pid = pidFrom(first);
-  if (!await processPresent(machine, pid, mark, ctx.signal, "stop")) throw new LiveFailure("The marked command was not stopped.");
-  await poll(async signal => !await processPresent(machine, pid, mark, signal),
+  if (!await processPresent(machine.exec, pid, mark, ctx.signal, "stop")) throw new LiveFailure("The marked command was not stopped.");
+  await poll(async signal => !await processPresent(machine.exec, pid, mark, signal),
     ctx.signal, "The marked command remained in the process list.");
   if ((await command).reason !== "exited") throw new LiveFailure("The command did not report a confirmed exit.");
   log("Stopped command: present before the stop and gone afterwards.");
@@ -172,7 +187,8 @@ export function validateEntry(entry: Entry) {
 }
 
 // Vault files are home-relative. Direct Org Secrets use an env file and
-// symlinks under HOME for file delivery. See the documented paths in the README.
+// symlinks under HOME for file delivery. Org Secrets documents that a shell profile
+// loads the env file. Read only the named assignment, without evaluating the file.
 const PROBE = `
   name=$1 wanted=$2 seen=0 matched=0
   if [[ -v "$name" ]]; then
@@ -184,9 +200,29 @@ const PROBE = `
     seen=1
     [[ "$(head -c 128 -- "$path")" != "$wanted" ]] || matched=1
   fi
-  if [[ "$3" == secret && -r /run/instabox/secrets/env ]] &&
-      grep -Eq "^(export[[:space:]]+)?$name=" /run/instabox/secrets/env; then
-    seen=1
+  if [[ "$3" == secret ]]; then
+    path=/run/instabox/secrets/env
+    folder=\${path%/*}
+    for dir in "\${folder%/*}" "$folder"; do
+      if [[ -e "$dir" || -L "$dir" ]]; then
+        [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || exit 4
+      fi
+    done
+    if [[ -e "$path" || -L "$path" ]]; then
+      [[ -f "$path" && -r "$path" ]] || exit 4
+      lines=$(grep -E "^[[:blank:]]*(export[[:blank:]]+)?$name=" -- "$path" 2>/dev/null)
+      case $? in
+        0)
+          seen=1
+          while IFS= read -r line; do
+            value=\${line#*=}
+            if [[ "$value" == "$wanted" || "$value" == "'$wanted'" || "$value" == "\\"$wanted\\"" ]]; then matched=1; fi
+          done <<< "$lines"
+          ;;
+        1) ;;
+        *) exit 4 ;;
+      esac
+    fi
   fi
   printf '%s%s\\n' "$seen" "$matched"
 `;

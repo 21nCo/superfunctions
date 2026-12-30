@@ -58,10 +58,15 @@ async function main(args: string[]) {
   if (fixturePoint) actions.set("credentials", fixturePoint);
 
   const controller = new AbortController();
-  const sigint = () => controller.abort(new LiveFailure("Interrupted by SIGINT."));
-  const sigterm = () => controller.abort(new LiveFailure("Interrupted by SIGTERM."));
-  process.once("SIGINT", sigint);
-  process.once("SIGTERM", sigterm);
+  function interrupt(signal: "SIGINT" | "SIGTERM") {
+    if (controller.signal.aborted) return;
+    console.log("Cleaning up run machines.");
+    controller.abort(new LiveFailure("Interrupted by " + signal + "."));
+  }
+  const sigint = () => interrupt("SIGINT");
+  const sigterm = () => interrupt("SIGTERM");
+  process.on("SIGINT", sigint);
+  process.on("SIGTERM", sigterm);
   try {
     await runPoints(active.map(name => actions.get(name)!), {
       signal: controller.signal,

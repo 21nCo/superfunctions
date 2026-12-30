@@ -9,6 +9,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
   const label = { runfnLive: run };
   const attempts = new Set<string>();
   const knownIds = new Set<string>();
+  let knownBeforeCreate = new Set<string>();
   let activeKey: string | undefined;
   let activeId: string | undefined;
   let uncertain: string | undefined;
@@ -37,9 +38,10 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     uncertain = undefined;
   }
 
-  async function stop(id: string) {
+  async function stop(id: string, foreign?: Set<string>) {
     const current = await details(id);
     if (current && record(current.metadata).runfnLive !== run) {
+      foreign?.add(id);
       if (knownIds.has(id)) throw new RunFnError("STOP_FAILED");
       return;
     }
@@ -91,6 +93,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
           throw new RunFnError("UNSUPPORTED");
         }
         activeKey = key;
+        knownBeforeCreate = new Set(knownIds);
         attempts.add(key);
       }
       try {
@@ -120,26 +123,57 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       closing = true;
       if (!immediate) await queue;
       const failures: RunFnError[] = [];
+      const observed = new Set<string>();
+      const foreign = new Set<string>();
       const ids = new Set(knownIds);
-      const observeUntil = Date.now() + (watchForLateStart ? READBACK_MS : 0);
-      do {
+      const watch = watchForLateStart || uncertain !== undefined;
+      const observeUntil = Date.now() + (watch ? READBACK_MS : 0);
+      const appeared = (id: string) => !knownBeforeCreate.has(id) && !foreign.has(id);
+
+      async function readOwned() {
         try {
-          for (const { id } of await owned()) ids.add(id);
+          const listed = await owned();
+          for (const { id } of listed) {
+            observed.add(id);
+            ids.add(id);
+          }
+          return listed;
         } catch {
           failures.push(new RunFnError("STOP_FAILED"));
+          return [];
+        } finally {
+          for (const id of knownIds) ids.add(id);
         }
-        for (const id of knownIds) ids.add(id);
-        if (ids.size || Date.now() >= observeUntil) break;
+      }
+
+      do {
+        await readOwned();
+        if ([...ids].some(appeared) || Date.now() >= observeUntil) break;
         await new Promise(resolve => setTimeout(resolve, 250));
       } while (Date.now() < observeUntil);
-      await Promise.allSettled([...ids].map(stop));
-      const gone = await verifyGone(ids);
-      try {
-        if ((await owned()).length || !gone) failures.push(new RunFnError("STOP_FAILED"));
-      } catch {
-        failures.push(new RunFnError("STOP_FAILED"));
+
+      async function stopAndVerify(targets: Set<string>) {
+        await Promise.allSettled([...targets].map(id => stop(id, foreign)));
+        return verifyGone(targets);
       }
-      if (uncertain !== undefined || (watchForLateStart && !ids.size)) failures.push(new RunFnError("RESULT_UNKNOWN"));
+
+      const first = new Set(ids);
+      let gone = await stopAndVerify(first);
+      let remaining = await readOwned();
+      const late = new Set([...ids].filter(id => !first.has(id)));
+      if (late.size) {
+        gone = await stopAndVerify(late) && gone;
+        remaining = await readOwned();
+      }
+      if (remaining.length || !gone) failures.push(new RunFnError("STOP_FAILED"));
+      if (gone && uncertain !== undefined && [...observed].some(appeared)) {
+        activeKey = undefined;
+        activeId = undefined;
+        uncertain = undefined;
+      }
+      if (uncertain !== undefined || (watch && ![...ids].some(appeared))) {
+        failures.push(new RunFnError("RESULT_UNKNOWN"));
+      }
       if (failures.length) throw new AggregateError(failures, "Instabox live test cleanup could not be confirmed.");
     },
   };

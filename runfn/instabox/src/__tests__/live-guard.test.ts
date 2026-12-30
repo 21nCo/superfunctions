@@ -27,6 +27,18 @@ it("stops a known run machine omitted from the list", async () => {
   expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
 });
 
+it("stops an owned machine first seen in the final list and checks it by ID", async () => {
+  const { adapter, calls, connection } = setup();
+  await adapter.create({ ...request, metadata: { runfnLive: run } });
+  let listings = 0;
+  const list: typeof adapter.list = filter => ++listings === 1 ? Promise.resolve([]) : adapter.list(filter);
+  const live = guardLiveInstabox({ ...adapter, list }, run, connection);
+  await live.cleanup();
+  const deleted = calls.findIndex(({ method }) => method === "DELETE");
+  expect(deleted).not.toBe(-1);
+  expect(calls.slice(deleted + 1).some(({ method, url }) => method === "GET" && url.pathname.endsWith(machineId))).toBe(true);
+});
+
 it("keeps an unacknowledged create open after a repeated stop of an older machine", async () => {
   let alreadyDeleted = false;
   const { adapter, connection } = setup(({ method, url }, next) =>
@@ -46,7 +58,14 @@ it("keeps an unacknowledged create open after a repeated stop of an older machin
   await expect(live.adapter.create({ ...request, idempotencyKey: "test-second" }))
     .rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
   await live.adapter.stop(first.id);
-  await expect(live.cleanup()).rejects.toMatchObject({ errors: [{ code: "RESULT_UNKNOWN" }] });
+  vi.useFakeTimers();
+  try {
+    const outcome = live.cleanup().catch(error => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await outcome).toMatchObject({ errors: [{ code: "RESULT_UNKNOWN" }] });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(["still present", "read failure"])("checks a previously stopped machine omitted from the list by ID (%s)", async outcome => {

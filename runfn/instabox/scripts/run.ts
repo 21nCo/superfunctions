@@ -1,3 +1,4 @@
+// The E2B runner and poll helper import the E2B adapter/SDK, which this script does not load.
 import { randomUUID } from "node:crypto";
 import { RunFnError, runfn, type AdapterCreateOptions, type Machine } from "@runfn/core";
 import { instabox, type InstaboxOptions } from "../src/index.js";
@@ -166,7 +167,7 @@ export async function runPoints(points: readonly Point[], { open, signal: caller
     function clean() {
       cleaning ??= guard.cleanup({
         immediate: signal.aborted,
-        watchForLateStart: signal.aborted && started && !acknowledged,
+        watchForLateStart: started && !acknowledged && !guard.refusal(),
       });
       return cleaning;
     }

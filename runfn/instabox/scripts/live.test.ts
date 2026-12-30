@@ -1,8 +1,11 @@
-import { EventEmitter } from "node:events";
-import type { fork } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { spawn, spawnSync, type fork } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { apiKey, errorBody, exit, failure, frame, lifeLabels, machineId, sse } from "../src/__tests__/fixture.js";
-import { confirmLeaseGone, credentials, killedCaller, stoppedCommand } from "./points.js";
+import { apiKey, errorBody, exit, failure, frame, machineId, sse } from "../src/__tests__/fixture.js";
+import { callerChild, confirmLeaseGone, credentials, killedCaller, stoppedCommand } from "./points.js";
 import { MAX_STARTS, MINUTE, openSession, runPoints, type Point, type PointSession } from "./run.js";
 
 vi.mock("node:timers/promises", () => ({
@@ -23,7 +26,10 @@ vi.mock("node:timers/promises", () => ({
 const vault = { name: "RUNFN_TEST_VAULT", value: "test-vault" };
 const secret = { name: "RUNFN_TEST_SECRET", value: "test-secret" };
 
-function fixture({ problem }: { problem?: "refuse" | "open create" | "missing secret" | "leak" | "ignore stop" | "dies with caller" } = {}) {
+type Guest = (argv: string[]) => Response;
+const bashTests = it.skipIf(process.platform !== "linux");
+
+function fixture({ problem, guest }: { problem?: "refuse" | "open create" | "ignore stop"; guest?: Guest } = {}) {
   let box: { metadata: Record<string, string>; vault: boolean; createdAt: number; deleteAt: number } | undefined;
   let marked = false;
   let complete: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -49,7 +55,11 @@ function fixture({ problem }: { problem?: "refuse" | "open create" | "missing se
       starts.push(body);
       if (problem === "refuse") return failure(429, "no_capacity");
       place(body.metadata, body.vault, body.deleteAfterSeconds * 1_000);
-      if (problem === "open create") return new Promise<Response>(() => {});
+      if (problem === "open create") return new Promise<Response>((_, reject) => {
+        const signal = init!.signal!;
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
       return Response.json({ id: "op_test_create", machineId, type: "create", state: "succeeded" }, { status: 202 });
     }
     const detail = box && {
@@ -70,10 +80,16 @@ function fixture({ problem }: { problem?: "refuse" | "open create" | "missing se
         marked = false;
         return Response.json({ id: "op_test_delete", machineId, type: "delete", state: "succeeded" }, { status: 202 });
       }
+      if (method === "PATCH") {
+        const { deleteAfterSeconds } = JSON.parse(String(init?.body));
+        box!.deleteAt = Date.now() + deleteAfterSeconds * 1_000;
+        detail.deleteAt = new Date(box!.deleteAt).toISOString();
+      }
       return Response.json(detail);
     }
     if (method === "POST" && path.endsWith("/exec") && detail) {
       const { argv } = JSON.parse(String(init?.body));
+      if (guest) return guest(argv);
       if (argv[2].includes("exec -a")) {
         marked = true;
         return sse(new ReadableStream({ start(controller) {
@@ -91,17 +107,21 @@ function fixture({ problem }: { problem?: "refuse" | "open create" | "missing se
         }
         return sse(exit());
       }
-      const present = detail.vault ? argv.at(-1) === "vault" || problem !== "missing secret" : problem === "leak";
-      return sse(frame("stdout", { data: present ? "11\n" : "00\n" }) + exit());
     }
     return Response.json({ error: errorBody("not_found") }, { status: 404 });
   };
+  const connection = { apiKey, apiOrigin: "https://instabox.example.test", fetch };
   return {
-    options: { open: (run: string, comparison?: typeof secret) =>
-      openSession({ apiKey, apiOrigin: "https://instabox.example.test", fetch }, run, comparison),
+    connection,
+    options: { open: (run: string, comparison?: typeof secret) => openSession(connection, run, comparison),
       signal: new AbortController().signal, log },
     starts, deleted, calls, place, expiry, log,
-    mark: (value: boolean) => { marked = value; },
+    finishCaller(survives: boolean) {
+      marked = survives;
+      complete?.enqueue(Buffer.from(exit(137)));
+      complete?.close();
+      complete = undefined;
+    },
   };
 }
 
@@ -149,19 +169,93 @@ it.each(["time limit", "interrupt"])("starts cleanup while a create is open at %
   }
 });
 
-it.each(["verified", "missing secret", "leak"] as const)("compares Vault and Secret delivery when %s", async outcome => {
-  const provider = fixture({ problem: outcome === "verified" ? undefined : outcome });
-  const result = runPoints([credentials(vault, secret)], provider.options);
-  if (outcome === "verified") {
-    await result;
-    expect(provider.starts).toMatchObject([{ vault: false }, { vault: true, envSecrets: [secret.name] }]);
-  } else {
-    await expect(result).rejects.toThrow(outcome === "leak" ? "received a synthetic entry" : "not proven");
-    expect(provider.log).not.toHaveBeenCalledWith("Secret: passed");
+// The macOS system Bash 3.2 lacks the guest's Bash features. Linux runs the real commands.
+bashTests.each(["verified", "missing secret", "leak", "unreadable file", "unreadable folder", "grep failure"] as const)(
+  "compares Vault and Secret delivery in Bash when %s", async outcome => {
+    const inconclusive = ["unreadable file", "unreadable folder", "grep failure"].includes(outcome);
+    const dir = mkdtempSync(join(tmpdir(), "runfn-probe-"));
+    try {
+      const folder = join(dir, "secrets");
+      const path = join(folder, "env");
+      const provider = fixture({ guest(argv) {
+        const [program, , script, ...args] = argv;
+        const comparison = provider.starts.at(-1)?.vault === true;
+        const env = { HOME: dir, PATH: dir + ":/usr/bin:/bin",
+          ...(comparison && { [vault.name]: vault.value, ...(inconclusive && { [secret.name]: secret.value }) }) };
+        const result = spawnSync(program, ["-c", script.replaceAll("/run/instabox/secrets/env", path), ...args],
+          { env, encoding: "utf8", timeout: 5_000 });
+        if (result.error) throw result.error;
+        expect(result.stderr).toBe("");
+        return sse(frame("stdout", { data: result.stdout }) + exit(result.status ?? 1));
+      } });
+      mkdirSync(folder);
+      if (outcome === "leak") writeFileSync(path, secret.name + "=" + secret.value + "\n");
+      if (outcome === "unreadable file") writeFileSync(path, "", { mode: 0 });
+      if (outcome === "unreadable folder") chmodSync(folder, 0);
+      if (outcome === "grep failure") {
+        writeFileSync(path, "");
+        writeFileSync(join(dir, "grep"), "#!/bin/sh\nexit 2\n", { mode: 0o700 });
+      }
+      const point: Point = runner => credentials(vault, secret)({
+        ...runner,
+        use: (perform, comparison) => {
+          if (comparison && !inconclusive && outcome !== "missing secret") writeFileSync(path, "export " + secret.name + "='" + secret.value + "'\n");
+          return runner.use(perform, comparison);
+        },
+      });
+      const result = runPoints([point], provider.options);
+      if (outcome === "verified") {
+        await result;
+        expect(provider.starts).toMatchObject([{ vault: false }, { vault: true, envSecrets: [secret.name] }]);
+        expect(provider.log).toHaveBeenCalledWith("Secret: passed");
+      } else {
+        const message = outcome === "leak" ? "received a synthetic entry" : outcome === "missing secret" ? "not proven" : "probe failed";
+        await expect(result).rejects.toThrow(message);
+        expect(provider.log).not.toHaveBeenCalledWith("Secret: passed");
+      }
+      expect(provider.deleted).toHaveLength(inconclusive ? 1 : 2);
+      expect(JSON.stringify(provider.log.mock.calls)).not.toContain(secret.value);
+    } finally {
+      chmodSync(join(dir, "secrets"), 0o700);
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+bashTests("stops the actual marked Bash process after checking it through RunFn", async () => {
+  let child: ReturnType<typeof spawn> | undefined;
+  let closed: Promise<unknown> | undefined;
+  const provider = fixture({ guest([program, ...args]) {
+    if (args[1].includes("exec -a")) {
+      const process = child = spawn(program, args, { stdio: ["ignore", "pipe", "ignore"] });
+      closed = once(process, "close");
+      let cancelled = false;
+      return sse(new ReadableStream({
+        start(controller) {
+          process.stdout.on("data", chunk => {
+            if (!cancelled) controller.enqueue(Buffer.from(frame("stdout", { data: chunk.toString() })));
+          });
+          process.once("close", (code, signal) => {
+            if (cancelled) return;
+            controller.enqueue(Buffer.from(exit(signal === "SIGTERM" ? 143 : code ?? 1)));
+            controller.close();
+          });
+        },
+        cancel() { cancelled = true; },
+      }));
+    }
+    const process = spawnSync(program, args, { timeout: 5_000 });
+    return sse(exit(process.status ?? 1));
+  } });
+  const timeout = AbortSignal.timeout(4_000);
+  try {
+    await runPoints([stoppedCommand], { ...provider.options, signal: timeout });
+    expect(child?.signalCode).toBe("SIGTERM");
+    expect(provider.calls.some(call => call.startsWith("PATCH "))).toBe(false);
+  } finally {
+    child?.kill("SIGTERM");
+    await closed;
   }
-  expect(provider.deleted).toHaveLength(2);
-  expect(JSON.stringify(provider.log.mock.calls)).not.toContain(secret.value);
-});
+}, 8_000);
 
 it.each([false, true])("checks process absence after stopping via RunFn (ignored: %s)", async ignored => {
   vi.useFakeTimers();
@@ -181,25 +275,31 @@ it.each([false, true])("requires the process to survive the killed caller (survi
   vi.useFakeTimers();
   try {
     const provider = fixture();
+    let childRun: Promise<void> | undefined;
     const launch = (_file: unknown, args: string[]) => {
       const run = args[1];
       const events = new EventEmitter();
+      let exited = false;
+      const fetch: typeof globalThis.fetch = (...input) => exited
+        ? Promise.reject(new DOMException("Test caller exited.", "AbortError")) : provider.connection.fetch(...input);
       Object.assign(events, { kill: () => {
-        provider.mark(survives);
+        exited = true;
+        provider.finishCaller(survives);
         queueMicrotask(() => events.emit("exit", null, "SIGKILL"));
         return true;
       } });
-      provider.place({ runfnLive: run, ...lifeLabels(180_000, MINUTE) }, false, MINUTE);
-      provider.mark(true);
       queueMicrotask(() => {
-        events.emit("message", { allocation: { id: machineId, leaseEnd: provider.expiry(), hardEnd: Date.now() + 180_000 } });
-        events.emit("message", { pid: "42" });
+        childRun = callerChild({ ...provider.connection, fetch }, run, {
+          send: message => events.emit("message", message),
+        }).catch(error => { events.emit("error", error); });
       });
       return events;
     };
     const result = runPoints([killedCaller("test-entry", "test-file", launch as unknown as typeof fork)], provider.options)
       .catch(error => error);
     await vi.advanceTimersByTimeAsync(MINUTE + 10_000);
+    expect(provider.calls.filter(call => call.startsWith("PATCH "))).toEqual([]);
+    await childRun;
     if (survives) {
       expect(await result).toBeUndefined();
       expect(provider.log).toHaveBeenCalledWith(expect.stringContaining("command survived SIGKILL"));
@@ -216,9 +316,49 @@ it.each([false, true])("requires the process to survive the killed caller (survi
 it("fails immediately if a direct read still reports running at the hard end", async () => {
   const now = Date.now();
   const ctx = {
+    run: "test-run",
     signal: new AbortController().signal,
     detail: async () => ({ state: "running" }),
     list: async () => [],
-  } satisfies Pick<PointSession, "signal" | "detail" | "list">;
+  } satisfies Pick<PointSession, "run" | "signal" | "detail" | "list">;
   await expect(confirmLeaseGone(ctx, { id: machineId, leaseEnd: now, hardEnd: now })).rejects.toThrow("after its hard end");
+});
+
+it("stops a late machine when its caller exited before reporting it", async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = fixture();
+    const launch = (_file: unknown, args: string[]) => {
+      const events = new EventEmitter();
+      queueMicrotask(() => events.emit("exit", 1, null));
+      setTimeout(() => provider.place({ runfnLive: args[1] }, false, MINUTE), 1_000);
+      return Object.assign(events, { kill: () => false });
+    };
+    const result = runPoints([killedCaller("test-entry", "test-file", launch as unknown as typeof fork)], provider.options)
+      .catch(error => error);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(await result).toMatchObject({ message: "The caller exited before the process check." });
+    expect(provider.deleted).toEqual([machineId]);
+    expect(provider.expiry()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("fails when the machine disappears before the lease ends", async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.now();
+    const ctx = {
+      run: "test-run",
+      signal: new AbortController().signal,
+      detail: async () => null,
+      list: async () => [],
+    };
+    const run = confirmLeaseGone(ctx, { id: machineId, leaseEnd: now + MINUTE, hardEnd: now + 180_000 }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(await run).toMatchObject({ message: expect.stringContaining("shortly before") });
+  } finally {
+    vi.useRealTimers();
+  }
 });
