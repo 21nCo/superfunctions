@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { contains } from './severity.js';
@@ -11,6 +12,41 @@ export function resolveProjectPath(cwd: string, path: string, label: string): st
   const file = resolve(cwd, path);
   if (file === resolve(cwd) || !contains(cwd, file)) throw new Error(`The ${label} must be a file within the project directory.`);
   return file;
+}
+
+export async function missingFile(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return false;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
+    throw error;
+  }
+}
+
+function uniqueUnicodePaths(files: Iterable<string>) {
+  const paths = new Map<string, string | undefined>();
+  for (const file of new Set(files)) {
+    const normalized = file.normalize('NFC');
+    paths.set(normalized, paths.has(normalized) ? undefined : file);
+  }
+  return paths;
+}
+
+/** Git can precompose names even after the directory entry that supplied the baseline spelling is gone. */
+export async function includeDeletedAliases(cwd: string, files: Set<string>, baselineFiles: Iterable<string>) {
+  if (process.platform !== 'darwin' || files.size === 0) return;
+  const { stdout } = await exec('git', ['config', '--type=bool', '--default', 'false', '--get', 'core.precomposeUnicode'], { cwd });
+  if (stdout.trim() !== 'true') return;
+  const changed = uniqueUnicodePaths(files);
+  for (const [normalized, file] of uniqueUnicodePaths(baselineFiles)) {
+    if (file === undefined || files.has(file)) continue;
+    const alias = changed.get(normalized);
+    const absolute = resolve(cwd, file);
+    if (alias !== undefined && contains(cwd, absolute) &&
+        await missingFile(join(cwd, alias)) && await missingFile(absolute)) files.add(file);
+  }
 }
 
 /** Changed paths relative to cwd, and commit bodies in ref..HEAD. */

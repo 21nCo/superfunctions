@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { RegistryOptions } from '@superfunctions/project';
-import { changedSince, resolveProjectPath } from './changed.js';
+import { readProjectSourceFile } from '@superfunctions/project/files';
+import { changedSince, includeDeletedAliases, missingFile, resolveProjectPath } from './changed.js';
 import { coverIncreases, isIssueKey, parseAdoptionExceptions, readExceptionText } from './exceptions.js';
 import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
@@ -86,13 +87,16 @@ function parseBaseline(text: string): BaselineEntry[] {
   return entries;
 }
 
-async function readBaseline(file: string, atBase?: () => Promise<string | undefined>) {
+async function readBaseline(cwd: string, file: string, atBase?: () => Promise<string | undefined>) {
   try {
-    const source = atBase ? await atBase() : await readFile(file, 'utf8');
+    const source = atBase ? await atBase() : await readProjectSourceFile(file, await realpath(cwd));
+    if (source === undefined && !atBase && !await missingFile(file)) {
+      throw new Error('The lint baseline must resolve to a regular file within the project directory.');
+    }
     const entries = source === undefined ? [] : parseBaseline(source);
     return new Map(entries.map(entry => [key(entry), entry]));
   } catch (cause) {
-    if (!atBase && (cause as NodeJS.ErrnoException).code === 'ENOENT') return new Map<string, BaselineEntry>();
+    if (cause instanceof SyntaxError) throw new Error(`Could not read lint baseline ${file}. Invalid JSON.`);
     throw new Error(`Could not read lint baseline ${file}. ${(cause as Error).message}`, { cause });
   }
 }
@@ -135,12 +139,14 @@ function countFindings({ findings, lagEvidence }: Awaited<ReturnType<typeof scan
   for (const finding of findings) {
     const { file, rule, fn, severity } = finding;
     const evidence = lagEvidence.get(finding);
-    if (evidence?.registryUnavailable) {
-      if (severity !== 'off') finding.severity = 'warn';
+    if (rule === UNKNOWN_VERSION_LAG_RULE && evidence) {
       const dependencies = inconclusive.get(file) ?? new Set<string>();
       dependencies.add(evidence.dependency);
       inconclusive.set(file, dependencies);
-      continue;
+      if (evidence.registryUnavailable) {
+        if (severity !== 'off') finding.severity = 'warn';
+        continue;
+      }
     }
     if (severity === 'off') continue;
     const identity = { file, rule, fingerprint: finding.fingerprint };
@@ -152,17 +158,6 @@ function countFindings({ findings, lagEvidence }: Awaited<ReturnType<typeof scan
     });
   }
   return { counts, inconclusive };
-}
-
-async function missingFile(file: string): Promise<boolean> {
-  try {
-    await lstat(file);
-    return false;
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
-    throw error;
-  }
 }
 
 /** Compare the engine's findings to the shared baseline for command runners. */
@@ -180,9 +175,12 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   // A change under review cannot raise its own allowance. Updates still modify the local baseline.
   const atBase = flags.updateBaseline ? undefined : changed?.baseFile(file);
   const [previous, proposed] = await Promise.all([
-    readBaseline(file, atBase),
-    atBase ? readBaseline(file) : undefined,
+    readBaseline(cwd, file, atBase),
+    atBase ? readBaseline(cwd, file) : undefined,
   ]);
+  if (changed && flags.updateBaseline) {
+    await includeDeletedAliases(cwd, changed.files, [...previous.values()].map(entry => entry.file));
+  }
   const scan = await scanLint(options, registry, changed?.files);
   const { counts, inconclusive } = countFindings(scan);
   const missing = new Map<string, Promise<boolean>>();

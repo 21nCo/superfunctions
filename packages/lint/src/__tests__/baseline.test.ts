@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject, type RegistryOptions } from '@superfunctions/project';
@@ -170,6 +170,26 @@ describe('baseline counts', () => {
     });
   });
 
+  it('keeps installation debt when a matching test is outside the source walk', async () => {
+    const config = 'superfunctions.config.json';
+    const testFile = 'src/view.test.ts';
+    await write('package.json', '{"workspaces":["apps/*"]}');
+    await rm(join(cwd, 'node_modules'), { recursive: true });
+    await installFixture('apps/web');
+    await write(config, JSON.stringify({ lint: { adopt: [{ fn: 'uifn', paths: ['**/*.test.ts'] }] } }));
+    await write(testFile, 'export {};');
+    const withTests = async (flags: RatchetOptions) =>
+      runLintRatchet({ project: await loadProject({ cwd }), packs: [pack], includeTests: true }, flags);
+
+    const missing = { file: config, rule: 'superfunctions/declared-not-installed' };
+    expect(await withTests(allow)).toMatchObject({ didUpdate: true, increases: [missing] });
+    const saved = await readFile(baselinePath, 'utf8');
+    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: false, shrinkBy: 0 });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    await rm(join(cwd, testFile));
+    expect(await withTests({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: true, shrinkBy: 1 });
+  });
+
   it('sorts file, rule and fingerprint keys and preserves bytes when counts are unchanged', async () => {
     const custom = {
       ...pack,
@@ -257,6 +277,31 @@ describe('version lag in the ratchet', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each(['warn', 'off'])('preserves debt and approval while an unresolved version is %s', async severity => {
+    await write('package.json', JSON.stringify({ dependencies: { authfn: '^0.4.0', '@uifn/core': '0.1.0' } }));
+    await write(source, 'legacy();');
+    await lint(allow, [pack], cwd, registry);
+    const { counts } = JSON.parse(await readFile(baselinePath, 'utf8'));
+    expect(counts['package.json'][lagRule]).toBeDefined();
+
+    await rm(join(cwd, 'node_modules/authfn'), { recursive: true });
+    await write(source, 'modern();');
+    await write('superfunctions.config.json', JSON.stringify({ lint: {
+      adopt: ['authfn', 'uifn'], versionLag: { ignore: ['@uifn/*'] }, rules: { [unknownRule]: severity },
+    } }));
+    const result = await lint({ updateBaseline: true }, [pack], cwd, registry);
+    expect(result).toMatchObject({ exitCode: 1, shrinkBy: 1, didUpdate: true });
+    expect(result.refused.map(({ rule }) => rule)).toEqual([
+      ...(severity === 'off' ? [] : [unknownRule]),
+      'superfunctions/declared-not-installed',
+    ]);
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
+      'package.json': counts['package.json'],
+    });
+    await write('node_modules/authfn/package.json', '{"name":"authfn","version":"0.4.0"}');
+    expect(await lint({}, [pack], cwd, registry)).toMatchObject({ increases: [], exitCode: 0 });
+  });
+
   it('keeps lag debt after an offline version change and respects an explicit off override', async () => {
     await lint(allow, [pack], cwd, registry);
     const saved = await readFile(baselinePath, 'utf8');
@@ -327,6 +372,34 @@ describe('changed files and exception evidence', () => {
     expect(await lint({ changedSince: base, updateBaseline: true })).toMatchObject({
       shrinkBy: 1, didUpdate: true, findings: [{ file: decomposed }],
     });
+    await rm(join(cwd, decomposed));
+    git('config', 'core.precomposeUnicode', 'false');
+    expect(await lint({ changedSince: base, updateBaseline: true })).toMatchObject({
+      shrinkBy: 0, didUpdate: false,
+    });
+    git('config', 'core.precomposeUnicode', 'true');
+    expect(await lint({ changedSince: base, updateBaseline: true })).toMatchObject({
+      shrinkBy: 1, didUpdate: true, findings: [],
+    });
+  });
+
+  it('rejects a baseline leaf that points outside the checkout during a ref comparison', async () => {
+    await write(source, 'legacy();');
+    await lint(allow);
+    const base = commit('Base with a regular baseline');
+    const outside = await mkdtemp(join(tmpdir(), 'sfs-ratchet-outside-'));
+    try {
+      const target = join(outside, 'unrelated.txt');
+      await writeFile(target, 'example external contents');
+      await rm(baselinePath);
+      await symlink(target, baselinePath);
+      commit('Change the baseline file type');
+      await expect(lint({ changedSince: base })).rejects.toThrow(
+        'The lint baseline must resolve to a regular file within the project directory.',
+      );
+    } finally {
+      await rm(outside, { force: true, recursive: true });
+    }
   });
 
   it.each([0, 1])('enforces a checkout allowance lowered to %s against changed source', async remaining => {
