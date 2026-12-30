@@ -349,13 +349,13 @@ it("refreshes linked descendants when another relation changes an already visite
       { type: "many-one", from: "objective", to: "project", relation: "project", fkField: "projectId", inheritsInactive: true },
     ],
   };
-  const projects = ["first", "second", "third", "fourth"];
+  const projects = ["first", "second", "third", "fourth", "fifth"];
   for (const [index, id] of projects.entries()) {
     await storage.upsertRecord("project", { id, upperId: projects[index - 1], isAncestorInactive: false });
   }
   for (const row of [
     { id: "starter", projectId: "first" },
-    { id: "shared", upperId: "starter", projectId: "fourth" },
+    { id: "shared", upperId: "starter", projectId: "fifth" },
     { id: "leaf", upperId: "shared" },
   ]) {
     await storage.upsertRecord("objective", { ...row, isAncestorInactive: false });
