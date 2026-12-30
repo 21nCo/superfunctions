@@ -13,7 +13,7 @@ export interface RateLimitConfig {
   persistence?: Adapter | KVStoreAdapter;
   atomicStore?: AtomicKVStoreAdapter;
   algorithm?: RateLimitAlgorithm;
-  /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`. */
+  /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`, except with `compact` counters. */
   fixedWindowAlignment?: 'first-hit' | 'epoch';
   /**
    * How epoch-aligned counters are stored. `retained` (default) puts the window
