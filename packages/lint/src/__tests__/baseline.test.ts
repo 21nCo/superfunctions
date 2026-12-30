@@ -206,19 +206,22 @@ describe('version lag in the ratchet', () => {
 describe('changed files and exception evidence', () => {
   beforeEach(() => { git('init', '-q', '-b', 'main'); });
 
-  it('checks new occurrences against the merge-base baseline even when the current branch raises its count', async () => {
-    await write(source, 'legacy();');
-    await lint(allow);
+  it.each(['.', 'app'])('checks the merge-base baseline before a raised count in %s', async directory => {
+    const root = join(cwd, directory);
+    await installFixture(directory);
+    await write(join(directory, 'superfunctions.config.json'), JSON.stringify({ lint: { adopt: ['uifn'] } }));
+    await write(join(directory, source), 'legacy();');
+    await lint(allow, [pack], root);
     const base = commit('Base with baseline');
-    await write(source, 'legacy(); legacy();');
-    await lint(allow);
+    await write(join(directory, source), 'legacy(); legacy();');
+    await lint(allow, [pack], root);
     commit('Raise the baseline');
 
-    expect(await lint({ changedSince: base })).toMatchObject({
+    expect(await lint({ changedSince: base }, [pack], root)).toMatchObject({
       exitCode: 1, uncovered: [{ before: 1, after: 2 }], coverage: [],
     });
     commit('Record exception', `adoption-exception: ${issue} ${rule}`);
-    expect(await lint({ changedSince: base })).toMatchObject({
+    expect(await lint({ changedSince: base }, [pack], root)).toMatchObject({
       exitCode: 0, coverage: [{ issue, increases: [{ before: 1, after: 2 }] }],
     });
   });

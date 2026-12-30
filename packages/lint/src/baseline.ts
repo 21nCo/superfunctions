@@ -8,7 +8,7 @@ import { fingerprint } from './fingerprint.js';
 import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
 import { runLintWithVersionLag, type Finding, type LintOptions } from './run.js';
-import { contains, createPolicy } from './severity.js';
+import { createPolicy } from './severity.js';
 
 export const DEFAULT_BASELINE = '.superfunctions/lint-baseline.json';
 
@@ -82,9 +82,9 @@ function parseBaseline(text: string): BaselineEntry[] {
   return entries;
 }
 
-async function readBaseline(file: string, atBase?: (file: string) => Promise<string | undefined>) {
+async function readBaseline(file: string, atBase?: () => Promise<string | undefined>) {
   try {
-    const source = atBase ? await atBase(file) : await readFile(file, 'utf8');
+    const source = atBase ? await atBase() : await readFile(file, 'utf8');
     const entries = source === undefined ? [] : parseBaseline(source);
     return new Map(entries.map(entry => [key(entry), entry]));
   } catch (cause) {
@@ -151,8 +151,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     readExceptionText(cwd, flags.exceptionText),
   ]);
   // A change under review cannot raise its own allowance. Updates still modify the local baseline.
-  const atBase = changed && !flags.updateBaseline && contains(changed.repository, file)
-    ? changed.readBaseFile : undefined;
+  const atBase = flags.updateBaseline ? undefined : changed?.baseFile(file);
   const [previous, proposed] = await Promise.all([
     readBaseline(file, atBase),
     atBase ? readBaseline(file) : undefined,
