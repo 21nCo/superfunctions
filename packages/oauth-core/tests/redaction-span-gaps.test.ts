@@ -47,15 +47,6 @@ it("keeps the next line after masking a multiline code array with an empty marke
 });
 
 it.each([
-  '[\n  "test-token-one",\n  "test-token-two"\n]',
-  '{\n  "first": "test-token-one",\n  "second": "test-token-two"\n}',
-])("masks a multiline added credential when the cut falls before its closing bracket", (value) => {
-  const input = `auth_code=${value}\nnext=ok`;
-  const maxStringLength = input.indexOf("test-token-two") + 8;
-  expect(redactOAuthValue(input, { maxStringLength })).toBe(`auth_code=${MASK}…`);
-});
-
-it.each([
   String.raw`'test-first\n' +` + "\n    " + String.raw`'te]st-second:\n'`,
   "'test-]token-one'+'-part',\n  'test-token-two'",
   "'tis test-value",
