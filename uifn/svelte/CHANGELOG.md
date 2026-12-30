@@ -2,7 +2,7 @@
 
 ## 0.0.53
 
-- Keep a user-emptied textarea empty when the app replaces its element and later changes the reset default.
+- Keep a user-emptied Input or Textarea empty when the app replaces its element and later changes the reset default.
 
 ## 0.0.52
 

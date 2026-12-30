@@ -128,21 +128,44 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       },
     );
 
-    it.runIf(element === 'textarea' && drawn).each(['', 'typed'])(
-      'keeps the user edit %j when a swapped textarea gets a new default',
+    it.runIf(drawn).each(['', 'typed'])(
+      'keeps the user edit %j when a swapped field gets a new default',
       async (text) => {
-        const { setField, swap } = await show({ mode: 'none', field: { defaultValue: 'start' } });
+        const fieldType = element === 'input' ? { type: 'text' } : {};
+        const { setField, swap } = await show({ mode: 'none', field: { ...fieldType, defaultValue: 'start' } });
         const original = field();
         expect(shown()).toBe('start');
         await type(text);
-        await setField({ defaultValue: '' });
+        await setField({ ...fieldType, defaultValue: '' });
         await swap();
         expect(field()).not.toBe(original);
+        expect(field().defaultValue).toBe('');
         expect([shown(), appText()]).toEqual([text, null]);
 
-        await setField({ defaultValue: 'updated' });
+        await setField({ ...fieldType, defaultValue: 'updated' });
         expect(field().defaultValue).toBe('updated');
         expect(shown()).toBe(text);
+      },
+    );
+
+    it.runIf(element === 'textarea' && drawn).each([['untouched', false], ['emptied and reset', true]] as const)(
+      'follows a new default after swapping a textarea that was %s',
+      async (_state, resetAfterEdit) => {
+        const { setField, swap } = await show({ mode: 'none', field: { defaultValue: resetAfterEdit ? 'start' : '' } });
+        const original = field();
+        if (resetAfterEdit) {
+          expect(shown()).toBe('start');
+          await type('');
+          expect(shown()).toBe('');
+          await setField({ defaultValue: '' });
+          await reset();
+        }
+        await swap();
+        expect(field()).not.toBe(original);
+        expect([field().defaultValue, shown()]).toEqual(['', '']);
+
+        await setField({ defaultValue: 'updated' });
+        expect(shown()).toBe('updated');
       },
     );
 
