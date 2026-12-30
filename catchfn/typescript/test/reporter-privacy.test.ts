@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { clientReporter } from "./reporter-helpers.js";
-import type { AttachmentReference } from "../src/reporter/index.js";
+import type { AttachmentReference, ReportedAttachmentReference } from "../src/reporter/index.js";
 
 const HIDDEN = "test-private-value";
 const withUser = (start: string, host: string) => [start, "//user:", HIDDEN, "@", host].join("");
@@ -334,7 +334,7 @@ describe("reporter privacy", () => {
   });
 
   it.each([false, true])("keeps the decoded size private (uploaded: %s)", async (uploaded) => {
-    const uploadAttachment = vi.fn(async (_blob: Blob, _metadata: AttachmentReference) => ({ url: "https://files.example/a" }));
+    const uploadAttachment = vi.fn(async (_blob: Blob, _metadata: ReportedAttachmentReference) => ({ url: "https://files.example/a" }));
     const { catcher, sent } = clientReporter({ sensitiveFields: ["^size$"], reporter: { maxInlineBytes: uploaded ? 1 : 10 }, uploadAttachment });
     const attachment = { id: "a", name: "a", type: "text/plain", size: 3, dataUrl: "data:,one" };
     await catcher.captureBug({ title: "Attachment size", attachments: [attachment] });
