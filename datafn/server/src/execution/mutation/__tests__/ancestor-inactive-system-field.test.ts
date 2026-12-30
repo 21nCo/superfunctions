@@ -179,6 +179,89 @@ describe("isAncestorInactive as a system field (server)", () => {
     expect(shown.body.result.data.map((t: any) => t.id)).toEqual(["task:1"]);
   });
 
+  describe("rows linked by the parent field alone", () => {
+    /** Rows as an older version left them: written without propagation. */
+    const seed = async (...rows: Array<{ id: string } & Record<string, unknown>>) => {
+      for (const row of rows) {
+        await db.create({ model: "goals", namespace: NS, data: { __ns: NS, isAncestorInactive: false, ...row } });
+      }
+    };
+    let mutations = 0;
+    const mutate = async (route: string, operation: string, id: string, extra: Record<string, unknown> = {}) => {
+      const mutation = { resource: "goals", version: 1, clientId: "c1", mutationId: `linked-${++mutations}`, operation, id, ...extra };
+      const { body } = await post(route, route === "push" ? { clientId: "c1", mutations: [mutation] } : mutation);
+      expect(body, JSON.stringify(body)).toMatchObject({ ok: true });
+      if (route === "push") expect(body.result.errors ?? []).toEqual([]);
+    };
+    const expectInactive = async (expected: Record<string, boolean>, repairs = 0) => {
+      for (const [id, inactive] of Object.entries(expected)) {
+        expect((await get("goals", id)).isAncestorInactive, id).toBe(inactive);
+      }
+      expect(await recomputeAncestorInactive(db, schema, { namespace: NS })).toMatchObject({ updated: repairs });
+    };
+
+    it.each(["mutation", "push"])("archives and restores a linked branch through %s", async (route) => {
+      await seed(
+        { id: "goal:root", parentPath: "" },
+        { id: "goal:stored", parentPath: "goal:root", parentId: "goal:root" },
+        { id: "goal:linked", parentId: "goal:stored" },
+        { id: "goal:leaf", parentId: "goal:linked", parentPath: null },
+      );
+      for (const [operation, inactive] of [["archive", true], ["unarchive", false]] as const) {
+        await mutate(route, operation, "goal:root");
+        await expectInactive({ "goal:stored": inactive, "goal:linked": inactive, "goal:leaf": inactive });
+      }
+    });
+
+    it.each(["mutation", "push"])("refreshes a linked branch after insert, move, relate, unrelate and delete through %s", async (route) => {
+      await seed(
+        { id: "goal:active", parentPath: "" },
+        { id: "goal:archived", parentPath: "", isArchived: true },
+        { id: "goal:linked", parentId: "goal:late" },
+        { id: "goal:leaf", parentId: "goal:linked" },
+      );
+      const expectBranch = (inactive: boolean) => expectInactive({ "goal:linked": inactive, "goal:leaf": inactive });
+      await mutate(route, "insert", "goal:late", { record: { parentPath: "", isArchived: true } });
+      await expectBranch(true);
+      await mutate(route, "merge", "goal:linked", { record: { parentId: "goal:active" } });
+      await expectBranch(false);
+      await mutate(route, "merge", "goal:linked", { record: { parentId: "goal:archived" } });
+      await expectBranch(true);
+      await mutate(route, "relate", "goal:active", { relations: { children: [{ $ref: "goal:linked" }] } });
+      await expectBranch(false);
+      await mutate(route, "relate", "goal:archived", { relations: { children: [{ $ref: "goal:linked" }] } });
+      await expectBranch(true);
+      await mutate(route, "unrelate", "goal:archived", { relations: { children: [{ $ref: "goal:linked" }] } });
+      await expectBranch(false);
+
+      await seed({ id: "goal:left", parentId: "goal:late", isAncestorInactive: true });
+      await mutate(route, "delete", "goal:late");
+      expect((await get("goals", "goal:left")).isAncestorInactive).toBe(false);
+    });
+
+    it("does not let a cycle of links keep its rows inactive", async () => {
+      await seed({ id: "goal:a", parentId: "goal:b" }, { id: "goal:b", parentId: "goal:a" }, { id: "goal:c", parentId: "goal:a" });
+      for (const [operation, inactive] of [["archive", true], ["unarchive", false]] as const) {
+        await mutate("mutation", operation, "goal:a");
+        expect((await get("goals", "goal:a")).isAncestorInactive).toBe(false);
+        expect((await get("goals", "goal:c")).isAncestorInactive).toBe(inactive);
+      }
+    });
+
+    it("keeps the earlier flag of a row with a stored path and a link to another row", async () => {
+      await seed(
+        { id: "goal:root", parentPath: "" },
+        { id: "goal:stale", parentPath: "goal:root", parentId: "goal:late" },
+        { id: "goal:own-root", parentPath: "", parentId: "goal:late" },
+      );
+      await mutate("mutation", "insert", "goal:late", { record: { parentPath: "", isArchived: true } });
+      const flags = async () => [(await get("goals", "goal:stale")).isAncestorInactive, (await get("goals", "goal:own-root")).isAncestorInactive];
+      expect(await flags()).toEqual([false, false]);
+      await mutate("mutation", "delete", "goal:late");
+      expect(await flags()).toEqual([false, false]);
+    });
+  });
+
   describe("recomputeAncestorInactive", () => {
     beforeEach(async () => {
       await insert("goals", "goal:1", { label: "Root", parentPath: "" });

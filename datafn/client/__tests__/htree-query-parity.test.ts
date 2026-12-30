@@ -1,0 +1,236 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { DatafnSchema } from "@datafn/core";
+import { createDatafnServer } from "@datafn/server";
+import { memoryAdapter } from "@superfunctions/db/adapters";
+import { seedFixture } from "../../server/__tests__/helpers/seed-fixture";
+import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
+import { createDatafnClient } from "../src/client.js";
+
+const schema: DatafnSchema = {
+  resources: [{
+    name: "objective",
+    version: 1,
+    capabilities: ["audit", "archivable", "trash", { shareable: { default: "private", levels: ["viewer", "editor", "owner"] } }],
+    fields: [
+      { name: "label", type: "string", required: true },
+      { name: "upperId", type: "string", required: false },
+      { name: "lineage", type: "string", required: false, nullable: true },
+      { name: "sortOrder", type: "number", required: false },
+    ],
+  }],
+  relations: [{
+    type: "htree",
+    from: "objective",
+    to: "objective",
+    relation: "children",
+    inverse: "parent",
+    fkField: "upperId",
+    pathField: "lineage",
+    inheritsInactive: true,
+  }],
+};
+
+const baseUrl = "http://datafn.test/datafn";
+const reader = "test-reader";
+const stranger = { createdBy: "test-other-reader" };
+type Row = { id: string } & Record<string, unknown>;
+
+describe("public htree query parity", () => {
+  let server: Awaited<ReturnType<typeof createDatafnServer>>;
+  let client: ReturnType<typeof createDatafnClient>;
+
+  /** Seeds rows as an older version left them and hydrates a client from the server. */
+  async function start(rows: Row[], treeSchema = schema) {
+    const database = memoryAdapter();
+    server = await createDatafnServer({
+      allowUnknownResources: true,
+      database,
+      schema: treeSchema,
+      namespaceProvider: { getNamespace: () => "datafn", getActorId: () => reader },
+    });
+    client = createDatafnClient({
+      clientId: "test-htree-client",
+      schema: treeSchema,
+      storage: new MemoryStorageAdapter(),
+      sync: {
+        offlinability: true,
+        remote: baseUrl,
+        http: { fetch: (input, init) => server.router.handle(new Request(input, init), {}) },
+      },
+    });
+    await seedFixture(database, { records: { objective: rows.map((row) => ({
+      __ns: "datafn", label: row.id, isAncestorInactive: false, createdBy: reader, ...row,
+    })) } });
+    await client.sync.cloneNow();
+  }
+
+  afterEach(async () => {
+    client?.sync.stop();
+    await server?.close();
+  });
+
+  const ids = (row: { children?: Array<{ id: string }> } | null | undefined) =>
+    row?.children ? row.children.map((child) => child.id).join(" ") : "no key";
+
+  async function fromServer(id: string, select: string, metadata: Record<string, boolean> = {}) {
+    const response = await server.router.handle(new Request(`${baseUrl}/query`, {
+      method: "POST",
+      body: JSON.stringify({ resource: "objective", version: 1, filters: { id }, select: [select], metadata }),
+    }), {});
+    const body = await response.json();
+    return body.ok ? ids(body.result.data[0]) : `error ${response.status}`;
+  }
+
+  const fromClient = async (id: string, select: string, metadata: Record<string, boolean> = {}) =>
+    ids(await client.table("objective").select(id, { select: [select], metadata }) as Parameters<typeof ids>[0]);
+
+  async function expectBoth(id: string, select: string, expected: string, metadata?: Record<string, boolean>) {
+    expect({ server: await fromServer(id, select, metadata), client: await fromClient(id, select, metadata) })
+      .toEqual({ server: expected, client: expected });
+  }
+
+  it.each([undefined, null, ""])("selects rows linked by the parent field alone below a root with path %s", async (lineage) => {
+    await start([
+      { id: "root", lineage },
+      { id: "z-child", upperId: "root" },
+      { id: "first", upperId: "root", sortOrder: 1 },
+      { id: "a-grandchild", upperId: "z-child", lineage: null },
+      { id: "leaf", upperId: "a-grandchild" },
+      { id: "stored-root", upperId: "root", lineage: "" },
+      { id: "orphan", upperId: "missing" },
+    ]);
+    await expectBoth("root", "children.*", "first z-child");
+    await expectBoth("root", "children.**", "first z-child a-grandchild leaf");
+    await expectBoth("z-child", "children.**", "a-grandchild leaf");
+  });
+
+  it("follows links below rows placed by their path", async () => {
+    await start([
+      { id: "root", lineage: "" },
+      { id: "stored", lineage: "root", upperId: "root" },
+      { id: "nested", lineage: "root-stored", upperId: "stored" },
+      { id: "linked", upperId: "stored" },
+    ]);
+    await expectBoth("root", "children.*", "stored");
+    await expectBoth("stored", "children.*", "linked nested");
+    await expectBoth("root", "children.**", "stored linked nested");
+  });
+
+  it("leaves out linked rows behind an unreadable parent", async () => {
+    await start([
+      { id: "root", lineage: "" },
+      { id: "hidden", upperId: "root", ...stranger },
+      { id: "behind", upperId: "hidden" },
+      { id: "shown", upperId: "root" },
+    ]);
+    await expectBoth("root", "children.*", "shown");
+    await expectBoth("root", "children.**", "shown");
+  });
+
+  it("ends a cycle of links and returns each row once", async () => {
+    await start([
+      { id: "one", upperId: "three" },
+      { id: "two", upperId: "one" },
+      { id: "three", upperId: "two" },
+      { id: "self", upperId: "self", lineage: null },
+      { id: "below-self", upperId: "self" },
+    ]);
+    await expectBoth("one", "children.*", "two");
+    await expectBoth("one", "children.**", "two three");
+    await expectBoth("self", "children.**", "below-self");
+  });
+
+  it.each([["upperId"], ["lineage"]])("does not follow links when %s is not readable", async (hidden) => {
+    const fields = ["label", "upperId", "lineage", "sortOrder", "isAncestorInactive"].filter((field) => field !== hidden);
+    await start([
+      { id: "root", lineage: "" },
+      { id: "linked", upperId: "root" },
+    ], { ...schema, resources: [{ ...schema.resources[0], permissions: { read: { fields } } }] });
+    await expectBoth("root", "children.*", "");
+  });
+
+  it.each(["children.*", "children.**"])("filters inactive linked rows for %s", async (select) => {
+    await start([
+      { id: "root", lineage: "" },
+      { id: "active", upperId: "root" },
+      { id: "archived", upperId: "root", isArchived: true },
+      { id: "inherited", upperId: "root", isAncestorInactive: true },
+      { id: "trashed", upperId: "root", trashedAt: "2026-01-01T00:00:00.000Z" },
+    ]);
+    await expectBoth("root", select, "active");
+    await expectBoth("root", select, "active archived", { includeArchived: true });
+    await expectBoth("root", select, "active inherited", { includeAncestorInactive: true });
+    await expectBoth("root", select, "active trashed", { includeTrashed: true });
+  });
+
+  it("archives and restores a linked branch through the public route", async () => {
+    await start([
+      { id: "root", lineage: "" },
+      { id: "child", upperId: "root" },
+      { id: "leaf", upperId: "child" },
+    ]);
+    for (const operation of ["archive", "unarchive"]) {
+      const response = await server.router.handle(new Request(`${baseUrl}/mutation`, {
+        method: "POST",
+        body: JSON.stringify({
+          resource: "objective", version: 1, operation, id: "root", clientId: "test-htree-client", mutationId: operation,
+        }),
+      }), {});
+      expect(await response.json()).toMatchObject({ ok: true });
+      await client.sync.cloneNow();
+      await expectBoth("root", "children.**", operation === "archive" ? "" : "child leaf", { includeArchived: true });
+    }
+  });
+
+  // DATA-321: these answers are the ones given before links were followed, kept on
+  // purpose, also where server and client differ. Columns: anchor, then server
+  // `children.*` and `children.**`, then client `children.*` and `children.**`.
+  it.each<[string, Row[], string[][]]>([
+    ["paths relative to a parent without a path", [
+      { id: "root", lineage: "" },
+      { id: "bare", lineage: null },
+      { id: "relative", lineage: "bare", upperId: "bare" },
+      { id: "nested", lineage: "bare-relative", upperId: "relative" },
+      { id: "absolute", lineage: "root-bare", upperId: "bare" },
+    ], [["root"], ["bare"], ["relative"]]],
+    ["A: an unreadable link beside a path as long as the full one", [
+      { id: "anchor", lineage: "bare", upperId: "bare" },
+      { id: "hidden", lineage: "bare-anchor", ...stranger },
+      { id: "stale", lineage: "" },
+      { id: "behind", lineage: "bare-anchor-hidden", upperId: "hidden" },
+      { id: "relinked", lineage: "bare-anchor", upperId: "stale" },
+    ], [["anchor"], ["stale"]]],
+    ["B and C: a stored parent and a link to a missing row", [
+      { id: "root", lineage: "" },
+      { id: "stale", lineage: "root", upperId: "missing" },
+    ], [["root"]]],
+    ["D: an unreadable root named like a readable parent's path and ID", [
+      { id: "root", lineage: "" },
+      { id: "parent", lineage: "root", upperId: "root" },
+      { id: "root-parent", lineage: "", ...stranger },
+      { id: "foreign", lineage: "root-parent", upperId: "root-parent" },
+    ], [["root"], ["parent"]]],
+    ["paths behind an unreadable ancestor", [
+      { id: "root", lineage: "" },
+      { id: "hidden", lineage: "root", ...stranger },
+      { id: "behind", lineage: "root-hidden", upperId: "hidden" },
+    ], [["root"]]],
+    ["array paths beside string paths", [
+      { id: "root", lineage: "" },
+      { id: "text", lineage: "root" },
+      { id: "list", lineage: ["root"], upperId: "root" },
+      { id: "deep-list", lineage: ["root", "list"], upperId: "list" },
+    ], [["root"], ["list"]]],
+  ])("keeps the earlier answer for %s", async (_name, rows, expected) => {
+    await start(rows);
+    const answers: string[][] = [];
+    for (const [id] of expected) {
+      answers.push([
+        id,
+        await fromServer(id, "children.*"), await fromServer(id, "children.**"),
+        await fromClient(id, "children.*"), await fromClient(id, "children.**"),
+      ]);
+    }
+    expect(answers).toEqual(expected);
+  });
+});
