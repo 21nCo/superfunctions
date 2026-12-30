@@ -103,7 +103,7 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
   const supply = await checkSupply(project, notes, policy, root, sourcePaths);
   const versionLag = await checkVersionLag(supply.versionCandidates, policy, registryOptions);
-  for (const { rule, file, fn, severity, message, match, severityResolved } of [...supply.findings, ...versionLag]) {
+  for (const { rule, file, fn, severity, message, match, severityResolved } of [...supply.findings, ...versionLag.findings]) {
     const path = relativePath(project.cwd, file);
     const configured = severityResolved ? severity : policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
@@ -180,6 +180,6 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
   const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
   const result = [...findings.values()].sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
-  if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.length > 0) markClassified(result);
+  if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.checked) markClassified(result);
   return result;
 }

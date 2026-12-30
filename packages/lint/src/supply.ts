@@ -100,12 +100,13 @@ function pinsWithResolutions(declared: VersionFiles, installed: VersionFiles): V
   return result;
 }
 
-function incompatible(version: string, range: string): boolean {
+/** An unsupported range provides no evidence about the installed version. */
+function matchesRange(version: string, range: string): boolean | undefined {
   const exact = exactVersion(range.replace(/^=\s*/, ''));
-  if (exact) return version !== exact;
+  if (exact) return version === exact;
   const [, release, prerelease] = VERSION.exec(version)!;
   try {
-    return !range.split('||').some(branch => {
+    return range.split('||').some(branch => {
       const comparators = branch.trim().replace(/(\S+)\s+-\s+(\S+)/g, '>=$1 <=$2')
         .replace(/([<>=~^]+)\s+/g, '$1').split(/\s+/);
       let allowsPrerelease = !prerelease;
@@ -124,8 +125,7 @@ function incompatible(version: string, range: string): boolean {
       return allowsPrerelease && matches.every(Boolean);
     });
   } catch {
-    // An unsupported range cannot prove a mismatch.
-    return false;
+    return undefined;
   }
 }
 
@@ -251,7 +251,9 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       recordVersion(target, fn, file, 'declared', declaredVersion);
       recordVersion(target, fn, file, 'installed', installedVersion);
       if (source.kind === 'npm' || source.kind === 'alias') {
-        versionCandidates.push({ name: target, fn, file, version: declaredVersion ?? installedVersion });
+        const version = declaredVersion ?? (installedVersion && installed?.manifest.name === target &&
+          matchesRange(installedVersion, source.range) === true ? installedVersion : undefined);
+        versionCandidates.push({ name: target, fn, file, version });
       }
     }
   }
@@ -266,7 +268,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       const coreSource = declaredCore && resolvedSource(declaredCore);
       const core = exactVersion((await lookup(root, 'authfn'))?.manifest.version)
         ?? (coreSource && 'range' in coreSource ? exactVersion(coreSource.range) : undefined);
-      if (core && incompatible(core, range)) {
+      if (core && matchesRange(core, range) === false) {
         findings.push({ rule: mixedRule, file, fn: 'authfn', severity: 'error', match: `${packageName}@${range} vs authfn@${core}`,
           message: `${packageName} requires authfn ${range}, but this scope resolves authfn ${core}.` });
       }

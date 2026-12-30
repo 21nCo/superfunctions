@@ -63,7 +63,7 @@ export function createPolicy(project: LintProject, today: string) {
     ));
   }
 
-  function forFile(file: string) {
+  function forFile(file: string, { ignoreAdoptionPaths = false } = {}) {
     const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
     const severities = new Map<string, LintSeverity | undefined>();
 
@@ -79,9 +79,9 @@ export function createPolicy(project: LintProject, today: string) {
           const scopePaths = config.scopes && Object.hasOwn(config.scopes, fn) ? config.scopes[fn] : entry?.scopePaths;
           if (entry) {
             adopted = true;
-            matchesAdoption ||= !entry.paths || matches(scope.cwd, entry.paths, file);
+            matchesAdoption ||= ignoreAdoptionPaths || !entry.paths || matches(scope.cwd, entry.paths, file);
           }
-          if (scopePaths && !matches(scope.cwd, scopePaths, file)) inScope = false;
+          if (!ignoreAdoptionPaths && scopePaths && !matches(scope.cwd, scopePaths, file)) inScope = false;
         }
         const allow = config.allow && Object.hasOwn(config.allow, rule) ? config.allow[rule] : undefined;
         const adapterPaths = fn === 'db' || fn === 'filefn' ? config.adapterDirs?.flatMap(directoryGlobs) : undefined;

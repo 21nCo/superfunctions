@@ -22,8 +22,8 @@ function versionCore(version?: string) {
 }
 
 export async function checkVersionLag(candidates: VersionLagCandidate[],
-  policy: Pick<ReturnType<typeof createPolicy>, 'versionLagForFile'>,
-  registryOptions?: RegistryOptions): Promise<SupplyFinding[]> {
+  policy: Pick<ReturnType<typeof createPolicy>, 'versionLagForFile' | 'forFile'>,
+  registryOptions?: RegistryOptions) {
   const targets = new Map<string, (VersionLagCandidate & { maxMinorsBehind: number })[]>();
   for (const candidate of candidates) {
     const { name, file } = candidate;
@@ -35,9 +35,9 @@ export async function checkVersionLag(candidates: VersionLagCandidate[],
     else targets.set(name, [target]);
   }
 
-  if (targets.size === 0) return [];
-  const registry = createRegistryClient(registryOptions);
   const findings: SupplyFinding[] = [];
+  if (targets.size === 0) return { findings, checked: false };
+  const registry = createRegistryClient(registryOptions);
   const groups = [...targets];
   for (let index = 0; index < groups.length; index += MAX_CONCURRENT_LOOKUPS) {
     const batch = groups.slice(index, index + MAX_CONCURRENT_LOOKUPS);
@@ -64,5 +64,10 @@ export async function checkVersionLag(candidates: VersionLagCandidate[],
     }));
     for (const result of results) findings.push(...result);
   }
-  return findings;
+  for (const finding of findings) {
+    const severityFor = policy.forFile(finding.file, { ignoreAdoptionPaths: true });
+    finding.severity = severityFor(finding.rule, finding.fn, 'warn') ?? 'warn';
+    finding.severityResolved = true;
+  }
+  return { findings, checked: true };
 }

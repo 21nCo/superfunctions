@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadProject, type LintConfig, type RegistryOptions } from '@superfunctions/project';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { runLint } from '../index.js';
+import { formatJson, runLint, type Pack } from '../index.js';
 import { runLintWithVersionLag, type Finding } from '../run.js';
 
 const lagRule = 'superfunctions/version-lag';
@@ -129,6 +129,43 @@ it('returns an unknown warning for an uninstalled range without guessing its ver
     expect.objectContaining({ rule: unknownRule, severity: 'warn', message: expect.stringContaining('no resolved npm version') }),
   ]);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['authfn', '^0.4.0', 'authfn', '0.10.0'],
+  ['authfn', 'next', 'authfn', '0.10.0'],
+  ['oldMcp', 'npm:@mcpfn/core@^0.3.0', 'authfn', '0.3.0'],
+] as const)('warns when the install for %s cannot verify %s', async (name, spec, installedName, version) => {
+  await fixture({ [name]: spec });
+  const installed = join(cwd, 'node_modules', name);
+  await mkdir(installed, { recursive: true });
+  await writeFile(join(installed, 'package.json'), JSON.stringify({ name: installedName, version }));
+  const fetch = registry(version);
+  expect(await check({ fetch })).toEqual([
+    expect.objectContaining({ rule: unknownRule, severity: 'warn', message: expect.stringContaining('no resolved npm version') }),
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  [false, undefined, lagRule, 'warn'],
+  [true, undefined, unknownRule, 'warn'],
+  [true, { [unknownRule]: 'error' }, unknownRule, 'error'],
+] as const)('uses dependency severity with source-scoped adoption (offline: %s, rules: %j)',
+  async (offline, rules, rule, severity) => {
+    await fixture({ authfn: '0.4.0' }, { adopt: [{ fn: 'authfn', paths: ['src/**'] }], rules });
+    expect(await check({ offline, fetch: registry('0.10.0') })).toEqual([
+      expect.objectContaining({ rule, severity, file: 'package.json', fn: 'authfn' }),
+    ]);
+  });
+
+it('includes zero counts when a generic pack run checks a current dependency', async () => {
+  await fixture({ authfn: '0.4.0' });
+  const project = await loadProject({ cwd });
+  const packs: Pack[] = [{ id: 'example', engine: '^0.1', rules: [] }];
+  const findings = await runLintWithVersionLag({ project, packs }, { fetch: registry('0.4.0') });
+  expect(findings).toEqual([]);
+  expect(JSON.parse(formatJson(findings)).counts.bySeverity).toEqual({ error: 0, warn: 0, info: 0, off: 0 });
 });
 
 it('returns an unknown warning offline without using the registry or a fresh cache entry', async () => {
