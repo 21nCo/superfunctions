@@ -51,13 +51,15 @@ export interface KvApiDeps {
   eventBus: EventBus;
   clientId: string;
   debouncerMap: DebouncerMap;
+  /** Counts a write as running for live queries, from the call until it settles. */
+  duringWrite?: <T>(write: () => Promise<T>) => Promise<T>;
 }
 
 /**
  * Create the KV API facade.
  */
 export function createKvApi(deps: KvApiDeps): DatafnKvApi {
-  const { storage, kvTable, eventBus, clientId, debouncerMap } = deps;
+  const { storage, kvTable, eventBus, clientId, debouncerMap, duringWrite = (write) => write() } = deps;
 
   // CLI-007: Per-key serialization for merge to prevent read-modify-write races.
   // Concurrent merges on the same key are chained so they execute sequentially.
@@ -316,7 +318,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         }
 
         // Without debounce, execute immediately with per-key lock (CLI-007)
-        return await withMergeLock(key, executeMutation);
+        return await duringWrite(() => withMergeLock(key, executeMutation));
       } catch (error) {
         return { ok: false as const, error };
       }
