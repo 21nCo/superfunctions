@@ -225,6 +225,8 @@
   { "slug": "iconfn-cli", "path": "iconfn/cli", "name": "@iconfn/cli" },
   { "slug": "probefn-cli", "path": "probefn/bare", "name": "@probefn/cli" },
   { "slug": "runfn-core", "path": "runfn/core", "name": "@runfn/core" },
+  { "slug": "runfn-e2b", "path": "runfn/e2b", "name": "@runfn/e2b" },
+  { "slug": "runfn-instabox", "path": "runfn/instabox", "name": "@runfn/instabox" },
   { "slug": "runfn-ssh", "path": "runfn/ssh", "name": "@runfn/ssh" },
   { "slug": "runfn", "path": "runfn/bare", "name": "runfn", "kind": "bare", "core": "runfn-core" },
   { "slug": "watchfn-browser", "path": "watchfn/agents/browser", "name": "@watchfn/browser" },
