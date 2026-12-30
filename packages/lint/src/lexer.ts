@@ -20,8 +20,9 @@ export interface Lexed {
   strings: Entry[];
   /** The parts of the source that hold script. */
   scripts: Range[];
+  comments: Range[];
 }
-type Range = readonly [start: number, end: number];
+export type Range = readonly [start: number, end: number];
 
 const WORD = /[\w$\u0080-\uffff]/;
 const BEFORE_OPERAND = new Set(('as await case default delete do else export extends from import in instanceof new of ' +
@@ -29,8 +30,12 @@ const BEFORE_OPERAND = new Set(('as await case default delete do else export ext
 const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
 const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:\r\n|[^])[^'\\\r\n]*)*'/y;
 const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
+const JSX_OPEN = /<([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?(?=[\s/<>])/uy;
+const JSX_CLOSE = /<\/([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?\s*>/uy;
+const JSX_SELF_CLOSE = /\/\s*>/y;
+const ARROW_PARAMETERS = /\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
-const MARKUP = /<!--|<script(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/g;
+const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(?!["'\s]))|[^<>=])*>/g;
 const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
 const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\n': '', '\r\n': '' };
 
@@ -44,7 +49,7 @@ function cook(raw: string, start: number, offsets: number[]): string {
   return value;
 }
 
-function blank(source: string, ranges: Range[]): string {
+export function blank(source: string, ranges: Range[]): string {
   let result = '';
   let end = 0;
   for (const [from, to] of ranges.sort((a, b) => a[0] - b[0])) {
@@ -54,12 +59,14 @@ function blank(source: string, ranges: Range[]): string {
   return result + source.slice(end);
 }
 
-export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexed {
+export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx = false } = {}): Lexed {
   const comments: Range[] = [];
   const literals: Range[] = [];
   const strings: Entry[] = [];
   const scripts: Range[] = [];
   const unterminated = new Set<number>();
+  const failedJsx = new Set<number>();
+  let lastJsxClose: Map<string, number> | undefined;
 
   function wordBefore(index: number): string {
     let start = index;
@@ -128,9 +135,93 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     return -1;
   }
 
+  function startsJsx(index: number, start: number): boolean {
+    const before = beforeTrivia(index, start);
+    if (before <= start) return true;
+    const previous = source[before - 1];
+    return '=([{,?:;!&|'.includes(previous) || (previous === '+' && source[before - 2] !== '+') ||
+      source.slice(before - 2, before) === '=>' ||
+      /^(?:return|yield|throw|case|default)$/.test(wordBefore(before));
+  }
+
+  function jsxTypeArguments(start: number, end: number): number {
+    let depth = 1;
+    for (let index = start + 1; index < end; index++) {
+      const char = source[index];
+      if (char === '"' || char === "'") {
+        const close = matchEnd(STRING, index, end);
+        if (close === -1) return -1;
+        index = close - 1;
+      } else if (char === '/') {
+        const close = matchEnd(COMMENT, index, end);
+        if (close === -1) continue;
+        comments.push([index, close]);
+        index = close - 1;
+      } else if (char === '<') depth++;
+      else if (char === '>' && source[index - 1] !== '=' && --depth === 0) return index;
+    }
+    return -1;
+  }
+
+  // Skip rendered JSX text while preserving comments in tags and brace expressions.
+  function scanJsx(start: number, end: number): number {
+    const elements: string[] = [];
+    let index = start;
+    do {
+      if (source[index] === '{') {
+        index = scanScript(index + 1, end, true) + 1;
+        if (index === 0) return -1;
+      } else if (source.startsWith('</', index)) {
+        JSX_CLOSE.lastIndex = index;
+        const close = JSX_CLOSE.exec(source);
+        if (!close || (close[1] ?? '') !== elements.pop()) return -1;
+        index = JSX_CLOSE.lastIndex;
+      } else if (source[index] === '<') {
+        JSX_OPEN.lastIndex = index;
+        const open = JSX_OPEN.exec(source);
+        if (!open || (!open[1] && source[index + 1] !== '>')) return -1;
+        const name = open[1] ?? '';
+        const afterName = JSX_OPEN.lastIndex;
+        index = afterName;
+        let selfClosing = false;
+        for (; index < end && source[index] !== '>'; index++) {
+          const char = source[index];
+          if (char === '"' || char === "'") {
+            // JSX attribute quotes can span lines and do not recognize backslash escapes.
+            index = source.indexOf(char, index + 1);
+          } else if (char === '{') {
+            index = scanScript(index + 1, end, true);
+          } else if (char === '<' && index === afterName) {
+            index = jsxTypeArguments(index, end);
+          } else if (char === '<') return -1;
+          else if (char === '/') {
+            const close = matchEnd(COMMENT, index, end);
+            if (close !== -1) {
+              comments.push([index, close]);
+              index = close - 1;
+            } else selfClosing = matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
+          }
+          if (index === -1) return -1;
+        }
+        if (index >= end) return -1;
+        if (!selfClosing) {
+          if (matchEnd(ARROW_PARAMETERS, index + 1, end) !== -1) return -1;
+          // Generic arrows can look like open tags. Avoid repeatedly scanning the
+          // rest of the file when there is no possible matching close.
+          lastJsxClose ??= new Map(Array.from(source.matchAll(new RegExp(JSX_CLOSE.source, 'gu')),
+            close => [close[1] ?? '', close.index]));
+          if ((lastJsxClose.get(name) ?? -1) <= index) return -1;
+          elements.push(name);
+        }
+        index++;
+      } else index++;
+    } while (elements.length && index < end);
+    return elements.length ? -1 : index - 1;
+  }
+
   /** Reads script up to `end`, or up to the brace that closes a template substitution (-1 when there is none). */
   function scanScript(start: number, end: number, substitution = false): number {
-    const special = /[/'"`{}()]/g;
+    const special = jsx ? /[</'"`{}()]/g : /[/'"`{}()]/g;
     const controlHeads: boolean[] = [];
     let controlEnd = -1;
     let depth = 0;
@@ -139,7 +230,15 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       index = special.exec(source)?.index ?? end;
       if (index >= end) return substitution ? -1 : end;
       const char = source[index];
-      if (char === '{') depth++;
+      if (char === '<') {
+        if (failedJsx.has(index) || !startsJsx(index, start)) continue;
+        const sizes = [comments.length, literals.length, strings.length];
+        const close = scanJsx(index, end);
+        if (close === -1) {
+          failedJsx.add(index);
+          [comments.length, literals.length, strings.length] = sizes;
+        } else index = close;
+      } else if (char === '{') depth++;
       else if (char === '}') {
         if (depth-- === 0 && substitution) return index;
       } else if (char === '(') {
@@ -171,8 +270,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
         literals.push([index + 1, close - 1]);
         index = close - 1;
       } else {
-        // After a colon, two slashes are a URL in JSX text.
-        const isComment = '/*'.includes(source[index + 1]) && !source.startsWith('://', index - 1);
+        // The JSX-aware scan already skips URLs in rendered text.
+        const isComment = '/*'.includes(source[index + 1]) && (jsx || !source.startsWith('://', index - 1));
         const close = isComment && source[index + 1] === '/' ? Math.min(end, matchEnd(COMMENT, index, source.length)) :
           isComment || startsRegex(index, start, controlEnd) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
         if (close === -1) continue;
@@ -202,9 +301,12 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
       if (open[0] === '<!--') {
         const close = source.indexOf('-->', end);
         if (close !== -1) comments.push([open.index, end = close + 3]);
-      } else if (!open[0].endsWith('/>') || UNQUOTED_ATTRIBUTE_END.test(open[0])) {
-        const length = source.slice(end).search(/<\/script/i);
-        end = addScript(end, length === -1 ? source.length : end + length);
+      } else if (['script', 'style', 'textarea'].includes(open[1]) && !open[0].startsWith('</') &&
+          (!open[0].endsWith('/>') || UNQUOTED_ATTRIBUTE_END.test(open[0]))) {
+        const script = open[1] === 'script';
+        const length = source.slice(end).search(script ? /<\/script/i : new RegExp(`</${open[1]}(?=[\\s>])`, 'i'));
+        const close = length === -1 ? source.length : end + length;
+        end = script ? addScript(end, close) : close;
       }
     }
   }
@@ -226,5 +328,5 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql'): Lexe
     const edges = [0, ...scripts.flat(), source.length];
     code = blank(code, edges.flatMap((edge, index): Range[] => index % 2 ? [] : [[edge, edges[index + 1]]]));
   }
-  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts };
+  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts, comments };
 }
