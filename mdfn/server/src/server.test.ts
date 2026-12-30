@@ -15,6 +15,70 @@ function reorderObjectKeys<T>(value: T): T {
 }
 
 describe("mdfn server", () => {
+  it.each([true, false])("saves without RETURNING when batch is %s", async (batch) => {
+    const memory = memoryAdapter();
+    const database: typeof memory = {
+      ...memory,
+      capabilities: {
+        ...memory.capabilities,
+        operations: { ...memory.capabilities.operations, returning: false, batch },
+        transactions: { supported: false },
+      },
+      update(params) {
+        if (batch) throw new Error("guarded update cannot return the saved document");
+        return memory.update(params);
+      },
+      updateMany(params) {
+        if (!batch) throw new Error("batch writes disabled");
+        return memory.updateMany(params);
+      },
+    };
+    const service = createMdfnService({ database, durability: "ephemeral", authorize: () => true });
+    const principal = { id: "test-author" };
+    const { id } = await service.create(principal, { markdown: "Before" });
+
+    await expect(service.update(principal, id, { expectedVersion: 1, markdown: "After" }))
+      .resolves.toMatchObject({ markdown: "After", version: 2 });
+    await expect(service.read(principal, id)).resolves.toMatchObject({ markdown: "After", version: 2 });
+  });
+
+  it("does not use a later document version for the first save's result, revision or receipt", async () => {
+    const memory = memoryAdapter();
+    let laterEdit: (() => Promise<unknown>) | undefined;
+    const service = createMdfnService({
+      database: {
+        ...memory,
+        capabilities: {
+          ...memory.capabilities,
+          operations: { ...memory.capabilities.operations, returning: false },
+          transactions: { supported: false },
+        },
+        async updateMany(params) {
+          const count = await memory.updateMany(params);
+          if (params.data.version === 2) await laterEdit?.();
+          return count;
+        },
+      },
+      durability: "ephemeral",
+      authorize: () => true,
+    });
+    const principal = { id: "test-author" };
+    const { id } = await service.create(principal, { markdown: "Before" });
+    laterEdit = async () => {
+      await memory.update({
+        model: "mdfnDocuments",
+        where: [{ field: "id", operator: "eq", value: id }],
+        data: { version: 3, markdown: "Second save" },
+      });
+    };
+    await expect(service.update(principal, id, {
+      expectedVersion: 1, markdown: "First save", idempotencyKey: "test-edit",
+    })).rejects.toThrow();
+    await expect(service.read(principal, id)).resolves.toMatchObject({ version: 3, markdown: "Second save" });
+    await expect(service.versions(principal, id)).resolves.toMatchObject({ versions: [{ version: 1 }] });
+    await expect(memory.findMany({ model: "mdfnReceipts" })).resolves.toEqual([]);
+  });
+
   it("rejects oversized JSON bodies before document parsing", async () => {
     const router = createMdfnRouter({
       database: memoryAdapter(),

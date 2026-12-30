@@ -1,0 +1,263 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { liveSqlCases, openLiveSqlDatabase, type LiveSqlDatabase } from '../../../packages/db/test-support/live-sql.js';
+import { getSchema } from '../src/schema.js';
+import { createPlugFnDatabaseAdapter } from '../src/storage/adapters/database.js';
+import { updateGuardedRow } from '../src/storage/adapters/guarded-update.js';
+import { AdapterRuntimeStorage } from '../src/storage/runtime-storage.js';
+
+const HOUR = 60 * 60 * 1000;
+const at = new Date('2026-01-01T10:00:00.000Z');
+const long = 40_000;
+
+const delivery = (id: string, over: Record<string, unknown> = {}): any => ({
+  id, receiptId: `receipt-${id}`, status: 'pending', attempts: 0, createdAt: at, updatedAt: at, ...over
+});
+const job = (id: string, over: Record<string, unknown> = {}): any => ({
+  id, provider: 'fixture', connectionId: 'test-connection', resource: id, mode: 'full', status: 'queued',
+  fetchedCount: 0, persistedCount: 0, skippedCount: 0, createdAt: at, updatedAt: at, ...over
+});
+
+for (const entry of liveSqlCases) {
+  describe.runIf(entry.available)(`PlugFn on ${entry.name}`, () => {
+    let live: LiveSqlDatabase;
+    let storage: ReturnType<typeof createPlugFnDatabaseAdapter>;
+    const runtime = () => new AdapterRuntimeStorage(storage);
+
+    beforeAll(async () => {
+      live = await openLiveSqlDatabase(entry, 'plugfn', getSchema().schemas);
+      storage = createPlugFnDatabaseAdapter({ database: live.adapter as any });
+    }, 90_000);
+    afterAll(async () => { await live?.close(); }, 90_000);
+
+    it.each([
+      ['pending', {}],
+      ['failed', { status: 'failed', nextAttemptAt: at }],
+      ['abandoned', { status: 'running', claimToken: 'test-old-claim' }]
+    ])('claims one %s webhook delivery once', async (kind, over) => {
+      const id = `claim-${kind}`;
+      await storage.createWebhookDelivery(delivery(id, over));
+      const claim = (worker: string) => storage.claimWebhookDeliveriesForRetry(new Date(), 10, worker);
+      const claimed = (await Promise.all([claim('worker-a'), claim('worker-b')])).flat();
+      expect(claimed).toMatchObject([{ id, status: 'running', attempts: 1, claimToken: expect.stringMatching(/^worker-[ab]:/) }]);
+      expect(await live.db.selectFrom('plugfn_webhook_deliveries').select(['status', 'attempts', 'claim_token']).where('id', '=', id).execute())
+        .toEqual([{ status: 'running', attempts: 1, claim_token: claimed[0].claimToken }]);
+      expect(await claim('worker-c')).toEqual([]);
+    }, long);
+
+    it('settles a claimed webhook delivery once', async () => {
+      await storage.createWebhookDelivery(delivery('settle', { status: 'running', claimToken: 'test-claim' }));
+      const settle = (status: 'success' | 'failed') => storage.updateClaimedWebhookDelivery('settle', 'test-claim', { status, updatedAt: new Date() });
+      const settled = (await Promise.all([settle('success'), settle('failed')])).filter(Boolean);
+      expect(settled).toMatchObject([{ id: 'settle', status: expect.stringMatching(/^(success|failed)$/) }]);
+      expect(await settle('success')).toBeNull();
+      expect(await live.db.selectFrom('plugfn_webhook_deliveries').select('status').where('id', '=', 'settle').execute())
+        .toEqual([{ status: settled[0]!.status }]);
+    }, long);
+
+    it('returns a settlement shaped like a fresh read', async () => {
+      const id = 'settled-shape';
+      await storage.createWebhookDelivery(delivery(id, { status: 'running', claimToken: 'test-shape-claim' }));
+      const settled = await storage.updateClaimedWebhookDelivery(id, 'test-shape-claim', {
+        status: 'failed', claimToken: null as never, updatedAt: at, nextAttemptAt: new Date(at.getTime() + HOUR),
+        metadata: { delivery: { tags: ['test-tag'] } },
+      });
+      expect(settled).toMatchObject({ status: 'failed', claimToken: null, updatedAt: at, metadata: { delivery: { tags: ['test-tag'] } } });
+      const [fresh] = await storage.listWebhookDeliveries(`receipt-${id}`);
+      expect(settled).toStrictEqual(fresh);
+    }, long);
+
+    it.runIf(entry.dialect === 'mysql' || entry.orm === 'prisma')(
+      'keeps metadata written concurrently under the same claim', async () => {
+        const id = 'concurrent-metadata';
+        await storage.createWebhookDelivery(delivery(id, {
+          status: 'running', claimToken: 'test-metadata-claim', metadata: { marker: 'before' },
+        }));
+        const adapter = createPlugFnDatabaseAdapter({
+          database: {
+            ...live.adapter,
+            async updateMany(params) {
+              await storage.updateWebhookDelivery(id, { metadata: { marker: 'concurrent' } });
+              return live.adapter.updateMany(params);
+            },
+          } as never,
+        });
+        await expect(adapter.updateClaimedWebhookDelivery(id, 'test-metadata-claim', {
+          status: 'failed', claimToken: undefined, updatedAt: at,
+        })).resolves.toMatchObject({ id, status: 'failed', metadata: { marker: 'before' } });
+        await expect(storage.listWebhookDeliveries(`receipt-${id}`)).resolves.toMatchObject([
+          { id, status: 'failed', claimToken: null, metadata: { marker: 'concurrent' } },
+        ]);
+      }, long
+    );
+
+    it.each([
+      ['queued', {}],
+      ['abandoned', { status: 'running', claimToken: 'test-old-sync-claim' }]
+    ])('claims one %s sync job once', async (kind, over) => {
+      const id = `claim-${kind}`;
+      await storage.createSyncJob(job(id, over));
+      const claimed = (await Promise.all([storage.claimQueuedSyncJobs(10, 'worker-a'), storage.claimQueuedSyncJobs(10, 'worker-b')])).flat();
+      expect(claimed).toMatchObject([{ id, status: 'running', claimToken: expect.stringMatching(/^claim_/) }]);
+      expect(await live.db.selectFrom('plugfn_sync_jobs').select(['status', 'claim_token']).where('id', '=', id).execute())
+        .toEqual([{ status: 'running', claim_token: claimed[0].claimToken }]);
+      expect(await storage.claimQueuedSyncJobs(10, 'worker-c')).toEqual([]);
+    }, long);
+
+    it('settles a claimed sync job once', async () => {
+      await storage.createSyncJob(job('settle', { status: 'running', claimToken: 'test-sync-claim', updatedAt: new Date() }));
+      const settle = (status: 'completed' | 'cancelled') => runtime().updateClaimedSyncJob('settle', 'test-sync-claim', { status } as any);
+      const settled = (await Promise.all([settle('completed'), settle('cancelled')])).filter(Boolean);
+      expect(settled).toMatchObject([{ id: 'settle', status: expect.stringMatching(/^(completed|cancelled)$/) }]);
+      expect(await settle('completed')).toBeNull();
+    }, long);
+
+    it('settles a claimed sync job with its checkpoint once', async () => {
+      await storage.createSyncJob(job('checkpoint', { status: 'running', claimToken: 'test-checkpoint-claim', updatedAt: new Date() }));
+      // Prisma's adapter uses the first WHERE field for upsert. Point this fixture's
+      // successful write at the checkpoint's primary key; the next test exercises
+      // the unmodified adapter's compound-key failure.
+      const checkpointRuntime = entry.orm === 'prisma' ? new AdapterRuntimeStorage({
+        ...live.adapter,
+        transaction: (callback) => live.adapter.transaction((trx) => callback({
+          ...trx,
+          upsert: (params) => trx.upsert({
+            ...params, where: [{ field: 'id', operator: 'eq', value: params.create.id }],
+          }),
+        })),
+      } as typeof live.adapter) : runtime();
+      const settle = (cursor: string) => checkpointRuntime.checkpointClaimedSyncJob('checkpoint', 'test-checkpoint-claim', { status: 'completed', cursor }, {
+        provider: 'fixture', connectionId: 'test-connection', resource: 'checkpoint', checkpoint: { cursor }
+      });
+      const settled = (await Promise.all([settle('a'), settle('b')])).filter(Boolean);
+      expect(settled).toMatchObject([{ id: 'checkpoint', status: 'completed' }]);
+      expect(await storage.getSyncCheckpoint('test-connection', 'checkpoint')).toMatchObject({ checkpoint: { cursor: settled[0]!.cursor } });
+      expect(await settle('c')).toBeNull();
+    }, long);
+
+    it.runIf(entry.orm === 'prisma').each(['completed', 'failed'] as const)(
+      'rolls back a failed checkpoint and can still mark the job %s with the same claim', async (status) => {
+        const id = `prisma-checkpoint-${status}`;
+        const claim = `test-claim-${id}`;
+        await storage.createSyncJob(job(id, { status: 'running', claimToken: claim, updatedAt: new Date() }));
+        const withAttempt = vi.fn();
+        const sync = new AdapterRuntimeStorage({
+          ...live.adapter,
+          transaction: (callback) => live.adapter.transaction((trx) => callback({
+            ...trx,
+            async upsert(params) {
+              const saved = await trx.create({ model: params.model, data: params.create });
+              withAttempt(saved);
+              return trx.upsert(params);
+            },
+          })),
+        } as typeof live.adapter);
+
+        await expect(sync.checkpointClaimedSyncJob(id, claim, { status: 'completed' }, {
+          provider: 'fixture', connectionId: 'test-connection', resource: id, checkpoint: { cursor: 'test-cursor' },
+        })).rejects.toMatchObject({ name: 'PrismaClientValidationError' });
+
+        expect(withAttempt).toHaveBeenCalledWith(expect.objectContaining({
+          connectionId: 'test-connection', resource: id, checkpoint: { cursor: 'test-cursor' },
+        }));
+        expect(await storage.getSyncJob(id)).toMatchObject({ id, status: 'running', claimToken: claim });
+        expect(await storage.getSyncCheckpoint('test-connection', id)).toBeNull();
+        const settled = status === 'completed'
+          ? await sync.completeSyncJob(id, {}, claim)
+          : await sync.failSyncJob(id, 'test-sync-error', claim);
+        expect(settled).toMatchObject({ id, status });
+        expect(await storage.getSyncJob(id)).toMatchObject({ id, status });
+      }, long
+    );
+
+    it('keeps a claim that is renewed twice within one second', async () => {
+      const now = new Date(Math.floor(Date.now() / 1000) * 1000);
+      await storage.createSyncJob(job('renew', { status: 'running', claimToken: 'test-renew-claim' }));
+      await storage.createWebhookDelivery(delivery('renew', { status: 'running', claimToken: 'test-renew-claim' }));
+      for (const attempt of ['first', 'second']) {
+        expect(await storage.updateClaimedSyncJob('renew', 'test-renew-claim', { status: 'running', updatedAt: now }), attempt)
+          .toMatchObject({ id: 'renew', updatedAt: now });
+        expect(await storage.updateClaimedWebhookDelivery('renew', 'test-renew-claim', { updatedAt: now }), attempt)
+          .toMatchObject({ id: 'renew', updatedAt: now });
+      }
+      // checkpointClaimedSyncJob sets the time itself; three calls in a row share a second.
+      for (let renewal = 0; renewal < 3; renewal += 1) {
+        expect(await runtime().checkpointClaimedSyncJob('renew', 'test-renew-claim', { fetchedCount: 5 })).toMatchObject({ id: 'renew', fetchedCount: 5 });
+      }
+    }, long);
+
+    it('answers that the claim is lost when another worker holds it', async () => {
+      const now = new Date();
+      await storage.createSyncJob(job('lost', { status: 'running', claimToken: 'test-new-claim', updatedAt: now }));
+      await storage.createWebhookDelivery(delivery('lost', { status: 'running', claimToken: 'test-new-claim', updatedAt: now }));
+      expect(await storage.updateClaimedSyncJob('lost', 'test-lost-claim', { updatedAt: now })).toBeNull();
+      expect(await runtime().checkpointClaimedSyncJob('lost', 'test-lost-claim', { fetchedCount: 5 })).toBeNull();
+      expect(await storage.updateClaimedWebhookDelivery('lost', 'test-lost-claim', { updatedAt: now })).toBeNull();
+    }, long);
+  });
+}
+
+describe('updateGuardedRow', () => {
+  const readBack = [{ field: 'id', operator: 'eq' as const, value: 'row' }];
+  const guard = (field: string, value: unknown, operator: 'eq' | 'lte' = 'eq') => [...readBack, { field, operator, value }];
+  const fake = (returning: boolean | undefined, count: unknown = 1) => {
+    const calls: string[] = [];
+    const answer = (name: string, value: unknown) => async () => { calls.push(name); return value; };
+    const database: any = {
+      ...(returning === undefined ? {} : { capabilities: { operations: { returning } } }),
+      update: answer('update', { id: 'row' }), updateMany: answer('updateMany', count), findOne: answer('findOne', { id: 'row' })
+    };
+    return { calls, run: (where: any[], data: Record<string, unknown>) => updateGuardedRow(database, { model: 'rows', where, data }) };
+  };
+
+  it.each([
+    ['an adapter that says nothing', undefined],
+    ['an adapter with RETURNING', true]
+  ])('writes with one update() on %s', async (_name, returning) => {
+    const { calls, run } = fake(returning);
+    await expect(run(guard('status', 'running'), { status: 'done' })).resolves.toEqual({ id: 'row' });
+    expect(calls).toEqual(['update']);
+  });
+
+  it('keeps guarded update() when an adapter refuses batch writes', async () => {
+    const row = { id: 'row' };
+    const updateMany = vi.fn();
+    const database = {
+      capabilities: { operations: { returning: false, batch: false } },
+      update: vi.fn().mockResolvedValue(row),
+      updateMany,
+      findOne: vi.fn(),
+    };
+    await expect(updateGuardedRow(database as never, {
+      model: 'rows', where: guard('status', 'running'), data: { status: 'done' },
+    })).resolves.toEqual(row);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no guard field is written', guard('status', 'running'), { note: 'x' }],
+    ['a guard field is undefined in the data', guard('status', 'running'), { status: undefined }],
+    ['a guard field is written with its own value', guard('status', 'running'), { status: 'running' }],
+    ['a guard date is written with the same time', guard('updatedAt', new Date(at)), { updatedAt: new Date(at) }]
+  ])('keeps update() without RETURNING when %s', async (_name, where, data) => {
+    const { calls, run } = fake(false);
+    await run(where, data);
+    expect(calls).toEqual(['update']);
+  });
+
+  it.each([
+    ['a guard field gets another value', guard('status', 'running'), { status: 'done' }],
+    ['a guard field is cleared', guard('claimToken', 'test-claim'), { claimToken: null }],
+    ['a guard date gets another time', guard('updatedAt', at), { updatedAt: new Date(at.getTime() + HOUR) }],
+    ['the operator of a written guard field is not "equals"', guard('updatedAt', at, 'lte'), { updatedAt: at }]
+  ])('goes by the count without RETURNING when %s', async (_name, where, data) => {
+    const { calls, run } = fake(false);
+    await expect(run(where, data)).resolves.toEqual({ id: 'row', ...data });
+    expect(calls).toEqual(['findOne', 'updateMany']);
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, null, '1'])('does not take a count of %s for a write', async (count) => {
+    const { calls, run } = fake(false, count);
+    await expect(run(guard('status', 'running'), { status: 'done' })).resolves.toBeNull();
+    expect(calls).toEqual(['findOne', 'updateMany']);
+  });
+});

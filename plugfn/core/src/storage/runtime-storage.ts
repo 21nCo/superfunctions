@@ -16,7 +16,7 @@ import {
   ensurePlugFnDatabaseAdapter,
   type PlugFnDatabaseStorageAdapter,
 } from './adapters/database.js';
-import { isAdapterNotFoundError } from './adapters/errors.js';
+import { updateGuardedRow } from './adapters/guarded-update.js';
 import {
   assertWebhookReceiptProvider,
   assertWebhookUpdateFields,
@@ -500,21 +500,16 @@ export class AdapterRuntimeStorage {
         return job;
       }
       return this.adapter.database.transaction(async (transaction) => {
-        let job: PlugFnSyncJob;
-        try {
-          job = await transaction.update<PlugFnSyncJob>({
-            model: this.adapter.models.syncJobs,
-            where: [
-              { field: 'id', operator: 'eq', value: id },
-              { field: 'status', operator: 'eq', value: 'running' },
-              { field: 'claimToken', operator: 'eq', value: claimToken },
-            ],
-            data: { ...updates, updatedAt: new Date() },
-          });
-        } catch (error) {
-          if (isAdapterNotFoundError(error)) return null;
-          throw error;
-        }
+        const job = await updateGuardedRow<PlugFnSyncJob>(transaction, {
+          model: this.adapter.models.syncJobs,
+          where: [
+            { field: 'id', operator: 'eq', value: id },
+            { field: 'status', operator: 'eq', value: 'running' },
+            { field: 'claimToken', operator: 'eq', value: claimToken },
+          ],
+          data: { ...updates, updatedAt: new Date() },
+        });
+        if (!job) return null;
         if (checkpointInput) {
           const now = new Date();
           await transaction.upsert<PlugFnSyncCheckpoint>({

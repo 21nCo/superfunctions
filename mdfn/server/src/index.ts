@@ -16,7 +16,7 @@ import {
   type SidecarAnchor,
 } from "@mdfn/core";
 import { createMarkdownProjector, parseMarkdown, type MarkdownOptions } from "@mdfn/markdown";
-import { wrapWithSchema, type Adapter, type TableSchema } from "@superfunctions/db";
+import { NotFoundError, wrapWithSchema, type Adapter, type TableSchema } from "@superfunctions/db";
 import { createRouter, RouterError, type Router } from "@superfunctions/http";
 
 const DOCUMENTS = "mdfnDocuments";
@@ -222,7 +222,7 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       throw new MdfnServerError("MDFN_DOCUMENT_INVALID", 422);
     }
   };
-  type Storage = Pick<Adapter, "create" | "findOne" | "findMany" | "update" | "delete" | "deleteMany">;
+  type Storage = Pick<Adapter, "create" | "findOne" | "findMany" | "update" | "updateMany" | "delete" | "deleteMany">;
   const loadFrom = async (storage: Pick<Adapter, "findOne">, id: string): Promise<MdfnDocumentRecord> => {
     const result = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
     if (!result) throw new MdfnServerError("MDFN_DOCUMENT_NOT_FOUND", 404);
@@ -516,7 +516,19 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       }
       const latest = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
       if (!latest || latest.version !== input.expectedVersion) throw new MdfnServerError("MDFN_VERSION_CONFLICT", 409);
-      const updated = await storage.update<MdfnDocumentRecord>({ model: DOCUMENTS, where: [{ field: "id", operator: "eq", value: id }, { field: "version", operator: "eq", value: input.expectedVersion }], data: next });
+      const write = { model: DOCUMENTS, where: [...whereId(id), { field: "version", operator: "eq" as const, value: input.expectedVersion }], data: next };
+      const operations = database.capabilities?.operations;
+      let updated: MdfnDocumentRecord;
+      if (operations?.returning === false && operations.batch !== false) {
+        const count = await storage.updateMany(write);
+        const saved = Number.isFinite(count) && count > 0
+          ? await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) })
+          : null;
+        if (saved?.id !== id || saved.version !== next.version || saved.collaborationGeneration !== next.collaborationGeneration) throw new NotFoundError(DOCUMENTS, write.where);
+        updated = saved;
+      } else {
+        updated = await storage.update<MdfnDocumentRecord>(write);
+      }
       await storage.create({ model: VERSIONS, data: revision(updated, principal.id, input.changeSource ?? "update") });
       if (input.idempotencyKey) await storage.create({ model: RECEIPTS, data: { id: createId(), documentId: id, idempotencyKey: input.idempotencyKey, operation, payloadHash, result: updated, createdAt: now() } });
       return updated;

@@ -6,6 +6,82 @@ import { AdapterRuntimeStorage } from '../src/storage/runtime-storage.js';
 import { WorkflowStatus, type Workflow } from '../src/types/workflow.js';
 
 describe('database workflow storage', () => {
+  it.each(['updateClaimedWebhookDelivery', 'updateClaimedSyncJob'] as const)(
+    '%s returns its own settlement after another worker settles the same row',
+    async (method) => {
+      const database = memoryAdapter();
+      const storage = createPlugFnDatabaseAdapter({
+        database: {
+          ...database,
+          capabilities: { ...database.capabilities, operations: { ...database.capabilities.operations, returning: false } },
+          async updateMany(params) {
+            const affected = await database.updateMany(params);
+            const where = [{ field: 'id', operator: 'eq' as const, value: 'test-row' }];
+            await database.update({ model: params.model, where, data: { status: 'running', claimToken: 'test-worker-b' } });
+            await database.update({ model: params.model, where, data: { status: 'success', claimToken: null } });
+            return affected;
+          },
+        },
+      });
+      const model = method === 'updateClaimedWebhookDelivery' ? storage.models.webhookDeliveries : storage.models.syncJobs;
+      await database.create({ model, data: { id: 'test-row', status: 'running', claimToken: 'test-worker-a', workflowScoped: null } });
+
+      await expect(storage[method]('test-row', 'test-worker-a', { status: 'failed', claimToken: null as never }))
+        .resolves.toMatchObject({ status: 'failed', claimToken: null });
+      await expect(database.findOne({ model, where: [{ field: 'id', operator: 'eq', value: 'test-row' }] }))
+        .resolves.toMatchObject({ status: 'success', claimToken: null });
+    },
+  );
+
+  it.each(['webhook', 'sync'] as const)(
+    'refuses a counted %s claim taken over before the read returns',
+    async (kind) => {
+      const database = memoryAdapter();
+      const storage = createPlugFnDatabaseAdapter({
+        database: {
+          ...database,
+          capabilities: { ...database.capabilities, operations: { ...database.capabilities.operations, returning: false } },
+          async findOne<T>(params: Parameters<typeof database.findOne>[0]): Promise<T | null> {
+            const row = await database.findOne<{ claimToken: string }>(params);
+            if (!row) return null;
+            // A case-insensitive SQL lookup can return the new token.
+            return { ...row, claimToken: row.claimToken.toUpperCase() } as T;
+          },
+        },
+      });
+      const model = kind === 'webhook' ? storage.models.webhookDeliveries : storage.models.syncJobs;
+      await database.create({ model, data: {
+        id: 'test-takeover', status: kind === 'webhook' ? 'pending' : 'queued', attempts: 0,
+        workflowScoped: null, createdAt: new Date(0), updatedAt: new Date(0),
+      } });
+
+      const claims = kind === 'webhook'
+        ? await storage.claimWebhookDeliveriesForRetry(new Date(), 1, 'test-worker')
+        : await storage.claimQueuedSyncJobs(1, 'test-worker');
+      expect(claims).toEqual([]);
+      await expect(database.findOne({ model, where: [{ field: 'id', operator: 'eq', value: 'test-takeover' }] }))
+        .resolves.toMatchObject({ status: 'running' });
+    },
+  );
+
+  it('keeps the settlement result when the counted write clears the claim', async () => {
+    const database = memoryAdapter();
+    const storage = createPlugFnDatabaseAdapter({
+      database: {
+        ...database,
+        capabilities: { ...database.capabilities, operations: { ...database.capabilities.operations, returning: false } },
+      },
+    });
+    await database.create({
+      model: storage.models.webhookDeliveries,
+      data: { id: 'test-cleared', status: 'running', claimToken: 'test-worker-a', workflowScoped: null },
+    });
+
+    await expect(storage.updateClaimedWebhookDelivery('test-cleared', 'test-worker-a', {
+      status: 'failed', claimToken: null as never,
+    })).resolves.toMatchObject({ claimToken: null, status: 'failed' });
+  });
+
   it('uses a deterministic total order when paging sync jobs', async () => {
     const findMany = vi.fn(async () => []);
     const adapter = createPlugFnDatabaseAdapter({

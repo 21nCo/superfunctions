@@ -1059,6 +1059,7 @@ reads the row back with the same `where`. When the write changes a field that
 happened, call `updateMany()` with the row's unique key and the guard in `where`:
 a count above 0 means that this call wrote the row. A read by its key afterwards
 can already show a later write.
+A counted PlugFn settlement returns its own patch over the preceding read. Fields it leaves untouched can reflect that earlier read if another caller changes them in between.
 Adapters with `capabilities.operations.returning === true` return the written row
 from `update()` itself.
 
