@@ -314,6 +314,8 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
 const ownNames = ['components', 'recipes', 'react', 'svelte', 'solid'];
 const ownVersionsPath = 'uifn/registry/generated/own-versions.json';
 const catalogModulePath = 'uifn/registry/src/generated/catalog.ts';
+const signaturePath = 'uifn/registry/generated/catalog-signature.json';
+const signatureModulePath = 'uifn/registry/src/generated/signature.ts';
 const deliveryManifestPath = 'uifn/registry/generated/delivery-manifest.json';
 
 function signedCheckout(t) {
@@ -412,7 +414,7 @@ export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toSt
 });
 
 test('a bump of our own packages keeps the catalog and its signature, and any other change breaks the signature', (t) => {
-  const { generate, written, setVersion } = signedCheckout(t);
+  const { directory, generate, written, setVersion } = signedCheckout(t);
   generate('--write');
   const bytes = written(catalogPath);
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -425,11 +427,17 @@ test('a bump of our own packages keeps the catalog and its signature, and any ot
     catalogSha256: sha256(bytes),
     signatureBase64: sign(null, registrySigningInput(bytes), privateKey).toString('base64'),
   };
+  const signatureFiles = [
+    [signaturePath, `${JSON.stringify(signature, null, 2)}\n`],
+    [signatureModulePath, `export const REGISTRY_SIGNATURE = ${JSON.stringify(signature, null, 2)} as const;\n`],
+  ];
+  for (const [relative, contents] of signatureFiles) writeFileSync(path.join(directory, relative), contents);
   for (const [index, name] of ownNames.entries()) {
     setVersion(name, `99.0.${index}`);
     generate('--write');
     assert.ok(written(catalogPath).equals(bytes), `catalog after a bump of ${name}`);
-    assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), signature, pem).ok, true);
+    for (const [relative, contents] of signatureFiles) assert.ok(written(relative).equals(Buffer.from(contents)), `${relative} after a bump of ${name}`);
+    assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), JSON.parse(written(signaturePath)), pem).ok, true);
     assert.equal(JSON.parse(written(ownVersionsPath))[`@uifn/${name}`], `99.0.${index}`);
   }
 
