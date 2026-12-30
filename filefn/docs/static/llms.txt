@@ -31,7 +31,7 @@
 - [Core Concepts](https://filefn.com/docs/core-concepts): How filefn is wired — upload sessions, multipart, policies, render intents, the canonical envelope/error model, share links, grants, dedup, offline, events, and security.
 - [Architecture](https://filefn.com/docs/core-concepts/architecture): How filefn separates upload sessions, files, share links, grants, processing, and adapters into composable subsystems.
 - [Artifacts](https://filefn.com/docs/core-concepts/artifacts): How filefn models processing output — thumbnails, PDF previews, OCR text, transcoded video, audio waveforms — as first-class file rows.
-- [Deduplication](https://filefn.com/docs/core-concepts/dedup): Optional content-addressable storage with policy- and tenant-scoped checksums.
+- [Deduplication](https://filefn.com/docs/core-concepts/dedup): Every upload keeps its own stored copy in FileFn server 0.10.0.
 - [Errors](https://filefn.com/docs/core-concepts/errors): filefn's canonical error envelope and the full error code catalog.
 - [Events](https://filefn.com/docs/core-concepts/events): The canonical filefn event catalog — upload.started, part.recorded, file:uploaded, processing.*, file:deleted — with redaction rules.
 - [Grants](https://filefn.com/docs/core-concepts/grants): Per-user / per-tenant permission grants with the four canonical capabilities — read, write, delete, share — and TTLs.
@@ -50,8 +50,8 @@
 - [Examples](https://filefn.com/docs/examples): End-to-end runnable filefn examples — full-stack demo and a production-shaped reference setup.
 - [Full demo](https://filefn.com/docs/examples/full-demo): Browser uploads, thumbnails, download / delete, smoke tests — Hono + SvelteKit + memory adapter + local FS storage.
 - [Production setup](https://filefn.com/docs/examples/production): Multi-policy filefn server with auth, processing, S3 storage, and Postgres rows — production-shaped reference.
-- [Features](https://filefn.com/docs/features): Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, dedup, quotas, offline, HEIC, policies, rate limiting.
-- [Dedup](https://filefn.com/docs/features/dedup): Optional content-addressable storage with policy- and tenant-scoped checksums.
+- [Features](https://filefn.com/docs/features): Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, quotas, offline, HEIC, policies, rate limiting.
+- [Dedup](https://filefn.com/docs/features/dedup): What dedup.enabled does in FileFn server 0.10.0.
 - [Downloads](https://filefn.com/docs/features/downloads): How filefn returns signed download URLs, proxies download bytes, and handles version-targeted downloads.
 - [Grants](https://filefn.com/docs/features/grants): Per-user / per-tenant permission grants — read, write, delete, share — with TTLs.
 - [HEIC preprocessing](https://filefn.com/docs/features/heic): Automatic HEIC → JPEG conversion in @filefn/client and FileFnSwift.
