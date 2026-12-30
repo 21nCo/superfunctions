@@ -337,14 +337,13 @@ export async function collectDeletePropagationSeeds(
   namespace: string,
 ): Promise<Array<{ resource: string; id: string }>> {
   const seeds = policyChanges.filter((change) => change.op === "merge").map(({ resource, id }) => ({ resource, id }));
+  const rowsByResource = new Map<string, Record<string, unknown>[]>();
   for (const { resource, id } of [deleted, ...policyChanges.filter((change) => change.op === "delete")]) {
     for (const relation of schema.relations ?? []) {
       if (relation.type !== "htree" || relation.inheritsInactive !== true || !endpointIncludes(relation.to, resource)) continue;
-      const rows = await adapter.findMany<Record<string, unknown>>({
-        model: resource,
-        where: [{ field: htreeFkField(relation), operator: "eq", value: id }],
-        namespace,
-      });
+      // Not filtered by the parent column in the query: a table with paths only may lack it.
+      const rows = rowsByResource.get(resource) ?? await listRecords(adapter, resource, namespace);
+      rowsByResource.set(resource, rows);
       seeds.push(...linkedHtreeChildren(relation, rows, id).map((row) => ({ resource, id: row.id as string })));
     }
   }

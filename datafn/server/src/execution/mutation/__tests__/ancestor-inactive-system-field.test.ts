@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Adapter } from "@superfunctions/db";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { createDatafnServer } from "../../../server.js";
 import type { DatafnSchema } from "../../../core-types.js";
+import { collectDeletePropagationSeeds } from "../relations.js";
 import {
   recomputeAncestorInactive,
   recomputeAncestorInactiveAll,
@@ -246,6 +248,16 @@ describe("isAncestorInactive as a system field (server)", () => {
         expect((await get("goals", "goal:a")).isAncestorInactive).toBe(false);
         expect((await get("goals", "goal:c")).isAncestorInactive).toBe(inactive);
       }
+    });
+
+    it("finds linked rows after a delete without querying the parent column", async () => {
+      const rows = [{ id: "goal:linked", parentId: "goal:gone" }, { id: "goal:stored", parentPath: "goal:gone" }];
+      const adapter = { findMany: async ({ where }: { where: unknown[] }) => {
+        if (where.length > 0) throw new Error("column parentId does not exist");
+        return rows;
+      } } as unknown as Adapter;
+      expect(await collectDeletePropagationSeeds(adapter, schema, { resource: "goals", id: "goal:gone" }, [], NS))
+        .toEqual([{ resource: "goals", id: "goal:linked" }]);
     });
 
     it("clears inherited flags when a later merge closes a cycle", async () => {
