@@ -3,7 +3,7 @@ title: LogFn
 description: Emit structured logs in browsers and servers with secret redaction, sampling, and bounded HTTP delivery.
 ---
 
-LogFn is a zero-dependency structured logger for browsers and Node.js servers. Events flow through composable pipeline stages—context enrichment, secret redaction, sampling, and request IDs—into console or batched HTTP sinks with bounded queues, retries, and optional browser IndexedDB buffering. Check the [function directory](/docs/functions) for its release status.
+LogFn is a zero-dependency structured logger for browsers and Node.js servers. Events flow through composable pipeline stages—context enrichment, secret redaction, sampling, and request IDs—into console or batched HTTP sinks with bounded queues and retries. In the published `@logfn/core` 0.2.0, the HTTP sink queues events in memory only, so events not yet delivered can be lost when a page reloads or a process exits. IndexedDB buffering is not released yet. Check the [function directory](/docs/functions) for its release status.
 
 ## When to use it
 
@@ -13,7 +13,7 @@ LogFn is a zero-dependency structured logger for browsers and Node.js servers. E
 
 ## When not to use it
 
-- You need to capture console calls, network requests, uncaught browser errors, or WebSocket activity (connection events and each message's direction and size, never its payload) automatically. Use [CatchFn](/docs/functions/catchfn). It records only the breadcrumbs your app adds.
+- You need to capture console calls, network requests made with the global `fetch` or `XMLHttpRequest`, uncaught browser errors, or WebSocket activity (connection events and each message's direction and size, never its payload) automatically. Use [CatchFn](/docs/functions/catchfn). It records only the breadcrumbs your app adds.
 - You need a log storage backend or query UI. LogFn emits and ships logs to the collector you supply.
 
 ## Server pattern
@@ -58,4 +58,4 @@ await logger.flush();
 
 ## Full documentation
 
-Read the [LogFn documentation](https://logfn.com/docs) for sinks, redaction rules, offline browser buffering, and key-decision events, or return to [Functions](/docs/functions).
+Read the [LogFn documentation](https://logfn.com/docs) for sinks and their in-memory queue, redaction rules, and key-decision events, or return to [Functions](/docs/functions).

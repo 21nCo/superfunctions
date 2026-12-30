@@ -9,7 +9,7 @@ CliFn is a toolkit for building Node.js command-line tools while keeping your ow
 
 - You are building a Node.js CLI with Commander, cac, or `parseArgs` and want a uniform `--json` result contract on stdout with diagnostics on stderr.
 - You need per-app config directories, credential storage, non-interactive checks, update notices, or shell completion.
-- You want to generate Commander subcommands from an OpenAPI contract. Generating them from an MCP tool registry is not released yet.
+- You want to generate Commander subcommands from an OpenAPI contract, or from an MCP tool registry with `@clifn/core` 0.15.0 or newer.
 
 ## When not to use it
 
@@ -53,7 +53,7 @@ process.exitCode = exitCode;
 
 - Commander, cac, or Node.js `util.parseArgs` in Node.js 20 or newer.
 - [ApiFn](/docs/functions/apifn) via `@clifn/core/openapi` to turn OpenAPI 3.1 operations into CLI commands.
-- [McpFn](/docs/functions/mcpfn) through the `@clifn/core/mcp` adapter, to expose MCP tool registries on the command line. The adapter is unreleased: `@clifn/core` 0.14.0 does not export it.
+- [McpFn](/docs/functions/mcpfn) through the `@clifn/core/mcp` adapter, to expose MCP tool registries on the command line. The adapter is available from `@clifn/core` 0.15.0.
 
 ## Full documentation
 

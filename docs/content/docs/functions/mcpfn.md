@@ -72,7 +72,7 @@ console.log(server.manifest().tools.map((tool) => tool.name));
 
 - [DataFn](https://datafn.dev/docs) through `@mcpfn/datafn` for explicit, allowlisted tool generation.
 - [AuthFn](https://authfn.com/docs) and shared OAuth packages from the [package map](/docs/packages) alongside `@mcpfn/auth`.
-- [CliFn](/docs/functions/clifn) (`@clifn/core/mcp`, unreleased: not exported by `@clifn/core` 0.14.0) to expose an MCP registry as CLI commands, and [Super Console](/docs/super-console) MCP administration surfaces.
+- [CliFn](/docs/functions/clifn) (`@clifn/core/mcp`, available from `@clifn/core` 0.15.0) to expose an MCP registry as CLI commands, and [Super Console](/docs/super-console) MCP administration surfaces.
 
 ## Full documentation
 
