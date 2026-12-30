@@ -58,7 +58,7 @@ export function runLint(options: LintOptions): Promise<Finding[]> {
 
 /** Command runners pass registry options to enable version lag even without a project setting. */
 export async function runLintWithVersionLag({ project, packs = [], includeTests = false, includeAdoptionNotes }: LintOptions,
-  registryOptions?: RegistryOptions): Promise<Finding[]> {
+  registryOptions?: RegistryOptions, onlyFiles?: ReadonlySet<string>): Promise<Finding[]> {
   const host = platform();
   if (host !== 'linux' && host !== 'darwin') throw new Error('Superfunctions lint currently runs only on macOS and Linux.');
   for (const { id, engine } of packs) {
@@ -126,6 +126,7 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
 
   for (const absolute of (await sourcePaths()).sort()) {
     const path = relativePath(project.cwd, absolute);
+    if (onlyFiles && !onlyFiles.has(path)) continue;
     const source = await readProjectSourceFile(absolute, root);
     if (source === undefined) continue;
     const file = readFile(path, source, facets, typescript);
@@ -178,7 +179,8 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
     }
   }
   const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
-  const result = [...findings.values()].sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
+  const result = [...findings.values()].filter(({ file }) => !onlyFiles || onlyFiles.has(file))
+    .sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
   if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.checked) markClassified(result);
   return result;
